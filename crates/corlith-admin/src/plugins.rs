@@ -20,6 +20,7 @@ use corlith_kernel::plugins::{
 };
 use corlith_kernel::{AppContext, Input, Principal};
 use corlith_plugin::manifest::Method;
+use corlith_plugin::ui::{FormMethod, UiNode};
 use corlith_plugin::{
     Capability, InstalledPlugin, PluginRequest, PluginReview, PluginStatus, RecoveryDecision,
 };
@@ -1297,6 +1298,11 @@ pub async fn route(
             &serde_json::to_value(&document).map_err(Error::internal)?,
         )?;
         let name = plugin_name(&ctx, &id).await?;
+        let inertia = if posts(&document.body) {
+            inertia
+        } else {
+            inertia.without_forms()
+        };
         let mut page = inertia
             .render(
                 "Admin/Plugins/Page",
@@ -1318,6 +1324,20 @@ pub async fn route(
         }
     }
     Ok(raw.into_response())
+}
+
+/// Whether a plugin's page holds a form that posts, for which a visitor needs a CSRF token.
+fn posts(nodes: &[UiNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        UiNode::Form(form) => form.method != FormMethod::Get,
+        UiNode::Section { children, .. } => posts(children),
+        UiNode::Heading { .. }
+        | UiNode::Text { .. }
+        | UiNode::KeyValue { .. }
+        | UiNode::Table { .. }
+        | UiNode::Notice { .. }
+        | UiNode::Link { .. } => false,
+    })
 }
 
 /// The status of a page rendered from a plugin's UI document: the plugin's own status when
@@ -1539,6 +1559,36 @@ mod tests {
         for replaced in [0, 99, 101, 301, 302, 304, 999] {
             assert_eq!(document_status(replaced), StatusCode::OK, "{replaced}");
         }
+    }
+
+    /// Only a page with a form that posts, at any depth, starts a session.
+    #[test]
+    fn a_form_that_posts_is_found_at_any_depth() {
+        let posts_in = |body: Value| {
+            let document: corlith_plugin::UiDocument =
+                serde_json::from_value(json!({ "version": 1, "title": "t", "body": body }))
+                    .expect("a document");
+            posts(&document.body)
+        };
+        let form = |method: Option<&str>| {
+            let mut form =
+                json!({ "type": "form", "action": "x", "submit_label": "Go", "fields": [] });
+            if let Some(method) = method {
+                form["method"] = json!(method);
+            }
+            form
+        };
+        let section = |children: Value| json!({ "type": "section", "children": children });
+        let text = json!({ "type": "text", "text": "form" });
+        assert!(!posts_in(json!([])));
+        assert!(!posts_in(json!([text, section(json!([text]))])));
+        assert!(!posts_in(json!([form(Some("GET"))])));
+        assert!(posts_in(json!([form(None)])), "a form posts by default");
+        assert!(posts_in(json!([text, form(Some("POST"))])));
+        assert!(posts_in(json!([section(json!([
+            text,
+            section(json!([form(Some("GET")), form(Some("POST"))]))
+        ]))])));
     }
 
     /// Second review L1: labels in other languages, with invisible characters or in

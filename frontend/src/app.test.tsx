@@ -8,9 +8,11 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
   return { ...actual, createInertiaApp };
 });
 
-const { boot, escapeHtml, handleHttpException, handleNetworkError, HTTP_OPTIONS, NO_RESPONSE, pageTitle, resolvePage } = await import("./app");
+const { boot, escapeHtml, handleHttpException, handleNetworkError, NO_RESPONSE, pageTitle, resolvePage } = await import("./app");
 
 const pageWith = (props: Record<string, unknown>): Page => ({ props } as unknown as Page);
+
+const { HTTP_OPTIONS, SiteHttpClient } = await import("./lib/csrf");
 
 describe("resolvePage", () => {
   it("loads pages by component name", async () => {
@@ -145,7 +147,8 @@ describe("boot", () => {
       resolve: (name: string) => Promise<unknown>;
       setup: (args: { el: HTMLElement; App: () => null; props: object }) => void;
     };
-    expect(options.http).toBe(HTTP_OPTIONS);
+    expect(options.http).toBeInstanceOf(SiteHttpClient);
+    expect(options.http).toMatchObject(HTTP_OPTIONS);
     expect(HTTP_OPTIONS).toEqual({ xsrfCookieName: "XSRF-TOKEN", xsrfHeaderName: "X-XSRF-TOKEN" });
     expect(options.progress.includeCSS).toBe(false);
     expect(options.title).toBe(pageTitle);

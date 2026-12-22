@@ -232,7 +232,8 @@ pub struct Sandbox {
     pub build_size: String,
     /// Largest file a build may write (`--ulimit fsize`), in bytes.
     pub max_file_bytes: u64,
-    /// Wall-clock limit of one run; the container is killed after it.
+    /// Wall-clock limit of one run; the container is killed after it by the process that started
+    /// it, and ends by itself soon after should that process be gone ([`ORPHAN_MARGIN`]).
     pub timeout: Duration,
     /// Prefix of the containers' names (a random suffix makes each unique).
     pub name_prefix: String,
@@ -240,6 +241,12 @@ pub struct Sandbox {
 
 /// The image `docker compose --profile tools build workspace` builds.
 pub const DEFAULT_IMAGE: &str = "corlith-workspace:latest";
+/// How long after [`Sandbox::timeout`] a container ends by itself: its starter kills it at the
+/// limit, so this is reached only when the starter died (killed, crashed) and nothing else would
+/// ever stop it.
+const ORPHAN_MARGIN: Duration = Duration::from_secs(10);
+/// How long what runs in a container may take to stop when asked, before it is killed.
+const ORPHAN_KILL_AFTER: Duration = Duration::from_secs(5);
 /// The unprivileged user of the build image.
 const SANDBOX_USER: &str = "10001:10001";
 
@@ -273,6 +280,11 @@ impl Sandbox {
     /// workspace's compose service (which mounts the repository): there is no `--mount`,
     /// `--volume`, `--volumes-from` or `--env-file`, and the only variables are `DRAFT` and
     /// `MAX_COMPONENT`.
+    ///
+    /// The script runs under `timeout`, the container's first process: whatever becomes of the
+    /// process that started it, the container ends [`ORPHAN_MARGIN`] after the sandbox's limit
+    /// (at the latest [`ORPHAN_KILL_AFTER`] later, for a script that ignores being asked), and
+    /// everything in it with it.
     pub fn args_for(&self, image: &str, name: &str, crate_name: &str, script: &str) -> Vec<String> {
         let mut args: Vec<String> = [
             "run",
@@ -324,8 +336,11 @@ impl Sandbox {
             "--workdir".to_owned(),
             "/build".to_owned(),
             "--entrypoint".to_owned(),
-            "sh".to_owned(),
+            "timeout".to_owned(),
             image.to_owned(),
+            format!("--kill-after={}", ORPHAN_KILL_AFTER.as_secs()),
+            (self.timeout + ORPHAN_MARGIN).as_secs().to_string(),
+            "sh".to_owned(),
             "-c".to_owned(),
             script.to_owned(),
         ]);
@@ -1358,7 +1373,12 @@ mod tests {
         // A verified id is what runs.
         let id = format!("sha256:{}", "a".repeat(64));
         let pinned = sandbox.args_for(&id, "n", "c", "true");
-        assert_eq!(pinned[pinned.len() - 3], id);
+        // The script runs under a limit of its own, a little above the starter's.
+        assert_eq!(pair("--entrypoint"), ["timeout"]);
+        assert_eq!(
+            pinned[pinned.len() - 6..],
+            [id.as_str(), "--kill-after=5", "310", "sh", "-c", "true"]
+        );
         assert!(!args.iter().any(|arg| arg.contains("docker.sock")));
         assert_eq!(
             pair("--env"),
@@ -1377,7 +1397,7 @@ mod tests {
             script.contains("\"$toolchain/cargo\" build"),
             "the toolchain is called directly, not through rustup"
         );
-        assert_eq!(args[args.len() - 3], DEFAULT_IMAGE);
+        assert_eq!(args[args.len() - 6], DEFAULT_IMAGE);
     }
 
     #[test]

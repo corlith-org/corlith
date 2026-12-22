@@ -1,7 +1,7 @@
 import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { Notice } from "../../../components/display";
-import { Field } from "../../../components/Field";
+import { CheckboxField, Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { TranslateLink } from "../../../components/TranslateLink";
@@ -13,7 +13,11 @@ import { useT } from "../../../hooks/useMessages";
 
 function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
   const t = useT();
-  const form = useAppForm<ConfigPayload>({ name: site.name, front_page_subtype: site.front_page_subtype });
+  const form = useAppForm<ConfigPayload>({
+    name: site.name,
+    front_page_subtype: site.front_page_subtype,
+    visitor_account_links: site.visitor_account_links,
+  });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("put", CONFIG_URL);
@@ -49,6 +53,16 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
           />
         )}
       </Field>
+      <CheckboxField
+        id="visitor_account_links"
+        label={t("admin-config-account-links")}
+        description={t("admin-config-account-links-description")}
+        errors={form.error("visitor_account_links")}
+        checked={form.data.visitor_account_links}
+        onCheckedChange={(shown) => {
+          form.set("visitor_account_links", shown);
+        }}
+      />
       <div className="form__actions">
         <Button type="submit" variant="primary" disabled={form.processing}>
           {t("admin-config-save")}

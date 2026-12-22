@@ -3,6 +3,8 @@
 use chrono::{DateTime, SubsecRound, Utc};
 use corlith_core::{Error, Identifier, Result};
 use corlith_db::Timestamp;
+
+use crate::chain::Attribution;
 use corlith_db::sea_query::{
     Expr, ExprTrait, InsertStatement, Order, Query, SelectStatement, UpdateStatement,
 };
@@ -80,7 +82,39 @@ pub(crate) struct RevisionRow {
     created_at: Timestamp,
     stage: Option<String>,
     parent_id: Option<Uuid>,
+    actor_kind: Option<String>,
+    actor_token: Option<Uuid>,
+    actor_front: Option<String>,
+    actor_source: Option<String>,
+    actor_tool: Option<String>,
+    recorded_at: Option<Timestamp>,
+    hash: Option<String>,
+    previous_hash: Option<String>,
+    seq: Option<i64>,
 }
+
+/// The columns of a revision, in the order [`RevisionRow`] reads them.
+pub(crate) const REVISION_COLUMNS: [&str; 19] = [
+    "id",
+    "entity_id",
+    "title",
+    "status",
+    "fields",
+    "author_id",
+    "log",
+    "created_at",
+    "stage",
+    "parent_id",
+    "actor_kind",
+    "actor_token",
+    "actor_front",
+    "actor_source",
+    "actor_tool",
+    "recorded_at",
+    "hash",
+    "previous_hash",
+    "seq",
+];
 
 pub(crate) fn revisions_of(entity_id: Uuid) -> SelectStatement {
     select_revisions()
@@ -98,18 +132,7 @@ pub(crate) fn revision(id: Uuid) -> SelectStatement {
 
 fn select_revisions() -> SelectStatement {
     Query::select()
-        .columns([
-            "id",
-            "entity_id",
-            "title",
-            "status",
-            "fields",
-            "author_id",
-            "log",
-            "created_at",
-            "stage",
-            "parent_id",
-        ])
+        .columns(REVISION_COLUMNS)
         .from("entity_revisions")
         .to_owned()
 }
@@ -346,19 +369,33 @@ impl NewEntity {
     }
 }
 
-/// Who made a revision and why.
+/// Who made a revision and why. The kernel's save pipeline sets it — its attribution from the
+/// actor that saves, never from the input of the save (`corlith_kernel::attribution`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevisionMeta {
     pub author_id: Option<Uuid>,
     pub log: String,
+    /// Who made it, beyond the account ([`Attribution`]).
+    #[serde(default)]
+    pub attribution: Attribution,
 }
 
 impl RevisionMeta {
+    /// A revision by account `author_id` (if any) with `log`, attributed to the system until
+    /// [`by`](Self::by) says who.
     pub fn new(author_id: Option<Uuid>, log: impl Into<String>) -> Self {
         Self {
             author_id,
             log: log.into(),
+            attribution: Attribution::default(),
         }
+    }
+
+    /// The same, made by `attribution`.
+    #[must_use]
+    pub fn by(mut self, attribution: Attribution) -> Self {
+        self.attribution = attribution;
+        self
     }
 }
 
@@ -380,6 +417,23 @@ pub struct Revision {
     /// revisions written before parents were recorded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<Uuid>,
+    /// Who made it (`None` for a revision written before it was recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<Attribution>,
+    /// When it was written, on the database's clock (`None` before it was recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_at: Option<DateTime<Utc>>,
+    /// Its hash in the item's chain ([`crate::chain`]; `None` before the chain existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// The hash of the item's revision before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_hash: Option<String>,
+    /// Its place in the item's chain (1 for its first hashed revision), assigned under the item's
+    /// row lock and covered by its hash: the order of an item's history is the chain's, never the
+    /// writing instance's clock (forty-second review AI4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<i64>,
 }
 
 /// Current time at the precision every backend stores, so values round-trip exactly.
@@ -459,7 +513,47 @@ impl TryFrom<RevisionRow> for Revision {
             created_at: row.created_at.as_datetime(),
             stage: row.stage,
             parent_id: row.parent_id,
+            attribution: match (row.actor_kind, row.actor_source) {
+                (Some(kind), Some(source)) => Some(Attribution {
+                    kind,
+                    token: row.actor_token,
+                    front: row.actor_front,
+                    source,
+                    tool: row.actor_tool,
+                }),
+                _ => None,
+            },
+            recorded_at: row.recorded_at.map(|at| at.as_datetime()),
+            hash: row.hash,
+            previous_hash: row.previous_hash,
+            seq: row.seq,
         })
+    }
+}
+
+impl Revision {
+    /// What its hash covers ([`crate::chain::revision_hash`]): `None` for a revision written
+    /// before the chain existed (no attribution or time recorded).
+    pub fn hashed(&self) -> Result<Option<String>> {
+        let (Some(attribution), Some(recorded_at)) = (&self.attribution, self.recorded_at) else {
+            return Ok(None);
+        };
+        Ok(Some(crate::chain::revision_hash(&crate::chain::Hashed {
+            id: self.id,
+            entity_id: self.entity_id,
+            title: &self.title,
+            status: self.status,
+            fields: &self.fields,
+            author_id: self.author_id,
+            log: &self.log,
+            created_at: at(self.created_at)?,
+            stage: self.stage.as_deref(),
+            parent_id: self.parent_id,
+            attribution,
+            recorded_at: at(recorded_at)?,
+            previous_hash: self.previous_hash.as_deref(),
+            seq: self.seq,
+        })))
     }
 }
 
@@ -555,26 +649,39 @@ pub(crate) fn set_pending(
     statement
 }
 
-/// `INSERT` of the revision for `entity`'s current state, made from revision `parent`.
+/// The insert of `entity`'s revision made with `meta` from revision `parent`, recorded at
+/// `recorded_at` (the database's clock) at place `seq` of the item's chain, after the item's
+/// revision whose hash is `previous_hash`: its hash computed here ([`crate::chain`]), with every
+/// column it covers.
 pub(crate) fn insert_revision(
     entity: &Entity,
     meta: &RevisionMeta,
     parent: Option<Uuid>,
+    recorded_at: Timestamp,
+    previous_hash: Option<&str>,
+    seq: i64,
 ) -> Result<InsertStatement> {
+    let created_at = at(entity.updated_at)?;
+    let attribution = &meta.attribution;
+    let hash = crate::chain::revision_hash(&crate::chain::Hashed {
+        id: entity.revision_id,
+        entity_id: entity.id,
+        title: &entity.title,
+        status: entity.status,
+        fields: &entity.fields,
+        author_id: meta.author_id,
+        log: &meta.log,
+        created_at,
+        stage: entity.stage.as_deref(),
+        parent_id: parent,
+        attribution,
+        recorded_at,
+        previous_hash,
+        seq: Some(seq),
+    });
     Query::insert()
         .into_table("entity_revisions")
-        .columns([
-            "id",
-            "entity_id",
-            "title",
-            "status",
-            "fields",
-            "author_id",
-            "log",
-            "created_at",
-            "stage",
-            "parent_id",
-        ])
+        .columns(REVISION_COLUMNS)
         .values([
             entity.revision_id.into(),
             entity.id.into(),
@@ -583,9 +690,18 @@ pub(crate) fn insert_revision(
             Value::Object(entity.fields.clone()).into(),
             meta.author_id.into(),
             meta.log.clone().into(),
-            at(entity.updated_at)?.into(),
+            created_at.into(),
             entity.stage.clone().into(),
             parent.into(),
+            attribution.kind.clone().into(),
+            attribution.token.into(),
+            attribution.front.clone().into(),
+            attribution.source.clone().into(),
+            attribution.tool.clone().into(),
+            recorded_at.into(),
+            hash.into(),
+            previous_hash.map(str::to_owned).into(),
+            seq.into(),
         ])
         .map(|insert| insert.to_owned())
         .map_err(Error::internal)

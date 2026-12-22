@@ -104,13 +104,10 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
 }
 
 fn stepped_up(account: &User) -> Actor {
-    Actor::unattended(account.id).from_origin(Origin {
-        ip: None,
-        session: Some("0123456789abcdef".to_owned()),
-        stepped_up: true,
-        bearer: governance::Bearer::Session,
-        token: None,
-    })
+    Actor::unattended(account.id).from_origin(
+        Origin::testing(governance::Bearer::Session, true)
+            .with_session("0123456789abcdef".to_owned()),
+    )
 }
 
 fn edit(title: &str, published: bool, fields: Value) -> EntityEdit {
@@ -370,13 +367,10 @@ async fn attack_translations_take_no_shared_field_and_no_rename_by_others(db: Db
         "{renamed:?}"
     );
     // From a session that did not step up, nothing at all.
-    let session = Actor::unattended(manager.id).from_origin(Origin {
-        ip: None,
-        session: Some("0123456789abcdef".to_owned()),
-        stepped_up: false,
-        bearer: governance::Bearer::Session,
-        token: None,
-    });
+    let session = Actor::unattended(manager.id).from_origin(
+        Origin::testing(governance::Bearer::Session, false)
+            .with_session("0123456789abcdef".to_owned()),
+    );
     let unstepped = cards::save_translation(
         ctx,
         &acting,

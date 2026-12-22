@@ -700,6 +700,13 @@ async fn production_build_path(db: Db) {
     let response = client.get("/missing").await;
     assert_eq!(response.status, StatusCode::NOT_FOUND);
     assert!(
+        client.cookie("corlith_session").is_none(),
+        "an error page starts no session"
+    );
+    // The refusal of a post without a token starts one.
+    let refused = client.post_form("/missing", &[]).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(
         client.cookie("corlith_session").is_some(),
         "database sessions"
     );

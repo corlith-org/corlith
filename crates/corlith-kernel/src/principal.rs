@@ -13,7 +13,7 @@ use corlith_http::session::{self, Session};
 use tokio::sync::OnceCell;
 
 use crate::context::AppContext;
-use crate::governance::{Bearer, Origin};
+use crate::governance::Origin;
 
 /// The acting principal of the current request.
 ///
@@ -59,19 +59,11 @@ where
             (Some(session), Some(user)) => stepped_up(session, user).await?,
             _ => false,
         };
-        let origin = Origin {
-            ip: crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers)
-                .map(|ip| ip.to_string()),
-            session: session
-                .and_then(Session::id)
-                .map(|id| Origin::session_digest(&id.to_string())),
-            stepped_up,
-            bearer: if session.is_some() {
-                Bearer::Session
-            } else {
-                Bearer::Unstated
-            },
-            token: None,
+        let ip = crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers)
+            .map(|ip| ip.to_string());
+        let origin = match session {
+            Some(session) => Origin::of_session(session, ip, stepped_up),
+            None => Origin::unstated(ip),
         };
         Ok(Self(principal, origin))
     }
@@ -149,6 +141,36 @@ struct PrincipalCache(Arc<OnceCell<corlith_auth::Principal>>);
 pub async fn cache_layer(mut request: Request, next: Next) -> Response {
     request.extensions_mut().insert(PrincipalCache::default());
     corlith_core::hooks::acting(next.run(request)).await
+}
+
+/// Run a request of the server-rendered interface that may change something (any method but
+/// `GET`, `HEAD` and `OPTIONS`) with its principal's actor ([`Principal::actor`]) as the actor of
+/// the request (thirty-ninth review AF5), as the web API's gate does for its requests: a service
+/// that records a change of the request's account without being handed an actor
+/// ([`crate::governance::request_actor`], a stage move from the admin's content form) records
+/// it with the request's origin, never as a detached actor. A principal that cannot be resolved
+/// leaves the request to its handler, which answers as it would.
+pub async fn acting_layer(
+    axum::extract::State(ctx): axum::extract::State<AppContext>,
+    request: Request,
+    next: Next,
+) -> Response {
+    use axum::http::Method;
+    if matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    match Principal::from_request_parts(&mut parts, &ctx).await {
+        Ok(principal) => {
+            let actor = principal.actor();
+            let request = Request::from_parts(parts, body);
+            crate::governance::acting_for_request(actor, &principal.0, next.run(request)).await
+        }
+        Err(_) => next.run(Request::from_parts(parts, body)).await,
+    }
 }
 
 /// The principal for this request: the session's user resolved through

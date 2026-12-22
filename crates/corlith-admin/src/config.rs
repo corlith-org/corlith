@@ -182,7 +182,7 @@ async fn importer(
     Ok(principal
         .actor()
         .via(governance::Source::Import)
-        .with_password(proof))
+        .with_password(proof)?)
 }
 
 /// `POST /admin/config/import/preview` (multipart `archive`, `password`): what an import would

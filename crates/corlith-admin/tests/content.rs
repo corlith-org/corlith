@@ -354,7 +354,13 @@ async fn revisions_and_revert(db: Db) {
             "current",
             "pending",
             "stage",
+            "by",
         ],
+    );
+    // How it was made, as the save recorded it: the account, through the admin.
+    assert_eq!(
+        revisions[0]["by"],
+        json!({ "kind": "account", "front": "admin", "tool": null, "token": null })
     );
     assert_eq!(revisions[0]["title"], json!("Second"));
     assert_eq!(revisions[0]["current"], json!(true));

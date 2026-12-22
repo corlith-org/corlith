@@ -245,6 +245,15 @@ async fn shutdown_lets_jobs_finish_then_hands_back_the_rest(db: Db) {
             released: 1
         }
     );
+    // Forty-fifth review AL11: a job is handed back only once its aborted handler has stopped.
+    let mut stopped = f
+        .log
+        .stopped
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    stopped.sort_unstable();
+    assert_eq!(stopped, [1, 2], "the released handler has stopped");
     let quick = f.jobs.get(quick).await.expect("reads").expect("exists");
     assert_eq!(quick.state, JobState::Succeeded);
     let slow = f.jobs.get(slow).await.expect("reads").expect("exists");

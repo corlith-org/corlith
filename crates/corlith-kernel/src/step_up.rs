@@ -28,17 +28,43 @@ use crate::context::AppContext;
 pub const MAX_FAILURES: usize = 5;
 /// How long a failure counts.
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
+/// How long a [`PasswordConfirmed`] proof is good for, on the kernel's clock: long enough for
+/// the change the page asked the password for, too short to keep.
+pub const PROOF_LIFETIME: Duration = Duration::from_secs(30);
 
-/// Proof that a password was confirmed (made by nothing but [`confirm_password`]); it names
-/// neither the account nor the moment (thirty-ninth review AF4), so each caller confirms the
-/// acting account's own password just before it uses the proof: what [`crate::governance::Actor::with_password`] takes, so the
-/// gate can tell a page that took the password just now from a session that gave none
-/// (thirty-eighth review AE5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PasswordConfirmed(());
+/// Proof that account [`account`](Self::account)'s password was confirmed at a moment of the
+/// kernel's clock (made by nothing but [`confirm_password`]; thirty-ninth review AF4): what
+/// [`crate::governance::Actor::with_password`] takes — only for an actor of that account —, so
+/// the gate can tell a page that took the password just now from a session that gave none
+/// (thirty-eighth review AE5). Neither `Copy` nor `Clone`: one proof is given to one actor, and
+/// the gate that accepts it uses it up ([`crate::governance::two_step::require_second_factor`]),
+/// within [`PROOF_LIFETIME`] of its making. "One proof, one gate" means one gate *call*: a tool's
+/// plan and its commit are two, so for a tool call the executor asks the gate once, before the
+/// plan, and both halves are admitted by the witness of that one call — the plan without using
+/// it, the commit using it up, within the proof's lifetime (forty-first review AH5). No caller
+/// reaches that today (forty-second review AI5): the executor's decision asks the step-up of a
+/// tool that changes authority first, and no front carries a proof.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PasswordConfirmed {
+    account: Uuid,
+    /// When it was made, on the kernel's monotonic clock.
+    at: Duration,
+}
+
+impl PasswordConfirmed {
+    /// The account whose password was confirmed.
+    pub fn account(&self) -> Uuid {
+        self.account
+    }
+
+    /// Whether it is still good at `now` (a reading of the kernel's monotonic clock).
+    pub(crate) fn fresh_at(&self, now: Duration) -> bool {
+        now >= self.at && now - self.at <= PROOF_LIFETIME
+    }
+}
 
 /// The outcome of [`confirm_password`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum StepUp {
     /// The password is right: the proof of it.
     Confirmed(PasswordConfirmed),
@@ -66,7 +92,10 @@ pub async fn confirm_password(ctx: &AppContext, user: Uuid, password: &str) -> R
             .confirm_password(user, password, max, WINDOW)
             .await?
         {
-            Confirmation::Confirmed => StepUp::Confirmed(PasswordConfirmed(())),
+            Confirmation::Confirmed => StepUp::Confirmed(PasswordConfirmed {
+                account: user,
+                at: ctx.clock.monotonic(),
+            }),
             Confirmation::WrongPassword => StepUp::WrongPassword,
             Confirmation::Throttled(retry_after) => StepUp::Throttled(retry_after),
         },

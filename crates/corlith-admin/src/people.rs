@@ -24,8 +24,9 @@ const INDEX: &str = "/admin/people";
 const PERMISSIONS: &str = "/admin/people/permissions";
 /// Users per page.
 pub const PAGE_SIZE: i64 = 50;
-/// What a role administrator must keep to stay on the role pages.
-pub const KEEP: [&str; 2] = [ADMIN_ACCESS, ROLE_ADMINISTER];
+/// What a role administrator must keep to stay on the role pages: the gate's own constant, which
+/// the grant tools use too (forty-first review AH3).
+pub const KEEP: [&str; 2] = governance::GRANTS_KEEP;
 /// What a user administrator must keep when editing their own account.
 pub const KEEP_USERS: [&str; 2] = [ADMIN_ACCESS, USER_ADMINISTER];
 

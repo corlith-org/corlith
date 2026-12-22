@@ -114,6 +114,23 @@ const REMOVALS: Table = Table::new("file_removals")
         "cause IN ('purge', 'delete', 'collect', 'render')",
     )]);
 
+/// Thirty-ninth review AF8: the look at a stored object after a deletion of it was stopped while
+/// it ran — when it is next due (`look_at`) and until when it is repeated (`look_until`) — and,
+/// once an original a file's row names was found missing, since when (`lost_at`): kept until the
+/// file goes, for the check command, the health endpoint and the dashboard. In the database, so
+/// a restart neither drops the look nor forgets what it found. No foreign key: the file's row
+/// may go first.
+const LOOKS: Table = Table::new("file_removal_looks")
+    .columns(&[
+        Column::new("backend", NAME),
+        Column::new("storage_key", KEY),
+        Column::new("file_id", Type::Uuid),
+        Column::new("look_at", Type::Timestamp),
+        Column::new("look_until", Type::Timestamp),
+        Column::new("lost_at", Type::Timestamp).nullable(),
+    ])
+    .primary_key(&["backend", "storage_key"]);
+
 /// The media tables. Apply with `Db::migrate`.
 pub const SCHEMA: &[Migration] = &[
     Migration::new(
@@ -204,6 +221,18 @@ pub const SCHEMA: &[Migration] = &[
             },
         ],
     ),
+    Migration::new(
+        PROVIDER,
+        "0005_looks",
+        &[
+            Step::CreateTable(LOOKS),
+            Step::CreateIndex(Index::new(
+                "file_removal_looks_due",
+                "file_removal_looks",
+                &["look_at"],
+            )),
+        ],
+    ),
 ];
 
 #[cfg(test)]
@@ -217,7 +246,7 @@ mod tests {
     fn the_schema_is_valid_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
-            assert_eq!(statements.len(), 18, "{dialect:?}");
+            assert_eq!(statements.len(), 20, "{dialect:?}");
         }
     }
 }

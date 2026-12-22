@@ -1462,13 +1462,10 @@ async fn y1_a_portrait_no_kept_card_revision_names_is_collected(db: Db) {
 
 /// `principal`'s actor from a session that has just confirmed who it is.
 fn stepped_up(principal: &Principal) -> Actor {
-    Actor::principal(principal).from_origin(governance::Origin {
-        ip: None,
-        session: Some("0123456789abcdef".to_owned()),
-        stepped_up: true,
-        bearer: governance::Bearer::Session,
-        token: None,
-    })
+    Actor::principal(principal).from_origin(
+        governance::Origin::testing(governance::Bearer::Session, true)
+            .with_session("0123456789abcdef".to_owned()),
+    )
 }
 
 /// The audit records of `file` (newest first), as an administrator reads them.
@@ -2594,4 +2591,53 @@ fn y8_raw_steps_that_change_columns_are_seen_in_any_spelling() {
     ] {
         assert!(!changes_columns(sql), "{sql}");
     }
+}
+
+/// Thirty-ninth review AF8: an original that a look after a stopped deletion found missing is
+/// reported where an operator looks — the removal job's warning, shown on the health endpoint
+/// (and on the status page, which lists the same warnings) — until its file goes, and the
+/// warning clears then.
+#[corlith_db::test]
+async fn af8_a_lost_original_is_reported_on_the_health_endpoint(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let file = site.upload().await;
+    let files = ctx.media.files();
+    files
+        .look_again_at(&file.backend, file.storage_key.as_str(), file.id)
+        .await
+        .expect("a look recorded");
+    let storages = ctx.media.media().service.storages();
+    storages
+        .get(&file.backend)
+        .expect("its store")
+        .delete(&file.storage_key)
+        .await
+        .expect("the bytes are gone");
+    ctx.media
+        .remove_objects(ctx)
+        .await
+        .expect("the removal job");
+    let (lost, total) = files.lost_originals(10).await.expect("listed");
+    assert_eq!((lost.len(), total), (1, 1));
+    let health = |router: axum::Router| async move {
+        corlith_http::testing::TestClient::new(router)
+            .get(corlith_kernel::HEALTH_PATH)
+            .await
+            .text()
+    };
+    let text = health(site.app.router()).await;
+    assert!(
+        text.contains("missing their stored bytes"),
+        "the health endpoint says so: {text}"
+    );
+    // The file goes: so does the report.
+    files.delete(file.id, storages).await.expect("deleted");
+    ctx.media
+        .remove_objects(ctx)
+        .await
+        .expect("the removal job");
+    assert_eq!(files.lost_originals(10).await.expect("listed").1, 0);
+    let text = health(site.app.router()).await;
+    assert!(!text.contains("missing their stored bytes"), "{text}");
 }

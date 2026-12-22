@@ -939,13 +939,10 @@ impl Env {
             .purge(
                 ctx,
                 &root,
-                &Actor::principal(&root).from_origin(governance::Origin {
-                    ip: None,
-                    session: Some("0123456789abcdef".to_owned()),
-                    stepped_up: true,
-                    bearer: governance::Bearer::Session,
-                    token: None,
-                }),
+                &Actor::principal(&root).from_origin(
+                    governance::Origin::testing(governance::Bearer::Session, true)
+                        .with_session("0123456789abcdef".to_owned()),
+                ),
                 Uuid::parse_str(&logo).expect("an id"),
             )
             .await
@@ -1111,6 +1108,7 @@ async fn site_name(ctx: &AppContext, name: String) {
     ctx.save_site(SiteConfig {
         name,
         front_page_subtype: String::new(),
+        visitor_account_links: true,
     })
     .await
     .expect("saved");

@@ -36,4 +36,4 @@ committed.
 
 On any platform with a stable toolchain, `cargo check --bins` in this directory checks that
 the targets still compile against the crate. `cargo xtask fuzz` and the CI fuzz workflow
-run the plugin crate's targets only so far (see the roadmap's open items).
+run these targets with every other crate's.

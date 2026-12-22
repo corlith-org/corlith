@@ -312,11 +312,17 @@ async fn signing_in_as_someone_else_ends_the_current_session_first(db: Db) {
     enrol(ctx, root.id).await;
     user(ctx, "bob", &[]).await;
     let mut client = login(&app, "bob").await;
+    // Bob's session, copied (or planted) before root's password was typed in that browser.
+    let mut copy = client.clone();
+    let old = client.cookie("corlith_session").map(str::to_owned);
     assert_redirect(
         &password(&mut client, "root", PASSWORD).await,
         302,
         CODE_PAGE,
     );
+    // Review 46 AM3: root's pending sign-in is not under the id bob's session had.
+    assert_ne!(client.cookie("corlith_session").map(str::to_owned), old);
+    assert_redirect(&copy.inertia_get(CODE_PAGE).await, 302, "/login");
     assert_eq!(
         signed_in(&mut client).await,
         Value::Null,

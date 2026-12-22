@@ -136,6 +136,12 @@ async fn x2_syncs_racing_a_removal_never_keep_the_removed_wording(db: Db) {
 fn listing_work_never_leaves_its_task() {
     const KNOWN: &[(&str, usize, &str)] = &[
         (
+            "corlith-kernel/src/tools/scan.rs",
+            1,
+            "a test module that names `spawn` as a call the plan's read view may not make \
+             (thirty-ninth review AF6); it spawns nothing",
+        ),
+        (
             "corlith-kernel/src/app.rs",
             2,
             "the plugin watch and the cache's retry, started with the application",

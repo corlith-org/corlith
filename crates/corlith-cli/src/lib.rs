@@ -11,6 +11,7 @@ pub mod ai;
 pub mod api;
 pub mod audit;
 pub mod db;
+pub mod files;
 pub mod jobs;
 mod logging;
 pub mod mail;
@@ -87,6 +88,15 @@ pub enum Command {
     /// The cache.
     #[command(subcommand)]
     Cache(tool::CacheTools),
+    /// Content items: list, show, create, change, publish, take down, delete, revisions.
+    #[command(subcommand)]
+    Content(tool::ContentTools),
+    /// Terms of a term set: list, create, change, delete.
+    #[command(subcommand)]
+    Term(tool::TermTools),
+    /// Menus: list their links, add, change and remove one.
+    #[command(subcommand)]
+    Menu(tool::MenuTools),
     /// Outbound mail: send a test message, manage the suppression list.
     #[command(subcommand)]
     Mail(MailCommand),
@@ -114,6 +124,9 @@ impl Command {
             | Self::Role(tool::RoleTools(command))
             | Self::Config(tool::ConfigTools(command))
             | Self::Cache(tool::CacheTools(command))
+            | Self::Content(tool::ContentTools(command))
+            | Self::Term(tool::TermTools(command))
+            | Self::Menu(tool::MenuTools(command))
             | Self::User(UserCommand::Tool(tool::UserTools(command)))
             | Self::Search(SearchCommand::Tool(tool::SearchTools(command)))
             | Self::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => Some(command),
@@ -248,7 +261,23 @@ pub enum SearchCommand {
 pub enum AuditCommand {
     /// Recompute the audit log's hash chain: fails if a record was changed, removed from
     /// the middle or added outside the chain, and prints the head to note elsewhere.
-    Verify,
+    Verify {
+        /// Also recompute every content item's chain of revisions: fails if a revision was
+        /// changed, removed, reordered or slipped in, or an item's current revision is gone.
+        #[arg(long)]
+        content: bool,
+    },
+    /// Carry a waiting content record that names an action this version does not know — left by
+    /// a rollback, or written into the database by hand — into the audit log as an invalid
+    /// record made by you, with what it said, and remove it: the content check then no longer
+    /// fails on it. `db check-paths` lists such records with their ids. Needs `--yes`.
+    CarryUnknown {
+        /// The waiting record's id.
+        row: uuid::Uuid,
+        /// Confirm: the record is carried as invalid, and a newer release will not carry it.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -743,6 +772,9 @@ pub async fn run(
         | Command::Role(tool::RoleTools(command))
         | Command::Config(tool::ConfigTools(command))
         | Command::Cache(tool::CacheTools(command))
+        | Command::Content(tool::ContentTools(command))
+        | Command::Term(tool::TermTools(command))
+        | Command::Menu(tool::MenuTools(command))
         | Command::User(UserCommand::Tool(tool::UserTools(command)))
         | Command::Search(SearchCommand::Tool(tool::SearchTools(command)))
         | Command::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => {
@@ -750,7 +782,7 @@ pub async fn run(
         }
         Command::User(command) => Box::pin(user::run(command, env, io, operator)).await,
         Command::Plugin(command) => Box::pin(plugin::run(command, env, io, operator)).await,
-        Command::Audit(command) => Box::pin(audit::run(command, env, io)).await,
+        Command::Audit(command) => Box::pin(audit::run(command, env, io, operator)).await,
         Command::Db(command) => Box::pin(db::run(command, env, io, operator)).await,
         Command::Jobs(command) => Box::pin(jobs::run(command, env, io, operator)).await,
         Command::Mail(command) => Box::pin(mail::run(command, env, io, operator)).await,
@@ -933,19 +965,23 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, status, routes, user(6), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
-        // ai(3: draft, qualify, build), audit(1: verify), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
+        // corlith, serve, healthcheck, migrate, status, routes, user(6), role(5: create, list, permissions, grant, revoke), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
-        // theme(4: check, list, use, settings), search(2: rebuild, status) and their groups.
+        // theme(4: check, list, use, settings), search(2: rebuild, status), content(15: types, list,
+        // show, create, update, publish, unpublish, delete, revisions, revert, rekey,
+        // release-key, export, import, prune), term(5: list, create, update, delete, rekey),
+        // menu(4: list, add, update,
+        // remove) and their groups.
         assert_eq!(
             seen,
             1 + 5
                 + (1 + 6)
-                + (1 + 2)
+                + (1 + 5)
                 + (1 + 19 + 1)
                 + (1 + 2)
                 + (1 + 3)
-                + (1 + 1)
+                + (1 + 2)
                 + (1 + 5)
                 + (1 + 5)
                 + (1 + 1)
@@ -953,6 +989,9 @@ mod tests {
                 + (1 + (1 + 3))
                 + (1 + 4)
                 + (1 + 2)
+                + (1 + 15)
+                + (1 + 5)
+                + (1 + 4)
         );
     }
 

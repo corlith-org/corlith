@@ -207,18 +207,21 @@ fn retitle(links: &mut [ResolvedLink], entity_type: &str, titles: &mut std::vec:
 
 /// Run the `menu_link.<type>.prepare` handlers of each routed type with subscribers on the
 /// links of one menu that point at that type: only titles may change (see
-/// [`hook_menu_links`]); a failure or a refused reply leaves the menu out.
-async fn alter_titles(ctx: &AppContext, menu: &str, links: &mut Vec<ResolvedLink>) {
+/// [`hook_menu_links`]); a handler's failure or a refused reply leaves the menu out. A closed
+/// bus is no answer at all (forty-fourth review AK2, forty-fifth review AL12): an error, never an
+/// empty menu that would be cached for every visitor.
+async fn alter_titles(ctx: &AppContext, menu: &str, links: &mut Vec<ResolvedLink>) -> Result<()> {
     for routed in ctx.paths.routed().iter() {
         let hook = hook_menu_links(routed.entity_type);
-        if !ctx.hooks.idle([hook.as_str()]).is_ok_and(|idle| !idle) {
+        if ctx.hooks.idle([hook.as_str()])? {
             continue;
         }
-        if !alter_titles_of(ctx, &hook, routed.entity_type, menu, links).await {
+        if !alter_titles_of(ctx, &hook, routed.entity_type, menu, links).await? {
             links.clear();
-            return;
+            return Ok(());
         }
     }
+    Ok(())
 }
 
 /// One type's handlers on `links`: whether the menu may be shown.
@@ -228,18 +231,20 @@ async fn alter_titles_of(
     entity_type: &str,
     menu: &str,
     links: &mut [ResolvedLink],
-) -> bool {
+) -> Result<bool> {
     let mut flat = Vec::new();
     flatten(links, entity_type, &mut flat);
     if flat.is_empty() {
-        return true;
+        return Ok(true);
     }
     let payload = json!({ "entity_type": entity_type, "menu": menu, "links": flat });
     let reply = match ctx.hooks.try_filter(hook, payload).await {
         Ok(reply) => reply,
+        // The bus closed under the handlers: no answer, not a refusal.
+        Err(error) if ctx.hooks.is_closed() => return Err(error),
         Err(error) => {
             tracing::warn!(%error, menu, "{hook} failed; the menu is left out");
-            return false;
+            return Ok(false);
         }
     };
     let titles: Option<Vec<String>> = reply
@@ -263,14 +268,14 @@ async fn alter_titles_of(
     match titles {
         Some(titles) => {
             retitle(links, entity_type, &mut titles.into_iter());
-            true
+            Ok(true)
         }
         None => {
             tracing::warn!(
                 menu,
                 "{hook} changed more than titles; the menu is left out"
             );
-            false
+            Ok(false)
         }
     }
 }
@@ -300,7 +305,7 @@ pub async fn resolved_menus(
         let mut resolved = BTreeMap::new();
         for menu in menus {
             let mut links = resolve_links(&menu.links, &visible);
-            alter_titles(ctx, menu.name.as_str(), &mut links).await;
+            alter_titles(ctx, menu.name.as_str(), &mut links).await?;
             resolved.insert(menu.name.to_string(), links);
         }
         Ok::<_, Error>(resolved)

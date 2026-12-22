@@ -8,6 +8,7 @@ import ContentForm from "./Form";
 import ContentIndex from "./Index";
 import ContentReferences from "./References";
 import ContentRevisions from "./Revisions";
+import type { Revision } from "../../../types/contract";
 
 const page = (overrides = {}) => ({
   entity_type: "content",
@@ -180,6 +181,47 @@ describe("Admin/Content/Revisions", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Revert to the revision saved/ }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Revert" }));
     expect(visit(visits)).toMatchObject({ url: `/admin/content/content/${ENTITY_ID}/revisions/r1/revert`, method: "post" });
+  });
+
+  /** A revision that is not the current one, made as `by` says. */
+  const madeBy = (id: string, by: Revision["by"]): Revision => ({
+    id,
+    title: "Hello world",
+    author: null,
+    message: "",
+    created_at: "2026-01-02T00:00:00Z",
+    current: false,
+    by,
+  });
+
+  it("says how each revision was made, as the save recorded it", () => {
+    const made: Revision[] = [
+      madeBy("r4", { kind: "account", front: "agent", tool: "content.update", token: "0190aaaa-0000-7000-8000-000000000001" }),
+      madeBy("r3", { kind: "operator", front: "cli", tool: "content.create", token: null }),
+      madeBy("r2", { kind: "unattended", front: null, tool: null, token: null }),
+      madeBy("r1", null),
+    ];
+    renderPage(ContentRevisions, { entity: summary(), revisions: made });
+    expect(screen.getByRole("columnheader", { name: "Made by" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "An account, through agent, with the tool content.update, with the API token 0190aaaa-0000-7000-8000-000000000001",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("The command line's operator, through cli, with the tool content.create")).toBeInTheDocument();
+    expect(screen.getByText("An account, with no one present")).toBeInTheDocument();
+    expect(screen.getByText("Not recorded (an earlier version)")).toBeInTheDocument();
+  });
+
+  it("names every kind of maker", () => {
+    const kinds = ["system", "plugin", "visitor", "self_service"] as const;
+    renderPage(ContentRevisions, {
+      entity: summary(),
+      revisions: kinds.map((kind, at) => madeBy(`k${at}`, { kind, front: null, tool: null, token: null })),
+    });
+    for (const text of ["The system", "A plugin", "A visitor", "A self-service link"]) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
   });
 });
 

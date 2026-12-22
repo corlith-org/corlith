@@ -1489,6 +1489,21 @@ impl MediaService {
                 "removed temporary files of writes that did not complete"
             );
         }
+        // Originals a look after a stopped deletion found missing (thirty-ninth review AF8): on
+        // the health endpoint and the status page until their files go.
+        let (_, lost) = self.files().lost_originals(0).await?;
+        if lost == 0 {
+            ctx.warnings.clear(crate::warnings::FILE_ORIGINALS_LOST);
+        } else {
+            ctx.warnings.note(
+                crate::warnings::FILE_ORIGINALS_LOST,
+                &format!(
+                    "{lost} uploaded file(s) are missing their stored bytes: a deletion the \
+                     removal job stopped while it ran may have landed on them late (see `corlith \
+                     db check-file-uses` and the log)"
+                ),
+            );
+        }
         let (_, stuck) = self.files().stuck_removals(REMOVAL_STUCK_AFTER, 0).await?;
         if stuck == 0 {
             ctx.warnings.clear(crate::warnings::FILE_REMOVALS_STUCK);

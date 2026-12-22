@@ -432,6 +432,57 @@ struct DbEntityTransaction {
 }
 
 impl DbEntityTransaction {
+    /// The insert of `entity`'s revision made with `meta` from `parent`, chained after the
+    /// item's chain head (`crate::chain`): the revision with the highest place in the chain,
+    /// read here, after the item's row was written in this transaction — the row's lock orders
+    /// the saves of one item, so no two revisions follow the same one —; its place the next, and
+    /// its time the database's. The head is found by its place in the chain, never by its id,
+    /// which is the writing instance's clock (forty-second review AI4). An item whose revisions
+    /// have no place yet (written before places existed) continues from its newest one by id.
+    async fn revision(
+        &mut self,
+        entity: &Entity,
+        meta: &RevisionMeta,
+        parent: Option<Uuid>,
+    ) -> Result<corlith_db::sea_query::InsertStatement> {
+        let head: Option<(i64, Option<String>)> = self
+            .tx
+            .fetch_optional(
+                &Query::select()
+                    .columns(["seq", "hash"])
+                    .from("entity_revisions")
+                    .and_where(Expr::col("entity_id").eq(entity.id))
+                    .and_where(Expr::col("seq").is_not_null())
+                    .order_by("seq", Order::Desc)
+                    .limit(1)
+                    .to_owned(),
+            )
+            .await?;
+        let (seq, previous) = match head {
+            Some((seq, hash)) => (seq + 1, hash),
+            None => {
+                let newest: Option<(Option<String>,)> = self
+                    .tx
+                    .fetch_optional(
+                        &Query::select()
+                            .column("hash")
+                            .from("entity_revisions")
+                            .and_where(Expr::col("entity_id").eq(entity.id))
+                            .order_by("id", Order::Desc)
+                            .limit(1)
+                            .to_owned(),
+                    )
+                    .await?;
+                (1, newest.and_then(|(hash,)| hash))
+            }
+        };
+        let (recorded_at,): (corlith_db::Timestamp,) = self
+            .tx
+            .fetch_one(&corlith_db::database_clock(self.tx.dialect())?)
+            .await?;
+        entity::insert_revision(entity, meta, parent, recorded_at, previous.as_deref(), seq)
+    }
+
     /// Replace the rows of `source_id` in reference index `table`.
     async fn replace_in(
         &mut self,
@@ -523,9 +574,8 @@ impl EntityTransaction for DbEntityTransaction {
         references: &[IndexedReference],
     ) -> Result<()> {
         self.tx.execute(&entity::insert(entity)?).await?;
-        self.tx
-            .execute(&entity::insert_revision(entity, meta, None)?)
-            .await?;
+        let insert = self.revision(entity, meta, None).await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
@@ -551,13 +601,8 @@ impl EntityTransaction for DbEntityTransaction {
         if written == 0 {
             return Ok(false);
         }
-        self.tx
-            .execute(&entity::insert_revision(
-                entity,
-                meta,
-                Some(expected_revision),
-            )?)
-            .await?;
+        let insert = self.revision(entity, meta, Some(expected_revision)).await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
@@ -582,9 +627,8 @@ impl EntityTransaction for DbEntityTransaction {
         if written == 0 {
             return Ok(false);
         }
-        self.tx
-            .execute(&entity::insert_revision(entity, meta, Some(pending))?)
-            .await?;
+        let insert = self.revision(entity, meta, Some(pending)).await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
@@ -623,13 +667,14 @@ impl EntityTransaction for DbEntityTransaction {
         if written == 0 {
             return Ok(false);
         }
-        self.tx
-            .execute(&entity::insert_revision(
+        let insert = self
+            .revision(
                 revision,
                 meta,
                 Some(expected_pending.unwrap_or(expected_revision)),
-            )?)
+            )
             .await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: revision.id,
             revision_id: revision.revision_id,

@@ -128,25 +128,44 @@ const IDEMPOTENCY: Table = Table::new(IDEMPOTENCY_TABLE)
     ]);
 
 /// The web API's schema (applied by the kernel's `api` module).
-pub const SCHEMA: &[Migration] = &[Migration::new(
-    crate::api::API_MODULE,
-    "0001_create_api_tokens",
-    &[
-        Step::CreateTable(TOKENS),
-        Step::CreateIndex(Index::new(
-            "api_tokens_user_idx",
-            TOKENS_TABLE,
-            &["user_id"],
-        )),
-        Step::CreateTable(USE),
-        Step::CreateTable(IDEMPOTENCY),
-        Step::CreateIndex(Index::new(
-            "api_idempotency_created_idx",
-            IDEMPOTENCY_TABLE,
-            &["created_at"],
-        )),
-    ],
-)];
+pub const SCHEMA: &[Migration] = &[
+    Migration::new(
+        crate::api::API_MODULE,
+        "0001_create_api_tokens",
+        &[
+            Step::CreateTable(TOKENS),
+            Step::CreateIndex(Index::new(
+                "api_tokens_user_idx",
+                TOKENS_TABLE,
+                &["user_id"],
+            )),
+            Step::CreateTable(USE),
+            Step::CreateTable(IDEMPOTENCY),
+            Step::CreateIndex(Index::new(
+                "api_idempotency_created_idx",
+                IDEMPOTENCY_TABLE,
+                &["created_at"],
+            )),
+        ],
+    ),
+    // Thirty-ninth review AF7: the token whose request made a token (null: made by an account
+    // or the operator), so a token a token made is revoked with it.
+    Migration::new(
+        crate::api::API_MODULE,
+        "0002_token_parent",
+        &[
+            Step::AddColumn {
+                table: TOKENS_TABLE,
+                column: Column::new("parent_id", Type::Uuid).nullable(),
+            },
+            Step::CreateIndex(Index::new(
+                "api_tokens_parent_idx",
+                TOKENS_TABLE,
+                &["parent_id"],
+            )),
+        ],
+    ),
+];
 
 /// Key/value namespace and key of the site's token digest key.
 pub(crate) const KEY_NAMESPACE: &str = "api";
@@ -327,6 +346,43 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
         }
     };
     let db = lock.db();
+    // A token made by a request that came with a token is that token's child (thirty-ninth
+    // review AF7): it expires no later than its parent and is revoked with it, so a token
+    // cannot outlive — by a successor of its own making — the revocation or expiry of the one
+    // that made it.
+    //
+    // Parentage follows the narrowing (forty-first review AH9): an actor narrowed to less than
+    // its account acts for a credential, and what it mints descends from that credential. One
+    // narrowed with no token in its origin (a detached actor, a later delegated one) has nothing
+    // to descend from, so it mints nothing — never an unparented token that outlives whatever
+    // narrowed it.
+    let parent = match actor.origin().token {
+        None if actor.is_narrowed() => {
+            return Err(Error::access_denied(said(no_authority())));
+        }
+        Some(parent) => {
+            let found: Option<(Timestamp, Option<Timestamp>)> = db
+                .fetch_optional(
+                    &Query::select()
+                        .columns(["expires_at", "revoked_at"])
+                        .from(TOKENS_TABLE)
+                        .and_where(Expr::col("id").eq(parent))
+                        .to_owned(),
+                )
+                .await?;
+            match found {
+                Some((expires, None)) if expires.as_datetime() > now => {
+                    Some((parent, expires.as_datetime()))
+                }
+                _ => return Err(Error::access_denied(said(no_authority()))),
+            }
+        }
+        None => None,
+    };
+    let expires_at = match parent {
+        Some((_, parent_expires)) => Ord::min(expires_at, parent_expires),
+        None => expires_at,
+    };
     let (active,): (i64,) = db
         .fetch_one(
             &Query::select()
@@ -366,6 +422,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
                 "created_by",
                 "created_at",
                 "expires_at",
+                "parent_id",
             ])
             .values([
                 id.into(),
@@ -378,6 +435,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
                 actor.user_id().into(),
                 created_at.into(),
                 expires.into(),
+                parent.map(|(parent, _)| parent).into(),
             ])
             .map_err(Error::internal)?
             .to_owned(),
@@ -404,6 +462,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
             "name": name,
             "scopes": scopes,
             "expires_at": expires_at,
+            "parent": parent.map(|(parent, _)| parent),
         }),
     )
     .await?;
@@ -466,21 +525,28 @@ pub async fn revoke(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<TokenRe
         .ok()
         .map(|user| user.username);
     let mut revoked = record(row, owner, None);
-    if revoked.revoked_at.is_some() {
+    let now = Timestamp::now();
+    let already = revoked.revoked_at.is_some();
+    if !already {
+        db.execute(
+            &Query::update()
+                .table(TOKENS_TABLE)
+                .value("revoked_at", now)
+                .value("revoked_by", actor.user_id())
+                .and_where(Expr::col("id").eq(id))
+                .and_where(Expr::col("revoked_at").is_null())
+                .to_owned(),
+        )
+        .await?;
+    }
+    // Every token it made, and theirs, go with it (thirty-ninth review AF7), each naming who
+    // revoked it — also when the token itself was revoked already (forty-first review AH9: a
+    // descendant left unrevoked, by rows restored from a backup, is swept all the same).
+    let descendants = revoke_descendants(&db, id, now, actor.user_id()).await?;
+    if already && descendants.is_empty() {
         lock.release().await?;
         return Ok(revoked);
     }
-    let now = Timestamp::now();
-    db.execute(
-        &Query::update()
-            .table(TOKENS_TABLE)
-            .value("revoked_at", now)
-            .value("revoked_by", actor.user_id())
-            .and_where(Expr::col("id").eq(id))
-            .and_where(Expr::col("revoked_at").is_null())
-            .to_owned(),
-    )
-    .await?;
     lock.record(
         actor,
         TOKEN_REVOKE,
@@ -490,12 +556,65 @@ pub async fn revoke(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<TokenRe
             "prefix": revoked.prefix,
             "owner": { "id": owner_id, "username": revoked.owner },
             "name": revoked.name,
+            "with": descendants,
         }),
     )
     .await?;
     lock.release().await?;
-    revoked.revoked_at = Some(now.as_datetime());
+    if !already {
+        revoked.revoked_at = Some(now.as_datetime());
+    }
     Ok(revoked)
+}
+
+/// Revoke, at `now` and by account `by`, every token not revoked yet below token `id` in its tree
+/// — whatever the state of the tokens between: their ids. In the caller's transaction, under the
+/// gate's lock.
+async fn revoke_descendants(
+    db: &Db,
+    id: Uuid,
+    now: Timestamp,
+    by: Option<Uuid>,
+) -> Result<Vec<Uuid>> {
+    // The whole tree, whatever each entry's state (forty-second review AI10: a descendant
+    // restored unrevoked under a revoked one is swept too), each entry once — a cycle written by
+    // hand ends too.
+    let mut seen = std::collections::BTreeSet::from([id]);
+    let mut unrevoked = Vec::new();
+    let mut parents = vec![id];
+    while !parents.is_empty() {
+        let children: Vec<(Uuid, Option<Timestamp>)> = db
+            .fetch_all(
+                &Query::select()
+                    .columns(["id", "revoked_at"])
+                    .from(TOKENS_TABLE)
+                    .and_where(Expr::col("parent_id").is_in(parents.clone()))
+                    .to_owned(),
+            )
+            .await?;
+        parents = Vec::new();
+        for (child, revoked_at) in children {
+            if seen.insert(child) {
+                parents.push(child);
+                if revoked_at.is_none() {
+                    unrevoked.push(child);
+                }
+            }
+        }
+    }
+    for chunk in unrevoked.chunks(500) {
+        db.execute(
+            &Query::update()
+                .table(TOKENS_TABLE)
+                .value("revoked_at", now)
+                .value("revoked_by", by)
+                .and_where(Expr::col("id").is_in(chunk.iter().copied()))
+                .and_where(Expr::col("revoked_at").is_null())
+                .to_owned(),
+        )
+        .await?;
+    }
+    Ok(unrevoked)
 }
 
 /// The stored token `presented` stands for, if it exists, its digest matches (compared in

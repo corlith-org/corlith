@@ -165,11 +165,87 @@ pub const SCHEMA: &[Migration] = &[
     EPOCH,
     AUDIT_CREDENTIAL,
     AUDIT_FORM,
+    CONTENT_HEADS,
+    CONTENT_RECORDS,
+    ENTITY_KEYS,
 ];
 
-/// The form each audit record's hash was computed in (thirty-eighth review AE8), so a version
-/// that does not know a form says the record was written by a newer version instead of calling
-/// it changed. Records written before keep it empty and derive it from their columns.
+/// The stable keys of content items and terms, current and retired (`crate::keys`): unique
+/// within a type, never reused once retired.
+pub const ENTITY_KEYS_TABLE: Table = Table::new(crate::keys::KEYS_TABLE)
+    .columns(&[
+        Column::new("entity_type", Type::Text { max: Some(64) }),
+        Column::new("subtype", Type::Text { max: Some(64) }),
+        Column::new("key", Type::Text { max: Some(64) }),
+        Column::new("entity_id", Type::Uuid),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("retired_at", Type::Timestamp).nullable(),
+    ])
+    .primary_key(&["entity_type", "subtype", "key"]);
+
+/// Stable keys (`crate::keys`): a table of its own, so an existing site gains it without a change
+/// to any stored item.
+const ENTITY_KEYS: Migration = Migration::new(
+    SYSTEM,
+    "0010_entity_keys",
+    &[
+        Step::CreateTable(ENTITY_KEYS_TABLE),
+        Step::CreateIndex(Index::new(
+            "entity_keys_entity",
+            crate::keys::KEYS_TABLE,
+            &["entity_id"],
+        )),
+    ],
+);
+
+/// The content audit records written in the change's own transaction, waiting to be carried
+/// into the audit log (forty-second review AI3; `crate::revisions`): a destruction of revisions,
+/// a publication or an unpublication, with who made it (`summary.by`).
+pub const CONTENT_RECORDS_TABLE: Table = Table::new(crate::revisions::RECORDS_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("action", Type::Text { max: Some(64) }),
+        Column::new("item", Type::Uuid),
+        Column::new("summary", Type::Json),
+        Column::new("created_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"]);
+
+const CONTENT_RECORDS: Migration = Migration::new(
+    SYSTEM,
+    "0009_content_records",
+    &[
+        Step::CreateTable(CONTENT_RECORDS_TABLE),
+        Step::CreateIndex(Index::new(
+            "content_records_created",
+            crate::revisions::RECORDS_TABLE,
+            &["created_at"],
+        )),
+    ],
+);
+
+/// Every item's chain head, as each record `content.heads` took it (forty-second review AI1,
+/// AI7; `crate::revisions::anchor_heads`): what the content check compares the items with.
+pub const CONTENT_HEADS_TABLE: Table = Table::new(crate::revisions::HEADS_TABLE)
+    .columns(&[
+        Column::new("anchor_id", Type::Uuid),
+        Column::new("item", Type::Uuid),
+        Column::new("revision_id", Type::Uuid).nullable(),
+        Column::new("hash", Type::Text { max: Some(64) }).nullable(),
+        Column::new("unhashed", Type::BigInt),
+    ])
+    .primary_key(&["anchor_id", "item"]);
+
+const CONTENT_HEADS: Migration = Migration::new(
+    SYSTEM,
+    "0008_content_heads",
+    &[Step::CreateTable(CONTENT_HEADS_TABLE)],
+);
+
+/// The form each audit record's hash was computed in (thirty-eighth review AE8). A version that
+/// does not know a form fails verification at that record, saying it was changed or written by
+/// a newer version, and checks the records after it (thirty-ninth review AF2; fortieth review
+/// AG5). Records written before keep it empty and derive it from their columns.
 const AUDIT_FORM: Migration = Migration::new(
     SYSTEM,
     "0007_audit_form",
@@ -385,7 +461,39 @@ impl Module for SystemModule {
                 "kernel-system-permission-status-description"
             ))
             .restricted(),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::keys::SET_KEYS,
+                corlith_core::msg!("kernel-system-permission-set-keys"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-set-keys-description"
+            )),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::content_files::CONTENT_FILES,
+                corlith_core::msg!("kernel-system-permission-content-files"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-content-files-description"
+            ))
+            .restricted(),
         ]
+    }
+
+    /// The record of every item's chain head, daily (`crate::revisions::anchor_heads`).
+    fn register(&self, registrar: &mut crate::module::Registrar) {
+        use crate::jobs::{Job, JobError};
+        use crate::revisions::AnchorHeads;
+        registrar.job::<AnchorHeads, _, _>(|_, _, app| async move {
+            crate::revisions::anchor_heads(&app)
+                .await
+                .map(drop)
+                .map_err(JobError::retry)
+        });
+        if let Ok(every) = crate::jobs::Every::interval(crate::revisions::ANCHOR_PERIOD) {
+            registrar.schedule(AnchorHeads::TYPE, every, AnchorHeads::default());
+        }
     }
 
     /// Content items have public pages at `/content/<id>`.

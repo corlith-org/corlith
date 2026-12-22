@@ -62,6 +62,7 @@ async fn site_settings_are_cached_until_the_document_changes(db: Db) {
     ctx.save_site(SiteConfig {
         name: "Saved".into(),
         front_page_subtype: String::new(),
+        visitor_account_links: true,
     })
     .await
     .expect("saved");
@@ -109,6 +110,7 @@ async fn saved_site_settings_reach_another_instance(db: Db) {
         .save_site(SiteConfig {
             name: "From one".into(),
             front_page_subtype: String::new(),
+            visitor_account_links: true,
         })
         .await
         .expect("saved");
@@ -119,6 +121,7 @@ async fn saved_site_settings_reach_another_instance(db: Db) {
         .save_site(SiteConfig {
             name: String::new(),
             front_page_subtype: String::new(),
+            visitor_account_links: true,
         })
         .await
         .expect_err("refused");
@@ -410,6 +413,7 @@ async fn the_instance_that_changes_something_forgets_it_at_once(db: Db) {
     ctx.save_site(SiteConfig {
         name: "Saved".into(),
         front_page_subtype: String::new(),
+        visitor_account_links: true,
     })
     .await
     .expect("saved");

@@ -134,3 +134,22 @@ Fix at the invariant: the session bearer is set only by a constructor that takes
 **Go** for adding this tree to the main branch, with AG1 and AG2 carried as recorded open items.
 
 AF1, AF2 and AF3 are closed where they were reported, and the clock change weakens no limit. Neither Low finding gives an attacker something the unkeyed chain did not already allow, and in both the verification still fails. AG1 should be fixed before a fourth form is designed, since that is when it turns from latent to real; AG2 is a change of one sentence and should go with the next audit change. AG5 is two comment corrections.
+
+## Status of the findings after the fix pass
+
+Written, awaiting independent verification (2026-12-25). Mutations as in the thirty-ninth
+review's second table: one guard per build, SQLite.
+
+| Finding | Fix | Test | Mutation |
+|---|---|---|---|
+| AG1 | Forms never go back along the chain: each form has a generation (the first two 0, the third 1); a record in a form of an earlier generation than one before it is a break ("in an older form than record N before it"), whatever its hash. Records with no stored form count as the form they derive; an unknown form vouches for nothing and moves nothing | kernel `thirty_eighth_review.rs`: `ag1_a_record_after_a_third_form_record_in_an_older_form_is_a_break` (failed before: intact) for a first-form, a second-form and two formless records; `ag1_older_forms_before_the_first_third_form_record_still_verify` (the other direction; a testing hook restates a chain as older versions wrote it) | the generation check disabled: failed |
+| AG2 | The unknown-form report lists the ledger's unknown migrations and says the ledger is not protected against the same change, so it is consistent with a newer version and does not show one; it always ends by pointing to the last verified head and the head noted outside the database | `af2_an_unknown_form_is_a_break_and_the_records_after_it_are_still_checked`: the assertion that a forged ledger row makes the report say "verify the chain with that version" is replaced by one that it says neither that nor "as a newer version leaves them", and does say the four phrases above | — (wording) |
+| AG3 | `Origin`'s `bearer` and `stepped_up` are private to the gate's module; a session's origin is made only from the session itself (`Origin::of_session`, where the request's session is read: the admin's principal, the web API's caller, the two-step sign-in), a token's from the token found (`Origin::of_token`), one with neither by `Origin::unstated`; an unattended origin only by `Actor::unattended`; tests use `Origin::testing` (`testing` feature) | compile-time: code outside the gate's module that states `Bearer::Session` in an origin does not compile; every test that built origins now goes through the constructor | — (a type property) |
+| AG4 | Not acted on (no change asked beyond the carried release gate) | — | — |
+| AG5 | The `AUDIT_FORM` comment and the testing hook's error corrected | — | — |
+
+Runs after the last change of this pass: `cargo fmt --all --check` and `cargo clippy --workspace
+--all-targets --all-features -- -D warnings` clean; the complete suites of corlith-tools,
+corlith-entity, corlith-media, corlith-kernel, corlith-admin, corlith-cli and corlith-api on
+SQLite, PostgreSQL, MySQL and MariaDB: 1,616 passed, 0 failed, 0 ignored on each. Not run:
+Playwright, fuzz targets, workflows, the other crates' suites (not touched).

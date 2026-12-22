@@ -15,7 +15,8 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Every suite, a release build and the browser tests, then every suite again for coverage.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Stable: at least the workspace's rust-version (1.97, Cargo.toml).
@@ -43,7 +44,7 @@ jobs:
   # Locally: `cargo xtask test-db` runs all four in turn (compiled once).
   db:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -77,14 +78,27 @@ jobs:
         with:
           key: hostile-images
       - run: cargo test -p corlith-media --test hostile_images --test review4 --no-run
+      # cargo by its full path: systemd-run looks the program up on its own PATH, which under
+      # sudo has no ~/.cargo/bin, before --setenv applies. A failure is also an annotation:
+      # those can be read without signing in, the log cannot.
       - name: Hostile images under a memory cgroup
-        run: >-
-          sudo systemd-run --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0
-          --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD"
-          --setenv=PATH="$PATH" --setenv=HOME="$HOME"
-          --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          cargo test -p corlith-media --test hostile_images --test review4
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/hostile-images.log"
+          if sudo systemd-run --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+            --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
+            --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+            --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            "$(command -v cargo)" test -p corlith-media --test hostile_images --test review4 \
+            2>&1 | tee "$log"
+          then
+            exit 0
+          fi
+          found="$({ grep -aE '^test .* FAILED$|^error|^Failed|signal: ' "$log" || true; } | tail -n 20 |
+            sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          echo "::error title=Hostile images under a memory cgroup::$found"
+          exit 1
 
   # The browser end-to-end suite against the single-container SQLite install
   # (compose.e2e.sqlite.yaml: no database service, the data on a volume). The `ci` job runs

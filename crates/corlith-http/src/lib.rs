@@ -8,7 +8,8 @@
 //!
 //! 1. [`security`]: request id, body limit, security headers, CSP nonce;
 //! 2. [`access_log`]: one log line per request;
-//! 3. the session layer ([`session::layer`]);
+//! 3. the session layer ([`session::layer`]) and the cookies set with it
+//!    ([`csrf::with_sessions`]);
 //! 4. [`inertia::middleware`]: version check, redirects, `Vary`, error rendering;
 //! 5. [`csrf::middleware`].
 
@@ -57,9 +58,8 @@ where
         base_url: inertia.base_url.clone(),
     });
     let router = router
-        .layer(from_fn_with_state(csrf, csrf::middleware))
-        .layer(from_fn_with_state(inertia, inertia::middleware))
-        .layer(sessions)
-        .layer(access_log::layer());
+        .layer(from_fn_with_state(Arc::clone(&csrf), csrf::middleware))
+        .layer(from_fn_with_state(inertia, inertia::middleware));
+    let router = csrf::with_sessions(router, sessions, csrf).layer(access_log::layer());
     security::apply(router, security)
 }

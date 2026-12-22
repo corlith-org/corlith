@@ -364,12 +364,18 @@ fn every_configuration_writer_moves_the_decision_epoch() {
                     stack.push(path);
                     continue;
                 }
+                // The tools' scans are a test module of their own: they name writers to look
+                // for them, and write nothing.
+                if path.ends_with(Path::new("tools").join("scan.rs")) {
+                    continue;
+                }
                 let source = std::fs::read_to_string(&path).expect("source");
                 let writes = source.lines().any(|line| {
                     let code = line.split("//").next().unwrap_or_default();
                     code.contains("config.set(")
                         || code.contains("config.delete(")
                         || code.contains("import_from_dir")
+                        || code.contains("import_values")
                         || code.contains("config.on(")
                 });
                 if writes {

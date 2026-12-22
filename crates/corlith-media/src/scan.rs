@@ -91,9 +91,13 @@ pub(crate) async fn run(
     });
     // Every handler sees the same subject and answers for itself: none sees, and so none
     // can overwrite, another's verdict. Any refusal wins; any failure refuses.
-    let outcomes = hooks.dispatch(HOOK_SCAN, &payload).await;
+    // The bus's own check (forty-fourth review AK1): a closed bus — also one closed after the
+    // handlers were seen — answers an error, never "no verdict".
+    let Ok(outcomes) = hooks.dispatch_checked(HOOK_SCAN, &payload).await else {
+        return Err(refused("the scanner is unavailable"));
+    };
     if outcomes.is_empty() {
-        // The handlers went away (the bus closed) after we saw them.
+        // Removed (a plugin disabled) after they were seen: no scanner answered.
         return Err(refused("the scanner is unavailable"));
     }
     let mut refusal = None;

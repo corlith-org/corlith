@@ -313,6 +313,7 @@ async fn render_error(
 
     let props = Props::new()
         .value("status", report.status.as_u16())
+        .value("code", report.code)
         .value("message", &report.message);
     match render(
         config,

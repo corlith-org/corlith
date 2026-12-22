@@ -6,7 +6,31 @@ import { PageHeader } from "../../../components/PageHeader";
 import { useMessages, useT } from "../../../hooks/useMessages";
 import { formatDateTime } from "../../../lib/format";
 import { contentUrl } from "../../../lib/routes";
-import type { ContentRevisionsProps, Revision } from "../../../types/contract";
+import type { ContentRevisionsProps, Revision, RevisionBy } from "../../../types/contract";
+
+/** Every kind of maker, by its message. */
+const KINDS: Record<RevisionBy["kind"], string> = {
+  operator: "admin-content-by-operator",
+  account: "admin-content-by-account",
+  unattended: "admin-content-by-unattended",
+  system: "admin-content-by-system",
+  plugin: "admin-content-by-plugin",
+  visitor: "admin-content-by-visitor",
+  self_service: "admin-content-by-self-service",
+};
+
+/** How a revision was made, in words: who, through which front, with which tool and token. */
+function MadeBy({ by }: { by: RevisionBy | null | undefined }) {
+  const t = useT();
+  if (by == null) {
+    return <>{t("admin-content-by-unrecorded")}</>;
+  }
+  const parts = [t(KINDS[by.kind])];
+  if (by.front != null) parts.push(t("admin-content-by-front", { front: by.front }));
+  if (by.tool != null) parts.push(t("admin-content-by-tool", { tool: by.tool }));
+  if (by.token != null) parts.push(t("admin-content-by-token", { token: by.token }));
+  return <>{parts.join(", ")}</>;
+}
 
 export default function ContentRevisions({ entity, revisions }: ContentRevisionsProps) {
   const t = useT();
@@ -26,6 +50,7 @@ export default function ContentRevisions({ entity, revisions }: ContentRevisions
           { key: "created", header: t("admin-content-saved"), rowHeader: true, render: (row) => <Time value={row.created_at} /> },
           { key: "title", header: t("common-title"), render: (row) => row.title },
           { key: "author", header: t("admin-content-author"), render: (row) => row.author ?? "—" },
+          { key: "by", header: t("admin-content-made-by"), render: (row) => <MadeBy by={row.by} /> },
           ...(revisions.some((row) => row.stage != null || row.pending === true)
             ? [
                 {

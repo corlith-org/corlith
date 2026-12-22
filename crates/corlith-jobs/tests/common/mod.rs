@@ -80,6 +80,20 @@ impl Job for Secretive {
 #[derive(Debug, Clone, Default)]
 pub struct Log {
     pub runs: Arc<Mutex<Vec<(u32, u32)>>>,
+    /// The `n` of every run whose handler has stopped (returned, or been dropped).
+    pub stopped: Arc<Mutex<Vec<u32>>>,
+}
+
+/// Pushes its run's `n` to [`Log::stopped`] when the handler stops, however it stops.
+struct Stopping(Arc<Mutex<Vec<u32>>>, u32);
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(self.1);
+    }
 }
 
 impl Log {
@@ -101,6 +115,7 @@ pub async fn run_task(log: Log, task: Task, mut ctx: JobContext) -> Result<(), J
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push((task.n, ctx.attempt()));
+    let _stopping = Stopping(Arc::clone(&log.stopped), task.n);
     match task.action {
         Action::Succeed => Ok(()),
         Action::Retry => Err(JobError::retry(format!(

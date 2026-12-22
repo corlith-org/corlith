@@ -189,6 +189,7 @@ impl KernelHost {
 
     fn meta(plugin: &Identifier) -> RevisionMeta {
         RevisionMeta::new(None, format!("Saved by plugin {plugin}"))
+            .by(crate::governance::Actor::plugin(plugin.clone()).attribution())
     }
 
     /// The entity `id` of `entity_type`, or `None` (also for malformed ids): for display
@@ -418,12 +419,14 @@ impl Host for KernelHost {
             .find(entity_type, id, false)
             .await?
             .ok_or_else(|| Error::not_found(format!("{entity_type} entity {id}")))?;
-        crate::paths::as_plugin(
+        let delete = crate::paths::as_plugin(
             plugin,
             self.entities
                 .delete_with_context(entity.id, crate::access::plugin_context(plugin)),
-        )
-        .await
+        );
+        // What the deletion destroyed is recorded as the plugin's ([`crate::revisions`]), with
+        // or without the access layer (forty-second review AI2).
+        crate::revisions::recording(&crate::governance::Actor::plugin(plugin.clone()), delete).await
     }
 
     async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {

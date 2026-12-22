@@ -328,10 +328,69 @@ pub(crate) async fn filter_veto(
     Ok(value)
 }
 
-/// Notify every handler of every hook in `names`; failures are logged by the bus.
+/// Notify every handler of every hook in `names`; failures are logged by the bus. On a closed
+/// bus (its application gone) the notification reaches no one and is lost — what a handler
+/// would have done after the change (a cache invalidated, the search index queued, an address
+/// generated, a plugin told) is not done — so each lost one is logged as an error, naming the
+/// hook (forty-fourth review AK2).
 pub(crate) async fn notify(bus: &HookBus, names: &[String], payload: &Value) {
     for name in names {
-        bus.dispatch(name, payload).await;
+        if bus.dispatch_checked(name, payload).await.is_err() {
+            LOST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tracing::error!(
+                hook = %name,
+                id = %payload.get("id").unwrap_or(&serde_json::Value::Null),
+                "a change was committed after its application's hooks closed: this notification is lost"
+            );
+        }
+    }
+}
+
+/// How many notifications this process has lost: dispatched on a closed bus, or cut short
+/// because the task saving was cancelled between its commit and its last notification.
+static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many after-commit notifications this process has lost (each is also logged as an
+/// error): what a handler would have done after the change was not done.
+pub fn lost_notifications() -> u64 {
+    LOST.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The after-commit notifications of one committed change while they are sent: dropped before
+/// [`done`](Self::done) — the saving task was cancelled (a job's handler aborted, a request
+/// dropped) after its commit — it logs that they are lost and counts them (forty-fifth review
+/// AL11), as a closed bus's lost ones are.
+pub(crate) struct Notifying {
+    what: &'static str,
+    id: String,
+    done: bool,
+}
+
+impl Notifying {
+    pub(crate) fn new(what: &'static str, id: impl std::fmt::Display) -> Self {
+        Self {
+            what,
+            id: id.to_string(),
+            done: false,
+        }
+    }
+
+    /// Every notification was sent.
+    pub(crate) fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Notifying {
+    fn drop(&mut self) {
+        if !self.done {
+            LOST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tracing::error!(
+                id = %self.id,
+                change = self.what,
+                "a change was committed but its task was cancelled before every after-commit notification was sent: the rest are lost"
+            );
+        }
     }
 }
 
@@ -342,14 +401,13 @@ pub(crate) async fn collect(
     names: &[String],
     payload: &Value,
 ) -> Result<Vec<Value>> {
-    // A closed bus has lost its handlers: collecting nothing would let a restricted
-    // query through, so it fails closed instead.
-    if bus.is_closed() {
-        return Err(Error::internal(corlith_core::hooks::BUS_CLOSED));
-    }
+    // A closed bus has lost its handlers: collecting nothing would let a restricted query or
+    // an unvalidated save through, so it fails closed instead — checked for each scope after
+    // its handlers were copied, so a bus closing between two scopes is caught too (forty-fifth
+    // review AL9).
     let mut replies = Vec::new();
     for name in names {
-        for outcome in bus.dispatch(name, payload).await {
+        for outcome in bus.dispatch_checked(name, payload).await? {
             replies.push(outcome.result?);
         }
     }

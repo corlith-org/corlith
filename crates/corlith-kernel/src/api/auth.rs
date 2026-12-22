@@ -136,13 +136,7 @@ pub(crate) async fn authenticate(
                 scopes: found.scopes,
                 expires_at: found.expires_at,
             },
-            origin: Origin {
-                ip,
-                session: None,
-                stepped_up: false,
-                bearer: crate::governance::Bearer::Token,
-                token: Some(found.id),
-            },
+            origin: Origin::of_token(ip, found.id),
         };
         return Ok((request, caller));
     }
@@ -172,19 +166,10 @@ pub(crate) async fn authenticate(
             return Err(ApiError::new(Code::CsrfFailed));
         }
     }
-    let origin = Origin {
-        ip,
-        session: session
-            .as_ref()
-            .and_then(Session::id)
-            .map(|id| Origin::session_digest(&id.to_string())),
-        stepped_up: false,
-        bearer: if session.is_some() {
-            crate::governance::Bearer::Session
-        } else {
-            crate::governance::Bearer::Unstated
-        },
-        token: None,
+    // The web API never carries a session's step-up (ARCHITECTURE "Tools").
+    let origin = match &session {
+        Some(session) => Origin::of_session(session, ip, false),
+        None => Origin::unstated(ip),
     };
     Ok((
         Request::from_parts(parts, body),

@@ -102,7 +102,7 @@ use corlith_core::{
 };
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Db, Scope};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -1175,6 +1175,10 @@ pub enum Source {
     Api,
     /// The agent interface (`/api/v1/agent`): a tool called by an agent.
     Agent,
+    /// Work no request carried, for an account: a task spawned from a request, an event handled
+    /// after the change that caused it (thirty-ninth review AF5). The record says no request's
+    /// actor was known.
+    Unattended,
 }
 
 impl Source {
@@ -1188,11 +1192,17 @@ impl Source {
             Self::Plugin => "plugin",
             Self::Api => "api",
             Self::Agent => "agent",
+            Self::Unattended => "unattended",
         }
     }
 
     /// Every source, for filters.
-    pub const ALL: [Self; 8] = [
+    /// The source named `name` ([`as_str`](Self::as_str)), if there is one.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.as_str() == name)
+    }
+
+    pub const ALL: [Self; 9] = [
         Self::Admin,
         Self::Cli,
         Self::Import,
@@ -1201,6 +1211,7 @@ impl Source {
         Self::Plugin,
         Self::Api,
         Self::Agent,
+        Self::Unattended,
     ];
 }
 
@@ -1239,6 +1250,12 @@ pub enum Bearer {
 }
 
 /// Where a request-path change came from, as the audit log records it.
+///
+/// How the account is present ([`bearer`](Self::bearer)) and whether it stepped up are not
+/// fields anyone may state (fortieth review AG3): a session's origin is made from the session
+/// itself ([`of_session`](Self::of_session)), where the request's session is read; a token's from
+/// the token found ([`of_token`](Self::of_token)); an unattended one only by
+/// [`Actor::unattended`]; a step-up only from its proof ([`Actor::with_step_up`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Origin {
     /// The client address (behind the trusted proxies), when known.
@@ -1249,9 +1266,9 @@ pub struct Origin {
     /// authenticator) within [`crate::principal::STEP_UP_WINDOW`], or this request did
     /// ([`Actor::with_step_up`]). Privileged changes through a session need it
     /// ([`require_step_up`]; sixteenth review G4).
-    pub stepped_up: bool,
+    stepped_up: bool,
     /// How the acting account is present.
-    pub bearer: Bearer,
+    bearer: Bearer,
     /// The API token the request was made with, by its id — never its secret — so two
     /// tokens of one account are told apart in the audit log (thirty-seventh review AD6).
     pub token: Option<Uuid>,
@@ -1262,6 +1279,85 @@ impl Origin {
     pub fn session_digest(session_id: &str) -> String {
         use sha2::{Digest, Sha256};
         hex::encode(&Sha256::digest(session_id.as_bytes())[..8])
+    }
+
+    /// The origin of a request made through browser session `session` from `ip`: its digest,
+    /// and whether its account stepped up within the window (read from the session by the
+    /// caller). The one way to state [`Bearer::Session`].
+    pub(crate) fn of_session(
+        session: &corlith_http::session::Session,
+        ip: Option<String>,
+        stepped_up: bool,
+    ) -> Self {
+        Self {
+            ip,
+            session: session.id().map(|id| Self::session_digest(&id.to_string())),
+            stepped_up,
+            bearer: Bearer::Session,
+            token: None,
+        }
+    }
+
+    /// The origin of a request made with API token `token` from `ip` (it never steps up).
+    pub(crate) fn of_token(ip: Option<String>, token: Uuid) -> Self {
+        Self {
+            ip,
+            session: None,
+            stepped_up: false,
+            bearer: Bearer::Token,
+            token: Some(token),
+        }
+    }
+
+    /// The origin of a request from `ip` that carries neither a session nor a token: it states
+    /// nothing, and is held to a session's rule that has not stepped up.
+    pub(crate) fn unstated(ip: Option<String>) -> Self {
+        Self {
+            ip,
+            ..Self::default()
+        }
+    }
+
+    /// How the acting account is present.
+    pub fn bearer(&self) -> Bearer {
+        self.bearer
+    }
+
+    /// Whether the session's account stepped up within the window, or this request did.
+    pub fn stepped_up(&self) -> bool {
+        self.stepped_up
+    }
+
+    /// The same origin, from client address `ip`.
+    #[must_use]
+    pub fn with_ip(mut self, ip: impl Into<String>) -> Self {
+        self.ip = Some(ip.into());
+        self
+    }
+
+    /// The same origin, naming session digest `session`.
+    #[must_use]
+    pub fn with_session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
+
+    /// The same origin, naming API token `token`.
+    #[must_use]
+    pub fn with_token(mut self, token: Uuid) -> Self {
+        self.token = Some(token);
+        self
+    }
+
+    /// An origin stating `bearer`, stepped up or not (`testing` feature only): tests that
+    /// stand for each kind of caller.
+    #[cfg(feature = "testing")]
+    pub fn testing(bearer: Bearer, stepped_up: bool) -> Self {
+        Self {
+            stepped_up,
+            bearer,
+            ..Self::default()
+        }
     }
 }
 
@@ -1282,11 +1378,97 @@ pub struct Actor {
     /// What this actor is bound to do ([`bound_to`](Self::bound_to)): a tool's body that does
     /// not declare it changes authority, or that only reads.
     bound: Bound,
-    /// The acting account gave its password in this request, to the gate or to the page that
-    /// called it ([`with_password`](Self::with_password)): what a session's change of
-    /// credentials needs when it has not stepped up (thirty-eighth review AE5). Set only from
-    /// the proof [`crate::step_up::confirm_password`] makes.
-    password_now: bool,
+    /// The proof that the acting account gave its password in this request, to the gate or to
+    /// the page that called it ([`with_password`](Self::with_password)): what a session's change
+    /// of credentials needs when it has not stepped up (thirty-eighth review AE5). Only the proof
+    /// [`crate::step_up::confirm_password`] makes, for this actor's own account; shared by the
+    /// actor's copies and used up by the gate that accepts it (thirty-ninth review AF4).
+    password: PasswordSlot,
+    /// The witness of one tool call that a password proof admitted ([`Actor::witnessed`];
+    /// forty-first review AH5): what the gate accepts in place of the proof for that call's
+    /// plan — which only looks — and its commit, which uses it up.
+    witness: CallWitness,
+    /// The tool this actor acts for, when it is a tool's half ([`for_tool`](Self::for_tool)):
+    /// recorded on the revisions it makes.
+    tool: Option<&'static str>,
+}
+
+/// The witness that a password proof admitted one tool call ([`Actor::witnessed`]): shared by
+/// the copies the call's two halves are made from; used once the commit used it; good until the
+/// moment of the kernel's monotonic clock it holds — the proof's lifetime from when the call was
+/// admitted (forty-second review AI5), never longer.
+#[derive(Clone, Default)]
+struct CallWitness(Option<Arc<Witness>>);
+
+#[derive(Debug)]
+struct Witness {
+    used: std::sync::atomic::AtomicBool,
+    until: std::time::Duration,
+}
+
+impl PartialEq for CallWitness {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for CallWitness {}
+
+impl fmt::Debug for CallWitness {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "witnessed"
+        } else {
+            "none"
+        })
+    }
+}
+
+/// Where an actor keeps the proof of its password ([`Actor::with_password`]): one slot shared by
+/// the actor's copies, so the proof, used up by the gate that accepts it, is used once.
+#[derive(Clone, Default)]
+struct PasswordSlot(Option<Arc<std::sync::Mutex<Option<crate::step_up::PasswordConfirmed>>>>);
+
+impl PasswordSlot {
+    /// Whether a proof is in the slot, unused (nothing is taken).
+    fn holds(&self) -> bool {
+        self.0.as_ref().is_some_and(|slot| {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        })
+    }
+
+    /// The proof, taken out: `None` if there was none or it was used.
+    fn take(&self) -> Option<crate::step_up::PasswordConfirmed> {
+        self.0.as_ref().and_then(|slot| {
+            slot.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        })
+    }
+}
+
+impl PartialEq for PasswordSlot {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for PasswordSlot {}
+
+impl fmt::Debug for PasswordSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() { "given" } else { "none" })
+    }
 }
 
 /// What an actor may not do because of what it acts for (a tool's definition): checked by the
@@ -1313,7 +1495,9 @@ impl Actor {
             front: None,
             ceiling: None,
             bound: Bound::default(),
-            password_now: false,
+            password: PasswordSlot::default(),
+            witness: CallWitness::default(),
+            tool: None,
         }
     }
 
@@ -1339,13 +1523,26 @@ impl Actor {
         origin: Origin,
         source: Source,
     ) -> Self {
-        let token = origin.bearer == Bearer::Token;
+        let token = origin.bearer() == Bearer::Token;
         let actor = Self::principal(principal).via(source).from_origin(origin);
         if token {
             actor.within(&principal.permissions)
         } else {
             actor
         }
+    }
+
+    /// Account `id`'s actor for work no request carries — a task spawned from one, an event
+    /// handled after the change that caused it — when no actor was handed to it (thirty-ninth
+    /// review AF5): recorded with the source [`Source::Unattended`], so the audit log shows that
+    /// no request's actor was known; held to `permissions` (what the principal it acts for
+    /// holds: a token's scope included); and bound never to change authority, so every step-up
+    /// gate refuses it. It records what happened; it is never the account's whole authority.
+    pub(crate) fn detached(id: Uuid, permissions: &BTreeSet<String>) -> Self {
+        Self::unattended(id)
+            .via(Source::Unattended)
+            .within(permissions)
+            .bound_to(false, true)
     }
 
     /// The request's principal, with no origin (anonymous visitors have no authority). A request
@@ -1361,7 +1558,9 @@ impl Actor {
                 front: None,
                 ceiling: None,
                 bound: Bound::default(),
-                password_now: false,
+                password: PasswordSlot::default(),
+                witness: CallWitness::default(),
+                tool: None,
             },
         }
     }
@@ -1388,7 +1587,9 @@ impl Actor {
             front: None,
             ceiling: None,
             bound: Bound::default(),
-            password_now: false,
+            password: PasswordSlot::default(),
+            witness: CallWitness::default(),
+            tool: None,
         }
     }
 
@@ -1409,7 +1610,9 @@ impl Actor {
             front: None,
             ceiling: None,
             bound: Bound::default(),
-            password_now: false,
+            password: PasswordSlot::default(),
+            witness: CallWitness::default(),
+            tool: None,
         }
     }
 
@@ -1422,7 +1625,9 @@ impl Actor {
             front: None,
             ceiling: None,
             bound: Bound::default(),
-            password_now: false,
+            password: PasswordSlot::default(),
+            witness: CallWitness::default(),
+            tool: None,
         }
     }
 
@@ -1435,7 +1640,9 @@ impl Actor {
             front: None,
             ceiling: None,
             bound: Bound::default(),
-            password_now: false,
+            password: PasswordSlot::default(),
+            witness: CallWitness::default(),
+            tool: None,
         }
     }
 
@@ -1462,16 +1669,59 @@ impl Actor {
     /// The same actor, its account having given its password in this request (`proof` is made
     /// only by [`crate::step_up::confirm_password`] when the password is right): what tells the
     /// gate that the page calling it took the password just now (thirty-eighth review AE5).
-    #[must_use]
-    pub fn with_password(mut self, _proof: crate::step_up::PasswordConfirmed) -> Self {
-        self.password_now = true;
-        self
+    /// Refused for a proof of another account's password (thirty-ninth review AF4): a session
+    /// shows the gate only its own account's password.
+    /// Refused too for an actor narrowed to less than its account (forty-first review AH5): a
+    /// token's scope is never given its owner's password, whoever calls this.
+    pub fn with_password(mut self, proof: crate::step_up::PasswordConfirmed) -> Result<Self> {
+        if self.is_narrowed() || self.user_id() != Some(proof.account()) {
+            return Err(Error::invalid(STEP_UP_FIELD, step_up_needed()));
+        }
+        self.password = PasswordSlot(Some(Arc::new(std::sync::Mutex::new(Some(proof)))));
+        Ok(self)
+    }
+
+    /// Whether this actor carries a password proof not yet used (nothing is taken).
+    pub(crate) fn holds_password(&self) -> bool {
+        self.password.holds()
+    }
+
+    /// The same actor as the witness of one tool call that its password proof admitted
+    /// (forty-first review AH5; made only by [`two_step::admit_call`], once the gate accepted
+    /// the proof): no proof of its own any more, and a witness the call's two halves share. The
+    /// plan's actor (bound to reading) is admitted by it without using it; the commit's uses it
+    /// up, so nothing after the call — a second commit, another copy — is admitted by it.
+    fn witnessed(&self, now: std::time::Duration) -> Self {
+        Self {
+            password: PasswordSlot::default(),
+            witness: CallWitness(Some(Arc::new(Witness {
+                used: std::sync::atomic::AtomicBool::new(false),
+                until: now.saturating_add(crate::step_up::PROOF_LIFETIME),
+            }))),
+            ..self.clone()
+        }
     }
 
     /// Whether the acting account gave its password in this request
-    /// ([`with_password`](Self::with_password)).
-    pub(crate) fn gave_password(&self) -> bool {
-        self.password_now
+    /// ([`with_password`](Self::with_password)), its proof still good at `now` (a reading of the
+    /// kernel's monotonic clock). The proof is used up: asked again, the answer is no. Within a
+    /// tool call the proof admitted ([`witnessed`](Self::witnessed)), the call's witness answers:
+    /// yes for its plan while unused, yes once for its commit.
+    pub(crate) fn use_password(&self, now: std::time::Duration) -> bool {
+        use std::sync::atomic::Ordering;
+        if let Some(witness) = &self.witness.0 {
+            if now > witness.until {
+                return false;
+            }
+            return if self.bound.read_only {
+                !witness.used.load(Ordering::SeqCst)
+            } else {
+                !witness.used.swap(true, Ordering::SeqCst)
+            };
+        }
+        self.password
+            .take()
+            .is_some_and(|proof| self.user_id() == Some(proof.account()) && proof.fresh_at(now))
     }
 
     /// Whether this actor stands for the whole of account `account`: it is that account's, and
@@ -1489,6 +1739,30 @@ impl Actor {
     /// Whether a ceiling narrows this actor ([`within`](Self::within)).
     pub(crate) fn is_narrowed(&self) -> bool {
         self.ceiling.is_some()
+    }
+
+    /// `principal` — this actor's account as the access service resolves it — held to what this
+    /// actor may do: for a narrowed actor, its permissions within the ceiling and never the
+    /// administrator flag (a token's principal never carries it), so a check of what the actor
+    /// may see is made against its scope, not its owner's whole view (thirty-ninth review AF7).
+    pub(crate) fn narrowed_principal(
+        &self,
+        mut principal: corlith_auth::Principal,
+    ) -> corlith_auth::Principal {
+        if let Some(ceiling) = &self.ceiling {
+            let held = if principal.is_admin {
+                ceiling.as_ref().clone()
+            } else {
+                principal
+                    .permissions
+                    .intersection(ceiling)
+                    .cloned()
+                    .collect()
+            };
+            principal.permissions = held;
+            principal.is_admin = false;
+        }
+        principal
     }
 
     /// Whether the actor has no authority at all whatever it holds (a plugin, a visitor, a
@@ -1541,6 +1815,48 @@ impl Actor {
         self
     }
 
+    /// The same actor, acting for tool `name` (the executor's binding: `tools::Invoker::bound`):
+    /// what a revision it makes records as its tool.
+    #[must_use]
+    pub fn for_tool(mut self, name: &'static str) -> Self {
+        self.tool = Some(name);
+        self
+    }
+
+    /// Who this actor is, as a revision records it (forty-first review, content tools,
+    /// condition 1): its kind — an operator, the system or a plugin has no account, so the
+    /// account alone records "nobody" —, its API token, the front it came through, its source
+    /// and the tool it acts for. Made from the actor alone, never from a save's input.
+    pub fn attribution(&self) -> corlith_entity::Attribution {
+        let kind = match self.kind {
+            ActorKind::User(_) if self.origin.bearer == Bearer::Unattended => "unattended",
+            ActorKind::User(_) => "account",
+            ActorKind::Anonymous => "visitor",
+            ActorKind::Operator => "operator",
+            ActorKind::System => "system",
+            ActorKind::Plugin(_) => "plugin",
+            ActorKind::TokenHolder => "self_service",
+        };
+        let front = |source: Source| match source {
+            Source::Cli => Some("cli"),
+            Source::Api => Some("api"),
+            Source::Agent => Some("agent"),
+            Source::Admin => Some("admin"),
+            _ => None,
+        };
+        corlith_entity::Attribution {
+            kind: kind.to_owned(),
+            token: self.origin.token,
+            front: self
+                .front
+                .and_then(front)
+                .or_else(|| front(self.source))
+                .map(str::to_owned),
+            source: self.source.as_str().to_owned(),
+            tool: self.tool.map(str::to_owned),
+        }
+    }
+
     /// `authority` narrowed to this actor's [`ceiling`](Self::within).
     fn narrowed(&self, authority: Authority) -> Authority {
         match (&self.ceiling, authority) {
@@ -1587,6 +1903,20 @@ impl Actor {
         }
     }
 
+    /// The same actor, to record with only (forty-first review AH6, forty-second review AI6): its
+    /// origin without the step-up, no password proof and no tool call's witness, and bound never
+    /// to change authority — so a copy handed to a service that records cannot pass a step-up
+    /// gate in the request's place, whoever it is: an operator, the system or an unattended
+    /// account (exempt from the step-up by what they are) are refused by every gate first.
+    fn for_record(&self) -> Self {
+        let mut recorded = self.clone();
+        recorded.origin.stepped_up = false;
+        recorded.password = PasswordSlot::default();
+        recorded.witness = CallWitness::default();
+        recorded.bound.no_authority = true;
+        recorded
+    }
+
     /// Whether this is the command-line operator.
     pub fn is_operator(&self) -> bool {
         self.kind == ActorKind::Operator
@@ -1598,34 +1928,226 @@ impl Actor {
     }
 }
 
-tokio::task_local! {
-    /// The actor of the API request this task serves ([`acting_for_request`]).
-    static REQUEST_ACTOR: Actor;
+/// Who made a change, as written down with it for a record made later (forty-second review
+/// AI3: the content records wait in the change's own transaction and reach the audit log after
+/// it): the columns an audit record names of its actor, and nothing it could act with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Recorded {
+    /// `user`, `anonymous`, `operator`, `system`, `plugin` or `token`.
+    pub kind: String,
+    /// The account's or the plugin's id.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// An account's authority with no one present.
+    #[serde(default)]
+    pub unattended: bool,
+    pub source: String,
+    #[serde(default)]
+    pub front: Option<String>,
+    #[serde(default)]
+    pub token: Option<Uuid>,
+    #[serde(default)]
+    pub ip: Option<String>,
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
-/// Run `future` — an API request's handling — with `actor` as the actor of the request
-/// (thirty-eighth review AE6): what [`request_actor`] gives a service that records a change of
-/// the request's account without being handed an actor.
+impl Recorded {
+    /// A change no code said who made (no recorder in scope): recorded as the system's, from
+    /// work no request carried (`unattended`), so the audit log says so.
+    pub(crate) fn unknown() -> Self {
+        Actor::system().via(Source::Unattended).recorded()
+    }
+
+    /// Who an entity's revision says made it ([`Actor::attribution`] as stored, with its
+    /// account): what a record of that revision names.
+    pub(crate) fn of_revision(
+        attribution: &corlith_entity::Attribution,
+        account: Option<Uuid>,
+    ) -> Self {
+        let (kind, id) = match (attribution.kind.as_str(), account) {
+            ("account" | "unattended", Some(account)) => ("user", Some(account.to_string())),
+            ("operator", _) => ("operator", None),
+            ("plugin", _) => ("plugin", None),
+            ("visitor", _) => ("anonymous", None),
+            ("self_service", _) => ("token", None),
+            _ => ("system", None),
+        };
+        Self {
+            kind: kind.to_owned(),
+            id,
+            unattended: attribution.kind == "unattended",
+            source: attribution.source.clone(),
+            front: attribution
+                .front
+                .clone()
+                .filter(|front| Some(front.as_str()) != Some(attribution.source.as_str())),
+            token: attribution.token,
+            ip: None,
+            session: None,
+        }
+    }
+}
+
+impl Actor {
+    /// This actor as a record made later names it ([`Recorded`]).
+    pub(crate) fn recorded(&self) -> Recorded {
+        let (kind, id) = match &self.kind {
+            ActorKind::User(id) => ("user", Some(id.to_string())),
+            ActorKind::Anonymous => ("anonymous", None),
+            ActorKind::Operator => ("operator", None),
+            ActorKind::System => ("system", None),
+            ActorKind::Plugin(id) => ("plugin", Some(id.to_string())),
+            ActorKind::TokenHolder => ("token", None),
+        };
+        Recorded {
+            kind: kind.to_owned(),
+            id,
+            unattended: self.origin.bearer == Bearer::Unattended,
+            source: self.source.as_str().to_owned(),
+            front: self.front.map(|front| front.as_str().to_owned()),
+            token: self.origin.token,
+            ip: self.origin.ip.clone(),
+            session: self.origin.session.clone(),
+        }
+    }
+
+    /// The actor `recorded` names, to write its record with and nothing else: bound never to
+    /// change authority, its origin without a step-up.
+    pub(crate) fn from_recorded(recorded: &Recorded) -> Self {
+        let kind = match recorded.kind.as_str() {
+            "user" => recorded
+                .id
+                .as_deref()
+                .and_then(|id| Uuid::try_parse(id).ok())
+                .map_or(ActorKind::System, ActorKind::User),
+            "anonymous" => ActorKind::Anonymous,
+            "operator" => ActorKind::Operator,
+            // A plugin is named only by its own id: a revision's attribution carries none, so a
+            // plugin's publication is recorded as the system's, through the source `plugin` —
+            // never as a made-up plugin a real one could be called (forty-third review AJ17).
+            "plugin" => recorded
+                .id
+                .as_deref()
+                .and_then(|id| Identifier::new(id).ok())
+                .map_or(ActorKind::System, ActorKind::Plugin),
+            "token" => ActorKind::TokenHolder,
+            _ => ActorKind::System,
+        };
+        let source = Source::named(&recorded.source).unwrap_or(Source::System);
+        let mut actor = Self {
+            kind,
+            source,
+            origin: Origin {
+                ip: recorded.ip.clone(),
+                session: recorded.session.clone(),
+                stepped_up: false,
+                bearer: if recorded.unattended {
+                    Bearer::Unattended
+                } else {
+                    Bearer::Unstated
+                },
+                token: recorded.token,
+            },
+            front: recorded.front.as_deref().and_then(Source::named),
+            ceiling: None,
+            bound: Bound::default(),
+            password: PasswordSlot::default(),
+            witness: CallWitness::default(),
+            tool: None,
+        };
+        actor.bound.no_authority = true;
+        actor
+    }
+}
+
+tokio::task_local! {
+    /// The actor of the request this task serves, and the principal that request resolved
+    /// ([`acting_for_request`]).
+    static REQUEST_ACTOR: (Actor, corlith_auth::Principal);
+}
+
+/// Run `future` — a request's handling, or a tool's half — with `actor` as the actor of the
+/// request whose credential resolved `principal` (thirty-eighth review AE6): what
+/// [`request_actor`] gives a service that records a change of that principal without being
+/// handed an actor.
 pub(crate) async fn acting_for_request<F: std::future::Future>(
     actor: Actor,
+    principal: &corlith_auth::Principal,
     future: F,
 ) -> F::Output {
-    REQUEST_ACTOR.scope(actor, future).await
+    REQUEST_ACTOR
+        .scope((actor, principal.clone()), future)
+        .await
 }
 
-/// The actor of a change `principal` makes: the actor of the request in progress when it is
-/// that account's — its origin, its token and its ceiling, as [`Actor::for_request`] built it —
-/// and otherwise `principal`'s own, with no origin (a job, a schedule, a page that records
-/// with its own actor).
+/// The actor **to record** a change `principal` makes with: the actor of the request — or of the
+/// tool half — in progress when `principal` is what that request's credential resolved (its
+/// origin, its token, its ceiling and, in a tool, its binding to the tool's definition: the
+/// executor runs each half in a scope of its bound actor; thirty-ninth review AF5). Matched on
+/// the account **and** the credential (forty-first review AH6): the scope's principal must be
+/// this one — a token's narrowed principal is not its owner's session's — and a principal with no
+/// account matches nothing, so a visitor's change inside the operator's scope (no account either)
+/// is never recorded as the operator's. What is handed out records and does not act: the
+/// request's step-up, its password proof and a tool call's witness stay with the request's own
+/// gate calls ([`Actor::for_record`]). Outside a matching scope — a spawned task, a job, a
+/// deferred event — there is **no** fallback to the account's whole authority: an account's
+/// change is recorded as [`Actor::detached`] (source `unattended`, held to the principal's
+/// permissions, no authority). A visitor who is not signed in is no one, in any scope.
 pub(crate) fn request_actor(principal: &corlith_auth::Principal) -> Actor {
-    REQUEST_ACTOR
-        .try_with(|actor| {
-            (actor.user_id().is_some() && actor.user_id() == principal.user_id())
-                .then(|| actor.clone())
-        })
+    let scoped = principal.user_id().and_then(|id| {
+        REQUEST_ACTOR
+            .try_with(|(actor, resolved)| {
+                (actor.user_id() == Some(id) && resolved == principal).then(|| actor.for_record())
+            })
+            .ok()
+            .flatten()
+    });
+    match (scoped, principal.user_id()) {
+        (Some(actor), _) => actor,
+        (None, Some(id)) => Actor::detached(id, &principal.permissions),
+        (None, None) => Actor::principal(principal),
+    }
+}
+
+tokio::task_local! {
+    /// Who makes the saves in progress, as the code that holds its actor said
+    /// ([`authoring`]), and the principal the saves are made for.
+    static AUTHOR: (Actor, corlith_auth::Principal);
+}
+
+/// Run `future` — a call of the save pipeline — with `actor` as **the author of the saves it
+/// makes for `principal`**: what a revision records of who made it ([`author_of`]). The code that
+/// holds the actor hands it over at the call (a tool's write handle hands its bound actor;
+/// forty-first review AH6 and the content tools' design: the save pipeline is given who acts,
+/// it does not look it up). The operator has no account, so the request's scope
+/// ([`request_actor`]), which matches no principal without one, cannot name it.
+pub(crate) async fn authoring<F: std::future::Future>(
+    actor: &Actor,
+    principal: &corlith_auth::Principal,
+    future: F,
+) -> F::Output {
+    AUTHOR
+        .scope((actor.for_record(), principal.clone()), future)
+        .await
+}
+
+/// Who makes the saves in progress, as the code that holds its actor handed it over
+/// ([`authoring`]), as a record made later names it: what a change's record names when the
+/// change itself carries no actor (an entity transaction's before-commit step).
+pub(crate) fn current_author() -> Option<Recorded> {
+    AUTHOR.try_with(|(actor, _)| actor.recorded()).ok()
+}
+
+/// Who makes a save for `principal`: the author handed over for it ([`authoring`]) when it is
+/// for this very principal, else the actor of the request it is part of ([`request_actor`]).
+/// Only ever recorded: it holds no step-up, proof or witness.
+pub(crate) fn author_of(principal: &corlith_auth::Principal) -> Actor {
+    AUTHOR
+        .try_with(|(actor, made_for)| (made_for == principal).then(|| actor.clone()))
         .ok()
         .flatten()
-        .unwrap_or_else(|| Actor::principal(principal))
+        .unwrap_or_else(|| request_actor(principal))
 }
 
 impl fmt::Display for Actor {
@@ -2135,6 +2657,21 @@ impl RecordLock {
         summary: Value,
     ) -> Result<()> {
         self.0.record(actor, action, target, summary).await
+    }
+
+    /// Remove the content records `ids`, carried into the audit log, in the lock's transaction
+    /// (forty-second review AI3).
+    pub(crate) async fn remove_content_records(&self, ids: Vec<Uuid>) -> Result<()> {
+        self.0
+            .db()
+            .execute(
+                &corlith_db::sea_query::Query::delete()
+                    .from_table(crate::revisions::RECORDS_TABLE)
+                    .and_where(corlith_db::sea_query::Expr::col("id").is_in(ids))
+                    .to_owned(),
+            )
+            .await
+            .map(drop)
     }
 
     /// Commit the records and release the lock.
@@ -2860,6 +3397,17 @@ pub async fn update_user(
     let before = Plan::current(g).await?;
     let mut plan = before.clone();
     let authority = authority(g, &before, actor).await?;
+    let is_self = actor.user_id() == Some(target.id);
+    // An administrator's account — narrowed or not — does not demote itself (thirty-eighth
+    // review AE2: asked of the account, not of the actor's narrowed authority). Asked first
+    // (thirty-ninth review AF7), so a change that would demote its own account is refused as
+    // that, whatever else would refuse it.
+    if is_self
+        && account_is_admin(g, &before, actor).await?
+        && !change.roles.iter().any(|role| before.is_admin_role(role))
+    {
+        return Err(Error::invalid("roles", self_demote()));
+    }
     guard_account(g, &before, &authority, actor, target.id).await?;
     let mut errors = ValidationErrors::new();
     check_assignable(&plan.roles, &change.roles, &mut errors);
@@ -2879,17 +3427,8 @@ pub async fn update_user(
     if change.status == UserStatus::Pending && !requested.is_empty() {
         errors.add("roles", pending_no_roles());
     }
-    let is_self = actor.user_id() == Some(target.id);
     if is_self && change.status == UserStatus::Blocked {
         errors.add("status", self_block());
-    }
-    // An administrator's account — narrowed or not — does not demote itself (thirty-eighth
-    // review AE2: asked of the account, not of the actor's narrowed authority).
-    if is_self
-        && account_is_admin(g, &before, actor).await?
-        && !change.roles.iter().any(|role| plan.is_admin_role(role))
-    {
-        errors.add("roles", self_demote());
     }
     plan.users
         .insert(target.id, (change.status, change.roles.clone()));
@@ -3311,6 +3850,69 @@ pub async fn grant(
     lock.release().await
 }
 
+/// What a role administrator must keep after a change of grants: what the permission page
+/// needs to be reached (`admin.access`) and used (`role.administer`). One constant for the page
+/// and the tools ([`change_grants`]; forty-first review AH3).
+pub const GRANTS_KEEP: [&str; 2] = [ADMIN_ACCESS, ROLE_ADMINISTER];
+/// Who may reach the administration pages (declared by `corlith-auth`).
+const ADMIN_ACCESS: &str = "admin.access";
+
+/// Change role `role`'s grants as `actor`: grant `add` and revoke `remove` — **the permission
+/// page's rules, whole** (forty-first review AH3): the step-up; the actor's authority read first,
+/// and an actor that may not administer roles refused before anything about the role is
+/// answered; what the actor may grant or revoke, restricted permissions, the confirmation for
+/// `authenticated` and role administration kept ([`apply_grants`], as [`save_grants`] applies
+/// them); and the self-lock-out rule with the page's own [`GRANTS_KEEP`]. An administrator role
+/// holds every permission and keeps no grants: a change of its grants is refused, never reported
+/// as made (AH1). Under the lock, with its record (`role.grants`). Returns the role's grants as
+/// stored after it, and whether they changed (nothing is recorded when they did not).
+pub async fn change_grants(
+    ctx: &AppContext,
+    actor: &Actor,
+    role: &str,
+    add: &[String],
+    remove: &[String],
+    confirmed: bool,
+) -> Result<(Vec<String>, bool)> {
+    require_step_up(actor)?;
+    let lock = ctx.governance.lock().await?;
+    let plan = Plan::current(&lock).await?;
+    match authority(&lock, &plan, actor).await? {
+        Authority::Full => {}
+        Authority::Limited(held) if held.contains(ROLE_ADMINISTER) => {}
+        Authority::Limited(_) | Authority::Nothing => {
+            return Err(Error::access_denied(said(no_authority())));
+        }
+    }
+    if lock.roles.get(role).await?.is_admin {
+        return Err(Error::invalid(
+            "role",
+            msg!("kernel-governance-admin-role-grants"),
+        ));
+    }
+    let current: BTreeSet<String> = lock.roles.permissions_of(role).await?.into_iter().collect();
+    let mut wanted = current.clone();
+    wanted.extend(add.iter().cloned());
+    for permission in remove {
+        wanted.remove(permission);
+    }
+    if wanted != current {
+        apply_grants(
+            &lock,
+            actor,
+            BTreeMap::from([(role.to_owned(), wanted.into_iter().collect())]),
+            confirmed,
+            &GRANTS_KEEP,
+        )
+        .await?;
+    }
+    // What is stored, read back: the answer is what was written, never what was asked.
+    let after: BTreeSet<String> = lock.roles.permissions_of(role).await?.into_iter().collect();
+    lock.release().await?;
+    let changed = after != current;
+    Ok((after.into_iter().collect(), changed))
+}
+
 /// Revoke from `anonymous` and `authenticated` what [`grant_refusal`] refuses them
 /// (granted before the rule existed, or declared restricted later). Returns the revoked
 /// permission ids.
@@ -3512,6 +4114,22 @@ pub async fn delete_role(
     let before = Plan::current(g).await?;
     let authority = authority(g, &before, actor).await?;
     refuse_nothing(&authority)?;
+    let mut plan = before.clone();
+    plan.roles.retain(|planned| planned.name != name);
+    plan.grants.remove(name);
+    // An administrator's account — narrowed or not — does not demote itself, asked of the
+    // account (thirty-eighth review AE2) and first (thirty-ninth review AF7): deleting the
+    // administrator role it holds is refused as that, before the rules of a limited actor.
+    if let Some(account) = actor.user_id() {
+        let was_admin = account_is_admin(g, &before, actor).await?;
+        let is_admin = plan
+            .actor(g, account)
+            .await?
+            .is_some_and(|(admin, _)| admin);
+        if was_admin && !is_admin {
+            return Err(Error::conflict(said(self_demote())));
+        }
+    }
     if let Authority::Limited(held) = &authority {
         match beyond(g, &before, held, name) {
             Some(reason) if reason == admin_roles_only_by_admins() => {
@@ -3528,18 +4146,10 @@ pub async fn delete_role(
             return Err(Error::access_denied(said(admin_two_step_mark())));
         }
     }
-    let mut plan = before.clone();
-    plan.roles.retain(|planned| planned.name != name);
-    plan.grants.remove(name);
-    let was_admin = account_is_admin(g, &before, actor).await?;
-    if let Some(actor) = actor.user_id() {
-        let is_admin = plan.actor(g, actor).await?.is_some_and(|(admin, _)| admin);
-        if was_admin && !is_admin {
-            return Err(Error::conflict(said(self_demote())));
-        }
-        if !plan.keeps(g, actor, keep).await? {
-            return Err(Error::conflict(said(self_lockout())));
-        }
+    if let Some(actor) = actor.user_id()
+        && !plan.keeps(g, actor, keep).await?
+    {
+        return Err(Error::conflict(said(self_lockout())));
     }
     plan.keeps_the_site(g, &before, None).await?;
     let grants = before.grants.get(name).cloned().unwrap_or_default();
@@ -3786,79 +4396,142 @@ pub async fn authority_now(ctx: &AppContext, actor: &Actor) -> Result<Authority>
     }))
 }
 
-/// What an import decided under the gate's lock before anything is written: what is stored,
-/// what will be, and a directory holding exactly what the store should hold after
-/// it.
+/// What an import decided before anything is written: what is stored, what will be before the
+/// secrets sent redacted are restored (what every check reads), and exactly what the store
+/// should hold after it (`documents` with those secrets restored, and every stored document the
+/// actor does not administer).
 struct CheckedImport {
     stored: BTreeMap<String, Value>,
     after: BTreeMap<String, Value>,
-    dir: tempfile::TempDir,
+    target: BTreeMap<String, Value>,
 }
 
-/// Every check of an import of `documents` by `actor`, under `g` (the lock with the plugin state
-/// current): the namespaces it administers, plugin settings, text formats, presentations and
-/// entry forms, languages, listings, stage sets, search settings and translation overlays — and
-/// the redacted secrets restored from what is stored. Writes nothing.
+/// Which stored documents a configuration import changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ImportScope {
+    /// Make the store hold exactly the documents given: a document not given is deleted (a
+    /// site-local one, and one the actor does not administer, are kept).
+    #[default]
+    Everything,
+    /// Import only the documents named — each must be among those given — and leave every other
+    /// stored document as it is: nothing is deleted.
+    Only(BTreeSet<String>),
+}
+
+impl ImportScope {
+    /// What the store holds after `documents` are imported over `stored` by an actor holding
+    /// `authority`.
+    fn after(
+        &self,
+        authority: &Authority,
+        documents: &crate::config_transfer::Documents,
+        stored: &BTreeMap<String, Value>,
+    ) -> BTreeMap<String, Value> {
+        match self {
+            Self::Everything => crate::config_transfer::staged(authority, documents, stored),
+            Self::Only(_) => crate::config_transfer::overlaid(documents, stored),
+        }
+    }
+}
+
+/// Every check of an import of `documents` by an actor holding `authority`, reading `db` (the
+/// gate's transaction for the import, the site's database for its dry run): the namespaces it
+/// administers, plugin settings, text formats, presentations and entry forms, languages,
+/// listings, stage sets, search settings and translation overlays — and the redacted secrets
+/// restored from what is stored. Writes nothing, to the database or to the disk (thirty-ninth
+/// review AF6: what the store should hold is computed in memory, never staged in a directory).
 async fn check_import(
     ctx: &AppContext,
-    g: &GovernanceLock,
-    actor: &Actor,
+    db: &Db,
+    authority: &Authority,
     documents: &mut crate::config_transfer::Documents,
+    scope: &ImportScope,
 ) -> Result<CheckedImport> {
-    use crate::config_transfer::{
-        check_namespaces, check_plugin_settings, restore_secrets, stage, staged,
-    };
-    let plan = Plan::current(g).await?;
-    let authority = authority(g, &plan, actor).await?;
-    refuse_nothing(&authority)?;
-    check_namespaces(&authority, documents)?;
+    use crate::config_transfer::{check_namespaces, check_plugin_settings, restore_secrets};
+    if let ImportScope::Only(names) = scope {
+        crate::config_transfer::only(documents, names)?;
+    }
+    refuse_nothing(authority)?;
+    check_namespaces(authority, documents)?;
     check_plugin_settings(ctx, documents, &ctx.plugins.manager().list().await?)?;
-    let stored = ctx.config.on(g.db()).list("").await?;
+    let stored = ctx.config.on(db.clone()).list("").await?;
     // Text formats: widening one needs full authority, as in the admin.
-    crate::text::check_import(&authority, &documents.0, &stored)?;
-    // Presentations and entry forms against the subtypes they describe (imported or stored).
-    crate::display::check_import(&ctx.display, &documents.0, &stored)?;
+    crate::text::check_import(authority, &documents.0, &stored)?;
+    // **Every check below judges what the store will hold** (forty-first review AH2): the
+    // documents given laid over the stored ones — so a stored document that depends on one
+    // given (an entry form, a presentation, the search settings naming a field it drops) is
+    // checked as a full import of the same documents would check it, whatever `scope` names.
+    let after = scope.after(authority, documents, &stored);
+    // Presentations and entry forms against the subtypes they describe.
+    crate::display::check_import(&ctx.display, &after, &stored)?;
     // Languages: no prefix taking a route, no language removed that content is written in —
     // decided on what the store will hold, so a document the actor does not administer is
     // kept, never read as removed (fourteenth review E6).
-    let after = staged(&authority, documents, &stored);
-    crate::language::check_import(ctx, &g.db(), &after, &stored).await?;
+    crate::language::check_import(ctx, db, &after, &stored).await?;
     // Listings: every one the store will hold against the subtypes it will hold, and the ones
     // that change against the site's paths (fifteenth review F14: not the archive alone).
-    crate::listings::check_import(ctx, &g.db(), &after, &stored).await?;
+    crate::listings::check_import(ctx, db, &after, &stored).await?;
     // Stage sets: against the content types and the items in their stages.
-    crate::stages::config::check_import(&g.db(), &after, &stored).await?;
+    crate::stages::config::check_import(db, &after, &stored).await?;
     // Search settings: against the subtypes they name.
-    crate::search::check_import(&documents.0, &stored)?;
-    // Overlays of configuration translation: against their originals as they will be stored.
-    crate::language::configuration::check_import(ctx, &authority, &mut documents.0, &after)?;
+    crate::search::check_import(&after, &stored)?;
+    // Overlays of configuration translation: against their originals as they will be stored —
+    // those given (changed as the check says) and, for an import of only some documents, the
+    // stored ones whose original it changes, refused as a full import would refuse them.
+    crate::language::configuration::check_import(ctx, authority, &mut documents.0, &after)?;
+    if let ImportScope::Only(names) = scope {
+        let mut dependent: BTreeMap<String, Value> = stored
+            .iter()
+            .filter(|(name, _)| {
+                !documents.0.contains_key(*name)
+                    && corlith_entity::config_translation::overlay_target(name)
+                        .is_some_and(|(_, original)| names.contains(original))
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        crate::language::configuration::check_import(ctx, authority, &mut dependent, &after)?;
+    }
     restore_secrets(ctx, documents, &stored)?;
-    let dir = stage(&authority, documents, &stored)?;
-    Ok(CheckedImport { stored, after, dir })
+    let target = scope.after(authority, documents, &stored);
+    Ok(CheckedImport {
+        stored,
+        after,
+        target,
+    })
 }
 
 /// What an import of `documents` by `actor` would change, changing nothing (thirty-eighth
 /// review AE3, AE5): the same step-up as the import, asked by the gate itself, and the same
-/// checks under the lock, then the difference — and the lock let go without a write. A secret
-/// document sent with a value is reported as updated whatever is stored, and one sent redacted
-/// as unchanged: the report never says whether a secret sent equals the one stored, which
-/// `config.export` does not show the same caller.
+/// checks, then the difference. Read-only for the database, the disk and the locks too
+/// (thirty-ninth review AF6): it reads the actor's authority and the store as they are now —
+/// it takes no lock of the gate's, which every change of authority waits for — and compares in
+/// memory, staging nothing (stored secrets least of all). A secret document sent with a value
+/// is reported as updated whatever is stored, and one sent redacted as unchanged: the report
+/// never says whether a secret sent equals the one stored, which `config.export` does not show
+/// the same caller. The import itself decides again, under the lock.
 pub async fn preview_import(
     ctx: &AppContext,
     actor: &Actor,
+    documents: crate::config_transfer::Documents,
+) -> Result<corlith_entity::ImportSummary> {
+    preview_import_in(ctx, actor, documents, &ImportScope::Everything).await
+}
+
+/// [`preview_import`] of an import of `scope`.
+pub async fn preview_import_in(
+    ctx: &AppContext,
+    actor: &Actor,
     mut documents: crate::config_transfer::Documents,
+    scope: &ImportScope,
 ) -> Result<corlith_entity::ImportSummary> {
     two_step::require_second_factor(ctx, actor).await?;
     use crate::config_transfer::on_archive;
-    // Who may import what is decided first (and again under the lock).
-    crate::config_transfer::check_namespaces(&authority_now(ctx, actor).await?, &documents)?;
+    let authority = authority_now(ctx, actor).await?;
     let given = crate::config_transfer::secrets_given(ctx, &documents);
-    let lock = plugins::lock_with_current_plugins(ctx).await?;
-    let checked = check_import(ctx, &lock, actor, &mut documents).await?;
+    let checked = check_import(ctx, &ctx.db, &authority, &mut documents, scope).await?;
     let mut summary = ctx
         .config
-        .on(lock.db())
-        .diff_dir(checked.dir.path())
+        .diff_values(&checked.target)
         .await
         .map_err(on_archive)?;
     // The same refusals as the import itself (sixth review W7), and its warnings.
@@ -3872,13 +4545,14 @@ pub async fn preview_import(
     .await?
     .0;
     for name in given {
+        if !checked.target.contains_key(&name) {
+            continue;
+        }
         if checked.stored.contains_key(&name) && !summary.updated.contains(&name) {
             summary.updated.push(name);
         }
     }
     summary.updated.sort();
-    // Nothing was written: the lock is let go and its transaction rolled back.
-    drop(lock);
     Ok(summary)
 }
 
@@ -3891,11 +4565,23 @@ pub async fn preview_import(
 pub async fn import_config(
     ctx: &AppContext,
     actor: &Actor,
-    mut documents: crate::config_transfer::Documents,
+    documents: crate::config_transfer::Documents,
     dry_run: bool,
 ) -> Result<corlith_entity::ImportSummary> {
+    import_config_in(ctx, actor, documents, dry_run, &ImportScope::Everything).await
+}
+
+/// [`import_config`] of `scope`: with [`ImportScope::Only`], the documents named and nothing
+/// else (recorded with the names).
+pub async fn import_config_in(
+    ctx: &AppContext,
+    actor: &Actor,
+    mut documents: crate::config_transfer::Documents,
+    dry_run: bool,
+    scope: &ImportScope,
+) -> Result<corlith_entity::ImportSummary> {
     if dry_run {
-        return preview_import(ctx, actor, documents).await;
+        return preview_import_in(ctx, actor, documents, scope).await;
     }
     // The import asks for the password itself; the second factor comes from the session's
     // recent step-up (sixteenth review G4).
@@ -3906,11 +4592,16 @@ pub async fn import_config(
     // Under the lock with the plugin state this process holds being the stored one: no
     // plugin can change (that takes the lock too) between the settings check and the write.
     let lock = plugins::lock_with_current_plugins(ctx).await?;
-    let CheckedImport { stored, after, dir } =
-        check_import(ctx, &lock, actor, &mut documents).await?;
+    let plan = Plan::current(&lock).await?;
+    let authority = authority(&lock, &plan, actor).await?;
+    let CheckedImport {
+        stored,
+        after,
+        target,
+    } = check_import(ctx, &lock.db(), &authority, &mut documents, scope).await?;
     let config = ctx.config.on(lock.db());
     let (mut summary, events) = config
-        .import_from_dir_deferred(dir.path())
+        .import_values_deferred(&target)
         .await
         .map_err(on_archive)?;
     drop(config);
@@ -4000,6 +4691,10 @@ pub async fn import_config(
                 "created": summary.created,
                 "updated": summary.updated,
                 "deleted": summary.deleted,
+                "only": match scope {
+                    ImportScope::Everything => None,
+                    ImportScope::Only(names) => Some(names),
+                },
             }),
         )
         .await?;
@@ -4439,6 +5134,186 @@ mod tests {
         assert_eq!(Actor::system().to_string(), "system");
         assert_eq!(truncate("abcdef", 3), "abc");
     }
+    /// Thirty-ninth review AF5 (exploit): outside a request's scope — a task spawned from one, a
+    /// job, a deferred event — the actor of a principal's change fell back to the account's own
+    /// whole actor: no ceiling (a token's scope lost), no binding, attributed like an admin page.
+    /// Now it is a detached actor: held to the principal's permissions, refused every step-up,
+    /// recorded as `unattended`. Inside a scope of the same account it is the scope's actor;
+    /// inside one of another account it is detached too.
+    #[tokio::test]
+    async fn no_request_actor_falls_back_to_the_whole_account() {
+        let id = Uuid::now_v7();
+        let principal = corlith_auth::Principal {
+            user: Some(corlith_auth::UserSummary {
+                id,
+                username: "someone".to_owned(),
+                email: "someone@example.com".to_owned(),
+            }),
+            permissions: ["content.view_published".to_owned()].into_iter().collect(),
+            ..corlith_auth::Principal::default()
+        };
+        let detached = request_actor(&principal);
+        assert_eq!(detached.user_id(), Some(id));
+        assert!(
+            !detached.is_unnarrowed_self(id),
+            "held to the principal's permissions"
+        );
+        assert_eq!(detached.source(), Source::Unattended);
+        assert!(
+            require_step_up(&detached).is_err(),
+            "never a change of authority"
+        );
+        assert!(detached.refuse_unbound_authority().is_err());
+        let scoped = Actor::for_request(
+            &principal,
+            Origin {
+                bearer: Bearer::Token,
+                token: Some(Uuid::now_v7()),
+                ..Origin::default()
+            },
+            Source::Api,
+        );
+        let inside = acting_for_request(scoped.clone(), &principal, async {
+            request_actor(&principal)
+        })
+        .await;
+        // Handed out to record: bound never to change authority (forty-second review AI6).
+        assert_eq!(inside, scoped.clone().bound_to(false, true));
+        let other = Actor::user(Uuid::now_v7());
+        let elsewhere =
+            acting_for_request(other, &principal, async { request_actor(&principal) }).await;
+        assert_eq!(elsewhere.source(), Source::Unattended);
+        assert!(!elsewhere.is_unnarrowed_self(id));
+        // A visitor who is not signed in is no one, inside a scope or out.
+        let anonymous = request_actor(&corlith_auth::Principal::default());
+        assert_eq!(anonymous.user_id(), None);
+    }
+
+    /// Forty-first review AH6 (exploit): inside a scope whose actor has no account — the
+    /// operator's, around every command-line tool half — a visitor's principal (no account
+    /// either) matched it, and its change was recorded as the operator's. And inside a session's
+    /// scope, a service that asked got a copy of the session's actor with its step-up, which it
+    /// could hand to a gate function. No account matches nothing; an account matches only the
+    /// principal its request resolved (its credential: a token's scope is not its session's);
+    /// and what is handed out can record, never step up.
+    #[tokio::test]
+    async fn ah6_the_request_actor_is_never_another_callers_or_stepped_up() {
+        let operator_principal = corlith_auth::Principal {
+            is_admin: true,
+            ..corlith_auth::Principal::default()
+        };
+        let visitor = corlith_auth::Principal::default();
+        let inside = acting_for_request(Actor::testing_operator(), &operator_principal, async {
+            request_actor(&visitor)
+        })
+        .await;
+        assert!(!inside.is_operator(), "a visitor is not the operator");
+        assert_eq!(inside.user_id(), None);
+        let operator = acting_for_request(Actor::testing_operator(), &operator_principal, async {
+            request_actor(&operator_principal)
+        })
+        .await;
+        assert!(!operator.is_operator(), "no account matches nothing");
+        // A session that stepped up: the account's change is recorded with its origin, but what
+        // is handed out has no step-up to pass a gate with.
+        let id = Uuid::now_v7();
+        let session_principal = corlith_auth::Principal {
+            user: Some(corlith_auth::UserSummary {
+                id,
+                username: "ada".to_owned(),
+                email: "ada@example.com".to_owned(),
+            }),
+            is_admin: true,
+            ..corlith_auth::Principal::default()
+        };
+        let stepped_up = Actor::user(id)
+            .from_origin(Origin::testing(Bearer::Session, true).with_session("0123456789abcdef"));
+        require_step_up(&stepped_up).expect("the session stepped up");
+        let handed = acting_for_request(stepped_up.clone(), &session_principal, async {
+            request_actor(&session_principal)
+        })
+        .await;
+        assert_eq!(handed.user_id(), Some(id));
+        assert_eq!(handed.origin().bearer(), Bearer::Session);
+        assert!(
+            !handed.origin().stepped_up(),
+            "the step-up stays with the request"
+        );
+        assert!(require_step_up(&handed).is_err());
+        // The same account through another credential (a token's narrowed principal) is not the
+        // session's request.
+        let token_principal = corlith_auth::Principal {
+            is_admin: false,
+            permissions: ["content.view_published".to_owned()].into_iter().collect(),
+            ..session_principal.clone()
+        };
+        let other = acting_for_request(stepped_up, &session_principal, async {
+            request_actor(&token_principal)
+        })
+        .await;
+        assert_eq!(
+            other.source(),
+            Source::Unattended,
+            "detached, not the session's"
+        );
+        assert!(!other.is_unnarrowed_self(id));
+    }
+
+    /// Forty-second review AI6 (exploit): what `request_actor` and `author_of` hand out was
+    /// stripped of a step-up, a password and a witness only; an actor that passes a step-up gate
+    /// without any of them — the operator, the system, an account's unattended actor (the
+    /// schedule runner's scope) — was handed out whole, and passed every gate. What is handed out
+    /// records and never acts: every step-up gate refuses it, whoever it is; the other direction,
+    /// it still records as itself.
+    #[tokio::test]
+    async fn ai6_what_is_handed_out_to_record_passes_no_gate() {
+        let id = Uuid::now_v7();
+        let account = corlith_auth::Principal {
+            user: Some(corlith_auth::UserSummary {
+                id,
+                username: "ada".to_owned(),
+                email: "ada@example.com".to_owned(),
+            }),
+            ..corlith_auth::Principal::default()
+        };
+        let operator = corlith_auth::Principal {
+            is_admin: true,
+            ..corlith_auth::Principal::default()
+        };
+        for (who, actor, principal) in [
+            ("the operator", Actor::testing_operator(), &operator),
+            ("the system", Actor::system(), &operator),
+            (
+                "a schedule's unattended account",
+                Actor::unattended(id).via(Source::System),
+                &account,
+            ),
+        ] {
+            require_step_up(&actor).unwrap_or_else(|error| panic!("{who} itself passes: {error}"));
+            let authored = authoring(&actor, principal, async { author_of(principal) }).await;
+            assert!(
+                require_step_up(&authored).is_err(),
+                "{who}: the author handed out passes no gate"
+            );
+            assert_eq!(
+                authored.attribution().kind,
+                actor.attribution().kind,
+                "{who}: it records as itself"
+            );
+        }
+        // The schedule runner's scope: an account's unattended actor with its principal.
+        let scoped =
+            acting_for_request(Actor::unattended(id).via(Source::System), &account, async {
+                request_actor(&account)
+            })
+            .await;
+        assert_eq!(scoped.user_id(), Some(id), "it records as the account");
+        assert!(
+            require_step_up(&scoped).is_err(),
+            "the request's actor handed out passes no gate"
+        );
+    }
+
     #[test]
     fn the_english_constants_are_the_messages_wording() {
         for (constant, message) in [

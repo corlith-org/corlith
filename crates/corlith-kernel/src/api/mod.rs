@@ -255,8 +255,8 @@ pub(crate) fn routes() -> Router<ApiState> {
 }
 
 /// The API's router with its own stack, ready to merge beside the site's routes: the
-/// security headers and body limit, the access log, the session layer (for cookie access),
-/// the per-request principal cache and the API's own gate ([`gate`]).
+/// security headers and body limit, the access log, the session layer with its token cookie
+/// (for cookie access), the per-request principal cache and the API's own gate ([`gate`]).
 pub(crate) fn mount<Store>(
     ctx: &AppContext,
     cors: CorsPolicy,
@@ -267,6 +267,7 @@ pub(crate) fn mount<Store>(
 where
     Store: SessionStore + Clone,
 {
+    let csrf = CsrfConfig { base_url };
     let state = ApiState {
         ctx: ctx.clone(),
         inner: Arc::new(Inner {
@@ -275,7 +276,7 @@ where
             clients: Buckets::per_minute(ctx.settings.api.client_requests_per_minute),
             credentials: Buckets::per_minute(ctx.settings.api.requests_per_minute),
             key: OnceCell::new(),
-            csrf: CsrfConfig { base_url },
+            csrf: csrf.clone(),
         }),
     };
     let router = routes()
@@ -285,8 +286,8 @@ where
             crate::client::watch_proxy,
         ))
         .with_state(state)
-        .layer(axum::middleware::from_fn(crate::principal::cache_layer))
-        .layer(sessions)
+        .layer(axum::middleware::from_fn(crate::principal::cache_layer));
+    let router = corlith_http::csrf::with_sessions(router, sessions, Arc::new(csrf))
         .layer(corlith_http::access_log::layer());
     corlith_http::security::apply(router, security)
 }
@@ -375,8 +376,9 @@ async fn admit(
     // actor — its token and address included —, also where a service records it without being
     // handed one (a stage move: thirty-eighth review AE6).
     let actor = caller.actor(crate::governance::Source::Api);
+    let principal = caller.principal.clone();
     request.extensions_mut().insert(caller);
-    Ok(crate::governance::acting_for_request(actor, next.run(request)).await)
+    Ok(crate::governance::acting_for_request(actor, &principal, next.run(request)).await)
 }
 
 /// The answer to a CORS preflight: allowed only for a listed origin.

@@ -334,9 +334,47 @@ async fn write_documents(
     target: Target,
     summary: Value,
 ) -> Result<()> {
+    write_documents_over(
+        ctx,
+        actor,
+        (permission, None),
+        documents,
+        action,
+        target,
+        summary,
+    )
+    .await
+}
+
+/// [`write_documents`], refused as a conflict when `base` — a document and the value the change
+/// was computed from — is not what the store holds under the gate's lock: a change made meanwhile
+/// is never overwritten (forty-third review AJ10).
+async fn write_documents_over(
+    ctx: &AppContext,
+    actor: &Actor,
+    (permission, base): (&str, Option<(&str, &Menu)>),
+    documents: Vec<(String, Option<Value>)>,
+    action: crate::governance::AuditAction,
+    target: Target,
+    summary: Value,
+) -> Result<()> {
     let lock = ctx.governance.lock().await?;
     lock.require(actor, permission).await?;
     let config = ctx.config.on(lock.db());
+    // Compared as menus, not as stored text (forty-fourth review AK6): a document stored
+    // without a member its reading defaults equals the menu read from it.
+    if let Some((name, expected)) = base
+        && config
+            .get(name)
+            .await?
+            .and_then(|stored| serde_json::from_value::<Menu>(stored).ok())
+            .as_ref()
+            != Some(expected)
+    {
+        return Err(Error::conflict(
+            corlith_core::Text::from(msg!("kernel-paths-menu-changed")).current(),
+        ));
+    }
     for (name, value) in &documents {
         match value {
             Some(value) => config.set(name, value).await?,
@@ -544,6 +582,30 @@ pub async fn save_menu(
     links: Vec<MenuLink>,
 ) -> Result<Menu> {
     let before = ctx.paths.menu(name).await?;
+    save_menu_in(ctx, actor, before, label, links, false).await
+}
+
+/// [`save_menu`] of links computed from `base`, the menu as the caller read it: refused as a
+/// conflict when the stored menu is no longer `base` under the gate's lock, so two changes made
+/// at once never lose one (forty-third review AJ10; the menu tools).
+pub async fn save_menu_over(
+    ctx: &AppContext,
+    actor: &Actor,
+    base: Menu,
+    links: Vec<MenuLink>,
+) -> Result<Menu> {
+    let label = base.label.clone();
+    save_menu_in(ctx, actor, base, &label, links, true).await
+}
+
+async fn save_menu_in(
+    ctx: &AppContext,
+    actor: &Actor,
+    before: Menu,
+    label: &str,
+    links: Vec<MenuLink>,
+    held_to_before: bool,
+) -> Result<Menu> {
     let menu = Menu {
         name: before.name.clone(),
         label: label.to_owned(),
@@ -553,10 +615,13 @@ pub async fn save_menu(
     .map_err(Error::Validation)?;
     check_new_targets(ctx, actor, &before, &menu).await?;
     let document = menus::document(menu.name.as_str());
-    write_documents(
+    write_documents_over(
         ctx,
         actor,
-        MENUS_ADMINISTER,
+        (
+            MENUS_ADMINISTER,
+            held_to_before.then_some((document.as_str(), &before)),
+        ),
         vec![(
             document.clone(),
             Some(serde_json::to_value(&menu).map_err(Error::internal)?),
@@ -571,9 +636,11 @@ pub async fn save_menu(
 
 /// A link a person adds to an item or a term must point at one they may view, of the kind the
 /// link names: a link to anything else — no such item, one of another type, one they may not
-/// see — is refused with one answer naming nothing (errors keyed `links.<id>`). Links the menu
-/// already had are kept as they are (someone who may see more put them there); the operator
-/// and the system are not people with a view to check.
+/// see — is refused with one answer naming nothing (errors keyed `links.<id>`). What they may
+/// view is what the actor may: for one narrowed to a token's scope, its account's view held to
+/// the scope, never the owner's whole view (thirty-ninth review AF7). Links the menu already had
+/// are kept as they are (someone who may see more put them there); the operator and the system
+/// are not people with a view to check.
 async fn check_new_targets(
     ctx: &AppContext,
     actor: &Actor,
@@ -599,7 +666,8 @@ async fn check_new_targets(
         }
         let principal = match &principal {
             Some(principal) => principal,
-            None => principal.insert(ctx.access.principal_for(Some(account)).await?),
+            None => principal
+                .insert(actor.narrowed_principal(ctx.access.principal_for(Some(account)).await?)),
         };
         let visible = match ctx.entities.get_raw(id).await {
             Ok(stored) => {

@@ -107,6 +107,16 @@ impl Inertia {
         self
     }
 
+    /// This page holds no form that posts for a visitor without a session, so it starts none
+    /// and sets no cookie for them. For public pages. Any other page starts the visitor's
+    /// session and issues its CSRF token, so that the forms on it work: a page is only
+    /// declared without forms, never the other way round. (Someone who has a session keeps it
+    /// and its token on every page, this one included.)
+    pub fn without_forms(mut self) -> Self {
+        self.options.without_forms = true;
+        self
+    }
+
     /// Tell the client to clear its encrypted history (e.g. after logout).
     pub fn clear_history(mut self) -> Self {
         self.options.clear_history = true;
@@ -119,7 +129,7 @@ impl Inertia {
         component: &str,
         props: impl Into<Props>,
     ) -> Result<Response, HttpError> {
-        Ok(render(
+        let response = render(
             &self.config,
             &self.parts,
             component,
@@ -127,7 +137,15 @@ impl Inertia {
             StatusCode::OK,
             self.options,
         )
-        .await?)
+        .await?;
+        // After the page is made: making it can end the session (an account since blocked),
+        // and the form needs the token of the one that follows.
+        if !self.options.without_forms
+            && let Some(session) = self.session()
+        {
+            crate::csrf::ensure(session).await?;
+        }
+        Ok(response)
     }
 
     /// Redirect within the site (`302`; the middleware turns it into `303` after

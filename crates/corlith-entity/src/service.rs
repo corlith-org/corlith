@@ -47,6 +47,16 @@ const MAX_LANGUAGE_CHARS: usize = 12;
 /// Entities per batch when rebuilding the reference index.
 const SCAN_BATCH: u32 = 200;
 
+/// How [`EntityService::revert_keeping`] restores a revision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Restore {
+    /// The entity's revision the restore is made against: another is a conflict (`None`: the
+    /// one current when it is written).
+    pub expected: Option<Uuid>,
+    /// Keep the published state the entity has, rather than the revision's.
+    pub keep_status: bool,
+}
+
 /// Creates, changes, deletes and finds entities.
 ///
 /// Save pipeline (create, update, revert, and `set_null` reference removal):
@@ -178,7 +188,7 @@ impl EntityService {
             owner_id: None,
             language: String::new(),
             fields: serde_json::Map::new(),
-            revision_id: Uuid::now_v7(),
+            revision_id: new_revision_id(),
             created_at: at,
             updated_at: at,
             translation_of: new.translation_of,
@@ -293,7 +303,7 @@ impl EntityService {
             let mut entity = base.clone();
             entity.apply(data);
             entity.stage = Some(stage);
-            entity.revision_id = Uuid::now_v7();
+            entity.revision_id = new_revision_id();
             entity.updated_at = now();
             let prepared = self.prepare(entity, Some(&base), &subtype).await?;
             let expected_pending = current.pending.as_ref().map(|pending| pending.revision_id);
@@ -392,7 +402,7 @@ impl EntityService {
             entity.apply(data);
             entity.stage = stage;
             entity.pending = None;
-            entity.revision_id = Uuid::now_v7();
+            entity.revision_id = new_revision_id();
             entity.updated_at = now();
             let prepared = self.prepare(entity, Some(&base), &subtype).await?;
             self.write(|| async {
@@ -521,7 +531,7 @@ impl EntityService {
                 };
                 let mut entity = current.clone();
                 entity.apply(data);
-                entity.revision_id = Uuid::now_v7();
+                entity.revision_id = new_revision_id();
                 entity.updated_at = now();
                 let ready = self.prepare(entity, Some(&current), &subtype).await?;
                 prepared.push((current, ready, subtype));
@@ -586,7 +596,7 @@ impl EntityService {
         if let Some(stage) = stage {
             entity.stage = stage;
         }
-        entity.revision_id = Uuid::now_v7();
+        entity.revision_id = new_revision_id();
         entity.updated_at = now();
         let prepared = self.prepare(entity, Some(&current), &subtype).await?;
 
@@ -643,10 +653,18 @@ impl EntityService {
     /// this one). A cascade therefore cannot remove an entity its initiator's access hooks
     /// would refuse to delete: one veto refuses the whole delete.
     pub async fn delete_with_context(&self, id: Uuid, context: Value) -> Result<()> {
-        hooks::nested(self.delete_inner(id, context)).await
+        hooks::nested(self.delete_inner(id, context, None)).await
     }
 
-    async fn delete_inner(&self, id: Uuid, context: Value) -> Result<()> {
+    /// [`delete_with_context`](Self::delete_with_context) held to revision `expected` of the
+    /// entity (its latest version's): compared inside the deletion's transaction, with the rows
+    /// locked, so a save that lands after the caller read the entity is a conflict, never deleted
+    /// unseen (forty-fourth review AK9).
+    pub async fn delete_expecting(&self, id: Uuid, context: Value, expected: Uuid) -> Result<()> {
+        hooks::nested(self.delete_inner(id, context, Some(expected))).await
+    }
+
+    async fn delete_inner(&self, id: Uuid, context: Value, expected: Option<Uuid>) -> Result<()> {
         let root = self.load_raw(id).await?;
         let plan = self.plan_delete(root).await?;
         for entity in plan
@@ -679,7 +697,7 @@ impl EntityService {
             for field in fields {
                 references::detach(&mut next, field, &deleting);
             }
-            next.revision_id = Uuid::now_v7();
+            next.revision_id = new_revision_id();
             next.updated_at = now();
             let prepared = match self
                 .prepare_as(next, Some(original), &subtype, Check::Detach)
@@ -700,8 +718,11 @@ impl EntityService {
         let meta = RevisionMeta::new(None, format!("Removed references to deleted entity {id}"));
         let mut tx = self.storage.begin().await?;
         let locked = tx.lock_for_delete(&ids).await?;
-        if !locked.iter().any(|entity| entity.id == id) {
+        let Some(root) = locked.iter().find(|entity| entity.id == id) else {
             return Err(missing(id));
+        };
+        if expected.is_some_and(|expected| expected != root.latest_revision_id()) {
+            return Err(stale(id));
         }
         if locked.len() != ids.len() {
             return Err(Error::conflict(format!(
@@ -743,6 +764,7 @@ impl EntityService {
         tx.delete(&ids).await?;
         tx.commit().await?;
 
+        let notifying = hooks::Notifying::new("delete", id);
         for (original, prepared, _) in &detached {
             self.after_save(&prepared.entity, Some(original), &meta, None)
                 .await;
@@ -758,7 +780,16 @@ impl EntityService {
             let names = EntityHook::Deleted.scoped(&entity.entity_type, &entity.subtype);
             hooks::notify(&self.hooks, &names, &to_json(&entity)).await;
         }
+        notifying.done();
         Ok(())
+    }
+
+    /// What deleting entity `id` would remove, nothing changed: the entity as stored first, then
+    /// its translations and what `cascade` references remove with it, as
+    /// [`delete`](Self::delete) would find them now (refused past the cascade's bound).
+    pub async fn deletion_set(&self, id: Uuid) -> Result<Vec<Entity>> {
+        let root = self.load_raw(id).await?;
+        Ok(self.plan_delete(root).await?.deletes)
     }
 
     /// Follow `cascade` references to the full set of entities to delete, then decide what
@@ -1131,19 +1162,23 @@ impl EntityService {
         revision_id: Uuid,
         meta: RevisionMeta,
     ) -> Result<Entity> {
-        self.revert_keeping(id, revision_id, meta, &BTreeSet::new())
+        self.revert_keeping(id, revision_id, meta, &BTreeSet::new(), Restore::default())
             .await
     }
 
     /// [`revert_to_revision`](Self::revert_to_revision), except that the fields named in
     /// `keep` keep their current values (or stay empty): what a principal reverts is held to
-    /// the fields they may see (field access; twelfth review C3).
+    /// the fields they may see (field access; twelfth review C3). `restore` may hold it to the
+    /// revision its caller read (a conflict otherwise) and keep the published state the entity
+    /// has when the restore is written (forty-third review AJ8: decided in the same save, not by a
+    /// read before it).
     pub async fn revert_keeping(
         &self,
         id: Uuid,
         revision_id: Uuid,
         mut meta: RevisionMeta,
         keep: &BTreeSet<String>,
+        restore: Restore,
     ) -> Result<Entity> {
         // Restoring is the save this operation makes, one level down (thirty-third review Z10).
         restoring(hooks::nested(async move {
@@ -1170,11 +1205,16 @@ impl EntityService {
             }
             let data = EntityData {
                 title: revision.title.clone(),
-                status: revision.status,
+                status: if restore.keep_status {
+                    current.status
+                } else {
+                    revision.status
+                },
                 fields,
                 ..current.data()
             };
-            self.update_inner(id, current.revision_id, data, meta, Some(revision), None)
+            let expected = restore.expected.unwrap_or(current.revision_id);
+            self.update_inner(id, expected, data, meta, Some(revision), None)
                 .await
         }))
         .await
@@ -1643,6 +1683,7 @@ impl EntityService {
         meta: &RevisionMeta,
         reverted_from: Option<&Revision>,
     ) {
+        let notifying = hooks::Notifying::new("save", entity.id);
         let (entity_type, subtype) = (&entity.entity_type, &entity.subtype);
         let plain = to_json(entity);
         match original {
@@ -1678,6 +1719,13 @@ impl EntityService {
             created_at: entity.updated_at,
             stage: entity.stage.clone(),
             parent_id: original.map(|original| original.revision_id),
+            // A hook's payload is what it was: who made the revision (its token's id among it)
+            // and its place in the item's chain stay with the kernel's record.
+            attribution: None,
+            recorded_at: None,
+            hash: None,
+            previous_hash: None,
+            seq: None,
         };
         let payload = with_keys(plain, [("revision", to_json(&revision))]);
         let names = EntityHook::RevisionCreated.scoped(entity_type, subtype);
@@ -1687,6 +1735,7 @@ impl EntityService {
             let names = EntityHook::RevisionReverted.scoped(entity_type, subtype);
             hooks::notify(&self.hooks, &names, &payload).await;
         }
+        notifying.done();
     }
 }
 
@@ -2209,6 +2258,32 @@ fn check_entity(
         errors.add(format!("fields.{unknown}"), msg!("entity-unknown-field"));
     }
     (errors, references)
+}
+
+/// A new revision's id: a version-7 id, made from this instance's clock. The order of an
+/// item's history is never taken from it (forty-second review AI4: two instances' clocks, or one
+/// stepped back, may disagree): it is the revision's place in its item's chain.
+fn new_revision_id() -> Uuid {
+    #[cfg(any(test, feature = "testing"))]
+    if let Ok(Some(id)) = NEXT_REVISION_ID.try_with(|next| next.take()) {
+        return id;
+    }
+    Uuid::now_v7()
+}
+
+#[cfg(any(test, feature = "testing"))]
+tokio::task_local! {
+    /// The id the next revision of this task is given (tests only: a clock that went back).
+    static NEXT_REVISION_ID: std::cell::Cell<Option<Uuid>>;
+}
+
+/// Run `work` with its next revision given the id `id`, as an instance whose clock went back
+/// would give it (`testing` feature only).
+#[cfg(any(test, feature = "testing"))]
+pub async fn with_next_revision_id<F: std::future::Future>(id: Uuid, work: F) -> F::Output {
+    NEXT_REVISION_ID
+        .scope(std::cell::Cell::new(Some(id)), work)
+        .await
 }
 
 #[cfg(test)]

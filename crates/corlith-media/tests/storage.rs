@@ -146,6 +146,34 @@ async fn local_storage_refuses_directories_linked_outside_the_root() {
     let key = StorageKey::parse("files/ab/x").expect("valid");
     assert!(storage.put(&key, Box::pin(&b"x"[..])).await.is_err());
     assert_eq!(std::fs::read_dir(outside.path()).expect("dir").count(), 0);
+    // Nor is anything outside read, described or removed through the link.
+    std::fs::create_dir(outside.path().join("ab")).expect("dir");
+    let secret = outside.path().join("ab/x");
+    std::fs::write(&secret, "secret").expect("a file outside");
+    assert!(storage.get(&key, None).await.is_err());
+    assert!(storage.metadata(&key).await.is_err());
+    assert!(storage.delete(&key).await.is_err());
+    assert!(secret.exists(), "the file outside is kept");
+}
+
+/// An object that is itself a link to a file outside the root is not read or described;
+/// deleting it removes the link alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn local_storage_does_not_read_through_a_linked_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let outside = tempfile::tempdir().expect("outside");
+    let secret = outside.path().join("secret");
+    std::fs::write(&secret, "secret").expect("a file outside");
+    let storage = LocalStorage::new(dir.path().join("root")).expect("root");
+    let link = storage.root().join("files");
+    std::os::unix::fs::symlink(&secret, &link).expect("link");
+    let key = StorageKey::parse("files").expect("valid");
+    assert!(storage.get(&key, None).await.is_err());
+    assert!(storage.metadata(&key).await.is_err());
+    storage.delete(&key).await.expect("the link is removed");
+    assert!(std::fs::symlink_metadata(&link).is_err());
+    assert!(secret.exists(), "the file outside is kept");
 }
 
 /// Thirty-fourth review AA4: a write that stopped before its rename (a crash) leaves its

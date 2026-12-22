@@ -35,7 +35,7 @@ use axum::response::{IntoResponse, Response};
 use corlith_api::input::{ItemChanges, MoveBody, NewItem, known_fields, merge};
 use corlith_api::operations::{Operation, OperationId};
 use corlith_api::query::{ListRequest, Selection};
-use corlith_api::shape::{self, ItemView};
+use corlith_api::shape;
 use corlith_api::{ApiError, Code, body, etag, query};
 use corlith_auth::{Principal, UserQuery};
 use corlith_core::{Error, Identifier, msg};
@@ -48,12 +48,11 @@ use uuid::Uuid;
 
 use super::auth::{Caller, Credential};
 use super::{ApiState, error_response, framework_error};
-use crate::access::{
-    Operation as Access, SUBTYPE_ACTIONS, Target, subtype_permission, view_permission,
-};
+use crate::access::{Operation as Access, Target};
 use crate::context::AppContext;
+use crate::governance::Source;
 use crate::governance::api_tokens::{self, IDEMPOTENCY_TABLE};
-use crate::governance::{STRUCTURE_ADMINISTER, Source};
+use crate::items;
 
 type Outcome = std::result::Result<Response, ApiError>;
 
@@ -61,13 +60,8 @@ type Outcome = std::result::Result<Response, ApiError>;
 pub const MAX_EXPANDED: usize = 50;
 /// How long an `Idempotency-Key` is remembered.
 pub const IDEMPOTENCY_HOURS: i64 = 24;
-/// Who may list and read other accounts, with [`ADMIN_ACCESS`] (declared by `corlith-auth`).
-const USER_VIEW: &str = "user.view";
 /// Who may see every account's e-mail address and search by it (declared by `corlith-auth`).
 const USER_ADMINISTER: &str = "user.administer";
-/// What the administration interface requires; the API's account reads and content writes
-/// require it too, so a permission means the same on every surface (eleventh review B4).
-const ADMIN_ACCESS: &str = "admin.access";
 
 /// One call of an operation.
 pub(super) struct Call {
@@ -418,13 +412,6 @@ async fn user_json(
     ))
 }
 
-/// Whether the principal may list and read other accounts: what the admin's People page
-/// needs (`admin.access` and `user.view`; eleventh review B4). `user.view` alone may be
-/// granted to every signed-in account (author profile links), so it is not enough.
-fn may_list_users(principal: &Principal) -> bool {
-    principal.can(ADMIN_ACCESS) && principal.can(USER_VIEW)
-}
-
 /// Whether the principal may see `user`'s e-mail address: their own, or as someone who
 /// administers accounts.
 fn may_see_email(principal: &Principal, user: Uuid) -> bool {
@@ -433,7 +420,7 @@ fn may_see_email(principal: &Principal, user: Uuid) -> bool {
 
 async fn list_users(call: &Call) -> Outcome {
     let principal = call.principal();
-    if !may_list_users(principal) {
+    if !items::may_list_users(principal) {
         return Err(ApiError::new(Code::Forbidden));
     }
     let (limit, offset) = query::page(&call.query, &["q"])?;
@@ -498,7 +485,7 @@ async fn get_user(call: &Call) -> Outcome {
     let id = call.id("id")?;
     let principal = call.principal();
     // Another account than one's own is not found without what the People page needs.
-    if principal.user_id() != Some(id) && !may_list_users(principal) {
+    if principal.user_id() != Some(id) && !items::may_list_users(principal) {
         return Err(ApiError::not_found());
     }
     let user = call.ctx().users.get(id).await.map_err(framework_error)?;
@@ -551,37 +538,16 @@ fn content_type_name() -> std::result::Result<Identifier, ApiError> {
     Identifier::new(crate::CONTENT).map_err(framework_error)
 }
 
-/// Whether the principal may read or write items of `subtype` at all (otherwise the type is
-/// not found): a view permission of the entity type, a permission of the subtype, or
-/// structure administration.
-fn type_visible(principal: &Principal, subtype: &Subtype) -> bool {
-    let entity_type = subtype.entity_type.as_str();
-    principal.can(&view_permission(entity_type, true))
-        || principal.can(&view_permission(entity_type, false))
-        || principal.can(STRUCTURE_ADMINISTER)
-        || SUBTYPE_ACTIONS.iter().any(|action| {
-            principal.can(&subtype_permission(
-                entity_type,
-                subtype.name.as_str(),
-                action,
-            ))
-        })
-}
-
-/// The content type in the path, if the caller may see it.
+/// The content type in the path, if the caller may see it (`crate::items::visible_type`).
 pub(super) async fn visible_type(call: &Call) -> std::result::Result<Subtype, ApiError> {
-    let name = Identifier::new(call.param("type")).map_err(|_| ApiError::not_found())?;
-    let subtype = call
-        .ctx()
-        .subtypes
-        .get(&content_type_name()?, &name)
-        .await
-        .map_err(framework_error)?;
-    if type_visible(call.principal(), &subtype) {
-        Ok(subtype)
-    } else {
-        Err(ApiError::not_found())
-    }
+    items::visible_type(
+        call.ctx(),
+        call.principal(),
+        crate::CONTENT,
+        call.param("type"),
+    )
+    .await
+    .map_err(framework_error)
 }
 
 async fn list_types(call: &Call) -> Outcome {
@@ -594,7 +560,7 @@ async fn list_types(call: &Call) -> Outcome {
         .map_err(framework_error)?;
     let items: Vec<Value> = subtypes
         .iter()
-        .filter(|subtype| type_visible(call.principal(), subtype))
+        .filter(|subtype| items::type_visible(call.principal(), subtype))
         .map(shape::content_type)
         .collect();
     Ok(json(StatusCode::OK, &json!({ "items": items })))
@@ -612,38 +578,24 @@ async fn get_type(call: &Call) -> Outcome {
 
 /// Not found for everything that tells the caller nothing more than "no".
 pub(super) fn hidden(error: Error) -> ApiError {
-    match error {
-        Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated => {
-            ApiError::not_found()
-        }
-        other => framework_error(other),
-    }
+    framework_error(items::hidden(error))
 }
 
-/// The item `id` of `subtype` as the principal may view it (load hooks applied), or not found.
-/// A translation's own id is not an item (its item's translations are a sub-resource).
+/// The item `id` of `subtype` as the principal may view it, or not found
+/// (`crate::items::viewable`).
 pub(super) async fn viewable(
     ctx: &AppContext,
     principal: &Principal,
     subtype: &Subtype,
     id: Uuid,
 ) -> std::result::Result<Entity, ApiError> {
-    let entity = ctx
-        .entity_access
-        .load(principal, id, Access::View)
+    items::viewable(ctx, principal, subtype, id)
         .await
-        .map_err(hidden)?;
-    if entity.entity_type != subtype.entity_type
-        || entity.subtype != subtype.name
-        || entity.is_translation()
-    {
-        return Err(ApiError::not_found());
-    }
-    Ok(entity)
+        .map_err(framework_error)
 }
 
-/// The item `id` as stored, after checking the principal may view it (else not found) and
-/// may `operation` it (else forbidden: they know it exists).
+/// The item `id` as stored, if the principal may view it (else not found) and `operation` it
+/// (else forbidden: they know it exists; `crate::items::changeable`).
 pub(super) async fn changeable(
     ctx: &AppContext,
     principal: &Principal,
@@ -651,22 +603,12 @@ pub(super) async fn changeable(
     id: Uuid,
     operation: Access,
 ) -> std::result::Result<Entity, ApiError> {
-    viewable(ctx, principal, subtype, id).await?;
-    ctx.entity_access
-        .load(principal, id, operation)
+    items::changeable(ctx, principal, subtype, id, operation)
         .await
-        .map_err(|error| match error {
-            Error::NotFound(_) => ApiError::not_found(),
-            Error::AccessDenied(message) => ApiError::with_message(Code::Forbidden, message),
-            Error::Unauthenticated => ApiError::new(Code::Unauthenticated),
-            other => framework_error(other),
-        })
+        .map_err(framework_error)
 }
 
-/// `items` (as shown to the principal) presented, with whether each is editable (decided
-/// on the stored entity, hooks included); and the items with only the fields the principal
-/// may see, which everything else in the response is built from (`expand` included:
-/// eleventh review B2).
+/// `items` presented for the principal (`crate::items::present`).
 async fn present(
     ctx: &AppContext,
     principal: &Principal,
@@ -674,158 +616,13 @@ async fn present(
     items: &[Entity],
     select: Option<&Selection>,
 ) -> std::result::Result<(Vec<Value>, Vec<Entity>), ApiError> {
-    if items.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let ids: Vec<Uuid> = items.iter().map(|item| item.id).collect();
-    let stored = ctx
-        .entities
-        .get_many_raw(&ids)
+    items::present(ctx, principal, subtypes, items, select)
         .await
-        .map_err(framework_error)?;
-    // An item's owner is named by username only to callers who may see the people list;
-    // anyone else gets the author's byline (a public card's display name, while the site
-    // shows bylines) or nothing: an account is never disclosed by default.
-    let owners: Vec<Uuid> = items.iter().filter_map(|item| item.owner_id).collect();
-    let names: BTreeMap<Uuid, String> = if owners.is_empty() {
-        BTreeMap::new()
-    } else if may_list_users(principal) {
-        ctx.users
-            .summaries(&owners)
-            .await
-            .map_err(framework_error)?
-            .into_iter()
-            .map(|(id, summary)| (id, summary.username))
-            .collect()
-    } else {
-        crate::cards::bylines(ctx, &owners)
-            .await
-            .map_err(framework_error)?
-            .into_iter()
-            .map(|(id, byline)| (id, byline.name))
-            .collect()
-    };
-    let settings = ctx.languages.settings().await.map_err(framework_error)?;
-    // The translations the caller may view, decided once for the page (twenty-first review
-    // M3: not per item and language).
-    let versions = if settings.languages.len() > 1 {
-        crate::language::translation::viewable_versions(ctx, principal, &stored)
-            .await
-            .map_err(framework_error)?
-    } else {
-        BTreeMap::new()
-    };
-    let none = BTreeMap::new();
-    let mut out = Vec::with_capacity(items.len());
-    let mut shown = Vec::with_capacity(items.len());
-    for item in items {
-        let key = (item.entity_type.to_string(), item.subtype.to_string());
-        let Some(subtype) = subtypes.get(&key) else {
-            continue;
-        };
-        let Some(raw) = stored.iter().find(|raw| raw.id == item.id) else {
-            continue;
-        };
-        let editable = ctx
-            .entity_access
-            .allows(principal, Access::Update, &Target::entity(raw))
-            .await
-            .map_err(framework_error)?;
-        // Hidden fields are in nothing the answer is built from (rendered text included).
-        let mut item = ctx
-            .display
-            .restrict(principal, item, raw, subtype)
-            .await
-            .map_err(framework_error)?;
-        // A caller who may not edit the item reads a composition's embeds of items it may
-        // view only (an editor gets the value as stored, to write it back unchanged).
-        if !editable {
-            crate::composition::viewable_embeds(ctx, principal, subtype, &mut item.fields)
-                .await
-                .map_err(framework_error)?;
-        }
-        let item = &item;
-        let rendered = ctx
-            .text
-            .rendered_fields(subtype, &item.fields)
-            .await
-            .map_err(framework_error)?;
-        let owner = item
-            .owner_id
-            .and_then(|id| names.get(&id))
-            .map(String::as_str);
-        let mut value = shape::item(
-            item,
-            &ItemView {
-                subtype,
-                owner,
-                editable,
-                rendered: &rendered,
-                select,
-            },
-        );
-        languages_of(
-            &settings,
-            raw,
-            versions.get(&raw.id).unwrap_or(&none),
-            item,
-            &mut value,
-        );
-        out.push(value);
-        shown.push(item.clone());
-    }
-    Ok((out, shown))
-}
-
-/// What `value` (item `shown`, the version of `stored` shown to the principal) says of its
-/// languages: the `language` of the version shown, the `languages` the principal may read the
-/// item in (its own and, of `versions` — its translations the principal may view, by
-/// language — the enabled ones), and the translation shown, if one is (its revision; the
-/// item's `revision` stays the original's, what `If-Match` of the item names).
-fn languages_of(
-    settings: &crate::language::LanguageSettings,
-    stored: &Entity,
-    versions: &BTreeMap<String, Entity>,
-    shown: &Entity,
-    value: &mut Value,
-) {
-    let own = crate::language::translation::original_language(stored, settings);
-    let mut languages = vec![own.clone()];
-    languages.extend(
-        versions
-            .keys()
-            .filter(|code| {
-                settings
-                    .language(code)
-                    .is_some_and(|language| language.enabled)
-            })
-            .cloned(),
-    );
-    let translated = shown.language != stored.language && shown.language != own;
-    let Value::Object(map) = value else {
-        return;
-    };
-    map.insert(
-        "language".to_owned(),
-        json!(if translated { &shown.language } else { &own }),
-    );
-    map.insert("languages".to_owned(), json!(languages));
-    if translated {
-        map.insert("revision".to_owned(), json!(stored.revision_id));
-        map.insert(
-            "translation".to_owned(),
-            json!({ "language": shown.language, "revision": shown.revision_id }),
-        );
-    } else {
-        map.insert("translation".to_owned(), Value::Null);
-    }
+        .map_err(framework_error)
 }
 
 fn one_subtype(subtype: &Subtype) -> BTreeMap<(String, String), Subtype> {
-    BTreeMap::from([(
-        (subtype.entity_type.to_string(), subtype.name.to_string()),
-        subtype.clone(),
-    )])
+    items::one_subtype(subtype)
 }
 
 /// The items `fields` of `items` reference, as far as the principal may view them (at most
@@ -908,10 +705,8 @@ async fn expanded(
     Ok(out)
 }
 
-/// The fields a write may set: `submitted` held to what the default entry form offers the
-/// principal for `stored` (a new item: `None`; a translation: its per-language fields only),
-/// as the admin's content form is. Naming a field the form does not offer is a validation
-/// error (never silently dropped); a shared field named for a translation says so.
+/// The fields a write may set, held to what the default entry form offers the principal
+/// (`crate::items::offered_fields`).
 pub(super) async fn offered_fields(
     ctx: &AppContext,
     principal: &Principal,
@@ -920,36 +715,8 @@ pub(super) async fn offered_fields(
     named: impl Iterator<Item = &String>,
     submitted: Map<String, Value>,
 ) -> std::result::Result<Map<String, Value>, ApiError> {
-    let offer = ctx
-        .display
-        .offer(principal, subtype, stored, corlith_display::DEFAULT_FORM)
+    items::offered_fields(ctx, principal, subtype, stored, named, submitted)
         .await
-        .map_err(framework_error)?;
-    let offered = offer.fields();
-    let translation = stored.is_some_and(Entity::is_translation);
-    let mut problems = BTreeMap::new();
-    for name in named {
-        if !offered.contains(name) {
-            let shared =
-                translation && subtype.field(name).is_some_and(|field| !field.per_language);
-            let problem = if shared {
-                msg!("kernel-api-field-shared")
-            } else {
-                msg!("kernel-api-field-not-offered")
-            };
-            problems.insert(
-                format!("fields.{name}"),
-                vec![corlith_core::Text::from(problem).current()],
-            );
-        }
-    }
-    if !problems.is_empty() {
-        return Err(ApiError {
-            fields: Some(problems),
-            ..ApiError::new(Code::ValidationFailed)
-        });
-    }
-    crate::display::apply_offer(&offer, submitted, stored.map(|entity| &entity.fields))
         .map_err(framework_error)
 }
 
@@ -1446,7 +1213,7 @@ async fn create_item(call: &Call) -> Outcome {
     let subtype = visible_type(call).await?;
     may_write(principal)?;
     let input: NewItem = body::decode(&call.body)?;
-    known_fields(&subtype, &input.fields)?;
+    known_fields(&subtype, &input.fields).map_err(framework_error)?;
     let named: Vec<String> = input.fields.keys().cloned().collect();
     let fields = offered_fields(ctx, principal, &subtype, None, named.iter(), input.fields).await?;
     let claim = match idempotency_key(&call.headers)? {
@@ -1554,7 +1321,7 @@ async fn replay(call: &Call, subtype: &Subtype, id: Uuid) -> Outcome {
 /// content permission itself, so a role that cannot reach the forms cannot write through
 /// the API either (eleventh review B4).
 pub(super) fn may_write(principal: &Principal) -> std::result::Result<(), ApiError> {
-    if principal.can(ADMIN_ACCESS) {
+    if principal.can(items::ADMIN_ACCESS) {
         Ok(())
     } else {
         Err(ApiError::with_message(
@@ -1599,7 +1366,7 @@ async fn update_item(call: &Call) -> Outcome {
     let expected = if_match(&call.headers, true)?.ok_or(Code::PreconditionRequired)?;
     let changes: ItemChanges = body::decode(&call.body)?;
     if let Some(fields) = &changes.fields {
-        known_fields(&subtype, fields)?;
+        known_fields(&subtype, fields).map_err(framework_error)?;
     }
     // An item with review stages is changed in its latest version (the pending one when the
     // caller may see it), whose revision `If-Match` names; its stage decides whether it is
@@ -1669,11 +1436,11 @@ async fn delete_item(call: &Call) -> Outcome {
     {
         return Err(ApiError::new(Code::PreconditionFailed));
     }
-    ctx.entity_access
-        .delete(principal, id)
+    crate::items::delete(ctx, principal, id, None)
         .await
         .map_err(|error| match error {
-            // The entity crate's message may name referrers the caller cannot see.
+            // Masked by `items::delete`: the entity crate's message may name referrers the
+            // caller cannot see.
             Error::Conflict(_) => {
                 ApiError::with_message(Code::Conflict, msg!("kernel-api-referenced"))
             }

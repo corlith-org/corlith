@@ -705,7 +705,7 @@ impl EntityAccess {
         data.status = to.live;
         self.check_version_publish(principal, &stored, to.live)
             .await?;
-        let meta = RevisionMeta::new(principal.user_id(), revision_log(log, mv, to, request));
+        let meta = crate::revisions::meta(principal, revision_log(log, mv, to, request));
         let entities = self.entity_service();
         let stage = Some(to.name.to_string());
         let id = stored.id;
@@ -789,7 +789,7 @@ impl EntityAccess {
         };
         new.data.status = to.live;
         new.stage = Some(to.name.to_string());
-        let meta = RevisionMeta::new(principal.user_id(), revision_log(log, mv, to, request));
+        let meta = crate::revisions::meta(principal, revision_log(log, mv, to, request));
         let entities = self.entity_service();
         let created = with_ticket(
             None,
@@ -855,8 +855,8 @@ impl EntityAccess {
                 data.status = to.live;
                 self.check_version_publish(principal, &stored, to.live)
                     .await?;
-                let meta = RevisionMeta::new(
-                    principal.user_id(),
+                let meta = crate::revisions::meta(
+                    principal,
                     revision_log("", Some(mv), to, Some(request)),
                 );
                 let entities = self.entity_service();
@@ -1025,7 +1025,7 @@ async fn record(
 ) -> Result<()> {
     let lock = governance.lock().await?;
     lock.record(
-        &crate::governance::request_actor(principal),
+        &crate::governance::author_of(principal),
         ITEM_MOVE,
         AuditTarget::of("content", item.hyphenated().to_string()),
         summary,
@@ -1075,6 +1075,11 @@ mod tests {
             created_at: chrono::Utc::now(),
             stage: Some(stage.into()),
             parent_id: parent,
+            attribution: None,
+            recorded_at: None,
+            hash: None,
+            previous_hash: None,
+            seq: None,
         }
     }
 

@@ -2,13 +2,17 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use axum::body::Body;
 use axum::http::header::ORIGIN;
 use axum::http::{Method, StatusCode};
 use corlith_http::headers::{SESSION_COOKIE, XSRF_COOKIE};
-use corlith_http::testing::{self, TestClient, assert_inertia_component};
+use corlith_http::testing::{self, TestClient, TestResponse, assert_inertia_component};
 use serde_json::json;
 use support::{Options, app, app_with};
+use tower_sessions::cookie::Cookie;
+use tower_sessions::cookie::time::Duration;
 
 fn client() -> TestClient {
     TestClient::new(app().0)
@@ -43,17 +47,295 @@ async fn first_visit_issues_session_and_readable_xsrf_cookie() {
     assert!(session.contains("HttpOnly") && session.contains("SameSite=Lax"));
     assert!(session.contains("Max-Age="), "inactivity expiry");
     assert!(!session.contains("Secure"));
-    let token = client.cookie(XSRF_COOKIE).expect("stored");
+    let token = client.cookie(XSRF_COOKIE).expect("stored").to_owned();
     assert!(token.len() >= 43, "32 random bytes, base64url");
 
-    // Not re-sent while the client already mirrors the token.
+    // The next page renews both together, the token unchanged.
     let again = client.get("/").await;
-    assert!(
-        !again
-            .header_all("set-cookie")
-            .iter()
-            .any(|c| c.starts_with("XSRF-TOKEN="))
+    assert_paired(&again, "the next page");
+    assert_eq!(again.header_all("set-cookie").len(), 2);
+    assert_eq!(client.cookie(XSRF_COOKIE), Some(token.as_str()));
+}
+
+/// The cookies `response` sets, by name.
+fn set_cookies(response: &TestResponse) -> BTreeMap<String, Cookie<'static>> {
+    let all = response.header_all("set-cookie");
+    let cookies: BTreeMap<_, _> = all
+        .iter()
+        .map(|value| Cookie::parse(str::to_owned(value)).expect("a cookie"))
+        .map(|cookie| (cookie.name().to_owned(), cookie))
+        .collect();
+    assert_eq!(cookies.len(), all.len(), "a cookie is set once: {all:?}");
+    cookies
+}
+
+/// The token cookie is set exactly when the session cookie is, for as long (or neither is set).
+#[track_caller]
+fn assert_paired(response: &TestResponse, what: &str) {
+    let cookies = set_cookies(response);
+    let lifetime = |name| cookies.get(name).map(Cookie::max_age);
+    assert_eq!(
+        lifetime(SESSION_COOKIE),
+        lifetime(XSRF_COOKIE),
+        "{what}: {:?}",
+        response.header_all("set-cookie")
     );
+    assert_ne!(lifetime(XSRF_COOKIE), Some(None), "{what}: no lifetime");
+}
+
+/// Review 46 AM2: whatever the answer (a page, a redirect, an error, a refusal, a sign-in or
+/// sign-out), the token cookie is set and renewed with the session cookie, for the same time.
+#[tokio::test]
+async fn the_token_cookie_lives_exactly_as_long_as_the_session_cookie() {
+    let paths = [
+        "/items/new",
+        "/plain",
+        "/me",
+        "/careless",
+        "/missing",
+        "/boom",
+        "/external-redirect",
+        "/dashboard",
+        "/build/robots.txt",
+    ];
+    for path in paths {
+        let mut fresh = client();
+        assert_paired(&fresh.get(path).await, &format!("first visit of {path}"));
+        assert_eq!(
+            fresh.cookie(SESSION_COOKIE).is_some(),
+            fresh.cookie(XSRF_COOKIE).is_some(),
+            "{path}"
+        );
+    }
+    let mut client = client();
+    assert_paired(&client.send(echo(None, None)).await, "a refusal");
+    for (path, fields) in [
+        ("/items", vec![]),
+        ("/items", vec![("title", "Hi")]),
+        ("/login", vec![]),
+        ("/echo", vec![]),
+    ] {
+        assert_paired(&client.post_form(path, &fields).await, path);
+    }
+    for path in paths {
+        assert_paired(&client.get(path).await, &format!("signed in, {path}"));
+        // A lost token cookie never comes back on its own: the session is renewed with it.
+        let token = client.cookie(XSRF_COOKIE).expect("token").to_owned();
+        client.remove_cookie(XSRF_COOKIE);
+        let repeated = client.get(path).await;
+        assert_paired(&repeated, &format!("signed in, no token, {path}"));
+        if path == "/boom" {
+            client.set_cookie(XSRF_COOKIE, &token);
+        }
+        assert_eq!(client.cookie(XSRF_COOKIE), Some(token.as_str()), "{path}");
+    }
+    assert_paired(&client.post_form("/logout", &[]).await, "signing out");
+}
+
+/// Review 46 AM2: a token cookie whose session is gone (its cookie expired in the browser) goes
+/// with the next answer that keeps no session, of any kind.
+#[tokio::test]
+async fn a_token_cookie_without_a_session_is_removed_by_any_answer() {
+    for path in [
+        "/plain",
+        "/me",
+        "/missing",
+        "/boom",
+        "/external-redirect",
+        "/build/robots.txt",
+    ] {
+        let mut client = client();
+        client.set_cookie(XSRF_COOKIE, "stale");
+        client.get(path).await;
+        assert_eq!(client.cookie(XSRF_COOKIE), None, "{path}");
+        assert_eq!(client.cookie(SESSION_COOKIE), None, "{path}");
+        let again = client.get(path).await;
+        assert!(again.header_all("set-cookie").is_empty(), "{path}");
+    }
+}
+
+/// Review 46 AM1: a post from another site arrives without the visitor's cookies (they are
+/// `SameSite=Lax`), so a session started with its refusal would replace the one of a signed-in
+/// visitor. None is started when the browser says the request is foreign. Everyone else is
+/// handed a token, so that a retry works: a request that says nothing about where it comes from
+/// is no other site's page (a browser that posts across sites sends `Origin`).
+#[tokio::test]
+async fn a_foreign_refusal_starts_no_session() {
+    let post = |headers: &[(&str, &str)]| {
+        let mut request = testing::request(Method::POST, "/echo");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::from("payload")).expect("request")
+    };
+    for foreign in [
+        &[("origin", "https://evil.example")][..],
+        &[("origin", "null")],
+        &[("origin", "https://app.test")],
+        &[("origin", "http://other.app.test")],
+        &[("origin", "not an origin")],
+        &[("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "same-site")],
+        &[
+            ("origin", "http://app.test"),
+            ("sec-fetch-site", "cross-site"),
+        ],
+    ] {
+        let mut victim = client();
+        let refused = victim.send(post(foreign)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{foreign:?}");
+        assert_eq!(
+            refused.header_all("set-cookie"),
+            Vec::<&str>::new(),
+            "{foreign:?}"
+        );
+    }
+    for own in [
+        &[][..],
+        &[("origin", "http://app.test")],
+        &[("sec-fetch-site", "same-origin")],
+        &[("sec-fetch-site", "none")],
+        &[
+            ("origin", "http://app.test"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+    ] {
+        let mut visitor = client();
+        let refused = visitor.send(post(own)).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{own:?}");
+        assert_paired(&refused, "the refusal");
+        let retried = visitor.send(post(own)).await;
+        assert_eq!(retried.status, StatusCode::OK, "{own:?}: the retry");
+    }
+    // A foreign request that does carry the visitor's cookies leaves their session as it is.
+    let mut visitor = client();
+    visitor.post_form("/echo", &[]).await;
+    visitor.post_form("/login", &[]).await;
+    let session = visitor.cookie(SESSION_COOKIE).expect("session").to_owned();
+    let token = visitor.cookie(XSRF_COOKIE).expect("token").to_owned();
+    let refused = visitor
+        .send(post(&[("origin", "https://evil.example")]))
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(visitor.cookie(SESSION_COOKIE), Some(session.as_str()));
+    assert_eq!(visitor.cookie(XSRF_COOKIE), Some(token.as_str()));
+    assert!(visitor.get("/me").await.json()["user"].is_string());
+}
+
+/// Review 46 AM5: the removal of a dead pair reaches the browser after the pair a form page
+/// started. The form's first submission is refused, and the refusal hands out what a second one
+/// needs (the client repeats it: `frontend/src/lib/csrf.ts`).
+#[tokio::test]
+async fn a_form_whose_cookies_a_late_removal_took_works_the_second_time() {
+    let mut browser = client();
+    browser.set_cookie(SESSION_COOKIE, "AAAAAAAAAAAAAAAAAAAAAA");
+    browser.set_cookie(XSRF_COOKIE, "stale");
+    let mut beside = browser.clone();
+    browser.get("/items/new").await;
+    let late = beside.get("/build/robots.txt").await;
+    for (name, cookie) in set_cookies(&late) {
+        assert_eq!(cookie.max_age(), Some(Duration::ZERO), "{name}");
+        browser.remove_cookie(&name);
+    }
+    assert_eq!(browser.cookie(SESSION_COOKIE), None);
+    let refused = browser
+        .inertia_json(Method::POST, "/items", &json!({ "title": "Hi" }))
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let page = assert_inertia_component(&refused, "Error");
+    assert_eq!(page.props["code"], "csrf", "the client can tell why");
+    let repeated = browser
+        .inertia_json(Method::POST, "/items", &json!({ "title": "Hi" }))
+        .await;
+    assert_eq!(repeated.status, StatusCode::FOUND);
+}
+
+/// Review 46 AM3: signing out ends the session id. What is kept afterwards is under a new one,
+/// and the old names nothing.
+#[tokio::test]
+async fn signing_out_ends_the_session_id() {
+    let mut client = client();
+    client.get("/").await;
+    client.post_form("/login", &[]).await;
+    let old = client.cookie(SESSION_COOKIE).expect("session").to_owned();
+    let mut copy = client.clone();
+    client.post_form("/logout", &[]).await;
+    let new = client
+        .cookie(SESSION_COOKIE)
+        .expect("what is kept")
+        .to_owned();
+    assert_ne!(
+        new, old,
+        "the goodbye is kept under the id of the signed-in session"
+    );
+    copy.get("/plain").await;
+    assert_eq!(
+        copy.cookie(SESSION_COOKIE),
+        None,
+        "the old id names nothing"
+    );
+}
+
+/// A page without forms, an error page, a redirect and an answer that is no page set no cookie
+/// for a visitor without a session; the page with a form they go to next does, and the form is
+/// accepted. A session once there is kept, with its token, on a page without forms too.
+#[tokio::test]
+async fn a_session_starts_with_the_first_page_that_may_post() {
+    let mut client = client();
+    for path in ["/plain", "/missing", "/external-redirect", "/me"] {
+        let response = client.get(path).await;
+        assert!(response.header_all("set-cookie").is_empty(), "GET {path}");
+        assert!(client.cookie(SESSION_COOKIE).is_none() && client.cookie(XSRF_COOKIE).is_none());
+    }
+    // Nothing to match yet.
+    let mut hasty = client.clone();
+    let refused = hasty.send(echo(Some("guess"), None)).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    // The refusal starts the session a retry needs.
+    let retried = hasty.post_form("/echo", &[]).await;
+    assert_eq!(retried.status, StatusCode::OK);
+
+    client.inertia_get("/items/new").await;
+    assert!(client.cookie(SESSION_COOKIE).is_some());
+    let token = client.cookie(XSRF_COOKIE).expect("token").to_owned();
+    assert_eq!(client.post_form("/echo", &[]).await.status, StatusCode::OK);
+
+    client.inertia_get("/plain").await;
+    assert_eq!(client.cookie(XSRF_COOKIE), Some(token.as_str()));
+    client.remove_cookie(XSRF_COOKIE);
+    client.inertia_get("/plain").await;
+    assert_eq!(client.cookie(XSRF_COOKIE), Some(token.as_str()), "repeated");
+}
+
+/// Whatever a handler keeps in the session starts one, with its token.
+#[tokio::test]
+async fn a_session_a_handler_starts_has_a_token() {
+    let mut client = client();
+    client.get("/careless").await;
+    assert!(client.cookie(SESSION_COOKIE).is_some());
+    assert_eq!(client.post_form("/echo", &[]).await.status, StatusCode::OK);
+}
+
+/// A session cookie naming no live session is removed with the token beside it, by an answer
+/// that starts no session; so is a token cookie alone.
+#[tokio::test]
+async fn a_dead_session_cookie_takes_its_token_with_it() {
+    for dead in ["AAAAAAAAAAAAAAAAAAAAAA", "malformed"] {
+        let mut client = client();
+        client.set_cookie(SESSION_COOKIE, dead);
+        client.set_cookie(XSRF_COOKIE, "stale");
+        client.get("/plain").await;
+        assert_eq!(client.cookie(SESSION_COOKIE), None, "{dead}");
+        assert_eq!(client.cookie(XSRF_COOKIE), None, "{dead}");
+    }
+    let mut client = client();
+    client.set_cookie(XSRF_COOKIE, "stale");
+    client.get("/plain").await;
+    assert_eq!(client.cookie(XSRF_COOKIE), None);
+    client.set_cookie(XSRF_COOKIE, "stale");
+    client.get("/items/new").await;
+    assert_ne!(client.cookie(XSRF_COOKIE), Some("stale"), "replaced");
+    assert_eq!(client.post_form("/echo", &[]).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -357,9 +639,10 @@ async fn request_bodies_are_limited() {
 #[tokio::test]
 async fn static_files_are_cached_and_traversal_is_impossible() {
     let mut client = client();
-    // In this test app the assets sit inside the session layer, so a first visit's answer
-    // carries the new session's cookies: never shared-cacheable then (X9). The kernel serves
-    // assets outside the session layer.
+    // In this test app the assets sit inside the session layer (the kernel serves them outside
+    // it): an answer that removes a dead session's cookies is never shared-cacheable (X9), and
+    // a file starts no session of its own.
+    client.set_cookie(SESSION_COOKIE, "dead");
     let first = client.get("/build/assets/main-4f2a9c1e.js").await;
     assert!(!first.header_all("set-cookie").is_empty());
     assert_eq!(first.header("cache-control"), Some("no-store"));
@@ -462,12 +745,14 @@ async fn x9_dynamic_responses_default_to_no_store_and_cookies_are_never_shared()
         Some("no-store"),
         "X9: session-dependent JSON carries no Cache-Control"
     );
+    client.get("/items/new").await;
     let echoed = client
         .send(echo(
             client.cookie(XSRF_COOKIE).map(str::to_owned).as_deref(),
             None,
         ))
         .await;
+    assert_eq!(echoed.status, StatusCode::OK);
     assert_eq!(
         echoed.header("cache-control"),
         Some("no-store"),

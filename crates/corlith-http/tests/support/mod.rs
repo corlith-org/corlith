@@ -172,6 +172,13 @@ pub fn app_with_store<Store: SessionStore + Clone>(
 
     let router = Router::new()
         .route("/", get(home))
+        // A public page that says it holds no form.
+        .route(
+            "/plain",
+            get(|inertia: Inertia| async move {
+                inertia.without_forms().render("Plain", json!({})).await
+            }),
+        )
         .route(
             "/xss",
             get(|inertia: Inertia| async move {

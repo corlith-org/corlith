@@ -153,6 +153,7 @@ async fn site(ctx: &AppContext) {
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "Harbour News".into(),
         front_page_subtype: String::new(),
+        visitor_account_links: true,
     })
     .await
     .expect("site");

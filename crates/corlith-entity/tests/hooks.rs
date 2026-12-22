@@ -457,6 +457,114 @@ async fn validate_adds_errors_but_never_removes_core_ones(db: Db) {
     );
 }
 
+/// Forty-fifth review AL11: a save whose task is cancelled after its commit, while a `saved`
+/// handler runs, loses the rest of its notifications — that is now logged and counted, as a
+/// closed bus's lost ones are. The other direction: a save that finishes loses none.
+#[corlith_db::test]
+async fn notifications_cut_short_by_a_cancelled_save_are_counted_as_lost(db: Db) {
+    let f = fixture(db).await;
+    let before = corlith_entity::hooks::lost_notifications();
+    f.article("finished").await;
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&reached);
+    f.hooks.register(
+        EntityHook::Saved.name(),
+        "hangs",
+        0,
+        handler_fn(move |payload: Value| {
+            let signal = Arc::clone(&signal);
+            async move {
+                if payload["title"] == json!("cut short") {
+                    signal.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Ok(payload)
+            }
+        }),
+    );
+    let entities = f.entities.clone();
+    let save = tokio::spawn(async move {
+        entities
+            .create(
+                NewEntity::new(
+                    name("content"),
+                    name("article"),
+                    EntityData {
+                        fields: json!({ "body": "b" })
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                        ..EntityData::new("cut short")
+                    },
+                ),
+                RevisionMeta::default(),
+            )
+            .await
+    });
+    reached.notified().await;
+    save.abort();
+    assert!(save.await.is_err(), "cancelled");
+    assert_eq!(f.entity_count().await, 2, "the save was committed");
+    assert!(
+        corlith_entity::hooks::lost_notifications() > before,
+        "its cut-short notifications are counted as lost"
+    );
+}
+
+/// Forty-fifth review AL9 (exploit): `validate` is collected scope by scope; the bus closed while
+/// the first scope's handler ran, the later scopes were dispatched to no one, and a save passed
+/// without its subtype's validator. Each scope goes through the bus's checked dispatch: the save
+/// fails and nothing is written. The other direction: the same first handler, not closing, lets
+/// the subtype's validator refuse the save as it should.
+#[corlith_db::test]
+async fn a_bus_closing_during_validation_vetoes_the_save(db: Db) {
+    let f = fixture(db).await;
+    let refusing =
+        || handler_fn(|_| async { Ok(json!({ "errors": { "title": ["refused by the type"] } })) });
+    f.hooks.register(
+        EntityHook::Validate.name(),
+        "first",
+        0,
+        handler_fn(|_| async { Ok(json!({ "errors": {} })) }),
+    );
+    f.hooks.register(
+        EntityHook::Validate.for_subtype(&name("content"), &name("article")),
+        "third",
+        0,
+        refusing(),
+    );
+    assert_eq!(
+        validation(
+            f.try_create("content", "article", "a", json!({ "body": "b" }))
+                .await
+        )
+        .get("title"),
+        ["refused by the type"],
+        "the subtype's validator refuses on an open bus"
+    );
+    f.hooks.remove_provider("first");
+    let closing = Arc::downgrade(&f.hooks);
+    f.hooks.register(
+        EntityHook::Validate.name(),
+        "first",
+        0,
+        handler_fn(move |_| {
+            let closing = closing.clone();
+            async move {
+                if let Some(bus) = closing.upgrade() {
+                    bus.close();
+                }
+                Ok(json!({ "errors": {} }))
+            }
+        }),
+    );
+    let saved = f
+        .try_create("content", "article", "a", json!({ "body": "b" }))
+        .await;
+    assert!(saved.is_err(), "a closing bus is no validation: {saved:?}");
+    assert_eq!(f.entity_count().await, 0, "nothing written");
+}
+
 #[corlith_db::test]
 async fn save_notifications_carry_payloads_after_commit_and_are_isolated(db: Db) {
     let f = fixture(db).await;

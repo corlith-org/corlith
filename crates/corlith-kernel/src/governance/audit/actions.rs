@@ -152,6 +152,39 @@ audit_actions! {
     CONTENT_SCHEDULE_CANCEL = "content.schedule.cancel", Auditors;
     CONTENT_SCHEDULE_RUN = "content.schedule.run", Auditors;
     CONTENT_SCHEDULE_SKIP = "content.schedule.skip", Auditors;
+    /// An item deleted: how many revisions went and the newest one's hash (the record of a
+    /// content save, condition 2: `crate::revisions`).
+    CONTENT_DELETE = "content.delete", Auditors;
+    /// An item's oldest revisions trimmed (the card revision trim): how many and the newest
+    /// one's hash.
+    CONTENT_REVISIONS_TRIM = "content.revisions.trim", Auditors;
+    /// An item published other than by a stage move: its revision and the revision's hash
+    /// (condition 4).
+    CONTENT_PUBLISH = "content.publish", Auditors;
+    /// An item unpublished other than by a stage move: the same.
+    CONTENT_UNPUBLISH = "content.unpublish", Auditors;
+    /// Every item's chain head recorded (forty-second review AI1): how many items and the
+    /// digest of their rows in `content_heads`.
+    CONTENT_HEADS = "content.heads", Auditors;
+    /// A retired stable key released by the operator, so a later item may take it (forty-third
+    /// review AJ3): the type and the key.
+    CONTENT_KEY_RELEASE = "content.key_release", Auditors;
+    /// A run of `content.import` (forty-first review, the record of a content save, condition
+    /// 4; forty-fifth review AL3): recorded `started` before anything is written and `completed`
+    /// after, each naming the run; the `completed` one with how many items were created and
+    /// updated, the menus changed, the ids of the revisions written and a digest over every
+    /// (item, revision, hash) of them.
+    CONTENT_IMPORT = "content.import", Auditors;
+    /// A run of `content.export` (forty-fifth review AL4): every keyed item read past every view
+    /// check, unpublished ones and values access hides included; how many items, terms, menus
+    /// and files were written.
+    CONTENT_EXPORT = "content.export", Auditors;
+    /// A waiting content record whose actor the runner cannot read: carried as this record — the
+    /// row's id, its item, the action named, why, and what the row said, bounded and marked
+    /// unverified (forty-fourth review AK4) — so it neither blocks the records behind it nor
+    /// disappears (forty-third review
+    /// AJ4).
+    CONTENT_RECORD_INVALID = "content.record_invalid", Auditors;
     // Plugins.
     PLUGIN_INSTALL = "plugin.install", Auditors;
     PLUGIN_STAGE = "plugin.stage", Auditors;
@@ -442,6 +475,38 @@ mod tests {
              texts, never an error's text",
         ),
         ("content.schedule.skip", "the same"),
+        (
+            "content.delete",
+            "an item's id, how many revisions went and the newest one's hash; never its title, \
+             stage or fields, which only whoever may view the item sees",
+        ),
+        ("content.revisions.trim", "the same"),
+        (
+            "content.publish",
+            "an item's id, its revision's id and hash; never its title, stage or fields: that \
+             it is published now any visitor sees, and an unpublished one's id says nothing of it",
+        ),
+        ("content.unpublish", "the same"),
+        (
+            "content.heads",
+            "how many items and a digest of their chain heads: no item, title or value",
+        ),
+        (
+            "content.key_release",
+            "a content type's or term set's name, a released key and the id of the item that held it: no title or value",
+        ),
+        (
+            "content.import",
+            "the run's id and phase, counts, the menus changed by name, the ids of the revisions written and a digest of their ids and hashes: no title or value",
+        ),
+        (
+            "content.export",
+            "counts of the items, terms, menus and files written: no title or value",
+        ),
+        (
+            "content.record_invalid",
+            "a waiting record's row id, its item's id, the action it named, why it was carried as invalid, and what the row said — its `by` and `summary`, bounded and marked unverified, which a writer to the database chose and may hold a title or a value",
+        ),
         ("plugin.install", "a plugin's id, version and signer"),
         ("plugin.stage", "the same"),
         (

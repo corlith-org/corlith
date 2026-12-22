@@ -19,12 +19,15 @@
 //! (thirty-eighth review AE3, AE4; a syntax-tree scan holds `defs.rs` to it). The tools are
 //! private to this module: [`run`] is the only way to run one.
 
+mod content;
 mod defs;
+mod files;
+mod menus;
 #[cfg(test)]
 mod scan;
 mod site;
 
-pub use site::{Reads, Writes};
+pub use site::{ItemChangeRequest, NewItemRequest, Reads, Writes};
 
 pub use defs::{PASSWORD_ENV, SITE_STATUS};
 
@@ -125,6 +128,15 @@ impl Invoker {
         }
     }
 
+    /// The same invoker acting as `actor`, an actor its own was turned into for one call
+    /// (`Site::prepare`): never a wider one, since the site makes it from this invoker's.
+    pub(super) fn acting_as(&self, actor: Actor) -> Self {
+        Self {
+            actor,
+            ..self.clone()
+        }
+    }
+
     /// The actor the tool acts as through the authority gate.
     pub fn actor(&self) -> &Actor {
         &self.actor
@@ -153,7 +165,7 @@ impl corlith_tools::Invoker for Invoker {
         if self.actor.is_operator() {
             return true;
         }
-        match self.actor.origin().bearer {
+        match self.actor.origin().bearer() {
             Bearer::Session => {
                 self.principal.user_id().is_some()
                     && self.principal.user_id() == self.actor.user_id()
@@ -166,19 +178,26 @@ impl corlith_tools::Invoker for Invoker {
         crate::governance::require_step_up(&self.actor)
     }
 
+    /// Bound to the definition, and acting for the tool: a revision a commit saves records the
+    /// tool's name (the record of a content save).
     fn bound(&self, definition: &'static Definition) -> Self {
         Self {
             actor: self
                 .actor
                 .clone()
-                .bound_to(definition.authority, definition.effect != Effect::Read),
+                .bound_to(definition.authority, definition.effect != Effect::Read)
+                .for_tool(definition.name),
             ..self.clone()
         }
     }
 
     fn planning(&self, definition: &'static Definition) -> Self {
         Self {
-            actor: self.actor.clone().bound_to(definition.authority, false),
+            actor: self
+                .actor
+                .clone()
+                .bound_to(definition.authority, false)
+                .for_tool(definition.name),
             ..self.clone()
         }
     }
@@ -283,12 +302,7 @@ mod tests {
             ..Principal::default()
         };
         // The account's actor with each origin in turn.
-        let with = |bearer| {
-            Actor::unattended(id).from_origin(Origin {
-                bearer,
-                ..Origin::default()
-            })
-        };
+        let with = |bearer| Actor::unattended(id).from_origin(Origin::testing(bearer, false));
         for front in Front::ALL {
             let present =
                 |actor: Actor| Invoker::of(signed_in.clone(), actor, front).person_present();
@@ -303,6 +317,32 @@ mod tests {
         }
         let operator = Invoker::operator(&OperatorKey::testing());
         assert!(operator.person_present(), "the operator");
+    }
+
+    /// The record of a content save: an invoker bound to a tool (its plan's and its commit's)
+    /// acts for that tool, and is attributed as the invoker it was made from — the operator
+    /// through the command line here —, never from anything the call sent.
+    #[test]
+    fn a_bound_invoker_is_attributed_with_its_tool() {
+        let definition = super::registry()
+            .expect("tools")
+            .get("cache.clear")
+            .expect("a tool")
+            .definition;
+        let operator = Invoker::operator(&OperatorKey::testing());
+        for invoker in [operator.bound(definition), operator.planning(definition)] {
+            let by = invoker.actor().attribution();
+            assert_eq!(by.tool.as_deref(), Some("cache.clear"));
+            assert_eq!(
+                (by.kind.as_str(), by.front.as_deref(), by.source.as_str()),
+                ("operator", Some("cli"), "cli")
+            );
+        }
+        assert_eq!(
+            operator.actor().attribution().tool,
+            None,
+            "unbound: no tool"
+        );
     }
 
     /// Thirty-seventh review AD9: the operator's key is had once per process; whoever asks after

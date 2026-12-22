@@ -328,6 +328,24 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
              an hour: storage keeps refusing (see the log); the removal job keeps retrying"
         ));
     }
+    // Originals a look after a stopped deletion found missing (thirty-ninth review AF8).
+    let (lost, total) = setup.context().media.files().lost_originals(20).await?;
+    for object in &lost {
+        io.line(format!(
+            "missing its stored bytes: {} object {} of file {} (found {})",
+            object.backend,
+            object.storage_key,
+            object.file_id,
+            object.lost_at.to_text()
+        ))?;
+    }
+    if total > 0 {
+        problems.push(format!(
+            "{total} uploaded file(s) are missing their stored bytes: a deletion stopped while it \
+             ran may have landed on them late; restore them from a backup (the removal job sees \
+             them back on its next run and stops reporting them) or delete the files"
+        ));
+    }
     // What is outstanding of the hold protocol (thirty-fifth review AB8): an earlier release
     // may be started, or run beside this one, only once all three are zero. Informational:
     // outstanding work is the normal state of a running site.

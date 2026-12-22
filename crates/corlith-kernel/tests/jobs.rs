@@ -642,6 +642,53 @@ async fn shutdown_hands_back_a_job_that_outlasts_the_grace_period(db: Db) {
     assert_eq!(info.attempts, 0);
 }
 
+/// Forty-fourth review AK2 (exploit): an application dropped while a job ran — not shut down
+/// first, as `serve` and `jobs work` do — left the handler running on with its hooks gone, where
+/// an access question answered an ordinary "no" and a notification reached no one. Dropping the
+/// application stops the running handler at once and hands its job back (pending, the attempt
+/// not counted). The other direction (`shutdown_lets_a_running_job_finish_within_the_grace_period`): shut down
+/// first, the handler finishes.
+#[corlith_db::test]
+async fn dropping_the_application_stops_its_running_handlers(db: Db) {
+    let probe = Probe::default();
+    let app = AppBuilder::testing(db.clone())
+        .module(probe.clone())
+        .jobs_workers(true)
+        .worker_config(|config| {
+            config.poll_interval = Duration::from_millis(50);
+            config.lease = Duration::from_secs(30);
+            config.heartbeat = Duration::from_secs(5);
+        })
+        .build()
+        .await
+        .expect("builds");
+    let job = enqueue(&app, &probe, &Slow { ms: 1500 }).await;
+    eventually("the job to start", || async {
+        probe.seen.slow_started.load(Ordering::SeqCst)
+    })
+    .await;
+    drop(app);
+    let later = AppBuilder::testing(db).build().await.expect("builds");
+    eventually("the job to be handed back", || async {
+        state_of(&later, job.id).await == JobState::Pending
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    assert!(
+        !probe.seen.slow_finished.load(Ordering::SeqCst),
+        "the handler was stopped, not left to finish"
+    );
+    let info = later
+        .context()
+        .jobs
+        .jobs()
+        .get(job.id)
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert_eq!((info.state, info.attempts), (JobState::Pending, 0));
+}
+
 /// `serve` stops the workers after the server has drained its requests.
 #[corlith_db::test]
 async fn serve_stops_the_workers_gracefully(db: Db) {

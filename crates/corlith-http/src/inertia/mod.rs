@@ -318,6 +318,8 @@ pub(crate) struct PageOptions {
     pub preserve_fragment: bool,
     /// Render on the server (full visits only, when a renderer is configured).
     pub server_render: bool,
+    /// The page holds no form that posts: no session is started for it.
+    pub without_forms: bool,
 }
 
 pub(crate) fn is_inertia(headers: &HeaderMap) -> bool {

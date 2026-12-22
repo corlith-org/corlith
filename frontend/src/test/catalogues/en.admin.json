@@ -476,6 +476,8 @@
       },
       " translation"
     ],
+    "admin-config-account-links": "Show “Log in” to visitors",
+    "admin-config-account-links-description": "Public pages offer visitors who are not signed in a link to log in. Turning this off only hides the link: the address /login still works. Signed-in people keep their own account links and “Log out”.",
     "admin-config-apply": "Apply import",
     "admin-config-archive": "Configuration archive",
     "admin-config-archive-description": [
@@ -651,6 +653,32 @@
         "v": "owner"
       }
     ],
+    "admin-content-by-account": "An account",
+    "admin-content-by-front": [
+      "through ",
+      {
+        "v": "front"
+      }
+    ],
+    "admin-content-by-operator": "The command line's operator",
+    "admin-content-by-plugin": "A plugin",
+    "admin-content-by-self-service": "A self-service link",
+    "admin-content-by-system": "The system",
+    "admin-content-by-token": [
+      "with the API token ",
+      {
+        "v": "token"
+      }
+    ],
+    "admin-content-by-tool": [
+      "with the tool ",
+      {
+        "v": "tool"
+      }
+    ],
+    "admin-content-by-unattended": "An account, with no one present",
+    "admin-content-by-unrecorded": "Not recorded (an earlier version)",
+    "admin-content-by-visitor": "A visitor",
     "admin-content-changed-body": "Your draft is kept, but saving will be refused until you reload the latest version.",
     "admin-content-changed-title": "This item was changed by someone else",
     "admin-content-copy-after": "were kept as a draft that only you can see.",
@@ -733,6 +761,7 @@
     "admin-content-languages": "Languages",
     "admin-content-languages-empty": "No languages are configured.",
     "admin-content-log-message": "Log message",
+    "admin-content-made-by": "Made by",
     "admin-content-menu": "Menu",
     "admin-content-menu-enabled": "Show in a menu",
     "admin-content-menu-legend": "Add to menu",

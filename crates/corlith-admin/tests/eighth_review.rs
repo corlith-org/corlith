@@ -21,14 +21,21 @@ async fn x9_responses_default_to_no_store_and_the_page_cache_still_serves_anonym
     let ctx = app.context();
     article(ctx, "Hello", true, None).await;
 
-    // A brand-new visitor: the first answer also sets the session's cookies. The cacheable
+    // A visitor without cookies is given none by a public page, whose policy is private all
+    // the same.
+    let bare = TestClient::new(app.router()).inertia_get("/").await;
+    assert_eq!(bare.status, StatusCode::OK);
+    assert!(bare.header_all("set-cookie").is_empty());
+    assert_eq!(bare.header("cache-control"), Some("private, max-age=60"));
+
+    // One who has opened a form has a session, whose cookie each page renews. The cacheable
     // page keeps its private policy (never shared, so the cookie is never handed on).
-    let mut fresh = TestClient::new(app.router());
+    let mut fresh = visitor(&app).await;
     let first = fresh.inertia_get("/").await;
     assert_eq!(first.status, StatusCode::OK);
     assert!(
         !first.header_all("set-cookie").is_empty(),
-        "a first visit sets cookies"
+        "a page renews the session's cookie"
     );
     assert_eq!(first.header("cache-control"), Some("private, max-age=60"));
     let before = ctx.pages.stats();

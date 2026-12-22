@@ -270,7 +270,7 @@ async fn put_deciding(call: &Call) -> Outcome {
         .map_err(framework_error)?;
     let input: TranslationBody = body::decode(&call.body)?;
     if let Some(fields) = &input.fields {
-        known_fields(&subtype, fields)?;
+        known_fields(&subtype, fields).map_err(framework_error)?;
     }
     // Only a translation the caller may view is looked at: one it may not view is an empty
     // slot to it (twenty-first review M1).

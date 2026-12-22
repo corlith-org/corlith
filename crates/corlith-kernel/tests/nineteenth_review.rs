@@ -59,12 +59,9 @@ async fn user(ctx: &AppContext, username: &str, permissions: &[&str]) -> User {
 
 /// `account`'s session, stepped up or not.
 fn session(account: &User, stepped_up: bool) -> Actor {
-    Actor::user(account.id).from_origin(Origin {
-        session: Some("0123456789abcdef".to_owned()),
-        bearer: Bearer::Session,
-        stepped_up,
-        ..Origin::default()
-    })
+    Actor::user(account.id).from_origin(
+        Origin::testing(Bearer::Session, stepped_up).with_session("0123456789abcdef".to_owned()),
+    )
 }
 
 fn refused_on(result: Result<impl std::fmt::Debug, Error>, field: &str) -> ValidationErrors {

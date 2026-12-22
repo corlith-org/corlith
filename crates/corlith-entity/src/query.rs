@@ -445,6 +445,9 @@ pub struct EntityQuery {
     access: Vec<(Option<Identifier>, Restriction)>,
     context: Value,
     sorts: Vec<(SortKey, Direction)>,
+    /// Only rows after this position in (change time, id) order: a keyset page
+    /// ([`after_updated`](Self::after_updated)).
+    after: Option<(DateTime<Utc>, Uuid)>,
     limit: u32,
     offset: u64,
 }
@@ -466,6 +469,7 @@ impl EntityQuery {
             access: Vec::new(),
             context: Value::Null,
             sorts: Vec::new(),
+            after: None,
             limit: DEFAULT_LIMIT,
             offset: 0,
         }
@@ -640,6 +644,16 @@ impl EntityQuery {
         self
     }
 
+    /// Only rows after the row changed at `at` with id `id`, in (change time, id) order: the
+    /// next page of a keyset paging sorted by [`SortKey::UpdatedAt`] ascending (ties fall back
+    /// to the id, ascending), so rows written or removed meanwhile never shift a page. A row
+    /// changed again since moves to the end.
+    #[must_use]
+    pub fn after_updated(mut self, at: DateTime<Utc>, id: Uuid) -> Self {
+        self.after = Some((at, id));
+        self
+    }
+
     /// Page size, clamped to `1..=`[`MAX_LIMIT`].
     #[must_use]
     pub fn limit(mut self, limit: u32) -> Self {
@@ -754,6 +768,14 @@ impl EntityQuery {
         }
         for statement in &self.rows_at {
             parts.push(Expr::tuple([col("id"), col("revision_id")]).in_subquery(statement.clone()));
+        }
+        if let Some((at, id)) = self.after {
+            let at = corlith_db::Timestamp::saturating(at);
+            parts.push(
+                col("updated_at")
+                    .gt(at)
+                    .or(col("updated_at").eq(at).and(col("id").gt(id))),
+            );
         }
         for (scope, restriction) in self.restrictions.iter().chain(&self.access) {
             let narrowed = restriction_expr(json, restriction)?;

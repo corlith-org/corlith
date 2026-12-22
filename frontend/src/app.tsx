@@ -1,25 +1,16 @@
-import type { GlobalEvent, HttpClientOptions, Page } from "@inertiajs/core";
+import type { GlobalEvent, Page } from "@inertiajs/core";
 import { createInertiaApp, router } from "@inertiajs/react";
 import { StrictMode, type ComponentType, type ReactElement } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { MessagesProvider } from "./hooks/useMessages";
 import { layoutFor } from "./layouts";
+import { HTTP_OPTIONS, SiteHttpClient } from "./lib/csrf";
 import { catalogueHref, fallbackMessages, loadMessages, setFallbackMessages, type Messages } from "./lib/messages";
 
 type PageModule = { default: ComponentType };
 type PageLoaders = Record<string, () => Promise<PageModule>>;
 
 const PAGES: PageLoaders = import.meta.glob<PageModule>(["./pages/**/*.tsx", "!./pages/**/*.test.tsx"]);
-
-/**
- * CSRF: Inertia's XHR client reads the readable `XSRF-TOKEN` cookie the server sets and
- * sends it as `X-XSRF-TOKEN` on every same-origin request (JSON and multipart alike). These
- * are the client's defaults; they are pinned here because the server contract names them.
- */
-export const HTTP_OPTIONS: HttpClientOptions = {
-  xsrfCookieName: "XSRF-TOKEN",
-  xsrfHeaderName: "X-XSRF-TOKEN",
-};
 
 /** Load the page component named by the server (`Admin/Content/Index` → `pages/Admin/Content/Index.tsx`). */
 export async function resolvePage(name: string, pages: PageLoaders = PAGES): Promise<ComponentType> {
@@ -135,7 +126,7 @@ export async function boot(doc: Document = document): Promise<void> {
     resolve: (name) => resolvePage(name),
     layout: layoutFor,
     title: pageTitle,
-    http: HTTP_OPTIONS,
+    http: new SiteHttpClient(HTTP_OPTIONS),
     // The bar's CSS lives in our stylesheet (no injected <style>, which a strict CSP blocks).
     progress: { delay: 250, includeCSS: false, showSpinner: false },
     setup({ el, App, props }) {

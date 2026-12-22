@@ -576,10 +576,10 @@ pub async fn visible_fields(
 ) -> Result<BTreeSet<String>> {
     let all: BTreeSet<String> = subtype.fields.iter().map(|f| f.name.to_string()).collect();
     let names = scoped(VIEW_FIELDS_EVENT, &entity.entity_type, &entity.subtype);
-    match hooks.idle(names.iter().map(String::as_str)) {
-        Ok(true) => return Ok(all),
-        Ok(false) => {}
-        Err(_) => return Ok(BTreeSet::new()),
+    // A closed bus is no answer (forty-fourth review AK1, AK2): an error, never "every field"
+    // nor an ordinary "none".
+    if hooks.idle(names.iter().map(String::as_str))? {
+        return Ok(all);
     }
     let Some(original_id) = entity.translation_of else {
         return hooked_fields(hooks, &names, principal, entity, None, &all).await;
@@ -616,7 +616,7 @@ async fn hooked_fields(
     });
     let mut hidden = BTreeSet::new();
     for name in names {
-        for outcome in hooks.dispatch(name, &payload).await {
+        for outcome in hooks.dispatch_checked(name, &payload).await? {
             let Ok(reply) = outcome.result else {
                 tracing::warn!(hook = %name, "a field access handler failed; every field is hidden");
                 return Ok(BTreeSet::new());

@@ -85,7 +85,7 @@ use corlith_db::schema::{Column, Migration, Step, Table, Type, Unique};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{
     ConfigSchema, Entity, EntityData, EntityQuery, EntityTypeDef, FieldDefinition, NewEntity,
-    Restriction, RevisionMeta, Subtype,
+    Restriction, Subtype,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -996,6 +996,8 @@ pub struct CardService {
     saves: crate::text::PreviewLimiter,
     /// What each card write names, recorded in its transaction.
     uses: crate::file_uses::EntityUses,
+    /// The content records of each card write (its trims, its deletions), in its transaction.
+    records: crate::revisions::ContentRecords,
 }
 
 impl CardService {
@@ -1006,6 +1008,7 @@ impl CardService {
         hooks: Arc<corlith_core::HookBus>,
         subtypes: corlith_entity::SubtypeStore,
         uses: crate::file_uses::EntityUses,
+        records: crate::revisions::ContentRecords,
     ) -> Self {
         Self {
             db,
@@ -1013,6 +1016,7 @@ impl CardService {
             subtypes,
             saves: crate::text::PreviewLimiter::new(SAVE_BURST, SAVE_INTERVAL_MS),
             uses,
+            records,
         }
     }
 
@@ -1024,7 +1028,8 @@ impl CardService {
     /// transaction, before the counter moves (nineteenth review K4, K5).
     fn entities(&self, public: bool, step: Option<Arc<SaveStep>>) -> corlith_entity::EntityService {
         let mut storage =
-            corlith_entity::DbEntityStorage::recorded(self.db.clone(), Arc::new(self.uses.clone()));
+            corlith_entity::DbEntityStorage::recorded(self.db.clone(), Arc::new(self.uses.clone()))
+                .with_before_commit(Arc::new(self.records.clone()));
         if public {
             storage = storage.with_commit_marker(crate::plugins::decision_epoch_bump());
         }
@@ -1109,7 +1114,12 @@ pub async fn save(
         if !ctx.cards.saves.admit(account, ctx.clock.monotonic()) {
             return Err(Error::invalid("title", msg!("kernel-cards-throttled")));
         }
-        return write(ctx, principal, &user, revision, edit, Writer::Own(agreed)).await;
+        return recorded(
+            principal,
+            actor,
+            write(ctx, principal, &user, revision, edit, Writer::Own(agreed)),
+        )
+        .await;
     }
     let intent = json!({
         "fields": edit.fields.keys().collect::<Vec<_>>(),
@@ -1121,12 +1131,29 @@ pub async fn save(
         CARD_CHANGE,
         account,
         intent,
-        || write(ctx, principal, &user, revision, edit, Writer::Other),
+        || {
+            recorded(
+                principal,
+                actor,
+                write(ctx, principal, &user, revision, edit, Writer::Other),
+            )
+        },
         |card: &Entity| {
             json!({ "card": card.id, "revision": card.revision_id, "published": card.status })
         },
     )
     .await
+}
+
+/// `save`, a card write by `principal` as `actor`: its revisions attributed to `actor`, and the
+/// revisions its trim destroys recorded as `actor`'s, in its own transaction
+/// ([`crate::revisions`]).
+async fn recorded<T>(
+    principal: &Principal,
+    actor: &Actor,
+    save: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    crate::governance::authoring(actor, principal, crate::revisions::recording(actor, save)).await
 }
 
 /// The write itself, after the decision: create the card on its first save, else edit it.
@@ -1207,7 +1234,7 @@ async fn write(
                 entities.edit(
                     stored.id,
                     revision,
-                    RevisionMeta::new(principal.user_id(), "Updated"),
+                    crate::revisions::meta(principal, "Updated"),
                     move |data| {
                         crate::access::merge_edit(data, edit, &hidden);
                         Ok(())
@@ -1236,7 +1263,7 @@ async fn write(
                 principal,
                 entities.create(
                     NewEntity::new(card()?, card()?, data),
-                    RevisionMeta::new(principal.user_id(), "Created"),
+                    crate::revisions::meta(principal, "Created"),
                 ),
             )
             .await;
@@ -1299,7 +1326,12 @@ pub async fn save_translation(
         if !ctx.cards.saves.admit(account, ctx.clock.monotonic()) {
             return Err(Error::invalid("title", msg!("kernel-cards-throttled")));
         }
-        return write_translation(ctx, principal, &user, &target, revision, edit, true).await;
+        return recorded(
+            principal,
+            actor,
+            write_translation(ctx, principal, &user, &target, revision, edit, true),
+        )
+        .await;
     }
     let intent = json!({
         "language": code,
@@ -1311,7 +1343,13 @@ pub async fn save_translation(
         CARD_CHANGE,
         account,
         intent,
-        || write_translation(ctx, principal, &user, &target, revision, edit, false),
+        || {
+            recorded(
+                principal,
+                actor,
+                write_translation(ctx, principal, &user, &target, revision, edit, false),
+            )
+        },
         |saved: &Entity| {
             json!({ "card": target.card.id, "translation": saved.id, "language": saved.language })
         },
@@ -1382,7 +1420,7 @@ async fn write_translation(
                 entities.edit(
                     stored.id,
                     revision,
-                    RevisionMeta::new(principal.user_id(), "Updated"),
+                    crate::revisions::meta(principal, "Updated"),
                     move |data| {
                         crate::access::merge_edit(data, edit, &hidden);
                         Ok(())
@@ -1413,10 +1451,7 @@ async fn write_translation(
                 principal,
                 entities.create(
                     NewEntity::new(card()?, card()?, data).translating(target.card.id),
-                    RevisionMeta::new(
-                        principal.user_id(),
-                        format!("Translated into {}", target.code),
-                    ),
+                    crate::revisions::meta(principal, format!("Translated into {}", target.code)),
                 ),
             )
             .await?
@@ -1446,10 +1481,12 @@ pub async fn delete_translation(
     let remove = || async {
         let settings = settings(ctx).await?;
         let public = is_public(ctx, &settings, &user, &card, &consent).await?;
-        ctx.cards
-            .entities(public, None)
-            .delete(translation.id)
-            .await?;
+        // Its revisions go with it: recorded as made by `actor` (forty-second review AI2).
+        crate::revisions::recording(
+            actor,
+            ctx.cards.entities(public, None).delete(translation.id),
+        )
+        .await?;
         forget(ctx, card.id).await;
         Ok::<_, Error>(translation.id)
     };
@@ -1513,8 +1550,9 @@ async fn link(
 
 /// Keep only the newest [`KEPT_REVISIONS`] revisions of `card`, in its save's transaction
 /// (nineteenth review K5): **never the revision the card shows** (`card.revision_id`), and the
-/// others by revision id (time-ordered ids, made on the instance that saved), never by a
-/// stored clock time.
+/// others by their place in the card's chain (forty-third review AJ14: never by an id an
+/// instance's clock made, nor by a stored clock time; revisions written before places existed
+/// are the oldest, by id).
 async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written) -> Result<()> {
     let others: Vec<(Uuid,)> = tx
         .fetch_all(
@@ -1523,6 +1561,11 @@ async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written
                 .from("entity_revisions")
                 .and_where(Expr::col("entity_id").eq(card.entity_id))
                 .and_where(Expr::col("id").ne(card.revision_id))
+                .order_by_expr(
+                    Expr::col("seq").is_null(),
+                    corlith_db::sea_query::Order::Asc,
+                )
+                .order_by("seq", corlith_db::sea_query::Order::Desc)
                 .order_by("id", corlith_db::sea_query::Order::Desc)
                 .to_owned(),
         )
@@ -1533,6 +1576,8 @@ async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written
         .map(|(revision,)| revision)
         .collect();
     if !old.is_empty() {
+        crate::revisions::destroying(tx, card.entity_id, &old, crate::revisions::Cause::Trimmed)
+            .await?;
         tx.execute(
             &Query::delete()
                 .from_table("entity_revisions")
@@ -1566,7 +1611,7 @@ pub(crate) async fn unlink(db: &corlith_db::Db, account: Uuid) -> Result<Option<
 /// sweep ([`sweep`]) deletes it.
 pub async fn account_deleted(ctx: &AppContext, card: Option<Uuid>) {
     let Some(card) = card else { return };
-    match ctx.cards.entities(true, None).delete(card).await {
+    match delete_card(ctx, card).await {
         Ok(()) | Err(Error::NotFound(_)) => {}
         Err(error) => {
             tracing::warn!(%error, %card, "the card of a deleted account could not be deleted; the sweep will");
@@ -1605,13 +1650,21 @@ pub async fn sweep(ctx: &AppContext) -> Result<u64> {
         .await?;
     let mut deleted = 0;
     for (id,) in orphans {
-        match ctx.cards.entities(true, None).delete(id).await {
+        match delete_card(ctx, id).await {
             Ok(()) => deleted += 1,
             Err(Error::NotFound(_)) => {}
             Err(error) => tracing::warn!(%error, card = %id, "an orphan card could not be deleted"),
         }
     }
     Ok(deleted)
+}
+
+/// Delete card `id` as the system, recording what its deletion destroyed
+/// ([`crate::revisions`]).
+async fn delete_card(ctx: &AppContext, id: Uuid) -> Result<()> {
+    let entities = ctx.cards.entities(true, None);
+    let system = crate::governance::Actor::system();
+    crate::revisions::recording(&system, entities.delete(id)).await
 }
 
 /// Sweep orphan cards (hourly; [`sweep`]).

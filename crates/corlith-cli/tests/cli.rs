@@ -3464,3 +3464,65 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
         "{out}"
     );
 }
+
+/// The record of a content save: `audit verify --content` checks every item's chain of
+/// revisions as well as the audit log's, and fails, naming the item and the revision, when a
+/// revision was changed — which nothing in the database prevents (`entity_revisions` has no
+/// append-only guard).
+#[corlith_db::test]
+async fn audit_verify_content_detects_a_changed_revision(db: Db) {
+    use corlith_core::Identifier;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let env = environment(&db, dir.path());
+    ok(&env, &["migrate"], "").await;
+    let setup = env.setup().await.expect("setup");
+    let ctx = setup.context();
+    let name = |value: &str| Identifier::new(value).expect("identifier");
+    ctx.entity_access
+        .create_subtype(
+            &corlith_kernel::governance::Actor::testing_operator(),
+            corlith_entity::Subtype::new(name("content"), name("memo"), "Memo"),
+        )
+        .await
+        .expect("subtype");
+    let operator = corlith_auth::Principal {
+        is_admin: true,
+        ..corlith_auth::Principal::default()
+    };
+    let edit = |title: &str| corlith_kernel::EntityEdit {
+        title: title.to_owned(),
+        published: false,
+        fields: serde_json::Map::new(),
+    };
+    let item = ctx
+        .entity_access
+        .create(&operator, name("content"), name("memo"), edit("Minutes"))
+        .await
+        .expect("created");
+    ctx.entity_access
+        .update(
+            &operator,
+            item.id,
+            item.revision_id,
+            edit("Minutes, revised"),
+        )
+        .await
+        .expect("saved");
+    let out = ok(&env, &["audit", "verify", "--content"], "").await;
+    assert!(out.contains("Content history intact"), "{out}");
+    attack_sql(
+        &db,
+        "UPDATE entity_revisions SET title = 'Nothing was decided' WHERE title = 'Minutes'",
+    )
+    .await
+    .expect("rewritten");
+    let (result, out) = exec(&env, &["audit", "verify", "--content"], "").await;
+    let error = result.expect_err("a changed revision");
+    assert!(error.to_string().contains("tampered"), "{error}");
+    assert!(
+        out.contains(&format!("item {}", item.id)) && out.contains("changed after it was written"),
+        "{out}"
+    );
+    // Without `--content`, the audit log alone is checked, as before.
+    ok(&env, &["audit", "verify"], "").await;
+}

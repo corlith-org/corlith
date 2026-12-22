@@ -2043,3 +2043,348 @@ async fn ab2_an_abandoned_upload_something_names_keeps_its_row(db: Db) {
         assert!(!bench.stored(&row.storage_key).await, "{backend:?}");
     }
 }
+
+/// A deletion of `file`'s rendition that the removal job stopped while it ran, held from
+/// landing until the returned gate is opened: (released, done). The claim was left to run out
+/// and a renderer has written the rendition again under a hold of its own; the database's clock
+/// has moved on by the returned duration.
+async fn stopped_deletion_under_a_fresh_rendition(
+    bench: &Bench,
+    file: &FileRecord,
+) -> (StorageKey, Arc<Notify>, Arc<Notify>, Duration) {
+    let mut moved = REMOVAL_RETRY_FIRST + Duration::from_secs(1);
+    bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+    bench.files.wait_for_deletions(Duration::from_millis(200));
+    bench
+        .files
+        .bound_detached_deletions(Duration::from_millis(3000), Duration::from_secs(3600), 4);
+    bench.files.fail_claim_renewals(true);
+    let (reached, release, done, stopped) = bench.faulty.detach_next_delete();
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(report.failed, 1, "it did not answer in time");
+    reached.notified().await;
+    assert!(within(&stopped, Duration::from_secs(10)).await, "stopped");
+    bench.files.fail_claim_renewals(false);
+    moved += REMOVAL_CLAIM_LEASE + Duration::from_secs(1);
+    bench.later(REMOVAL_CLAIM_LEASE + Duration::from_secs(1));
+    let fresh = bench
+        .derivatives
+        .generate("thumb", file)
+        .await
+        .expect("rendered again");
+    assert!(bench.stored(&fresh.storage_key).await);
+    (fresh.storage_key, release, done, moved)
+}
+
+/// Thirty-ninth review AF8 (exploit): the look at a key after a stopped deletion was a task of
+/// the process, and what it found was kept in its memory: a restart — what an operator does when
+/// the store hangs — dropped both, and a late deletion's damage was found only when a visitor's
+/// request failed. The look is recorded in the database when the deletion is stopped, and the
+/// removal job of any instance, after a restart too, takes it and reports what is missing.
+#[corlith_db::test]
+async fn af8_the_look_after_a_stopped_deletion_survives_a_restart(db: Db) {
+    let bench = bench(db.clone(), Backend::Filesystem).await;
+    let file = due_rendition(&bench, 230).await;
+    let (key, release, done, moved) = stopped_deletion_under_a_fresh_rendition(&bench, &file).await;
+    release.notify_one();
+    assert!(within(&done, Duration::from_secs(10)).await);
+    assert!(!bench.stored(&key).await, "removed late");
+    // The process restarts: a new store of files on the same database, which knows nothing the
+    // old one held in memory.
+    let restarted = FileStore::new(db, Arc::clone(&bench.env.clock) as Arc<dyn Clock>);
+    restarted.advance_database_clock(moved + Duration::from_secs(3700));
+    let lost = format!("{}:{}", bench.name, key.as_str());
+    let report = restarted
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(report.lost, [lost], "found missing after the restart");
+    // A rendition found missing is rendered again: its record is gone, its next request
+    // renders it.
+    let again = bench
+        .derivatives
+        .generate("thumb", &file)
+        .await
+        .expect("rendered on its next request");
+    assert!(bench.stored(&again.storage_key).await);
+    // Reported once.
+    let report = restarted
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert!(report.lost.is_empty(), "{report:?}");
+}
+
+/// Thirty-ninth review AF8 (exploit): the look after a stopped deletion ended for good at the
+/// first answer that found the object in place, so a deletion that landed after that look was
+/// never seen. It is repeated until its limit.
+#[corlith_db::test]
+async fn af8_the_look_after_a_stopped_deletion_is_repeated_until_its_limit(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let file = due_rendition(&bench, 231).await;
+    let (key, release, done, _) = stopped_deletion_under_a_fresh_rendition(&bench, &file).await;
+    // A first look, while the deletion has not landed: nothing is missing.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    bench.later(Duration::from_secs(10));
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert!(report.lost.is_empty(), "nothing missing yet: {report:?}");
+    // It lands now.
+    release.notify_one();
+    assert!(within(&done, Duration::from_secs(10)).await);
+    assert!(!bench.stored(&key).await, "removed late");
+    let lost = format!("{}:{}", bench.name, key.as_str());
+    let mut reported = Vec::new();
+    for _ in 0..50 {
+        bench.later(REMOVAL_CLAIM_LEASE);
+        reported.extend(
+            bench
+                .files
+                .remove_pending(&bench.storages, 100)
+                .await
+                .expect("ran")
+                .lost,
+        );
+        if !reported.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(reported, [lost], "found by a later look");
+}
+/// Thirty-ninth review AF8: an original a look finds missing is kept on record — its file's row
+/// still names it, and only an operator can do something about it — and listed until the file is
+/// deleted, for the check command, the health endpoint and the dashboard
+/// (`FileStore::lost_originals`).
+#[corlith_db::test]
+async fn af8_a_lost_original_stays_listed_until_its_file_goes(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let (file, _) = bench.image(232).await;
+    bench
+        .files
+        .look_again_at(&file.backend, file.storage_key.as_str(), file.id)
+        .await
+        .expect("recorded");
+    bench
+        .plain
+        .delete(&file.storage_key)
+        .await
+        .expect("the bytes are gone");
+    bench.later(HOLD_LEASE);
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    let lost = format!("{}:{}", bench.name, file.storage_key.as_str());
+    assert_eq!(report.lost, [lost]);
+    for _ in 0..2 {
+        let (listed, total) = bench.files.lost_originals(10).await.expect("listed");
+        assert_eq!(total, 1);
+        assert_eq!(listed[0].file_id, file.id);
+        bench.later(HOLD_LEASE);
+        bench
+            .files
+            .remove_pending(&bench.storages, 100)
+            .await
+            .expect("ran");
+    }
+    bench
+        .files
+        .delete(file.id, &bench.storages)
+        .await
+        .expect("deleted");
+    bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    let (_, total) = bench.files.lost_originals(10).await.expect("listed");
+    assert_eq!(total, 0, "gone with its file");
+}
+
+/// An original's bytes, read whole.
+async fn bytes_of(bench: &Bench, key: &corlith_media::StorageKey) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut reader = bench.plain.get(key, None).await.expect("read");
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.expect("bytes");
+    bytes
+}
+
+/// An original found missing: its file, its bytes as they were, and what the job reported.
+async fn lost_original(bench: &Bench, shade: u32) -> (FileRecord, Vec<u8>) {
+    let (file, _) = bench.image(shade).await;
+    let bytes = bytes_of(bench, &file.storage_key).await;
+    bench
+        .files
+        .look_again_at(&file.backend, file.storage_key.as_str(), file.id)
+        .await
+        .expect("recorded");
+    bench
+        .plain
+        .delete(&file.storage_key)
+        .await
+        .expect("the bytes are gone");
+    bench.later(HOLD_LEASE);
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(
+        report.lost,
+        [format!("{}:{}", bench.name, file.storage_key.as_str())]
+    );
+    assert_eq!(bench.files.lost_originals(10).await.expect("listed").1, 1);
+    (file, bytes)
+}
+
+/// Forty-first review AH8 (exploit): the check command tells the operator to restore a lost
+/// original from a backup — and once restored, the original stayed listed as lost, and the health
+/// warning stayed, until the file was deleted. A lost original is looked at again, and cleared
+/// when its bytes are back; while they are not, it stays listed.
+#[corlith_db::test]
+async fn ah8_a_restored_original_is_no_longer_listed_as_lost(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let (file, bytes) = lost_original(&bench, 234).await;
+    // Not restored yet: still listed after another run.
+    bench.later(HOLD_LEASE);
+    bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(bench.files.lost_originals(10).await.expect("listed").1, 1);
+    // Restored from a backup.
+    bench
+        .plain
+        .put(
+            &file.storage_key,
+            Box::pin(std::io::Cursor::new(bytes)) as ByteReader,
+        )
+        .await
+        .expect("restored");
+    bench.later(HOLD_LEASE);
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert!(report.lost.is_empty(), "{report:?}");
+    assert_eq!(
+        bench.files.lost_originals(10).await.expect("listed").1,
+        0,
+        "cleared once its bytes are back"
+    );
+}
+
+/// Forty-first review AH8 (exploit): a key already found lost was never looked at again — a new
+/// look at it was written over the old row and left it lost, so the removal job skipped it. A
+/// new look clears the old finding and is taken.
+#[corlith_db::test]
+async fn ah8_a_key_found_lost_is_looked_at_again(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let (file, _) = lost_original(&bench, 235).await;
+    bench
+        .files
+        .look_again_at(&file.backend, file.storage_key.as_str(), file.id)
+        .await
+        .expect("recorded again");
+    let pending = bench.files.pending_looks().await.expect("looks");
+    assert_eq!(
+        pending.len(),
+        1,
+        "the new look is pending, not swallowed by the old finding: {pending:?}"
+    );
+}
+
+/// Forty-first review AH8 (exploit): when the look at a key could not be recorded before its
+/// deletion was left to run on (the database failed at that moment), the deletion ran on
+/// regardless and nothing anywhere would look at the key after it. A deletion now never runs on
+/// without its look: it is stopped, and its look is written as soon as the database answers.
+#[corlith_db::test]
+async fn ah8_a_deletion_does_not_run_on_without_its_look(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let _file = due_rendition(&bench, 236).await;
+    bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+    bench.files.wait_for_deletions(Duration::from_millis(200));
+    bench
+        .files
+        .bound_detached_deletions(Duration::from_secs(4), Duration::from_secs(3600), 4);
+    bench.files.fail_next_looks(1);
+    let (reached, _release, _done, stopped) = bench.faulty.detach_next_delete();
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(report.failed, 1, "it did not answer in time");
+    reached.notified().await;
+    assert!(
+        within(&stopped, Duration::from_secs(10)).await,
+        "stopped: it may not run on with no look recorded"
+    );
+    let mut recorded = false;
+    for _ in 0..100 {
+        if !bench.files.pending_looks().await.expect("looks").is_empty() {
+            recorded = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(recorded, "the look is written once the database answers");
+}
+
+/// Thirty-ninth review AF8 (exploit): the look was arranged only when the deletion was stopped,
+/// by this process — a process that died while the deletion still ran left nothing to look
+/// with. The look is recorded in the database as the deletion is left to run on, before
+/// anything else, due once the claim has surely ended; a deletion that then ends of itself
+/// takes it back.
+#[corlith_db::test]
+async fn af8_a_deletion_left_to_run_on_is_recorded_for_a_look_at_once(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let _file = due_rendition(&bench, 233).await;
+    bench.later(REMOVAL_RETRY_FIRST + Duration::from_secs(1));
+    bench.files.wait_for_deletions(Duration::from_millis(200));
+    bench
+        .files
+        .bound_detached_deletions(Duration::from_secs(300), Duration::from_secs(3600), 4);
+    let (reached, release, done, _stopped) = bench.faulty.detach_next_delete();
+    let report = bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(report.failed, 1, "it did not answer in time");
+    reached.notified().await;
+    let looks = bench.files.pending_looks().await.expect("looks");
+    assert_eq!(
+        looks.len(),
+        1,
+        "recorded while the deletion still runs: {looks:?}"
+    );
+    assert!(
+        looks[0].0.starts_with(&format!("{}:", bench.name)),
+        "{looks:?}"
+    );
+    // It ends of itself: nothing of it can land later, and the look is taken back.
+    release.notify_one();
+    assert!(within(&done, Duration::from_secs(10)).await);
+    let mut cleared = false;
+    for _ in 0..50 {
+        if bench.files.pending_looks().await.expect("looks").is_empty() {
+            cleared = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(cleared, "a deletion that ended needs no look");
+}

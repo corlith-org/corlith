@@ -278,11 +278,15 @@ pub async fn login(session: &Session, user: Uuid) -> Result<()> {
     crate::csrf::rotate(session).await.map(drop)
 }
 
-/// Sign out: the whole session is destroyed. A fresh session (with a new CSRF token) is
-/// started by the CSRF middleware on the same response; its first page clears the browser's
-/// history state ([`clear_history`]).
+/// Sign out: everything the session held is destroyed, and its id with it. What is left is one
+/// with nobody in it, under a new id (whoever knew the old one knows nothing of it), given a new
+/// CSRF token on the same response; its first page clears the browser's history state
+/// ([`clear_history`]).
 pub async fn logout(session: &Session) -> Result<()> {
-    session.flush().await.map_err(session_error)?;
+    session.clear().await;
+    // Not `flush`: it deletes the stored session too, but what is written afterwards would be
+    // stored under the same id again.
+    session.cycle_id().await.map_err(session_error)?;
     clear_history(session).await
 }
 
@@ -516,6 +520,31 @@ mod tests {
         logout(&session).await.expect("logout");
         assert_eq!(current_user_id(&session).await.expect("read"), None);
         assert!(session.id().is_none());
+    }
+
+    /// Review 46 AM3: what is kept after a sign-out is stored under a new id.
+    #[tokio::test]
+    async fn logout_ends_the_id() {
+        let store = Arc::new(MemoryStore::default());
+        let first = Session::new(None, store.clone(), None);
+        login(&first, Uuid::now_v7()).await.expect("login");
+        first.save().await.expect("save");
+        let old = first.id().expect("an id");
+        // The request that signs out: once with the session read before, once without.
+        for read in [true, false] {
+            let session = Session::new(Some(old), store.clone(), None);
+            if read {
+                current_user_id(&session).await.expect("read");
+            }
+            logout(&session).await.expect("logout");
+            flash(&session, Flash::success("Goodbye"))
+                .await
+                .expect("flash");
+            session.save().await.expect("save");
+            assert_ne!(session.id(), Some(old), "read before: {read}");
+            assert!(store.load(&old).await.expect("load").is_none());
+            first.save().await.expect("back for the next round");
+        }
     }
 
     #[tokio::test]

@@ -703,11 +703,18 @@ async fn perform(ctx: &AppContext, schedule: &Scheduled) -> Outcome {
                     crate::stages::items::Version::Live => stored.revision_id,
                 };
                 let request = crate::stages::items::MoveRequest::new(name, run_log(schedule));
+                // The move is recorded as the schedule's other records are: its account, with no
+                // one present, through the system (thirty-ninth review AF5: never the account's
+                // actor as a request would have made it).
                 let moved = RUNNING
                     .scope(
                         (),
-                        ctx.entity_access
-                            .make_move(&principal, stored.id, expected, version, &request),
+                        crate::governance::acting_for_request(
+                            Actor::unattended(schedule.scheduled_by).via(Source::System),
+                            &principal,
+                            ctx.entity_access
+                                .make_move(&principal, stored.id, expected, version, &request),
+                        ),
                     )
                     .await;
                 match moved {
@@ -930,7 +937,9 @@ async fn cancel_on_unpublish(
             .and_then(|revision| revision.author_id),
         None => None,
     };
-    let actor = author.map_or_else(Actor::system, Actor::user);
+    // An event handled after the unpublishing that caused it: recorded as its author's account,
+    // detached from any request (thirty-ninth review AF5).
+    let actor = author.map_or_else(Actor::system, |id| Actor::detached(id, &BTreeSet::new()));
     record_with(
         governance,
         &actor,

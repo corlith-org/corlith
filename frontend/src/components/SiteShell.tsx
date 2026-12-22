@@ -133,18 +133,20 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
           </div>
         )}
         <LanguageSwitcher links={layout?.languages ?? []} />
-        <nav aria-label={t("ui-shell-account")} className="account-nav">
-          {auth.user ? (
-            <>
-              {menu.length > 0 && <Link href="/admin">{t("ui-shell-administration")}</Link>}
-              <Button variant="ghost" onClick={logout}>
-                {t("ui-shell-log-out")}
-              </Button>
-            </>
-          ) : (
-            kind !== "account" && <Link href="/login">{t("ui-shell-log-in")}</Link>
-          )}
-        </nav>
+        {(auth.user !== null || site.account_links !== false) && (
+          <nav aria-label={t("ui-shell-account")} className="account-nav">
+            {auth.user ? (
+              <>
+                {menu.length > 0 && <Link href="/admin">{t("ui-shell-administration")}</Link>}
+                <Button variant="ghost" onClick={logout}>
+                  {t("ui-shell-log-out")}
+                </Button>
+              </>
+            ) : (
+              kind !== "account" && <Link href="/login">{t("ui-shell-log-in")}</Link>
+            )}
+          </nav>
+        )}
       </header>
       <OptionalZone theme={theme} all={all} zone="feature" site={site.name} />
       <div className="site-body">

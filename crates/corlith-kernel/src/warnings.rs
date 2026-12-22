@@ -21,6 +21,10 @@ pub const FILE_USES_UNREADABLE: &str = "file_uses_unreadable";
 /// a long time (thirty-third review Z2).
 pub const FILE_REMOVALS_STUCK: &str = "file_removals_stuck";
 
+/// The warning of originals found missing after a deletion of their key stopped while it ran
+/// (thirty-ninth review AF8): files whose bytes a late deletion may have removed.
+pub const FILE_ORIGINALS_LOST: &str = "file_originals_lost";
+
 /// What this process has noticed (shared by every clone).
 #[derive(Debug, Clone, Default)]
 pub struct ConfigWarnings(Arc<Mutex<BTreeMap<&'static str, String>>>);

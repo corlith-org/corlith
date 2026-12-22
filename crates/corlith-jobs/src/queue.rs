@@ -942,11 +942,11 @@ impl Jobs {
                     Err(_) => Outcome::Released,
                 },
                 () = &mut deadline => {
-                    task.abort();
+                    stopped(&mut task, &job.id).await;
                     break Outcome::TimedOut;
                 }
                 () = released => {
-                    task.abort();
+                    stopped(&mut task, &job.id).await;
                     break Outcome::Released;
                 }
                 () = expiry => {
@@ -971,7 +971,7 @@ impl Jobs {
                         }
                         Ok(Beat::Lost) => {
                             let _ = cancel_tx.send(true);
-                            task.abort();
+                            stopped(&mut task, &job.id).await;
                             break Outcome::LeaseLost;
                         }
                         Ok(Beat::CancelRequested) => {
@@ -983,8 +983,10 @@ impl Jobs {
                             });
                             break match tokio::time::timeout(grace, &mut task).await {
                                 Ok(Ok(Ok(()))) => Outcome::Succeeded,
-                                _ => {
-                                    task.abort();
+                                // It returned (an error, a panic): it has stopped already.
+                                Ok(_) => Outcome::Cancelled,
+                                Err(_) => {
+                                    stopped(&mut task, &job.id).await;
                                     Outcome::Cancelled
                                 }
                             };
@@ -1026,6 +1028,21 @@ async fn stop_within(
             task.abort();
             Outcome::LeaseLost
         }
+    }
+}
+
+/// How long a handler told to stop by an abort may take to reach its next await and stop.
+const ABORT_WAIT: Duration = Duration::from_secs(10);
+
+/// Abort the handler's task — one whose result was not taken yet — and wait until it has
+/// stopped (forty-fifth review AL11), so the job
+/// is handed back — made pending, or recorded as timed out — only once its handler runs no more,
+/// never while another instance could claim it and run it beside the old one. A handler that
+/// does not reach an await within [`ABORT_WAIT`] (work that never yields) is logged and left.
+async fn stopped(task: &mut tokio::task::JoinHandle<Result<(), JobError>>, job: &Uuid) {
+    task.abort();
+    if tokio::time::timeout(ABORT_WAIT, &mut *task).await.is_err() {
+        tracing::error!(job_id = %job, "an aborted handler did not stop in time; the job is handed back while it may still run");
     }
 }
 

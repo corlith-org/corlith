@@ -1,8 +1,9 @@
 //! Files on the local filesystem, under one root directory.
 //!
 //! * Paths come only from [`StorageKey`]s (generated ids, never user-supplied names), one
-//!   path component per validated segment, so nothing can leave the root; the parent
-//!   directory is also checked after resolving links.
+//!   path component per validated segment, so nothing can leave the root; every operation
+//!   also checks where links lead, and a write checks each directory before it makes the next
+//!   one below it, so nothing outside the root is created, read or removed through a link.
 //! * Writes go to a temporary file in `<root>/.tmp`, are flushed to disk, then renamed into
 //!   place: readers never see a partial file.
 //! * On Unix files are created `0640` and directories `0750`: never executable. Put the
@@ -52,18 +53,35 @@ impl LocalStorage {
         key.path_below(&self.root)
     }
 
-    /// Create the parent directories of `path` and check that, links resolved, they are
-    /// still inside the root.
+    /// Refuse `path` when, links resolved, it is outside the root.
+    async fn check_inside(&self, path: &Path) -> std::io::Result<()> {
+        if fs::canonicalize(path).await?.starts_with(&self.root) {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                "a storage path resolves outside the root",
+            ))
+        }
+    }
+
+    /// Create the parent directories of `path`, one at a time from the root: each is checked
+    /// to be inside the root, links resolved, before anything is created in it.
     async fn parent_inside(&self, path: &Path) -> Result<()> {
         let parent = path
             .parent()
             .ok_or_else(|| Error::internal("a storage path has no parent"))?;
-        fs::create_dir_all(parent).await.map_err(io)?;
-        let resolved = fs::canonicalize(parent).await.map_err(io)?;
-        if !resolved.starts_with(&self.root) {
-            return Err(Error::storage(
-                "a storage directory resolves outside the root",
-            ));
+        let below = parent
+            .strip_prefix(&self.root)
+            .map_err(|_| Error::internal("a storage path is not below the root"))?;
+        let mut at = self.root.clone();
+        for segment in below.components() {
+            at.push(segment);
+            match fs::create_dir(&at).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(io(error)),
+            }
+            self.check_inside(&at).await.map_err(io)?;
         }
         restrict(parent, 0o750).await
     }
@@ -127,7 +145,9 @@ impl Storage for LocalStorage {
     }
 
     async fn get(&self, key: &StorageKey, range: Option<ByteRange>) -> Result<ByteReader> {
-        let mut file = fs::File::open(self.path(key)).await.map_err(io)?;
+        let path = self.path(key);
+        self.check_inside(&path).await.map_err(io)?;
+        let mut file = fs::File::open(path).await.map_err(io)?;
         let Some(range) = range else {
             return Ok(Box::pin(file));
         };
@@ -142,7 +162,15 @@ impl Storage for LocalStorage {
     }
 
     async fn delete(&self, key: &StorageKey) -> Result<()> {
-        match fs::remove_file(self.path(key)).await {
+        let path = self.path(key);
+        let removed = async {
+            // The file's own name is removed, never what it points at: its directory decides.
+            if let Some(parent) = path.parent() {
+                self.check_inside(parent).await?;
+            }
+            fs::remove_file(&path).await
+        };
+        match removed.await {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(io(error)),
@@ -150,7 +178,12 @@ impl Storage for LocalStorage {
     }
 
     async fn metadata(&self, key: &StorageKey) -> Result<Option<ObjectMeta>> {
-        match fs::metadata(self.path(key)).await {
+        let path = self.path(key);
+        let found = async {
+            self.check_inside(&path).await?;
+            fs::metadata(&path).await
+        };
+        match found.await {
             Ok(meta) if meta.is_file() => Ok(Some(ObjectMeta {
                 size: meta.len(),
                 modified: modified(&meta),

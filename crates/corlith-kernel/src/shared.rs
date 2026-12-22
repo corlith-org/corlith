@@ -122,7 +122,13 @@ impl KernelSharedProps {
         let principal = principal::resolve(&self.ctx, parts).await?;
         let site = self.ctx.site_shown().await?;
         let mut core = Map::new();
-        core.insert("site".to_owned(), json!({ "name": site.name }));
+        let mut shown = json!({ "name": site.name });
+        // Said only when the site hides them; the page then draws no account link for a
+        // visitor. Shared props are built for every response, never cached with a page.
+        if !site.visitor_account_links {
+            shown["account_links"] = Value::Bool(false);
+        }
+        core.insert("site".to_owned(), shown);
         core.insert("menu".to_owned(), json!(self.ctx.menu.tree(&principal)));
         core.insert(
             "language".to_owned(),

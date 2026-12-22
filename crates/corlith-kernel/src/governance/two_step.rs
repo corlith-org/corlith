@@ -177,7 +177,7 @@ pub async fn require_second_factor(ctx: &AppContext, actor: &Actor) -> Result<()
         return Ok(());
     }
     if origin.bearer != Bearer::Session
-        || !actor.gave_password()
+        || !actor.use_password(ctx.clock.monotonic())
         || ctx.users.two_step_status(user).await?.enrolled()
     {
         return Err(Error::invalid(
@@ -186,6 +186,20 @@ pub async fn require_second_factor(ctx: &AppContext, actor: &Actor) -> Result<()
         ));
     }
     Ok(())
+}
+
+/// What a tool call by `actor` is admitted with (forty-first review AH5): when `actor` carries a
+/// password proof, the gate is asked for it **once**, here, before the call's plan
+/// ([`require_second_factor`], which uses the proof up), and what comes back is the actor whose
+/// copies both halves of the call are made from — a witness the plan is admitted by without
+/// using it and the commit uses up ([`Actor::witnessed`]). Without a proof: `None`, the actor as
+/// it is. A refusal refuses the call before its plan.
+pub(crate) async fn admit_call(ctx: &AppContext, actor: &Actor) -> Result<Option<Actor>> {
+    if !actor.holds_password() {
+        return Ok(None);
+    }
+    require_second_factor(ctx, actor).await?;
+    Ok(Some(actor.witnessed(ctx.clock.monotonic())))
 }
 
 /// The step-up of a signed-in `actor` before a change of credentials: its password (the

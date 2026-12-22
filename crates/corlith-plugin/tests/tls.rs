@@ -273,32 +273,49 @@ async fn the_pinned_address_is_the_one_connected_to() {
 async fn certificate_validation_cannot_be_skipped() {
     let ca = Authority::new("Corlith Test CA");
     let stranger = Authority::new("Some Other CA");
-    let cases: Vec<(&str, Identity, Vec<Vec<u8>>, &str)> = vec![
+    /// A case, the server's identity, the roots trusted besides the system's, and the reason
+    /// it is refused for as each platform's verifier words it: Windows names it alone,
+    /// elsewhere it is spelled out with the names or times it is about.
+    type Case = (
+        &'static str,
+        Identity,
+        Vec<Vec<u8>>,
+        &'static [&'static str],
+    );
+    let cases: Vec<Case> = vec![
         // Signed by a CA nobody trusts.
         (
             "untrusted issuer",
             stranger.leaf(&[HOST], false),
             vec![ca.der()],
-            "UnknownIssuer",
+            &["UnknownIssuer"],
         ),
         // Valid chain, wrong name.
         (
             "wrong name",
             ca.leaf(&["other.tls-test.example"], false),
             vec![ca.der()],
-            "NotValidForName",
+            &[
+                "NotValidForName",
+                "certificate not valid for name \"api.tls-test.example\"",
+            ],
         ),
         // Valid chain and name, expired.
-        ("expired", ca.leaf(&[HOST], true), vec![ca.der()], "Expired"),
+        (
+            "expired",
+            ca.leaf(&[HOST], true),
+            vec![ca.der()],
+            &["Expired", "certificate expired: "],
+        ),
         // The test CA is not in the system store: without the test-only root, nothing.
         (
             "system store only",
             ca.leaf(&[HOST], false),
             Vec::new(),
-            "UnknownIssuer",
+            &["UnknownIssuer"],
         ),
     ];
-    for (case, identity, roots, reason) in cases {
+    for (case, identity, roots, reasons) in cases {
         let server = local(identity, Behaviour::Respond(OK)).await;
         let mut outbound = request(server.address, 1024, Duration::from_secs(5));
         // Even the development flag for plain http does not relax https validation.
@@ -310,7 +327,11 @@ async fn certificate_validation_cannot_be_skipped() {
         };
         let error = result.expect_err(case);
         eprintln!("{case}: {error}");
-        assert!(error.to_string().contains(reason), "{case}: {error}");
+        let message = error.to_string();
+        assert!(
+            reasons.iter().any(|reason| message.contains(reason)),
+            "{case}: {error}"
+        );
         // The handshake started (with the right SNI) but no request was ever sent.
         let seen = server.seen();
         assert!(

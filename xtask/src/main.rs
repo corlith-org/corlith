@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod failures;
+
 #[derive(Debug, Parser)]
 #[command(about = "Corlith developer tasks")]
 struct Cli {
@@ -180,6 +182,22 @@ const UP_ALL_DATABASES: Step = step(
         "mariadb",
     ],
 );
+/// The image drafts of the assistant are compiled in (`corlith_kernel::assistant::DEFAULT_IMAGE`,
+/// from docker/dev.Dockerfile). The kernel's and the command line's tests build in it and
+/// refuse a stale one, so every run of them builds it first (from Docker's cache when nothing
+/// it is made of changed).
+const SANDBOX_IMAGE: Step = step(
+    ".",
+    "docker",
+    &["compose", "--profile", "tools", "build", "workspace"],
+);
+/// An image with a shell that is *not* the build sandbox, which the command line's tests show is
+/// refused. Running it fetches it only where it is missing.
+const OTHER_IMAGE: Step = step(
+    ".",
+    "docker",
+    &["run", "--rm", "debian:trixie-slim", "true"],
+);
 /// `TEST_DATABASE_URL` per backend: the compose services (see compose.yaml).
 const POSTGRES_URL: &str = "postgres://corlith:corlith@127.0.0.1:54329/corlith";
 const MYSQL_URL: &str = "mysql://root:corlith@127.0.0.1:33069/corlith";
@@ -198,7 +216,8 @@ const NO_DATABASE_TESTS: &[&str] = &[
     "xtask",
 ];
 /// Every crate's database tests (the whole workspace but [`NO_DATABASE_TESTS`]), against
-/// the backend `$url` names.
+/// the backend `$url` names. A failing test program does not keep the others from running, so
+/// one run names every failure.
 macro_rules! test_db {
     ($url:expr) => {
         Step {
@@ -208,6 +227,7 @@ macro_rules! test_db {
                 "test",
                 "--workspace",
                 "--all-features",
+                "--no-fail-fast",
                 "--exclude",
                 "corlith-core",
                 "--exclude",
@@ -376,7 +396,12 @@ const CLIPPY: Step = step(
         "warnings",
     ],
 );
-const TEST_RUST: Step = step(".", "cargo", &["test", "--workspace", "--all-features"]);
+/// Every Rust test. One run names every failure, not only the first failing program's.
+const TEST_RUST: Step = step(
+    ".",
+    "cargo",
+    &["test", "--workspace", "--all-features", "--no-fail-fast"],
+);
 /// The release build of the server binary, exactly as the Dockerfile runs it: optimised
 /// builds compute deeper layouts (async state machines nested past the compiler's query
 /// depth fail only there), so CI builds it early instead of first meeting it inside the
@@ -526,12 +551,25 @@ const NPM_AUDIT: Step = step(
 /// The whole tree, development tools included: reported, never failing the task.
 const NPM_AUDIT_FULL: Step = step(FRONTEND, "npm", &["audit"]);
 
-/// The `cargo fuzz run` arguments for one target and time box.
-fn fuzz_args(target: &str, seconds: u64) -> Vec<String> {
+/// The platform the nightly toolchain itself runs on, from `rustc -vV` output.
+fn host_platform(version: &str) -> Option<&str> {
+    version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::trim)
+}
+
+/// The `cargo fuzz run` arguments for one target and time box, built for `platform`. It is
+/// always named: left out, cargo-fuzz builds for the platform *it* was built for, and the
+/// published Linux binary is a musl one, a platform whose standard library is not installed and
+/// which the address sanitiser cannot use.
+fn fuzz_args(target: &str, platform: &str, seconds: u64) -> Vec<String> {
     [
         "+nightly",
         "fuzz",
         "run",
+        "--target",
+        platform,
         target,
         "--",
         &format!("-max_total_time={seconds}"),
@@ -572,28 +610,31 @@ fn fuzz(root: &Path, target: Option<&str>, seconds: u64, supported: bool) -> Res
         }
         return Ok(());
     }
+    let version = Command::new("rustc")
+        .args(["+nightly", "-vV"])
+        .output()
+        .map_err(|error| format!("could not run the nightly rustc: {error}"))?;
+    let version = String::from_utf8_lossy(&version.stdout).into_owned();
+    let platform = host_platform(&version)
+        .ok_or("no nightly toolchain (`rustup toolchain install nightly`)")?;
     for target in targets {
         let Some(krate) = fuzz_crate_of(target) else {
             continue;
         };
-        let args = fuzz_args(target, seconds);
+        let args = fuzz_args(target, platform, seconds);
         eprintln!("\n==> [{}] cargo {}", krate.dir, args.join(" "));
         let mut command = Command::new("cargo");
         if let Some(dir) = target_dir_for(root, krate.dir, std::env::var_os("CARGO_TARGET_DIR")) {
             command.env("CARGO_TARGET_DIR", dir);
         }
-        let status = command
-            .args(&args)
-            .current_dir(root.join(krate.dir))
-            .status()
-            .map_err(|error| format!("could not start cargo fuzz: {error}"))?;
-        if !status.success() {
-            return Err(format!(
-                "fuzz target `{target}` failed with {status}; the input is in \
+        command.args(&args).current_dir(root.join(krate.dir));
+        finish(&mut command, &format!("cargo {}", args.join(" "))).map_err(|error| {
+            format!(
+                "fuzz target `{target}`: {error}\nan input that made it fail, if it ran, is in \
                  {}/artifacts/{target}/",
                 krate.dir
-            ));
-        }
+            )
+        })?;
     }
     Ok(())
 }
@@ -623,11 +664,20 @@ impl Task {
             Self::Perf => vec![FRONTEND_BUILD],
             Self::Dev => vec![UP, DEV],
             Self::Lint => vec![FMT, CLIPPY, FRONTEND_LINT, FRONTEND_TYPES],
-            Self::TestRust => vec![UP, PLUGINS, TEST_RUST, TEST_SMTP],
+            Self::TestRust => vec![
+                UP,
+                PLUGINS,
+                SANDBOX_IMAGE,
+                OTHER_IMAGE,
+                TEST_RUST,
+                TEST_SMTP,
+            ],
             // The kernel, admin and CLI suites load the example plugin: build it first.
             Self::TestDb { backend: None } => vec![
                 UP_ALL_DATABASES,
                 PLUGINS,
+                SANDBOX_IMAGE,
+                OTHER_IMAGE,
                 TEST_DB_POSTGRES,
                 TEST_DB_MYSQL,
                 TEST_DB_MARIADB,
@@ -635,16 +685,22 @@ impl Task {
             ],
             Self::TestDb {
                 backend: Some(DbBackend::Postgres),
-            } => vec![UP, PLUGINS, TEST_DB_POSTGRES],
+            } => vec![UP, PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE, TEST_DB_POSTGRES],
             Self::TestDb {
                 backend: Some(DbBackend::Mysql),
-            } => vec![UP_MYSQL, PLUGINS, TEST_DB_MYSQL],
+            } => vec![UP_MYSQL, PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE, TEST_DB_MYSQL],
             Self::TestDb {
                 backend: Some(DbBackend::Mariadb),
-            } => vec![UP_MARIADB, PLUGINS, TEST_DB_MARIADB],
+            } => vec![
+                UP_MARIADB,
+                PLUGINS,
+                SANDBOX_IMAGE,
+                OTHER_IMAGE,
+                TEST_DB_MARIADB,
+            ],
             Self::TestDb {
                 backend: Some(DbBackend::Sqlite),
-            } => vec![UP, PLUGINS, TEST_DB_SQLITE],
+            } => vec![UP, PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE, TEST_DB_SQLITE],
             Self::TestFrontend => vec![CATALOGUES, FRONTEND_TEST],
             Self::Catalogues => vec![CATALOGUES],
             Self::E2e {
@@ -683,6 +739,8 @@ impl Task {
                 FRONTEND_LINT,
                 FRONTEND_TYPES,
                 PLUGINS,
+                SANDBOX_IMAGE,
+                OTHER_IMAGE,
                 TEST_RUST,
                 TEST_SMTP,
                 CATALOGUES,
@@ -698,7 +756,7 @@ impl Task {
                 E2E_UP,
                 E2E,
             ],
-            Self::Coverage => vec![UP, PLUGINS, COVERAGE],
+            Self::Coverage => vec![UP, PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE, COVERAGE],
         }
     }
 
@@ -772,19 +830,32 @@ fn run(root: &Path, step: &Step) -> Result<(), String> {
     {
         command.env("CARGO_TARGET_DIR", dir);
     }
-    let status = command
+    command
         .args(step.args)
         .envs(step.env.iter().copied())
         // The e2e stacks (and the specs that restart their services) read it; harmless elsewhere.
         .env(E2E_LEDGER_KEY_VAR, e2e_ledger_key())
-        .current_dir(root.join(step.dir))
-        .status()
-        .map_err(|error| format!("could not start `{rendered}`: {error}"))?;
-    if status.success() {
-        Ok(())
+        .current_dir(root.join(step.dir));
+    finish(&mut command, &rendered)
+}
+
+/// Run `command` (shown as `rendered`) to its end. On GitHub Actions a failed cargo command's
+/// error names what its output says went wrong ([`failures`]); elsewhere the output goes
+/// straight to the terminal.
+fn finish(command: &mut Command, rendered: &str) -> Result<(), String> {
+    let watched = failures::on_github() && command.get_program() == "cargo";
+    let ended = if watched {
+        failures::watch(command)
     } else {
-        Err(format!("`{rendered}` failed with {status}"))
+        command.status().map(|status| (status, Vec::new()))
+    };
+    let (status, found) =
+        ended.map_err(|error| format!("could not start `{rendered}`: {error}"))?;
+    if status.success() {
+        return Ok(());
     }
+    let failed = format!("`{rendered}` failed with {status}");
+    Err([vec![failed], found].concat().join("\n"))
 }
 
 /// Where a cargo step run in `step_dir` builds (`None`: cargo's own default). A relative
@@ -972,7 +1043,7 @@ fn main() -> ExitCode {
         return match perf(&root) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("xtask: {message}");
+                failures::report(&message);
                 ExitCode::FAILURE
             }
         };
@@ -981,7 +1052,7 @@ fn main() -> ExitCode {
         return match release_features(&root) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("xtask: {message}");
+                failures::report(&message);
                 ExitCode::FAILURE
             }
         };
@@ -991,7 +1062,7 @@ fn main() -> ExitCode {
         return match fuzz(&root, target.as_deref(), *seconds, supported) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("xtask: {message}");
+                failures::report(&message);
                 ExitCode::FAILURE
             }
         };
@@ -1006,7 +1077,7 @@ fn main() -> ExitCode {
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("xtask: {message}");
+            failures::report(&message);
             ExitCode::FAILURE
         }
     }
@@ -1160,8 +1231,8 @@ mod tests {
             step.env[0].1
         };
         let all = Task::TestDb { backend: None }.steps();
-        assert_eq!(all[1], PLUGINS);
-        let urls: Vec<&str> = all[2..].iter().map(url).collect();
+        assert_eq!(all[1..4], [PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE]);
+        let urls: Vec<&str> = all[4..].iter().map(url).collect();
         assert_eq!(urls, [POSTGRES_URL, MYSQL_URL, MARIADB_URL, SQLITE_URL]);
         // Each single-backend task starts the server its URL needs (plus `db`).
         for (backend, service, test) in [
@@ -1174,12 +1245,40 @@ mod tests {
                 backend: Some(backend),
             }
             .steps();
-            assert_eq!(steps.len(), 3);
+            assert_eq!(steps.len(), 5);
             assert!(steps[0].args.contains(&service), "{backend:?}");
-            assert_eq!(steps[1], PLUGINS);
-            assert_eq!(steps[2], test);
-            assert!(all.contains(&steps[2]));
+            assert_eq!(steps[1..4], [PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE]);
+            assert_eq!(steps[4], test);
+            assert!(all.contains(&steps[4]));
         }
+    }
+
+    /// A clean machine (every CI runner) has none of the images the assistant's tests run: each
+    /// task that runs them makes the images first, under the names the tests use.
+    #[test]
+    fn the_images_the_tests_run_exist_before_them() {
+        let mut tasks = db_tasks();
+        tasks.extend([Task::TestRust, Task::Ci, Task::Coverage]);
+        for task in tasks {
+            let steps = task.steps();
+            let first_test = steps
+                .iter()
+                .position(|step| {
+                    step.args.contains(&"--workspace")
+                        && ["test", "llvm-cov"].contains(&step.args[0])
+                })
+                .unwrap_or_else(|| panic!("{task:?} runs the tests"));
+            for image in [SANDBOX_IMAGE, OTHER_IMAGE] {
+                assert!(position(&steps, &image) < first_test, "{task:?}");
+            }
+        }
+        let read = |path: &str| std::fs::read_to_string(repo_root().join(path)).unwrap_or_default();
+        assert!(
+            read("crates/corlith-kernel/src/assistant.rs")
+                .contains("DEFAULT_IMAGE: &str = \"corlith-workspace:latest\"")
+        );
+        assert!(read("compose.yaml").contains("image: corlith-workspace:latest"));
+        assert!(read("crates/corlith-cli/src/ai.rs").contains(OTHER_IMAGE.args[2]));
     }
 
     /// Every crate with a database test runs in `test-db`: none is excluded.
@@ -1846,8 +1945,15 @@ mod tests {
         }
         assert!(workflow.contains("cargo xtask fuzz ${{ matrix.target }}"));
         assert!(workflow.contains("workspaces: ${{ matrix.dir }}"));
-        let args = fuzz_args("unpack", 42);
-        assert_eq!(&args[..4], ["+nightly", "fuzz", "run", "unpack"]);
+        let platform = "x86_64-unknown-linux-gnu";
+        let args = fuzz_args("unpack", platform, 42);
+        assert_eq!(
+            &args[..6],
+            ["+nightly", "fuzz", "run", "--target", platform, "unpack"]
+        );
+        let version = "rustc 1.103.0-nightly\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\n";
+        assert_eq!(host_platform(version), Some(platform));
+        assert_eq!(host_platform(""), None);
         assert!(args.contains(&"-max_total_time=42".to_owned()));
         let unknown = fuzz(&repo_root(), Some("nope"), 1, false);
         assert!(unknown.is_err_and(|message| message.contains("unknown fuzz target")));

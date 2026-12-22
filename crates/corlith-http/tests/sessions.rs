@@ -56,7 +56,10 @@ async fn sessions_persist_in_the_database(db: Db) {
 
     let (router, _) = app_with_store(Options::default(), store.clone());
     let mut client = TestClient::new(router);
+    client.get("/plain").await;
+    assert_eq!(rows(&db).await, 0, "a page without forms stores no session");
     client.get("/").await;
+    assert_eq!(rows(&db).await, 1);
     let anonymous = client.cookie(SESSION_COOKIE).expect("session").to_owned();
     client.post_form("/login", &[]).await;
     let user = client.get("/me").await.json()["user"].clone();

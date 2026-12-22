@@ -501,6 +501,61 @@ names the index in use.
   process; behind a reverse proxy, configure `http.trusted_proxies` so the client address is
   the visitor's.
 
+### Cookies
+
+*Written, awaiting independent verification.* Corlith sets two cookies, both for its own forms
+and sign-in, none for statistics or advertising:
+
+| Cookie | What it holds | How long |
+|---|---|---|
+| `corlith_session` | The id of a session stored in the site's database. Scripts cannot read it. | Two hours, renewed by each page viewed. |
+| `XSRF-TOKEN` | A random value of that session, sent back with every form so that no other site can submit one in the visitor's name. Scripts can read it. | The same: it is set, renewed and removed with the session. |
+
+The browser sends both to your site only, over https only when the site uses https, and not with
+what another site's page loads from or posts to yours (`SameSite=Lax`).
+
+**Who gets none.** Someone who reads the site without signing in gets neither, and no session is
+stored for them: not from the home page, an item, a term, a listing, a card, the search page, a
+plugin's page without a form that is sent, a feed, a file, an error page or the web API.
+
+**When they are set.** Both together, when one of these happens:
+
+- a page with a form that is sent to the site opens: sign-in and its second step, sign-up,
+  confirming an address, password reset, a plugin's page with such a form, or any page of a
+  module of your own that does not say it has none;
+- a page that needs an account sends the visitor to the sign-in page (the session remembers the
+  page to return to);
+- a request that would change something arrives without a valid `XSRF-TOKEN` value and is
+  refused, whoever sent it (a form left open too long, a script, a crawler). Not when it comes
+  from another site's page: that is refused without a cookie, so it cannot sign the visitor out;
+- the site keeps a message for the visitor's next page.
+
+**While they exist.** Every page viewed renews both for two hours, signed in or not. Files, feeds
+and other answers that are not pages do not, unless they change what the session holds or the
+browser has lost its `XSRF-TOKEN`. Signing in and signing out replace both with new values, and a
+sign-in that waits for its second step has a new session id too. When an account is blocked or its
+password changes, the next request of every other browser signed in to it signs that browser out
+in the same way. After signing out a browser still holds both, for a new session with nobody in
+it, until two hours after the last page.
+
+**When they are removed.** By the browser, two hours after the last page viewed. Earlier, by the
+site's next answer that reads the session, when that no longer exists on the server (the web API
+does not read it for a request made with an API token).
+
+**What the server stores beside them.** One row for each session: a digest of its id (not the id
+itself), when it ends, the random value, and as needed the account signed in, where a sign-in
+stands, the page to return to, and messages, form errors and typed input until the next page
+shows them (never passwords or other fields named like a secret). It holds no IP address. A row
+ends with its cookie and is deleted within the hour after, as long as
+[background workers](#background-workers) run. Apart from sessions, the site stores IP addresses
+in two places: with recent sign-in, sign-up and password-reset attempts, to limit them (they are
+deleted once they no longer count), and in the audit log, with a digest of the session id, for
+each change made through a session. The audit log is kept. The Events page names only the network
+(not the address) a throttled sign-in came from.
+
+Only the site's own code is described here: look at what a reverse proxy and its logs, plugins,
+or content embedded from elsewhere add.
+
 ### Operational events
 
 Warnings and errors of Corlith's own code, failed jobs and mail, plugin faults and throttled
@@ -744,14 +799,73 @@ anything in it. The audit chain and the append-only checks still help you detect
 removed from the middle, or added outside the chain, and it prints the head. Note the head
 somewhere outside the database, so you can later detect a rewrite of the whole log.
 
+Content saves are recorded as revisions, not in the audit log. Each revision records who made
+it (the kind of actor, the API token's id, the front, the tool) and the database's time, and
+each item's revisions form a hash chain of their own, in the order of each revision's place in
+it (never a server's clock). `corlith audit verify --content` checks every item's chain as well
+and lists each break by item and revision. The chain is not keyed: someone who can write the
+database can rewrite a history and recompute its hashes, or cut its newest revisions. What
+catches that is the audit log, which the check compares each chain with:
+
+- deleting an item, and the trim of an account card's old revisions, record the item, how many
+  revisions went and the newest one's hash (`content.delete`, `content.revisions.trim`), for
+  every deletion whoever makes it;
+- publishing or unpublishing an item other than by a stage move records the revision and its
+  hash (`content.publish`, `content.unpublish`), whoever saves it;
+- every day, and at the first start of a release that does it, every item's newest revision and
+  its hash are recorded (`content.heads`, with the rows in `content_heads`); the first such record
+  is the baseline of revisions written before the chain existed.
+
+These records are written in the change's own transaction (the table `content_records`) and
+carried into the audit log within a minute by the server, so a client that goes away or a crash
+after the change loses none; the check counts one still waiting as recorded while it is young,
+and fails when one has waited longer than ten minutes (`corlith db check-paths` lists it too). A
+waiting record of an action this release does not know (written by a newer release, during a
+rolling upgrade or after a rollback) is left waiting for a release that knows it: it holds up
+nothing, and once it has waited ten minutes the check fails on it until that release carries it.
+When no such release will come (a rollback you keep, or a row written into the database by hand),
+carry it yourself: `corlith audit carry-unknown <ROW> --yes` (the row's id is listed by
+`corlith db check-paths`) records it as a `content.record_invalid` record made by you, with what
+it said, marked unverified, and removes it; the check then no longer fails on it.
+A waiting record whose author cannot be read is carried as a `content.record_invalid` record that
+keeps what the row said (its summary and author, bounded and marked as unverified) rather than
+holding up the others. Every heads record is checked, not only the latest, and a trim excuses
+only the card revisions it lists.
+
+**What someone who can write the database can still forge.** Waiting records are not signed: the
+server carries a well-formed row of `content_records` into the audit log within a minute, naming
+whoever the row says made the change, and from then on it is part of the log. Through that table
+such a person can (a) record a deletion of any item that never happened, so the item's later
+disappearance is excused and an account is named for it; (b) give that deletion record a hash of
+their choosing, from which a present item's history may then start, so the front of its history
+can be cut wherever no heads record and no publication names the revisions cut; (c) record a trim
+of an account card listing any of its revisions, which excuses every anchor of the card naming
+them. The audit chain itself has no key either, so the same person could append to it directly:
+this is no new power, but the content check is no defence against someone with write access to
+the database — only the audit head you note outside the database is. **What the check cannot see:** revisions saved after the last
+record that names their item — its last publication or unpublication, or the last daily heads
+record — can be rewritten with recomputed hashes, or removed from the end of the history, without
+a break until a record names them; the next daily heads record then records the head as it finds
+it. A revision any record has named stays checked for good. Keep the audit head you noted outside
+the database: a rewrite of the audit log itself is seen only against it.
+
 Verify the chain with the release that wrote it, or a newer one. Each record names the form its
 hash was computed in. A release that meets a form it does not know fails at that record: the
 record was changed, or a newer release wrote it, and it cannot vouch for it. It still checks the
-records after it, and it names a newer release as the likely writer only when those records are
-the last of the chain and the database has applied a migration it does not know. A release from
-before the form was recorded reports such a record as changed. After rolling back, a failure at
-the first record a newer release wrote is that, not tampering — but whoever can write the table
-can also set a record's form, so do not take the form's word for it.
+records after it. It lists any migrations the database's ledger names that it does not know, but
+it does not conclude anything from them: whoever can rewrite records can add ledger rows too. To
+tell an upgrade from tampering, compare the last verified head it prints with the head you noted
+outside the database, and check which releases you deployed. A release from before the form was
+recorded reports such a record as changed. Forms never go back: after a record in the newest
+form, a record in an older one is a failure (an older release appended it after a newer one — a
+rollback, or an instance left behind — or someone rewrote it).
+
+Such a break is permanent. Every later `corlith audit verify` fails at that record, the admin's
+**Audit log** page shows the chain broken, and verification stops there: records written after
+it are not checked by this release again. There is no way yet to note that a break was examined
+and accepted (an "acknowledged break" record is an open item in
+[docs/ROADMAP.md](../ROADMAP.md)), so after one honest rollback the check can no longer tell you
+anything new. Avoid it: see [Upgrade](#upgrade).
 
 ## Two-step sign-in
 
@@ -835,6 +949,14 @@ There is no upgrade tool yet. To upgrade:
 Notes:
 
 - Released migrations are never changed, so you can upgrade forward. There is no downgrade.
+- **Never let two releases write to one database at once, and do not roll back past a release
+  that changed the audit log's hash form** (the third form, written by every release from the
+  one that recorded token and front in the chain on). An older release appending to the log
+  after a newer one breaks the audit chain at its first record, and that break stays: every
+  later `corlith audit verify` fails there and checks nothing after it (see
+  [Harden the database role](#harden-the-database-role)). Stop every server and worker on the
+  old release before the new one starts, and after a rollback expect the audit check to fail
+  for good from that point.
 - Before a release exists, the project may change a migration. The roadmap notes that a database
   created before the `pending` account status was folded into the first auth migration must be
   recreated. Do not keep data you cannot lose on a pre-release build.

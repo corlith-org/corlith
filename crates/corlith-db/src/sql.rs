@@ -21,6 +21,24 @@ use crate::backend::Dialect;
 ///
 /// Built on [`frag_with`], the only constructor of custom expressions in the crate (see
 /// `tests/trust_boundary.rs`); everything else is built from sea-query's typed API.
+/// A statement that reads the database's clock: the statement's time, not the transaction's
+/// start (`CURRENT_TIMESTAMP`), so a time read after a wait inside a transaction is not earlier
+/// than it (thirty-sixth review AC5), at the precision [`crate::Timestamp`] stores. One for the
+/// whole workspace: the media module's leases and the revisions' recorded time.
+pub fn database_clock(dialect: Dialect) -> Result<sea_query::SelectStatement> {
+    let now = match dialect {
+        Dialect::Postgres => frag(dialect, "statement_timestamp()", Vec::<Value>::new())?,
+        Dialect::MySql => frag(dialect, "UTC_TIMESTAMP(6)", Vec::<Value>::new())?,
+        // The fixed-width text form of `Timestamp` (microseconds; SQLite gives milliseconds).
+        Dialect::Sqlite => frag(
+            dialect,
+            "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
+            Vec::<Value>::new(),
+        )?,
+    };
+    Ok(sea_query::Query::select().expr(now).to_owned())
+}
+
 pub fn frag<V, I>(dialect: Dialect, sql: &'static str, values: I) -> Result<Expr>
 where
     V: Into<Value>,

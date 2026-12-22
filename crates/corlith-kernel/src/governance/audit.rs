@@ -25,12 +25,15 @@
 //!   first or second form must be the one its token and front allow, so a token or a front
 //!   written into a first-form record breaks the chain (thirty-ninth review AF1). A form this
 //!   version does not know is the row's own word: verification fails at that record — changed,
-//!   or written by a newer version — goes on checking the records after it against its stored
-//!   hash, and names a newer version as the likely writer only when the unknown records are the
-//!   chain's last and the database has applied a kernel migration this version does not know
-//!   (thirty-ninth review AF2). A version from before the form was stored reads a newer chain's
-//!   later forms as changed records: verify a chain with the version that wrote it, or a newer
-//!   one.
+//!   or written by a newer version — and goes on checking the records after it against its
+//!   stored hash (thirty-ninth review AF2). It concludes nothing from other rows of the same
+//!   database: it lists the kernel migrations the ledger names that this version does not know,
+//!   says the ledger does not show a newer version, and points to the head kept outside the
+//!   database (fortieth review AG2). Forms never go back along the chain: after a record in the
+//!   third form, a record in the first or second (or with no form stored) is a break, whatever
+//!   its hash (fortieth review AG1). A version from before the form was stored reads a newer
+//!   chain's later forms as changed records: verify a chain with the version that wrote it, or
+//!   a newer one.
 //!
 //! Records written before the chain existed (`seq` empty) are reported as such; one with
 //! a later time than the first chained record is reported as added outside the chain.
@@ -243,6 +246,18 @@ const FORM_V2: &str = "corlith-audit-v2";
 const FORM_V3: &str = "corlith-audit-v3";
 /// Every form this version verifies.
 const FORMS: [&str; 3] = [FORM_V1, FORM_V2, FORM_V3];
+
+/// How late a form is (fortieth review AG1): the first two were written side by side by the
+/// versions before the third, as a record's columns derived; the third replaced both. Forms never
+/// go back along the chain: a record in a form earlier than one before it is a break. (A form
+/// this version does not know is reported on its own: it vouches for nothing, so it moves no
+/// record's place in this order.)
+fn generation(form: &str) -> u8 {
+    match form {
+        FORM_V1 | FORM_V2 => 0,
+        _ => 1,
+    }
+}
 
 /// What the hash covers of one record.
 struct Content<'a> {
@@ -715,7 +730,8 @@ impl Unknown {
         let mut sentence = format!(
             "record {} ({} at {}) names a form this version does not know (`{}`), so {unvouched} \
              record(s) could not be verified: it was changed after it was written, or a newer \
-             version of Corlith wrote it",
+             version of Corlith wrote it; nothing in the database tells which, since whoever can \
+             change a record can change every row that would",
             self.seq,
             self.action,
             self.at.to_text(),
@@ -755,6 +771,8 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
     // The first record of a form this version does not know, and how many there are.
     let mut unknown: Option<Unknown> = None;
     let mut unvouched = 0_u64;
+    // The latest form seen so far, and the first record in it (fortieth review AG1).
+    let mut latest: Option<(u8, i64)> = None;
     loop {
         let rows: Vec<AuditRow> = db
             .fetch_all(
@@ -826,6 +844,26 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
             if let Some(unknown) = &mut unknown {
                 unknown.followed = true;
             }
+            // Forms never go back along the chain (fortieth review AG1): after a record in a
+            // form, none in an earlier one, whatever its hash says — a version that writes the
+            // later form never writes the earlier.
+            if let Some((seen, first)) = latest
+                && generation(form) < seen
+            {
+                fail(
+                    &mut report,
+                    format!(
+                        "record {seq} ({action} at {}) is in an older form than record {first} \
+                         before it: it was changed after it was written, or a version older than \
+                         the one that wrote record {first} appended it",
+                        at.to_text()
+                    ),
+                );
+                return Ok(report);
+            }
+            if latest.is_none_or(|(seen, _)| generation(form) > seen) {
+                latest = Some((generation(form), seq));
+            }
             let computed = content.hash_as(form);
             if !content.fits(form) || row.hash.as_deref() != Some(computed.as_str()) {
                 let problem = changed(seq, action, at);
@@ -867,19 +905,32 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
                 })
                 .map(|(_, name)| name)
                 .collect();
-            problem.push_str(&if newer.is_empty() {
-                "; no migration this version does not know was applied to this database, so no \
-                 newer version is known to have written to it"
-                    .to_owned()
+            // What the ledger lists is reported, never concluded from (fortieth review AG2): it
+            // is rows of the same database, which whoever rewrote the records could insert too.
+            if newer.is_empty() {
+                problem.push_str(
+                    "; no migration this version does not know was applied to this database, so \
+                     no newer version is known to have written to it",
+                );
             } else {
-                format!(
-                    "; this database has applied migrations this version does not know ({}) and \
-                     the records are the chain's last, as a newer version leaves them: verify the \
-                     chain with that version",
+                problem.push_str(&format!(
+                    "; the migration ledger lists migrations this version does not know ({}), but \
+                     the ledger is not protected against the same change, so this is consistent \
+                     with a newer version and does not show one",
                     newer.join(", ")
-                )
-            });
+                ));
+            }
         }
+        // The test that cannot be forged from inside the database.
+        problem.push_str(&match (report.head_seq, &report.head_hash) {
+            (Some(seq), Some(hash)) => format!(
+                ". Compare the last verified head (record {seq}, {hash}) with the head noted \
+                 outside the database, and check which versions of Corlith were deployed"
+            ),
+            _ => ". Compare with the head noted outside the database, and check which versions \
+                  of Corlith were deployed"
+                .to_owned(),
+        });
         fail(&mut report, problem);
         return Ok(report);
     }
@@ -919,6 +970,45 @@ async fn verify_on(db: &Db) -> Result<ChainReport> {
 pub mod testing {
     use super::*;
 
+    /// Store every record of the chain as the versions before the third form wrote them: each
+    /// hashed in the form its columns derive, that form's name stored, and every link
+    /// recomputed — a chain an older version began (fortieth review AG1: older forms may stand
+    /// only before the chain's first third-form record). The append-only guards must have been
+    /// dropped.
+    pub async fn restate_chain_in_older_forms(db: &Db) -> Result<()> {
+        let rows: Vec<AuditRow> = db
+            .fetch_all(
+                &Query::select()
+                    .columns(COLUMNS)
+                    .from(AUDIT_TABLE)
+                    .and_where(Expr::col("seq").is_not_null())
+                    .order_by("seq", Order::Asc)
+                    .to_owned(),
+            )
+            .await?;
+        let mut prev = GENESIS.to_owned();
+        for row in rows {
+            let seq = row
+                .seq
+                .ok_or_else(|| Error::internal("the record is chained"))?;
+            let content = row.content(seq, &prev);
+            let form = content.derived_form();
+            let hash = content.hash_as(form);
+            db.execute(
+                &Query::update()
+                    .table(AUDIT_TABLE)
+                    .value("prev_hash", prev.clone())
+                    .value("hash", hash.clone())
+                    .value("form", form)
+                    .and_where(Expr::col("id").eq(row.id))
+                    .to_owned(),
+            )
+            .await?;
+            prev = hash;
+        }
+        Ok(())
+    }
+
     /// Store the newest record of the chain as a version that wrote it in `form` would have:
     /// its hash computed in that form, which must be one this version verifies, and `form`
     /// stored as given — `None` as a version from before the form was stored wrote it, its
@@ -944,7 +1034,7 @@ pub mod testing {
         let hashed_as = match form {
             None => content.derived_form(),
             Some(form) => FORMS.iter().find(|known| **known == form).ok_or_else(|| {
-                Error::internal(format!("`{form}` is not a form this version writes"))
+                Error::internal(format!("`{form}` is not a form this version verifies"))
             })?,
         };
         let hash = content.hash_as(hashed_as);
