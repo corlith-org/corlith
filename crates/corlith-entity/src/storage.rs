@@ -73,6 +73,9 @@ pub trait EntityTransaction: Send {
     ) -> Result<Option<Value>>;
     /// Share-lock those of `ids` that exist and return their kinds.
     async fn lock_targets(&mut self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
+    /// The translations stored of any of `ids`, read in the transaction (their originals'
+    /// rows locked, no other can be added: an insert locks its original).
+    async fn translations_of(&mut self, ids: &[Uuid]) -> Result<Vec<Uuid>>;
     /// Exclusively lock those of `ids` that exist and return them.
     async fn lock_for_delete(&mut self, ids: &[Uuid]) -> Result<Vec<Entity>>;
     /// Write a new entity, its first revision and its index rows.
@@ -557,6 +560,23 @@ impl EntityTransaction for DbEntityTransaction {
         }
         let statement = kinds_statement(ids).lock_shared().to_owned();
         kinds_from_rows(self.tx.fetch_all(&statement).await?)
+    }
+
+    async fn translations_of(&mut self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found: Vec<(Uuid,)> = self
+            .tx
+            .fetch_all(
+                &Query::select()
+                    .column("id")
+                    .from("entities")
+                    .and_where(Expr::col("translation_of").is_in(ids.iter().copied()))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(found.into_iter().map(|(id,)| id).collect())
     }
 
     async fn lock_for_delete(&mut self, ids: &[Uuid]) -> Result<Vec<Entity>> {

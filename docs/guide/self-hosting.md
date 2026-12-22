@@ -824,9 +824,12 @@ waiting record of an action this release does not know (written by a newer relea
 rolling upgrade or after a rollback) is left waiting for a release that knows it: it holds up
 nothing, and once it has waited ten minutes the check fails on it until that release carries it.
 When no such release will come (a rollback you keep, or a row written into the database by hand),
-carry it yourself: `corlith audit carry-unknown <ROW> --yes` (the row's id is listed by
-`corlith db check-paths`) records it as a `content.record_invalid` record made by you, with what
-it said, marked unverified, and removes it; the check then no longer fails on it.
+carry it yourself: `corlith audit carry-unknown <ROW>` (the row's id is listed by
+`corlith db check-paths`) shows what the record says; with `--yes` it is recorded as a
+`content.record_invalid` record made by you, with what it said, marked unverified, and removed;
+the check then no longer fails on it. A record younger than ten minutes is refused (a newer
+release running beside this one may still carry it), and so is one too long to be carried whole,
+unless you add `--cut`: what is cut is lost, so copy the row first if you need it.
 A waiting record whose author cannot be read is carried as a `content.record_invalid` record that
 keeps what the row said (its summary and author, bounded and marked as unverified) rather than
 holding up the others. Every heads record is checked, not only the latest, and a trim excuses

@@ -362,6 +362,17 @@ async fn an_endless_compile_is_killed_at_the_limit() {
     for name in &started_by_this {
         assert!(!container_exists(name), "the container {name} was killed");
     }
+    // Nor is there one the watch never saw: the prefix is this run's alone (forty-seventh review
+    // AN9).
+    let ours = || {
+        containers()
+            .into_iter()
+            .filter(|name| name.starts_with(&prefix))
+    };
+    while ours().next().is_some() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(ours().collect::<Vec<_>>(), Vec::<String>::new());
 }
 
 /// Kills the one container a test started, by its exact name, however the test ends.
@@ -414,6 +425,63 @@ async fn a_container_whose_starter_died_ends_by_itself() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert!(!container_exists(&name), "it ended by itself");
+}
+
+/// Forty-seventh review AN6: the limit inside a container runs as the user of the code it limits,
+/// which may be able to hold it (trace it, and leave it stopped); a container whose starter died
+/// then ran on. Every container carries its deadline where nothing in it can reach — a label —
+/// and the next build removes those past it. Here one whose own limit is held (an hour) and whose
+/// deadline is over goes when a build begins; the other direction: one before its deadline stays.
+#[tokio::test]
+async fn the_next_build_removes_a_container_past_its_deadline() {
+    let begin = |timeout: u64, what: &str| {
+        let sandbox = Sandbox {
+            timeout: Duration::from_secs(timeout),
+            ..sandbox()
+        };
+        let name = format!("corlith-draft-{what}-{}", uuid::Uuid::new_v4().simple());
+        let mut args = sandbox.args(&name, what, "while :; do sleep 1; done");
+        // Its own limit, held: as if it never came.
+        let limit = args
+            .iter()
+            .position(|arg| arg.starts_with("--kill-after="))
+            .expect("the limit")
+            + 1;
+        args[limit] = "3600".to_owned();
+        let cleanup = Cleanup(name.clone());
+        let starter = std::process::Command::new("docker")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("docker runs");
+        (name, starter, cleanup)
+    };
+    let (over, mut over_starter, _over) = begin(0, "over");
+    let (within, mut within_starter, _within) = begin(600, "within");
+    let started = Instant::now() + Duration::from_secs(60);
+    while !(container_exists(&over) && container_exists(&within)) && Instant::now() < started {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    over_starter.kill().expect("the starter is killed");
+    over_starter.wait().expect("gone");
+    // Past the deadline: the limit, what a container may take to end after it, and a second.
+    tokio::time::sleep(corlith_kernel::assistant::DEADLINE_MARGIN + Duration::from_secs(2)).await;
+    assert!(container_exists(&over), "nothing in it ended it");
+    let problems = compile_check()
+        .check(&draft(&[("src/lib.rs", GOOD_LIB)]))
+        .await
+        .expect("built");
+    assert!(problems.is_empty(), "{problems:?}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while container_exists(&over) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!container_exists(&over), "the build removed it");
+    assert!(container_exists(&within), "one before its deadline stays");
+    within_starter.kill().expect("the starter is killed");
+    within_starter.wait().expect("gone");
 }
 
 /// A draft whose build would fill the disk (a huge constant written into the artefact) ends

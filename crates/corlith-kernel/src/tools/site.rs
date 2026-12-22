@@ -425,13 +425,7 @@ impl Reads<'_> {
     /// Refused unless the invoker is the command line's operator: what follows reads past every
     /// view check, for the content file tools alone.
     fn operator_only(&self) -> Result<()> {
-        if self.invoker.actor().is_operator() {
-            Ok(())
-        } else {
-            Err(Error::access_denied(
-                "only the site's operator reads every item",
-            ))
-        }
+        operator_only(self.invoker)
     }
 
     /// Every current key of every item and term: (item, entity type, type, key), by type and
@@ -458,10 +452,22 @@ impl Reads<'_> {
     }
 
     /// What deleting item `id` would remove (the item, its translations and what `cascade`
-    /// references remove with it), nothing changed. The operator's only.
-    pub async fn deletion_set(&self, id: Uuid) -> Result<Vec<Entity>> {
+    /// references remove with it) and rewrite (the items that lose a reference), nothing
+    /// changed. The operator's only.
+    pub async fn deletion_effects(&self, id: Uuid) -> Result<corlith_entity::DeletionEffects> {
         self.operator_only()?;
-        self.ctx.entities.deletion_set(id).await
+        self.ctx.entities.deletion_effects(id).await
+    }
+
+    /// Refused as a save of `fields` would be, values naming items still to be made under
+    /// stand-in ids (`crate::items::coming`; nothing written).
+    pub async fn coming_fields(
+        &self,
+        subtype: &Subtype,
+        stored: Option<&Entity>,
+        fields: serde_json::Map<String, Value>,
+    ) -> Result<()> {
+        items::coming(self.ctx, self.invoker.principal(), subtype, stored, fields).await
     }
 
     /// How many items of `subtype` (originals) the invoker may view.
@@ -518,6 +524,17 @@ impl Reads<'_> {
     /// Menu `name`, as stored (not found if there is none).
     pub async fn menu(&self, name: &str) -> Result<Menu> {
         self.ctx.paths.menu(name).await
+    }
+}
+
+/// Refused unless `invoker` is the command line's operator.
+fn operator_only(invoker: &Invoker) -> Result<()> {
+    if invoker.actor().is_operator() {
+        Ok(())
+    } else {
+        Err(Error::access_denied(
+            "only the site's operator reads every item",
+        ))
     }
 }
 
@@ -684,6 +701,11 @@ impl std::fmt::Debug for Writes<'_> {
 }
 
 impl Writes<'_> {
+    /// Refused unless the invoker is the command line's operator.
+    fn operator_only(&self) -> Result<()> {
+        operator_only(self.invoker)
+    }
+
     /// Clear every cache on every instance, recorded as `cache.clear` with `summary`.
     pub async fn clear_caches(&self, summary: Value) -> Result<()> {
         let ctx = self.ctx;
@@ -946,6 +968,28 @@ impl Writes<'_> {
         .await
     }
 
+    /// [`remove_item`](Self::remove_item) held to the whole set the plan listed for it (forty-
+    /// seventh review AN4): the new revision of each item the deletion rewrote. The operator's
+    /// only: a conflict says what differs, unmasked.
+    pub async fn remove_listed(
+        &self,
+        (entity_type, type_name): (&str, &str),
+        id: Uuid,
+        held: &corlith_entity::DeletionHold,
+    ) -> Result<BTreeMap<Uuid, Uuid>> {
+        let actor = author(self.invoker)?;
+        self.operator_only()?;
+        let principal = self.invoker.principal();
+        let subtype = items::visible_type(self.ctx, principal, entity_type, type_name).await?;
+        items::changeable(self.ctx, principal, &subtype, id, crate::Operation::Delete).await?;
+        governance::authoring(
+            actor,
+            principal,
+            self.ctx.entity_access.delete_exactly(principal, id, held),
+        )
+        .await
+    }
+
     /// Release the retired key `key` of `subtype` as the invoker, through the gate
     /// (`crate::keys::release`, recorded `content.key_release`).
     pub async fn release_key(
@@ -990,11 +1034,7 @@ impl Writes<'_> {
         type_name: &str,
         key: &str,
     ) -> Result<Option<Uuid>> {
-        if !self.invoker.actor().is_operator() {
-            return Err(Error::access_denied(
-                "only the site's operator reads every item",
-            ));
-        }
+        self.operator_only()?;
         held_by(self.ctx, entity_type, type_name, key).await
     }
 

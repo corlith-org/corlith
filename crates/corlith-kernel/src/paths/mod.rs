@@ -74,11 +74,11 @@ pub use changes::{
 };
 pub use follow_ups::{
     CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,
-    StuckFollowUp, stuck as stuck_follow_ups,
+    StuckFollowUp, UnknownRecord, stuck as stuck_follow_ups,
 };
 pub(crate) use follow_ups::{
     Wake as FollowUpWake, carry_out as carry_out_follow_ups, carry_unknown, follow_gate_changes,
-    record_content, remove as remove_follow_ups, waiting_records,
+    record_content, remove as remove_follow_ups, unknown_record, waiting_records,
 };
 pub use generated::{FollowTerm, by_tree, refresh_generated};
 pub(crate) use generated::{follow_unknown_sources, register_hooks, token_values};

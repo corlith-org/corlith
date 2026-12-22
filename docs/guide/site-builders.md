@@ -914,15 +914,20 @@ corlith content prune ./content --yes --expect <digest>
   composition — is named under `kept`: an import leaves it as it is (export lists each).
 - **It is your full copy.** Export writes every keyed item whatever its state: unpublished
   items, an item's draft in review (the version an edit builds on) and values that access rules
-  hide from visitors are all in the files. Keep the directory as private as the database, and
+  hide from visitors are all in the files. The file of an item with a draft in review holds the
+  draft, beside the `published` of the item itself: loaded into a site where its type has no
+  review stages, `published: true` with that text would publish the unreviewed draft. Finish or
+  drop the reviews first, or give the other site the same stages. Keep the directory as private as the database, and
   know that whoever can read the repository can read all of it. Each export is recorded in the
   audit log.
 - **Export into a directory** creates it if needed and replaces the content files there: each
   file is written to a temporary file beside it and renamed into place, then the files of the
   layout that this export does not write again are removed — so an export cut short leaves the
-  old files, never a directory missing some. Nothing else in the directory is touched (notes, a
+  old files, never a directory missing some (and perhaps a hidden `.….tmp` file, which an export an
+  hour or more later removes). Nothing else in the directory is touched (notes, a
   `.git` directory, any file not shaped like a content file). An item an import could not read back as the same file (over 1 MiB as a file, say)
-  is refused, by name, and nothing is written.
+  is refused, by name, and nothing is written; so is a site whose files together are over
+  64 MiB, the most an import reads.
 - **Import** checks every file first — its place, its front matter (unknown fields, a name twice,
   anchors and aliases, and numbers like `.inf` refused), the item it names, every value through
   the same checks as the content form and `corlith content create`/`update`, every reference
@@ -933,9 +938,15 @@ corlith content prune ./content --yes --expect <digest>
   made. The run is recorded when it starts and when it ends, the second record naming every
   revision written. **A file changes only what it gives**: a field it does not give, or marks
   `kept`, is left as it is; to empty a field, give it empty under `values` (`rating: null`; for the body, `body: null`
-  and no text — a file that merely has no text leaves the body as it is). The dry run names each field that would be emptied, and a change of a body's text format
-  (`fields.body (format plain → basic)`) — an import uses your authority, every text format
-  included, for whatever the files' authors wrote, so read the dry run of files others changed.
+  and no text — a file that merely has no text leaves the body as it is). **Taking a value out of
+  a file does not take it off the site**: the item is reported with what it holds that its file
+  does not give (`unchanged; left as it is, not in the file: fields.notice`), so look for those
+  lines when you meant to remove something. The dry run names each field that would be emptied,
+  and the text format of every formatted text that would be written, new or changed
+  (`fields.body (format basic)`, `fields.body (format plain → basic)`) — an import uses your
+  authority, every text format included, for whatever the files' authors wrote, so read the dry
+  run of files others changed. It ends with a digest; `corlith content import ./content --expect
+  <digest>` then does exactly what you read, or, if a file or an item changed since, nothing.
   Importing an export onto its own site changes nothing; importing the same files again changes
   nothing and writes no revision. An import never deletes, never changes a key (a key that was
   retired is refused) and never takes an item down: a file saying `published: false` for a
@@ -947,10 +958,13 @@ corlith content prune ./content --yes --expect <digest>
 - **Prune** deletes the items and terms that have a key but no file, among the types the manifest
   lists — each with what deleting it removes besides (its translations, items whose references to
   it delete them too), listed and counted — and the links of each menu whose file is there that the
-  file does not have (a menu without its file is left as it is). Run it with `--dry-run` first: it
-  lists what would go, how many, and a digest of exactly that set. A real run needs `--yes` and
-  `--expect` with that digest, and is refused if the set changed since — even to another set of
-  the same size — if the directory has no item file at all, or if a type the manifest lists has
+  file does not have (a menu without its file is left as it is). An item that stays but refers to a
+  deleted one loses that reference (a new revision of it), and is listed. Run it with `--dry-run`
+  first: it lists what would go and what would be changed, how many, and a digest of exactly that
+  set. A real run needs `--yes` and `--expect` with that digest, and is refused if the set changed
+  since — even to another set of the same size, or a link pointed elsewhere. Each deletion is
+  checked against the list again as it is made: should something change during the run, it stops
+  there, says how many items it had deleted, and deletes nothing you did not see. It is refused too if the directory has no item file at all, or if a type the manifest lists has
   keyed items and no file (an empty or wrong directory would delete everything). Each deletion is
   in the audit log.
 - **Safety.** Only the site's operator, on the command line, can use these commands: the tools

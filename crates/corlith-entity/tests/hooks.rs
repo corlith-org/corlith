@@ -457,14 +457,30 @@ async fn validate_adds_errors_but_never_removes_core_ones(db: Db) {
     );
 }
 
+/// `article` data titled `title`.
+fn titled(title: &str) -> NewEntity {
+    NewEntity::new(
+        name("content"),
+        name("article"),
+        EntityData {
+            fields: json!({ "body": "b" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            ..EntityData::new(title)
+        },
+    )
+}
+
 /// Forty-fifth review AL11: a save whose task is cancelled after its commit, while a `saved`
-/// handler runs, loses the rest of its notifications — that is now logged and counted, as a
-/// closed bus's lost ones are. The other direction: a save that finishes loses none.
+/// handler runs, loses the rest of its notifications — that is logged and counted, once, on the
+/// service's own bus (forty-seventh review AN8: a count shared by the process proved nothing).
+/// The other direction: a save that finishes loses none.
 #[corlith_db::test]
 async fn notifications_cut_short_by_a_cancelled_save_are_counted_as_lost(db: Db) {
     let f = fixture(db).await;
-    let before = corlith_entity::hooks::lost_notifications();
     f.article("finished").await;
+    assert_eq!(f.hooks.lost(), 0, "a save that finishes loses none");
     let reached = Arc::new(tokio::sync::Notify::new());
     let signal = Arc::clone(&reached);
     f.hooks.register(
@@ -485,30 +501,169 @@ async fn notifications_cut_short_by_a_cancelled_save_are_counted_as_lost(db: Db)
     let entities = f.entities.clone();
     let save = tokio::spawn(async move {
         entities
-            .create(
-                NewEntity::new(
-                    name("content"),
-                    name("article"),
-                    EntityData {
-                        fields: json!({ "body": "b" })
-                            .as_object()
-                            .cloned()
-                            .unwrap_or_default(),
-                        ..EntityData::new("cut short")
-                    },
-                ),
-                RevisionMeta::default(),
-            )
+            .create(titled("cut short"), RevisionMeta::default())
             .await
     });
     reached.notified().await;
     save.abort();
     assert!(save.await.is_err(), "cancelled");
     assert_eq!(f.entity_count().await, 2, "the save was committed");
-    assert!(
-        corlith_entity::hooks::lost_notifications() > before,
-        "its cut-short notifications are counted as lost"
+    assert_eq!(
+        f.hooks.lost(),
+        1,
+        "its cut-short notifications are counted as lost, once"
     );
+}
+
+/// Work inside the commit that, when told to, says it is there and never ends, or fails.
+#[derive(Debug, Default)]
+struct InsideCommit {
+    hang: std::sync::atomic::AtomicBool,
+    fail: std::sync::atomic::AtomicBool,
+    reached: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl corlith_entity::BeforeCommit for InsideCommit {
+    async fn run(
+        &self,
+        _tx: &mut corlith_db::Tx,
+        _written: &[corlith_entity::Written],
+    ) -> corlith_core::Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(corlith_core::Error::conflict("refused in the commit"));
+        }
+        if self.hang.load(std::sync::atomic::Ordering::SeqCst) {
+            self.reached.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+}
+
+/// Forty-seventh review AN8 (exploit): a save cancelled while its commit is awaited — when the
+/// database may have stored it already — was dropped before anything guarded its notifications:
+/// nothing was logged or counted. Every write path's commit is awaited under the guard: a
+/// creation, an update, several updates, a pending version, its promotion and a deletion. The
+/// other direction: each of them finishing loses nothing, and one whose commit fails has nothing
+/// to lose.
+#[corlith_db::test]
+async fn a_change_cancelled_inside_its_commit_is_counted_as_lost(db: Db) {
+    use std::sync::atomic::Ordering;
+
+    let f = fixture(db.clone()).await;
+    let inside = Arc::new(InsideCommit::default());
+    let step: Arc<dyn corlith_entity::BeforeCommit> = inside.clone();
+    let storage = corlith_entity::DbEntityStorage::new(db).with_before_commit(step);
+    let entities = corlith_entity::EntityService::with_storage(
+        Arc::new(storage),
+        Arc::clone(&f.hooks),
+        f.subtypes.clone(),
+    );
+    let meta = RevisionMeta::default;
+    let one = entities.create(titled("one"), meta()).await.expect("one");
+    let staged = entities
+        .save_pending(
+            one.id,
+            one.revision_id,
+            one.data(),
+            "draft".to_owned(),
+            meta(),
+        )
+        .await
+        .expect("a pending version");
+    let two = entities.create(titled("two"), meta()).await.expect("two");
+    // An item whose deletion rewrites another one.
+    f.subtypes
+        .create(
+            corlith_entity::Subtype::new(name("content"), name("note"), "Note").with_field(
+                corlith_entity::FieldDefinition::new(
+                    name("about"),
+                    "About",
+                    name("entity_reference"),
+                )
+                .settings(json!({ "target_type": "content", "on_delete": "set_null" })),
+            ),
+        )
+        .await
+        .expect("a subtype");
+    let subject = entities
+        .create(titled("subject"), meta())
+        .await
+        .expect("subject");
+    entities
+        .create(
+            NewEntity::new(
+                name("content"),
+                name("note"),
+                EntityData {
+                    fields: json!({ "about": subject.id })
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                    ..EntityData::new("note")
+                },
+            ),
+            meta(),
+        )
+        .await
+        .expect("a note");
+    assert_eq!(f.hooks.lost(), 0, "changes that finish lose nothing");
+
+    inside.fail.store(true, Ordering::SeqCst);
+    assert!(entities.create(titled("refused"), meta()).await.is_err());
+    inside.fail.store(false, Ordering::SeqCst);
+    assert_eq!(
+        f.hooks.lost(),
+        0,
+        "a commit that failed has nothing to lose"
+    );
+
+    inside.hang.store(true, Ordering::SeqCst);
+    let mut lost = 0;
+    for change in [
+        "create", "update", "several", "pending", "promote", "delete",
+    ] {
+        let (entities, one, two, staged) =
+            (entities.clone(), one.clone(), two.clone(), staged.clone());
+        let subject = subject.id;
+        let task = tokio::spawn(async move {
+            match change {
+                "create" => entities.create(titled("three"), meta()).await.map(drop),
+                "update" => entities
+                    .update(two.id, two.revision_id, two.data(), meta())
+                    .await
+                    .map(drop),
+                "several" => entities
+                    .update_many(vec![(two.id, two.revision_id, two.data())], meta())
+                    .await
+                    .map(drop),
+                "pending" => entities
+                    .save_pending(
+                        two.id,
+                        two.revision_id,
+                        two.data(),
+                        "draft".to_owned(),
+                        meta(),
+                    )
+                    .await
+                    .map(drop),
+                "delete" => entities.delete(subject).await,
+                _ => entities
+                    .promote(one.id, staged.revision_id, staged.data(), None, meta())
+                    .await
+                    .map(drop),
+            }
+        });
+        inside.reached.notified().await;
+        task.abort();
+        assert!(
+            task.await.is_err_and(|error| error.is_cancelled()),
+            "{change}: cancelled"
+        );
+        lost += 1;
+        assert_eq!(f.hooks.lost(), lost, "{change}: counted, once");
+    }
 }
 
 /// Forty-fifth review AL9 (exploit): `validate` is collected scope by scope; the bus closed while

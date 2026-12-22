@@ -630,8 +630,12 @@ const READS: &[(&str, &str)] = &[
         "one stored item and its latest version, past every view check (the operator's only)",
     ),
     (
-        "deletion_set",
-        "what a deletion would remove, read from the stored references (the operator's only)",
+        "deletion_effects",
+        "what a deletion would remove and rewrite, read from the stored references (the operator's only)",
+    ),
+    (
+        "coming_fields",
+        "the entry form's offer and the fields' types, over values given to it; no item is read",
     ),
     (
         "item_count",

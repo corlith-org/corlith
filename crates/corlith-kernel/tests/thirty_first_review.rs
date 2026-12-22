@@ -183,8 +183,9 @@ fn listing_work_never_leaves_its_task() {
         ),
         (
             "corlith-kernel/src/paths/follow_ups.rs",
-            13,
-            "carrying out address follow-ups, and its tests",
+            15,
+            "carrying out address follow-ups, and its tests (two of them the pauses of the \
+             tests' own clock)",
         ),
         (
             "corlith-kernel/src/paths/mod.rs",

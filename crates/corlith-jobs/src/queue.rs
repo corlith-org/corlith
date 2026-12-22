@@ -942,12 +942,10 @@ impl Jobs {
                     Err(_) => Outcome::Released,
                 },
                 () = &mut deadline => {
-                    stopped(&mut task, &job.id).await;
-                    break Outcome::TimedOut;
+                    break stopped(&mut task, &job.id, ABORT_WAIT).await.or(Outcome::TimedOut);
                 }
                 () = released => {
-                    stopped(&mut task, &job.id).await;
-                    break Outcome::Released;
+                    break stopped(&mut task, &job.id, ABORT_WAIT).await.or(Outcome::Released);
                 }
                 () = expiry => {
                     tracing::warn!(job_id = %job.id, "the lease could not be renewed in time; stopping the handler");
@@ -971,7 +969,8 @@ impl Jobs {
                         }
                         Ok(Beat::Lost) => {
                             let _ = cancel_tx.send(true);
-                            stopped(&mut task, &job.id).await;
+                            // Whatever it answers: the job is another worker's now.
+                            let _ = stopped(&mut task, &job.id, ABORT_WAIT).await;
                             break Outcome::LeaseLost;
                         }
                         Ok(Beat::CancelRequested) => {
@@ -985,10 +984,11 @@ impl Jobs {
                                 Ok(Ok(Ok(()))) => Outcome::Succeeded,
                                 // It returned (an error, a panic): it has stopped already.
                                 Ok(_) => Outcome::Cancelled,
-                                Err(_) => {
-                                    stopped(&mut task, &job.id).await;
-                                    Outcome::Cancelled
-                                }
+                                Err(_) => match stopped(&mut task, &job.id, ABORT_WAIT).await {
+                                    Stopped::Returned(Ok(())) => Outcome::Succeeded,
+                                    Stopped::Running => Outcome::LeaseLost,
+                                    _ => Outcome::Cancelled,
+                                },
                             };
                         }
                         Err(error) => {
@@ -1034,15 +1034,52 @@ async fn stop_within(
 /// How long a handler told to stop by an abort may take to reach its next await and stop.
 const ABORT_WAIT: Duration = Duration::from_secs(10);
 
-/// Abort the handler's task — one whose result was not taken yet — and wait until it has
-/// stopped (forty-fifth review AL11), so the job
-/// is handed back — made pending, or recorded as timed out — only once its handler runs no more,
-/// never while another instance could claim it and run it beside the old one. A handler that
-/// does not reach an await within [`ABORT_WAIT`] (work that never yields) is logged and left.
-async fn stopped(task: &mut tokio::task::JoinHandle<Result<(), JobError>>, job: &Uuid) {
+/// What an aborted handler's task came to ([`stopped`]).
+#[derive(Debug)]
+enum Stopped {
+    /// It had returned before the abort reached it: its own result.
+    Returned(Result<(), JobError>),
+    Panicked,
+    /// It stopped at an await, unfinished.
+    Aborted,
+    /// It has not stopped: work that reaches no await.
+    Running,
+}
+
+impl Stopped {
+    /// How the attempt ended: as the handler itself ended it when it had (a result in hand is
+    /// never thrown away), `unfinished` when it was stopped, and — still running — given up
+    /// without a word: the job stays leased until the lease runs out, as a dead process's would,
+    /// never handed back to run a second time beside the first (forty-seventh review AN7).
+    fn or(self, unfinished: Outcome) -> Outcome {
+        match self {
+            Self::Returned(Ok(())) => Outcome::Succeeded,
+            Self::Returned(Err(error)) => Outcome::Failed(error),
+            Self::Panicked => Outcome::Panicked,
+            Self::Aborted => unfinished,
+            Self::Running => Outcome::LeaseLost,
+        }
+    }
+}
+
+/// Abort the handler's task — one whose result was not taken yet — and wait, at most `wait`,
+/// until it has stopped (forty-fifth review AL11), so the job is handed back — made pending, or
+/// recorded as timed out — only once its handler runs no more, never while another instance could
+/// claim it and run it beside the old one.
+async fn stopped(
+    task: &mut tokio::task::JoinHandle<Result<(), JobError>>,
+    job: &Uuid,
+    wait: Duration,
+) -> Stopped {
     task.abort();
-    if tokio::time::timeout(ABORT_WAIT, &mut *task).await.is_err() {
-        tracing::error!(job_id = %job, "an aborted handler did not stop in time; the job is handed back while it may still run");
+    match tokio::time::timeout(wait, &mut *task).await {
+        Ok(Ok(result)) => Stopped::Returned(result),
+        Ok(Err(error)) if error.is_panic() => Stopped::Panicked,
+        Ok(Err(_)) => Stopped::Aborted,
+        Err(_) => {
+            tracing::error!(job_id = %job, "an aborted handler did not stop in time; its job is left to its lease, not handed back while it may still run");
+            Stopped::Running
+        }
     }
 }
 
@@ -1311,5 +1348,43 @@ mod tests {
         assert_eq!(config.max_attempts, 5);
         assert_eq!(config.timeout, Duration::from_secs(300));
         assert_eq!(config.max_payload_bytes, 256 * 1024);
+    }
+
+    /// Forty-seventh review AN7: a handler that reaches no await is not taken for stopped — its
+    /// job is left to its lease —, one that had returned keeps its result, and one stopped at an
+    /// await is unfinished, as the caller says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_aborted_handler_is_taken_for_what_it_came_to() {
+        let id = Uuid::now_v7();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let (begin, begun) = tokio::sync::oneshot::channel();
+        let mut stuck = tokio::spawn(async move {
+            let _ = begin.send(());
+            let _ = ended.recv();
+            Ok(())
+        });
+        begun.await.expect("it runs");
+        let came = stopped(&mut stuck, &id, Duration::from_millis(50)).await;
+        assert_eq!(came.or(Outcome::Released), Outcome::LeaseLost);
+        drop(end);
+
+        for (result, outcome) in [
+            (Ok(()), Outcome::Succeeded),
+            (
+                Err(JobError::permanent("no")),
+                Outcome::Failed(JobError::permanent("no")),
+            ),
+        ] {
+            let mut done = tokio::spawn(async move { result });
+            while !done.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            let came = stopped(&mut done, &id, ABORT_WAIT).await;
+            assert_eq!(came.or(Outcome::TimedOut), outcome);
+        }
+
+        let mut waiting = tokio::spawn(std::future::pending());
+        let came = stopped(&mut waiting, &id, ABORT_WAIT).await;
+        assert_eq!(came.or(Outcome::Released), Outcome::Released);
     }
 }

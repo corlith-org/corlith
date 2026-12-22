@@ -12,8 +12,11 @@
 //! reaching outside itself, or a file in the layout's directories that is not of the layout, is
 //! refused, and a file beside them passed over; a crafted file is refused quickly (AL7); export is
 //! recorded (AL4); a prune deletes only the set its dry run listed, by digest, with what goes with
-//! each item counted, never over a type without files nor a menu without its file (AL2); no other
-//! front and no one but the operator may call them.
+//! each item counted, never over a type without files nor a menu without its file (AL2), and each
+//! deletion within that set under its own locks (forty-seventh review AN4); the dry run names the
+//! format of every formatted text a file gives (AN2) and every value the item holds that its file
+//! does not give (AN5), and an import can be held to it (AN13); no other front and no one but the
+//! operator may call them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -749,6 +752,25 @@ async fn only_the_operator_may_use_the_file_tools(db: Db) {
             }
         }
     }
+    // Forty-seventh review AN18: a directory of nothing but the manifest reaches no read that
+    // refuses by itself, so the plan's own check is what refuses it.
+    let person = Invoker::of(
+        principal.clone(),
+        Actor::for_request(
+            &principal,
+            Origin::testing(Bearer::Session, true).with_session("0123456789abcdef".to_owned()),
+            Source::Api,
+        ),
+        Front::Cli,
+    );
+    let empty = json!({ "files": { "corlith-content.yml": "format: 1\n" } });
+    let refused = tools::run(ctx, &person, "content.import", empty.clone(), CONFIRMED).await;
+    assert!(
+        matches!(refused, Err(Error::AccessDenied(_))),
+        "{refused:?}"
+    );
+    assert!(audit(ctx, "content.import").await.is_empty());
+    run(ctx, "content.import", empty).await;
     assert_eq!(revision_ids(ctx).await, before);
 }
 
@@ -1231,4 +1253,593 @@ async fn a_prune_refuses_a_type_without_files_and_counts_what_goes_with_each(db:
         1,
         "the link is kept"
     );
+}
+
+/// The dry run of a prune of `files` as the operator.
+async fn dry_prune(ctx: &AppContext, files: &Value) -> tools::Ran {
+    tools::run(
+        ctx,
+        &operator(),
+        "content.prune",
+        json!({ "files": files }),
+        tools::Flags {
+            confirmed: false,
+            dry_run: true,
+        },
+    )
+    .await
+    .expect("a dry run")
+}
+
+/// The changes the dry run `ran` lists for the file at `path`.
+fn changes_at(ran: &Value, path: &str) -> Value {
+    file_at(ran, path)["changes"].clone()
+}
+
+fn file_at<'a>(ran: &'a Value, path: &str) -> &'a Value {
+    ran["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .find(|file| file["path"] == path)
+        .unwrap_or_else(|| panic!("{path} in {ran}"))
+}
+
+/// Forty-seventh review AN2 (exploit): the dry run named a format only when a stored body changed
+/// it, so a new item in the site's least filtered format showed as an ordinary new text. Every
+/// formatted text a file gives is named with its format: on a new item, in a field that was
+/// empty, under `values`, in a list, and when only the text changes. The other direction: a text
+/// that does not change is no change, and one given empty is emptied, not written in a format.
+#[corlith_db::test]
+async fn a_dry_run_names_the_format_of_every_formatted_text_a_file_gives(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let formatted = |field: &str| {
+        corlith_entity::FieldDefinition::new(name(field), field, name("formatted_text"))
+    };
+    ctx.entity_access
+        .create_subtype(
+            &Actor::testing_operator(),
+            corlith_entity::Subtype::new(name("content"), name("story"), "Story")
+                .with_field(formatted("body"))
+                .with_field(formatted("summary"))
+                .with_field(formatted("notes").cardinality(corlith_entity::Cardinality::Unlimited)),
+        )
+        .await
+        .expect("a type");
+    run(
+        ctx,
+        "content.create",
+        json!({ "type": "story", "title": "S", "key": "s", "values": {
+            "summary": { "value": "Short", "format": "plain" },
+        } }),
+    )
+    .await;
+    let files = |key: &str, front: &str, body: &str| {
+        json!({
+            "corlith-content.yml": "format: 1\ncontent:\n- story\n",
+            format!("content/story/{key}.md"): format!(
+                "---\ntype: story\nkey: {key}\ntitle: S\npublished: false\n{front}---\n{body}"
+            ),
+        })
+    };
+    let new = dry_import(
+        ctx,
+        files(
+            "new",
+            "body_format: basic\nvalues:\n  notes:\n  - format: plain\n    value: a\n  - format: basic\n    value: b\n  summary:\n    format: plain\n    value: c\n",
+            "Words\n",
+        ),
+    )
+    .await
+    .expect("a dry run");
+    let changes = changes_at(&new, "content/story/new.md");
+    for named in [
+        "fields.body (format basic)",
+        "fields.notes (format basic, plain)",
+        "fields.summary (format plain)",
+    ] {
+        assert!(
+            changes
+                .as_array()
+                .is_some_and(|changes| changes.contains(&json!(named))),
+            "{named}: {changes}"
+        );
+    }
+    let path = "content/story/s.md";
+    let summary = |format: &str, value: &str| {
+        format!("values:\n  summary:\n    format: {format}\n    value: '{value}'\n")
+    };
+    for (front, body, expected) in [
+        (
+            "body_format: basic\n".to_owned(),
+            "Words\n",
+            json!(["fields.body (format basic)"]),
+        ),
+        (
+            summary("basic", "Short"),
+            "",
+            json!(["fields.summary (format plain → basic)"]),
+        ),
+        (
+            summary("plain", "Longer"),
+            "",
+            json!(["fields.summary (format plain)"]),
+        ),
+        (summary("plain", "Short"), "", json!([])),
+        (
+            summary("basic", ""),
+            "",
+            json!(["fields.summary (emptied)"]),
+        ),
+        // A body of nothing but an empty line, over an item without one.
+        ("body_format: basic\n".to_owned(), "\n", json!([])),
+    ] {
+        let ran = dry_import(ctx, files("s", &front, body))
+            .await
+            .expect("a dry run");
+        assert_eq!(changes_at(&ran, path), expected, "{front}{body}");
+    }
+}
+
+/// Forty-seventh review AN3 (exploit): a reference to an item the same import creates was checked
+/// in the plan for its type alone; two of them in a field of one value, or more than a field may
+/// be given, passed the dry run and failed at the commit, after earlier files were saved. The
+/// other direction: two in a field of several values are imported.
+#[corlith_db::test]
+async fn references_to_items_the_import_creates_are_counted_before_anything_is_written(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let mut article = ctx
+        .subtypes
+        .get(&name("content"), &name("article"))
+        .await
+        .expect("article");
+    let reference = |field: &str| {
+        corlith_entity::FieldDefinition::new(name(field), field, name("entity_reference"))
+            .settings(json!({ "target_type": "content", "on_delete": "set_null" }))
+    };
+    article.fields.push(reference("page"));
+    article
+        .fields
+        .push(reference("pages").cardinality(corlith_entity::Cardinality::Unlimited));
+    ctx.entity_access
+        .update_subtype(&Actor::testing_operator(), article)
+        .await
+        .expect("fields");
+    let page =
+        |key: &str| format!("---\ntype: page\nkey: {key}\ntitle: {key}\npublished: false\n---\n");
+    let files = |values: &str| {
+        json!({
+            "corlith-content.yml": "format: 1\ncontent:\n- article\n- page\n",
+            "content/page/first.md": page("first"),
+            "content/page/second.md": page("second"),
+            "content/article/zeta.md": format!(
+                "---\ntype: article\nkey: zeta\ntitle: Zeta\npublished: false\nvalues:\n{values}---\nText\n"
+            ),
+        })
+    };
+    let many = "  - key:page/first\n".repeat(corlith_kernel::items::MAX_FIELD_VALUES + 1);
+    let before = revision_ids(ctx).await;
+    for (values, field) in [
+        (
+            "  page:\n  - key:page/first\n  - key:page/second\n".to_owned(),
+            "fields.page",
+        ),
+        ("  pages: key:page/first\n".to_owned(), "fields.pages"),
+        (format!("  pages:\n{many}"), "fields.pages"),
+    ] {
+        for flags in [
+            tools::Flags {
+                confirmed: false,
+                dry_run: true,
+            },
+            CONFIRMED,
+        ] {
+            let refused = tools::run(
+                ctx,
+                &operator(),
+                "content.import",
+                json!({ "files": files(&values) }),
+                flags,
+            )
+            .await;
+            let Err(Error::Validation(errors)) = refused else {
+                panic!("{field}: refused: {refused:?}");
+            };
+            assert!(
+                errors
+                    .iter()
+                    .any(|(at, _)| at == format!("files.content/article/zeta.md: {field}")),
+                "{errors:?}"
+            );
+            assert_eq!(revision_ids(ctx).await, before, "nothing written");
+        }
+    }
+    let made = run(
+        ctx,
+        "content.import",
+        json!({ "files": files("  page: key:page/first\n  pages:\n  - key:page/first\n  - key:page/second\n") }),
+    )
+    .await;
+    assert_eq!(made["created"], 3, "{made}");
+}
+
+/// Forty-seventh review AN5: a value taken out of a file stays on the site — the import changes
+/// only what a file gives — and the dry run and the run both say so, naming the field, while they
+/// call the item unchanged. The other direction: a field marked `kept`, one given empty, one the
+/// item holds nothing in and a file that gives everything name nothing left.
+#[corlith_db::test]
+async fn a_value_its_file_does_not_give_is_left_and_named(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let made = run(
+        ctx,
+        "content.create",
+        json!({ "type": "article", "title": "A", "key": "a", "values": { "body": "Text", "rating": 4 } }),
+    )
+    .await;
+    let id = Uuid::try_parse(made["id"].as_str().expect("an id")).expect("a uuid");
+    let path = "content/article/a.md";
+    let files = |front: &str, body: &str| {
+        json!({
+            "corlith-content.yml": "format: 1\ncontent:\n- article\n",
+            path: format!("---\ntype: article\nkey: a\ntitle: A\npublished: false\n{front}---\n{body}"),
+        })
+    };
+    for (front, body, left) in [
+        ("", "Text\n", json!(["fields.rating"])),
+        ("", "", json!(["fields.body", "fields.rating"])),
+        ("kept: [rating]\n", "Text\n", json!([])),
+        ("values:\n  rating: null\n", "Text\n", json!([])),
+        ("values:\n  rating: 4\n", "Text\n", json!([])),
+    ] {
+        let ran = dry_import(ctx, files(front, body))
+            .await
+            .expect("a dry run");
+        assert_eq!(file_at(&ran, path)["left"], left, "{front}{body}");
+    }
+    let before = revision_ids(ctx).await;
+    let ran = tools::run(
+        ctx,
+        &operator(),
+        "content.import",
+        json!({ "files": files("", "Text\n") }),
+        CONFIRMED,
+    )
+    .await
+    .expect("imported");
+    assert_eq!(ran.output["unchanged"], 1);
+    assert!(
+        ran.text
+            .join("\n")
+            .contains("unchanged; left as it is, not in the file: fields.rating"),
+        "{:?}",
+        ran.text
+    );
+    assert_eq!(revision_ids(ctx).await, before);
+    let stored = ctx.entities.get_raw(id).await.expect("stored");
+    assert_eq!(stored.fields["rating"], json!(4), "the value stays");
+}
+
+/// Forty-seventh review AN13: an import given the digest its dry run printed does exactly that or
+/// nothing: a file changed since — even one whose changes are listed alike — or an item changed
+/// since refuses it before anything is written or recorded. The other direction: nothing changed,
+/// it runs, and its `started` record names the digest.
+#[corlith_db::test]
+async fn an_import_can_be_held_to_its_dry_run(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    run(
+        ctx,
+        "content.create",
+        json!({ "type": "page", "title": "P", "key": "p" }),
+    )
+    .await;
+    let files = |title: &str| {
+        json!({
+            "corlith-content.yml": "format: 1\ncontent:\n- page\n",
+            "content/page/p.md": format!("---\ntype: page\nkey: p\ntitle: {title}\npublished: false\n---\n"),
+        })
+    };
+    let import = |files: Value, expect: String| async move {
+        tools::run(
+            ctx,
+            &operator(),
+            "content.import",
+            json!({ "files": files, "expect": expect }),
+            CONFIRMED,
+        )
+        .await
+    };
+    let digest = |ran: Value| ran["digest"].as_str().expect("a digest").to_owned();
+    let expect = digest(dry_import(ctx, files("Q")).await.expect("a dry run"));
+    let before = revision_ids(ctx).await;
+    let other = import(files("Something else"), expect.clone()).await;
+    assert!(matches!(other, Err(Error::Conflict(_))), "{other:?}");
+    assert_eq!(revision_ids(ctx).await, before);
+    run(
+        ctx,
+        "content.update",
+        json!({ "type": "page", "id": "key:p", "title": "Meanwhile" }),
+    )
+    .await;
+    let moved = import(files("Q"), expect).await;
+    assert!(matches!(moved, Err(Error::Conflict(_))), "{moved:?}");
+    assert!(audit(ctx, "content.import").await.is_empty());
+    let expect = digest(dry_import(ctx, files("Q")).await.expect("a dry run"));
+    import(files("Q"), expect.clone()).await.expect("imported");
+    let runs = audit(ctx, "content.import").await;
+    assert_eq!(runs[1].summary["plan"], json!(expect));
+}
+
+/// A site for prunes: articles name an item in `parent` (deleted with it) and in `about` (losing
+/// the reference); pages `a` and `b`, both without a file, and `kept`, with one.
+async fn prunable(ctx: &AppContext) -> (Uuid, Uuid, Value) {
+    let mut article = ctx
+        .subtypes
+        .get(&name("content"), &name("article"))
+        .await
+        .expect("article");
+    for (field, on_delete) in [("parent", "cascade"), ("about", "set_null")] {
+        article.fields.push(
+            corlith_entity::FieldDefinition::new(name(field), field, name("entity_reference"))
+                .settings(json!({ "target_type": "content", "on_delete": on_delete })),
+        );
+    }
+    ctx.entity_access
+        .update_subtype(&Actor::testing_operator(), article)
+        .await
+        .expect("fields");
+    let mut ids = Vec::new();
+    for key in ["a", "b", "kept"] {
+        let made = run(
+            ctx,
+            "content.create",
+            json!({ "type": "page", "title": key, "key": key }),
+        )
+        .await;
+        ids.push(Uuid::try_parse(made["id"].as_str().expect("an id")).expect("a uuid"));
+    }
+    let files = json!({
+        "corlith-content.yml": "format: 1\ncontent:\n- page\nmenu:\n- main\n",
+        "content/page/kept.md": "---\ntype: page\nkey: kept\ntitle: kept\npublished: false\n---\n",
+        "menu/main.yml": "menu: main\nlinks: []\n",
+    });
+    (ids[0], ids[1], files)
+}
+
+/// An unkeyed article with `values`.
+async fn article(ctx: &AppContext, title: &str, values: Value) -> Uuid {
+    let mut values = values;
+    values["body"] = json!("b");
+    let made = run(
+        ctx,
+        "content.create",
+        json!({ "type": "article", "title": title, "values": values }),
+    )
+    .await;
+    Uuid::try_parse(made["id"].as_str().expect("an id")).expect("a uuid")
+}
+
+async fn there(ctx: &AppContext, id: Uuid) -> bool {
+    ctx.entities.get_raw(id).await.is_ok()
+}
+
+/// Forty-seventh review AN4: the dry run names the items that stay and lose a reference to a
+/// deleted one, and the digest covers them and the links as they are stored: one of them changed,
+/// or a link pointed elsewhere under its key, refuses the prune with nothing deleted. The other
+/// direction: nothing changed, the prune runs — over items that refer to one another and share
+/// what goes with them, which its own deletions change on the way.
+#[corlith_db::test]
+async fn a_prune_lists_what_loses_a_reference_and_is_held_to_it(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let (a, b, files) = prunable(ctx).await;
+    let stays = article(ctx, "Stays", json!({ "about": a })).await;
+    // Deleted with `b`, and losing its reference to `a` first.
+    let child = article(ctx, "Child", json!({ "parent": b, "about": a })).await;
+    let menu = |path: &str| {
+        vec![MenuLink {
+            id: "old".to_owned(),
+            title: "Old".to_owned(),
+            target: LinkTarget::Path {
+                path: path.to_owned(),
+            },
+            position: 0,
+            enabled: true,
+            children: Vec::new(),
+        }]
+    };
+    let save_menu = |path: &'static str| async move {
+        corlith_kernel::paths::save_menu(
+            ctx,
+            &Actor::testing_operator(),
+            "main",
+            "Main",
+            menu(path),
+        )
+        .await
+        .expect("a menu");
+    };
+    save_menu("/old").await;
+    let prune = |digest: String| {
+        let files = files.clone();
+        async move {
+            tools::run(
+                ctx,
+                &operator(),
+                "content.prune",
+                json!({ "files": files, "expect": digest }),
+                CONFIRMED,
+            )
+            .await
+        }
+    };
+    let digest = |ran: &tools::Ran| ran.output["digest"].as_str().expect("a digest").to_owned();
+    let dry = dry_prune(ctx, &files).await;
+    assert_eq!(
+        dry.output["rewritten"],
+        json!([format!("page/a → content/article {stays}: Stays")]),
+        "what the run deletes itself is not listed as staying"
+    );
+    assert!(
+        dry.text
+            .iter()
+            .any(|line| line.starts_with("Would remove a reference")),
+        "{:?}",
+        dry.text
+    );
+    assert_eq!(dry.output["count"], 4, "a, b, the child, the link");
+
+    // The item that would lose its reference changes.
+    run(
+        ctx,
+        "content.update",
+        json!({ "type": "article", "id": stays, "title": "Stays, changed" }),
+    )
+    .await;
+    let refused = prune(digest(&dry)).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    // The link points elsewhere, under the same key.
+    let dry = dry_prune(ctx, &files).await;
+    save_menu("/new").await;
+    let refused = prune(digest(&dry)).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert!(there(ctx, a).await && there(ctx, b).await);
+
+    let dry = dry_prune(ctx, &files).await;
+    prune(digest(&dry)).await.expect("pruned");
+    for gone in [a, b, child] {
+        assert!(!there(ctx, gone).await);
+    }
+    let kept = ctx.entities.get_raw(stays).await.expect("it stays");
+    assert!(!kept.fields.contains_key("about"), "without the reference");
+    assert!(
+        ctx.paths
+            .menu("main")
+            .await
+            .expect("a menu")
+            .links
+            .is_empty()
+    );
+}
+
+/// Forty-seventh review AN4 (exploit): each deletion of a prune planned its own set again and
+/// deleted that, whatever the dry run had listed; an item that came to go with one — a new
+/// reference that cascades —, an item listed with it that was changed, and one that came to
+/// refer to it, while the deletions before it were made, were deleted or rewritten unseen. Each
+/// deletion is held to its part of the listed set inside its own transaction: the run stops, and
+/// what was not listed is there.
+#[corlith_db::test]
+async fn a_deletion_of_a_prune_touches_nothing_its_dry_run_did_not_list(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let (a, b, files) = prunable(ctx).await;
+    let child = article(ctx, "Child", json!({ "parent": b })).await;
+    for meanwhile in ["a new child", "a changed child", "a new reference"] {
+        let first = if there(ctx, a).await {
+            a
+        } else {
+            let made = run(
+                ctx,
+                "content.create",
+                json!({ "type": "page", "title": "a", "key": format!("a{}", Uuid::now_v7().simple()) }),
+            )
+            .await;
+            Uuid::try_parse(made["id"].as_str().expect("an id")).expect("a uuid")
+        };
+        let dry = dry_prune(ctx, &files).await;
+        let added = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (weak, seen) = (ctx.downgrade(), std::sync::Arc::clone(&added));
+        // Once the first item is deleted, before the second one's turn.
+        ctx.hooks.register(
+            corlith_entity::EntityHook::Deleted.name(),
+            "meanwhile",
+            0,
+            corlith_core::handler_fn(move |payload: Value| {
+                let (weak, seen) = (weak.clone(), std::sync::Arc::clone(&seen));
+                async move {
+                    if payload["id"] != json!(first) {
+                        return Ok(payload);
+                    }
+                    let ctx = weak.upgrade().expect("the application lives");
+                    let id = match meanwhile {
+                        "a changed child" => {
+                            let stored = ctx.entities.get_raw(child).await?;
+                            let mut data = stored.data();
+                            data.title = "Child, changed".to_owned();
+                            ctx.entities
+                                .update(
+                                    child,
+                                    stored.revision_id,
+                                    data,
+                                    corlith_entity::RevisionMeta::default(),
+                                )
+                                .await?
+                                .id
+                        }
+                        other => {
+                            let field = if other == "a new child" {
+                                "parent"
+                            } else {
+                                "about"
+                            };
+                            let mut data = corlith_entity::EntityData::new(other);
+                            data.fields.insert("body".to_owned(), json!("b"));
+                            data.fields.insert(field.to_owned(), json!(b));
+                            ctx.entities
+                                .create(
+                                    corlith_entity::NewEntity::new(
+                                        name("content"),
+                                        name("article"),
+                                        data,
+                                    ),
+                                    corlith_entity::RevisionMeta::default(),
+                                )
+                                .await?
+                                .id
+                        }
+                    };
+                    *seen.lock().expect("not poisoned") = Some(id);
+                    Ok(payload)
+                }
+            }),
+        );
+        let ran = tools::run(
+            ctx,
+            &operator(),
+            "content.prune",
+            json!({ "files": files, "expect": dry.output["digest"] }),
+            CONFIRMED,
+        )
+        .await;
+        ctx.hooks.remove_provider("meanwhile");
+        let added = added
+            .lock()
+            .expect("not poisoned")
+            .expect("something happened meanwhile");
+        assert!(
+            matches!(ran, Err(Error::Conflict(_))),
+            "{meanwhile}: {ran:?}"
+        );
+        assert!(
+            !there(ctx, first).await,
+            "{meanwhile}: the first was listed"
+        );
+        for kept in [b, child, added] {
+            assert!(there(ctx, kept).await, "{meanwhile}: {kept}");
+        }
+        if added != child {
+            ctx.entities.delete(added).await.expect("cleared");
+        }
+    }
+    let dry = dry_prune(ctx, &files).await;
+    run(
+        ctx,
+        "content.prune",
+        json!({ "files": files, "expect": dry.output["digest"] }),
+    )
+    .await;
+    assert!(!there(ctx, b).await && !there(ctx, child).await);
 }

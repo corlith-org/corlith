@@ -409,21 +409,31 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   closes between two scopes of one decision is caught too; `try_filter` and `idle` read the
   registrations the same one way (copy, then check: `HookBus::checked_snapshot`), and the entity
   crate's collected hooks (`validate`, `restrict_query`) go through `dispatch_checked` scope by
-  scope (forty-fifth review AL9). Background work meeting a closed bus therefore fails and is
+  scope (forty-fifth review AL9). So does everyone else who decides on who is subscribed: an
+  upload's scan asks `idle` once, `registrations_matching` is an error (whether an entity type
+  has access hooks is then "yes", and a page is not cached), and a page's shared props, which
+  handlers add to, are an error (`filter_checked`) rather than a page without them
+  (forty-seventh review AN1). `providers` is for showing and testing only. Background work meeting a closed bus therefore fails and is
   tried again rather than acting on a "no". A save already past its before-save hooks commits
   whole, with every before-commit step (content records, keys, file uses), but its after-commit
-  notifications reach no one and are **lost**, each logged as an error and counted
-  (`corlith_entity::hooks::lost_notifications`): the search index's queue, a generated address, a
+  notifications reach no one and are **lost**, each logged as an error and counted on the bus
+  (`HookBus::lost`): the search index's queue, a generated address, a
   plugin's `saved` handler, a cache invalidation. Pages are not served stale for it: a page's
   cache key carries the decision epoch, which every entity write moves inside its own
   transaction (`pages.rs`), so a page rendered before the change is never found after it (other
-  cache bins may hold an entry until it expires; ROADMAP Open items). A save whose task is
-  cancelled between its commit and its last notification (a job's handler aborted, a request
-  dropped) loses the rest the same way, logged and counted too (AL11). A menu read on a closed
+  cache bins may hold an entry until it expires; ROADMAP Open items). A change of an entity (a
+  save, a pending version, its promotion, a deletion) whose task is cancelled (a job's handler
+  aborted, a request dropped) from the moment its commit is awaited until its last notification
+  is sent loses the rest the same way, logged and counted once (AL11): the guard is made before
+  the commit is awaited (`hooks::committing`, forty-seventh review AN8), so a change cancelled
+  inside its commit, which the database may or may not have stored, is logged as just that. What
+  is not covered: a commit the database applied and answered with an error (a connection lost at
+  that moment) is an error to its caller and notifies nobody, unlogged as a loss, and the events
+  of a content type's own changes (`subtype.*`, `field.*`) have no such guard. A menu read on a closed
   bus is an error, never an empty menu that would be cached (AL12); a menu whose title handler
   refuses is left out. Dropping an application also stops its job workers' running handlers at
   once and hands their jobs back (`Worker::cancel`) only once each aborted handler has stopped
-  (AL11), so no handler works on after its application's hooks are gone and none runs beside
+  (AL11; one that does not stop keeps its lease until that runs out, AN7), so no handler works on after its application's hooks are gone and none runs beside
   another instance's claim of the same job; the command line's `serve` and `jobs work` shut the
   workers down gracefully before that.
 - **Stages and pending revisions** (migration `0003_stages`). A row and each revision may carry
@@ -1127,7 +1137,11 @@ SQLite or several instances against one server behave the same.
   re-delivered job or an attempt that lost its lease never performs a claimed effect
   again (`release_effect` hands it back when it certainly did not happen;
   `attempt_key()` is unique per attempt). Shutdown stops claiming, waits a grace period,
-  then hands unfinished jobs back without counting the attempt.
+  then hands unfinished jobs back without counting the attempt. A handler stopped by an abort
+  (shutdown, its timeout, a cancellation) is waited for first, at most ten seconds: one that had
+  returned meanwhile keeps its own result, and one that reaches no await and so has not stopped
+  leaves its job to its lease, as a dead process would, rather than have it handed to another
+  worker beside it (`queue::Stopped`, forty-seventh review AN7).
 - **Schedules** (cron via `croner`, in a `chrono-tz` zone; or fixed intervals counted from
   the epoch) live in `job_schedules`. Every instance runs the scheduler; firing a tick is
   `UPDATE job_schedules SET next_at = <next> WHERE name = ? AND next_at = <due>` in the
@@ -2982,7 +2996,7 @@ the media writer rule, revisions, file-use recording, stages — with no second 
 | `menu.add`, `menu.update`, `menu.remove` | write / write / destructive | `menu`, `id` (the link's key), and for an addition or a change: `title?`, one of `item`, `term`, `path`, `url`, `parent?` (an addition), `position?`, `disable`/`enable` | the menu, the key, what was done, how many links |
 | `role.permissions` | read | a role | its grants |
 | `role.grant`, `role.revoke` | write, **authority** | a role and permissions | its grants |
-| `content.export`, `content.import`, `content.prune` | write (an audit record) / write / destructive, the command line's operator only (`content.files`) | a directory of files (see the site-builders guide); `prune` also `expect`, the digest of the set its dry run listed | export: the files, the counts, what was not written and what is marked `kept`; import: per file created, updated or unchanged and what changes (`(emptied)`, a change of format), the files passed over (a failing file is reported with its file and field, and nothing is written); prune: what was deleted, what went with each item, the count and the digest |
+| `content.export`, `content.import`, `content.prune` | write (an audit record) / write / destructive, the command line's operator only (`content.files`) | a directory of files (see the site-builders guide); `import` also `expect` (optional) and `prune` `expect`, the digest its dry run printed | export: the files, the counts, what was not written and what is marked `kept`; import: per file created, updated or unchanged, what changes (`(emptied)`, each formatted text's format) and what the item holds that its file does not give, the digest, the files passed over (a failing file is reported with its file and field, and nothing is written); prune: what was deleted, what went with each item, what lost a reference, the count and the digest |
 
 *Addressing and stable keys* (`corlith_kernel::keys`; built 2026-12-27, written, awaiting
 independent verification). An item is named by its type and `id`, where `id` is the item's
@@ -3102,7 +3116,9 @@ and the web API record saves as revisions already. What makes the revision an ad
    does not know is left waiting for a release that knows it (forty-fourth review AK4) — or,
    when none will come, carried by the operator (`corlith audit carry-unknown <ROW> --yes`) as a
    `content.record_invalid` record made by the operator, with what it said, and removed
-   (forty-fifth review AL10). The
+   (forty-fifth review AL10): the command shows the record first, and refuses one younger than the
+   ten minutes that make it stuck, and one it would have to cut unless told `--cut` (forty-seventh
+   review AN10); the record and the removal are one transaction. The
    waiting rows are not signed: whoever can write the database can have a forged one carried
    into the log as genuine (AK3; the self-hosting guide says what that allows).
    *What it still cannot detect:* revisions saved **after** the last record naming their item
@@ -3145,7 +3161,7 @@ review's findings closed 2026-12-21; written, awaiting independent verification)
 are the command line's operator's only: `not_on` the web API and the agent front (a directory is a
 path on the server: forty-first review), their plan refuses any invoker but the operator, and the
 reads they need past every view check (`Reads::every_key`, `stored_item`, `latest_item`,
-`item_by_key`, `key_holder`, `deletion_set`) refuse any other invoker themselves. The permission
+`item_by_key`, `key_holder`, `deletion_effects`) refuse any other invoker themselves. The permission
 `content.files` is not itself a guard against a site administrator (an administrator holds every
 permission): the front and the operator check are. The layout is fixed: `corlith-content.yml`
 (the format and the types and menus the files cover), `content/<type>/<key>.md`,
@@ -3166,10 +3182,11 @@ translation are not written, and export lists each. **Export** reads every keyed
 latest version (for a staged type with a version in review, that version: AL5) whatever its
 publication or what access hides — it is the operator's full copy, and is recorded as a
 `content.export` audit record (AL4) — and refuses, naming it, an item or a menu whose file an import would not read back as the
-same file (too large, past a bound), and a whole larger than an import reads (AL13); a body's `\r\n` is written `\n`. The command line writes each file to a new
+same file (too large, past a bound), and a whole larger than an import reads (AL13), counted as the files are made (forty-seventh review AN12); a body's `\r\n` is written `\n`. The command line writes each file to a new
 temporary file in its directory and renames it over its place (never through what the name
 pointed at; on Unix a file with a second name is refused), refusing a link anywhere it writes, and
-only then removes the layout's files it did not write again, nothing else (AL6). **Import** reads
+only then removes the layout's files it did not write again and the temporary files a crash left
+beside them more than an hour ago, nothing else (AL6, forty-seventh review AN14). **Import** reads
 the directory refusing a link at any depth (judged by the entry itself; on Windows any reparse
 point), any entry that is neither a file nor a directory, more than 10,000 files, a file over
 1 MiB or 64 MiB in all (the bytes actually read), a path deeper than the layout, text that is not
@@ -3187,13 +3204,23 @@ the text does not use, only a document in which neither had a meaning reads as t
 `content.update` and `content.publish` decide (the entry form's offer, field access, formats,
 references, `check_draft`, the key's permission) against the version a change builds on (AL5),
 and refuses the whole import, naming each file and field, if any fails; a reference to an item
-the same import creates is checked then against the types the field takes (AL3), and files naming
+the same import creates is checked then too — against the types the field takes (AL3), and with a
+stand-in for the item against the entry form's offer, the caps and how many values the field takes
+(`items::coming`, forty-seventh review AN3); that the item exists, a `required` field left empty
+and what the site's own save handlers refuse are found at the save —, and files naming
 each other are made in an order that satisfies their references (a circle is refused). **A file
 changes only the fields it gives**: a field it does not give, or marks `kept`, is left as it is;
 a field is emptied only when the file gives it empty (`null`, `""`, `[]`; for the body, `body: null` under `values` — a file without text leaves the body as it is),
-and the dry run and the result name each such field `(emptied)` and a change of a body's text
-format as one (`fields.body (format plain → basic)`: AL8) — the import lends the operator's
-authority, every format included, to whoever wrote the files. A body that differs from the
+and the dry run and the result name each such field `(emptied)`. They name the text format of
+every formatted text the import writes, new or changed, in the body or under `values`
+(`fields.body (format basic)`, `fields.summary (format plain → basic)`: AL8, forty-seventh review
+AN2) — the import lends the operator's authority, every format included, to whoever wrote the
+files. Because a field a file does not give stays, the files alone do not say what the site
+holds: whenever an item holds a value its file neither gives nor marks `kept`, the outcome names
+it (`left`: "left as it is, not in the file"), an unchanged item's too (AN5; the rule awaits the
+owner's confirmation, ROADMAP). A dry run prints a digest of what it lists — each file's text,
+what it does and the version it changes — and `expect` holds the run to it: anything different is
+a conflict before anything is written (AN13; optional, unlike a prune's). A body that differs from the
 stored one only in its line ends is no change (AL13). Its commit saves through the same
 `Writes::create_item`, `change_item` and `publish_item` as the content tools, so each save is a
 revision naming the operator, the command line and `content.import`, a key is written in the
@@ -3216,10 +3243,18 @@ deleting it removes besides (its translations, what a `cascade` reference remove
 counted — and the links of a menu whose file is present that the file does not have (never a link
 export would not write; a menu without its file is left as it is). It is refused over a directory
 with no item file, and for a type the manifest lists that has keyed items and no file at all; an
-item file is parsed and checked against its path and the manifest (AL2). Destructive: its real
-run is refused unless `expect` is the digest its dry run printed — over every item (kind, type,
-key, id, revision), what goes with each (id, revision) and every link (menu, key) — so a set
-that changed meanwhile, even to one of the same size, deletes nothing. Creation and publication
+item file is parsed and checked against its path and the manifest (AL2). An item that stays and
+loses a `set_null` reference to a deleted one is rewritten by the deletion, and listed too.
+Destructive: its real run is refused unless `expect` is the digest its dry run printed — over
+every item (kind, type, key, id, revisions), what goes with each and what loses a reference to it
+(id, revisions) and every link (menu, key, the link as stored) — so a set that changed meanwhile,
+even to one of the same size, deletes nothing. Each deletion of the run is then held to its part
+of that set inside its own transaction, with the rows locked (`EntityService::delete_exactly`,
+forty-seventh review AN4): it removes exactly the items listed for it, at the versions listed —
+less what the run itself already deleted, and at the revisions the run itself wrote —, and
+rewrites none that was not listed; a menu is changed only while it is as the plan read it, and
+before any item is deleted. Any difference stops the run as a conflict; the deletions before it
+stay made, each recorded. Creation and publication
 dates are not carried (a permission `content.set_dates` would be needed: ROADMAP Open items).
 
 *A partial configuration import.* `config.import --only <name>…` imports just those documents and

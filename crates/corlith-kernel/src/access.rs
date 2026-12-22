@@ -750,7 +750,8 @@ impl EntityAccess {
     /// Whether a view decision on items of `entity_type` may run access hooks (any handler,
     /// in process or a plugin's, on the type's broad or per-type access hook; a per-subtype
     /// handler counts too), or `restrict_query` handlers other than the kernel's own (every
-    /// view decision asks them about its one item: seventeenth review H4). Unknown: yes.
+    /// view decision asks them about its one item: seventeenth review H4). Unknown — the bus is
+    /// closed, its handlers gone (forty-seventh review AN1) —: yes.
     pub fn access_hooked(&self, entity_type: &Identifier) -> bool {
         let scope = format!("entity.{entity_type}.");
         let event = format!(".{ACCESS_EVENT}");
@@ -764,10 +765,11 @@ impl EntityAccess {
                     || (name.starts_with(&scope)
                         && (name.ends_with(&event) || name.ends_with(&restrict_scoped)))
             })
-            .into_iter()
-            .any(|(name, provider)| {
-                let restricts = name == restrict.name() || name.ends_with(&restrict_scoped);
-                !restricts || provider != HOOK_PROVIDER
+            .map_or(true, |found| {
+                found.into_iter().any(|(name, provider)| {
+                    let restricts = name == restrict.name() || name.ends_with(&restrict_scoped);
+                    !restricts || provider != HOOK_PROVIDER
+                })
             })
     }
 
@@ -2000,6 +2002,25 @@ impl EntityAccess {
         })
         .await?;
         Ok(entity)
+    }
+
+    /// [`delete`](Self::delete) held to the whole set the caller listed — what goes with the item
+    /// and what loses a reference to it, each at its revision —, compared inside the deletion's
+    /// own transaction with the rows locked (forty-seventh review AN4;
+    /// [`EntityService::delete_exactly`]): the new revision of each item it rewrote.
+    pub(crate) async fn delete_exactly(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        held: &corlith_entity::DeletionHold,
+    ) -> Result<std::collections::BTreeMap<Uuid, Uuid>> {
+        let entity = self.load(principal, id, Operation::Delete).await?;
+        let context = query_context(principal, &entity.entity_type);
+        crate::revisions::recording(
+            &crate::governance::author_of(principal),
+            self.inner.entities.delete_exactly(id, context, held),
+        )
+        .await
     }
 
     /// Restore an earlier revision of an entity the principal may edit. A field the principal

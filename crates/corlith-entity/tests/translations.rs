@@ -279,3 +279,64 @@ async fn translations_go_with_their_original(db: Db) {
     assert!(f.entities.delete(original.id).await.is_err());
     assert!(f.entities.get_raw(french.id).await.is_ok());
 }
+
+/// Forty-seventh review AN4: a deletion planned before a translation of the same item was made
+/// left the translation without its original. A translation made while the deletion's checks run
+/// is a conflict, nothing deleted; an original deleted while a translation's checks run refuses
+/// the translation. The other direction: tried again, the deletion takes the translation with it.
+#[corlith_db::test]
+async fn a_translation_and_the_deletion_of_its_original_never_pass_each_other(db: Db) {
+    let f = stories(db).await;
+    let story = original(&f).await;
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (entities, first, of) = (f.entities.clone(), Arc::clone(&once), story.clone());
+    f.hooks.register(
+        "entity.before_delete",
+        "meanwhile",
+        0,
+        handler_fn(move |payload: Value| {
+            let (entities, first, of) = (entities.clone(), Arc::clone(&first), of.clone());
+            async move {
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let data = EntityData::new("fr title")
+                        .language("fr")
+                        .field("summary", json!("Salut"));
+                    entities
+                        .create(
+                            NewEntity::new(of.entity_type.clone(), of.subtype.clone(), data)
+                                .translating(of.id),
+                            RevisionMeta::default(),
+                        )
+                        .await?;
+                }
+                Ok(payload)
+            }
+        }),
+    );
+    let deleted = f.entities.delete(story.id).await;
+    assert!(matches!(deleted, Err(Error::Conflict(_))), "{deleted:?}");
+    assert_eq!(f.entity_count().await, 2, "nothing deleted");
+    f.entities.delete(story.id).await.expect("deleted");
+    assert_eq!(f.entity_count().await, 0, "with its translation");
+    f.hooks.remove_provider("meanwhile");
+
+    let story = original(&f).await;
+    let (entities, of) = (f.entities.clone(), story.id);
+    f.hooks.register(
+        "entity.validate",
+        "meanwhile",
+        0,
+        handler_fn(move |payload: Value| {
+            let entities = entities.clone();
+            async move {
+                if payload["translation_of"] == json!(of) {
+                    entities.delete(of).await?;
+                }
+                Ok(json!({ "errors": {} }))
+            }
+        }),
+    );
+    let late = translate(&f, &story, "fr", json!({ "summary": "Salut" })).await;
+    assert!(refused_on(&late, "translation_of"), "{late:?}");
+    assert_eq!(f.entity_count().await, 0, "no translation of nothing");
+}

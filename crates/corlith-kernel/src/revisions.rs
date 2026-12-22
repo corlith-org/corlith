@@ -213,10 +213,20 @@ pub async fn carry_out(ctx: &AppContext) -> Result<()> {
 
 /// Carry waiting content record `row`, of an action this version does not know, as invalid: the
 /// operator's way out of a record stuck for ever (forty-fifth review AL10;
-/// `corlith audit carry-unknown`). Refused for anyone but the operator and for a row of a known
-/// action.
-pub async fn carry_unknown(ctx: &AppContext, actor: &Actor, row: Uuid) -> Result<()> {
-    crate::paths::carry_unknown(ctx, actor, row).await
+/// `corlith audit carry-unknown`). Refused for anyone but the operator, for a row of a known
+/// action, for one that has not waited ten minutes yet and, unless `cut`, for one too long to be
+/// carried whole (forty-seventh review AN10).
+pub async fn carry_unknown(ctx: &AppContext, actor: &Actor, row: Uuid, cut: bool) -> Result<()> {
+    crate::paths::carry_unknown(ctx, actor, row, cut).await
+}
+
+/// What [`carry_unknown`] would carry for `row`, to show the operator first; nothing is changed.
+pub async fn unknown_record(
+    ctx: &AppContext,
+    actor: &Actor,
+    row: Uuid,
+) -> Result<crate::paths::UnknownRecord> {
+    crate::paths::unknown_record(ctx, actor, row).await
 }
 
 /// The content records waiting in the change's own transaction to be carried into the audit log

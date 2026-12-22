@@ -13,8 +13,9 @@
 //! * **Every file checked before anything is written.** The plan parses and decides every file —
 //!   the item it names, each value through the save's own checks, each reference (one naming an
 //!   item the same import creates against that item's type) — and an import with a problem
-//!   anywhere changes nothing; its errors name each file. Such a reference is resolved once that
-//!   item is made, in an order the plan fixes (files that name each other in a circle are
+//!   anywhere changes nothing; its errors name each file. A reference to an item still to be made
+//!   is held to the field's types, its count and the caps with a stand-in for the item
+//!   (forty-seventh review AN3), and resolved once that item is made, in an order the plan fixes (files that name each other in a circle are
 //!   refused). The saves are then made one by one, each in its own transaction: a save refused
 //!   part way (a change made meanwhile) leaves the earlier ones made, and the run's records say
 //!   which.
@@ -23,7 +24,9 @@
 //!   composition) is listed under `kept`, which import leaves as it is. Import changes only the
 //!   fields a file gives: a field it does not give is left as it is, and a field is emptied only
 //!   when the file gives it as empty (`null`, `""`, `[]`) — the dry run names each such field as
-//!   emptied, and a change of a body's text format as a change of format.
+//!   emptied, and with every formatted text it writes the text's format, or the change of it
+//!   (forty-seventh review AN2). A value the item holds that its file neither gives nor marks
+//!   `kept` is named as left as it is (AN5): the files alone do not say what the site holds.
 //! * **One version.** An item is exported, compared and changed as its latest version (for a
 //!   staged type, the version in review when there is one): an import of an export leaves a draft
 //!   in review as it is (AL5).
@@ -31,7 +34,11 @@
 //! * **No takedown.** An import never unpublishes, never changes a key and never deletes: a file
 //!   that would take an item down is refused (`corlith content unpublish`); what has no file is
 //!   removed only by `content.prune`, destructive and confirmed, held to the digest of the set its
-//!   dry run listed (AL2).
+//!   dry run listed (AL2) — what goes with each item, the items that lose a reference to one and
+//!   the links as they are stored — and each deletion held to its part of that set under its own
+//!   locks (AN4).
+//! * **Held to its dry run.** A dry run of an import prints a digest of what it would do, the
+//!   files' text and the versions it would change; `expect` holds the run to it (AN13).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -273,6 +280,39 @@ fn link_files(
     out
 }
 
+/// The files of an export as they are written, within what an import reads: counted as each is
+/// added, so a site too large is refused before all of it is built (forty-seventh review AN12).
+struct Gathered {
+    files: BTreeMap<String, String>,
+    bytes: usize,
+    limit: usize,
+}
+
+impl Gathered {
+    fn within(limit: usize) -> Self {
+        Self {
+            files: BTreeMap::new(),
+            bytes: 0,
+            limit,
+        }
+    }
+
+    fn add(&mut self, path: String, text: String) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(text.len());
+        if self.bytes > self.limit {
+            return Err(refused(
+                ".",
+                format!(
+                    "the content files together are larger than the {} bytes an import reads: remove the keys of items to leave them out",
+                    self.limit
+                ),
+            ));
+        }
+        self.files.insert(path, text);
+        Ok(())
+    }
+}
+
 struct ContentExport;
 
 impl ContentExport {
@@ -281,7 +321,7 @@ impl ContentExport {
         site: &Reads<'_>,
         (kind, subtype): (Kind, &Subtype),
         keys: &KeyIndex,
-        files: &mut BTreeMap<String, String>,
+        files: &mut Gathered,
         notes: (&mut Vec<String>, &mut Vec<String>),
         problems: &mut ValidationErrors,
     ) -> Result<u64> {
@@ -307,9 +347,7 @@ impl ContentExport {
             let path = place.path();
             // A file import would refuse is refused here, not written (forty-fifth review AL13).
             match file.written(&path) {
-                Ok(text) => {
-                    files.insert(path, text);
-                }
+                Ok(text) => files.add(path, text)?,
                 Err(error) => file_problem(problems, &path, error),
             }
             keyed += 1;
@@ -343,7 +381,7 @@ impl Tool<AppContext, Invoker> for ContentExport {
             ));
         }
         let mut manifest = Manifest::new();
-        let mut files = BTreeMap::new();
+        let mut files = Gathered::within(content_files::MAX_TOTAL_BYTES);
         let (mut skipped, mut kept) = (Vec::new(), Vec::new());
         let mut problems = ValidationErrors::new();
         let (mut items, mut terms) = (0, 0);
@@ -386,14 +424,13 @@ impl Tool<AppContext, Invoker> for ContentExport {
             let name = Identifier::new(menu.name.as_str())?;
             let path = Place::Menu { name }.path();
             match file.written(&path) {
-                Ok(text) => {
-                    files.insert(path, text);
-                }
+                Ok(text) => files.add(path, text)?,
                 Err(error) => file_problem(&mut problems, &path, error),
             }
         }
         problems.into_result()?;
-        files.insert(MANIFEST.to_owned(), manifest.render()?);
+        files.add(MANIFEST.to_owned(), manifest.render()?)?;
+        let files = files.files;
         // The whole within what an import reads, as each file is.
         placed(&files)?;
         Ok(Exported {
@@ -442,14 +479,6 @@ impl Tool<AppContext, Invoker> for ContentExport {
 // ---------------------------------------------------------------------------------------
 // Reading a directory's files
 // ---------------------------------------------------------------------------------------
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct FilesInput {
-    /// The content files, by path relative to the directory (the command line reads them from
-    /// `DIR`, refusing links and anything outside it).
-    files: BTreeMap<String, String>,
-}
 
 /// `error` as problems of the file at `path`, added to `problems` (every problem of a directory
 /// is reported against its file).
@@ -562,7 +591,7 @@ fn placed(files: &BTreeMap<String, String>) -> Result<Placed<'_>> {
 
 const IMPORT_TOOL: Definition = Definition {
     name: "content.import",
-    summary: "Create or update the items, terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty); nothing is deleted or taken down and no key is changed. The operator's only; recorded when it starts and when it ends, naming every revision written.",
+    summary: "Create or update the items, terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty; a value the file does not give stays, and is named); nothing is deleted or taken down and no key is changed. Run it with --dry-run first; --expect with the digest it prints holds the run to it. The operator's only; recorded when it starts and when it ends, naming every revision written.",
     permissions: &[content_files::CONTENT_FILES, crate::keys::SET_KEYS],
     authority: false,
     effect: Effect::Write,
@@ -586,7 +615,10 @@ enum Action {
         expected: Uuid,
         publish: bool,
     },
-    Unchanged,
+    Unchanged {
+        id: Uuid,
+        expected: Uuid,
+    },
 }
 
 /// One item file, planned.
@@ -606,6 +638,10 @@ struct PlannedItem {
     needs: BTreeSet<Named>,
     action: Action,
     changes: Vec<String>,
+    /// The fields whose value the item holds and the file neither gives nor marks `kept`.
+    left: Vec<String>,
+    /// The digest of the file's text.
+    source: String,
 }
 
 /// One menu file, planned: its links in the file's order, depth first, each with its parent.
@@ -615,12 +651,16 @@ struct PlannedMenu {
     menu: String,
     links: Vec<(Option<String>, LinkFile)>,
     changes: Vec<String>,
+    /// The digests of the menu as stored and of the file's text.
+    stored: String,
+    source: String,
 }
 
 pub(super) struct ImportPlan {
     items: Vec<PlannedItem>,
     menus: Vec<PlannedMenu>,
     passed_over: Vec<String>,
+    expect: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -630,8 +670,12 @@ pub(super) struct FileOutcome {
     /// `created`, `updated` or `unchanged`.
     outcome: String,
     /// What changes: `title`, `published`, `key`, `fields.<name>` (with ` (emptied)` when the
-    /// file empties it, and the formats when a body's text format changes), `links.<key>`.
+    /// file empties it, and for formatted text its format: `(format basic)`, or
+    /// `(format plain → basic)` when it changes), `links.<key>`.
     changes: Vec<String>,
+    /// The fields (`fields.<name>`) whose value the item holds and its file neither gives nor
+    /// marks `kept`: left as they are.
+    left: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -644,6 +688,27 @@ pub(super) struct Imported {
     unchanged: usize,
     /// Files outside the layout's directories, not read as content (a README).
     passed_over: Vec<String>,
+    /// The digest of what the import does (what `--expect` takes): each file's text, what it
+    /// changes and the version it changes.
+    digest: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ImportInput {
+    /// The content files, by path relative to the directory (the command line reads them from
+    /// `DIR`, refusing links and anything outside it).
+    files: BTreeMap<String, String>,
+    /// The digest the dry run printed: the run is refused, with nothing written, unless it would
+    /// do exactly what the dry run listed — the same files, over the same versions.
+    #[serde(default)]
+    expect: Option<String>,
+}
+
+/// The SHA-256 of `text`, in hexadecimal.
+fn digest_of(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 /// A type and a key named `key:<type>/<key>`, if `value` is such a text.
@@ -656,18 +721,26 @@ fn key_named(value: &Value) -> Option<(String, String)> {
 /// What an import resolves references against: the items its files create, and their types.
 struct Creating<'a>(&'a BTreeSet<Named>);
 
+/// A reference value with each `key:<type>/<key>` resolved.
+enum Resolved {
+    /// Every item it names exists.
+    Now(Value),
+    /// It names an item the import creates; here each such item under a stand-in id, for the
+    /// checks of the plan (never saved).
+    Coming(Value),
+}
+
 /// `value` of reference field `field` to `target` (an entity type), each `key:<type>/<key>`
-/// resolved: `Some` resolved now, `None` naming an item the import creates (added to `needs`),
-/// checked now against the types the field takes (forty-fifth review AL3: nothing about a
-/// reference is left to the commit but its id). A text that is not a key is refused: a file
-/// names an item by its key, never by an id.
+/// resolved, or standing in for an item the import creates (added to `needs`); each checked now
+/// against the types the field takes (forty-fifth review AL3). A text that is not a key is
+/// refused: a file names an item by its key, never by an id.
 async fn resolved_reference(
     site: &Reads<'_>,
     field: &corlith_entity::FieldDefinition,
     target: &str,
     value: &Value,
     (creating, needs): (&Creating<'_>, &mut BTreeSet<Named>),
-) -> Result<Option<Value>> {
+) -> Result<Resolved> {
     let name = field.name.as_str();
     let values: Vec<&Value> = match value {
         Value::Array(values) => values.iter().collect(),
@@ -683,6 +756,15 @@ async fn resolved_reference(
                 corlith_core::Text::plain("a reference is `key:<type>/<key>`"),
             )
         })?;
+        if !takes.is_empty() && !takes.iter().any(|taken| taken == &type_name) {
+            return Err(Error::invalid(
+                format!("fields.{name}"),
+                corlith_core::Text::plain(format!(
+                    "`key:{type_name}/{key}` is of type `{type_name}`; this field takes only {}",
+                    takes.join(", ")
+                )),
+            ));
+        }
         match site.item_by_key(target, &type_name, &key).await? {
             Some(id) => out.push(Value::String(id.to_string())),
             None => {
@@ -695,28 +777,21 @@ async fn resolved_reference(
                         )),
                     ));
                 }
-                if !takes.is_empty() && !takes.iter().any(|taken| taken == &type_name) {
-                    return Err(Error::invalid(
-                        format!("fields.{name}"),
-                        corlith_core::Text::plain(format!(
-                            "`key:{type_name}/{key}` is of type `{type_name}`; this field takes only {}",
-                            takes.join(", ")
-                        )),
-                    ));
-                }
                 needs.insert(named);
                 deferred = true;
-                out.push(value.clone());
+                out.push(Value::String(Uuid::now_v7().to_string()));
             }
         }
     }
-    if deferred {
-        return Ok(None);
-    }
-    Ok(Some(match value {
+    let resolved = match value {
         Value::Array(_) => Value::Array(out),
         _ => out.into_iter().next().unwrap_or(Value::Null),
-    }))
+    };
+    Ok(if deferred {
+        Resolved::Coming(resolved)
+    } else {
+        Resolved::Now(resolved)
+    })
 }
 
 /// What a file gives, as a save takes it.
@@ -724,11 +799,53 @@ async fn resolved_reference(
 struct Given {
     /// Values resolved now; `null` for each field the file empties.
     fields: Map<String, Value>,
-    /// References to items the import creates.
+    /// References to items the import creates, as the file gives them.
     deferred: Map<String, Value>,
+    /// The same references, a stand-in id for each item still to be made: checked, never saved.
+    coming: Map<String, Value>,
     needs: BTreeSet<Named>,
-    /// The body's format before and after, when the file changes it.
-    format_change: Option<(String, String)>,
+    /// For each formatted text the file gives, how its format is named (`format basic`,
+    /// `format plain → basic`).
+    formats: BTreeMap<String, String>,
+    /// The fields the item holds a value of that the file neither gives nor marks `kept`.
+    left: Vec<String>,
+}
+
+/// The text formats of `value`: a formatted text, or a list of them.
+fn formats_in(value: &Value) -> BTreeSet<String> {
+    let of = |value: &Value| {
+        corlith_entity::FormattedText::from_value(value).map(|text| text.format.to_string())
+    };
+    match value {
+        Value::Array(values) => values.iter().filter_map(of).collect(),
+        single => of(single).into_iter().collect(),
+    }
+}
+
+/// How the format of formatted text `value`, given over `stored`, is named: whichever format it
+/// is written in, whether the text is new or changed (forty-seventh review AN2) — a format is
+/// what the text may do once published. `None` when `value` is no formatted text.
+fn format_named(stored: Option<&Value>, value: &Value) -> Option<String> {
+    let listed =
+        |formats: &BTreeSet<String>| formats.iter().cloned().collect::<Vec<_>>().join(", ");
+    let after = formats_in(value);
+    if after.is_empty() {
+        return None;
+    }
+    let before = stored.map(formats_in).unwrap_or_default();
+    Some(if before.is_empty() || before == after {
+        format!("format {}", listed(&after))
+    } else {
+        format!("format {} → {}", listed(&before), listed(&after))
+    })
+}
+
+/// Whether `value`, given for `field`, holds nothing once saved: an empty value, or formatted
+/// text without a text.
+fn gives_nothing(field: &corlith_entity::FieldDefinition, value: &Value) -> bool {
+    content_files::is_empty(value)
+        || (field.field_type.as_str() == corlith_entity::FORMATTED_TEXT
+            && value.get("value").and_then(Value::as_str) == Some(""))
 }
 
 /// The value `base` (the version a change builds on) holds for field `name`, if not empty.
@@ -761,6 +878,13 @@ fn given_body(
         // No text: the file gives no body, and the one stored stays (`values: { body: null }`
         // empties it).
         (Some(_), None, _) => Ok(()),
+        // Only an empty line: a body given empty.
+        (Some(_), Some(text), _) if text.is_empty() => {
+            if held(base, BODY).is_some() {
+                given.fields.insert(BODY.to_owned(), Value::Null);
+            }
+            Ok(())
+        }
         (Some(false), Some(text), None) => {
             let value = match held(base, BODY) {
                 Some(Value::String(stored)) if plain_lines(stored) == *text => {
@@ -781,11 +905,6 @@ fn given_body(
                 }
                 _ => serde_json::json!({ "format": format, "value": text }),
             };
-            if let Some(stored) = stored
-                && stored.format.as_str() != format
-            {
-                given.format_change = Some((stored.format.to_string(), format.clone()));
-            }
             given.fields.insert(BODY.to_owned(), value);
             Ok(())
         }
@@ -847,7 +966,7 @@ async fn fields_of(
                 )),
             ));
         }
-        if content_files::is_empty(value) {
+        if gives_nothing(field, value) {
             // Emptied only when the file says so, and only what holds a value.
             if held(base, name).is_some() {
                 given.fields.insert(name.clone(), Value::Null);
@@ -859,11 +978,12 @@ async fn fields_of(
                 match resolved_reference(site, field, &target, value, (creating, &mut given.needs))
                     .await?
                 {
-                    Some(value) => {
+                    Resolved::Now(value) => {
                         given.fields.insert(name.clone(), value);
                     }
-                    None => {
+                    Resolved::Coming(standing_in) => {
                         given.deferred.insert(name.clone(), value.clone());
+                        given.coming.insert(name.clone(), standing_in);
                     }
                 }
             }
@@ -872,11 +992,42 @@ async fn fields_of(
             }
         }
     }
+    for (name, value) in &given.fields {
+        let formatted = subtype
+            .field(name)
+            .is_some_and(|field| field.field_type.as_str() == corlith_entity::FORMATTED_TEXT);
+        if formatted && let Some(named) = format_named(held(base, name), value) {
+            given.formats.insert(name.clone(), named);
+        }
+    }
+    given.left = left_by(subtype, file, base);
+    if !given.coming.is_empty() {
+        // Everything a save asks of them but that their items exist (forty-seventh review AN3).
+        site.coming_fields(subtype, base, given.coming.clone())
+            .await?;
+    }
     Ok(given)
 }
 
+/// The fields of `subtype` that `base` holds a value of and `file` neither gives nor marks
+/// `kept`, as an outcome names them (forty-seventh review AN5).
+fn left_by(subtype: &Subtype, file: &ItemFile, base: Option<&Entity>) -> Vec<String> {
+    subtype
+        .fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .filter(|name| held(base, name).is_some())
+        .filter(|name| {
+            !file.values.contains_key(*name)
+                && !file.kept.contains(*name)
+                && !(*name == BODY && file.body.is_some())
+        })
+        .map(|name| format!("fields.{name}"))
+        .collect()
+}
+
 /// `changes` as the dry run and the result name them: a field the file empties as emptied, a
-/// change of the body's format as one (forty-fifth review AL1, AL8).
+/// formatted text with its format (forty-fifth review AL1, AL8; forty-seventh review AN2).
 fn named_changes(changes: Vec<String>, given: &Given) -> Vec<String> {
     changes
         .into_iter()
@@ -887,9 +1038,9 @@ fn named_changes(changes: Vec<String>, given: &Given) -> Vec<String> {
             if given.fields.get(name).is_some_and(Value::is_null) {
                 return format!("{change} (emptied)");
             }
-            match (&given.format_change, name == BODY) {
-                (Some((from, to)), true) => format!("{change} (format {from} → {to})"),
-                _ => change,
+            match given.formats.get(name) {
+                Some(format) => format!("{change} ({format})"),
+                None => change,
             }
         })
         .collect()
@@ -986,7 +1137,7 @@ async fn plan_item(
             };
             changes.extend(given.deferred.keys().map(|name| format!("fields.{name}")));
             let action = if changes.is_empty() {
-                Action::Unchanged
+                Action::Unchanged { id, expected }
             } else {
                 Action::Update {
                     id,
@@ -1010,6 +1161,8 @@ async fn plan_item(
         needs: given.needs,
         action,
         changes,
+        left: given.left,
+        source: digest_of(&plain_lines(text)),
     })
 }
 
@@ -1225,7 +1378,7 @@ fn link_changes(stored: &Menu, wanted: &[(Option<String>, MenuLink)]) -> Result<
 /// its links name (`known`: placeholders for those the import creates).
 async fn plan_menu(
     site: &Reads<'_>,
-    path: &str,
+    (path, text): (&str, &str),
     file: MenuFile,
     creating: &Creating<'_>,
 ) -> Result<PlannedMenu> {
@@ -1273,6 +1426,8 @@ async fn plan_menu(
         menu: file.menu,
         links,
         changes,
+        stored: digest_of(&serde_json::to_string(&stored).map_err(Error::internal)?),
+        source: digest_of(&plain_lines(text)),
     })
 }
 
@@ -1282,7 +1437,7 @@ fn outcome_of(item: &PlannedItem) -> &'static str {
     match item.action {
         Action::Create => "created",
         Action::Update { .. } => "updated",
-        Action::Unchanged => "unchanged",
+        Action::Unchanged { .. } => "unchanged",
     }
 }
 
@@ -1294,6 +1449,7 @@ fn imported(plan: &ImportPlan, dry_run: bool) -> Imported {
             path: item.path.clone(),
             outcome: outcome_of(item).to_owned(),
             changes: item.changes.clone(),
+            left: item.left.clone(),
         })
         .collect();
     files.extend(plan.menus.iter().map(|menu| {
@@ -1306,6 +1462,7 @@ fn imported(plan: &ImportPlan, dry_run: bool) -> Imported {
             }
             .to_owned(),
             changes: menu.changes.clone(),
+            left: Vec::new(),
         }
     }));
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1317,6 +1474,7 @@ fn imported(plan: &ImportPlan, dry_run: bool) -> Imported {
         unchanged: count("unchanged"),
         files,
         passed_over: plan.passed_over.clone(),
+        digest: plan_digest(plan),
     }
 }
 
@@ -1394,7 +1552,7 @@ impl ContentImport {
     async fn save_item(site: &Writes<'_>, item: &PlannedItem, done: &mut Done) -> Result<()> {
         let fields = Box::pin(Self::fields_now(site, item)).await?;
         match &item.action {
-            Action::Unchanged => {}
+            Action::Unchanged { .. } => {}
             Action::Create => {
                 let made = Box::pin(site.create_item(NewItemRequest {
                     entity_type: item.entity_type.to_owned(),
@@ -1481,29 +1639,50 @@ impl ContentImport {
     }
 }
 
-/// A digest of what a plan would do, file by file: the `started` record names it, and a dry run
-/// of the same files on the same site gives the same one.
-fn plan_digest(report: &Imported) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"corlith.content-import-plan.1\n");
-    for file in &report.files {
-        hasher.update(
+/// A digest of what a plan would do, file by file — each file's text, what it does, the version it
+/// changes, what it leaves: the dry run prints it, `expect` holds the run to it, and the
+/// `started` record names it (forty-seventh review AN13). A dry run of the same files on the same
+/// site gives the same one until something either names changes.
+fn plan_digest(plan: &ImportPlan) -> String {
+    let mut lines: Vec<String> = plan
+        .items
+        .iter()
+        .map(|item| {
+            let over = match &item.action {
+                Action::Create => "-".to_owned(),
+                Action::Update { id, expected, .. } | Action::Unchanged { id, expected } => {
+                    format!("{id}@{expected}")
+                }
+            };
             format!(
-                "{}|{}|{}\n",
-                file.path,
-                file.outcome,
-                file.changes.join(",")
+                "{}|{}|{over}|{}|{}|{}",
+                item.path,
+                outcome_of(item),
+                item.changes.join(","),
+                item.left.join(","),
+                item.source
             )
-            .as_bytes(),
-        );
-    }
-    hex::encode(hasher.finalize())
+        })
+        .chain(plan.menus.iter().map(|menu| {
+            format!(
+                "{}|{}|{}|{}",
+                menu.path,
+                menu.stored,
+                menu.changes.join(","),
+                menu.source
+            )
+        }))
+        .collect();
+    lines.sort();
+    digest_of(&format!(
+        "corlith.content-import-plan.2\n{}",
+        lines.join("\n")
+    ))
 }
 
 #[async_trait]
 impl Tool<AppContext, Invoker> for ContentImport {
-    type Input = FilesInput;
+    type Input = ImportInput;
     type Output = Imported;
     type Plan = ImportPlan;
 
@@ -1511,7 +1690,7 @@ impl Tool<AppContext, Invoker> for ContentImport {
         &IMPORT_TOOL
     }
 
-    async fn plan(&self, site: &Reads<'_>, input: FilesInput) -> Result<ImportPlan> {
+    async fn plan(&self, site: &Reads<'_>, input: ImportInput) -> Result<ImportPlan> {
         operator_only(site)?;
         let (manifest, files, passed_over) = placed(&input.files)?;
         let mut problems = ValidationErrors::new();
@@ -1562,7 +1741,7 @@ impl Tool<AppContext, Invoker> for ContentImport {
                         Ok(_) if !manifest.menu.contains(name.as_str()) => {
                             Err(refused(path, "the manifest does not list this menu"))
                         }
-                        Ok(file) => plan_menu(site, path, file, &creating).await,
+                        Ok(file) => plan_menu(site, (path, text), file, &creating).await,
                         Err(error) => Err(error),
                     };
                     match planned {
@@ -1578,15 +1757,25 @@ impl Tool<AppContext, Invoker> for ContentImport {
             items: in_order(items)?,
             menus,
             passed_over,
+            expect: input.expect,
         })
     }
 
-    /// The run recorded as started (nothing is written if that fails), each item in the plan's
-    /// order, then each menu; then recorded as completed with what was done — also when a save
+    /// The run held to the digest it was given, if it was; recorded as started (nothing is
+    /// written if that fails); each item saved in the plan's order, then each menu; then recorded as completed with what was done — also when a save
     /// fails part way, so what was written is recorded. A save's error is the run's error; a
     /// failure to record after it is logged beside it.
     async fn commit(&self, site: &Writes<'_>, plan: ImportPlan) -> Result<Imported> {
         let report = imported(&plan, false);
+        if plan
+            .expect
+            .as_ref()
+            .is_some_and(|expect| *expect != report.digest)
+        {
+            return Err(Error::conflict(
+                "the import would not do what its dry run listed (a file or an item changed meanwhile), and nothing was changed: run it with --dry-run again",
+            ));
+        }
         let run = Uuid::now_v7();
         Box::pin(site.record_import(
             run,
@@ -1594,7 +1783,7 @@ impl Tool<AppContext, Invoker> for ContentImport {
             serde_json::json!({
                 "phase": "started",
                 "files": report.files.len(),
-                "plan": plan_digest(&report),
+                "plan": report.digest,
             }),
         ))
         .await?;
@@ -1638,7 +1827,12 @@ impl Tool<AppContext, Invoker> for ContentImport {
             } else {
                 file.outcome.clone()
             };
-            format!("{}: {verb}{changes}", file.path)
+            let left = if file.left.is_empty() {
+                String::new()
+            } else {
+                format!("; left as it is, not in the file: {}", file.left.join(", "))
+            };
+            format!("{}: {verb}{changes}{left}", file.path)
         }));
         lines.push(format!(
             "{}{} created, {} updated, {} unchanged.",
@@ -1651,6 +1845,12 @@ impl Tool<AppContext, Invoker> for ContentImport {
             output.updated,
             output.unchanged
         ));
+        if output.dry_run {
+            lines.push(format!(
+                "To import exactly this, run again with --expect {}.",
+                output.digest
+            ));
+        }
         lines
     }
 }
@@ -1667,7 +1867,7 @@ impl Preview<AppContext, Invoker> for ContentImport {
 
 const PRUNE_TOOL: Definition = Definition {
     name: "content.prune",
-    summary: "Delete the items and terms that have a key but no file in a directory of content files (with what deleting each removes too), and the menu links a menu's file does not have, among the types and menus its manifest lists; each deletion recorded in the audit log. Run it with --dry-run first: a real run needs --expect, the digest of the set the dry run listed. A type with no file at all is refused, and a menu without its file is left as it is. The operator's only. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.",
+    summary: "Delete the items and terms that have a key but no file in a directory of content files (with what deleting each removes too; an item that only refers to one loses the reference, and is listed), and the menu links a menu's file does not have, among the types and menus its manifest lists; each deletion recorded in the audit log. Run it with --dry-run first: a real run needs --expect, the digest of the set the dry run listed. A type with no file at all is refused, and a menu without its file is left as it is. The operator's only. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.",
     permissions: &[content_files::CONTENT_FILES],
     authority: false,
     effect: Effect::Destructive,
@@ -1690,70 +1890,192 @@ pub(super) struct PruneInput {
     files: BTreeMap<String, String>,
     /// The digest the dry run printed: a real run is refused unless it would delete exactly the
     /// set the dry run listed — the same items, at the same revisions, with the same items
-    /// removed with them, and the same links (so a changed or wrong directory deletes nothing
-    /// unseen).
+    /// removed with them and the same items losing a reference, and the same links, stored as
+    /// they were (so a changed or wrong directory deletes nothing unseen).
     #[serde(default)]
     expect: Option<String>,
 }
 
-/// An item a prune removes.
+/// An item a prune removes or rewrites, as its plan read it.
+#[derive(Debug, Clone)]
+struct Listed {
+    entity_type: String,
+    type_name: String,
+    id: Uuid,
+    /// Its current revision, and its latest version's (the same without a version in review).
+    revision: Uuid,
+    latest: Uuid,
+    title: String,
+}
+
+impl From<Entity> for Listed {
+    fn from(item: Entity) -> Self {
+        Self {
+            entity_type: item.entity_type.to_string(),
+            type_name: item.subtype.to_string(),
+            id: item.id,
+            revision: item.revision_id,
+            latest: item.latest_revision_id(),
+            title: item.title,
+        }
+    }
+}
+
+impl Listed {
+    /// As a line of the digest names it.
+    fn line(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}",
+            self.entity_type, self.type_name, self.id, self.revision, self.latest
+        )
+    }
+
+    /// As a report names it.
+    fn shown(&self) -> String {
+        format!(
+            "{}/{} {}: {}",
+            self.entity_type, self.type_name, self.id, self.title
+        )
+    }
+}
+
+/// A keyed item a prune deletes.
 #[derive(Debug, Clone)]
 struct Doomed {
-    entity_type: &'static str,
-    type_name: String,
     key: String,
-    title: String,
-    id: Uuid,
-    expected: Uuid,
-    /// What deleting it removes besides (translations, items a `cascade` reference removes):
-    /// (entity type, type, id, revision, title).
-    with: Vec<(String, String, Uuid, Uuid, String)>,
+    item: Listed,
+    /// What deleting it removes besides: translations, items a `cascade` reference removes.
+    with: Vec<Listed>,
+    /// What deleting it rewrites: the items a `set_null` reference to one of them is taken out of.
+    rewrites: Vec<Listed>,
+}
+
+/// What a prune has done so far: what later deletions of the same run find changed by it.
+#[derive(Debug, Default)]
+struct Gone {
+    removed: BTreeSet<Uuid>,
+    /// The new revision of each item the run rewrote.
+    rewritten: BTreeMap<Uuid, Uuid>,
+}
+
+impl Doomed {
+    /// The set its deletion is held to, after what the run did already: what was listed for it,
+    /// less what an earlier deletion of the run removed, each item the run rewrote at the
+    /// revision that gave it.
+    fn hold(&self, gone: &Gone) -> corlith_entity::DeletionHold {
+        let now = |item: &Listed| {
+            gone.rewritten
+                .get(&item.id)
+                .copied()
+                .unwrap_or(item.revision)
+        };
+        let left = |item: &&Listed| !gone.removed.contains(&item.id);
+        corlith_entity::DeletionHold {
+            removes: std::iter::once(&self.item)
+                .chain(self.with.iter().filter(left))
+                .map(|item| {
+                    // A version in review is not changed by a deletion's rewriting.
+                    let latest = if item.latest == item.revision {
+                        now(item)
+                    } else {
+                        item.latest
+                    };
+                    (item.id, latest)
+                })
+                .collect(),
+            rewrites: self
+                .rewrites
+                .iter()
+                .filter(left)
+                .map(|item| (item.id, now(item)))
+                .collect(),
+        }
+    }
+}
+
+/// The links a prune removes from one menu.
+#[derive(Debug, Clone)]
+struct DoomedLinks {
+    /// The menu as the plan read it: the change is held to it.
+    stored: Menu,
+    /// The keys of the links to remove.
+    gone: BTreeSet<String>,
 }
 
 pub(super) struct PrunePlan {
     items: Vec<Doomed>,
     /// Links to remove, by menu.
-    links: BTreeMap<String, BTreeSet<String>>,
+    links: BTreeMap<String, DoomedLinks>,
     expect: Option<String>,
+    /// The digest of the set ([`set_digest`](Self::set_digest)).
+    digest: String,
 }
 
 impl PrunePlan {
+    fn of(
+        items: Vec<Doomed>,
+        links: BTreeMap<String, DoomedLinks>,
+        expect: Option<String>,
+    ) -> Result<Self> {
+        let mut plan = Self {
+            items,
+            links,
+            expect,
+            digest: String::new(),
+        };
+        plan.digest = plan.set_digest()?;
+        Ok(plan)
+    }
+
     fn count(&self) -> usize {
         self.items
             .iter()
             .map(|item| 1 + item.with.len())
             .sum::<usize>()
-            + self.links.values().map(BTreeSet::len).sum::<usize>()
+            + self
+                .links
+                .values()
+                .map(|links| links.gone.len())
+                .sum::<usize>()
     }
 
-    /// The digest of the set: every item (kind, type, key, id, revision) with what goes with it,
-    /// every link (menu, key), sorted (forty-fifth review AL2).
-    fn digest(&self) -> String {
-        use sha2::{Digest, Sha256};
+    /// The digest of the set: every item (kind, type, key, id, revisions) with what goes with it
+    /// and what loses a reference to it, every link (menu, key, and the link as it is stored),
+    /// sorted (forty-fifth review AL2, forty-seventh review AN4).
+    fn set_digest(&self) -> Result<String> {
         let mut lines = Vec::new();
-        for item in &self.items {
-            lines.push(format!(
-                "item|{}|{}|{}|{}|{}",
-                item.entity_type, item.type_name, item.key, item.id, item.expected
-            ));
-            for (entity_type, type_name, id, revision, _) in &item.with {
-                lines.push(format!(
-                    "with|{}|{entity_type}|{type_name}|{id}|{revision}",
-                    item.id
-                ));
+        for doomed in &self.items {
+            let of = doomed.item.id;
+            lines.push(format!("item|{}|{}", doomed.key, doomed.item.line()));
+            lines.extend(
+                doomed
+                    .with
+                    .iter()
+                    .map(|item| format!("with|{of}|{}", item.line())),
+            );
+            lines.extend(
+                doomed
+                    .rewrites
+                    .iter()
+                    .map(|item| format!("rewrites|{of}|{}", item.line())),
+            );
+        }
+        for (menu, links) in &self.links {
+            let mut stored = links.stored.links.clone();
+            for id in &links.gone {
+                let link = find_link(&mut stored, id, None)
+                    .map(|(parent, link)| serde_json::to_string(&(parent, &*link)))
+                    .transpose()
+                    .map_err(Error::internal)?
+                    .ok_or_else(|| Error::internal("a link to remove that is not stored"))?;
+                lines.push(format!("link|{menu}|{id}|{}", digest_of(&link)));
             }
         }
-        for (menu, ids) in &self.links {
-            lines.extend(ids.iter().map(|id| format!("link|{menu}|{id}")));
-        }
         lines.sort();
-        let mut hasher = Sha256::new();
-        hasher.update(b"corlith.content-prune.1\n");
-        for line in &lines {
-            hasher.update(line.as_bytes());
-            hasher.update(b"\n");
-        }
-        hex::encode(hasher.finalize())
+        Ok(digest_of(&format!(
+            "corlith.content-prune.2\n{}",
+            lines.join("\n")
+        )))
     }
 }
 
@@ -1765,6 +2087,9 @@ pub(super) struct Pruned {
     items: Vec<String>,
     /// What deleting them removes besides: `<type>/<key> → <entity type>/<type> <id>: <title>`.
     with: Vec<String>,
+    /// The items that stay and lose a reference to a deleted one, each saved as a new revision:
+    /// `<type>/<key> → <entity type>/<type> <id>: <title>`.
+    rewritten: Vec<String>,
     /// The menu links removed: `<menu>/<key>`.
     links: Vec<String>,
     /// How many deletions in all, what goes with them included.
@@ -1774,34 +2099,45 @@ pub(super) struct Pruned {
 }
 
 fn pruned(plan: &PrunePlan, dry_run: bool) -> Pruned {
+    let named = |doomed: &Doomed| format!("{}/{}", doomed.item.type_name, doomed.key);
+    // What the run itself deletes is listed as deleted, not as rewritten on the way.
+    let deleted: BTreeSet<Uuid> = plan
+        .items
+        .iter()
+        .flat_map(|doomed| std::iter::once(&doomed.item).chain(&doomed.with))
+        .map(|item| item.id)
+        .collect();
     Pruned {
         dry_run,
         items: plan
             .items
             .iter()
-            .map(|item| format!("{}/{}: {}", item.type_name, item.key, item.title))
+            .map(|doomed| format!("{}: {}", named(doomed), doomed.item.title))
             .collect(),
         with: plan
             .items
             .iter()
-            .flat_map(|item| {
-                item.with
+            .flat_map(|doomed| {
+                doomed
+                    .with
                     .iter()
-                    .map(move |(entity_type, type_name, id, _, title)| {
-                        format!(
-                            "{}/{} → {entity_type}/{type_name} {id}: {title}",
-                            item.type_name, item.key
-                        )
-                    })
+                    .map(move |item| format!("{} → {}", named(doomed), item.shown()))
             })
+            .collect(),
+        rewritten: plan
+            .items
+            .iter()
+            .flat_map(|doomed| doomed.rewrites.iter().map(move |item| (doomed, item)))
+            .filter(|(_, item)| !deleted.contains(&item.id))
+            .map(|(doomed, item)| format!("{} → {}", named(doomed), item.shown()))
             .collect(),
         links: plan
             .links
             .iter()
-            .flat_map(|(menu, ids)| ids.iter().map(move |id| format!("{menu}/{id}")))
+            .flat_map(|(menu, links)| links.gone.iter().map(move |id| format!("{menu}/{id}")))
             .collect(),
         count: plan.count(),
-        digest: plan.digest(),
+        digest: plan.digest.clone(),
     }
 }
 
@@ -1953,29 +2289,17 @@ impl ContentPrune {
                         continue;
                     }
                     let stored = site.removable_item(&subtype, *id).await?;
-                    let with = site
-                        .deletion_set(*id)
-                        .await?
-                        .into_iter()
-                        .filter(|gone| gone.id != *id)
-                        .map(|gone| {
-                            (
-                                gone.entity_type.to_string(),
-                                gone.subtype.to_string(),
-                                gone.id,
-                                gone.revision_id,
-                                gone.title,
-                            )
-                        })
-                        .collect();
+                    let effects = site.deletion_effects(*id).await?;
                     items.push(Doomed {
-                        entity_type: kind.entity_type(),
-                        type_name: type_name.clone(),
                         key: key.clone(),
-                        title: stored.title.clone(),
-                        id: *id,
-                        expected: stored.latest_revision_id(),
-                        with,
+                        item: Listed::from(stored),
+                        with: effects
+                            .removes
+                            .into_iter()
+                            .filter(|gone| gone.id != *id)
+                            .map(Listed::from)
+                            .collect(),
+                        rewrites: effects.rewrites.into_iter().map(Listed::from).collect(),
                     });
                 }
             }
@@ -1985,10 +2309,10 @@ impl ContentPrune {
         // own (in order, so two items whose references remove each other are listed once).
         let mut removed_with: BTreeSet<Uuid> = BTreeSet::new();
         items.retain(|item| {
-            if removed_with.contains(&item.id) {
+            if removed_with.contains(&item.item.id) {
                 return false;
             }
-            removed_with.extend(item.with.iter().map(|(_, _, id, _, _)| *id));
+            removed_with.extend(item.with.iter().map(|with| with.id));
             true
         });
         Ok(items)
@@ -2033,20 +2357,16 @@ impl Tool<AppContext, Invoker> for ContentPrune {
             let mut gone = BTreeSet::new();
             doomed_links(&stored.links, &kept, &keyed, &mut gone);
             if !gone.is_empty() {
-                links.insert(name.clone(), gone);
+                links.insert(name.clone(), DoomedLinks { stored, gone });
             }
         }
-        Ok(PrunePlan {
-            items,
-            links,
-            expect: input.expect,
-        })
+        PrunePlan::of(items, links, input.expect)
     }
 
     async fn commit(&self, site: &Writes<'_>, plan: PrunePlan) -> Result<Pruned> {
-        let digest = plan.digest();
+        let digest = &plan.digest;
         match &plan.expect {
-            Some(expect) if *expect == digest => {}
+            Some(expect) if expect == digest => {}
             Some(_) => {
                 return Err(Error::conflict(
                     "the prune would not delete the set its dry run listed (something changed meanwhile): run it with --dry-run again",
@@ -2061,16 +2381,37 @@ impl Tool<AppContext, Invoker> for ContentPrune {
                 ));
             }
         }
-        for item in &plan.items {
-            Box::pin(site.remove_item((item.entity_type, &item.type_name), item.id, item.expected))
-                .await?;
-        }
-        for (menu, gone) in &plan.links {
-            let gone = gone.clone();
+        // The links first: a menu changed meanwhile stops the run before any item is deleted.
+        for (menu, links) in &plan.links {
+            let links = links.clone();
             Box::pin(site.change_menu(menu, &move |stored: &Menu| {
-                Ok(without(&stored.links, &gone))
+                if *stored != links.stored {
+                    return Err(Error::conflict(
+                        "the menu changed meanwhile: run it with --dry-run again",
+                    ));
+                }
+                Ok(without(&stored.links, &links.gone))
             }))
             .await?;
+        }
+        let mut gone = Gone::default();
+        for (done, doomed) in plan.items.iter().enumerate() {
+            let hold = doomed.hold(&gone);
+            let item = &doomed.item;
+            let rewritten =
+                Box::pin(site.remove_listed((&item.entity_type, &item.type_name), item.id, &hold))
+                    .await
+                    .map_err(|error| match error {
+                        Error::Conflict(why) => Error::conflict(format!(
+                            "`{}/{}` was not deleted, after {done} of {} item(s) were: {why}; run it with --dry-run again",
+                            item.type_name,
+                            doomed.key,
+                            plan.items.len()
+                        )),
+                        other => other,
+                    })?;
+            gone.removed.extend(hold.removes.into_keys());
+            gone.rewritten.extend(rewritten);
         }
         Ok(pruned(&plan, false))
     }
@@ -2091,6 +2432,13 @@ impl Tool<AppContext, Invoker> for ContentPrune {
                     .iter()
                     .map(|with| format!("{verb} with it {with}")),
             )
+            .chain(output.rewritten.iter().map(|item| {
+                if output.dry_run {
+                    format!("Would remove a reference (a new revision) {item}")
+                } else {
+                    format!("Removed a reference (a new revision) {item}")
+                }
+            }))
             .chain(
                 output
                     .links
@@ -2206,45 +2554,113 @@ mod tests {
         assert_eq!(ids, ["a", "hidden"]);
     }
 
+    fn listed(title: &str, id: Uuid, revision: Uuid) -> Listed {
+        Listed {
+            entity_type: "content".to_owned(),
+            type_name: "page".to_owned(),
+            id,
+            revision,
+            latest: revision,
+            title: title.to_owned(),
+        }
+    }
+
+    fn doomed(key: &str, id: Uuid, revision: Uuid) -> Doomed {
+        Doomed {
+            key: key.to_owned(),
+            item: listed(key, id, revision),
+            with: Vec::new(),
+            rewrites: Vec::new(),
+        }
+    }
+
     /// Forty-fifth review AL2: the digest names the set — another set of the same size, or the
     /// same items at another revision, has another digest; the same set has the same one.
+    /// Forty-seventh review AN4: so do an item that loses a reference, and a link pointing
+    /// elsewhere under the same key.
     #[test]
     fn a_prune_digest_names_the_set_not_its_size() {
-        let doomed = |key: &str, id: Uuid, revision: Uuid| Doomed {
-            entity_type: "content",
-            type_name: "page".to_owned(),
-            key: key.to_owned(),
-            title: key.to_owned(),
-            id,
-            expected: revision,
-            with: Vec::new(),
-        };
         let (a, b, r1, r2) = (
             Uuid::now_v7(),
             Uuid::now_v7(),
             Uuid::now_v7(),
             Uuid::now_v7(),
         );
-        let plan = |items: Vec<Doomed>| PrunePlan {
-            items,
-            links: BTreeMap::new(),
-            expect: None,
-        };
+        let plan =
+            |items: Vec<Doomed>| PrunePlan::of(items, BTreeMap::new(), None).expect("a plan");
         let one = plan(vec![doomed("a", a, r1)]);
-        assert_eq!(one.digest(), plan(vec![doomed("a", a, r1)]).digest());
-        assert_ne!(one.digest(), plan(vec![doomed("b", b, r1)]).digest());
-        assert_ne!(one.digest(), plan(vec![doomed("a", a, r2)]).digest());
+        assert_eq!(one.digest, plan(vec![doomed("a", a, r1)]).digest);
+        assert_ne!(one.digest, plan(vec![doomed("b", b, r1)]).digest);
+        assert_ne!(one.digest, plan(vec![doomed("a", a, r2)]).digest);
         let mut with = doomed("a", a, r1);
-        with.with.push((
-            "content".to_owned(),
-            "article".to_owned(),
-            b,
-            r2,
-            "b".to_owned(),
-        ));
+        with.with.push(listed("b", b, r2));
         let cascading = plan(vec![with]);
-        assert_ne!(one.digest(), cascading.digest());
+        assert_ne!(one.digest, cascading.digest);
         assert_eq!(cascading.count(), 2, "what goes with it is counted");
+        let mut rewriting = doomed("a", a, r1);
+        rewriting.rewrites.push(listed("b", b, r2));
+        let rewriting = plan(vec![rewriting]);
+        assert_ne!(one.digest, rewriting.digest);
+        assert_ne!(cascading.digest, rewriting.digest);
+        assert_eq!(rewriting.count(), 1, "what stays is no deletion");
+
+        let links = |target: &str| {
+            let stored = Menu {
+                links: vec![link("l", path(target), Vec::new())],
+                ..Menu::new(Identifier::new("main").expect("a name"), "Main")
+            };
+            let gone = BTreeSet::from(["l".to_owned()]);
+            let links = BTreeMap::from([("main".to_owned(), DoomedLinks { stored, gone })]);
+            PrunePlan::of(Vec::new(), links, None)
+                .expect("a plan")
+                .digest
+        };
+        assert_eq!(links("/a"), links("/a"));
+        assert_ne!(links("/a"), links("/b"), "a link is more than its key");
+    }
+
+    /// Forty-seventh review AN4: a deletion is held to what was listed for it as the run left it
+    /// — without what an earlier deletion removed, and at the revisions the run itself wrote;
+    /// a version in review is not one of those.
+    #[test]
+    fn a_deletion_is_held_to_its_list_as_the_run_left_it() {
+        let ids: Vec<Uuid> = (0..5).map(|_| Uuid::now_v7()).collect();
+        let (r1, r2) = (Uuid::now_v7(), Uuid::now_v7());
+        let mut item = doomed("a", ids[0], r1);
+        item.with = vec![listed("b", ids[1], r1), listed("c", ids[2], r1)];
+        item.with[1].latest = ids[4];
+        item.rewrites = vec![listed("d", ids[3], r1)];
+        let hold = item.hold(&Gone::default());
+        assert_eq!(
+            hold.removes,
+            BTreeMap::from([(ids[0], r1), (ids[1], r1), (ids[2], ids[4])])
+        );
+        assert_eq!(hold.rewrites, BTreeMap::from([(ids[3], r1)]));
+        let after = Gone {
+            removed: BTreeSet::from([ids[1]]),
+            rewritten: BTreeMap::from([(ids[0], r2), (ids[2], r2), (ids[3], r2)]),
+        };
+        let hold = item.hold(&after);
+        assert_eq!(
+            hold.removes,
+            BTreeMap::from([(ids[0], r2), (ids[2], ids[4])])
+        );
+        assert_eq!(hold.rewrites, BTreeMap::from([(ids[3], r2)]));
+    }
+
+    /// Forty-seventh review AN12: an export is refused as soon as its files pass what an import
+    /// reads, not once all of them are built; up to the bound they are kept.
+    #[test]
+    fn an_export_is_bounded_as_its_files_are_added() {
+        let mut files = Gathered::within(10);
+        files
+            .add("a".to_owned(), "12345".to_owned())
+            .expect("within");
+        files
+            .add("b".to_owned(), "12345".to_owned())
+            .expect("at the bound");
+        assert!(files.add("c".to_owned(), "1".to_owned()).is_err());
+        assert_eq!(files.files.len(), 2);
     }
 
     /// Files that name each other in a circle are refused; otherwise each comes after what it
@@ -2266,6 +2682,8 @@ mod tests {
                 .collect(),
             action: Action::Create,
             changes: Vec::new(),
+            left: Vec::new(),
+            source: String::new(),
         };
         let ordered =
             in_order(vec![item("a", &["b"]), item("b", &[]), item("c", &["a"])]).expect("ordered");

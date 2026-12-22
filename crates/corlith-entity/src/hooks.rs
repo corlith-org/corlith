@@ -61,9 +61,11 @@
 //! again at zero.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use corlith_core::{Error, HookBus, Identifier, Result};
 use serde_json::Value;
+use uuid::Uuid;
 
 /// How deeply entity operations may nest through hook handlers.
 pub const MAX_HOOK_DEPTH: u32 = 8;
@@ -336,7 +338,7 @@ pub(crate) async fn filter_veto(
 pub(crate) async fn notify(bus: &HookBus, names: &[String], payload: &Value) {
     for name in names {
         if bus.dispatch_checked(name, payload).await.is_err() {
-            LOST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            bus.note_lost();
             tracing::error!(
                 hook = %name,
                 id = %payload.get("id").unwrap_or(&serde_json::Value::Null),
@@ -346,36 +348,53 @@ pub(crate) async fn notify(bus: &HookBus, names: &[String], payload: &Value) {
     }
 }
 
-/// How many notifications this process has lost: dispatched on a closed bus, or cut short
-/// because the task saving was cancelled between its commit and its last notification.
-static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many after-commit notifications this process has lost (each is also logged as an
-/// error): what a handler would have done after the change was not done.
-pub fn lost_notifications() -> u64 {
-    LOST.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// The after-commit notifications of one committed change while they are sent: dropped before
-/// [`done`](Self::done) — the saving task was cancelled (a job's handler aborted, a request
-/// dropped) after its commit — it logs that they are lost and counts them (forty-fifth review
-/// AL11), as a closed bus's lost ones are.
+/// The after-commit notifications of one change, from the moment its commit is awaited until the
+/// last is sent. Dropped before [`done`](Self::done) — the task was cancelled (a job's handler
+/// aborted, a request dropped) while the commit was awaited or while the notifications were sent
+/// — it logs that they are lost and counts them on the bus ([`HookBus::lost`]; forty-fifth review
+/// AL11), as a closed bus's lost ones are. Made only by [`committing`], so no change is ever
+/// committed without it (forty-seventh review AN8).
+#[must_use]
 pub(crate) struct Notifying {
+    bus: Arc<HookBus>,
     what: &'static str,
-    id: String,
+    id: Uuid,
+    /// The commit was answered: the change is stored. Until then only the database knows.
+    committed: bool,
     done: bool,
 }
 
-impl Notifying {
-    pub(crate) fn new(what: &'static str, id: impl std::fmt::Display) -> Self {
-        Self {
-            what,
-            id: id.to_string(),
-            done: false,
+/// Await `commit`, the commit of a change (`what`) of entity `id`, under the guard of its
+/// notifications: created before the commit is awaited, so a task cancelled inside it — when the
+/// database may have stored the change already — leaves a trace too; a commit that failed has
+/// nothing to notify.
+pub(crate) async fn committing(
+    bus: &Arc<HookBus>,
+    what: &'static str,
+    id: Uuid,
+    commit: impl Future<Output = Result<()>>,
+) -> Result<Notifying> {
+    let mut notifying = Notifying {
+        bus: Arc::clone(bus),
+        what,
+        id,
+        committed: false,
+        done: false,
+    };
+    match commit.await {
+        Ok(()) => {
+            notifying.committed = true;
+            Ok(notifying)
+        }
+        Err(error) => {
+            notifying.done();
+            Err(error)
         }
     }
+}
 
-    /// Every notification was sent.
+impl Notifying {
+    /// Every notification was sent (or there is none to send).
     pub(crate) fn done(mut self) {
         self.done = true;
     }
@@ -383,12 +402,21 @@ impl Notifying {
 
 impl Drop for Notifying {
     fn drop(&mut self) {
-        if !self.done {
-            LOST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.done {
+            return;
+        }
+        self.bus.note_lost();
+        if self.committed {
             tracing::error!(
                 id = %self.id,
                 change = self.what,
                 "a change was committed but its task was cancelled before every after-commit notification was sent: the rest are lost"
+            );
+        } else {
+            tracing::error!(
+                id = %self.id,
+                change = self.what,
+                "a task was cancelled while its change was being committed: whether the change is stored is not known here, and if it is, its after-commit notifications are lost"
             );
         }
     }

@@ -76,12 +76,12 @@ pub(crate) async fn run(
     let Some(hooks) = hooks else {
         return Ok(());
     };
-    if hooks.is_closed() {
-        // A closed bus has dropped its handlers; that must not read as "nobody objects".
-        return Err(refused("the scanner is unavailable"));
-    }
-    if hooks.providers(HOOK_SCAN).is_empty() {
-        return Ok(());
+    // One reading of the bus (forty-seventh review AN1): a closed bus has dropped its handlers,
+    // and answers an error, never "nobody objects".
+    match hooks.idle([HOOK_SCAN]) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(_) => return Err(refused("the scanner is unavailable")),
     }
     let payload = json!({
         "sha256": subject.sha256,
@@ -127,5 +127,73 @@ fn verdict(reply: &Value) -> Result<()> {
                 .unwrap_or("infected"),
         )),
         _ => Err(refused("the scanner gave no verdict")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use corlith_core::handler_fn;
+
+    use super::*;
+
+    fn subject() -> ScanSubject<'static> {
+        ScanSubject {
+            path: Path::new("upload"),
+            mime: "text/plain",
+            size: 1,
+            sha256: "00",
+            filename: "a.txt",
+        }
+    }
+
+    /// Forty-seventh review AN1 (exploit): the scan asked whether the bus was closed, then
+    /// whether a handler was there; a bus closing between the two (on another thread: there is
+    /// no await between them) had no handler any more and the upload was accepted unseen. Here a
+    /// refusing handler is registered and the bus closes at any moment around the scan: whatever
+    /// the order, no scan ever accepts. The other direction: on an open bus without a handler the
+    /// scan accepts.
+    #[test]
+    fn a_bus_closing_around_a_scan_never_accepts() {
+        const ROUNDS: usize = 20_000;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let empty = HookBus::new();
+        runtime
+            .block_on(run(None, Some(&empty), &subject()))
+            .expect("no scanner, an open bus: accepted");
+        let buses: Arc<Vec<HookBus>> = Arc::new((0..ROUNDS).map(|_| HookBus::new()).collect());
+        for bus in buses.iter() {
+            bus.register(
+                HOOK_SCAN,
+                "scanner",
+                0,
+                handler_fn(|_| async { Ok(json!({ "verdict": "infected" })) }),
+            );
+        }
+        let together = Arc::new(Barrier::new(2));
+        let closer = {
+            let (buses, together) = (Arc::clone(&buses), Arc::clone(&together));
+            std::thread::spawn(move || {
+                for (round, bus) in buses.iter().enumerate() {
+                    together.wait();
+                    for _ in 0..round % 64 {
+                        std::hint::spin_loop();
+                    }
+                    bus.close();
+                }
+            })
+        };
+        let mut accepted = 0;
+        for bus in buses.iter() {
+            together.wait();
+            if runtime.block_on(run(None, Some(bus), &subject())).is_ok() {
+                accepted += 1;
+            }
+        }
+        closer.join().expect("the closing thread");
+        assert_eq!(accepted, 0, "uploads accepted that no scanner saw");
     }
 }

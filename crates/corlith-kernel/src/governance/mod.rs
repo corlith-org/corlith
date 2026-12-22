@@ -2766,6 +2766,13 @@ impl Governance {
         Arc::clone(&self.local).lock_owned().await
     }
 
+    /// Which gate this is, among those of the process's applications (tests of what waits for
+    /// it).
+    #[cfg(test)]
+    pub(crate) fn gate_id(&self) -> usize {
+        Arc::as_ptr(&self.local) as usize
+    }
+
     /// The gate for writing audit records of what is no authority change (twenty-fourth review
     /// Q2): serialised with every change, so the records stay one chain, but its release
     /// neither forgets cached authority decisions nor moves the decision epoch.

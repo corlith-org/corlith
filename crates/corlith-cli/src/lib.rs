@@ -270,10 +270,15 @@ pub enum AuditCommand {
     /// Carry a waiting content record that names an action this version does not know — left by
     /// a rollback, or written into the database by hand — into the audit log as an invalid
     /// record made by you, with what it said, and remove it: the content check then no longer
-    /// fails on it. `db check-paths` lists such records with their ids. Needs `--yes`.
+    /// fails on it. `db check-paths` lists such records with their ids. It shows what the record
+    /// says and, without `--yes`, does nothing more. A record younger than ten minutes is refused:
+    /// a newer release may still carry it.
     CarryUnknown {
         /// The waiting record's id.
         row: uuid::Uuid,
+        /// Carry a record too long to be carried whole, cut to its first bytes; the rest is lost.
+        #[arg(long)]
+        cut: bool,
         /// Confirm: the record is carried as invalid, and a newer release will not carry it.
         #[arg(long)]
         yes: bool,

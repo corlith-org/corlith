@@ -102,6 +102,36 @@ struct DeletePlan {
     detach: Vec<(Entity, BTreeSet<Identifier>)>,
 }
 
+/// What a deletion does ([`EntityService::deletion_effects`]).
+#[derive(Debug, Clone)]
+pub struct DeletionEffects {
+    /// What it removes: the entity first, then its translations and what `cascade` references
+    /// remove with it.
+    pub removes: Vec<Entity>,
+    /// What it rewrites: the entities a `set_null` reference is taken out of, each saved as a new
+    /// revision, as they are stored now.
+    pub rewrites: Vec<Entity>,
+}
+
+/// The set a deletion is held to ([`EntityService::delete_exactly`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeletionHold {
+    /// Every entity it removes, the one asked for among them: its latest version's revision.
+    pub removes: BTreeMap<Uuid, Uuid>,
+    /// Every entity it may rewrite: its current revision. (Fewer may be rewritten: a reference
+    /// already gone needs no rewriting.)
+    pub rewrites: BTreeMap<Uuid, Uuid>,
+}
+
+/// What a deletion is held to, compared under its locks.
+#[derive(Debug, Clone, Copy)]
+enum Held<'a> {
+    Nothing,
+    /// The entity's latest version.
+    Root(Uuid),
+    Set(&'a DeletionHold),
+}
+
 impl EntityService {
     /// The service over SQL storage on `db` that records nothing before its commits: tests only
     /// (`testing` feature; thirty-third review Z11). An application builds its storage with
@@ -198,14 +228,27 @@ impl EntityService {
         entity.apply(new.data);
         let prepared = self.prepare(entity, None, &subtype).await?;
 
-        self.write(|| async {
-            let mut tx = self.storage.begin().await?;
-            self.recheck(tx.as_mut(), &prepared, &subtype).await?;
-            tx.insert(&prepared.entity, &meta, &prepared.index).await?;
-            tx.commit().await
-        })
-        .await?;
+        let notifying = self
+            .write(|| async {
+                let mut tx = self.storage.begin().await?;
+                self.recheck(tx.as_mut(), &prepared, &subtype).await?;
+                // A new translation locks its original: a deletion of the original either sees
+                // the translation or is over before it, and the translation is then refused,
+                // never left without its original (forty-seventh review AN4).
+                if let Some(original) = prepared.entity.translation_of
+                    && tx.lock_targets(&[original]).await?.is_empty()
+                {
+                    return Err(Error::invalid(
+                        "translation_of",
+                        msg!("entity-translation-original-missing"),
+                    ));
+                }
+                tx.insert(&prepared.entity, &meta, &prepared.index).await?;
+                self.commit(tx, "save", prepared.entity.id).await
+            })
+            .await?;
         self.after_save(&prepared.entity, None, &meta, None).await;
+        notifying.done();
         Ok(prepared.entity)
     }
 
@@ -307,35 +350,39 @@ impl EntityService {
             entity.updated_at = now();
             let prepared = self.prepare(entity, Some(&base), &subtype).await?;
             let expected_pending = current.pending.as_ref().map(|pending| pending.revision_id);
-            self.write(|| async {
-                let mut tx = self.storage.begin().await?;
-                self.recheck(tx.as_mut(), &prepared, &subtype)
-                    .await
-                    .map_err(|error| match error {
-                        Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
-                        other => other,
-                    })?;
-                if !tx
-                    .insert_pending(
-                        &prepared.entity,
-                        current.revision_id,
-                        expected_pending,
-                        &meta,
-                        &prepared.index,
-                    )
-                    .await?
-                {
-                    return Err(stale(id));
-                }
-                tx.commit().await
-            })
-            .await?;
+            let notifying = self
+                .write(|| async {
+                    let mut tx = self.storage.begin().await?;
+                    self.recheck(tx.as_mut(), &prepared, &subtype)
+                        .await
+                        .map_err(|error| match error {
+                            Error::Validation(errors) if !errors.get("subtype").is_empty() => {
+                                stale(id)
+                            }
+                            other => other,
+                        })?;
+                    if !tx
+                        .insert_pending(
+                            &prepared.entity,
+                            current.revision_id,
+                            expected_pending,
+                            &meta,
+                            &prepared.index,
+                        )
+                        .await?
+                    {
+                        return Err(stale(id));
+                    }
+                    self.commit(tx, "save", id).await
+                })
+                .await?;
             let mut row = current;
             row.pending = Some(Pending {
                 revision_id: prepared.entity.revision_id,
                 stage: prepared.entity.stage.clone().unwrap_or_default(),
             });
             self.notify_pending(&row, &prepared.entity).await;
+            notifying.done();
             Ok(prepared.entity)
         })
         .await
@@ -345,10 +392,10 @@ impl EntityService {
     /// work in it and commits it — again when it loses a lock conflict (a deadlock, a
     /// serialization failure), a bounded number of times (thirty-third review Z5). The save's
     /// checks and hooks ran before it; nothing outside the transaction is repeated.
-    async fn write<F, Fut>(&self, transaction: F) -> Result<()>
+    async fn write<T, F, Fut>(&self, transaction: F) -> Result<T>
     where
         F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = Result<()>>,
+        Fut: std::future::Future<Output = Result<T>>,
     {
         corlith_db::retry_transient(self.storage.retries_transient(), transaction).await
     }
@@ -405,31 +452,35 @@ impl EntityService {
             entity.revision_id = new_revision_id();
             entity.updated_at = now();
             let prepared = self.prepare(entity, Some(&base), &subtype).await?;
-            self.write(|| async {
-                let mut tx = self.storage.begin().await?;
-                self.recheck(tx.as_mut(), &prepared, &subtype)
-                    .await
-                    .map_err(|error| match error {
-                        Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
-                        other => other,
-                    })?;
-                if !tx
-                    .promote(
-                        &prepared.entity,
-                        current.revision_id,
-                        expected_pending,
-                        &meta,
-                        &prepared.index,
-                    )
-                    .await?
-                {
-                    return Err(stale(id));
-                }
-                tx.commit().await
-            })
-            .await?;
+            let notifying = self
+                .write(|| async {
+                    let mut tx = self.storage.begin().await?;
+                    self.recheck(tx.as_mut(), &prepared, &subtype)
+                        .await
+                        .map_err(|error| match error {
+                            Error::Validation(errors) if !errors.get("subtype").is_empty() => {
+                                stale(id)
+                            }
+                            other => other,
+                        })?;
+                    if !tx
+                        .promote(
+                            &prepared.entity,
+                            current.revision_id,
+                            expected_pending,
+                            &meta,
+                            &prepared.index,
+                        )
+                        .await?
+                    {
+                        return Err(stale(id));
+                    }
+                    self.commit(tx, "save", id).await
+                })
+                .await?;
             self.after_save(&prepared.entity, Some(&current), &meta, None)
                 .await;
+            notifying.done();
             Ok(prepared.entity)
         })
         .await
@@ -536,33 +587,38 @@ impl EntityService {
                 let ready = self.prepare(entity, Some(&current), &subtype).await?;
                 prepared.push((current, ready, subtype));
             }
-            self.write(|| async {
-                let mut tx = self.storage.begin().await?;
-                for (current, ready, subtype) in &prepared {
-                    self.recheck(tx.as_mut(), ready, subtype).await.map_err(
-                        |error| match error {
-                            Error::Validation(errors) if !errors.get("subtype").is_empty() => {
-                                stale(current.id)
-                            }
-                            other => other,
-                        },
-                    )?;
-                    if !tx
-                        .update(&ready.entity, current.revision_id, &meta, &ready.index)
-                        .await?
-                    {
-                        return Err(stale(current.id));
+            let notifying = self
+                .write(|| async {
+                    let mut tx = self.storage.begin().await?;
+                    for (current, ready, subtype) in &prepared {
+                        self.recheck(tx.as_mut(), ready, subtype).await.map_err(
+                            |error| match error {
+                                Error::Validation(errors) if !errors.get("subtype").is_empty() => {
+                                    stale(current.id)
+                                }
+                                other => other,
+                            },
+                        )?;
+                        if !tx
+                            .update(&ready.entity, current.revision_id, &meta, &ready.index)
+                            .await?
+                        {
+                            return Err(stale(current.id));
+                        }
                     }
-                }
-                tx.commit().await
-            })
-            .await?;
+                    // One guard for them all, naming the first.
+                    let first = prepared.first().map(|(current, _, _)| current.id);
+                    self.commit(tx, "save of several", first.unwrap_or_default())
+                        .await
+                })
+                .await?;
             let mut saved = Vec::with_capacity(prepared.len());
             for (current, ready, _) in prepared {
                 self.after_save(&ready.entity, Some(&current), &meta, None)
                     .await;
                 saved.push(ready.entity);
             }
+            notifying.done();
             Ok(saved)
         })
         .await
@@ -600,26 +656,27 @@ impl EntityService {
         entity.updated_at = now();
         let prepared = self.prepare(entity, Some(&current), &subtype).await?;
 
-        self.write(|| async {
-            let mut tx = self.storage.begin().await?;
-            // The subtype existed when the save was prepared: gone now means it was renamed or
-            // deleted meanwhile, a concurrent change (as above).
-            self.recheck(tx.as_mut(), &prepared, &subtype)
-                .await
-                .map_err(|error| match error {
-                    Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
-                    other => other,
-                })?;
-            if !tx
-                .update(&prepared.entity, expected_revision, &meta, &prepared.index)
-                .await?
-            {
-                // Someone saved (or deleted) between our read and this write.
-                return Err(stale(id));
-            }
-            tx.commit().await
-        })
-        .await?;
+        let notifying = self
+            .write(|| async {
+                let mut tx = self.storage.begin().await?;
+                // The subtype existed when the save was prepared: gone now means it was renamed or
+                // deleted meanwhile, a concurrent change (as above).
+                self.recheck(tx.as_mut(), &prepared, &subtype)
+                    .await
+                    .map_err(|error| match error {
+                        Error::Validation(errors) if !errors.get("subtype").is_empty() => stale(id),
+                        other => other,
+                    })?;
+                if !tx
+                    .update(&prepared.entity, expected_revision, &meta, &prepared.index)
+                    .await?
+                {
+                    // Someone saved (or deleted) between our read and this write.
+                    return Err(stale(id));
+                }
+                self.commit(tx, "save", id).await
+            })
+            .await?;
         self.after_save(
             &prepared.entity,
             Some(&current),
@@ -627,6 +684,7 @@ impl EntityService {
             reverted_from.as_ref(),
         )
         .await;
+        notifying.done();
         Ok(prepared.entity)
     }
 
@@ -653,7 +711,9 @@ impl EntityService {
     /// this one). A cascade therefore cannot remove an entity its initiator's access hooks
     /// would refuse to delete: one veto refuses the whole delete.
     pub async fn delete_with_context(&self, id: Uuid, context: Value) -> Result<()> {
-        hooks::nested(self.delete_inner(id, context, None)).await
+        hooks::nested(self.delete_inner(id, context, Held::Nothing))
+            .await
+            .map(drop)
     }
 
     /// [`delete_with_context`](Self::delete_with_context) held to revision `expected` of the
@@ -661,10 +721,33 @@ impl EntityService {
     /// locked, so a save that lands after the caller read the entity is a conflict, never deleted
     /// unseen (forty-fourth review AK9).
     pub async fn delete_expecting(&self, id: Uuid, context: Value, expected: Uuid) -> Result<()> {
-        hooks::nested(self.delete_inner(id, context, Some(expected))).await
+        hooks::nested(self.delete_inner(id, context, Held::Root(expected)))
+            .await
+            .map(drop)
     }
 
-    async fn delete_inner(&self, id: Uuid, context: Value, expected: Option<Uuid>) -> Result<()> {
+    /// [`delete_with_context`](Self::delete_with_context) held to the whole set its caller read
+    /// ([`deletion_effects`](Self::deletion_effects)): it removes exactly the entities of
+    /// `held.removes`, each at the version named there, and rewrites none but those of
+    /// `held.rewrites`, each at the revision named there — compared inside the deletion's
+    /// transaction with the rows locked, any difference a conflict with nothing written
+    /// (forty-seventh review AN4). Answers the new revision of each entity it rewrote.
+    pub async fn delete_exactly(
+        &self,
+        id: Uuid,
+        context: Value,
+        held: &DeletionHold,
+    ) -> Result<BTreeMap<Uuid, Uuid>> {
+        hooks::nested(self.delete_inner(id, context, Held::Set(held))).await
+    }
+
+    /// The deletion behind them all: held to `held`, the new revision of each entity rewritten.
+    async fn delete_inner(
+        &self,
+        id: Uuid,
+        context: Value,
+        held: Held<'_>,
+    ) -> Result<BTreeMap<Uuid, Uuid>> {
         let root = self.load_raw(id).await?;
         let plan = self.plan_delete(root).await?;
         for entity in plan
@@ -721,10 +804,33 @@ impl EntityService {
         let Some(root) = locked.iter().find(|entity| entity.id == id) else {
             return Err(missing(id));
         };
-        if expected.is_some_and(|expected| expected != root.latest_revision_id()) {
-            return Err(stale(id));
+        match held {
+            Held::Nothing => {}
+            Held::Root(expected) => {
+                if expected != root.latest_revision_id() {
+                    return Err(stale(id));
+                }
+            }
+            Held::Set(held) => {
+                // The rows removed are locked; a rewritten one is written below only over the
+                // revision compared here.
+                let removes: BTreeMap<Uuid, Uuid> = locked
+                    .iter()
+                    .map(|entity| (entity.id, entity.latest_revision_id()))
+                    .collect();
+                let listed = plan.detach.iter().all(|(original, _)| {
+                    held.rewrites.get(&original.id) == Some(&original.revision_id)
+                });
+                if removes != held.removes || !listed {
+                    return Err(Error::conflict(format!(
+                        "what deleting entity {id} would remove or change is not what was \
+                         listed: something changed meanwhile"
+                    )));
+                }
+            }
         }
-        if locked.len() != ids.len() {
+        let translated = tx.translations_of(&ids).await?;
+        if locked.len() != ids.len() || translated.iter().any(|id| !deleting.contains(id)) {
             return Err(Error::conflict(format!(
                 "entities affected by deleting {id} changed meanwhile; try again"
             )));
@@ -762,9 +868,8 @@ impl EntityService {
             }
         }
         tx.delete(&ids).await?;
-        tx.commit().await?;
+        let notifying = self.commit(tx, "delete", id).await?;
 
-        let notifying = hooks::Notifying::new("delete", id);
         for (original, prepared, _) in &detached {
             self.after_save(&prepared.entity, Some(original), &meta, None)
                 .await;
@@ -781,15 +886,22 @@ impl EntityService {
             hooks::notify(&self.hooks, &names, &to_json(&entity)).await;
         }
         notifying.done();
-        Ok(())
+        Ok(detached
+            .iter()
+            .map(|(original, prepared, _)| (original.id, prepared.entity.revision_id))
+            .collect())
     }
 
-    /// What deleting entity `id` would remove, nothing changed: the entity as stored first, then
-    /// its translations and what `cascade` references remove with it, as
-    /// [`delete`](Self::delete) would find them now (refused past the cascade's bound).
-    pub async fn deletion_set(&self, id: Uuid) -> Result<Vec<Entity>> {
+    /// What deleting entity `id` would remove and change, nothing changed: as
+    /// [`delete`](Self::delete) would find it now (refused past the cascade's bound, and for a
+    /// reference that refuses the deletion).
+    pub async fn deletion_effects(&self, id: Uuid) -> Result<DeletionEffects> {
         let root = self.load_raw(id).await?;
-        Ok(self.plan_delete(root).await?.deletes)
+        let plan = self.plan_delete(root).await?;
+        Ok(DeletionEffects {
+            removes: plan.deletes,
+            rewrites: plan.detach.into_iter().map(|(entity, _)| entity).collect(),
+        })
     }
 
     /// Follow `cascade` references to the full set of entities to delete, then decide what
@@ -1675,7 +1787,19 @@ impl EntityService {
         errors.into_result()
     }
 
-    /// The after-commit notifications of a save.
+    /// Commit `tx`, which makes change `what` of entity `id`, under the guard of the change's
+    /// notifications ([`hooks::committing`]): the caller sends them, then says so. A plain
+    /// commit in this service is one that has nothing to notify.
+    async fn commit(
+        &self,
+        tx: Box<dyn EntityTransaction>,
+        what: &'static str,
+        id: Uuid,
+    ) -> Result<hooks::Notifying> {
+        hooks::committing(&self.hooks, what, id, tx.commit()).await
+    }
+
+    /// The after-commit notifications of a save, sent under the guard its commit gave.
     async fn after_save(
         &self,
         entity: &Entity,
@@ -1683,7 +1807,6 @@ impl EntityService {
         meta: &RevisionMeta,
         reverted_from: Option<&Revision>,
     ) {
-        let notifying = hooks::Notifying::new("save", entity.id);
         let (entity_type, subtype) = (&entity.entity_type, &entity.subtype);
         let plain = to_json(entity);
         match original {
@@ -1735,7 +1858,6 @@ impl EntityService {
             let names = EntityHook::RevisionReverted.scoped(entity_type, subtype);
             hooks::notify(&self.hooks, &names, &payload).await;
         }
-        notifying.done();
     }
 }
 
@@ -1947,6 +2069,21 @@ struct CheckedField {
     value: Option<Value>,
     problems: Vec<Text>,
     references: Vec<Reference>,
+}
+
+/// The problems of `value` as the value of field `definition`, as a save would find them: its
+/// shape, how many values it has, and each value by its field type. Whether a reference's target
+/// exists is not looked at: for a value naming something that is still to be made.
+pub fn value_problems(
+    definition: &crate::FieldDefinition,
+    value: &Value,
+    field_types: &FieldTypeRegistry,
+) -> Vec<Text> {
+    match field_types.get(definition.field_type.as_str()) {
+        Some(field_type) => check_field(definition, value.clone(), field_type.as_ref()).problems,
+        // A type nobody registered: the save's own check of the item says so.
+        None => Vec::new(),
+    }
 }
 
 fn check_field(

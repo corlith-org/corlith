@@ -160,7 +160,7 @@ Write every content item and term that has a stable key, and every menu's links,
 
 ## `corlith content import`
 
-Create or update the items, terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty); nothing is deleted or taken down and no key is changed. The operator's only; recorded when it starts and when it ends, naming every revision written.
+Create or update the items, terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty; a value the file does not give stays, and is named); nothing is deleted or taken down and no key is changed. Run it with --dry-run first; --expect with the digest it prints holds the run to it. The operator's only; recorded when it starts and when it ends, naming every revision written.
 
 | | |
 |---|---|
@@ -178,6 +178,8 @@ Create or update the items, terms and menu links a directory of content files na
 | Argument | |
 |---|---|
 | `DIR` (required) | The directory of content files to read (a link, or anything outside it, is refused). |
+| `--expect` | The digest the dry run printed: the run is refused, with nothing written, unless it would
+do exactly what the dry run listed — the same files, over the same versions. |
 
 ## `corlith content list`
 
@@ -207,7 +209,7 @@ A page of the items of a content type the caller may view, oldest change first (
 
 ## `corlith content prune`
 
-Delete the items and terms that have a key but no file in a directory of content files (with what deleting each removes too), and the menu links a menu's file does not have, among the types and menus its manifest lists; each deletion recorded in the audit log. Run it with --dry-run first: a real run needs --expect, the digest of the set the dry run listed. A type with no file at all is refused, and a menu without its file is left as it is. The operator's only. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Delete the items and terms that have a key but no file in a directory of content files (with what deleting each removes too; an item that only refers to one loses the reference, and is listed), and the menu links a menu's file does not have, among the types and menus its manifest lists; each deletion recorded in the audit log. Run it with --dry-run first: a real run needs --expect, the digest of the set the dry run listed. A type with no file at all is refused, and a menu without its file is left as it is. The operator's only. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
 
 | | |
 |---|---|
@@ -227,8 +229,8 @@ Delete the items and terms that have a key but no file in a directory of content
 | `DIR` (required) | The directory of content files to read (a link, or anything outside it, is refused). |
 | `--expect` | The digest the dry run printed: a real run is refused unless it would delete exactly the
 set the dry run listed — the same items, at the same revisions, with the same items
-removed with them, and the same links (so a changed or wrong directory deletes nothing
-unseen). |
+removed with them and the same items losing a reference, and the same links, stored as
+they were (so a changed or wrong directory deletes nothing unseen). |
 
 ## `corlith content publish`
 

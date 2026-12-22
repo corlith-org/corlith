@@ -398,6 +398,42 @@ fn changes_of(
     changes
 }
 
+/// Refuse what a save of `fields` — values naming items that are still to be made, each under a
+/// stand-in id — would meet once they are (forty-seventh review AN3): every field known and
+/// offered by the entry form for `stored` (a new item: `None`), within the caps, and a value of
+/// its field — its shape, how many values it takes. Whether the items exist is the one thing not
+/// asked; of what type each may be is the caller's to check.
+pub async fn coming(
+    ctx: &AppContext,
+    principal: &Principal,
+    subtype: &Subtype,
+    stored: Option<&Entity>,
+    fields: serde_json::Map<String, Value>,
+) -> Result<()> {
+    corlith_api::input::known_fields(subtype, &fields)?;
+    capped(&fields)?;
+    let named: Vec<String> = fields.keys().cloned().collect();
+    let offered = offered_fields(
+        ctx,
+        principal,
+        subtype,
+        stored,
+        named.iter(),
+        fields.clone(),
+    )
+    .await?;
+    let mut problems = ValidationErrors::new();
+    for name in &named {
+        let (Some(field), Some(value)) = (subtype.field(name), offered.get(name)) else {
+            continue;
+        };
+        for problem in corlith_entity::value_problems(field, value, ctx.subtypes.field_types()) {
+            problems.add(format!("fields.{name}"), problem);
+        }
+    }
+    problems.into_result()
+}
+
 /// A new item of `subtype` by the principal: allowed to create one, every field named known and
 /// offered to it by the entry form, every value within the caps and passing the save's checks.
 /// Created unpublished (in its stage set's starting stage for a staged type): publishing is a

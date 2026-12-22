@@ -265,6 +265,83 @@ async fn shutdown_lets_jobs_finish_then_hands_back_the_rest(db: Db) {
     assert_eq!(f.jobs.metrics().snapshot().released, 1);
 }
 
+/// Forty-seventh review AN7: a job released while its handler works without reaching an await is
+/// handed back only once that handler has stopped: when its row is first seen pending, the
+/// handler has said it stopped. The worker runs on threads of its own, so the row is read while
+/// the handler blocks one of them. The other direction: a handler that finishes its work in that
+/// time has succeeded, and its job is not run again.
+#[corlith_db::test]
+async fn a_released_job_is_handed_back_only_once_its_handler_has_stopped(db: Db) {
+    // The one that succeeds first: it leaves nothing for the second worker to run.
+    for finishes in [true, false] {
+        let f = fixture(db.clone()).await;
+        let (started, stopped) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (at_start, at_stop) = (Arc::clone(&started), Arc::clone(&stopped));
+        f.jobs
+            .register::<Stalled, _>(move |_job: Stalled, _ctx: JobContext| {
+                let (started, stopped) = (Arc::clone(&at_start), Arc::clone(&at_stop));
+                async move {
+                    started.store(true, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(700));
+                    stopped.store(true, Ordering::SeqCst);
+                    if !finishes {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                }
+            })
+            .expect("registers");
+        let id = f
+            .jobs
+            .enqueue(NewJob::new(&f.app, &Stalled).expect("serializes"))
+            .await
+            .expect("enqueue")
+            .id;
+        let threads = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let worker = {
+            let _on = threads.enter();
+            Worker::start(
+                f.jobs.clone(),
+                WorkerConfig {
+                    shutdown_grace: Duration::ZERO,
+                    ..config(vec![QueueConfig::new("default", 1)])
+                },
+            )
+            .expect("starts")
+        };
+        eventually("the handler to start", || {
+            let started = Arc::clone(&started);
+            async move { started.load(Ordering::SeqCst) }
+        })
+        .await;
+        let shutdown = threads.spawn(worker.shutdown());
+        let (after, had_stopped) = loop {
+            let info = f.jobs.get(id).await.expect("reads").expect("exists");
+            let had_stopped = stopped.load(Ordering::SeqCst);
+            if info.state != JobState::Running {
+                break (info, had_stopped);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let report = shutdown.await.expect("shut down");
+        threads.shutdown_background();
+        assert!(had_stopped, "handed back while its handler still ran");
+        let expected = if finishes {
+            (JobState::Succeeded, 1, 0)
+        } else {
+            (JobState::Pending, 0, 1)
+        };
+        assert_eq!((after.state, after.attempts, report.released), expected);
+    }
+}
+
 #[corlith_db::test]
 async fn cancelling_a_running_job_stops_it(db: Db) {
     let f = fixture(db).await;

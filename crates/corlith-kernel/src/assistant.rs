@@ -247,6 +247,15 @@ pub const DEFAULT_IMAGE: &str = "corlith-workspace:latest";
 const ORPHAN_MARGIN: Duration = Duration::from_secs(10);
 /// How long what runs in a container may take to stop when asked, before it is killed.
 const ORPHAN_KILL_AFTER: Duration = Duration::from_secs(5);
+/// The label naming the moment (seconds since 1970, by the clock of the machine that started it) after
+/// which a sandbox's container has no business running: set from outside, out of reach of anything
+/// in the container (forty-seventh review AN6).
+const DEADLINE_LABEL: &str = "org.corlith.sandbox.deadline";
+/// How long after [`Sandbox::timeout`] that moment is: once its starter and its own limit
+/// ([`ORPHAN_MARGIN`], [`ORPHAN_KILL_AFTER`]) have both had their time.
+pub const DEADLINE_MARGIN: Duration = Duration::from_secs(30);
+/// How long the look for such containers may hold up a build.
+const SWEEP_WAIT: Duration = Duration::from_secs(20);
 /// The unprivileged user of the build image.
 const SANDBOX_USER: &str = "10001:10001";
 
@@ -284,7 +293,9 @@ impl Sandbox {
     /// The script runs under `timeout`, the container's first process: whatever becomes of the
     /// process that started it, the container ends [`ORPHAN_MARGIN`] after the sandbox's limit
     /// (at the latest [`ORPHAN_KILL_AFTER`] later, for a script that ignores being asked), and
-    /// everything in it with it.
+    /// everything in it with it. That limit runs as the script's own user, and code that can trace
+    /// it can hold it; so the container also carries its deadline as a label ([`DEADLINE_LABEL`]),
+    /// and every later run first removes the containers past theirs.
     pub fn args_for(&self, image: &str, name: &str, crate_name: &str, script: &str) -> Vec<String> {
         let mut args: Vec<String> = [
             "run",
@@ -305,6 +316,13 @@ impl Sandbox {
             "no-new-privileges",
             "--log-driver",
             "none",
+            "--label",
+            &format!(
+                "{DEADLINE_LABEL}={}",
+                (std::time::SystemTime::now() + self.timeout + DEADLINE_MARGIN)
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs())
+            ),
             "--cpus",
             &self.cpus,
             "--memory",
@@ -374,6 +392,19 @@ impl Drop for KillOnDrop {
                 .spawn();
         }
     }
+}
+
+/// The containers of `listing` — lines of an id and its [`DEADLINE_LABEL`] — whose deadline is
+/// before `now`. A label that is no number is nobody's deadline: that container is left.
+fn past_deadline(listing: &str, now: u64) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let (id, deadline) = line.trim().split_once(' ')?;
+            let over = deadline.trim().parse::<u64>().ok()? < now;
+            (over && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| id.to_owned())
+        })
+        .collect()
 }
 
 /// The output of one container run.
@@ -1019,6 +1050,46 @@ impl CompileCheck {
         command
     }
 
+    /// Kill every container of a build sandbox, whoever started it, that is past its deadline:
+    /// its starter died and what runs in it holds its own limit (forty-seventh review AN6). A
+    /// failure is no failure of the build that follows: Docker missing is for that to report.
+    async fn remove_overdue(&self) {
+        let listing = self
+            .client()
+            .args([
+                "ps",
+                "--no-trunc",
+                "--filter",
+                &format!("label={DEADLINE_LABEL}"),
+                "--format",
+                &format!("{{{{.ID}}}} {{{{.Label \"{DEADLINE_LABEL}\"}}}}"),
+            ])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await;
+        let Ok(listing) = listing else {
+            return;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        for id in past_deadline(&String::from_utf8_lossy(&listing.stdout), now) {
+            let killed = self
+                .client()
+                .args(["kill", &id])
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output()
+                .await;
+            tracing::warn!(
+                container = %id,
+                killed = killed.is_ok_and(|output| output.status.success()),
+                "a build container was still running past its deadline"
+            );
+        }
+    }
+
     fn no_docker(&self, error: &std::io::Error) -> Error {
         Error::config(format!(
             "could not run {} (the build sandbox needs Docker): {error}",
@@ -1035,6 +1106,12 @@ impl CompileCheck {
         script: &str,
         input: Vec<u8>,
     ) -> Result<Run> {
+        if tokio::time::timeout(SWEEP_WAIT, self.remove_overdue())
+            .await
+            .is_err()
+        {
+            tracing::warn!("looking for build containers past their deadline took too long");
+        }
         let container = format!(
             "{}{}",
             self.sandbox.name_prefix,

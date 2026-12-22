@@ -230,6 +230,72 @@ async fn waiting_row_by(
     .expect("written");
 }
 
+/// Make waiting row `row` eleven minutes old.
+async fn age(db: &Db, row: Uuid) {
+    let at =
+        corlith_db::Timestamp::from_datetime(chrono::Utc::now() - chrono::TimeDelta::minutes(11))
+            .expect("a time");
+    db.execute(
+        &Query::update()
+            .table(corlith_kernel::revisions::RECORDS_TABLE)
+            .value("created_at", at)
+            .and_where(Expr::col("id").eq(row))
+            .to_owned(),
+    )
+    .await
+    .expect("aged");
+}
+
+/// Forty-seventh review AN10 (exploit): a waiting record of an unknown action was carried cut to
+/// its first 8 KiB, and removed, without a word: what lay beyond was gone. It is refused, nothing
+/// recorded or removed, unless the operator allows the cut, having been told of it; and no one but
+/// the operator is shown it.
+#[corlith_db::test]
+async fn an10_a_record_that_would_be_cut_is_carried_only_when_allowed(db: Db) {
+    let raw = db.clone();
+    let app = app(db).await;
+    let ctx = app.context();
+    let item = Uuid::now_v7();
+    let long = "x".repeat(9 * 1024);
+    waiting_row(
+        &raw,
+        "content.from_a_newer_release",
+        item,
+        json!({ "said": long }),
+        660,
+    )
+    .await;
+    let waiting = || async {
+        raw.fetch_all::<(Uuid,)>(
+            &Query::select()
+                .column("id")
+                .from(corlith_kernel::revisions::RECORDS_TABLE)
+                .and_where(Expr::col("item").eq(item))
+                .to_owned(),
+        )
+        .await
+        .expect("read")
+    };
+    let row = waiting().await[0].0;
+    let operator = Actor::testing_operator();
+    let hidden =
+        corlith_kernel::revisions::unknown_record(ctx, &Actor::testing_system(), row).await;
+    assert!(matches!(hidden, Err(Error::AccessDenied(_))), "{hidden:?}");
+    let shown = corlith_kernel::revisions::unknown_record(ctx, &operator, row)
+        .await
+        .expect("shown");
+    assert!(shown.stuck);
+    assert_eq!(shown.cut.len(), 1, "{:?}", shown.cut);
+    assert_eq!(shown.cut[0].0, "summary");
+    let refused = corlith_kernel::revisions::carry_unknown(ctx, &operator, row, false).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert_eq!(waiting().await.len(), 1, "it still waits");
+    corlith_kernel::revisions::carry_unknown(ctx, &operator, row, true)
+        .await
+        .expect("allowed to be cut");
+    assert!(waiting().await.is_empty());
+}
+
 /// AJ2 (exploit): one trim record of an item — which a writer to the database could insert as a
 /// waiting row, naming a hash of their choosing — switched off every anchor of the item for ever.
 /// A trim excuses only the revisions it cut, only for a type that trims (cards); an article's
@@ -453,12 +519,26 @@ async fn al10_the_operator_carries_a_stuck_unknown_record(db: Db) {
     };
     let before = invalid().await.len();
     let refused =
-        corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_system(), row).await;
+        corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_system(), row, false).await;
     assert!(
         matches!(refused, Err(Error::AccessDenied(_))),
         "{refused:?}"
     );
-    corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_operator(), row)
+    // Forty-seventh review AN10: a row written a moment ago may be a newer release's, about to be
+    // carried properly: refused while young, and said to be.
+    let shown = corlith_kernel::revisions::unknown_record(ctx, &Actor::testing_operator(), row)
+        .await
+        .expect("shown");
+    assert_eq!(
+        (shown.action.as_str(), shown.stuck, shown.cut.len()),
+        ("content.from_a_newer_release", false, 0)
+    );
+    let young =
+        corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_operator(), row, true).await;
+    assert!(matches!(young, Err(Error::Conflict(_))), "{young:?}");
+    assert_eq!(invalid().await.len(), before, "nothing recorded");
+    age(&raw, row).await;
+    corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_operator(), row, false)
         .await
         .expect("carried by the operator");
     let records = invalid().await;
@@ -468,7 +548,7 @@ async fn al10_the_operator_carries_a_stuck_unknown_record(db: Db) {
     assert_eq!(records[0].actor_kind, "operator", "{:?}", records[0]);
     assert!(!left("content.from_a_newer_release").await.contains(&row));
     let again =
-        corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_operator(), row).await;
+        corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_operator(), row, false).await;
     assert!(matches!(again, Err(Error::NotFound(_))), "{again:?}");
     let known_row = Uuid::now_v7();
     waiting_row(
@@ -481,7 +561,8 @@ async fn al10_the_operator_carries_a_stuck_unknown_record(db: Db) {
     .await;
     let known_id = left(governance::actions::CONTENT_DELETE.name()).await[0];
     let refused =
-        corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_operator(), known_id).await;
+        corlith_kernel::revisions::carry_unknown(ctx, &Actor::testing_operator(), known_id, false)
+            .await;
     assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
 }
 

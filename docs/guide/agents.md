@@ -409,7 +409,11 @@ a draft is built, resolved or run on your machine. The container has:
   input),
 - no host environment: only `PATH` and `CARGO_*` values the build sets itself,
 - no log output kept, and a wall-clock limit that kills it — kept inside the container too, so
-  one whose starting process was killed or crashed ends by itself seconds after the limit.
+  one whose starting process was killed or crashed ends by itself seconds after the limit. Code
+  that manages to hold that inner limit does not hold the container's deadline, a label set from
+  outside: the next `corlith ai build` or `ai qualify` on the machine removes any build container
+  past it. If a build was killed and none follows, `docker ps --filter
+  label=org.corlith.sandbox.deadline` lists what is left.
 
 The image is resolved to its id (`sha256:...`) and self-tested before its first build. Every
 container starts from that id, so a tag that moved to another image is refused. Pass

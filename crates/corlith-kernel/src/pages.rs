@@ -468,7 +468,11 @@ impl PageCache {
         }
         // Evaluated for every request, over whatever is registered now: a hook at any scope
         // for any entity type counts (the type-level `content` hooks alone were not enough).
-        let mut found = self.hooks.registrations_matching(is_read_hook);
+        // On a closed bus there is no telling who subscribed: not cached (forty-seventh review
+        // AN1).
+        let Ok(mut found) = self.hooks.registrations_matching(is_read_hook) else {
+            return Some("the application has stopped".to_owned());
+        };
         found.sort();
         found
             .into_iter()

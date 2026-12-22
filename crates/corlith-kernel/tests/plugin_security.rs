@@ -376,6 +376,46 @@ async fn a_closed_bus_denies_access_decisions(db: Db) {
     assert!(hooks.idle(["entity.access"]).is_err());
 }
 
+/// Forty-seventh review AN1 (exploit): on a closed bus "are there access hooks?" answered no
+/// (an anonymous search was then outside the hooked share), the page cache saw no subscriber
+/// that forbids caching, and a page's shared props came without what the handlers add. Unknown
+/// is yes, not cached, and an error. The other direction: while the application lives and nobody
+/// subscribed, there are none, the page is cacheable and the props are built.
+#[corlith_db::test]
+async fn a_closed_bus_never_answers_that_nobody_is_subscribed(db: Db) {
+    use corlith_http::inertia::SharedProps as _;
+    let app = app_with(db, |builder| builder).await;
+    let ctx = app.context();
+    let content = Identifier::new("content").expect("name");
+    let anonymous = ctx.access.principal_for(None).await.expect("a visitor");
+    let parts = || {
+        axum::http::Request::builder()
+            .uri("/")
+            .body(())
+            .expect("a request")
+            .into_parts()
+            .0
+    };
+    assert!(!ctx.entity_access.access_hooked(&content));
+    assert_eq!(ctx.pages.bypass_reason(&anonymous), None);
+    corlith_kernel::KernelSharedProps::new(ctx.clone())
+        .shared(&parts())
+        .await
+        .expect("props while the application lives");
+    let held = ctx.downgrade().upgrade().expect("the application lives");
+    drop(app);
+    assert!(held.hooks.is_closed());
+    assert!(held.entity_access.access_hooked(&content), "unknown: yes");
+    assert!(
+        held.pages.bypass_reason(&anonymous).is_some(),
+        "unknown: not cached"
+    );
+    let props = corlith_kernel::KernelSharedProps::new(held.clone())
+        .shared(&parts())
+        .await;
+    assert!(props.is_err(), "no page without its handlers: {props:?}");
+}
+
 /// A handler that closes `hooks` when it runs, answering as if nothing objected.
 fn closing(hooks: &Arc<corlith_core::hooks::HookBus>) -> Arc<dyn corlith_core::hooks::HookHandler> {
     let hooks = Arc::downgrade(hooks);

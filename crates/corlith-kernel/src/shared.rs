@@ -135,12 +135,13 @@ impl KernelSharedProps {
             language_prop(&self.ctx, parts).await?,
         );
         // Handlers only add props: they are not shown who the visitor is (`auth` is added
-        // after them, like every core key).
+        // after them, like every core key). A closed bus has lost them: an error, never a page
+        // without what they add (forty-seventh review AN1).
         let filtered = self
             .ctx
             .hooks
-            .filter(HOOK_PAGE_PROPS, Value::Object(core.clone()))
-            .await;
+            .filter_checked(HOOK_PAGE_PROPS, Value::Object(core.clone()))
+            .await?;
         core.insert("auth".to_owned(), auth_prop(&principal));
         let mut props = match filtered {
             Value::Object(props) => props,

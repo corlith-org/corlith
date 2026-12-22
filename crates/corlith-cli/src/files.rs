@@ -288,10 +288,47 @@ fn write_one(full: &Path, path: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// The layout's files below `root` that `keep` does not have (the stale ones an export removes),
-/// every directory of the layout checked for links on the way.
+/// How old a temporary file must be before an export takes it for one left by a crash: longer
+/// than any export writes one file, so another export at work beside this one keeps its own.
+const LEFT_BEHIND: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Whether the entry `path` (relative; its name `name`), last written at `meta`'s time, is a
+/// temporary file of [`write_one`] a crash left: `.<a file of the layout>.<32 hexadecimal
+/// digits>.tmp` beside that file's place, older than [`LEFT_BEHIND`]. It holds an item's text and
+/// nothing else would ever remove it (forty-seventh review AN14).
+fn left_behind(path: &str, name: &str, meta: &Metadata) -> bool {
+    let written_for = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .and_then(|name| name.rsplit_once('.'))
+        .filter(|(_, id)| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(|(file, _)| format!("{}{file}", path.strip_suffix(name).unwrap_or_default()));
+    written_for.is_some_and(|file| Place::of(&file).is_ok())
+        && meta
+            .modified()
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > LEFT_BEHIND)
+}
+
+/// The layout's files below `root` that `keep` does not have and the temporary files a crash left
+/// beside them (what an export removes last), every directory of the layout checked for links on
+/// the way.
 fn stale_files(root: &Path, keep: &BTreeMap<String, String>) -> Result<Vec<PathBuf>> {
     let mut stale = Vec::new();
+    // The manifest's own, at the top.
+    for entry in std::fs::read_dir(root).map_err(|error| storage(".", &error))? {
+        let entry = entry.map_err(|error| storage(".", &error))?;
+        let name = entry.file_name();
+        let meta = std::fs::symlink_metadata(entry.path()).map_err(|error| storage(".", &error))?;
+        if let Some(name) = name.to_str()
+            && !is_link(&meta)
+            && meta.is_file()
+            && left_behind(name, name, &meta)
+        {
+            stale.push(entry.path());
+        }
+    }
     for top in ["content", "term", "menu"] {
         let at = root.join(top);
         no_link(&at, top)?;
@@ -311,7 +348,10 @@ fn stale_files(root: &Path, keep: &BTreeMap<String, String>) -> Result<Vec<PathB
                 }
                 if meta.is_dir() && !hidden(&name) {
                     stack.push((entry.path(), path));
-                } else if meta.is_file() && Place::of(&path).is_ok() && !keep.contains_key(&path) {
+                } else if meta.is_file()
+                    && ((Place::of(&path).is_ok() && !keep.contains_key(&path))
+                        || left_behind(&path, &name, &meta))
+                {
                     stale.push(entry.path());
                 }
             }
@@ -411,6 +451,46 @@ mod tests {
                 .join("escape.md")
                 .exists()
         );
+    }
+
+    /// Forty-seventh review AN14: a temporary file a crash left — an item's text under a hidden
+    /// name no read shows and no export removed — goes with the next export, in every directory of
+    /// the layout and at the top. The other direction: one written just now (another export's), and
+    /// hidden files that only look like one, stay.
+    #[test]
+    fn a_temporary_file_left_by_a_crash_goes_with_the_next_export() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = "0123456789abcdef0123456789abcdef";
+        let left = [
+            format!(".{MANIFEST}.{id}.tmp"),
+            format!("content/article/.about.md.{id}.tmp"),
+            format!("menu/.main.yml.{id}.tmp"),
+        ];
+        let young = format!("content/article/.new.md.{id}.tmp");
+        let others = [
+            format!(".env.{id}.tmp"),
+            "content/article/.about.md.swp".to_owned(),
+            "content/article/.about.md.1.tmp".to_owned(),
+        ];
+        let old = std::time::SystemTime::now() - 2 * LEFT_BEHIND;
+        for path in left.iter().chain(&others).chain([&young]) {
+            tree(dir.path(), &[(path, "words")]);
+            if *path != young {
+                OpenOptions::new()
+                    .write(true)
+                    .open(dir.path().join(path))
+                    .and_then(|file| file.set_modified(old))
+                    .expect("aged");
+            }
+        }
+        let files = BTreeMap::from([(MANIFEST.to_owned(), "format: 1\n".to_owned())]);
+        write_tree(dir.path(), &files).expect("written");
+        for path in &left {
+            assert!(!dir.path().join(path).exists(), "{path} was left behind");
+        }
+        for path in others.iter().chain([&young]) {
+            assert!(dir.path().join(path).exists(), "{path} stays");
+        }
     }
 
     /// Forty-fifth review AL13: what lies beside the content at the top of the directory — a

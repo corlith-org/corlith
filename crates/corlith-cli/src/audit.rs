@@ -17,20 +17,21 @@ pub async fn run(
     operator: &OperatorKey,
 ) -> Result<()> {
     match command {
-        AuditCommand::CarryUnknown { row, yes } => {
+        AuditCommand::CarryUnknown { row, cut, yes } => {
+            let setup = env.setup().await?;
+            let operator = Actor::operator(operator);
+            let found =
+                corlith_kernel::revisions::unknown_record(setup.context(), &operator, row).await?;
+            for line in shown(&found) {
+                io.line(line)?;
+            }
             if !yes {
                 return Err(Error::invalid(
                     "yes",
-                    "the record is carried as invalid and removed: a newer release will not carry it. Add --yes to go ahead",
+                    "the record is carried as invalid and removed: a newer release will not carry it. Nothing was changed; add --yes to go ahead",
                 ));
             }
-            let setup = env.setup().await?;
-            corlith_kernel::revisions::carry_unknown(
-                setup.context(),
-                &Actor::operator(operator),
-                row,
-            )
-            .await?;
+            corlith_kernel::revisions::carry_unknown(setup.context(), &operator, row, cut).await?;
             io.line(format!(
                 "Record {row} was carried into the audit log as invalid, and removed."
             ))
@@ -77,6 +78,32 @@ pub async fn run(
             Ok(())
         }
     }
+}
+
+/// What the operator reads before a record is carried as invalid (forty-seventh review AN10): what
+/// it says, as JSON (whoever wrote the row chose the text: its control characters are escaped),
+/// and what would be lost.
+fn shown(found: &corlith_kernel::paths::UnknownRecord) -> Vec<String> {
+    let mut lines = vec![
+        format!(
+            "Record {}: action {}, item {}, written at {}{}.",
+            found.row,
+            serde_json::Value::from(found.action.as_str()),
+            found.item,
+            found.recorded_at.to_text(),
+            if found.stuck {
+                ""
+            } else {
+                " (less than ten minutes ago: not to be carried yet)"
+            }
+        ),
+        format!("It says it was made by {} (unverified).", found.by),
+        format!("It says: {} (unverified).", found.summary),
+    ];
+    lines.extend(found.cut.iter().map(|(part, bytes)| {
+        format!("Its `{part}` is {bytes} bytes long: carried cut, and only with --cut; the rest is lost.")
+    }));
+    lines
 }
 
 /// `audit verify --content`: every item's chain of revisions (`corlith_kernel::revisions`).
@@ -143,4 +170,37 @@ async fn verify_content(ctx: &corlith_kernel::AppContext, io: &mut Io<'_>) -> Re
             String::new()
         }
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Forty-seventh review AN10: before a record is carried as invalid the operator reads what
+    /// it says, whether it is old enough, and what would be lost; whoever wrote the row does not
+    /// write to the terminal.
+    #[test]
+    fn a_record_is_shown_before_it_is_carried() {
+        let mut found = corlith_kernel::paths::UnknownRecord {
+            row: uuid::Uuid::nil(),
+            action: "content.new\u{1b}[2J".to_owned(),
+            item: uuid::Uuid::nil(),
+            recorded_at: corlith_db::Timestamp::from_datetime(chrono::DateTime::UNIX_EPOCH)
+                .expect("a time"),
+            stuck: true,
+            by: serde_json::json!({ "kind": "account" }),
+            summary: serde_json::json!({ "said": "a\nb" }),
+            cut: Vec::new(),
+        };
+        let text = shown(&found).join("\n");
+        assert!(text.contains("1970-01-01") && text.contains("content.new"));
+        assert!(text.contains(r#"{"kind":"account"}"#), "{text}");
+        assert!(!text.contains('\u{1b}') && text.contains(r"a\nb"), "{text}");
+        assert!(!text.contains("not to be carried yet") && !text.contains("--cut"));
+        found.stuck = false;
+        found.cut = vec![("summary", 9000)];
+        let text = shown(&found).join("\n");
+        assert!(text.contains("not to be carried yet"), "{text}");
+        assert!(text.contains("`summary` is 9000 bytes") && text.contains("--cut"));
+    }
 }

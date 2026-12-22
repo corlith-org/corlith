@@ -525,6 +525,17 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     // The operator's carry of a stuck content record (forty-fifth review AL10): the operator
     // only, recorded; it changes no authority.
     ("kernel/revisions.rs", "carry_unknown", Exempt(AUDIT)),
+    ("kernel/revisions.rs", "unknown_record", Exempt(AUDIT)),
+    (
+        "kernel/paths/follow_ups.rs",
+        "unknown_record",
+        Exempt(AUDIT),
+    ),
+    (
+        "kernel/paths/follow_ups.rs",
+        "operator_carries",
+        Exempt(AUDIT),
+    ),
     ("kernel/paths/follow_ups.rs", "carry_unknown", Exempt(AUDIT)),
     (
         "kernel/paths/follow_ups.rs",
