@@ -4006,6 +4006,20 @@ impl PluginManager {
         plugin.invoker.hook(hook, payload, true).await
     }
 
+    /// Whether [`Self::handle_request`] would pass a request on, by its method, path and principal
+    /// alone: asked before its body is read.
+    pub fn admits(
+        &self,
+        id: &Identifier,
+        method: &str,
+        path: &str,
+        principal: &PluginPrincipal,
+    ) -> Result<()> {
+        let plugin = self.active_plugin(id)?;
+        let path = path.trim_start_matches('/');
+        admitted(&plugin.manifest, method, path, principal).map(drop)
+    }
+
     /// Route a request to one of the plugin's declared routes, enforcing the route's
     /// permission, filtering headers and validating any UI document returned (see
     /// [`crate::response`]).
@@ -4016,16 +4030,7 @@ impl PluginManager {
     ) -> Result<PluginResponse> {
         let plugin = self.active_plugin(id)?;
         let path = request.path.trim_start_matches('/');
-        let route = Method::parse(&request.method)
-            .and_then(|method| plugin.manifest.route(method, path))
-            .ok_or_else(|| Error::not_found("page"))?;
-        if !request.principal.permissions.contains(&route.permission) {
-            return Err(if request.principal.user_id.is_none() {
-                Error::Unauthenticated
-            } else {
-                Error::access_denied(format!("requires `{}`", route.permission))
-            });
-        }
+        let route = admitted(&plugin.manifest, &request.method, path, &request.principal)?;
         let principal = serde_json::to_string(&request.principal).map_err(Error::internal)?;
         let headers = request
             .headers
@@ -5418,6 +5423,26 @@ fn publisher_reason(change: &PublisherChange) -> String {
         change.current.as_deref().unwrap_or("unsigned"),
         change.previous.as_deref().unwrap_or("unsigned")
     )
+}
+
+/// The route of `manifest` that answers `method` on `path`, if `principal` may use it.
+fn admitted<'a>(
+    manifest: &'a Manifest,
+    method: &str,
+    path: &str,
+    principal: &PluginPrincipal,
+) -> Result<&'a Route> {
+    let route = Method::parse(method)
+        .and_then(|method| manifest.route(method, path))
+        .ok_or_else(|| Error::not_found("page"))?;
+    if principal.permissions.contains(&route.permission) {
+        return Ok(route);
+    }
+    Err(if principal.user_id.is_none() {
+        Error::Unauthenticated
+    } else {
+        Error::access_denied(format!("requires `{}`", route.permission))
+    })
 }
 
 /// Refuse a component whose interface version differs from its manifest's `api_version`.

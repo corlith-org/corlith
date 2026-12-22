@@ -34,9 +34,9 @@ use corlith_plugin::manifest::provider_for;
 use corlith_plugin::{
     Clock, DisableConfirmation, InstallDecision, InstallGate, InstallGateRef, InstallPolicy,
     InstallReview, InstalledPlugin, InstalledVersion, LedgerEntry, Limits, ManagerOptions, Package,
-    PluginAsset, PluginManager, PluginRequest, PluginResponse, PluginReview, PluginServices,
-    PluginState, PluginStateStore, PluginStatus, ReleaseAgePolicy, Runtime, Sbom, TrustAnchors,
-    UndatedRelease, Verification,
+    PluginAsset, PluginManager, PluginPrincipal, PluginRequest, PluginResponse, PluginReview,
+    PluginServices, PluginState, PluginStateStore, PluginStatus, ReleaseAgePolicy, Runtime, Sbom,
+    TrustAnchors, UndatedRelease, Verification,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -1467,6 +1467,18 @@ impl Plugins {
 
     pub async fn call_hook(&self, id: &Identifier, hook: &str, payload: Value) -> Result<Value> {
         self.manager().call_hook(id, hook, payload).await
+    }
+
+    /// Whether [`Self::handle_request`] would pass a request on: asked before its body is read.
+    pub async fn admits(
+        &self,
+        id: &Identifier,
+        method: &str,
+        path: &str,
+        principal: &PluginPrincipal,
+    ) -> Result<()> {
+        self.refresh_if_due().await;
+        self.manager().admits(id, method, path, principal)
     }
 
     /// Route a request to a plugin, after picking up any change made elsewhere.
