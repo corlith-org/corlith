@@ -237,6 +237,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
         ADMIN_FORMS,
     ),
     ("DELETE /admin/themes/preview", PREVIEWS),
+    ("POST /admin/account/card/files", OWN_ACCOUNT),
     ("POST /admin/account/security/recovery-codes", OWN_ACCOUNT),
     ("POST /admin/account/security/two-step", OWN_ACCOUNT),
     ("POST /admin/account/security/two-step/cancel", OWN_ACCOUNT),
