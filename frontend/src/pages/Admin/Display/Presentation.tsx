@@ -161,6 +161,8 @@ export default function DisplayPresentation({ subtype, document, built_in, prese
               >
                 {(control) => (
                   <JsonInput
+                    // Another one starts with empty settings, so the text starts anew as well.
+                    key={component.presenter}
                     {...control}
                     objectOnly
                     rows={2}

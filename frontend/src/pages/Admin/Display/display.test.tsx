@@ -167,6 +167,7 @@ describe("Admin/Display/EntryForm", () => {
     const body = within(screen.getByRole("group", { name: "Body" }));
     fireEvent.change(body.getByRole("textbox", { name: "Settings (JSON)" }), { target: { value: '{"rows": 3}' } });
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Edited with" }), "formatted_editor");
+    expect(body.getByRole("textbox", { name: "Settings (JSON)" })).toHaveValue("{}");
     await userEvent.type(body.getByRole("textbox", { name: "Help text" }), "Say it all");
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "details");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -214,6 +215,7 @@ describe("Admin/Display/Presentation sections and settings", () => {
     const body = within(screen.getByRole("group", { name: "Body" }));
     fireEvent.change(body.getByRole("textbox", { name: "Settings (JSON)" }), { target: { value: '{"length": 3}' } });
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Shown as" }), "code");
+    expect(body.getByRole("textbox", { name: "Settings (JSON)" })).toHaveValue("{}");
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "facts");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(visit(visits).data).toMatchObject({

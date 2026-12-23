@@ -143,6 +143,8 @@ export default function DisplayEntryForm({ subtype, document, built_in, inputs }
                 <Field id={`form-settings-${component.field}`} label={t("admin-display-settings")} description={hint(component.input)}>
                   {(control) => (
                     <JsonInput
+                      // Another one starts with empty settings, so the text starts anew as well.
+                      key={component.input}
                       {...control}
                       objectOnly
                       rows={2}
