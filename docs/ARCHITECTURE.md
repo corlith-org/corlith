@@ -3710,7 +3710,7 @@ per-database findings: [design/multi-database.md](design/multi-database.md).
   statements and runs them through `Db` / `Tx`; the workspace `clippy.toml` bans
   `sqlx::query*`, `sqlx::raw_sql`, `AssertSqlSafe` and custom expressions elsewhere, and a
   test checks every crate's sources. `Db` hides its pool (`Db::sqlx_pool` exists only for
-  sqlx-based libraries such as the session store).
+  sqlx-based libraries: today to create the session table).
 - **Shared transactions.** `Scope` is one open transaction that services built on a `Db`
   join (`UserService::on`, `RoleService::on`, `ConfigStore::on`, …): their own
   transactions become savepoints. Administration changes and subtype renames run this way,
@@ -3723,13 +3723,30 @@ per-database findings: [design/multi-database.md](design/multi-database.md).
   Slow work (argon2, compiling a trusted package, checking tokens) happens before the lock.
 
 - **Work cut off.** A job out of time, an instance stopping or a visitor going away drops a
-  future at an await, in the middle of a statement or a `BEGIN`. The connection goes back to
-  the pool all the same: PostgreSQL's and SQLite's drivers finish and roll back what was under
-  way. MySQL's (sqlx 0.9.1) does neither in two places, so the pool does it
-  (`Db::connect_mysql`): a connection given back that does not answer within five seconds is
-  closed and its place freed, and each connection is handed out after a `ROLLBACK`
-  (`crates/corlith-db/tests/cut_off.rs`). A transaction in which a statement was cut off is
-  given up, not gone on with.
+  future at an await, in the middle of a statement or a `BEGIN`. Every statement of
+  `corlith-db` marks its connection before it is sent and takes the mark back when it has ended
+  (`crates/corlith-db/src/progress.rs`), so a connection that still has the mark was cut off.
+  - *Transactions, on every database.* A `Tx` or `Scope` in which a statement was cut off
+    (savepoints and nested transactions included) is given up: every later statement and the
+    commit fail and say why, and all of it is rolled back. So a time limit around one statement
+    of a transaction ends the transaction. Giving up the wait for a scope that another statement
+    is using cuts nothing off.
+  - *MySQL and MariaDB.* The driver (sqlx 0.9.1) loses its place in what the server sends when it
+    is cut off while it prepares a statement or between a packet's header and its content (any
+    large row), and then takes content for protocol. No question put to such a connection has
+    an answer to be trusted, so it is closed at once and its place in the pool is free; each
+    closure is logged at level `info` ("closing a database connection instead of giving it
+    back"). The next use opens a new connection. A statement that was running goes on at the
+    server until it ends there, outside the pool's count.
+  - *PostgreSQL and SQLite.* The drivers keep their place, and finish or roll back what was
+    under way.
+  - *Second line, for a statement on the raw pool* (creating the session table, `db
+    harden`, the test helpers), which nothing marks: a MySQL connection given back that does
+    not answer within five seconds is closed, with a warning in the log, and each one is handed
+    out after a `ROLLBACK`, because the driver leaves a transaction open whose `BEGIN` was cut
+    off (`Db::connect_mysql`).
+
+  `crates/corlith-db/tests/cut_off.rs` cuts work off at every await, on every database.
 
 - Schema changes are written once in a database-neutral form and rendered per database.
 - Queries are built through one layer that knows each database's dialect. Field

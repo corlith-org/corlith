@@ -16,6 +16,10 @@
 //! later statements would then run in autocommit mode. When a savepoint cannot be
 //! released or rolled back to, the scope is *poisoned*: every later statement on its
 //! handles and [`Scope::commit`] fail, and the commit rolls back whatever is left.
+//!
+//! The same holds once a statement was cut off in it (its future dropped before it ended, as a
+//! caller's time limit does): it may or may not have taken effect, so the scope is given up
+//! whole: the connection itself refuses what follows ([`crate::progress`]). Giving up the wait for a statement's turn cuts nothing off.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -208,8 +212,8 @@ impl Guard<'_> {
         self.state
             .tx
             .as_mut()
-            .map(BaseTx::conn)
-            .ok_or_else(|| Error::storage(ENDED))
+            .ok_or_else(|| Error::storage(ENDED))?
+            .conn()
     }
 
     /// Run savepoint bookkeeping. A failure means the savepoints are gone — the backend

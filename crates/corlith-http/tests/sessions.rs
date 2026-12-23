@@ -4,6 +4,7 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -103,6 +104,108 @@ async fn sessions_persist_in_the_database(db: Db) {
         .expect("deleting twice is fine");
 
     cleanup.abort();
+}
+
+/// A new session never takes the place of one that has its id: it gets another, and says so.
+#[corlith_db::test]
+async fn a_new_session_leaves_one_with_its_id_alone(db: Db) {
+    let store = session::store_for(&db).await.expect("store");
+    let id = Id::default();
+    let record = |of: &str| Record {
+        id,
+        data: [("of".to_owned(), json!(of))].into(),
+        expiry_date: OffsetDateTime::now_utc() + TimeDuration::minutes(5),
+    };
+    let (mut first, mut second) = (record("first"), record("second"));
+    store.create(&mut first).await.expect("creates");
+    store.create(&mut second).await.expect("creates");
+    assert_eq!(first.id, id);
+    assert_ne!(second.id, id);
+    for kept in [&first, &second] {
+        let loaded = store.load(&kept.id).await.expect("loads").expect("there");
+        assert_eq!((loaded.id, &loaded.data), (kept.id, &kept.data));
+    }
+    assert_eq!(rows(&db).await, 2);
+}
+
+/// Sixty-first review BB1: a visitor who goes away while the session is read, made or written
+/// costs nobody a wait. On MySQL and MariaDB the connection is closed, which only the database
+/// layer can know to do: a statement on the raw pool would leave it to be asked.
+#[tokio::test]
+async fn a_session_statement_cut_off_gives_its_place_back_at_once() {
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    let database = corlith_db::testing::TestDatabase::create_sized(&url, 1)
+        .await
+        .expect("database");
+    let db = database.db();
+    let store = session::store_for(&db).await.expect("store");
+    let mysql = db.dialect() == corlith_db::Dialect::MySql;
+    let connection = || async {
+        if !mysql {
+            db.ping().await.expect("answers");
+            return 0;
+        }
+        let none = std::iter::empty::<corlith_db::sea_query::Value>();
+        let id = corlith_db::frag(db.dialect(), "CAST(CONNECTION_ID() AS SIGNED)", none);
+        let id = Query::select().expr(id.expect("sql")).to_owned();
+        let (id,): (i64,) = db.fetch_one(&id).await.expect("the connection's number");
+        id
+    };
+    let mut record = Record {
+        id: Id::default(),
+        data: [("text".to_owned(), json!("long ".repeat(5_000)))].into(),
+        expiry_date: OffsetDateTime::now_utc() + TimeDuration::minutes(5),
+    };
+    store.create(&mut record).await.expect("creates");
+    for what in ["load", "save", "create", "delete", "delete_expired"] {
+        for waits in 0.. {
+            assert!(waits < 100, "{what} never ends");
+            let before = connection().await;
+            // The connection is back at rest: the work waits for its own statements only.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut new = Record {
+                id: Id::default(),
+                ..record.clone()
+            };
+            let work = async {
+                match what {
+                    "load" => store.load(&record.id).await.map(drop),
+                    "save" => store.save(&record).await,
+                    "create" => store.create(&mut new).await,
+                    "delete" => store.delete(&Id::default()).await,
+                    _ => store.delete_expired().await,
+                }
+            };
+            let done = {
+                let mut work = std::pin::pin!(work);
+                let mut waited = 0;
+                std::future::poll_fn(|context| match work.as_mut().poll(context) {
+                    Poll::Ready(outcome) => Poll::Ready(Some(outcome)),
+                    Poll::Pending if waited == waits => Poll::Ready(None),
+                    Poll::Pending => {
+                        waited += 1;
+                        Poll::Pending
+                    }
+                })
+                .await
+            };
+            let after = tokio::time::timeout(Duration::from_secs(4), connection())
+                .await
+                .unwrap_or_else(|_| panic!("{what}, cut off at wait {waits}: its place is held"));
+            assert_eq!(
+                before == after,
+                done.is_some() || !mysql,
+                "{what}, cut off at wait {waits}: {before}, then {after}"
+            );
+            if let Some(outcome) = done {
+                outcome.unwrap_or_else(|error| panic!("{what}: {error}"));
+                break;
+            }
+        }
+    }
+    let loaded = store.load(&record.id).await.expect("loads").expect("there");
+    assert_eq!(loaded.data, record.data);
+    database.drop_database().await.expect("dropped");
 }
 
 /// Third review T11: the session table holds a digest of each session id, never the

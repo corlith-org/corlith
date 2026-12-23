@@ -28,6 +28,7 @@ use crate::backend::{Backend, Dialect};
 use crate::db::Kind;
 use crate::error::register_unique;
 use crate::exec::Conn;
+use crate::progress::Progress;
 use crate::schema::{self, Column, Migration, Plan, Planned, Step, Table, Type};
 use crate::timestamp::Timestamp;
 use crate::{Db, DbResultExt};
@@ -93,7 +94,12 @@ impl Db {
                     .execute(&mut *tx)
                     .await
                     .storage()?;
-                let applied = run(&mut Conn::Postgres(&mut tx), backend, &plan).await?;
+                let applied = run(
+                    &mut Conn::Postgres(&mut tx, &mut Progress::default()),
+                    backend,
+                    &plan,
+                )
+                .await?;
                 tx.commit().await.storage()?;
                 Ok(applied)
             }
@@ -102,7 +108,7 @@ impl Db {
                 let crate::db::TxInner::Base(base) = &mut tx.inner else {
                     return Err(Error::internal("a pool transaction is never nested"));
                 };
-                let applied = run(&mut base.conn(), backend, &plan).await?;
+                let applied = run(&mut base.conn()?, backend, &plan).await?;
                 tx.commit().await?;
                 Ok(applied)
             }
@@ -118,7 +124,12 @@ impl Db {
                 if locked != Some(1) {
                     return Err(Error::storage("timed out waiting for the migration lock"));
                 }
-                let outcome = run(&mut Conn::MySql(&mut conn), backend, &plan).await;
+                let outcome = run(
+                    &mut Conn::MySql(&mut conn, &mut Progress::default()),
+                    backend,
+                    &plan,
+                )
+                .await;
                 // Closing the session also releases the lock; releasing first is explicit.
                 let _ = sqlx::query(MYSQL_UNLOCK).execute(&mut conn).await;
                 let _ = conn.close().await;

@@ -174,3 +174,57 @@ The six upstream numbers in the ROADMAP item exist, are open, and are about what
 - Whether content can be made that defeats the check in BB2.
 - Load: the cost was measured with one caller, and pool starvation under BB1 was reasoned from the single-connection runs, not produced with many visitors.
 - The delegated pass for answer 5 classified a number of timer sites from their surrounding lines without opening each.
+
+---
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means written and tested by the author, awaiting independent verification
+(`docs/AGENTS.md` rule 11). Each finding was checked first; all six are right. BB1 was seen again:
+of 10 and 11 cuts in a read of three texts of 150 kB, three on each server held the pool's one
+connection for five seconds.
+
+The rule of BB2 is what was built: every statement of `corlith-db` marks its connection before it is
+first polled and takes the mark back when it has ended (`crates/corlith-db/src/progress.rs`).
+Nothing has to run when a future is dropped, so no cut goes unnoticed. sqlx's pool hooks cannot
+read such a mark (they are given the bare connection, without anything to tell it by), so the
+connection is closed by the handle that is dropped with it, `MySqlConn`, which takes the place of
+sqlx's `Transaction` on MySQL and MariaDB.
+
+| Finding | Status | What was done | Tests |
+| --- | --- | --- | --- |
+| BB1 | Fix written | On MySQL and MariaDB a connection on which a statement was cut off is closed at once, on the pool, in a `Tx`, a `Scope`, a `BEGIN`, `COMMIT`, `ROLLBACK` or savepoint: 56 ms at most in all runs until the next statement was answered on a new connection, where it was up to 5.0 s. The session store's statements run through `Db`; on the raw pool, where nothing marks them, only its table is created. Each closure is logged at `info`. The comments, ARCHITECTURE and ROADMAP name both places where the driver loses its place | `cut_off.rs` `work_cut_off_at_any_await_gives_its_connection_back` (the server's connection number differs after every cut, and no cut costs five seconds), `corlith-http` `sessions.rs` `a_session_statement_cut_off_gives_its_place_back_at_once` |
+| BB2 | Fix written | As BB1: such a connection is not asked. The check on return with its five seconds stays for the raw pool (creating the session table, `db harden`, test helpers), and ROADMAP says that it is no proof | as BB1; its `RawPool` case fails without the check |
+| BB3 | Fix written | Added: long rows, all and the first only; statements that fail when prepared and when run, also inside a `Scope`; a statement prepared before; `COMMIT`, `ROLLBACK` and savepoints cut, with what others then see; bounded lock waits; `close` straight after a cut; locks after a drop. The whole file takes 2 to 13 s | `cut_off.rs` |
+| BB4 | Fix written | A `Tx` or `Scope` in which a statement was cut off, also in a savepoint or its bookkeeping, refuses every later statement and the commit ("the transaction is given up and nothing of it is kept: a statement was cut off") and is rolled back, on all four databases. Before, the statement after the cut and the commit succeeded on all four | `cut_off.rs` `a_transaction_with_a_statement_cut_off_is_given_up`, `a_scope_whose_savepoint_was_cut_off_is_given_up`, `a_statement_given_up_before_its_turn_harms_no_scope` |
+| BB5 | Accepted, documented | The second question is the driver's and has no switch; ours is what bounds the wait. ROADMAP | none |
+| BB6 | Fixed by BB1, but for the raw pool (ROADMAP) | A connection whose prepare was cut off is closed, and its prepared statements with it | as BB1 |
+
+One older test had to change with the rule: `connection.rs`
+`a_bounded_transaction_cancelled_mid_statement_leaves_no_bound` asked for the same server session
+after a cut. It now asks for that on PostgreSQL and for another session on MySQL and MariaDB. What it
+showed there, that the pool sets the lock wait back as it hands a session out again, is shown by
+`a_bound_on_lock_waits_ends_with_its_transaction` (removed below).
+
+Guards removed one at a time, and what failed (MariaDB unless said):
+
+| Removed | Failed |
+| --- | --- |
+| closing a marked connection | `work_cut_off_at_any_await…`, `a_transaction_left_open_lets_go_of_its_locks` (MySQL too) |
+| setting the mark | PostgreSQL and SQLite: `a_transaction_with_a_statement…`, `a_scope_whose_savepoint…`, the unit test of `progress.rs`; MariaDB: the run did not end and was stopped |
+| refusing a statement after a cut | `a_transaction_with_a_statement…`, the unit test (PostgreSQL and SQLite too) |
+| refusing the commit after a cut | PostgreSQL and SQLite: both BB4 tests. On MariaDB nothing fails, because `COMMIT` is there a statement like any other and refused as one |
+| dropping instead of `ROLLBACK` after a cut | `a_transaction_left_open…`; nothing on PostgreSQL, whose driver recovers |
+| `ROLLBACK` of a dropped transaction | `a_transaction_left_open…` |
+| treating a failed connection as marked | the unit test |
+| setting the lock wait back as a connection is handed out | `connection.rs` `a_bound_on_lock_waits_ends_with_its_transaction` |
+| `ROLLBACK` as a connection is handed out | `what_follows_a_transaction_cut_off_as_it_begins_is_committed` (raw pool; MySQL too) |
+| the check as a connection comes back | `work_cut_off_at_any_await…` (raw pool; MySQL too) |
+| reading sessions through `Db` | `a_session_statement_cut_off_gives_its_place_back_at_once` |
+
+Cost, the old and the new code run in turn, twice on each server, one caller on a busy machine: a
+statement on the pool 1.5 to 2.9 ms before and 1.5 to 3.3 ms after, a transaction of one statement
+2.2 to 4.5 ms before and 2.2 to 5.7 ms after: no difference that stands out from the noise. The next
+statement after a cut, on average: 3 to 4 ms before where the connection recovered, 4 to 5 ms after, for the new
+connection. After a cut in a statement that runs for 3 s: 2.8 s before, about 10 ms after, while
+that statement goes on at the server outside the pool's count (ROADMAP).

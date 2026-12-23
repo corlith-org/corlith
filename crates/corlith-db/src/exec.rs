@@ -18,6 +18,7 @@ use corlith_core::{Error, Result};
 
 use crate::backend::Dialect;
 use crate::db::{Kind, SqlxPool, TxInner};
+use crate::progress::{MySqlConn, Progress};
 use crate::timestamp::Timestamp;
 use crate::{Db, DbResultExt, Tx};
 
@@ -99,41 +100,54 @@ fn bind_values(values: SqlxValues, dialect: Dialect) -> Result<SqlxValues> {
     Ok(SqlxValues(sea_query::Values(values)))
 }
 
-/// One connection of any backend: a pooled connection or an open transaction.
+/// One connection of any backend, or an open transaction, and what became of the last statement
+/// on it.
 pub(crate) enum Conn<'c> {
-    Postgres(&'c mut PgConnection),
-    MySql(&'c mut MySqlConnection),
-    Sqlite(&'c mut SqliteConnection),
+    Postgres(&'c mut PgConnection, &'c mut Progress),
+    MySql(&'c mut MySqlConnection, &'c mut Progress),
+    Sqlite(&'c mut SqliteConnection, &'c mut Progress),
 }
 
 /// Run one body per backend with `$exec` bound to that backend's executor: `&Pool` for a
-/// pool, `&mut Connection` for a connection or transaction.
+/// pool, `&mut Connection` for a connection or transaction. The body runs to its end or leaves
+/// its mark ([`Progress`]), on everything but the pools of PostgreSQL and SQLite, whose drivers
+/// recover on their own and where no later statement depends on this one.
 macro_rules! per_backend {
     ($target:expr, $exec:ident => $body:expr) => {
         match $target {
             Target::Pool(SqlxPool::Postgres(pool)) => {
                 let $exec = pool;
-                $body
+                $body.storage()
             }
             Target::Pool(SqlxPool::MySql(pool)) => {
-                let $exec = pool;
-                $body
+                let mut held = MySqlConn::acquire(pool).await?;
+                let (conn, progress) = held.parts()?;
+                progress.begins()?;
+                let $exec = conn;
+                let outcome = $body;
+                progress.ended(outcome)
             }
             Target::Pool(SqlxPool::Sqlite(pool)) => {
                 let $exec = pool;
-                $body
+                $body.storage()
             }
-            Target::Conn(Conn::Postgres(conn)) => {
+            Target::Conn(Conn::Postgres(conn, progress)) => {
+                progress.begins()?;
                 let $exec = &mut **conn;
-                $body
+                let outcome = $body;
+                progress.ended(outcome)
             }
-            Target::Conn(Conn::MySql(conn)) => {
+            Target::Conn(Conn::MySql(conn, progress)) => {
+                progress.begins()?;
                 let $exec = &mut **conn;
-                $body
+                let outcome = $body;
+                progress.ended(outcome)
             }
-            Target::Conn(Conn::Sqlite(conn)) => {
+            Target::Conn(Conn::Sqlite(conn, progress)) => {
+                progress.begins()?;
                 let $exec = &mut **conn;
-                $body
+                let outcome = $body;
+                progress.ended(outcome)
             }
         }
     };
@@ -178,9 +192,9 @@ enum Target<'a, 'c> {
 impl Target<'_, '_> {
     fn dialect(&self) -> Dialect {
         match self {
-            Self::Pool(SqlxPool::Postgres(_)) | Self::Conn(Conn::Postgres(_)) => Dialect::Postgres,
-            Self::Pool(SqlxPool::MySql(_)) | Self::Conn(Conn::MySql(_)) => Dialect::MySql,
-            Self::Pool(SqlxPool::Sqlite(_)) | Self::Conn(Conn::Sqlite(_)) => Dialect::Sqlite,
+            Self::Pool(SqlxPool::Postgres(_)) | Self::Conn(Conn::Postgres(..)) => Dialect::Postgres,
+            Self::Pool(SqlxPool::MySql(_)) | Self::Conn(Conn::MySql(..)) => Dialect::MySql,
+            Self::Pool(SqlxPool::Sqlite(_)) | Self::Conn(Conn::Sqlite(..)) => Dialect::Sqlite,
         }
     }
 
@@ -191,25 +205,23 @@ impl Target<'_, '_> {
             .execute(exec)
             .await
             .map(|done| done.rows_affected()))
-        .storage()
     }
 
     async fn fetch_all<T: FromAnyRow>(self, statement: &impl Statement) -> Result<Vec<T>> {
         tally();
         let (sql, values) = build(statement, self.dialect())?;
-        per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_all(exec).await).storage()
+        per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_all(exec).await)
     }
 
     async fn fetch_optional<T: FromAnyRow>(self, statement: &impl Statement) -> Result<Option<T>> {
         tally();
         let (sql, values) = build(statement, self.dialect())?;
         per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_optional(exec).await)
-            .storage()
     }
 
     async fn run_sql(self, sql: SqlStr) -> Result<()> {
         tally();
-        per_backend!(self, exec => sqlx::raw_sql(sql).execute(exec).await.map(drop)).storage()
+        per_backend!(self, exec => sqlx::raw_sql(sql).execute(exec).await.map(drop))
     }
 
     /// Whether a table of this name exists in the current database / schema.
@@ -229,8 +241,7 @@ impl Target<'_, '_> {
         let found: Option<(i32,)> = per_backend!(self, exec => sqlx::query_as(sql)
             .bind(name)
             .fetch_optional(exec)
-            .await)
-        .storage()?;
+            .await)?;
         Ok(found.is_some())
     }
 }
@@ -267,7 +278,7 @@ macro_rules! on_tx {
     ($tx:expr, $target:ident => $call:expr) => {
         match &mut $tx.inner {
             TxInner::Base(base) => {
-                let mut conn = base.conn();
+                let mut conn = base.conn()?;
                 let $target = Target::Conn(&mut conn);
                 $call
             }

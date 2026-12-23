@@ -522,11 +522,12 @@ async fn a_bound_on_lock_waits_ends_with_its_transaction() {
 
 /// Twenty-eighth review, missing test 6: a bounded transaction whose task is aborted while its
 /// statement waits for a row lock another connection holds (cancelled mid-statement) leaves no
-/// bound on the pooled connection: the next use of the pool's one connection — the same server
-/// session, checked — once the lock is let go, reads the server's default (MySQL/MariaDB: the
-/// pool's reset as it hands the connection out, which this test fails without; PostgreSQL: the
-/// abandoned transaction's rollback, which undoes `SET LOCAL` and a plain `SET` alike, so there
-/// the test shows the outcome, not which of the two the code uses).
+/// bound for the next use of the pool. On MySQL and MariaDB the session it was set in is closed
+/// and another takes its place (sixty-first review BB1; that the pool's reset ends the bound of a
+/// session it does hand out again is shown by `a_bound_on_lock_waits_ends_with_its_transaction`).
+/// On PostgreSQL it is the same server session, checked, and the abandoned transaction's rollback
+/// undoes `SET LOCAL` and a plain `SET` alike, so there the test shows the outcome, not which of
+/// the two the code uses.
 #[tokio::test]
 async fn a_bounded_transaction_cancelled_mid_statement_leaves_no_bound() {
     let url = corlith_db::testing::test_database_url().expect("a test database URL");
@@ -590,10 +591,9 @@ async fn a_bounded_transaction_cancelled_mid_statement_leaves_no_bound() {
     waiting.abort();
     assert!(waiting.await.is_err_and(|error| error.is_cancelled()));
     holder.rollback().await.expect("let go");
-    // The pool's one connection is handed out again — the same server session, not a new one
-    // (thirtieth review: so what is checked below is the reset as the connection is handed out
-    // on MySQL and MariaDB, and the rollback of the abandoned transaction on PostgreSQL; with
-    // MySQL's reset removed this fails).
+    // On PostgreSQL the pool's one connection is handed out again — the same server session, not a
+    // new one (thirtieth review: so what is checked below is the rollback of the abandoned
+    // transaction). On MySQL and MariaDB it must not be.
     let (after,): (i64,) = tokio::time::timeout(
         Duration::from_secs(20),
         db.fetch_one(&session_id(db.dialect())),
@@ -601,7 +601,11 @@ async fn a_bounded_transaction_cancelled_mid_statement_leaves_no_bound() {
     .await
     .expect("the pool's connection came back")
     .expect("id");
-    assert_eq!(after, bounded_on, "the cancelled session was not reused");
+    assert_eq!(
+        after == bounded_on,
+        db.dialect() == Dialect::Postgres,
+        "the cancelled session was {bounded_on}, the next is {after}"
+    );
     let next = tokio::time::timeout(Duration::from_secs(20), lock_wait_setting(&db))
         .await
         .expect("the pool's connection came back");

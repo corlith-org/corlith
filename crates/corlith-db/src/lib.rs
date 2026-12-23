@@ -31,6 +31,7 @@ mod exec;
 mod guard;
 pub mod json;
 mod migrator;
+mod progress;
 mod roles;
 pub mod schema;
 mod scope;

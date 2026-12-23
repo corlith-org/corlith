@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use corlith_core::settings::DatabaseSettings;
 use corlith_core::{Error, Result};
-use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, Postgres};
 use sqlx::sqlite::{
     Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
@@ -14,6 +14,7 @@ use sqlx::{Connection, Executor, Transaction};
 use crate::DbResultExt;
 use crate::backend::{self, Backend, Dialect, MySqlFlavor, Scheme};
 use crate::exec::Conn;
+use crate::progress::{MySqlConn, Progress};
 use crate::scope::{Nested, Shared};
 
 /// How long a SQLite connection waits for the write lock before failing with `SQLITE_BUSY`.
@@ -56,8 +57,9 @@ pub(crate) enum Kind {
     Scoped(Arc<Shared>),
 }
 
-/// The underlying sqlx pool, for third-party libraries built on sqlx (the session store).
-/// Application code never runs SQL through it: statements go through [`Db`].
+/// The underlying sqlx pool, for third-party libraries built on sqlx (creating the session
+/// table). Application code never runs SQL through it: statements go through [`Db`], which on
+/// MySQL and MariaDB alone knows when one was cut off.
 #[derive(Debug, Clone, Copy)]
 pub enum SqlxPool<'a> {
     Postgres(&'a PgPool),
@@ -78,6 +80,10 @@ impl DbWatch {
 }
 
 /// An open transaction on any backend. Dropping it without [`Tx::commit`] rolls it back.
+///
+/// A statement in it that is cut off (its future dropped before it ended, as a time limit on it
+/// does) ends the transaction: every later statement and [`Tx::commit`] fail, and all of it is
+/// rolled back.
 #[derive(Debug)]
 pub struct Tx {
     pub(crate) inner: TxInner,
@@ -94,12 +100,9 @@ pub(crate) enum TxInner {
 /// A real database transaction.
 #[derive(Debug)]
 pub(crate) enum BaseTx {
-    Postgres(Transaction<'static, Postgres>),
-    MySql {
-        tx: Transaction<'static, MySql>,
-        flavor: MySqlFlavor,
-    },
-    Sqlite(Transaction<'static, Sqlite>),
+    Postgres(Transaction<'static, Postgres>, Progress),
+    MySql { tx: MySqlConn, flavor: MySqlFlavor },
+    Sqlite(Transaction<'static, Sqlite>, Progress),
 }
 
 /// Sets a MySQL/MariaDB session's lock wait back to the server's default: run on every
@@ -109,20 +112,24 @@ pub(crate) enum BaseTx {
 const MYSQL_LOCK_WAIT_DEFAULT: &str = "SET SESSION innodb_lock_wait_timeout = DEFAULT";
 
 /// Run on every MySQL/MariaDB connection as the pool hands it out: [`MYSQL_LOCK_WAIT_DEFAULT`],
-/// after ending a transaction its last user left open. sqlx (0.9.1) sends no `ROLLBACK` for a
-/// transaction cut off while its `BEGIN` was under way (a visitor who went away, a job out of
-/// time): without this the next user's statements would run inside it, succeed, and never be
-/// committed. Outside a transaction `ROLLBACK` does nothing. PostgreSQL and SQLite are rolled
-/// back by their drivers.
+/// after ending a transaction its last user left open. This crate's own transactions never leave
+/// one ([`MySqlConn`]); a library's on the raw pool ([`Db::sqlx_pool`]) can: sqlx (0.9.1) sends no
+/// `ROLLBACK` for a transaction cut off while its `BEGIN` was under way, and without this the next
+/// user's statements would run inside it, succeed, and never be committed. Outside a transaction
+/// `ROLLBACK` does nothing. PostgreSQL and SQLite are rolled back by their drivers.
 const MYSQL_HAND_OUT: &str = "ROLLBACK; SET SESSION innodb_lock_wait_timeout = DEFAULT";
 
-/// How long a MySQL/MariaDB connection given back to the pool may take to answer before it is
-/// closed and its place in the pool freed. sqlx (0.9.1) does not note that an answer is due
-/// while a statement is being prepared: work cut off there leaves a connection that waits for
-/// an answer which never comes, and sqlx itself sets no limit to that wait, so the place would be
-/// lost until the server closes the connection (`wait_timeout`, eight hours by default). A
-/// connection still busy with a statement that was cut off is kept if it ends within this time.
-const MYSQL_RETURN_LIMIT: Duration = Duration::from_secs(5);
+/// How long a MySQL/MariaDB connection given back to the pool may take to answer (and to roll back
+/// a transaction that was dropped) before it is closed and its place in the pool freed.
+///
+/// This is the second line. A connection on which a statement of this crate was cut off is closed
+/// at once, without being asked ([`MySqlConn`]). What is left for this limit is a statement cut
+/// off on the raw pool ([`Db::sqlx_pool`]), which nothing here sees, and a server that stopped
+/// answering: sqlx (0.9.1) sets no limit of its own, so the place would be lost until the server
+/// closes the connection (`wait_timeout`, eight hours by default). It is not a proof: after a cut
+/// in the middle of a row the driver takes content for protocol, and the check relies on that
+/// failing (sixty-first review BB2).
+pub(crate) const MYSQL_RETURN_LIMIT: Duration = Duration::from_secs(5);
 
 /// Run once on every new MySQL/MariaDB connection. sqlx's own connect-time `SET` already
 /// covers `NAMES utf8mb4 COLLATE utf8mb4_bin` and `time_zone='+00:00'` (set explicitly in
@@ -317,12 +324,18 @@ impl Db {
     /// handle this is a savepoint in the scope's transaction.
     pub async fn begin(&self) -> Result<Tx> {
         let inner = match &self.kind {
-            Kind::Postgres(pool) => TxInner::Base(BaseTx::Postgres(pool.begin().await.storage()?)),
+            Kind::Postgres(pool) => TxInner::Base(BaseTx::Postgres(
+                pool.begin().await.storage()?,
+                Progress::default(),
+            )),
             Kind::MySql { pool, flavor } => TxInner::Base(BaseTx::MySql {
-                tx: pool.begin().await.storage()?,
+                tx: MySqlConn::begin(pool).await?,
                 flavor: *flavor,
             }),
-            Kind::Sqlite(pool) => TxInner::Base(BaseTx::Sqlite(pool.begin().await.storage()?)),
+            Kind::Sqlite(pool) => TxInner::Base(BaseTx::Sqlite(
+                pool.begin().await.storage()?,
+                Progress::default(),
+            )),
             Kind::Scoped(shared) => TxInner::Nested(Nested::begin(shared).await?),
         };
         Ok(Tx {
@@ -339,6 +352,7 @@ impl Db {
             Kind::Sqlite(pool) => Ok(Tx {
                 inner: TxInner::Base(BaseTx::Sqlite(
                     pool.begin_with("BEGIN IMMEDIATE").await.storage()?,
+                    Progress::default(),
                 )),
                 guard: self.guard.clone(),
             }),
@@ -364,7 +378,7 @@ impl Db {
             match pool.begin_with("BEGIN IMMEDIATE").await {
                 Ok(tx) => {
                     return Ok(Tx {
-                        inner: TxInner::Base(BaseTx::Sqlite(tx)),
+                        inner: TxInner::Base(BaseTx::Sqlite(tx, Progress::default())),
                         guard: self.guard.clone(),
                     });
                 }
@@ -420,7 +434,7 @@ impl PoolConfig {
 impl BaseTx {
     pub(crate) fn backend(&self) -> Backend {
         match self {
-            Self::Postgres(_) => Backend::Postgres,
+            Self::Postgres(..) => Backend::Postgres,
             Self::MySql {
                 flavor: MySqlFlavor::MySql,
                 ..
@@ -429,26 +443,41 @@ impl BaseTx {
                 flavor: MySqlFlavor::MariaDb,
                 ..
             } => Backend::MariaDb,
-            Self::Sqlite(_) => Backend::Sqlite,
+            Self::Sqlite(..) => Backend::Sqlite,
         }
     }
 
+    /// Fails once a statement in this transaction did not run to its end: nothing more runs in it.
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Postgres(_, progress) | Self::Sqlite(_, progress) => progress,
+            Self::MySql { tx, .. } => tx.progress(),
+        }
+        .check()
+    }
+
+    /// Commit; a transaction with a statement that did not run to its end is dropped instead,
+    /// which rolls it back, and the reason returned.
     pub(crate) async fn commit(self) -> Result<()> {
+        self.check()?;
         match self {
-            Self::Postgres(tx) => tx.commit().await,
+            Self::Postgres(tx, _) => tx.commit().await.storage(),
             Self::MySql { tx, .. } => tx.commit().await,
-            Self::Sqlite(tx) => tx.commit().await,
+            Self::Sqlite(tx, _) => tx.commit().await.storage(),
         }
-        .storage()
     }
 
+    /// Roll back. After a statement that did not run to its end dropping the transaction does it,
+    /// and is not waited for: the server may still be busy with that statement.
     pub(crate) async fn rollback(self) -> Result<()> {
-        match self {
-            Self::Postgres(tx) => tx.rollback().await,
-            Self::MySql { tx, .. } => tx.rollback().await,
-            Self::Sqlite(tx) => tx.rollback().await,
+        if self.check().is_err() {
+            return Ok(());
         }
-        .storage()
+        match self {
+            Self::Postgres(tx, _) => tx.rollback().await.storage(),
+            Self::MySql { tx, .. } => tx.rollback().await,
+            Self::Sqlite(tx, _) => tx.rollback().await.storage(),
+        }
     }
 
     /// Bound every later lock wait of this transaction by `limit`, or (`None`) set it back to
@@ -456,10 +485,10 @@ impl BaseTx {
     pub(crate) async fn bound(&mut self, limit: Option<Duration>) -> Result<()> {
         let sql = match (&*self, limit) {
             // Transaction-local: it ends with the transaction.
-            (Self::Postgres(_), Some(limit)) => {
+            (Self::Postgres(..), Some(limit)) => {
                 format!("SET LOCAL lock_timeout = '{}ms'", limit.as_millis().max(1))
             }
-            (Self::Postgres(_), None) => "SET LOCAL lock_timeout = DEFAULT".to_owned(),
+            (Self::Postgres(..), None) => "SET LOCAL lock_timeout = DEFAULT".to_owned(),
             // The session's: set back as the pool hands the connection out again.
             (Self::MySql { .. }, Some(limit)) => format!(
                 "SET SESSION innodb_lock_wait_timeout = {}",
@@ -467,17 +496,20 @@ impl BaseTx {
             ),
             (Self::MySql { .. }, None) => MYSQL_LOCK_WAIT_DEFAULT.to_owned(),
             // A writer waits for SQLite's one write lock up to the busy timeout.
-            (Self::Sqlite(_), _) => return Ok(()),
+            (Self::Sqlite(..), _) => return Ok(()),
         };
-        self.conn().run_rendered(sql).await
+        self.conn()?.run_rendered(sql).await
     }
 
-    pub(crate) fn conn(&mut self) -> Conn<'_> {
-        match self {
-            Self::Postgres(tx) => Conn::Postgres(tx),
-            Self::MySql { tx, .. } => Conn::MySql(tx),
-            Self::Sqlite(tx) => Conn::Sqlite(tx),
-        }
+    pub(crate) fn conn(&mut self) -> Result<Conn<'_>> {
+        Ok(match self {
+            Self::Postgres(tx, progress) => Conn::Postgres(tx, progress),
+            Self::MySql { tx, .. } => {
+                let (conn, progress) = tx.parts()?;
+                Conn::MySql(conn, progress)
+            }
+            Self::Sqlite(tx, progress) => Conn::Sqlite(tx, progress),
+        })
     }
 }
 
@@ -604,8 +636,7 @@ async fn answers(conn: &mut MySqlConnection) -> std::result::Result<bool, sqlx::
         Ok(outcome) => outcome.map(|()| true),
         Err(_) => Err(sqlx::Error::Io(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "a connection given back did not answer in time, probably because its last \
-             statement was cut off; it is closed",
+            "a connection given back did not answer in time, and is closed",
         ))),
     }
 }

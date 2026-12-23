@@ -303,8 +303,8 @@ JSON paths and field values:
   outside the db crate needs a root `clippy.toml` and can only land in step 9, once no
   other crate calls sqlx directly.
 
-**Sessions.** A session store enum over `PostgresStore`, `MySqlStore` and `SqliteStore`, with the
-store's own migration run at startup.
+**Sessions.** One session store that runs its statements through `Db`, in the table that
+`PostgresStore`, `MySqlStore` or `SqliteStore` creates with its own migration at startup.
 
 ### 3.2 Migrations
 

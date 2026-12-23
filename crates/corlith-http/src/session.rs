@@ -21,7 +21,7 @@ use tower_sessions::cookie::time;
 use tower_sessions::session::{Id, Record};
 use tower_sessions::session_store::{self, ExpiredDeletion};
 use tower_sessions::{Expiry, SessionManagerLayer, SessionStore};
-pub use tower_sessions_sqlx_store::{MySqlStore, PostgresStore, SqliteStore};
+use tower_sessions_sqlx_store::{MySqlStore, PostgresStore, SqliteStore};
 use uuid::Uuid;
 
 use crate::error::HttpError;
@@ -138,16 +138,21 @@ pub fn layer<Store: SessionStore + Clone>(
 /// The session table on MySQL / MariaDB (SQLite's store uses the same name by default).
 pub const SESSION_TABLE: &str = "tower_sessions";
 
-/// A session store in the application's database, whichever backend it is: the
-/// `tower-sessions-sqlx-store` store for that backend. Build it with [`store_for`].
-#[derive(Debug, Clone)]
-pub enum DbSessionStore {
-    /// `tower_sessions.session` (a schema of its own).
-    Postgres(PostgresStore, Db),
-    /// `<current database>.tower_sessions`.
-    MySql(MySqlStore, Db),
-    /// `tower_sessions`.
-    Sqlite(SqliteStore, Db),
+/// A session store in the application's database, whichever backend it is, in the table of the
+/// `tower-sessions-sqlx-store` store for that backend: `tower_sessions.session` on Postgres (a
+/// schema of its own), [`SESSION_TABLE`] elsewhere. Build it with [`store_for`].
+///
+/// Every statement goes through [`Db`], none through the libraries' stores and the raw pool: a
+/// session is read for almost every request, so it is what a visitor who goes away cuts off
+/// most, and on MySQL and MariaDB only [`Db`] knows of a statement that was cut off
+/// (sixty-first review BB1).
+#[derive(Clone)]
+pub struct DbSessionStore(Db);
+
+impl std::fmt::Debug for DbSessionStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} session store", self.0.dialect())
+    }
 }
 
 /// The session store for `db`, with its table created if missing (idempotent).
@@ -166,21 +171,22 @@ pub async fn store_for_role(db: &Db, owner: Option<&Db>) -> Result<DbSessionStor
     if let Some(owner) = owner {
         Box::pin(store_for_role(owner, None)).await?;
     }
-    let migrate = owner.is_none();
-    let schema = |error: String| Error::storage(format!("session schema: {error}"));
-    let migrated =
-        |error: corlith_db::sqlx::Error| Error::storage(format!("session schema: {error}"));
     let pool = db.sqlx_pool().ok_or_else(|| {
         Error::internal("sessions need the database pool, not a transaction's handle")
     })?;
-    Ok(match pool {
-        SqlxPool::Postgres(pool) => {
-            let store = PostgresStore::new(pool.clone());
-            if migrate {
-                store.migrate().await.map_err(migrated)?;
-            }
-            DbSessionStore::Postgres(store, db.clone())
-        }
+    if owner.is_none() {
+        create_table(pool).await?;
+    }
+    Ok(DbSessionStore(db.clone()))
+}
+
+/// Create the session table if it is missing, as the libraries' stores define it.
+async fn create_table(pool: SqlxPool<'_>) -> Result<()> {
+    let schema = |error: String| Error::storage(format!("session schema: {error}"));
+    let migrated =
+        |error: corlith_db::sqlx::Error| Error::storage(format!("session schema: {error}"));
+    match pool {
+        SqlxPool::Postgres(pool) => PostgresStore::new(pool.clone()).migrate().await,
         SqlxPool::MySql(pool) => {
             let database = pool
                 .connect_options()
@@ -189,26 +195,23 @@ pub async fn store_for_role(db: &Db, owner: Option<&Db>) -> Result<DbSessionStor
                 .ok_or_else(|| {
                     Error::config("the MySQL database URL must name a database for sessions")
                 })?;
-            let store = MySqlStore::new(pool.clone())
+            MySqlStore::new(pool.clone())
                 .with_schema_name(database)
                 .map_err(schema)?
                 .with_table_name(SESSION_TABLE)
-                .map_err(schema)?;
-            if migrate {
-                store.migrate().await.map_err(migrated)?;
-            }
-            DbSessionStore::MySql(store, db.clone())
+                .map_err(schema)?
+                .migrate()
+                .await
         }
         SqlxPool::Sqlite(pool) => {
-            let store = SqliteStore::new(pool.clone())
+            SqliteStore::new(pool.clone())
                 .with_table_name(SESSION_TABLE)
-                .map_err(schema)?;
-            if migrate {
-                store.migrate().await.map_err(migrated)?;
-            }
-            DbSessionStore::Sqlite(store, db.clone())
+                .map_err(schema)?
+                .migrate()
+                .await
         }
-    })
+    }
+    .map_err(migrated)
 }
 
 /// The key a session is stored under: a SHA-256 digest of its id (truncated to the id's
@@ -251,28 +254,19 @@ fn expiry_value(at: time::OffsetDateTime) -> session_store::Result<sea_query::Va
         .ok_or_else(|| session_store::Error::Encode("the session's end is out of range".to_owned()))
 }
 
+/// `record` as the column `data` holds it.
+fn encoded(record: &Record) -> session_store::Result<Vec<u8>> {
+    rmp_serde::to_vec(record).map_err(|error| session_store::Error::Encode(error.to_string()))
+}
+
 fn backend_error(error: Error) -> session_store::Error {
     session_store::Error::Backend(error.to_string())
 }
 
 impl DbSessionStore {
-    fn db(&self) -> &Db {
-        match self {
-            Self::Postgres(_, db) | Self::MySql(_, db) | Self::Sqlite(_, db) => db,
-        }
-    }
-
-    async fn create_stored(&self, record: &mut Record) -> session_store::Result<()> {
-        match self {
-            Self::Postgres(store, _) => store.create(record).await,
-            Self::MySql(store, _) => store.create(record).await,
-            Self::Sqlite(store, _) => store.create(record).await,
-        }
-    }
-
     /// Delete the row under `key`; whether there was one.
     async fn delete_stored(&self, key: &Id) -> session_store::Result<bool> {
-        let db = self.db();
+        let Self(db) = self;
         let statement = Query::delete()
             .from_table(table(db))
             .and_where(Expr::col("id").eq(key.to_string()))
@@ -288,29 +282,37 @@ impl DbSessionStore {
 #[async_trait]
 impl SessionStore for DbSessionStore {
     async fn create(&self, record: &mut Record) -> session_store::Result<()> {
+        let Self(db) = self;
         loop {
-            let mut stored = at_rest(record);
-            let key = stored.id;
-            self.create_stored(&mut stored).await?;
-            if stored.id == key {
-                note(true);
-                return Ok(());
+            let stored = at_rest(record);
+            let statement = Query::insert()
+                .into_table(table(db))
+                .columns(["id", "data", "expiry_date"])
+                .values([
+                    stored.id.to_string().into(),
+                    encoded(&stored)?.into(),
+                    expiry_value(stored.expiry_date)?.into(),
+                ])
+                .map_err(|error| session_store::Error::Backend(error.to_string()))?
+                .to_owned();
+            match db.execute(&statement).await {
+                Ok(_) => {
+                    note(true);
+                    return Ok(());
+                }
+                // The key, the table's only constraint, is taken: another session has this id.
+                Err(Error::Conflict(_)) => record.id = Id::default(),
+                Err(error) => return Err(backend_error(error)),
             }
-            // The digest collided and the store chose another key, which no id maps to:
-            // drop that row and try a fresh id.
-            self.delete_stored(&stored.id).await?;
-            record.id = Id::default();
         }
     }
 
     async fn save(&self, record: &Record) -> session_store::Result<()> {
         let stored = at_rest(record);
-        let db = self.db();
-        let data = rmp_serde::to_vec(&stored)
-            .map_err(|error| session_store::Error::Encode(error.to_string()))?;
+        let Self(db) = self;
         let statement = Query::update()
             .table(table(db))
-            .value("data", data)
+            .value("data", encoded(&stored)?)
             .value("expiry_date", expiry_value(stored.expiry_date)?)
             .and_where(Expr::col("id").eq(stored.id.to_string()))
             .to_owned();
@@ -322,13 +324,20 @@ impl SessionStore for DbSessionStore {
     }
 
     async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
-        let key = stored_id(id);
-        let loaded = match self {
-            Self::Postgres(store, _) => store.load(&key).await,
-            Self::MySql(store, _) => store.load(&key).await,
-            Self::Sqlite(store, _) => store.load(&key).await,
-        }?;
-        Ok(loaded.map(|record| Record { id: *id, ..record }))
+        let Self(db) = self;
+        let statement = Query::select()
+            .column("data")
+            .from(table(db))
+            .and_where(Expr::col("id").eq(stored_id(id).to_string()))
+            .and_where(Expr::col("expiry_date").gt(expiry_value(time::OffsetDateTime::now_utc())?))
+            .to_owned();
+        let row: Option<(Vec<u8>,)> = db.fetch_optional(&statement).await.map_err(backend_error)?;
+        row.map(|(data,)| {
+            let stored: Record = rmp_serde::from_slice(&data)
+                .map_err(|error| session_store::Error::Decode(error.to_string()))?;
+            Ok(Record { id: *id, ..stored })
+        })
+        .transpose()
     }
 
     async fn delete(&self, id: &Id) -> session_store::Result<()> {
@@ -341,11 +350,13 @@ impl SessionStore for DbSessionStore {
 #[async_trait]
 impl ExpiredDeletion for DbSessionStore {
     async fn delete_expired(&self) -> session_store::Result<()> {
-        match self {
-            Self::Postgres(store, _) => store.delete_expired().await,
-            Self::MySql(store, _) => store.delete_expired().await,
-            Self::Sqlite(store, _) => store.delete_expired().await,
-        }
+        let Self(db) = self;
+        let statement = Query::delete()
+            .from_table(table(db))
+            .and_where(Expr::col("expiry_date").lt(expiry_value(time::OffsetDateTime::now_utc())?))
+            .to_owned();
+        db.execute(&statement).await.map_err(backend_error)?;
+        Ok(())
     }
 }
 
