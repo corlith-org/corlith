@@ -242,14 +242,25 @@ async fn administrators_revoke_a_publisher_key_and_its_plugins_keep_denying(db: 
 
     let mut client = login(&app, "root").await;
     let listed = common::plugins(&mut client).await;
-    let keys = listed.props["publisher_keys"]
-        .as_array()
-        .expect("keys")
-        .clone();
-    assert_eq!(keys.len(), 1, "{keys:?}");
-    assert_eq!(keys[0]["key"], json!(public));
-    assert_eq!(keys[0]["trusted"], json!(true));
-    assert_eq!(keys[0]["revoked"], Value::Null);
+    // The site's own key, beside the one of Corlith's own plugins that comes with every site.
+    let key_of = |keys: &Value| -> Value {
+        let keys = keys.as_array().expect("keys").clone();
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert_eq!(
+            keys.iter().filter(|k| k["official"] == json!(true)).count(),
+            1
+        );
+        let own: Vec<_> = keys
+            .into_iter()
+            .filter(|k| k["key"] == json!(public))
+            .collect();
+        assert_eq!(own.len(), 1, "{own:?}");
+        own[0].clone()
+    };
+    let own = key_of(&listed.props["publisher_keys"]);
+    assert_eq!(own["official"], json!(false));
+    assert_eq!(own["trusted"], json!(true));
+    assert_eq!(own["revoked"], Value::Null);
 
     // A plugin administrator who is not an administrator cannot revoke.
     let mut pam = login(&app, "pam").await;
@@ -325,7 +336,7 @@ async fn administrators_revoke_a_publisher_key_and_its_plugins_keep_denying(db: 
     );
     let listed = common::plugins(&mut client).await;
     assert_eq!(
-        listed.props["publisher_keys"][0]["revoked"],
+        key_of(&listed.props["publisher_keys"])["revoked"],
         json!("key compromised")
     );
     // Audited through the gate.

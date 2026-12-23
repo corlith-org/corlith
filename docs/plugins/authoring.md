@@ -1789,6 +1789,18 @@ version instead of replacing it. The running version keeps working until the upd
 approved (`plugin approve`) or discarded (`plugin reject`); `install` then prints the
 update's review.
 
+### `corlith plugin search [WORDS]... [--look]`, `corlith plugin outdated [--look]`, `corlith plugin update <ID>`
+
+What Plugins > Browse does in the admin. `search` lists the plugins of the site's catalogue whose
+name or description holds the words (none: all). `outdated` lists the installed plugins with a newer
+version, and those whose version was withdrawn. `update` fetches the newest version of one; it goes
+through the same checks as an uploaded file. `--look` fetches the list first: the server then asks
+the address in `plugins.catalogue.address`, which sees the server's address.
+
+### `corlith plugin catalogue build|renew|check|appoint`
+
+For whoever publishes a catalogue of their own: `docs/guide/running-a-catalogue.md`.
+
 ### `corlith plugin review <ID> [--candidate]`
 
 Prints everything the consent screen shows: signature and publisher (with a warning when

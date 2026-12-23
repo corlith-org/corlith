@@ -813,6 +813,16 @@ async fn a_transaction_that_was_cut_off_leaves_nothing(db: Db) {
 /// no transaction (forty-ninth review, fourth part).
 #[corlith_db::test]
 async fn a_scope_that_was_cut_off_leaves_nothing(db: Db) {
+    cut_off_in_a_scope(db, false).await;
+}
+
+/// And where the statement ran in a transaction a service had begun of its own, which it undid.
+#[corlith_db::test]
+async fn a_scope_cut_off_in_a_transaction_within_leaves_nothing(db: Db) {
+    cut_off_in_a_scope(db, true).await;
+}
+
+async fn cut_off_in_a_scope(db: Db, within: bool) {
     if db.dialect() == Dialect::MySql {
         return; // No limit for writes there.
     }
@@ -840,11 +850,18 @@ async fn a_scope_that_was_cut_off_leaves_nothing(db: Db) {
             .columns(["id", "body"])
             .select_from(select)
             .expect("two columns");
-        scope.db().execute(&many).await.expect_err("cut off");
+        if within {
+            let mut tx = scope.db().begin().await.expect("a savepoint");
+            tx.execute(&many).await.expect_err("cut off");
+            drop(tx);
+        } else {
+            scope.db().execute(&many).await.expect_err("cut off");
+        }
         // A caller that does not heed it.
         let after = scope.db().execute(&insert(5000)).await;
         let committed = scope.commit().await;
-        assert!(after.is_err() || committed.is_err(), "it went on");
+        after.expect_err("nothing runs in it any more");
+        committed.expect_err("nor is it committed");
     });
     work.await;
     let (left,): (i64,) = db

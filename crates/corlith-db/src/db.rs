@@ -96,7 +96,12 @@ pub struct Tx {
 }
 
 /// What a transaction that was cut off answers.
-const CUT_OFF: &str = "the time was over: the transaction is rolled back";
+pub(crate) const CUT_OFF: &str = "the time was over: the transaction is rolled back";
+
+/// Whether the time of the work is over ([`corlith_core::deadline`]).
+pub(crate) fn time_over() -> bool {
+    corlith_core::deadline::time_left().is_some_and(|left| left.is_zero())
+}
 
 #[derive(Debug)]
 pub(crate) enum TxInner {
@@ -623,8 +628,7 @@ impl Tx {
 
     /// Note how a statement ended.
     pub(crate) fn note<T>(&mut self, outcome: &Result<T>) {
-        let over = || corlith_core::deadline::time_left().is_some_and(|left| left.is_zero());
-        self.cut_off |= outcome.is_err() && over();
+        self.cut_off |= outcome.is_err() && time_over();
     }
 
     pub async fn commit(self) -> Result<()> {

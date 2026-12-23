@@ -50,7 +50,8 @@ test.describe.serial("the content editor", () => {
     await page.keyboard.press("Control+b");
     await expect(paragraph.locator("strong")).toHaveText(token);
     // Enter starts a new paragraph; `/` there opens the menu to make it a heading.
-    await page.keyboard.press("End");
+    // The End key of a Mac moves no caret: the token would stay selected, and Enter replace it.
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
     await page.keyboard.press("Enter");
     await page.keyboard.press("/");
     await expect(page.getByRole("menu", { name: /Change to/ })).toBeVisible();

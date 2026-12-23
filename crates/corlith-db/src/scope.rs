@@ -19,7 +19,9 @@
 //!
 //! The same holds once a statement was cut off in it (its future dropped before it ended, as a
 //! caller's time limit does): it may or may not have taken effect, so the scope is given up
-//! whole: the connection itself refuses what follows ([`crate::progress`]). Giving up the wait for a statement's turn cuts nothing off.
+//! whole: the connection itself refuses what follows ([`crate::progress`]). Giving up the wait for a
+//! statement's turn cuts nothing off. And it holds for a statement that failed once the time of the
+//! work was over ([`corlith_core::deadline`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -27,7 +29,7 @@ use std::sync::{Arc, PoisonError};
 use corlith_core::{Error, Result};
 
 use crate::backend::Backend;
-use crate::db::BaseTx;
+use crate::db::{BaseTx, CUT_OFF, time_over};
 use crate::exec::Conn;
 use crate::{Db, Tx};
 
@@ -225,6 +227,15 @@ impl Guard<'_> {
             self.state.poisoned = Some(error.to_string());
         }
         outcome
+    }
+
+    /// Note how a statement ended. One that failed once the time of the work was over gives up the
+    /// whole scope, as it does a [`Tx`]: undoing that statement alone would leave the first half
+    /// of the work to be committed (PostgreSQL and MariaDB; SQLite has rolled back everything).
+    pub(crate) fn note<T>(&mut self, outcome: &Result<T>) {
+        if outcome.is_err() && time_over() {
+            self.state.poisoned = Some(CUT_OFF.to_owned());
+        }
     }
 
     /// Roll back to savepoint `id` and drop it (and every savepoint inside it).

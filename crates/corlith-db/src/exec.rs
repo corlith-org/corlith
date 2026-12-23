@@ -270,6 +270,7 @@ macro_rules! on_db {
                     let $target = Target::Conn(&mut conn);
                     $call
                 };
+                guard.note(&outcome);
                 guard.settle(mark, outcome.is_ok()).await?;
                 outcome
             }
@@ -295,9 +296,13 @@ macro_rules! on_tx {
             }
             TxInner::Nested(nested) => {
                 let mut guard = nested.enter().await?;
-                let mut conn = guard.conn()?;
-                let $target = Target::Conn(&mut conn);
-                $call
+                let outcome = {
+                    let mut conn = guard.conn()?;
+                    let $target = Target::Conn(&mut conn);
+                    $call
+                };
+                guard.note(&outcome);
+                outcome
             }
         }
     };

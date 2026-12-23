@@ -1158,7 +1158,7 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, status, routes, user(6), personal(2: export, erase), role(5: create, list, permissions, grant, revoke), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // corlith, serve, healthcheck, migrate, status, routes, user(6), personal(2: export, erase), role(5: create, list, permissions, grant, revoke), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(2),
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status), content(15: types, list,
@@ -1172,7 +1172,7 @@ mod tests {
                 + (1 + 6)
                 + (1 + 2)
                 + (1 + 5)
-                + (1 + 19 + 1)
+                + (1 + 23 + 1 + 4)
                 + (1 + 2)
                 + (1 + 3)
                 + (1 + 2)

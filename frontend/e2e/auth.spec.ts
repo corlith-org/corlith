@@ -153,9 +153,11 @@ test.describe("authentication", () => {
     await other.route(LOGIN_CODE, (route) => route.abort());
     await logout(page);
     await toAdministration(other).click();
-    await expect(other.locator(".error-page")).toBeVisible();
+    // Said in the frame of the sign-in page, with nothing of the account in it.
+    await expect(other.getByRole("alert")).toContainText("This page did not load completely");
+    await expect(toAdministration(other)).toHaveCount(0);
     await other.unroute(LOGIN_CODE);
-    await toAdministration(other).click();
+    await other.getByRole("button", { name: "Load the page again" }).click();
     await expect(other.getByLabel("Username or email")).toBeVisible();
     asked.length = 0;
     await other.goBack();
