@@ -93,7 +93,7 @@ Passwords must be at least 12 characters long.
 
 | Database | `database.url` | Notes |
 |---|---|---|
-| SQLite | `sqlite://storage/corlith.db` (the default) | No server. The file is created if missing. Uses a write-ahead log, and writers take turns. Good for one container and small sites. It has no database roles, so `corlith db harden` does not apply. |
+| SQLite | `sqlite://storage/corlith.db` (the default) | No server. The file is created if missing; its directory is not. Uses a write-ahead log, and writers take turns. Good for one container and small sites. It has no database roles, so `corlith db harden` does not apply. |
 | Postgres | `postgres://user:password@host:5432/dbname` (`postgresql://` also works) | Version 15 or later. The recommendation for larger sites. |
 | MySQL | `mysql://user:password@host:3306/dbname` | Version 8.4 or later. |
 | MariaDB | `mariadb://user:password@host:3306/dbname` | Version 10.11 or later. `mysql://` also reaches MariaDB; the server's version string tells the two apart. |
@@ -283,7 +283,7 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 | `tag_retention_secs` | `CORLITH_CACHE__TAG_RETENTION_SECS` | `604800` (7 days) | Pruning compacts tag versions older than this. |
 | `pages` | `CORLITH_CACHE__PAGES` | `true` | Cache public pages for visitors who are not signed in. |
 | `page_ttl_secs` | `CORLITH_CACHE__PAGE_TTL_SECS` | `300` | The longest a cached public page is reused. |
-| `page_http_max_age_secs` | `CORLITH_CACHE__PAGE_HTTP_MAX_AGE_SECS` | `0` | The longest `max-age` browsers may keep a page. `0` sends `no-store`. Must not exceed `page_ttl_secs`. |
+| `page_http_max_age_secs` | `CORLITH_CACHE__PAGE_HTTP_MAX_AGE_SECS` | `0` | The longest `max-age` browsers may keep a page shown to a visitor who is not signed in. `0` sends `no-store`, which pages shown to a signed-in account always get. Must not exceed `page_ttl_secs`. |
 | `page_evict_interval_secs` | `CORLITH_CACHE__PAGE_EVICT_INTERVAL_SECS` | `10` | At most this often, pages that can no longer be found are deleted. `0` deletes whenever something changed. |
 
 `memory_max_entries`, `memory_max_bytes`, `memory_max_entry_bytes`, `flight_timeout_ms`, `tag_retention_secs` and `page_ttl_secs` must be above zero.
@@ -291,7 +291,7 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 ### `[ssr]`
 
 Server-side rendering of public pages through a separate render service. It is optional. When
-it is down, pages render in the browser. Build the service with
+it is down, pages render in the browser, as they always do for a signed-in account. Build the service with
 `docker build --target ssr -t corlith-ssr .`. It listens on port 13714 and is unauthenticated,
 so never publish its port.
 
@@ -340,7 +340,7 @@ format (or the setting) and start again. No looser format is used instead.
 |---|---|---|---|
 | `assets.build_dir` | `CORLITH_ASSETS__BUILD_DIR` | `public/build` | Where the compiled frontend lives. The image sets `/app/public/build`. |
 | `assets.dev_server_url` | `CORLITH_ASSETS__DEV_SERVER_URL` | unset | Serve assets from a Vite development server. Refused in production. |
-| `storage.files_dir` | `CORLITH_STORAGE__FILES_DIR` | `storage/files` | Directory of uploaded files (the media library's local storage). Keep it outside `assets.build_dir`: the start is refused if it is inside it, because everything there is served without checks. The image sets `/app/storage/files`. |
+| `storage.files_dir` | `CORLITH_STORAGE__FILES_DIR` | `storage/files` | Directory of uploaded files (the media library's local storage). Keep it outside `assets.build_dir`: the start is refused if it is inside it, because everything there is served without checks. The image sets `/app/storage/files`. The user the server runs as must own it and everything in it (on Unix the server sets the directories it writes to to mode `0750`, which only their owner may do): after restoring it as another user, change the owner. |
 
 ### `[media]`
 
@@ -540,14 +540,18 @@ answered with a server error. Files, feeds and other answers that are not pages 
 they change what the session holds or the browser has lost its `XSRF-TOKEN`. Signing in and
 signing out replace both with new values, and a sign-in that waits for its second step has a new
 session id too. The old session is deleted on the server at that moment and cannot come back. If
-the server cannot delete it, signing out shows an error and the visitor is still signed in.
+the server cannot delete it, signing out shows an error and the visitor is still signed in. If it
+fails after that, there is an error too, but the visitor is signed out. Someone who signs in and
+signs out in two tabs at the same moment is signed out, or shown an error and may still be
+signed in.
 
 When an account is blocked, every browser signed in to it is signed out in the same way by its
 next request that looks up the account (any page does). When its password changes, so is every
 browser signed in with the old one. When someone changes the two-step sign-in of their own
 account, their other browsers are signed out, and the one they used gets a new session id. After
 signing out a browser still holds both cookies, for a new session with nobody in it, until two
-hours after they were last renewed.
+hours after they were last renewed. A public page that finds its visitor's sign-in ended (a
+blocked account, a changed password) removes both instead.
 
 **When they are removed.** By the browser, two hours after they were last renewed. Earlier, by the
 site's next answer that reads the session, when that no longer exists on the server (the web API
@@ -569,6 +573,17 @@ site stores IP addresses in two places: with recent sign-in, sign-up and passwor
 to limit them (they are deleted once they no longer count), and in the audit log, with a digest
 of the session id, for each change made through a session. The audit log is kept. The Events page
 names only the network (not the address) a throttled sign-in came from.
+
+**What else the browser stores.** Not cookies, and never sent to the server: a number in the site's
+local storage, which goes up by a random step whenever someone signs in or out in that browser, or a
+page finds that the session was ended (a blocked account, a changed password), and a copy of it in
+the session storage of each tab that shows the site afterwards. By comparing them, a tab notices
+that it must forget the key of its encrypted history, which is kept in its session storage too. The
+number names no person, session or time, but it only grows, so it shows roughly how often somebody
+signed in or out in that browser, and after some use few browsers hold the same one. It stays until
+the site's data is cleared. A browser in which nobody ever signed in gets
+neither. Where the browser refuses storage nothing is kept, and only the tabs that are running then
+are told of a sign-out. A private window or another browser profile has a storage of its own.
 
 Only the site's own code is described here: look at what a reverse proxy and its logs, plugins,
 or content embedded from elsewhere add.
@@ -960,7 +975,8 @@ That is a good record of your structure, but it does not contain content, accoun
 There is no upgrade tool yet. To upgrade:
 
 1. Back up as described above.
-2. Build or fetch the new image and replace the running container.
+2. Stop every server and worker on the older version (see the notes for why), and build or fetch
+   the new image.
 3. Start it. `corlith serve` applies pending database migrations and installs new modules
    before it listens. `corlith migrate` does the same without starting the server, and prints
    what it applied. Most other commands also migrate when they start.
@@ -985,9 +1001,12 @@ Notes:
 - **Stop every server and worker on the older version before starting the new one** — do not
   roll a release out while older servers keep running. Which stored files are in use is
   recorded by each save; a newer release may record more than an older one, and a server on
-  the older release saves without recording it. A release from before file uses were recorded
-  at all also deletes files that only text, configuration or other places name, and nothing
-  stored can stop a server of it that is already running. After the upgrade,
+  the older release saves without recording it. Until the new release has recorded the site,
+  an older server also still deletes files that only the new release would find in use. If one
+  did run beside the new release, stop it and run `corlith db record-file-uses` at once: it reads
+  everything stored again, but does not bring back a file already deleted. A release from before
+  file uses were recorded at all also deletes files that only text, configuration or other places
+  name, and nothing stored can stop a server of it that is already running. After the upgrade,
   `corlith db check-file-uses` says whether the record is this release's (the first
   collection run, or `corlith db record-file-uses`, makes it so); a server on older code than
   the record collects nothing. After rolling back to an older release (every server and worker
@@ -996,6 +1015,19 @@ Notes:
   collected, so do it only once no newer server runs. The same check lists places whose files
   could not be read (nothing is collected until they can) and stored copies of deleted files
   storage keeps refusing to remove.
+- **After an upgrade that raises the record's version, the first collection run reads everything
+  stored once.** The job has the time limit of every job (`jobs.timeout_secs`, five minutes) and
+  starts over if it runs out, so on a large site run `corlith db record-file-uses` yourself: the
+  command has no limit. A development build from before version 4 that marked its site 3 is
+  covered as well: its items are read again.
+- **After a change of a text format** (its rules, not its label) the next collection run first
+  reads every item with formatted text again, because the format decides which addresses a text
+  shows. Nothing is collected until that is done. The dashboard and `/healthz` show a warning
+  meanwhile, and `corlith db check-file-uses` says so. A reading that takes longer than the job may
+  goes on at the next hourly run; `corlith db record-file-uses` does it at once. An address that
+  only the format puts together (say, one with a stray `</b>` in the middle) keeps its file only
+  while the format shows it: its file is collected after the grace period (`media.gc_grace_secs`),
+  and does not come back when the format is widened later.
 - **Before rolling back to an earlier release, or running one beside this one,** wait until
   `corlith db check-file-uses` prints `outstanding: 0 hold(s) of writes, 0 removal(s) not
   settled, 0 upload(s) not stored`. Stop new uploads first (for example, stop every server but

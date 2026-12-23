@@ -1,4 +1,4 @@
-//! The forty-third review's findings (`docs/security/reviews/2026-12-27-forty-third-review.md`)
+//! The forty-third review's findings (`docs/security/reviews/2026-12-20-forty-third-review.md`)
 //! that the kernel answers alone: every anchor checked (AJ1, AJ12), a trim or a waiting row
 //! excusing only what it should (AJ2), a record the runner cannot carry carried as what it is
 //! (AJ4), a deletion's conflict masked (AJ7), a revert and a deletion held to the revision read

@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { existsSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { ADMIN_PASSWORD, confirm, expect, login, logout, test, unique } from "./support";
+import { ADMIN_PASSWORD, confirm, expect, login, logout, openDrawn, test, unique } from "./support";
 
 /**
  * The default theme (`themes/harbour`), packed and signed with the dev key by
@@ -12,7 +12,7 @@ const PACKAGE = process.env.E2E_THEME_PACKAGE ?? "../target/plugins/harbour.tar.
 /** Install, enable and use the default theme (idempotent: an earlier run may have done it). */
 async function useDefaultTheme(page: Page): Promise<void> {
   await login(page);
-  await page.goto("/admin/themes");
+  await openDrawn(page, "/admin/themes");
   const card = page.getByRole("article", { name: /^Harbour/ });
   if ((await card.count()) === 0) {
     await page.getByLabel("Theme package").setInputFiles(PACKAGE);

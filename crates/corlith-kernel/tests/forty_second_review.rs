@@ -1,4 +1,4 @@
-//! The forty-second review's findings (`docs/security/reviews/2026-12-26-forty-second-review.md`):
+//! The forty-second review's findings (`docs/security/reviews/2026-12-20-forty-second-review.md`):
 //! the token tree's sweep (AI10), the record of content saves — destructions and publications
 //! recorded at the sink and in the change's own transaction (AI2, AI3, AI9), the chain anchored
 //! where the check looks (AI1, AI7), ordered by the chain and not a clock (AI4) — and the

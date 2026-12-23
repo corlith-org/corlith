@@ -346,7 +346,7 @@ mod tests {
         let mut input: &[u8] = b"";
         let sandbox = Sandbox {
             // An image with a shell that is not the build sandbox.
-            image: "debian:trixie-slim".to_owned(),
+            image: "corlith-test-shell:latest".to_owned(),
             ..Sandbox::default()
         };
         let result = build(

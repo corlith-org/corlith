@@ -3083,7 +3083,7 @@ async fn ai_build_and_qualify_take_an_image_digest_and_refuse_another_image() {
         );
     }
 
-    let image = "debian:trixie-slim";
+    let image = "corlith-test-shell:latest";
     let zeros = format!("sha256:{}", "0".repeat(64));
     let dir = tempfile::tempdir().expect("tempdir");
     let draft = dir.path().join("greeter");
@@ -3339,6 +3339,29 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
     result.expect("checked");
     assert!(out.contains("garbage collection runs"), "{out}");
     assert!(out.contains("stop every instance"), "{out}");
+    // Fifty-seventh review AX1: a text format changes, and the items are to be read again.
+    let setup = env.setup().await.expect("setup");
+    let stored = setup.context().text.format("rich").await.expect("stored");
+    let mut format = stored.format().clone();
+    format.policy.elements.remove("a");
+    corlith_kernel::text::save_format(
+        setup.context(),
+        &corlith_kernel::governance::Actor::testing_operator(),
+        format,
+    )
+    .await
+    .expect("a format changed");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    result.expect("checked");
+    assert!(out.contains("text formats have changed"), "{out}");
+    assert!(!out.contains("garbage collection runs"), "{out}");
+    exec(&env, &["db", "record-file-uses"], "")
+        .await
+        .0
+        .expect("recorded");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    result.expect("checked");
+    assert!(out.contains("garbage collection runs"), "{out}");
     // As if a newer release had recorded the site.
     let newer = corlith_kernel::file_uses::USES_VERSION + 1;
     let setup = env.setup().await.expect("setup");

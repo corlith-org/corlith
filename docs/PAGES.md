@@ -48,7 +48,17 @@ Flash messages are not a prop. They arrive on the page object itself (Inertia's 
 message: string }[]` and are shown once.
 
 A failed CSRF check renders the `Error` page with status 403 and code `csrf`. The client sends
-such a request once more, with the token the refusal set, before it shows that page.
+such a request once more, with the token the refusal set, before it shows that page. A sign-out
+(`POST /logout`) whose session another request ended first is answered in the same way, and is
+sent up to twice more.
+
+When `app.base_url` is https or this machine, every page rendered for a signed-in account sets
+`encryptHistory`, whatever its component (`Site/*`, `Error` and `Auth/*` included), and so does
+every `Admin/*` page, whoever is shown it (`Admin/Plugins/Page` can be shown to a visitor); a
+partial answer does like the whole page. The pages the tables below name set it at any address
+(ARCHITECTURE "Two-step sign-in", "In the browser"). Every such page, and every page rendered for a
+signed-in account at any address, is sent with a `Cache-Control` that includes `no-store`, as a
+document and as a page object, partial answers and the `Error` page included.
 
 ## Shared shapes
 
@@ -247,7 +257,8 @@ or `entity.restrict_query`. The admin is never cached.
 The response carries `Cache-Control` and `Vary` derived from the page's cache metadata merged with
 the envelope's (it varies by user and session): never `public`, always `Vary: Cookie` (and
 `X-Inertia`), and `max-age` capped by `cache.page_http_max_age_secs` — the default 0 gives
-`no-store`, so no HTTP cache reuses a page without asking the server.
+`no-store`, so no HTTP cache reuses a page without asking the server. A page rendered for a
+signed-in account is always `private, no-store`.
 
 ### Entity lists and the reference picker
 
@@ -849,7 +860,7 @@ On every public page (`Site/Home`, `Site/Entity`, `Site/Term`, `Site/Listing`) a
 ### Server-side rendering (public pages)
 
 `Site/Home` and `Site/Entity` are declared with `Routes::page`: when `ssr.enabled` is set, a
-full (non-Inertia) visit posts the page object to the render service
+full (non-Inertia) visit by somebody not signed in posts the page object to the render service
 (`frontend/src/ssr.tsx`, `POST {ssr.url}/render`), which answers `{ head: string[], body:
 string }` with `body` = `<script data-page="app" type="application/json">…</script><div
 data-server-rendered="true" id="app">…</div>`. The server keeps only the markup inside the
@@ -870,7 +881,8 @@ Rules for every component a public page renders:
   `Site/Home` sets `description` and `og:title`; `Site/Entity` sets `description`,
   `og:title` and `og:type`.
 - `Admin/*` and `Auth/*` pages are never rendered on the server (`Routes::page` refuses
-  `/admin…` paths). Inertia visits always get JSON.
+  `/admin…` paths), nor is any page for a signed-in account: its markup would name the account
+  before the client can tell whether the page may still be shown. Inertia visits always get JSON.
 
 If the render service is down, slow or answers anything unexpected, the same page is sent
 with an empty `<div id="app"></div>` and rendered in the browser; `GET /healthz` adds a line

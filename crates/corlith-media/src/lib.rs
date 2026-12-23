@@ -57,7 +57,9 @@ pub use crate::files::{
 };
 pub use crate::image::{Animation, ImageInfo, ImageLimits, RasterFormat};
 pub use crate::key::StorageKey;
-pub use crate::named::{Markup, MarkupUrls, file_in_url, ids_in, named_files};
+pub use crate::named::{
+    Markup, MarkupUrls, file_in_url, holds_formatted_text, ids_in, named_files,
+};
 pub use crate::rendition::{Anchor, ImageRendition, Operation};
 pub use crate::scan::{HOOK_SCAN, ScanSubject, ScanVerdict, Scanner};
 pub use crate::schema::SCHEMA;

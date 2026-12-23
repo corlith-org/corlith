@@ -811,33 +811,45 @@ struct Given {
     left: Vec<String>,
 }
 
-/// The text formats of `value`: a formatted text, or a list of them.
-fn formats_in(value: &Value) -> BTreeSet<String> {
+/// The text format of each element of `value` — a formatted text, or a list of them —, in
+/// order; `None` for one that is no formatted text (the save refuses it).
+fn formats_in(value: &Value) -> Vec<Option<String>> {
     let of = |value: &Value| {
         corlith_entity::FormattedText::from_value(value).map(|text| text.format.to_string())
     };
     match value {
-        Value::Array(values) => values.iter().filter_map(of).collect(),
-        single => of(single).into_iter().collect(),
+        Value::Array(values) => values.iter().map(of).collect(),
+        single => vec![of(single)],
     }
 }
 
 /// How the format of formatted text `value`, given over `stored`, is named: whichever format it
 /// is written in, whether the text is new or changed (forty-seventh review AN2) — a format is
-/// what the text may do once published. `None` when `value` is no formatted text.
+/// what the text may do once published. A list whose elements differ in format, before or after,
+/// is named element by element, each against the stored one at its place: `format 1: plain →
+/// full, 2: basic` (forty-ninth review AP9). `None` when `value` is no formatted text.
 fn format_named(stored: Option<&Value>, value: &Value) -> Option<String> {
-    let listed =
-        |formats: &BTreeSet<String>| formats.iter().cloned().collect::<Vec<_>>().join(", ");
     let after = formats_in(value);
-    if after.is_empty() {
-        return None;
-    }
     let before = stored.map(formats_in).unwrap_or_default();
-    Some(if before.is_empty() || before == after {
-        format!("format {}", listed(&after))
-    } else {
-        format!("format {} → {}", listed(&before), listed(&after))
-    })
+    let change = |before: Option<&String>, after: &str| match before {
+        Some(before) if before != after => format!("{before} → {after}"),
+        _ => after.to_owned(),
+    };
+    let first = after.iter().flatten().next()?;
+    let one_format = |formats: &[Option<String>]| formats.windows(2).all(|two| two[0] == two[1]);
+    if one_format(&after) && one_format(&before) {
+        let before = before.first().and_then(Option::as_ref);
+        return Some(format!("format {}", change(before, first)));
+    }
+    let named: Vec<String> = after
+        .iter()
+        .enumerate()
+        .filter_map(|(at, format)| {
+            let before = before.get(at).and_then(Option::as_ref);
+            Some(format!("{}: {}", at + 1, change(before, format.as_ref()?)))
+        })
+        .collect();
+    Some(format!("format {}", named.join(", ")))
 }
 
 /// Whether `value`, given for `field`, holds nothing once saved: an empty value, or formatted
@@ -1974,13 +1986,14 @@ impl Doomed {
             removes: std::iter::once(&self.item)
                 .chain(self.with.iter().filter(left))
                 .map(|item| {
+                    let current = now(item);
                     // A version in review is not changed by a deletion's rewriting.
                     let latest = if item.latest == item.revision {
-                        now(item)
+                        current
                     } else {
                         item.latest
                     };
-                    (item.id, latest)
+                    (item.id, corlith_entity::HeldVersions { current, latest })
                 })
                 .collect(),
             rewrites: self
@@ -2000,6 +2013,18 @@ struct DoomedLinks {
     stored: Menu,
     /// The keys of the links to remove.
     gone: BTreeSet<String>,
+}
+
+impl DoomedLinks {
+    /// The links `stored` is left with; a conflict unless it is still the menu the plan read.
+    fn over(&self, stored: &Menu) -> Result<Vec<MenuLink>> {
+        if *stored != self.stored {
+            return Err(Error::conflict(
+                "the menu changed meanwhile: run it with --dry-run again",
+            ));
+        }
+        Ok(without(&stored.links, &self.gone))
+    }
 }
 
 pub(super) struct PrunePlan {
@@ -2381,19 +2406,18 @@ impl Tool<AppContext, Invoker> for ContentPrune {
                 ));
             }
         }
-        // The links first: a menu changed meanwhile stops the run before any item is deleted.
+        // The links first: a menu changed meanwhile stops the run before any item is deleted. A
+        // run stopped later leaves the links removed, and says so. The other way round it would
+        // leave links to deleted items, which have no key any more, so no later prune would
+        // remove them (`expressible`).
         for (menu, links) in &plan.links {
-            let links = links.clone();
-            Box::pin(site.change_menu(menu, &move |stored: &Menu| {
-                if *stored != links.stored {
-                    return Err(Error::conflict(
-                        "the menu changed meanwhile: run it with --dry-run again",
-                    ));
-                }
-                Ok(without(&stored.links, &links.gone))
-            }))
-            .await?;
+            Box::pin(site.change_menu(menu, &|stored: &Menu| links.over(stored))).await?;
         }
+        let links_too = if plan.links.is_empty() {
+            ""
+        } else {
+            " and the listed menu links were removed"
+        };
         let mut gone = Gone::default();
         for (done, doomed) in plan.items.iter().enumerate() {
             let hold = doomed.hold(&gone);
@@ -2403,7 +2427,7 @@ impl Tool<AppContext, Invoker> for ContentPrune {
                     .await
                     .map_err(|error| match error {
                         Error::Conflict(why) => Error::conflict(format!(
-                            "`{}/{}` was not deleted, after {done} of {} item(s) were: {why}; run it with --dry-run again",
+                            "`{}/{}` was not deleted, after {done} of {} item(s) were{links_too}: {why}; run it with --dry-run again",
                             item.type_name,
                             doomed.key,
                             plan.items.len()
@@ -2468,6 +2492,7 @@ impl Preview<AppContext, Invoker> for ContentPrune {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn link(id: &str, target: LinkTarget, children: Vec<MenuLink>) -> MenuLink {
         MenuLink {
@@ -2619,6 +2644,99 @@ mod tests {
         assert_ne!(links("/a"), links("/b"), "a link is more than its key");
     }
 
+    /// Forty-ninth review AP8: a menu that is not the one the plan read is refused before any
+    /// link is taken out of it, whatever differs — a link that stays, or the label —; the menu as
+    /// it was read loses the listed links alone.
+    #[test]
+    fn a_prune_changes_only_the_menu_its_plan_read() {
+        let menu = |links: Vec<MenuLink>| Menu {
+            links,
+            ..Menu::new(Identifier::new("main").expect("a name"), "Main")
+        };
+        let stored = menu(vec![
+            link("gone", path("/a"), Vec::new()),
+            link("stays", path("/b"), Vec::new()),
+        ]);
+        let doomed = DoomedLinks {
+            stored: stored.clone(),
+            gone: BTreeSet::from(["gone".to_owned()]),
+        };
+        let left = doomed.over(&stored).expect("the menu the plan read");
+        assert_eq!(left, [link("stays", path("/b"), Vec::new())]);
+        let mut renamed = stored.clone();
+        renamed.label = "Other".to_owned();
+        let elsewhere = menu(vec![
+            link("gone", path("/a"), Vec::new()),
+            link("stays", path("/c"), Vec::new()),
+        ]);
+        for changed in [renamed, elsewhere] {
+            let refused = doomed.over(&changed);
+            assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+        }
+    }
+
+    /// Forty-ninth review AP9 (exploit): two texts of a list that swap their formats read as no
+    /// change of format, because the formats were named as a set. Each element is named against
+    /// the stored one at its place; a list in one format is named by it once.
+    #[test]
+    fn the_formats_of_a_list_are_named_by_element() {
+        let list = |formats: &[&str]| {
+            Value::Array(
+                formats
+                    .iter()
+                    .map(|format| json!({ "format": format, "value": "x" }))
+                    .collect(),
+            )
+        };
+        for (stored, given, named) in [
+            (
+                Some(&["plain", "full"][..]),
+                &["full", "plain"][..],
+                "format 1: plain → full, 2: full → plain",
+            ),
+            (
+                Some(&["plain", "full"]),
+                &["plain", "full"],
+                "format 1: plain, 2: full",
+            ),
+            (
+                Some(&["plain"]),
+                &["plain", "full"],
+                "format 1: plain, 2: full",
+            ),
+            (
+                Some(&["plain", "full"]),
+                &["full"],
+                "format 1: plain → full",
+            ),
+            (
+                Some(&["plain", "plain"]),
+                &["full", "full"],
+                "format plain → full",
+            ),
+            (Some(&["plain", "plain"]), &["plain"], "format plain"),
+            (None, &["plain", "plain"], "format plain"),
+        ] {
+            let stored = stored.map(list);
+            assert_eq!(
+                format_named(stored.as_ref(), &list(given)).as_deref(),
+                Some(named)
+            );
+        }
+        let one = |format: &str| json!({ "format": format, "value": "x" });
+        assert_eq!(
+            format_named(Some(&one("plain")), &one("full")).as_deref(),
+            Some("format plain → full")
+        );
+        let mixed = json!([5, one("full")]);
+        assert_eq!(
+            format_named(None, &mixed).as_deref(),
+            Some("format 2: full")
+        );
+        assert_eq!(format_named(None, &json!([5])), None);
+        assert_eq!(format_named(None, &json!([])), None);
+    }
+
     /// Forty-seventh review AN4: a deletion is held to what was listed for it as the run left it
     /// — without what an earlier deletion removed, and at the revisions the run itself wrote;
     /// a version in review is not one of those.
@@ -2626,6 +2744,7 @@ mod tests {
     fn a_deletion_is_held_to_its_list_as_the_run_left_it() {
         let ids: Vec<Uuid> = (0..5).map(|_| Uuid::now_v7()).collect();
         let (r1, r2) = (Uuid::now_v7(), Uuid::now_v7());
+        let at = |current, latest| corlith_entity::HeldVersions { current, latest };
         let mut item = doomed("a", ids[0], r1);
         item.with = vec![listed("b", ids[1], r1), listed("c", ids[2], r1)];
         item.with[1].latest = ids[4];
@@ -2633,7 +2752,11 @@ mod tests {
         let hold = item.hold(&Gone::default());
         assert_eq!(
             hold.removes,
-            BTreeMap::from([(ids[0], r1), (ids[1], r1), (ids[2], ids[4])])
+            BTreeMap::from([
+                (ids[0], at(r1, r1)),
+                (ids[1], at(r1, r1)),
+                (ids[2], at(r1, ids[4]))
+            ])
         );
         assert_eq!(hold.rewrites, BTreeMap::from([(ids[3], r1)]));
         let after = Gone {
@@ -2643,7 +2766,8 @@ mod tests {
         let hold = item.hold(&after);
         assert_eq!(
             hold.removes,
-            BTreeMap::from([(ids[0], r2), (ids[2], ids[4])])
+            BTreeMap::from([(ids[0], at(r2, r2)), (ids[2], at(r2, ids[4]))]),
+            "the version in review stays, the current one is the run's own (AP7)"
         );
         assert_eq!(hold.rewrites, BTreeMap::from([(ids[3], r2)]));
     }

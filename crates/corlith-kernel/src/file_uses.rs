@@ -22,6 +22,28 @@
 //! any string holding a file's id in any spelling once decoded, and markup read through the
 //! text pipeline (formatted text as its format renders it, and as written).
 //!
+//! **Text formats.** What formatted text names depends on its format, so the record of the items
+//! is complete only for the formats they were read with (fifty-seventh review AX1). It holds a
+//! digest of those ([`ItemsRead`]); collection runs only while that is the digest of the formats
+//! stored at that moment ([`FormatsNow::state`]). Otherwise the collection job first reads every
+//! item that holds formatted text again ([`read_items`]), with the formats stored now whatever its
+//! instance holds, and goes on at the next run where it was stopped. However often formats change,
+//! that is one reading for each run of the job, and the run that ends it collects.
+//!
+//! A save is not held up by any of this. It may read its text with formats that are out of date: by
+//! the moment another instance takes to notice a change, or because the change lands while it runs.
+//! So each collection first reads again, with the formats stored now, the revisions written since
+//! an hour before the last such reading ([`LATE_SAVES_MS`]).
+//!
+//! What is left, all of it for an address that only parsing brings together ([`corlith_media::named`]
+//! lists them; every other spelling is read from the string itself, whatever the format does:
+//! fifty-fourth review AU9):
+//!
+//! - a file only a text names whose format does not show the address **is not in use**, and is
+//!   collected. A later change of the format shows a missing file;
+//! - a save with outdated formats that commits between the last reading and the deletions of the
+//!   same run, or with an id more than an hour behind the clock of the instance that collects.
+//!
 //! **Existing sites.** [`record_existing`] records what was stored before this rule existed
 //! (values of every entity and every revision, configuration, key/value entries, working
 //! copies, redirects) and then marks the site recorded ([`USES_VERSION`]); collection refuses
@@ -46,24 +68,41 @@ use corlith_core::{Error, Identifier, Result};
 use corlith_db::Tx;
 use corlith_db::sea_query::{Cond, Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
-use corlith_entity::{BeforeCommit, Deleting, NamedValues, Written};
+use corlith_entity::{BeforeCommit, Deleting, KvStore, NamedValues, Written};
 use corlith_media::{DRAFT, FileStore, KEPT, Markup};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::text::{FormatsNow, TextService};
+use crate::text::FormatsNow;
 
 /// The version of what [`record_existing`] records; raised whenever a new place is recorded
 /// or the record changes shape, so existing sites record it once more before anything is
 /// collected. 2: each revision holds what it names (thirty-second review Y1), and a working
-/// copy's files are kept only.
-pub const USES_VERSION: i64 = 2;
+/// copy's files are kept only. 3: ids spelled with character references are read from the text
+/// itself, also where its markup takes too much to parse (fifty-third review AT1); ids beside line
+/// breaks, across a broken percent escape and with Markdown escapes, too (fifty-fourth review AU1,
+/// AU2, AU9; no release had recorded version 3 before that). 4: addresses with a NUL character, or
+/// that go on in the next line of a Markdown quote or list item, in text and plain values alike;
+/// and the formats the items were read with are part of the record (fifty-seventh review AX1, AX6).
+///
+/// Instances on older code must be stopped before the first one on a raised version starts
+/// (`docs/guide/self-hosting.md`, "Upgrade"): until the new version is marked they collect on the
+/// old record, and what they save afterwards is recorded as they read it.
+pub const USES_VERSION: i64 = 4;
 /// Where the recorded version is kept (the media module's key/value namespace).
 pub(crate) const RECORDED_NAMESPACE: &str = "media";
 pub(crate) const RECORDED_KEY: &str = "file_uses_recorded";
+/// Where the text formats the items were read with are kept ([`ItemsRead`]), in that namespace.
+pub(crate) const ITEMS_KEY: &str = "file_uses_items";
 /// Rows read per batch while recording.
 const BATCH: u64 = 200;
+/// Items or revisions read per batch by [`read_items`], which runs beside the site's saves whenever
+/// a format changes: rendering a batch holds the only write lock on SQLite.
+const ITEMS_BATCH: u64 = 20;
+/// How long before the last reading of the items a revision may have got its id and still not have
+/// been seen by it, in milliseconds: longer than any save takes and servers' clocks are apart.
+const LATE_SAVES_MS: u64 = 3_600_000;
 
 /// Reads what a stored value names ([`corlith_media::named_files`]), markup through the text
 /// pipeline.
@@ -170,15 +209,19 @@ impl Memo {
 }
 
 impl Namer {
-    pub(crate) fn new(text: &TextService) -> Self {
+    pub(crate) fn new(formats: FormatsNow) -> Self {
         Self {
-            formats: text.formats_now(),
+            formats,
             recent: Arc::default(),
         }
     }
 
     /// The URLs `markup` loads or links to: formatted text as its format renders it (when
-    /// this process knows the format) and as written; any other markup as written.
+    /// this process knows the format) and as written; any other markup as written. Markup that
+    /// takes too much to parse is refused and lists none here. The text itself is searched for
+    /// ids, too ([`corlith_media::named::ids_in`]), so that loses only an address that parsing
+    /// alone brings together; and text its format cannot render is shown escaped, so it loads
+    /// nothing.
     fn urls(&self, markup: Markup<'_>) -> Vec<String> {
         let (value, format) = match markup {
             Markup::Formatted { value, format } => (value, Some(format)),
@@ -248,6 +291,8 @@ impl NamedValues for Recorder {
 pub enum PassPoint {
     /// Before a batch of configuration documents is read and recorded.
     Configuration,
+    /// Before a batch of items is read again, after a change of a text format or a save.
+    Items,
 }
 
 /// A test's hold on the passes: called at each [`PassPoint`].
@@ -564,6 +609,135 @@ pub async fn recorded_version(ctx: &AppContext) -> Result<i64> {
         .unwrap_or(0))
 }
 
+/// The reading of the items the record rests on, as far as text formats are concerned
+/// (fifty-seventh review AX1). Each part is true by itself, whoever wrote it last: of two passes
+/// at once, either's may stand.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ItemsRead {
+    /// The formats they were read with ([`FormatsNow::state`]).
+    formats: String,
+    /// The last item read so far; none once every one has been.
+    after: Option<Uuid>,
+    /// Which revisions were there to be read, by the time in their ids (milliseconds): those from
+    /// [`LATE_SAVES_MS`] before this on are read again before each collection.
+    since: u64,
+}
+
+/// The time new ids are given now, in milliseconds.
+fn id_time() -> u64 {
+    time_of(Uuid::now_v7())
+}
+
+/// The time in the version 7 id `id`, in milliseconds.
+fn time_of(id: Uuid) -> u64 {
+    u64::try_from(id.as_u128() >> 80).unwrap_or(u64::MAX)
+}
+
+/// The least id of the time `at`.
+fn least_id(at: u64) -> Uuid {
+    Uuid::from_u128(u128::from(at) << 80)
+}
+
+async fn items_read(kv: &KvStore) -> Result<Option<ItemsRead>> {
+    Ok(kv
+        .namespace(Identifier::new(RECORDED_NAMESPACE)?)
+        .get(ITEMS_KEY)
+        .await?
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
+async fn remember_items_read(ctx: &AppContext, read: &ItemsRead) -> Result<()> {
+    ctx.kv
+        .namespace(Identifier::new(RECORDED_NAMESPACE)?)
+        .set(
+            ITEMS_KEY,
+            &serde_json::to_value(read).map_err(Error::internal)?,
+        )
+        .await
+}
+
+/// Whether every item was read with `formats`.
+pub(crate) async fn items_read_with(kv: &KvStore, formats: &FormatsNow) -> Result<bool> {
+    Ok(items_read(kv)
+        .await?
+        .is_some_and(|read| read.after.is_none() && read.formats == formats.state()))
+}
+
+/// Whether every item was read for the files it names with the text formats stored now: nothing
+/// is collected until it was.
+pub async fn formats_recorded(ctx: &AppContext) -> Result<bool> {
+    items_read_with(&ctx.kv, &ctx.text.stored().await?).await
+}
+
+/// Read again, with `formats`, what formatted text in items names: every item unless they were
+/// read with these formats already, then what was saved since. Adds only. How far it got is kept
+/// after each batch, up to the first place that fails.
+async fn read_items(ctx: &AppContext, formats: &FormatsNow, failed: &mut Unreadable) -> Result<()> {
+    let namer = Namer::new(formats.clone());
+    let mut read = match items_read(&ctx.kv).await? {
+        Some(read) if read.formats == formats.state() => read,
+        _ => ItemsRead {
+            formats: formats.state(),
+            after: Some(Uuid::nil()),
+            since: id_time(),
+        },
+    };
+    let failures = failed.total;
+    if let Some(mut after) = read.after {
+        note_formats_changed(ctx);
+        loop {
+            #[cfg(any(test, feature = "testing"))]
+            ctx.media.uses().pause(PassPoint::Items).await;
+            let Some(batch) =
+                keep_items(ctx, &namer, after, ITEMS_BATCH, ReadWhat::Formatted, failed).await?
+            else {
+                break;
+            };
+            after = batch.last;
+            if failed.total == failures {
+                read.after = Some(after);
+                remember_items_read(ctx, &read).await?;
+            }
+        }
+        if failed.total > failures {
+            return Ok(());
+        }
+        read.after = None;
+        remember_items_read(ctx, &read).await?;
+        tracing::info!("read the items again with the text formats as they are now");
+    }
+    let started = id_time();
+    let mut after = least_id(read.since.saturating_sub(LATE_SAVES_MS));
+    loop {
+        #[cfg(any(test, feature = "testing"))]
+        ctx.media.uses().pause(PassPoint::Items).await;
+        let Some(last) = keep_revisions(ctx, &namer, after, failed).await? else {
+            break;
+        };
+        after = last;
+        // An instance whose clock is ahead gives ids of a time to come: never past now.
+        let reached = std::cmp::Ord::min(time_of(last), started);
+        if failed.total == failures && reached > read.since {
+            read.since = reached;
+            remember_items_read(ctx, &read).await?;
+        }
+    }
+    if failed.total == failures {
+        read.since = started;
+        remember_items_read(ctx, &read).await?;
+    }
+    Ok(())
+}
+
+fn note_formats_changed(ctx: &AppContext) {
+    ctx.warnings.note(
+        crate::warnings::FILE_USES_FORMATS,
+        "The text formats have changed since the items were read for the files they name: no \
+         file is collected until they have been read again, which each hourly collection run \
+         goes on with (see `corlith db check-file-uses`)",
+    );
+}
+
 /// Record every file named by what is stored now (see the module documentation), then mark
 /// the site recorded at [`USES_VERSION`] (unless newer code marked it higher). Adds references
 /// only (and moves the record of earlier versions to its current shape): safe to run at any
@@ -573,13 +747,25 @@ pub async fn recorded_version(ctx: &AppContext) -> Result<i64> {
 pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
     let mut failed = Unreadable::default();
     let mut recorded = Recorded::default();
-    let (entities, revisions) = keep_entities(ctx, &mut failed).await?;
-    recorded.entities = entities;
-    recorded.revisions = revisions;
-    recorded.documents = keep_configuration(ctx, &mut failed).await?;
-    recorded.entries = keep_entries(ctx, &mut failed).await?;
-    recorded.working_copies = keep_working_copies(ctx, &mut failed).await?;
-    recorded.redirects = keep_redirects(ctx, &mut failed).await?;
+    let formats = ctx.text.stored().await?;
+    let read = ItemsRead {
+        formats: formats.state(),
+        after: None,
+        since: id_time(),
+    };
+    let namer = Namer::new(formats);
+    let mut after = Uuid::nil();
+    while let Some(batch) =
+        keep_items(ctx, &namer, after, BATCH, ReadWhat::Everything, &mut failed).await?
+    {
+        after = batch.last;
+        recorded.entities += batch.entities;
+        recorded.revisions += batch.revisions;
+    }
+    recorded.documents = keep_configuration(ctx, &namer, &mut failed).await?;
+    recorded.entries = keep_entries(ctx, &namer, &mut failed).await?;
+    recorded.working_copies = keep_working_copies(ctx, &namer, &mut failed).await?;
+    recorded.redirects = keep_redirects(ctx, &namer, &mut failed).await?;
     recorded.failed = failed.total;
     remember_unreadable(ctx, &failed).await?;
     // A working copy's files were in use under the first record; they are kept only now.
@@ -602,8 +788,14 @@ pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
         return Ok(recorded);
     }
     // Never lowered: a site newer code recorded stays marked as it did, so this code's
-    // collection keeps refusing (thirty-second review Y4).
-    if recorded_version(ctx).await? < USES_VERSION {
+    // collection keeps refusing (thirty-second review Y4). Nor are the items marked as read then:
+    // newer code may find more in them.
+    let version = recorded_version(ctx).await?;
+    if version <= USES_VERSION {
+        remember_items_read(ctx, &read).await?;
+        ctx.warnings.clear(crate::warnings::FILE_USES_FORMATS);
+    }
+    if version < USES_VERSION {
         let namespace = Identifier::new(RECORDED_NAMESPACE)?;
         ctx.kv
             .namespace(namespace)
@@ -655,66 +847,155 @@ pub async fn mark_recorded_for_this_code(
     Ok(Some(previous))
 }
 
-/// Entities and their revisions, batch by batch, each batch read locked in the transaction
-/// that records it. How many entities and revisions were read.
-async fn keep_entities(ctx: &AppContext, failed: &mut Unreadable) -> Result<(u64, u64)> {
-    let namer = ctx.media.namer();
-    let (mut entities, mut revisions) = (0_u64, 0_u64);
-    let mut after = Uuid::nil();
-    loop {
-        let mut tx = ctx.db.begin_write().await?;
-        let batch: Vec<(Uuid, String, Json<Value>)> = tx
-            .fetch_all(
-                &Query::select()
-                    .columns(["id", "entity_type", "fields"])
-                    .from("entities")
-                    .and_where(Expr::col("id").gt(after))
-                    .order_by("id", Order::Asc)
-                    .limit(BATCH)
-                    .lock_shared()
-                    .to_owned(),
-            )
-            .await?;
-        let Some((last, ..)) = batch.last() else {
-            break;
-        };
-        after = *last;
-        let ids: Vec<Uuid> = batch.iter().map(|(id, ..)| *id).collect();
-        let stored: Vec<(Uuid, Uuid, Json<Value>)> = tx
-            .fetch_all(
-                &Query::select()
-                    .columns(["id", "entity_id", "fields"])
-                    .from("entity_revisions")
-                    .and_where(Expr::col("entity_id").is_in(ids))
-                    .to_owned(),
-            )
-            .await?;
-        revisions += u64::try_from(stored.len()).unwrap_or(u64::MAX);
-        let places: Vec<Stored> = batch
-            .into_iter()
-            .map(|(id, entity_type, fields)| Stored::Entity {
+/// Which items a pass records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadWhat {
+    Everything,
+    /// Only values that hold formatted text: what others name depends on no format.
+    Formatted,
+}
+
+impl ReadWhat {
+    fn wants(self, values: &Value) -> bool {
+        self == Self::Everything || corlith_media::holds_formatted_text(values)
+    }
+}
+
+/// What [`keep_items`] read.
+struct ItemBatch {
+    last: Uuid,
+    entities: u64,
+    revisions: u64,
+}
+
+/// The next `limit` entities after `after` and their revisions, read locked in the transaction that
+/// records them. None when there are no more.
+async fn keep_items(
+    ctx: &AppContext,
+    namer: &Namer,
+    after: Uuid,
+    limit: u64,
+    what: ReadWhat,
+    failed: &mut Unreadable,
+) -> Result<Option<ItemBatch>> {
+    let mut tx = ctx.db.begin_write().await?;
+    let batch: Vec<(Uuid, String, Json<Value>)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["id", "entity_type", "fields"])
+                .from("entities")
+                .and_where(Expr::col("id").gt(after))
+                .order_by("id", Order::Asc)
+                .limit(limit)
+                .lock_shared()
+                .to_owned(),
+        )
+        .await?;
+    let Some((last, ..)) = batch.last() else {
+        return Ok(None);
+    };
+    let last = *last;
+    let ids: Vec<Uuid> = batch.iter().map(|(id, ..)| *id).collect();
+    let stored: Vec<(Uuid, Uuid, Json<Value>)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["id", "entity_id", "fields"])
+                .from("entity_revisions")
+                .and_where(Expr::col("entity_id").is_in(ids))
+                .to_owned(),
+        )
+        .await?;
+    let read = ItemBatch {
+        last,
+        entities: u64::try_from(batch.len()).unwrap_or(u64::MAX),
+        revisions: u64::try_from(stored.len()).unwrap_or(u64::MAX),
+    };
+    let places = item_places(namer, batch, &stored, what);
+    record_batch(ctx, tx, &places, failed).await?;
+    Ok(Some(read))
+}
+
+/// The next revisions after `after` and the items they belong to, as [`keep_items`]: those that
+/// hold formatted text. The last revision read; none when there are no more.
+async fn keep_revisions(
+    ctx: &AppContext,
+    namer: &Namer,
+    after: Uuid,
+    failed: &mut Unreadable,
+) -> Result<Option<Uuid>> {
+    let mut tx = ctx.db.begin_write().await?;
+    let mut stored: Vec<(Uuid, Uuid, Json<Value>)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["id", "entity_id", "fields"])
+                .from("entity_revisions")
+                .and_where(Expr::col("id").gt(after))
+                .order_by("id", Order::Asc)
+                .limit(ITEMS_BATCH)
+                .to_owned(),
+        )
+        .await?;
+    let Some((last, ..)) = stored.last() else {
+        return Ok(None);
+    };
+    let last = *last;
+    stored.retain(|(_, _, fields)| ReadWhat::Formatted.wants(&fields.0));
+    if stored.is_empty() {
+        return Ok(Some(last));
+    }
+    let items: BTreeSet<Uuid> = stored.iter().map(|(_, item, _)| *item).collect();
+    let batch: Vec<(Uuid, String, Json<Value>)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["id", "entity_type", "fields"])
+                .from("entities")
+                .and_where(Expr::col("id").is_in(items))
+                .order_by("id", Order::Asc)
+                .lock_shared()
+                .to_owned(),
+        )
+        .await?;
+    let places = item_places(namer, batch, &stored, ReadWhat::Formatted);
+    record_batch(ctx, tx, &places, failed).await?;
+    Ok(Some(last))
+}
+
+/// What `entities` and those of `revisions` that are theirs name. An item's record from before
+/// each revision had its own (version 1) goes when it is recorded, so not every revision of an item
+/// may be left out unless the site was recorded since: `ReadWhat::Formatted` is for such sites.
+fn item_places(
+    namer: &Namer,
+    entities: Vec<(Uuid, String, Json<Value>)>,
+    revisions: &[(Uuid, Uuid, Json<Value>)],
+    what: ReadWhat,
+) -> Vec<Stored> {
+    entities
+        .into_iter()
+        .filter_map(|(id, entity_type, fields)| {
+            let revisions: BTreeMap<Uuid, BTreeSet<Uuid>> = revisions
+                .iter()
+                .filter(|(_, entity, fields)| *entity == id && what.wants(&fields.0))
+                .map(|(revision, _, fields)| {
+                    (*revision, namer.named(&fields.0).into_iter().collect())
+                })
+                .collect();
+            (!revisions.is_empty() || what.wants(&fields.0)).then(|| Stored::Entity {
                 id,
                 entity_type,
                 named: namer.named(&fields.0).into_iter().collect(),
-                revisions: stored
-                    .iter()
-                    .filter(|(_, entity, _)| *entity == id)
-                    .map(|(revision, _, fields)| {
-                        (*revision, namer.named(&fields.0).into_iter().collect())
-                    })
-                    .collect(),
+                revisions,
             })
-            .collect();
-        entities += u64::try_from(places.len()).unwrap_or(u64::MAX);
-        record_batch(ctx, tx, &places, failed).await?;
-    }
-    Ok((entities, revisions))
+        })
+        .collect()
 }
 
 /// Read again, and record adding only, what every configuration document names (each batch
 /// read locked in the transaction that records it). How many documents were read.
-async fn keep_configuration(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
-    let namer = ctx.media.namer();
+async fn keep_configuration(
+    ctx: &AppContext,
+    namer: &Namer,
+    failed: &mut Unreadable,
+) -> Result<u64> {
     let mut read = 0_u64;
     let mut after = String::new();
     loop {
@@ -752,8 +1033,7 @@ async fn keep_configuration(ctx: &AppContext, failed: &mut Unreadable) -> Result
 }
 
 /// Key/value entries, as [`keep_configuration`] reads documents.
-async fn keep_entries(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
-    let namer = ctx.media.namer();
+async fn keep_entries(ctx: &AppContext, namer: &Namer, failed: &mut Unreadable) -> Result<u64> {
     let mut read = 0_u64;
     let mut after = (String::new(), String::new());
     loop {
@@ -798,9 +1078,14 @@ async fn keep_entries(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> 
 }
 
 /// Working copies (kept only), as [`keep_configuration`] reads documents.
-async fn keep_working_copies(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
+async fn keep_working_copies(
+    ctx: &AppContext,
+    namer: &Namer,
+    failed: &mut Unreadable,
+) -> Result<u64> {
     keep_rows(
         ctx,
+        namer,
         crate::editorial::WORKING_COPIES,
         "data",
         working_copy_holder,
@@ -811,9 +1096,10 @@ async fn keep_working_copies(ctx: &AppContext, failed: &mut Unreadable) -> Resul
 }
 
 /// Redirects, as [`keep_configuration`] reads documents.
-async fn keep_redirects(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64> {
+async fn keep_redirects(ctx: &AppContext, namer: &Namer, failed: &mut Unreadable) -> Result<u64> {
     keep_rows(
         ctx,
+        namer,
         corlith_paths::schema::REDIRECTS,
         "target",
         redirect_holder,
@@ -827,13 +1113,13 @@ async fn keep_redirects(ctx: &AppContext, failed: &mut Unreadable) -> Result<u64
 /// text) names is added for the holder `holder(id)`, with `marker`.
 async fn keep_rows(
     ctx: &AppContext,
+    namer: &Namer,
     table: &'static str,
     value: &'static str,
     holder: fn(Uuid) -> String,
     marker: &'static str,
     failed: &mut Unreadable,
 ) -> Result<u64> {
-    let namer = ctx.media.namer();
     let mut read = 0_u64;
     let mut after = Uuid::nil();
     loop {
@@ -880,19 +1166,26 @@ async fn keep_rows(
 
 /// Before a collection: record what was stored before [`USES_VERSION`] if that is not done,
 /// otherwise read every place again adding only (a write that did not record — a subtype
-/// document, open item (b) — is recorded then), and forget the revisions, working copies and
-/// redirects that are gone. Whether every place was recorded: when one could not be
+/// document, open item (b) — is recorded then), the items as far as [`read_items`] says, and forget
+/// the revisions, working copies and redirects that are gone. Whether every place was recorded: when one could not be
 /// (thirty-third review Z4), nothing is collected this time, and the places are listed by
 /// [`unreadable`] and on the status page.
 async fn before_collection(ctx: &AppContext) -> Result<bool> {
-    let complete = if !recorded(ctx).await? {
+    let version = recorded_version(ctx).await?;
+    let complete = if version < USES_VERSION {
         record_existing(ctx).await?.failed == 0
     } else {
         let mut failed = Unreadable::default();
-        keep_configuration(ctx, &mut failed).await?;
-        keep_entries(ctx, &mut failed).await?;
-        keep_working_copies(ctx, &mut failed).await?;
-        keep_redirects(ctx, &mut failed).await?;
+        let formats = ctx.text.stored().await?;
+        let namer = Namer::new(formats.clone());
+        keep_configuration(ctx, &namer, &mut failed).await?;
+        keep_entries(ctx, &namer, &mut failed).await?;
+        keep_working_copies(ctx, &namer, &mut failed).await?;
+        keep_redirects(ctx, &namer, &mut failed).await?;
+        // Newer code reads the items its own way, and this code collects nothing there.
+        if version == USES_VERSION {
+            read_items(ctx, &formats, &mut failed).await?;
+        }
         remember_unreadable(ctx, &failed).await?;
         failed.total == 0
     };
@@ -929,7 +1222,9 @@ async fn before_collection(ctx: &AppContext) -> Result<bool> {
 
 /// One collection run, as the `media.collect_garbage` job does it: [`before_collection`],
 /// then [`crate::media::MediaService::collect_garbage`] — unless a stored place could not be
-/// read, when nothing is collected (it is listed instead). How many files were collected.
+/// read, when nothing is collected (it is listed instead), or a text format changed while the
+/// places were read (a warning stands until a later run has read the items again). How many files
+/// were collected.
 pub async fn collect(ctx: &AppContext) -> Result<u64> {
     if !before_collection(ctx).await? {
         tracing::warn!(
@@ -937,6 +1232,13 @@ pub async fn collect(ctx: &AppContext) -> Result<u64> {
              names (see `corlith db check-file-uses`)"
         );
         return Ok(0);
+    }
+    if recorded_version(ctx).await? == USES_VERSION {
+        if !formats_recorded(ctx).await? {
+            note_formats_changed(ctx);
+            return Ok(0);
+        }
+        ctx.warnings.clear(crate::warnings::FILE_USES_FORMATS);
     }
     ctx.media.collect_garbage().await
 }

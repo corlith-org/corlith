@@ -7,7 +7,7 @@ import { useTheme, useThemeStyles } from "../hooks/useTheme";
 import { cx } from "../lib/cx";
 import { messageId } from "../lib/messages";
 import { useDocumentLanguage } from "../lib/language";
-import { logout } from "../lib/session";
+import { useLogout } from "../lib/session";
 import { showsSidebar, wantedStyles } from "../lib/theme";
 import type { PageKind, Piece, ThemeProp, ZoneName } from "../types/contract";
 import { Button } from "./Button";
@@ -89,6 +89,7 @@ function PreviewNotice({ theme }: { theme: string }) {
  */
 export function SiteShell({ kind, children }: { kind: PageKind; children: ReactNode }) {
   const t = useT();
+  const signOut = useLogout();
   const { site, auth, menu, language } = useShared();
   const theme = useTheme();
   const layout = useLayout();
@@ -138,7 +139,7 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
             {auth.user ? (
               <>
                 {menu.length > 0 && <Link href="/admin">{t("ui-shell-administration")}</Link>}
-                <Button variant="ghost" onClick={logout}>
+                <Button variant="ghost" {...signOut}>
                   {t("ui-shell-log-out")}
                 </Button>
               </>

@@ -42,13 +42,14 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+cap.workspace = true
 corlith-cache = { workspace = true, features = ["observe"] }
 corlith-auth = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }
 corlith-http = { workspace = true, features = ["testing"] }
 corlith-ai = { workspace = true, features = ["testing"] }
 corlith-plugin = { workspace = true, features = ["testing"] }
-corlith-db.workspace = true
+corlith-db = { workspace = true, features = ["statement-count"] }
 corlith-jobs = { workspace = true, features = ["testing"] }
 corlith-mail = { workspace = true, features = ["auth", "testing"] }
 corlith-tools.workspace = true

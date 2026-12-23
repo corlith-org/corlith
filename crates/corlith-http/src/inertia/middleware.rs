@@ -14,7 +14,9 @@ use http_body_util::BodyExt;
 use serde_json::{Map, Value};
 
 use super::extract::{InertiaState, back_target};
-use super::{InertiaConfig, PageOptions, Props, is_inertia, render, request_path, snapshot};
+use super::{
+    InertiaConfig, PageOptions, PrivatePage, Props, is_inertia, render, request_path, snapshot,
+};
 use crate::error::{ErrorReport, HttpError};
 use crate::headers::{
     PURPOSE, X_INERTIA_ERROR_BAG, X_INERTIA_LOCATION, X_INERTIA_REDIRECT, X_INERTIA_VERSION,
@@ -173,7 +175,26 @@ fn add_vary(response: &mut Response) {
 /// Pages carry the visitor's own props (`auth`, `menu`, flash), so an HTML page or an
 /// Inertia page object is never stored by a shared cache: `Cache-Control: private,
 /// no-cache` unless the handler set its own (second review L8).
+///
+/// A [`PrivatePage`] is not stored at all, whatever the handler said (the page cache's policy
+/// lets a browser keep a page for a while): the browser would show it again after a sign-out,
+/// without asking (fifty-eighth review AY1).
 fn private_pages(response: &mut Response) {
+    if response.extensions().get::<PrivatePage>().is_some() {
+        let stored = !response
+            .headers()
+            .get_all(CACHE_CONTROL)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|directive| directive.trim().eq_ignore_ascii_case("no-store"));
+        if stored {
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+        }
+        return;
+    }
     if response.headers().contains_key(CACHE_CONTROL) {
         return;
     }

@@ -19,6 +19,17 @@ pub enum TextError {
     TooDeep { limit: usize },
     /// The markup has more elements than the format accepts.
     TooManyElements { limit: usize },
+    /// The markup has more nodes (elements, comments and texts between them) than the format
+    /// accepts; mostly comments, or the elements would be too many first.
+    TooManyNodes { limit: usize },
+    /// The tags of the markup have more attributes, in one tag or in all, than the format
+    /// accepts. An author gets there with a quotation mark missing or left over, which makes an
+    /// attribute of every word up to the next one, or with an element left open (`<font …>`),
+    /// which the parser opens again in every later paragraph.
+    TooManyAttributes,
+    /// Reading the markup takes more steps than its length allows: very many tags stand deep
+    /// inside others, or among formatting elements that were left open.
+    TooComplex,
     /// The markup could not be brought to a form that parses back to itself.
     Unstable,
     /// The format's configuration is invalid; the message says why (it starts with
@@ -45,6 +56,9 @@ impl TextError {
             Self::OutputTooLarge { limit } => msg!("text-output-too-large", limit = *limit),
             Self::TooDeep { limit } => msg!("text-too-deep", limit = *limit),
             Self::TooManyElements { limit } => msg!("text-too-many-elements", limit = *limit),
+            Self::TooManyNodes { limit } => msg!("text-too-many-nodes", limit = *limit),
+            Self::TooManyAttributes => msg!("text-too-many-attributes"),
+            Self::TooComplex => msg!("text-too-complex"),
             Self::Unstable => msg!("text-unstable"),
             Self::InvalidFormat(message) => message.clone(),
             Self::UnknownFilter(name) => msg!("text-unknown-filter", name = name.as_str()),
@@ -64,6 +78,9 @@ impl TextError {
                 | Self::OutputTooLarge { .. }
                 | Self::TooDeep { .. }
                 | Self::TooManyElements { .. }
+                | Self::TooManyNodes { .. }
+                | Self::TooManyAttributes
+                | Self::TooComplex
                 | Self::Unstable
         )
     }

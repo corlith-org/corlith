@@ -434,6 +434,7 @@ dependencies = [
  "image",
  "object_store",
  "quick-xml",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

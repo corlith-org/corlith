@@ -4,7 +4,7 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 
-use corlith_db::testing::{TestDatabase, run, test_database_url};
+use corlith_db::testing::{TestDatabase, explain, run, skipped, test_database_url};
 use corlith_db::{Db, SqlxPool};
 
 /// Where the test database lives: its name on a server, or its file for SQLite.
@@ -196,4 +196,53 @@ async fn the_sweep_drops_old_unconnected_leftovers_only() {
         SqlxPool::Sqlite(_) => unreachable!("handled above"),
     }
     probe.drop_database().await.expect("dropped");
+}
+
+/// Says that it is skipped, when the next test runs it.
+#[test]
+fn says_that_it_is_skipped_when_asked() {
+    if std::env::var_os("CORLITH_SAYS_SKIPPED").is_some() {
+        skipped("says_that_it_is_skipped_when_asked", "nothing to check");
+    }
+}
+
+/// Fifty-fifth review AV1: a run that checked nothing passes, and says so without `--nocapture`.
+#[test]
+fn a_skipped_test_is_seen_in_the_output_of_a_run_that_passes() {
+    let run = std::process::Command::new(std::env::current_exe().expect("this test program"))
+        .args(["--exact", "says_that_it_is_skipped_when_asked"])
+        .env("CORLITH_SAYS_SKIPPED", "1")
+        .output()
+        .expect("runs");
+    assert!(run.status.success());
+    let shown = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        shown.contains("skipped: says_that_it_is_skipped_when_asked: nothing to check\n"),
+        "{shown}"
+    );
+}
+
+/// Fifty-fifth review AV1: a plan is asked for without running the statement, and names how the
+/// table is read.
+#[corlith_db::test]
+async fn a_statement_is_explained(db: Db) {
+    let made = corlith_db::testing::execute_raw(&db, "CREATE TABLE planned (id INT PRIMARY KEY)");
+    made.await.expect("created");
+    let statement = corlith_db::sea_query::Query::select()
+        .column("id")
+        .from("planned")
+        // Not one key: MySQL looks that up while it plans, and finding no row names no table.
+        .and_where(corlith_db::sea_query::ExprTrait::gt(
+            corlith_db::sea_query::Expr::col("id"),
+            7,
+        ))
+        .to_owned();
+    let plan = explain(&db, &statement).await.expect("a plan");
+    let guarded = db.guarded(&["planned"]);
+    assert!(explain(&guarded, &statement).await.is_err(), "guarded");
+    let says = plan.iter().flat_map(|row| row.values());
+    assert!(
+        says.into_iter().any(|text| text.contains("planned")),
+        "{plan:?}"
+    );
 }

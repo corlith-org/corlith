@@ -24,20 +24,36 @@ function refusedForToken(error: unknown): boolean {
   }
 }
 
+/** Where the site's sign-out buttons post. */
+export const LOGOUT_URL = "/logout";
+
+/** How often a request refused only for its token is sent again. */
+function repeats({ method, url }: HttpRequestConfig): number {
+  return method === "post" && new URL(url, window.location.href).pathname === LOGOUT_URL ? 2 : 1;
+}
+
 /**
- * Inertia's client, sending a request refused only for its token once more. The refusal reached
- * no handler, and it set the cookies a second attempt needs; the form is still on screen
- * meanwhile, so nothing typed is lost. A second refusal is shown like any other error.
+ * Inertia's client, sending a request refused only for its token once more. The refusal changed
+ * nothing, and the browser has the cookies a second attempt needs: the refusal set them, or, when
+ * it is that of a sign-out whose session another request ended, that request's answer did. The
+ * form is still on screen meanwhile, so nothing typed is lost. A second refusal is shown like any
+ * other error.
+ *
+ * But a sign-out is sent a third time. When the other request's answer had not arrived by the
+ * second attempt, that one named a session that is gone, and its refusal set the cookies of a new
+ * one. The third ends whatever session the browser names by then, so the page it leads to never
+ * says "signed out" to somebody who still is signed in (fifty-second review AS2).
  */
 export class SiteHttpClient extends XhrHttpClient {
   protected override async doRequest(config: HttpRequestConfig): Promise<HttpResponse> {
-    try {
-      return await super.doRequest(config);
-    } catch (error) {
-      if (!refusedForToken(error)) {
-        throw error;
+    for (let left = repeats(config); ; left -= 1) {
+      try {
+        return await super.doRequest(config);
+      } catch (error) {
+        if (left === 0 || !refusedForToken(error)) {
+          throw error;
+        }
       }
-      return super.doRequest(config);
     }
   }
 }

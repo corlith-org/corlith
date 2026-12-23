@@ -135,6 +135,23 @@ describe("a refusal for the token alone", () => {
     expect(sent).toHaveLength(2);
   });
 
+  /** Fifty-second review AS2: the second attempt may still name the session that is gone. */
+  it("sends a sign-out a third time, with the cookies the second refusal set, and no more", async () => {
+    const signOut = () => new SiteHttpClient(HTTP_OPTIONS).request({ method: "post", url: new URL("/logout", window.location.href).href, data: {} });
+    // The first refusal is the sign-out's own: it sets no cookie.
+    const late = { ...refusal("csrf"), token: undefined };
+    answering(late, refusal("csrf"), accepted);
+    await expect(signOut()).resolves.toMatchObject({ status: 200 });
+    expect(sent.map((request) => request.headers["X-XSRF-TOKEN"])).toEqual(["tok/en==", "tok/en==", "fresh"]);
+    expect(sent.every(({ method, url }) => method === "POST" && new URL(url).pathname === "/logout")).toBe(true);
+
+    // Refused still: shown, since nobody knows whether they are signed out.
+    sent = [];
+    answering(refusal("csrf"), refusal("csrf"), refusal("csrf"), accepted);
+    await expect(signOut()).rejects.toMatchObject({ response: { status: 403 } });
+    expect(sent).toHaveLength(3);
+  });
+
   it.each<[string, Answer]>([
     ["another code", refusal("forbidden")],
     ["no code", { status: 403, body: { component: "Error", props: { status: 403 } } }],

@@ -3,12 +3,15 @@
 //! Each works on the parsed tree of [`SafeHtml`], never on its text, so nothing here can
 //! split a tag or a character reference.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 
 use crate::dom::{self, NodeId, NodeKind, Tree};
 use crate::error::TextError;
 use crate::limits::Limits;
 use crate::sanitise::SafeHtml;
+use crate::steps::{KEEP, Steps, VISIT};
 
 /// Elements whose start and end separate lines of plain text.
 const BLOCKS: &[&str] = &[
@@ -131,15 +134,19 @@ impl SafeHtml {
         Ok(out.trim().to_owned())
     }
 
-    /// Every URL the markup loads or links to, in document order: `href`, `src`, `poster`,
-    /// `cite` and each `srcset` candidate's URL, as written (see [`urls_in`]).
+    /// Every URL the markup loads or links to, once each, in the order they first appear in the
+    /// document: `href`, `src`, `poster`, `cite`, `action`, `data` and each `srcset` candidate's
+    /// URL, as written (see [`urls_in`]).
     pub fn urls(&self) -> Result<Vec<String>, TextError> {
         Ok(urls_of(&parse(self)?))
     }
 
-    /// The headings, in document order.
+    /// The headings, in document order. Headings nested many times over, each holding most of
+    /// a long text, are refused ([`TextError::TooComplex`]).
     pub fn toc(&self) -> Result<Vec<TocEntry>, TextError> {
         let tree = parse(self)?;
+        // The text of a heading is part of the title of every heading around it.
+        let steps = Steps::to_parse(self.as_str(), &Limits::CEILING);
         let mut entries = Vec::new();
         for id in tree.descendants() {
             let Some(local) = tree.html_local(id) else {
@@ -154,10 +161,18 @@ impl SafeHtml {
                 "h6" => 6,
                 _ => continue,
             };
+            let mut title = String::new();
+            for inner in tree.descendants_of(id) {
+                let text = tree.node_text(inner).unwrap_or_default();
+                if !steps.spend(VISIT + text.len() * KEEP) {
+                    return Err(steps.error());
+                }
+                title.push_str(text);
+            }
             entries.push(TocEntry {
                 level,
                 id: tree.attr(id, "id").map(str::to_owned),
-                title: collapse(&tree.text_content(id)),
+                title: collapse(&title),
             });
         }
         Ok(entries)
@@ -167,8 +182,16 @@ impl SafeHtml {
 /// The attributes whose value is one URL.
 const URL_ATTRIBUTES: &[&str] = &["href", "src", "poster", "cite", "action", "data"];
 
+/// The different URLs of `tree`. The parser may have copied an element into thousands of
+/// paragraphs, and a `srcset` can hold a URL in every two bytes, so repeated ones are not kept.
 fn urls_of(tree: &Tree) -> Vec<String> {
+    let mut seen = HashSet::new();
     let mut urls = Vec::new();
+    let mut note = |url| {
+        if !str::is_empty(url) && seen.insert(url) {
+            urls.push(url.to_owned());
+        }
+    };
     for id in tree.descendants() {
         if !matches!(tree.node(id).kind, NodeKind::Element { .. }) {
             continue;
@@ -176,28 +199,34 @@ fn urls_of(tree: &Tree) -> Vec<String> {
         for attribute in tree.attrs(id) {
             let name = &*attribute.name.local;
             if URL_ATTRIBUTES.contains(&name) {
-                urls.push(attribute.value.trim().to_owned());
+                note(attribute.value.trim());
             } else if name == "srcset" {
                 // `url [descriptor], url [descriptor], …`: the URL is each candidate's first
                 // word.
-                urls.extend(
-                    attribute
-                        .value
-                        .split(',')
-                        .filter_map(|candidate| candidate.split_whitespace().next())
-                        .map(str::to_owned),
-                );
+                attribute
+                    .value
+                    .split(',')
+                    .filter_map(|candidate| candidate.split_whitespace().next())
+                    .for_each(&mut note);
             }
         }
     }
-    urls.retain(|url| !url.is_empty());
     urls
 }
 
 /// Every URL markup that was **not** sanitised loads or links to (see [`SafeHtml::urls`]),
-/// parsed with the same WHATWG parser and limits as rendering: for reading what stored text
-/// names (a file it shows, a page it links to), never for showing it. Markup that does not
-/// parse within the limits names nothing that could be shown either, and is an error.
+/// parsed with the same WHATWG parser as rendering, within [`Limits::CEILING`]: for reading what
+/// stored text names (a file it shows, a page it links to), never for showing it.
+///
+/// Markup no format could render is an error: a tree far larger than its text, for example. Such
+/// text may still name something, so a caller that must not miss a name has to look for it in the
+/// text itself, too (`corlith_media::named_files` does, character references decoded).
+///
+/// Dense markup holds up to about 170 bytes of memory for each of its bytes while it is read
+/// (`x<!>` repeated: 88 MB for 512 KiB, and 126 MB for the moment the list of nodes takes to move
+/// when it grows), more than the default limits allow a text of the default input size. They are
+/// not used for such a text because a use would be lost: an address in markup deeper than they
+/// allow that only the parser finds.
 pub fn urls_in(markup: &str) -> Result<Vec<String>, TextError> {
     Ok(urls_of(&dom::parse(markup, &Limits::CEILING)?))
 }
@@ -306,6 +335,19 @@ mod tests {
             ["/files/e", "/q"]
         );
         assert!(urls_in("plain words, no markup").expect("ok").is_empty());
+    }
+
+    #[test]
+    fn each_url_is_listed_once_where_it_first_appears() {
+        assert_eq!(
+            urls_in("<a href=/b>x</a><img src=/a srcset='/b, /c 2x, /a'><a href=' /b '>y</a>")
+                .expect("ok"),
+            ["/b", "/a", "/c"]
+        );
+        // The parser copies the `b` into every paragraph: a million candidates.
+        let candidates: String = (0..1_000).map(|i| format!("{i},")).collect();
+        let html = format!("<p><b srcset='{candidates}'>{}", "<p>x".repeat(500));
+        assert_eq!(urls_in(&html).expect("ok").len(), 1_000);
     }
 
     #[test]

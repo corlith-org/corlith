@@ -252,6 +252,15 @@ async fn record_file_uses(
             ))?;
         }
     }
+    if corlith_kernel::file_uses::recorded_version(ctx).await?
+        == corlith_kernel::file_uses::USES_VERSION
+        && !corlith_kernel::file_uses::formats_recorded(ctx).await?
+    {
+        return io.line(
+            "A text format changed meanwhile: the next collection run reads the items again \
+             before it collects anything.",
+        );
+    }
     io.line("Garbage collection may run.")
 }
 
@@ -263,11 +272,18 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     let setup = env.setup().await?;
     let recorded = corlith_kernel::file_uses::recorded_version(setup.context()).await?;
     let known = corlith_kernel::file_uses::USES_VERSION;
+    let formats = corlith_kernel::file_uses::formats_recorded(setup.context()).await?;
     io.line(match recorded.cmp(&known) {
         std::cmp::Ordering::Less => format!(
             "Which stored files are named is not recorded for this code (recorded: {recorded}, \
              this code: {known}). Nothing is collected until `corlith db record-file-uses` or \
              the next collection run records it."
+        ),
+        std::cmp::Ordering::Equal if !formats => format!(
+            "Which stored files are named is recorded for this code (version {known}), but the \
+             text formats have changed since the items were read, or they are being read again. \
+             Nothing is collected until the next collection runs, or `corlith db \
+             record-file-uses`, have read them."
         ),
         std::cmp::Ordering::Equal => format!(
             "Which stored files are named is recorded for this code (version {known}): garbage \

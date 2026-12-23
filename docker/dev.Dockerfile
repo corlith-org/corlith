@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 #
 # Developer workspace: the Rust toolchain with the `wasm32-wasip2` target, rustfmt and
 # clippy, plus Node.js. Plugin authors (and site owners customizing packages) build guest
@@ -11,12 +11,12 @@
 # (`corlith ai build`, `corlith ai qualify`; see `corlith_kernel::assistant`). Builds there
 # never touch the network: everything a draft can depend on is vendored below, read-only.
 
-ARG RUST_VERSION=1.98
-ARG DEBIAN_RELEASE=trixie
+# The base images are pinned by digest (the tag beside it says what it stood for); the update
+# tool moves both. Every file naming an image names the same digest (`cargo test -p xtask`).
 
-FROM node:24-${DEBIAN_RELEASE}-slim AS node
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS node
 
-FROM rust:${RUST_VERSION}-${DEBIAN_RELEASE} AS workspace
+FROM rust:1.98-trixie@sha256:a8a5f0a1e5fe7dfe1d352591e4a1c7dd2c08fd70475cae872cf3458ba0df0546 AS workspace
 RUN rustup target add wasm32-wasip2 \
     && rustup component add rustfmt clippy
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

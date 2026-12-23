@@ -8,7 +8,7 @@ import { useCan, useCurrentUrl, useShared } from "../hooks/useShared";
 import { useThemeStyles } from "../hooks/useTheme";
 import { useDocumentLanguage } from "../lib/language";
 import { ACCOUNT_LANGUAGE_URL } from "../lib/routes";
-import { logout } from "../lib/session";
+import { useLogout } from "../lib/session";
 import { pathOf } from "../lib/url";
 import type { MenuItem } from "../types/contract";
 
@@ -58,6 +58,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const url = useCurrentUrl();
   const can = useCan();
   const [navOpen, setNavOpen] = useState(false);
+  const signOut = useLogout();
   useDocumentLanguage(language);
   const choices = language?.enabled ?? [];
   // No theme reaches the admin: a stylesheet left by a public page visited before is removed.
@@ -104,7 +105,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                 </select>
               </label>
             )}
-            <Button variant="ghost" onClick={logout}>
+            <Button variant="ghost" {...signOut}>
               {t("admin-shell-log-out")}
             </Button>
           </div>

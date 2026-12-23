@@ -550,6 +550,10 @@ impl AppBuilder {
             .with_shared(Arc::new(KernelSharedProps::new(ctx.clone())))
             // The site's theme stylesheets on full page loads (`crate::themes::ThemeStyles`).
             .with_styles(Arc::new(crate::themes::ThemeStyles));
+        // Every page shown to a signed-in account is kept encrypted in the browser's history, whose
+        // key is replaced at every sign-in and sign-out (fiftieth review AQ8, fifty-fifth review
+        // AV2). So is a page a package draws (`Admin/Plugins/Page`), whoever is shown it.
+        inertia.encrypt_history = base_url.is_secure_context().then_some("Admin/");
         // Server-side rendering of the pages declared with `Routes::page` (public pages
         // only; the admin is never rendered on the server).
         let rendering = ServerRendering::from_settings(&ctx.settings.ssr)?;

@@ -387,7 +387,7 @@ async fn admin_pages_are_never_cached(db: Db) {
             assert_eq!(response.status, StatusCode::OK, "{path}");
             assert_eq!(
                 response.header("cache-control"),
-                Some("private, no-cache"),
+                Some("private, no-store"),
                 "{path}"
             );
         }

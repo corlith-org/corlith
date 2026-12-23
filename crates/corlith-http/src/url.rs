@@ -81,6 +81,19 @@ impl BaseUrl {
         self.origin.is_https()
     }
 
+    /// Whether browsers treat pages of this address as a secure context, which is where they offer
+    /// encryption to scripts: https, or this machine itself.
+    pub fn is_secure_context(&self) -> bool {
+        let host = self.origin.host.as_str();
+        self.is_https()
+            || host == "localhost"
+            || host.ends_with(".localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    }
+
     /// Absolute URL for a local path (which must start with `/`).
     pub fn absolute(&self, path: &str) -> String {
         format!("{}{path}", self.origin)
@@ -135,6 +148,25 @@ mod tests {
         assert_ne!(b, Origin::parse("http://example.com").expect("parses"));
         for bad in ["null", "/relative", "ftp://example.com", "", "http://"] {
             assert!(Origin::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// Where a browser offers encryption to scripts.
+    #[test]
+    fn a_secure_context_is_https_or_this_machine() {
+        for (url, secure) in [
+            ("https://site.example", true),
+            ("http://localhost:8000", true),
+            ("http://admin.localhost", true),
+            ("http://127.0.0.1:8000", true),
+            ("http://[::1]:8000", true),
+            ("http://site.example", false),
+            ("http://192.168.1.10", false),
+            ("http://notlocalhost", false),
+            ("http://localhost.example", false),
+        ] {
+            let base = BaseUrl::parse(url).expect("valid");
+            assert_eq!(base.is_secure_context(), secure, "{url}");
         }
     }
 

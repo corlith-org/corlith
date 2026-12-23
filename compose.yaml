@@ -10,7 +10,7 @@ name: corlith
 
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     # The test suites open one database per test in parallel; the default of 100 connections
     # is not enough.
     command: ["postgres", "-c", "max_connections=400"]
@@ -33,7 +33,7 @@ services:
   # as root so they can create and drop a database per test. Data lives in memory: these are
   # throwaway test servers, recreated empty on every start.
   mysql:
-    image: mysql:8.4
+    image: mysql:8.4@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
     environment:
       MYSQL_ROOT_PASSWORD: corlith
       MYSQL_DATABASE: corlith
@@ -51,7 +51,7 @@ services:
       retries: 60
 
   mariadb:
-    image: mariadb:11.4
+    image: mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
     environment:
       MARIADB_ROOT_PASSWORD: corlith
       MARIADB_DATABASE: corlith
@@ -72,7 +72,7 @@ services:
   # API the tests read messages back through. Recipients outside example.com/example.test are
   # refused with a permanent (5xx) error. Messages live in memory.
   mail:
-    image: axllent/mailpit:v1.35.0
+    image: axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
     environment:
       MP_SMTP_TLS_CERT: /tls/server.pem
       MP_SMTP_TLS_KEY: /tls/server.key
@@ -98,7 +98,7 @@ services:
   # throwaway in-memory directory with one bucket, `corlith`. Path-style requests go to
   # 127.0.0.1:39009; virtual-host style to `corlith.localhost:39009`.
   objectstore:
-    image: versity/versitygw:v1.12.0
+    image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
     entrypoint: ["sh", "-c", "mkdir -p /data/corlith && exec versitygw --access corlith --secret corlith-secret --virtual-domain localhost posix /data"]
     tmpfs:
       - /data
@@ -112,7 +112,7 @@ services:
   # localhost, and it refuses recipients outside example.com and example.test.
   devmail:
     profiles: ["app"]
-    image: axllent/mailpit:v1.35.0
+    image: axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
     ports:
       - "127.0.0.1:18260:8025"
     healthcheck:

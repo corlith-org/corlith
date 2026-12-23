@@ -8,11 +8,15 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
   return { ...actual, createInertiaApp };
 });
 
+vi.mock("./lib/history-key", { spy: true });
+
 const { boot, escapeHtml, handleHttpException, handleNetworkError, NO_RESPONSE, pageTitle, resolvePage } = await import("./app");
 
 const pageWith = (props: Record<string, unknown>): Page => ({ props } as unknown as Page);
 
 const { HTTP_OPTIONS, SiteHttpClient } = await import("./lib/csrf");
+const { hold, release } = await import("./lib/held-page");
+const { drawArrived, pageArrives, watchHistoryKey } = await import("./lib/history-key");
 
 describe("resolvePage", () => {
   it("loads pages by component name", async () => {
@@ -134,7 +138,77 @@ describe("handleNetworkError", () => {
   });
 });
 
+describe("the Error page put in the place of another (fifty-sixth review AW1)", () => {
+  it.each<[string, () => void]>([
+    ["no response", () => {
+      handleNetworkError(new CustomEvent("inertia:networkError", { cancelable: true }) as unknown as GlobalEvent<"networkError">);
+    }],
+    ["a response that is no page", () => {
+      handleHttpException(exceptionEvent({ "content-type": "text/html" }));
+    }],
+  ])("takes what its frame shows, and nothing else of that page: %s", (_, fail) => {
+    const replace = vi.spyOn(router, "replace").mockImplementation(() => undefined);
+    fail();
+    const props = replace.mock.calls[0]?.[0].props;
+    if (typeof props !== "function") {
+      throw new Error("no props");
+    }
+    const frame = { site: { name: "S" }, auth: { user: null }, menu: [], language: { code: "en" }, theme: { id: null } };
+    const next = props({ ...frame, errors: { title: "typed" }, old: { title: "typed" }, layout: {}, entity: { title: "private" } }, {});
+    expect(next).toEqual({ ...frame, errors: {}, status: expect.any(Number) as number, message: expect.any(String) as string });
+    // The administration's pages have no theme.
+    expect(props({ site: frame.site }, {})).not.toHaveProperty("theme");
+  });
+});
+
+describe("a failure while a page is held back (fifty-eighth review AY1)", () => {
+  it("does not put the Error page there, whose frame names the account", () => {
+    const replace = vi.spyOn(router, "replace").mockImplementation(() => undefined);
+    hold();
+    const event = new CustomEvent("inertia:networkError", { cancelable: true }) as unknown as GlobalEvent<"networkError">;
+    handleNetworkError(event);
+    expect(event.defaultPrevented).toBe(true);
+    handleHttpException(exceptionEvent({ "content-type": "text/html" }));
+    expect(replace).not.toHaveBeenCalled();
+    release();
+    handleNetworkError(event);
+    expect(replace).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("boot", () => {
+  it("compares this tab's history key with the others' before the client library starts, and again with the server's page", async () => {
+    const watch = vi.mocked(watchHistoryKey);
+    const arrives = vi.mocked(pageArrives);
+    await boot();
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(watch.mock.invocationCallOrder[0]).toBeLessThan(createInertiaApp.mock.invocationCallOrder.at(-1) ?? 0);
+    const { setup } = createInertiaApp.mock.calls.at(-1)?.[0] as {
+      setup: (args: { el: HTMLElement; App: () => null; props: object }) => void;
+    };
+    const App = vi.fn(() => null);
+    const initialPage = { component: "Error", props: {}, url: "/", clearHistory: true };
+    setup({ el: document.createElement("div"), App, props: { initialPage } });
+    expect(arrives).toHaveBeenCalledWith(initialPage);
+    await vi.waitFor(() => {
+      expect(App).toHaveBeenCalled();
+    });
+    expect(arrives.mock.invocationCallOrder[0]).toBeLessThan(App.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it("draws the document's page only as far as it may be shown (fifty-eighth review AY1)", async () => {
+    vi.mocked(drawArrived).mockResolvedValueOnce(undefined);
+    await boot();
+    const { setup } = createInertiaApp.mock.calls.at(-1)?.[0] as {
+      setup: (args: { el: HTMLElement; App: () => null; props: object }) => void;
+    };
+    const el = document.createElement("div");
+    const App = vi.fn(() => null);
+    setup({ el, App, props: { initialPage: pageWith({}) } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(App).not.toHaveBeenCalled();
+  });
+
   it("configures Inertia: pages, layouts, titles, CSRF, CSP-safe progress", async () => {
     const on = vi.spyOn(router, "on");
     await boot();

@@ -303,7 +303,8 @@ pub enum DbCommand {
     /// Record which stored files content, configuration, key/value entries, working copies and
     /// redirects name (what was stored before each place was recorded with its writes). Files
     /// are collected as garbage only once this has run; the collection job runs it itself when
-    /// it is needed. Adds records only: safe to run at any time.
+    /// it is needed, and reads the items again after a change of a text format, which this does at
+    /// once. Adds records only: safe to run at any time.
     RecordFileUses {
         /// Recovery after a rollback (thirty-third review Z13): when newer code recorded the
         /// site, mark it recorded for this code instead, so that this code collects again. Only
@@ -315,11 +316,12 @@ pub enum DbCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Report whether the record of which stored files are named is this code's, so that
-    /// garbage collection runs here, and what an upgrade must do first: stop every instance on
-    /// older code before starting this one; list stored places whose uses could not be read
-    /// (nothing is collected meanwhile) and stored objects of deleted files that storage has
-    /// not confirmed removed for over an hour. Fails while there is one. Changes nothing.
+    /// Report whether the record of which stored files are named is this code's and was made with
+    /// the text formats as they are now, so that garbage collection runs here, and what an
+    /// upgrade must do first: stop every instance on older code before starting this one; list
+    /// stored places whose uses could not be read (nothing is collected meanwhile) and stored
+    /// objects of deleted files that storage has not confirmed removed for over an hour. Fails
+    /// while there is one. Changes nothing.
     CheckFileUses,
     /// Replace a site key that is stored but can no longer be read (a damaged restore or a
     /// manual change): the site refuses to replace it by itself, because what it protects
@@ -838,15 +840,25 @@ pub async fn migrate(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Entry point of the binary: parse, set up logging, run, report errors.
-/// Stack of the thread commands run on: clap's parser and the commands' futures are deep
-/// in debug builds, deeper than the main thread's default stack on Windows (1 MiB).
-const COMMAND_STACK_BYTES: usize = 16 * 1024 * 1024;
+/// Stack of the thread commands run on and of the runtime's own: clap's parser and the futures of
+/// commands and pages (some 100 KiB for the front page) are deep in unoptimised builds, where each
+/// is copied on its way to the next frame. That is more than the main thread has on Windows
+/// (1 MiB), and more than the runtime's threads have by default (2 MiB). Reserved, not used.
+const STACK_BYTES: usize = 16 * 1024 * 1024;
 
+/// The runtime commands and the server run on.
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(STACK_BYTES)
+        .build()
+}
+
+/// Entry point of the binary: parse, set up logging, run, report errors.
 pub fn main() -> ExitCode {
     match std::thread::Builder::new()
         .name("corlith".to_owned())
-        .stack_size(COMMAND_STACK_BYTES)
+        .stack_size(STACK_BYTES)
         .spawn(run_main)
         .map(std::thread::JoinHandle::join)
     {
@@ -873,7 +885,7 @@ fn run_main() -> ExitCode {
     };
     logging::init(cli.log_format, default_level);
     let is_tool = cli.command.tool().is_some();
-    let runtime = match tokio::runtime::Runtime::new() {
+    let runtime = match runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("Error: could not start the async runtime: {error}");
@@ -910,6 +922,22 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    /// Without the setting this ends the test process, as it ended the server at its first page.
+    #[test]
+    fn the_threads_that_serve_have_room_for_an_unoptimised_page() {
+        /// `depth` times 64 KiB of stack, and up to three times that where nothing is optimised.
+        fn descend(depth: usize) -> usize {
+            let frame = std::hint::black_box([1_u8; 64 * 1024]);
+            if depth == 0 {
+                return 0;
+            }
+            descend(depth - 1) + usize::from(std::hint::black_box(&frame)[depth])
+        }
+        let runtime = runtime().expect("runtime");
+        let task = runtime.spawn(async { descend(48) });
+        assert_eq!(runtime.block_on(task).expect("the task"), 48);
+    }
 
     #[test]
     fn cli_definition_is_valid() {

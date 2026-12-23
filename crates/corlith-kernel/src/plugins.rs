@@ -34,9 +34,9 @@ use corlith_plugin::manifest::provider_for;
 use corlith_plugin::{
     Clock, DisableConfirmation, InstallDecision, InstallGate, InstallGateRef, InstallPolicy,
     InstallReview, InstalledPlugin, InstalledVersion, LedgerEntry, Limits, ManagerOptions, Package,
-    PluginAsset, PluginManager, PluginRequest, PluginResponse, PluginReview, PluginServices,
-    PluginState, PluginStateStore, PluginStatus, ReleaseAgePolicy, Runtime, Sbom, TrustAnchors,
-    UndatedRelease, Verification,
+    PluginAsset, PluginManager, PluginPrincipal, PluginRequest, PluginResponse, PluginReview,
+    PluginServices, PluginState, PluginStateStore, PluginStatus, ReleaseAgePolicy, Runtime, Sbom,
+    TrustAnchors, UndatedRelease, Verification,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -1469,6 +1469,18 @@ impl Plugins {
         self.manager().call_hook(id, hook, payload).await
     }
 
+    /// Whether [`Self::handle_request`] would pass a request on: asked before its body is read.
+    pub async fn admits(
+        &self,
+        id: &Identifier,
+        method: &str,
+        path: &str,
+        principal: &PluginPrincipal,
+    ) -> Result<()> {
+        self.refresh_if_due().await;
+        self.manager().admits(id, method, path, principal)
+    }
+
     /// Route a request to a plugin, after picking up any change made elsewhere.
     pub async fn handle_request(
         &self,
@@ -1673,10 +1685,12 @@ pub const COMPILE_CACHE_DIR: &str = ".cache";
 
 /// The process-wide runtime with the tamper-checked compile cache in
 /// `<plugins_dir>/.cache` ([`Runtime::with_compile_cache`]). One engine per cache
-/// directory per process: apps sharing a plugin directory share the runtime.
+/// directory per process: apps sharing a plugin directory share the runtime. The engine takes only
+/// an absolute path, and `plugins.dir` is a relative one by default: relative to the working
+/// directory, as everywhere else.
 pub fn cached_runtime(plugins_dir: &Path) -> Result<Arc<Runtime>> {
     static RUNTIMES: OnceLock<Mutex<HashMap<PathBuf, Weak<Runtime>>>> = OnceLock::new();
-    let dir = plugins_dir.join(COMPILE_CACHE_DIR);
+    let dir = std::path::absolute(plugins_dir.join(COMPILE_CACHE_DIR)).map_err(Error::storage)?;
     let mut runtimes = RUNTIMES
         .get_or_init(Mutex::default)
         .lock()
@@ -2207,6 +2221,20 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &other));
         assert!(first.compile_cache_stats().is_some());
         assert!(one.path().join(COMPILE_CACHE_DIR).is_dir());
+    }
+
+    /// Beside the fifty-eighth review: `plugins.dir` is `storage/plugins` by default, below the
+    /// working directory, and the first command in a new one was refused.
+    #[test]
+    fn a_relative_plugin_directory_is_taken() {
+        let here = std::env::current_dir().expect("a working directory");
+        let dir = tempfile::tempdir_in(&here).expect("tempdir");
+        let relative = dir.path().strip_prefix(&here).expect("below it");
+        assert!(relative.is_relative());
+        let first = cached_runtime(relative).expect("runtime");
+        assert!(dir.path().join(COMPILE_CACHE_DIR).is_dir());
+        let same = cached_runtime(dir.path()).expect("runtime");
+        assert!(Arc::ptr_eq(&first, &same), "one directory, one runtime");
     }
 }
 

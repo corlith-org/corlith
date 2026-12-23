@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ANONYMOUS, renderWithPage, spyVisits, userAuth, visit } from "../test/harness";
@@ -79,6 +79,26 @@ describe("SiteLayout", () => {
     expect(screen.getByRole("link", { name: "Administration" })).toHaveAttribute("href", "/admin");
     await userEvent.click(screen.getByRole("button", { name: "Log out" }));
     expect(visit(visits).url).toBe("/logout");
+  });
+
+  /** Fifty-second review AS2: a second sign-out beside the first would be refused. */
+  it.each([
+    ["the site", SiteLayout],
+    ["the administration", AdminLayout],
+  ])("signs out once at a time in %s", async (_, Layout) => {
+    const visits = spyVisits();
+    renderWithPage(<Layout>Body</Layout>, { menu: MENU });
+    const button = screen.getByRole("button", { name: "Log out" });
+    await userEvent.dblClick(button);
+    expect(visits).toHaveBeenCalledTimes(1);
+    expect(button).toBeDisabled();
+    // Ended without leaving the page (cancelled, the network failed): it can be tried again.
+    act(() => {
+      visit(visits).options.onFinish?.({} as never);
+    });
+    expect(button).toBeEnabled();
+    await userEvent.click(button);
+    expect(visits).toHaveBeenCalledTimes(2);
   });
 
   it("hides administration without menu entries", () => {

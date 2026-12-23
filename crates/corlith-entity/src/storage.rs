@@ -11,8 +11,12 @@
 //! * A transaction's locks last until [`EntityTransaction::commit`] or until it is dropped,
 //!   which rolls back.
 //! * `lock_subtype` and `lock_targets` take shared locks (concurrent savers do not block each
-//!   other, deleters and subtype changes wait); `lock_for_delete` takes exclusive locks in
-//!   ascending id order so concurrent deletes cannot deadlock each other.
+//!   other, deleters and subtype changes wait); `lock_for_delete` takes exclusive locks, for a
+//!   deletion (the rows it removes and those it rewrites) or for a save of its own row. Both
+//!   lock in ascending id order, and the service calls them so that one save or one deletion
+//!   takes its rows in that order too, but for those named in ARCHITECTURE ("Lock conflicts"):
+//!   waiting for each other's rows, they do not wait in a circle. A circle through what is
+//!   outside the order is broken by the database, and the write runs again.
 //! * Deleting an entity removes its revisions and the index rows it is the source of.
 
 use std::collections::BTreeMap;
@@ -21,6 +25,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use corlith_core::{Error, Identifier, Result};
+use corlith_db::sea_query::extension::mysql::{IndexHintScope, MySqlSelectStatementExt};
 use corlith_db::sea_query::{
     Expr, ExprTrait, JoinType, Order, Query, SelectStatement, UpdateStatement,
 };
@@ -345,6 +350,34 @@ fn by_ids(ids: &[Uuid]) -> SelectStatement {
         .to_owned()
 }
 
+/// `statement`, reading `entities` through its primary key on MySQL and MariaDB. Those lock each
+/// row as the scan meets it, before any sorting, so there the order of the locks is the plan's:
+/// read through `entities_type_subtype`, which holds all that [`kinds_statement`] asks for, rows
+/// would be locked by type (fifty-second review AS4). PostgreSQL sorts first and locks then; the
+/// hint is left out of what other databases are sent.
+fn by_primary_key(mut statement: SelectStatement) -> SelectStatement {
+    statement.force_index("PRIMARY", IndexHintScope::All);
+    statement
+}
+
+/// Lock the rows of `ids` for reading, in the order of their ids.
+fn lock_targets_statement(ids: &[Uuid]) -> SelectStatement {
+    by_primary_key(kinds_statement(ids))
+        .lock_shared()
+        .to_owned()
+}
+
+/// Lock the rows of `ids` for writing, in the order of their ids.
+fn lock_for_delete_statement(ids: &[Uuid]) -> SelectStatement {
+    by_primary_key(by_ids(ids)).lock_exclusive().to_owned()
+}
+
+/// The statements that lock entity rows, for the tests of the order they lock in.
+#[cfg(any(test, feature = "testing"))]
+pub fn locking_statements(ids: &[Uuid]) -> [SelectStatement; 2] {
+    [lock_targets_statement(ids), lock_for_delete_statement(ids)]
+}
+
 #[async_trait]
 impl EntityStorage for DbEntityStorage {
     fn retries_transient(&self) -> bool {
@@ -558,8 +591,7 @@ impl EntityTransaction for DbEntityTransaction {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let statement = kinds_statement(ids).lock_shared().to_owned();
-        kinds_from_rows(self.tx.fetch_all(&statement).await?)
+        kinds_from_rows(self.tx.fetch_all(&lock_targets_statement(ids)).await?)
     }
 
     async fn translations_of(&mut self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
@@ -583,8 +615,11 @@ impl EntityTransaction for DbEntityTransaction {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let statement = by_ids(ids).lock_exclusive().to_owned();
-        decode(self.tx.fetch_all::<EntityRow>(&statement).await?)
+        decode(
+            self.tx
+                .fetch_all::<EntityRow>(&lock_for_delete_statement(ids))
+                .await?,
+        )
     }
 
     async fn insert(

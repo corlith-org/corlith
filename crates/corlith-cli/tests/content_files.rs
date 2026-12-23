@@ -1336,7 +1336,7 @@ async fn a_dry_run_names_the_format_of_every_formatted_text_a_file_gives(db: Db)
     let changes = changes_at(&new, "content/story/new.md");
     for named in [
         "fields.body (format basic)",
-        "fields.notes (format basic, plain)",
+        "fields.notes (format 1: plain, 2: basic)",
         "fields.summary (format plain)",
     ] {
         assert!(

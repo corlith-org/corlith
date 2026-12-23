@@ -365,13 +365,12 @@ pub fn check_override(
     }
 }
 
-/// Visible names for characters a reader cannot see (the joiners and directional marks a
-/// message may hold, and anything a message may not: see [`catalogue::forbidden_char`]): `text`
+/// Visible names for characters a reader cannot see ([`catalogue::unseen_char`]): `text`
 /// with each written as `⟨U+200F⟩`, so an administrator reviewing an override sees them.
 pub fn reveal_invisible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if matches!(c, '\u{200c}'..='\u{200f}' | '\u{061c}') || catalogue::forbidden_char(c) {
+        if catalogue::unseen_char(c) {
             out.push_str(&format!("\u{27e8}U+{:04X}\u{27e9}", u32::from(c)));
         } else {
             out.push(c);
@@ -592,6 +591,31 @@ mod tests {
     fn invisible_characters_are_revealed() {
         assert_eq!(reveal_invisible("a\u{200f}b"), "a\u{27e8}U+200F\u{27e9}b");
         assert_eq!(reveal_invisible("plain\ntext"), "plain\ntext");
+        // Fiftieth review AQ13: the rest of what is not seen; spaces are.
+        for c in [
+            '\u{17b4}',
+            '\u{180b}',
+            '\u{180f}',
+            '\u{2065}',
+            '\u{fff0}',
+            '\u{e0fff}',
+        ] {
+            assert_ne!(reveal_invisible(&c.to_string()), c.to_string());
+        }
+        for blank in [
+            '\u{2800}',
+            '\u{fffc}',
+            '\u{16fe4}',
+            '\u{13440}',
+            '\u{13441}',
+            '\u{1d159}',
+        ] {
+            assert_ne!(reveal_invisible(&blank.to_string()), blank.to_string());
+        }
+        assert_eq!(
+            reveal_invisible("1\u{202f}000\u{a0}€"),
+            "1\u{202f}000\u{a0}€"
+        );
         // Everything a message may not hold is shown too (seventeenth review H14).
         assert_eq!(
             reveal_invisible("a\u{ad}b\u{2028}c\u{e000}d\u{e0041}"),

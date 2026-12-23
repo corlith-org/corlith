@@ -249,6 +249,36 @@ pub fn forbidden_char(c: char) -> bool {
         || code & 0xFFFE == 0xFFFE
 }
 
+/// Whether `c` is a character a reader does not see, where one that is there matters (what an
+/// operator or an administrator is shown of a text someone else wrote): everything
+/// [`forbidden_char`] refuses; the joiners and directional marks a message may hold; every other
+/// character Unicode gives the property `Default_Ignorable_Code_Point` (version 16, with the
+/// unassigned ranges it keeps for such characters); and those whose own shape is blank. Spaces
+/// are not among them: they are seen as spaces, though not as which.
+pub fn unseen_char(c: char) -> bool {
+    forbidden_char(c)
+        || matches!(
+            u32::from(c),
+            // Default-ignorable.
+            0x061C
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x2060..=0x206F
+                | 0xFFF0..=0xFFF8
+                | 0xE0000..=0xE0FFF
+                // Blank: the empty braille pattern, the object replacement character, a filler,
+                // blank hieroglyphs, a notehead that is not drawn.
+                | 0x2800
+                | 0xFFFC
+                | 0x16FE4
+                | 0x13441..=0x13446
+                // Mirrors the hieroglyph before it, and has no shape of its own.
+                | 0x13440
+                | 0x1D159
+        )
+}
+
 /// Whether `text` looks like markup: a tag-like `<` (followed by a letter, `/`, `!` or `?`)
 /// or a character reference (`&name;`, `&#…;`).
 pub fn looks_like_markup(text: &str) -> bool {

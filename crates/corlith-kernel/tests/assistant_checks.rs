@@ -464,11 +464,17 @@ async fn the_next_build_removes_a_container_past_its_deadline() {
     while !(container_exists(&over) && container_exists(&within)) && Instant::now() < started {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert!(
+        container_exists(&over) && container_exists(&within),
+        "both started"
+    );
     over_starter.kill().expect("the starter is killed");
     over_starter.wait().expect("gone");
     // Past the deadline: the limit, what a container may take to end after it, and a second.
     tokio::time::sleep(corlith_kernel::assistant::DEADLINE_MARGIN + Duration::from_secs(2)).await;
-    assert!(container_exists(&over), "nothing in it ended it");
+    // Any build on this machine, of another test or another run, may have removed it since. That
+    // it did not end by itself is told by the other one, alike but for the deadline.
+    assert!(container_exists(&within), "nothing in them ends them");
     let problems = compile_check()
         .check(&draft(&[("src/lib.rs", GOOD_LIB)]))
         .await
@@ -869,7 +875,7 @@ async fn f10_a_retagged_image_is_refused() {
     });
     check.self_test().await.expect("the image is current");
     // The tag now names a different image (any image with a shell).
-    docker(&["tag", "debian:trixie-slim", tag]);
+    docker(&["tag", "corlith-test-shell:latest", tag]);
     let result = check.compile(&draft(&[("src/lib.rs", GOOD_LIB)])).await;
     docker(&["rmi", tag]);
     let error = result.expect_err("the moved tag is refused, not built in");

@@ -56,6 +56,14 @@ enum Task {
     },
     /// Run everything CI runs, in CI order.
     Ci,
+    /// Say what a test run's log reports as failed, as `cargo xtask` steps do (on GitHub
+    /// Actions, as an error annotation), for a step that runs cargo itself.
+    AnnotateLog {
+        /// The annotation's title.
+        title: String,
+        /// The log: the run's output, both streams.
+        log: PathBuf,
+    },
     /// Check that the release binary's dependency graph enables no test-only feature of any
     /// workspace crate (`testing`, `observe`, `statement-count`): the operator's testing key and
     /// the other test constructors cannot be in a binary built as the release builds it
@@ -192,11 +200,22 @@ const SANDBOX_IMAGE: Step = step(
     &["compose", "--profile", "tools", "build", "workspace"],
 );
 /// An image with a shell that is *not* the build sandbox, which the command line's tests show is
-/// refused. Running it fetches it only where it is missing.
+/// refused: a pinned base (docker/shell.Dockerfile) under the name the tests use, which is a name
+/// of this project's own. The base's public name would be bound to this copy of it on the
+/// machine, and a plain `cargo test` would fetch whatever that name stands for (fiftieth review
+/// AQ11); no registry serves this one, so there a test that needs it fails. Building it
+/// fetches the base only where it is missing.
 const OTHER_IMAGE: Step = step(
     ".",
     "docker",
-    &["run", "--rm", "debian:trixie-slim", "true"],
+    &[
+        "build",
+        "--tag",
+        "corlith-test-shell:latest",
+        "--file",
+        "docker/shell.Dockerfile",
+        "docker",
+    ],
 );
 /// `TEST_DATABASE_URL` per backend: the compose services (see compose.yaml).
 const POSTGRES_URL: &str = "postgres://corlith:corlith@127.0.0.1:54329/corlith";
@@ -655,8 +674,8 @@ impl Task {
                 .chain(FUZZ_CRATES.iter().map(|krate| krate.deny.clone()))
                 .chain([NPM_AUDIT])
                 .collect(),
-            // Not a fixed list of steps: see `fuzz` and `release_features`.
-            Self::Fuzz { .. } | Self::ReleaseFeatures => Vec::new(),
+            // Not a fixed list of steps: see `fuzz`, `release_features` and `annotate_log`.
+            Self::Fuzz { .. } | Self::ReleaseFeatures | Self::AnnotateLog { .. } => Vec::new(),
             Self::Up => vec![UP],
             Self::Down => vec![DOWN],
             Self::Plugins => vec![PLUGINS],
@@ -839,11 +858,17 @@ fn run(root: &Path, step: &Step) -> Result<(), String> {
     finish(&mut command, &rendered)
 }
 
+/// Whether `command` is one whose output [`failures::watch`] reads: cargo, but not `cargo xtask`,
+/// which watches its own steps and reports for itself, in annotations the runner must read.
+fn is_watched(command: &Command) -> bool {
+    command.get_program() == "cargo" && command.get_args().next().is_none_or(|arg| arg != "xtask")
+}
+
 /// Run `command` (shown as `rendered`) to its end. On GitHub Actions a failed cargo command's
 /// error names what its output says went wrong ([`failures`]); elsewhere the output goes
 /// straight to the terminal.
 fn finish(command: &mut Command, rendered: &str) -> Result<(), String> {
-    let watched = failures::on_github() && command.get_program() == "cargo";
+    let watched = failures::on_github() && is_watched(command);
     let ended = if watched {
         failures::watch(command)
     } else {
@@ -860,13 +885,14 @@ fn finish(command: &mut Command, rendered: &str) -> Result<(), String> {
 
 /// Where a cargo step run in `step_dir` builds (`None`: cargo's own default). A relative
 /// `CARGO_TARGET_DIR` (`set`) means the repository root's, also for steps run elsewhere;
-/// an absolute one is passed on. Unset, the workspace (`.`) and the guests' own workspace
-/// (`examples/plugins`, whose `target/` the packaging steps and tests read) use their
-/// default; every other crate run on its own (the fuzz crates) builds into the root
+/// an absolute one is passed on. The guests' own workspace (`examples/plugins`) builds into its
+/// own `target/` whatever is set: the packaging steps and tests read the components there.
+/// Unset, the workspace (`.`) and the guests use their default; every other crate run on its own (the fuzz crates) builds into the root
 /// `target/`, so no nested `target/` directory ever appears
 /// (`no_target_directories_outside_the_two_intended_ones`).
 fn target_dir_for(root: &Path, step_dir: &str, set: Option<std::ffi::OsString>) -> Option<PathBuf> {
     match set.map(PathBuf::from) {
+        Some(_) if step_dir == GUESTS => Some(root.join(GUESTS).join("target")),
         Some(dir) if dir.is_relative() => Some(root.join(dir)),
         Some(dir) => Some(dir),
         None if step_dir == "." || step_dir == GUESTS => None,
@@ -973,6 +999,16 @@ fn test_only_features(tree: &str) -> Vec<String> {
     found
 }
 
+/// Show what a command that failed printed (`output`) in the log, and say that it `failed`, with
+/// the findings read from it: the error becomes a public annotation, so it holds no more.
+fn captured(failed: &str, output: &[u8]) -> String {
+    let output = String::from_utf8_lossy(output);
+    failures::show(&output);
+    [vec![failed.to_owned()], failures::of_log(&output)]
+        .concat()
+        .join("\n")
+}
+
 /// `cargo xtask release-features`: the release binary's graph, without dev-dependencies,
 /// enables no test-only feature.
 fn release_features(root: &Path) -> Result<(), String> {
@@ -991,10 +1027,7 @@ fn release_features(root: &Path) -> Result<(), String> {
         .output()
         .map_err(|error| format!("could not run cargo tree: {error}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "cargo tree failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        return Err(captured("cargo tree failed", &output.stderr));
     }
     let found = test_only_features(&String::from_utf8_lossy(&output.stdout));
     if found.is_empty() {
@@ -1019,14 +1052,16 @@ fn perf(root: &Path) -> Result<(), String> {
         .output()
         .map_err(|error| format!("could not run node: {error}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "measure.mjs failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        return Err(captured("measure.mjs failed", &output.stderr));
     }
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+    perf_result(&output.stdout, failures::on_github(), std::io::stdout())
+}
+
+/// Print the report `measure.mjs` made to `out`, standard output, and compare it with the budget.
+fn perf_result(output: &[u8], github: bool, out: impl std::io::Write) -> Result<(), String> {
+    let report: serde_json::Value = serde_json::from_slice(output)
         .map_err(|error| format!("measure.mjs printed no report: {error}"))?;
-    println!("{}", String::from_utf8_lossy(&output.stdout));
+    failures::print_to(&String::from_utf8_lossy(output), github, out);
     let problems = perf_problems(&report, &PERF_BUDGETS);
     if problems.is_empty() {
         println!("xtask: every page is within its budget");
@@ -1036,11 +1071,33 @@ fn perf(root: &Path) -> Result<(), String> {
     }
 }
 
+/// `cargo xtask annotate-log`: report what `log` says went wrong.
+fn annotate_log(title: &str, log: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(log).map_err(|error| format!("could not read the log: {error}"))?;
+    let lines = failures::of_log(&String::from_utf8_lossy(&bytes));
+    let found = if lines.is_empty() {
+        "no finding was read from the log".to_owned()
+    } else {
+        lines.join("\n")
+    };
+    failures::report(&format!("{title}\n{found}"));
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let root = repo_root();
     if let Task::Perf = &cli.task {
         return match perf(&root) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                failures::report(&message);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Task::AnnotateLog { title, log } = &cli.task {
+        return match annotate_log(title, log) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 failures::report(&message);
@@ -1069,7 +1126,7 @@ fn main() -> ExitCode {
     }
     for step in cli.task.advisory() {
         if let Err(message) = run(&root, &step) {
-            eprintln!("xtask: (advisory, not failing) {message}");
+            failures::show(&format!("xtask: (advisory, not failing) {message}"));
         }
     }
     match execute(&cli.task.steps(), &cli.task.cleanup(), |step| {
@@ -1116,6 +1173,22 @@ mod tests {
             ]
         );
         assert!(test_only_features("corlith-kernel feature \"default\"\n").is_empty());
+    }
+
+    /// Fifty-fifth review AV8: the report goes to standard output, as it is where nobody obeys
+    /// commands in it and fenced where the runner would.
+    #[test]
+    fn the_perf_report_is_printed_to_standard_output() {
+        let report = "{ \"pages\": [] }";
+        let printed = |github: bool| {
+            let mut out = Vec::new();
+            perf_result(report.as_bytes(), github, &mut out).expect_err("no page was measured");
+            String::from_utf8(out).expect("text")
+        };
+        assert_eq!(printed(false), format!("{report}\n"));
+        let fenced = printed(true);
+        assert!(fenced.starts_with("::stop-commands::"), "{fenced}");
+        assert!(fenced.contains(&format!("\n{report}\n::")), "{fenced}");
     }
 
     #[test]
@@ -1278,7 +1351,17 @@ mod tests {
                 .contains("DEFAULT_IMAGE: &str = \"corlith-workspace:latest\"")
         );
         assert!(read("compose.yaml").contains("image: corlith-workspace:latest"));
-        assert!(read("crates/corlith-cli/src/ai.rs").contains(OTHER_IMAGE.args[2]));
+        let name = OTHER_IMAGE.args[2];
+        assert!(name.starts_with("corlith-"), "{name} is not our own");
+        for file in [
+            "crates/corlith-cli/src/ai.rs",
+            "crates/corlith-cli/tests/cli.rs",
+            "crates/corlith-kernel/tests/assistant_checks.rs",
+        ] {
+            let text = read(file);
+            assert!(text.contains(&format!("\"{name}\"")), "{file}");
+            assert!(!text.contains("\"debian:"), "{file} names a public image");
+        }
     }
 
     /// Every crate with a database test runs in `test-db`: none is excluded.
@@ -1378,8 +1461,15 @@ mod tests {
         let absolute = std::env::temp_dir().join("elsewhere");
         assert_eq!(
             target_dir_for(root, ".", Some(absolute.clone().into_os_string())),
-            Some(absolute)
+            Some(absolute.clone())
         );
+        // Packaging reads the guests' components there, wherever the rest is built.
+        for set in ["mine".into(), absolute.into_os_string()] {
+            assert_eq!(
+                target_dir_for(root, GUESTS, Some(set)),
+                Some(root.join(GUESTS).join("target"))
+            );
+        }
         for krate in FUZZ_CRATES {
             assert_eq!(
                 krate.check.dir, krate.dir,
@@ -2001,6 +2091,369 @@ mod tests {
         assert!(workflow.contains("hostile-images:"));
         assert!(workflow.contains("MemoryMax="));
         assert!(workflow.contains("--test hostile_images --test review4"));
+    }
+
+    /// Every file that names an image the tests or CI build from or run.
+    fn image_files() -> Vec<String> {
+        let mut files = vec!["Dockerfile".to_owned()];
+        for (dir, suffix) in [("docker", "Dockerfile"), (".", ".yaml")] {
+            let mut found: Vec<String> = std::fs::read_dir(repo_root().join(dir))
+                .expect("a directory of the repository")
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| name.ends_with(suffix))
+                .filter(|name| suffix != ".yaml" || name.starts_with("compose"))
+                .map(|name| match dir {
+                    "." => name,
+                    _ => format!("{dir}/{name}"),
+                })
+                .collect();
+            found.sort();
+            files.extend(found);
+        }
+        files
+    }
+
+    /// The registry images `text` (a Dockerfile or a compose file) names, the frontend of a
+    /// Dockerfile's `syntax` line among them. Build stages and the images built here are not.
+    fn images_named(text: &str) -> Vec<&str> {
+        let mut stages = Vec::new();
+        let mut images = Vec::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(image) = line.strip_prefix("# syntax=") {
+                images.push(image);
+            } else if let Some(from) = line.strip_prefix("FROM ") {
+                let mut words = from.split_whitespace();
+                let image = words.next().unwrap_or_default();
+                if !stages.contains(&image) {
+                    images.push(image);
+                }
+                if words.next() == Some("AS") {
+                    stages.extend(words.next());
+                }
+            } else if let Some(image) = line.strip_prefix("image: ")
+                && !(image.starts_with("corlith") && image.ends_with(":latest"))
+            {
+                images.push(image);
+            }
+        }
+        images
+    }
+
+    /// Forty-ninth review AP11: each image is named by tag and by the digest of what the tag
+    /// stood for, and by the same digest everywhere (some files are not among those the
+    /// update tool reads: this fails until they follow).
+    #[test]
+    fn images_are_pinned_to_digests() {
+        let mut pins = std::collections::BTreeMap::new();
+        for file in image_files() {
+            let text = std::fs::read_to_string(repo_root().join(&file)).expect("readable");
+            for image in images_named(&text) {
+                let (name, digest) = image
+                    .split_once("@sha256:")
+                    .unwrap_or_else(|| panic!("{file}: `{image}` is not pinned to a digest"));
+                assert!(
+                    digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()),
+                    "{file}: `{image}` has no digest"
+                );
+                assert!(
+                    name.contains(':') && !name.contains('$'),
+                    "{file}: `{image}` has no literal tag"
+                );
+                let first = pins.entry(name.to_owned()).or_insert(digest.to_owned());
+                assert_eq!(first, digest, "{file}: `{name}` differs between files");
+            }
+        }
+        assert!(pins.len() >= 10, "{pins:?}");
+    }
+
+    /// The image the tests run beside the sandbox is made from a pinned Dockerfile; xtask runs no
+    /// image by tag alone.
+    #[test]
+    fn the_other_image_is_made_from_its_pinned_dockerfile() {
+        assert_eq!(OTHER_IMAGE.args[0], "build");
+        let file = OTHER_IMAGE
+            .args
+            .iter()
+            .skip_while(|arg| **arg != "--file")
+            .nth(1)
+            .expect("a Dockerfile");
+        let text = std::fs::read_to_string(repo_root().join(file)).expect("readable");
+        let images = images_named(&text);
+        assert_eq!(images.len(), 1, "{images:?}");
+        assert!(images[0].contains("@sha256:"), "{images:?}");
+    }
+
+    #[test]
+    fn image_digests_are_kept_updated() {
+        let config = std::fs::read_to_string(repo_root().join(".github/dependabot.yml"))
+            .expect("dependabot.yml");
+        for ecosystem in ["docker", "docker-compose"] {
+            assert!(
+                config.contains(&format!("package-ecosystem: {ecosystem}\n"))
+                    || config.contains(&format!("package-ecosystem: {ecosystem}\r\n")),
+                "{ecosystem}"
+            );
+        }
+    }
+
+    /// Forty-ninth review AP10 and AP12: the cgroup step says `pipefail` itself and leaves
+    /// what becomes public to the one reader of logs.
+    #[test]
+    fn the_cgroup_step_reports_through_the_log_reader() {
+        let workflow =
+            std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("ci.yml");
+        let step = workflow
+            .split_once("name: Hostile images under a memory cgroup")
+            .and_then(|(_, rest)| rest.split_once("  e2e-sqlite:"))
+            .map(|(step, _)| step)
+            .expect("the step");
+        assert!(step.contains("set -o pipefail"));
+        assert!(step.contains("cargo xtask annotate-log"));
+        assert!(!step.contains("::error"), "no annotation is made in shell");
+        // Fiftieth review AQ10: the runner obeys nothing in the run's output, and reads commands
+        // again, on a line of its own, before the annotation and on the way out alike.
+        let order: Vec<usize> = [
+            "stop=\"$(openssl rand -hex 16)\"",
+            "echo \"::stop-commands::$stop\"",
+            "sudo systemd-run",
+            "| tee \"$log\" || failed=1",
+            "printf '\\n::%s::\\n' \"$stop\"",
+            "cargo xtask annotate-log",
+        ]
+        .iter()
+        .map(|part| {
+            assert_eq!(step.matches(part).count(), 1, "{part}");
+            step.find(part).unwrap_or_default()
+        })
+        .collect();
+        assert!(order.is_sorted(), "{order:?}");
+        assert!(!step.contains("export"), "the run is not told the token");
+    }
+
+    /// The jobs of a workflow: each one's name with its text, comments left out.
+    fn jobs(file: &str) -> Vec<(String, String)> {
+        let text =
+            std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).expect(file);
+        let mut jobs: Vec<(String, String)> = Vec::new();
+        for line in text
+            .lines()
+            .skip_while(|line| *line != "jobs:")
+            .skip(1)
+            .filter(|line| !line.trim_start().starts_with('#'))
+        {
+            if let Some(name) = line
+                .strip_prefix("  ")
+                .and_then(|rest| rest.strip_suffix(':'))
+                .filter(|name| !name.starts_with(' '))
+            {
+                jobs.push((name.to_owned(), String::new()));
+            } else if let Some((_, job)) = jobs.last_mut() {
+                job.push_str(line);
+                job.push('\n');
+            }
+        }
+        assert!(!jobs.is_empty(), "{file}");
+        jobs
+    }
+
+    /// Fifty-second review AS1: `actions/setup-node` registers three problem matchers, with which
+    /// the runner makes a public annotation of any line of output shaped like an error of
+    /// TypeScript or ESLint. Every job that uses it removes them before anything else runs, where
+    /// the runner reads commands.
+    ///
+    /// Which they are was read in the action's source at the commit named here, its `.github`
+    /// directory and what `src/main.ts` registers of it. Before another commit is written here,
+    /// read them there again: a matcher added or renamed is one the workflows leave on (fifty-fifth
+    /// review AV8).
+    #[test]
+    fn no_problem_matcher_reads_the_output_of_a_job() {
+        const READ_AT: &str = "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 ";
+        let mut found = 0;
+        for file in ["ci.yml", "fuzz.yml"] {
+            for (name, job) in jobs(file) {
+                for (at, _) in job.match_indices("actions/setup-node@") {
+                    found += 1;
+                    let after = &job[at..];
+                    assert!(
+                        after.starts_with(READ_AT),
+                        "{file}, {name}: read the matchers of this commit of setup-node first"
+                    );
+                    let next = after
+                        .split_once("\n      - ")
+                        .map(|(_, rest)| rest.split("\n      - ").next().unwrap_or(rest))
+                        .unwrap_or_default();
+                    for owner in ["tsc", "eslint-stylish", "eslint-compact"] {
+                        assert!(
+                            next.contains(&format!(
+                                "\n          echo \"::remove-matcher owner={owner}::\""
+                            )),
+                            "{file}, {name}: the step after setup-node leaves `{owner}`"
+                        );
+                    }
+                    assert!(!next.contains("stop-commands") && !next.contains("fenced.sh"));
+                }
+                assert!(!job.contains("add-matcher"), "{file}, {name}");
+            }
+        }
+        assert!(found >= 3, "setup-node is used in {found} jobs");
+    }
+
+    /// The lines of a `job` in which cargo prints where the runner obeys: cargo stands anywhere in
+    /// them, by whatever path, and neither runs through `.github/fenced.sh`, nor inside a fence the
+    /// step made itself, nor is `cargo xtask` once that is built (fifty-fifth review AV8). It may
+    /// be called `cargo.exe`, or be what a variable falls back to (fifty-eighth review AY7). A
+    /// program that runs cargo itself is not seen, nor one that a variable alone names.
+    fn unfenced_cargo(job: &str) -> Vec<String> {
+        const FENCED: &str = "bash .github/fenced.sh ";
+        let of_word = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+        let (mut built, mut inside) = (false, false);
+        let mut found = Vec::new();
+        for line in job.lines() {
+            // A step's fence is its own.
+            inside &= !line.starts_with("      - ");
+            let line = line.trim_start_matches([' ', '-']);
+            if line.starts_with("name: ") {
+                continue;
+            }
+            let line = line.trim_start_matches("run: ");
+            if line == "echo \"::stop-commands::$stop\"" {
+                inside = true;
+            } else if line == "printf '\\n::%s::\\n' \"$stop\"" {
+                inside = false;
+            }
+            for (at, _) in line.match_indices("cargo") {
+                let (before, after) = (&line[..at], &line[at + "cargo".len()..]);
+                let after = after.strip_prefix(".exe").unwrap_or(after);
+                let start = before.rfind(|c| !of_word(c)).map_or(0, |at| at + 1);
+                // `${CARGO:-cargo}`, `${CARGO-cargo}`, and the same with `=`.
+                let fallback = before.rfind("${").is_some_and(|at| {
+                    let name = before[at + 2..].trim_end_matches(['-', '=', ':']);
+                    !before.ends_with(name) && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                });
+                let program = (before[start..].is_empty() || before.ends_with('/') || fallback)
+                    && !after.starts_with(of_word);
+                let fenced = before.ends_with(FENCED)
+                    || (built && before[start..].is_empty() && after.starts_with(" xtask "));
+                if program && !fenced && !inside {
+                    found.push(line.to_owned());
+                }
+            }
+            built |= line == format!("{FENCED}cargo build --package xtask");
+        }
+        found
+    }
+
+    /// Fifty-fifth review AV8: cargo is seen wherever it stands in a command.
+    #[test]
+    fn an_unfenced_cargo_is_seen_anywhere_in_a_command() {
+        const BUILT: &str = "      - run: bash .github/fenced.sh cargo build --package xtask\n";
+        for command in [
+            "cargo test",
+            "cd frontend && cargo test",
+            "sudo cargo test",
+            "RUSTFLAGS=-g cargo test",
+            "~/.cargo/bin/cargo test",
+            "\"$(command -v cargo)\" test",
+            "if true; then cargo test; fi",
+            "echo $(cargo --version)",
+            "cargo +nightly xtask ci",
+            "cargo",
+            "bash .github/fenced.sh cargo build && cargo test",
+            "cargo xtask ci && cargo test",
+            "${CARGO:-cargo} test",
+            "\"${CARGO-cargo}\" test",
+            "${CARGO:=cargo} xtask ci",
+            "cargo.exe test",
+            "/c/Users/runner/.cargo/bin/cargo.exe test",
+            "${CARGO:-~/.cargo/bin/cargo.exe} test",
+        ] {
+            for step in [
+                format!("{BUILT}      - run: {command}\n"),
+                format!("{BUILT}      - name: x\n        run: |\n          {command}\n"),
+            ] {
+                assert_eq!(unfenced_cargo(&step), [command], "{step}");
+            }
+        }
+        for command in [
+            "cargo xtask ci",
+            "cd x && cargo xtask ci",
+            "bash .github/fenced.sh cargo test",
+            "cd x && bash .github/fenced.sh cargo test",
+            "ls ~/.cargo ~/.cargo/bin cargo-deny Cargo.toml",
+            "ls ${DIR:-x}-cargo cargo.executable",
+        ] {
+            let step = format!("{BUILT}      - run: {command}\n");
+            assert_eq!(unfenced_cargo(&step), Vec::<String>::new());
+        }
+        assert_eq!(unfenced_cargo("      - run: cargo xtask ci\n").len(), 1);
+        // A fence ends where it is ended, and with its step.
+        let fence =
+            "      - run: |\n          echo \"::stop-commands::$stop\"\n          cargo test\n";
+        assert_eq!(unfenced_cargo(fence), Vec::<String>::new());
+        for after in [
+            "          printf '\\n::%s::\\n' \"$stop\"\n          cargo test\n",
+            "      - run: cargo test\n",
+        ] {
+            assert_eq!(unfenced_cargo(&format!("{fence}{after}")), ["cargo test"]);
+        }
+    }
+
+    /// Fifty-second review AS6: a workflow runs cargo itself only behind the fence of
+    /// `.github/fenced.sh` (or the cgroup step's own), and what building this program prints
+    /// comes before the first use of it.
+    #[test]
+    fn cargo_outside_xtask_is_fenced() {
+        for file in ["ci.yml", "fuzz.yml"] {
+            for (name, job) in jobs(file) {
+                assert_eq!(unfenced_cargo(&job), Vec::<String>::new(), "{file}, {name}");
+            }
+        }
+        let script = std::fs::read_to_string(repo_root().join(".github/fenced.sh"))
+            .expect("fenced.sh")
+            .replace("\r\n", "\n");
+        let order: Vec<usize> = [
+            "\nstop=\"$(openssl rand -hex 16)\" || exit 1\n",
+            "\necho \"::stop-commands::$stop\"\n",
+            "\n\"$@\" 2>&1 || status=$?\n",
+            "\nprintf '\\n::%s::\\n' \"$stop\"\n",
+            "\nexit \"$status\"\n",
+        ]
+        .iter()
+        .map(|part| {
+            assert_eq!(script.matches(part).count(), 1, "{part}");
+            script.find(part).unwrap_or_default()
+        })
+        .collect();
+        assert!(order.is_sorted(), "{order:?}");
+        assert!(
+            !script.contains("export"),
+            "the command is not told the token"
+        );
+    }
+
+    /// Fifty-second review AS6: the error of a command whose output was captured is public.
+    #[test]
+    fn a_captured_output_is_not_repeated_in_the_error() {
+        assert_eq!(
+            captured(
+                "x failed",
+                b"the token is hunter2\nerror: no such package\n"
+            ),
+            "x failed\nerror: no such package"
+        );
+    }
+
+    #[test]
+    fn a_nested_xtask_reports_for_itself() {
+        let command = |program: &str, args: &[&str]| {
+            let mut command = Command::new(program);
+            command.args(args);
+            command
+        };
+        assert!(is_watched(&command("cargo", TEST_RUST.args)));
+        assert!(!is_watched(&command("cargo", RELEASE_FEATURES.args)));
+        assert!(!is_watched(&command("npm", &["ci"])));
     }
 
     #[test]

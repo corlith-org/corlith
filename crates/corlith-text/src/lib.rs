@@ -22,8 +22,8 @@
 //!   properties, and accepts its output only when parsing it again yields the same markup
 //!   (see [`sanitise`](crate::sanitise) for why that defeats mutation attacks).
 //! * Every rendering is bounded by [`Limits`] (input and output bytes, nesting depth,
-//!   element count) and fails with a typed [`TextError`] instead of panicking or running
-//!   long.
+//!   element count) and by a budget of steps in proportion to the bytes, and fails with a
+//!   typed [`TextError`] instead of panicking or running long.
 //! * Rendering is deterministic; [`CompiledFormat::cache_key`] identifies a format's
 //!   configuration so callers can cache output and drop it when the format changes.
 //! * [`SafeHtml::plain_text`], [`SafeHtml::toc`] and [`CompiledFormat::summary`] read text,
@@ -109,9 +109,13 @@ mod error;
 mod extract;
 pub mod filters;
 mod format;
+#[cfg(test)]
+mod growth;
 mod limits;
 pub mod policy;
 pub mod sanitise;
+mod scan;
+mod steps;
 mod url;
 
 pub use error::TextError;

@@ -126,10 +126,70 @@ No new `deny.toml` entry is needed.
 
 `Limits` (defaults; ceilings): input 512 KiB (8 MiB), output and every filter's output
 2 MiB (32 MiB), nesting depth 48 (256), elements 20 000 (500 000). Markup is fed to the
-parser in 512-byte steps and parsing stops at the step after a budget is spent, so the
-known parser amplifications (re-created formatting elements, scope checks over a deep
-stack of open elements) end early. `tests/limits.rs` renders hostile inputs of the full
-input size through every format under a time bound.
+parser in pieces of about 512 bytes at most, and parsing stops after the piece in which a
+budget is spent.
+
+**Time** has one budget for each parse, 128 steps for each byte parsed. A step was measured at 0.2
+to 1.5 ns (optimised, on a desktop computer) in shapes made of the work it stands for, and at up to
+2.3 ns with what the tokenizer does for each byte besides. So a parse of 512 KiB is refused after
+0.15 s at most in all shapes measured, and one of 8 MiB, at the ceiling, after 2.4 s at most; a
+rendering in a built-in format parses up to six times. The table in `src/steps.rs` lists every
+place in the tokenizer, the tree builder and this crate where a token or byte can cost more than
+constant time, and what pays for it: attributes compared with each other, walks over the open and the active formatting elements,
+attributes copied and sorted, nodes moved. So the time for a byte is bounded at any limits,
+the ceiling included; it does not grow with the depth or with what was left open before.
+- A text shorter than the input limit has the budget of one that long, but of no more than
+  512 KiB, so that a short text may hold one long tag (about 5 800 attributes, or 500 tags of
+  256). The sanitiser's parse of a filter's longer output has a budget for that length.
+- At raised limits the steps for a byte stay the same, and a text above 512 KiB has only those of
+  its own bytes. What a tag costs grows with its depth, so such a text may be about 100 elements
+  deep where it is hardly more than tags (`<p>x</p>`), whatever `max_depth` says, and as deep as
+  the ceiling allows with a few words in each element. A unit test holds both figures.
+- Ordinary markup at the default limits takes about an eighth of it at most (a unit test
+  allows a quarter). What runs out is refused with `TextError::TooManyAttributes` if comparing
+  attributes took most of it (a quotation mark is missing), else `TextError::TooComplex`.
+- `src/scan.rs` counts the attributes before the parser reads them. It follows the tokenizer's
+  state instead of guessing it (the module says why that holds for every input), so words in a
+  value, a comment or a script are no attributes, however many.
+
+**Memory** follows the length of the text, at any limits: the parser opens an unclosed formatting
+element again in every later paragraph, so 10 KB could otherwise hold as much as the ceiling
+allows. Each budget is the limit, or what the default allows and a share for each byte if that is
+less. None is lower than at the default limits, so no short text is refused for its length.
+
+- **Elements**: 20 000 and one for every 4 bytes, up to `max_elements`
+  (`TextError::TooManyElements`).
+- **Nodes** of every kind, four for each of `max_elements` (`TextError::TooManyNodes`), of
+  160 bytes each. Adjoining texts are one node. This budget does not follow the length and need not:
+  the parser copies elements only, and comments and texts take two bytes of the text or more each on
+  average.
+- **Attributes**: one for every 4 bytes of the input limit, or of the text parsed if that is
+  longer, and at most 131 072 and one for every 2 bytes of the text
+  (`TextError::TooManyAttributes`). An empty one takes 40 bytes of memory.
+- **Bytes** of their names and values: 2 MiB and four times the text, up to the output limit
+  (`TextError::OutputTooLarge`).
+
+So a parse of 20 KB held 12 MB at most in all shapes measured (136 MB before), and `urls_in` and
+`SafeHtml::urls` list each URL once, however often the parser copied it. For a long text of dense
+markup the share is up to about 170 bytes for each byte, because the list of nodes doubles its room
+when it is full: `x<!>` repeated holds 88 MB for 512 KiB and 92 MB for 1 000 000 bytes. While that
+list grows, the old one may stand beside the new: 126 MB then, or 240 bytes for each byte.
+
+`urls_in` reads any stored text within the ceiling, so it may hold that much
+where a rendering at the default limits stops at 80 000 nodes. The default limits are not used for
+short texts there: markup deeper than they allow can hold an address that only the parser finds. A
+caller of `urls_in` that must not miss what a refused text names has to search the text itself as
+well (`corlith_media::named_files` does).
+
+Unit tests check that parsing hostile shapes, serializing and finding links are linear, and
+`tests/limits.rs` renders hostile inputs of the full input size through every format under a
+time bound, which grows with what ordinary text takes on a slow machine, up to two minutes. What
+finds a cost that is not paid for are the unit tests that count steps.
+
+`tests/renderer_revision.rs` holds a digest of what the built-in formats, Markdown that keeps raw
+HTML and a format with an image host produce for each `RENDERER_REVISION`: when the output changes,
+raise the revision and add a line there. It sees a change only in what its texts use, so a change of
+the renderer adds a text for what it changes.
 
 ## Tests
 

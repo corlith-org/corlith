@@ -217,6 +217,15 @@ pub fn app_with_store<Store: SessionStore + Clone>(
         )
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
+        .route("/sign-out", post(sign_out))
+        // A page that finds its session's sign-in ended, and itself stores nothing.
+        .route(
+            "/ended",
+            get(|inertia: Inertia, session: Session| async move {
+                session::logout(&session).await?;
+                inertia.without_forms().render("Plain", json!({})).await
+            }),
+        )
         .route("/dashboard", get(dashboard))
         .route("/me", get(me))
         .route(
@@ -382,6 +391,11 @@ async fn login(inertia: Inertia, session: Session) -> Result<Response, HttpError
 
 async fn logout(inertia: Inertia, session: Session) -> Result<Response, HttpError> {
     session::logout(&session).await?;
+    Ok(inertia.redirect("/"))
+}
+
+async fn sign_out(inertia: Inertia, session: Session) -> Result<Response, HttpError> {
+    session::sign_out(&session).await?;
     Ok(inertia.redirect("/"))
 }
 

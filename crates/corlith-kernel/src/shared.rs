@@ -114,6 +114,16 @@ impl SharedProps for KernelSharedProps {
     fn owned_keys(&self) -> &'static [&'static str] {
         &OWNED_KEYS
     }
+
+    /// Decided by who is asked, not by what the page lists: every page says in `auth` and `menu`
+    /// who is signed in, an error page and an empty front page too, and a partial answer leaves
+    /// out what it does not renew (fifty-second review AS3, fifty-fifth review AV2, AV3). The
+    /// principal is the one the shared props were built for (cached with the request): no query.
+    async fn signed_in(&self, parts: &Parts) -> Result<bool> {
+        Ok(principal::resolve(&self.ctx, parts)
+            .await?
+            .is_authenticated())
+    }
 }
 
 impl KernelSharedProps {

@@ -4,9 +4,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequest, Multipart, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue, Method as HttpMethod, StatusCode};
 use axum::response::{IntoResponse, Response};
 use corlith_core::{Error, Identifier, Text, msg};
 use corlith_http::session::{self as flash, Flash, Session};
@@ -1249,19 +1249,27 @@ pub fn json_to_form(object: &serde_json::Map<String, Value>) -> String {
         .join("&")
 }
 
-/// Any method on `/plugins/{id}/{*path}`: permission from the manifest route, then the
-/// sandbox. A UI document renders `Admin/Plugins/Page`; other content is returned as is
-/// (with the plugin crate's filtered, hardened headers).
+/// Largest JSON body of a request to a plugin: read, it takes many times its size in memory.
+const MAX_JSON_BYTES: usize = 512 * 1024;
+
+/// Any method on `/plugins/{id}/{*path}`: permission from the manifest route, then the body
+/// (none for a page that is only asked for, JSON within [`MAX_JSON_BYTES`]), then the sandbox.
+/// A UI document renders `Admin/Plugins/Page`; other content is returned as is (with the plugin
+/// crate's filtered, hardened headers).
 pub async fn route(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path(params): Path<HashMap<String, String>>,
     inertia: Inertia,
-    body: Bytes,
+    mut request: Request,
 ) -> Result<Response, HttpError> {
     let id = parse_name(params.get("id").map(String::as_str).unwrap_or_default())?;
     let path = params.get("path").cloned().unwrap_or_default();
     let parts = inertia.parts();
+    let asking = plugin_principal(&ctx.permissions, &principal);
+    ctx.plugins
+        .admits(&id, parts.method.as_str(), &path, &asking)
+        .await?;
     let mut headers: Vec<(String, String)> = parts
         .headers
         .iter()
@@ -1274,7 +1282,15 @@ pub async fn route(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/json"));
-    let mut body = body.to_vec();
+    if matches!(parts.method, HttpMethod::GET | HttpMethod::HEAD) {
+        DefaultBodyLimit::max(0).apply(&mut request);
+    } else if is_json {
+        DefaultBodyLimit::max(MAX_JSON_BYTES).apply(&mut request);
+    }
+    let mut body = match Bytes::from_request(request, &()).await {
+        Ok(body) => body.to_vec(),
+        Err(refused) => return Ok(refused.into_response()),
+    };
     if is_json && let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(&body) {
         body = json_to_form(&object).into_bytes();
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_TYPE.as_str()));
@@ -1289,7 +1305,7 @@ pub async fn route(
         query: parts.uri.query().unwrap_or_default().to_owned(),
         headers,
         body,
-        principal: plugin_principal(&ctx.permissions, &principal),
+        principal: asking,
     };
     let response = ctx.plugins.handle_request(&id, request).await?;
     if let Some(document) = response.ui {

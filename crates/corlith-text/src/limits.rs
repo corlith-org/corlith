@@ -9,6 +9,15 @@ use crate::error::TextError;
 /// Bounds on the work one rendering may do. Every limit is enforced with a typed
 /// [`TextError`]; none can be switched off, and [`Limits::validate`] refuses values above
 /// [`Limits::CEILING`].
+///
+/// Raising a limit makes room for longer texts, not for more work or memory for each byte:
+///
+/// - The steps for each byte are the same at any limits. What markup costs grows with its depth, so
+///   above 512 KiB markup that is hardly more than tags (`<p>x</p>`) may be about 100 elements
+///   deep, not [`Limits::max_depth`]; with a few words in each element it may be that deep. What
+///   is deeper is refused as too complex. A shorter text has the steps of 512 KiB.
+/// - A text may have 20,000 elements and one more for every four of its bytes, up to
+///   [`Limits::max_elements`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -18,7 +27,9 @@ pub struct Limits {
     pub max_output_bytes: usize,
     /// Element nesting depth.
     pub max_depth: usize,
-    /// Elements in the markup (counting every element the parser creates).
+    /// Elements in the markup (counting every element the parser creates); above 20,000, no more
+    /// than the length of the text allows. Nodes of every kind, comments and texts included, may
+    /// be four times this many.
     pub max_elements: usize,
 }
 

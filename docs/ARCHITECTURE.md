@@ -339,8 +339,85 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   `user.two_step.reset` (or full authority), the takeover rule and the actor's own step-up;
   `corlith user two-step-reset` is the operator's lock-out recovery.
 - **In the browser** the pages that carry a secret, recovery codes or a token's text are kept
-  encrypted in Inertia's history (`encryptHistory`), and every sign-in and sign-out clears the
-  history's key (`clearHistory`, `corlith_http::session::clear_history`; fifteenth review F5).
+  encrypted in Inertia's history (`encryptHistory`; fifteenth review F5), and so is every page of
+  the administration (component `Admin/…`, `InertiaConfig::encrypt_history`; fiftieth review AQ8)
+  when `app.base_url` is https or this machine: elsewhere browsers offer no encryption, and the
+  client does not finish showing a page that asks for it. So is, under the same condition, every
+  other page rendered for a signed-in account (`SharedProps::signed_in`, fifty-second review AS3,
+  fifty-fifth review AV2): it is decided by who is asked, not by what the page lists, since each
+  carries the account's name, e-mail address and menu in its shared props, an error page, the
+  sign-in page and an empty front page included. A partial answer is encrypted like the whole page
+  (AV3). So public pages are encrypted for an account too, and going back to one after signing out
+  asks the server. What a visitor who is not signed in is shown is not encrypted, but the pages
+  that ask for it themselves (the first sentence) and those a package draws
+  (`Admin/Plugins/Page`). The key
+  is the browser tab's own (`sessionStorage`); without it, going back asks the server.
+  - *The browser's own copies* of whole documents are a second history, which that key does not
+    lock (fifty-eighth review AY1): the administration and the site are separate documents, so
+    ordinary use goes back and forth between them. Every answer that carries a page rendered for a
+    signed-in account, or one kept encrypted, therefore forbids every cache to store it
+    (`no-store`): document, page object, partial answer and error page alike, decided by the same
+    `SharedProps::signed_in`, at any address, and whatever the handler or the page cache said. So
+    Back to such a document asks the server. Browsers differ on what `no-store` means for the
+    back/forward cache, which keeps a page with its scripts and state, so the client does not rely
+    on it (`frontend/src/lib/history-key.ts`, `held-page.ts`). A page of an account is hidden as it
+    is left (`pagehide`). When it comes back, the mark in `localStorage` is compared with the one
+    its own document last acted on, which froze with it. If it is the same, the page is there again
+    at once, with what was typed. If it is another one, or storage cannot be read, the page stays
+    hidden while the server is asked; what was typed is kept in case the same page comes back. A
+    document loaded by Back or Forward, from whatever cache, is drawn only if its entry in the
+    history opens with the tab's key and is the same account's; otherwise it is loaded again from
+    the server. In the place of a page held back a notice says after a moment that the server is
+    being asked, and offers to try again, so nothing stays blank without a connection. The cost: Back
+    within the administration is one document and as quick as before, but across the boundary to
+    the site the document is asked for again, and what was typed in it is gone, where a browser
+    does not keep a `no-store` page whole. Chromium does not once a cookie changed, and the
+    session's is renewed with nearly every answer. Public pages
+    are not rendered on the server for a signed-in account, since the browser would draw that
+    markup before any script could look.
+  - *It is replaced*, in the tab concerned, by the first page shown after a sign-in, a sign-out
+    or a session found ended because the account was blocked or its password changed
+    (`clearHistory`, `corlith_http::session::clear_history`), and by the site's sign-out buttons
+    at the click and when the sign-out ends (`frontend/src/lib/session.ts`).
+  - *The browser's other tabs* forget their keys at the same moments: when a sign-out button of the
+    administration or of the site is pressed and when that sign-out ends, and when the server orders
+    one tab to clear its history (decided by the owner, 2026-12-22;
+    `frontend/src/lib/history-key.ts`). Running tabs are told by a message (`BroadcastChannel`,
+    which every browser the build targets has); its content is ignored. A tab that was frozen, in
+    the back/forward cache, discarded or copied from another compares a mark in `localStorage`,
+    another one each time, against the one it last acted on, which it keeps beside its key. It does
+    so when it is loaded, shown again, goes through its history, asks the server for a page, and
+    has shown the answer. The mark is a count that goes up by a random step of 1 to 100 (fifty-sixth
+    review AW3): it says about how often somebody signed in or out in this browser, and a plain
+    count could come to the same one twice (two tabs at the same moment, or a count begun again
+    after the storage was cleared). It is
+    never empty, which means "no mark"; where nobody signed in or out, nothing is stored. A tab
+    that is told forgets its key and what it fetched ahead, and does nothing else: it tells nobody,
+    asks the server for nothing, and keeps its page and what is typed there. The client library
+    saves the page on the screen again, under a new key, when a remembered form changes or the
+    address' fragment does, also while the next page's code loads; so the tab goes on forgetting
+    until a whole page the server was asked for afterwards is on the screen and in the history (not
+    merely answered, AW1; nor answered and dropped because another page took the screen while its
+    code loaded, fifty-eighth review AY3). The key is then forgotten once more. If that page is one
+    kept encrypted, it is saved again under a new key, which stays; a visitor's page, such as the
+    sign-in page, is not saved again, and there is no key. If that page's code does not load, the
+    `Error` page takes the old one's place with the props of its frame alone, and the tab goes on
+    forgetting until the next page. Those props include the account's name, e-mail address and
+    menu, which the frame shows; a page that is held back is not replaced by it.
+  - *Not covered:* a page on the screen stays there, in every tab; a session that merely expires
+    clears nothing and tells nobody, until a page finds it ended through a blocked account or a
+    changed password; a session ended from elsewhere (another browser, the command line) tells no
+    tab of this one until the server orders one to clear its history. A document
+    that was being loaded while another tab signed out may still be kept, and restored in that tab.
+    Where the browser refuses storage, a tab that did not hear the message does not notice while its
+    page is on the screen, and one that did no longer knows it once it goes to another document (a
+    page either of them left is asked for again). The preview some browsers show while Back is a
+    gesture is a picture they took themselves. A mark can repeat, a few times
+    in a hundred at worst, if the shared storage alone was cleared while a tab slept. Private windows
+    and other profiles have storage and channels of their own: they are not told, nor need to be,
+    having a session of their own. Over
+    plain http from another machine nothing is encrypted, so nothing can be forgotten: Back within
+    one document shows an account's page again there. Whole documents are asked for again there too.
 - **Not covered:** API tokens authenticate without a second step (made from a session with the
   password and the second factor; ended by two-step changes); passkeys and single sign-on (open
   items).
@@ -608,15 +685,34 @@ REST layer for the UI.
   afterwards, whatever requests that read the session before still do: a store's `save` changes a
   row that exists and never makes one (`corlith_http::session`, on every database and in memory).
   Such a late request is answered as it would have been, and its answer neither sets nor removes
-  a cookie, since the browser may hold a newer session by then (`csrf::with_sessions`). The
-  stored session is deleted before anything else changes: when the store fails, the answer is an
-  error, the visitor is still signed in and can try again.
+  a cookie, since the browser may hold a newer session by then (`csrf::with_sessions`). Two
+  kinds of late request are not answered so. A sign-in under way goes on, whatever ended the
+  session it began with: it sets both cookies, for a session of its own. And a sign-out that finds
+  its session ended by another request (a sign-in in another tab, a second click) is refused with
+  the code `csrf`, as it would be a moment later, and sets no cookie (`session::sign_out`,
+  fiftieth review AQ6). The site's own client sends it once more with the cookies the browser has
+  by then, which ends the session they name. If the other answer has still not arrived, the
+  second attempt names a session that is gone. It is refused too, but that refusal sets the cookies
+  of a new session, and the client sends the sign-out a third and last time
+  (`frontend/src/lib/csrf.ts`, fifty-second review AS2). An accepted sign-out has ended whatever
+  session the browser named, so the page after it never says "signed out" to somebody who was
+  still signed in at that moment; refused a third time, the visitor sees the error. What remains
+  is a sign-in of another tab whose answer arrives after all of that: it signs the browser in, as
+  after any sign-out. The sign-out buttons are disabled while their sign-out runs, so a second
+  click makes no second one.
+
+  The stored session is deleted before anything else changes. When the store fails at that, the
+  answer is an error, the visitor is still signed in and can try again. When it fails later, as
+  the session is stored under its new id, the answer is an error too, but the old session is
+  gone: the visitor is signed out.
 
   A session whose account was blocked, or whose password changed, is signed out by the next
   request that brings it and looks the account up: every page, and the web API without a token of
   its own. After signing out the browser holds a new session with nobody in it, which carries the
-  order to clear the browser's history to the next page. The site's own sign-out buttons clear it
-  themselves as well (`frontend/src/lib/session.ts`), because a request that reaches the server
+  order to clear the browser's history to the next page. When the page that finds a session ended
+  is itself that next page and keeps nothing (a public page), it carries the order, no session is
+  stored and the same answer removes both cookies (fiftieth review AQ7). The site's own sign-out
+  buttons clear the history themselves as well, because a request that reaches the server
   after the sign-out with the old cookie finds no session, and its answer, if it arrives last,
   removes the new pair and that order with it.
 
@@ -634,8 +730,9 @@ REST layer for the UI.
   when it comes without a session cookie. Two exceptions. An answer given before the session is
   read leaves a session cookie, and the token beside it, as they are: those are the web API's to a
   request with an `Authorization` header or refused before its credentials are read, and the
-  pages' 409 for an outdated frontend and refusals of a body too large. And when a request with a
-  dead session cookie writes to a session and then fails with a server error, only the token is
+  pages' 409 for an outdated frontend and refusals of a body too large. And when a request whose
+  session cookie is dead, or that ended its session itself, writes to a session and then fails
+  with a server error, only the token is
   removed; the session cookie goes with the next answer. Built assets, theme files, message
   catalogues and the health check are outside the session layer: they never set or remove a
   cookie.
@@ -785,6 +882,8 @@ REST layer for the UI.
   - *Headers.* `Cache-Control` and `Vary` come from `CacheMetadata::http_policy` of the
     page merged with the envelope's metadata (`user`, `session`): never `public`, `Vary:
     Cookie`, and `max-age` capped by `cache.page_http_max_age_secs` (default 0: `no-store`).
+    A page rendered for a signed-in account is `private, no-store` whatever these say
+    (fifty-eighth review AY1).
     Outermost, after the session layer (`corlith_http::security::default_cache_control`):
     a response nobody gave a policy gets `no-store` (dynamic JSON, redirects, form answers),
     and one that carries `Set-Cookie` with a policy that is neither `private` nor `no-store`
@@ -844,8 +943,12 @@ REST layer for the UI.
 - **Storage.** The streaming `Storage` trait (put/get with ranges/delete/exists/metadata).
   `LocalStorage`: keys are generated (`files/<xx>/<file id>`,
   `renditions/<rendition>/<digest>/<file id>.<ext>`), validated segment by segment, so paths can
-  never leave the root; atomic temp-file-and-rename writes; files `0640` on Unix; keep the
-  root outside any web root. `S3Storage` (Apache Arrow `object_store`): path-style or
+  never leave the root; atomic temp-file-and-rename writes; files `0640` and directories below
+  the root `0750` on Unix; keep the
+  root outside any web root, and let no one but the server write to it: links put there are
+  refused where they lead out of the root (its directory of temporary files may not be one at
+  all, forty-ninth review AP1), an opened file is compared with the one its path leads to, and
+  the module says what a swap made at the right moment can still do (AP2, ROADMAP). `S3Storage` (Apache Arrow `object_store`): path-style or
   virtual-host style, multipart above 8 MiB, plain HTTP only when allowed explicitly.
 - **Uploads** (`MediaService::upload`): streamed to a private staging directory with the
   size limit enforced while reading; the type is sniffed from the bytes and must be on
@@ -921,8 +1024,12 @@ REST layer for the UI.
   such a deletion should be refused instead is an owner decision (ROADMAP). What a value names is
   read by one function
   (`corlith_media::named_files`): any string holding a file's id in any spelling once decoded
-  (hyphenated or 32 hex digits, braced, `urn:uuid:`, percent-encoded, tabs and line breaks
-  removed), so every address shape keeps its file (Y5), plus the URLs markup loads or links to.
+  (hyphenated or 32 hex digits, braced, `urn:uuid:`; as written, with character references
+  decoded and with Markdown escapes taken away, each with percent escapes decoded or not and with
+  tabs and line breaks dropped, before or after that, or not; and all that without NUL characters
+  and the marks a quoted or indented line starts with), so every address shape keeps its
+  file (Y5), also in markup refused as too large to parse (fifty-third review AT1), plus the URLs
+  markup loads or links to, formatted text as its format renders it.
   Entity writes record what they name **in their own transaction** (the media recorder, a
   `BeforeCommit` of every entity storage; a failure fails the save: Y3); configuration, key/value
   entries, working copies and redirects record with their writes, in their transaction. The
@@ -932,6 +1039,15 @@ REST layer for the UI.
   once (`file_uses::record_existing`, by the collection job or `corlith db record-file-uses`), and
   collection runs only while the site's record is exactly this code's (`USES_VERSION`: refused
   before, and on older code once newer code recorded it — Y4; `corlith db check-file-uses`).
+  What formatted text names depends on its format, so the record also holds a digest of the text
+  formats the items were read with (filters and their revisions, policy, limits, renderer revision;
+  not labels), and collection runs only while the formats stored at that moment have it
+  (fifty-seventh review AX1). After a change the collection job first reads every item that holds
+  formatted text again, 20 to a transaction, and goes on where it stopped at its next run; the run
+  that ends the reading collects. A warning stands meanwhile. For saves made with formats that were
+  out of date, each run also reads again the revisions written since an hour before the last one. A
+  file only a text names whose format does not show the address is not in use: if it is collected,
+  a format changed later shows a missing file (ROADMAP).
   Before each collection every place but entities is read again, **adding only**, from rows read
   locked in the recording transaction (Y2), and the revisions, working copies and redirects that
   are gone are forgotten by a statement that checks they are gone. Validation first claims the
@@ -1095,7 +1211,32 @@ REST layer for the UI.
     named temporary file and a released file exclusively, a newly named permanent file shared; a
     text saved again unchanged locks nothing (thirty-fifth review AB4). Two saves naming one new
     file, or swapping files, no longer deadlock. Working copies and the pass before collection
-    are retried too; redirect writes, inside the gate's scope, are not (ROADMAP).
+    are retried too; redirect writes, inside the gate's scope, are not (ROADMAP). An entity's
+    deletion is retried in the same way, and is a conflict, with nothing deleted, when it loses
+    every time; a new translation locks its original together with what it references, in one
+    statement in id order (forty-ninth review AP6).
+    *Entity rows* are locked in the order of their ids (fiftieth review AQ12). A deletion locks
+    what it removes and what it rewrites in one statement. A save share-locks what it references,
+    and locks its own row before those of them with higher ids: were it locked only when written,
+    the save could hold a row a deletion waits for while it waits for its own, which the deletion
+    holds. MySQL and MariaDB lock rows as the plan reads them, before sorting, so there both
+    statements are bound to the primary key (`FORCE INDEX`, fifty-second review AS4).
+    Outside that order, and so left to the retry: the other references of an item a
+    deletion rewrites, share-locked after its set; saves of several items in one transaction
+    (`update_many`, a caller's own scope), each in order only by itself; and the configuration row
+    of a content type, which a save share-locks before any entity row but a deletion only when it
+    rewrites an item of that type, after its set. With a change of the type waiting between the
+    two, a save and a deletion can wait for each other through it (AS5).
+    Outside it as well are three updates of all items of a content type at once, which lock entity
+    rows as the plan meets them, usually in the order of `entities_type_subtype` (fifty-fifth
+    review AV7): a content type's rename (`SubtypeStore::rename`), the removal of a field's
+    values, from the type's form or by an import (`strip_removed_fields`), and the settling of
+    stages when a stage set is saved or imported (`stages/config.rs`, `settle`). The first two hold
+    the type's configuration row by then, which the saves of its items wait for before they lock
+    any entity row, but not a deletion, nor a save of another type that refers to them; the third
+    holds the authority gate's lock, which a save of an item does not wait for. None of the three
+    is run again when it is the one that loses: the change fails, with nothing changed, and can be
+    made again.
     **The lock order** (thirty-sixth review AC3, which found three paths outside it): every
     path that locks a file's row and something else locks the `files` rows first, in id order,
     then what hangs off them (`file_references` rows, the `file_removals` record). The pass that
@@ -1353,7 +1494,11 @@ SQLite or several instances against one server behave the same.
   attacks and makes sanitising idempotent. A policy can only select from a reviewed
   universe, so no configuration allows script.
 - **Limits** bound input and output bytes, nesting depth and element count; the parser is
-  fed in steps and stops early once a budget is spent. Errors are typed (`TextError`).
+  fed in pieces and stops early once a budget is spent. One budget of steps, in proportion to
+  the bytes parsed, pays for everything that is not constant time (the table in
+  `src/steps.rs`; a step was measured at 0.2 to 2.3 ns). Elements, nodes and attributes follow
+  the length of the text as well, above what the default limits allow, so a short text cannot
+  make a large tree at any limits. Errors are typed (`TextError`).
 - **Caching.** Rendering is deterministic; `cache_key()` is `name:version:digest` over the
   configuration, filter revisions and `RENDERER_REVISION`. Cached output is turned back
   into `SafeHtml` only by sanitising it again (`CompiledFormat::restore`).
@@ -3239,7 +3384,8 @@ a field is emptied only when the file gives it empty (`null`, `""`, `[]`; for th
 and the dry run and the result name each such field `(emptied)`. They name the text format of
 every formatted text the import writes, new or changed, in the body or under `values`
 (`fields.body (format basic)`, `fields.summary (format plain → basic)`: AL8, forty-seventh review
-AN2) — the import lends the operator's authority, every format included, to whoever wrote the
+AN2; a list whose elements differ in format by element, `format 1: plain → full, 2: basic`,
+forty-ninth review AP9) — the import lends the operator's authority, every format included, to whoever wrote the
 files. Because a field a file does not give stays, the files alone do not say what the site
 holds: whenever an item holds a value its file neither gives nor marks `kept`, the outcome names
 it (`left`: "left as it is, not in the file"), an unchanged item's too (AN5; the rule awaits the
@@ -3276,10 +3422,13 @@ every item (kind, type, key, id, revisions), what goes with each and what loses 
 even to one of the same size, deletes nothing. Each deletion of the run is then held to its part
 of that set inside its own transaction, with the rows locked (`EntityService::delete_exactly`,
 forty-seventh review AN4): it removes exactly the items listed for it, at the versions listed —
+the current one and one in review both (forty-ninth review AP7),
 less what the run itself already deleted, and at the revisions the run itself wrote —, and
 rewrites none that was not listed; a menu is changed only while it is as the plan read it, and
-before any item is deleted. Any difference stops the run as a conflict; the deletions before it
-stay made, each recorded. Creation and publication
+before any item is deleted (the other way round, a run stopped between the two would leave links
+to deleted items, which have no key any more and which no later prune would remove: AP8). Any
+difference stops the run as a conflict; the links removed and the deletions made before it stay
+so, each recorded. Creation and publication
 dates are not carried (a permission `content.set_dates` would be needed: ROADMAP Open items).
 
 *A partial configuration import.* `config.import --only <name>…` imports just those documents and
@@ -3536,6 +3685,15 @@ per-database findings: [design/multi-database.md](design/multi-database.md).
   content rows, and the `decision_epoch` row last, by gate changes and entity transactions alike
   (a transaction nested in the gate's leaves the epoch to the gate, which moves it once, at release).
   Slow work (argon2, compiling a trusted package, checking tokens) happens before the lock.
+
+- **Work cut off.** A job out of time, an instance stopping or a visitor going away drops a
+  future at an await, in the middle of a statement or a `BEGIN`. The connection goes back to
+  the pool all the same: PostgreSQL's and SQLite's drivers finish and roll back what was under
+  way. MySQL's (sqlx 0.9.1) does neither in two places, so the pool does it
+  (`Db::connect_mysql`): a connection given back that does not answer within five seconds is
+  closed and its place freed, and each connection is handed out after a `ROLLBACK`
+  (`crates/corlith-db/tests/cut_off.rs`). A transaction in which a statement was cut off is
+  given up, not gone on with.
 
 - Schema changes are written once in a database-neutral form and rendered per database.
 - Queries are built through one layer that knows each database's dialect. Field

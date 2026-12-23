@@ -24,6 +24,7 @@ use tower_sessions::{Expiry, SessionManagerLayer, SessionStore};
 pub use tower_sessions_sqlx_store::{MySqlStore, PostgresStore, SqliteStore};
 use uuid::Uuid;
 
+use crate::error::HttpError;
 use crate::headers::SESSION_COOKIE;
 use crate::url::{BaseUrl, local_path};
 
@@ -381,8 +382,9 @@ async fn take<T: serde::de::DeserializeOwned>(session: &Session, key: &str) -> R
 
 /// Delete the stored session, leaving what this request holds of it as it is: the first step of
 /// every change of the id. `false` when another request had ended it since this one read it. When
-/// the store fails nothing has changed: the session, its id and its cookie are still good, and the
-/// request can be made again (forty-eighth review AO2).
+/// this delete fails nothing has changed: the session, its id and its cookie are still good, and
+/// the request can be made again (forty-eighth review AO2). A failure after it (storing the session
+/// under its new id) is an error too, but the old session is gone by then.
 pub async fn end(session: &Session) -> Result<bool> {
     // Read first: an id that names nothing is then known to be none, and what a sign-in carries
     // over is in hand.
@@ -404,8 +406,11 @@ pub async fn change_id(session: &Session) -> Result<()> {
 
 /// The second step, once [`end`] has deleted the stored session.
 async fn new_id(session: &Session) -> Result<()> {
-    // Deletes once more, now nothing; storing the session under the new id follows.
-    session.cycle_id().await.map_err(session_error)
+    // Deletes once more, now nothing: this request ended the session itself, so that is no sign
+    // of another one, and an answer that keeps no session removes the cookies (fiftieth review
+    // AQ7). Storing the session under the new id follows.
+    let (cycled, _) = watch(session.cycle_id()).await;
+    cycled.map_err(session_error)
 }
 
 /// Sign `user` in. The session id is changed (preventing session fixation) and the CSRF
@@ -420,18 +425,33 @@ pub async fn login(session: &Session, user: Uuid) -> Result<()> {
 /// Sign out: everything the session held is destroyed, and its id with it. What is left is one
 /// with nobody in it, under a new id (the old one names nothing, whatever requests that read it
 /// before still do), given a new CSRF token on the same response; its first page clears the
-/// browser's history state ([`clear_history`]).
+/// browser's history state ([`clear_history`]). When that page is this request's own answer and
+/// keeps nothing else, no session is stored and the answer removes both cookies.
 ///
-/// When another request ended the session first, there is nothing left to do: this one goes on
-/// with nobody signed in and sets no cookie, since the browser may hold a newer session by now.
-pub async fn logout(session: &Session) -> Result<()> {
-    if !end(session).await? {
-        session.clear().await;
-        return Ok(());
-    }
+/// `false` when another request ended the session first: this one goes on with nobody signed in
+/// and sets no cookie, since the browser may hold a newer session by now ([`sign_out`] is for a
+/// person who asked to be signed out).
+pub async fn logout(session: &Session) -> Result<bool> {
+    let ended = end(session).await?;
     session.clear().await;
-    new_id(session).await?;
-    clear_history(session).await
+    if ended {
+        new_id(session).await?;
+        clear_history(session).await?;
+    }
+    Ok(ended)
+}
+
+/// [`logout`] because the person asked for it. When another request ended the session first — a
+/// sign-in from the same browser, say, which that browser then holds — signing out of this one
+/// would leave them signed in without a word (fiftieth review AQ6). So it is refused as it would
+/// have been a moment later, when the session was no longer found: [`HttpError::Csrf`], which the
+/// site's client answers by sending the request once more with the cookies it has by then.
+pub async fn sign_out(session: &Session) -> std::result::Result<(), HttpError> {
+    if logout(session).await? {
+        Ok(())
+    } else {
+        Err(HttpError::Csrf)
+    }
 }
 
 /// Ask the next page rendered for this session to clear the browser's history state

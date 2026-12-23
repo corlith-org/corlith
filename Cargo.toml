@@ -72,6 +72,7 @@ sha2 = "0.11"
 semver = { version = "1.0.28", features = ["serde"] }
 tempfile = "3.27.0"
 unicode-normalization = "0.1.26"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 tar = "0.4"
 toml = "1"
 tower = { version = "0.5", features = ["util"] }
@@ -111,6 +112,8 @@ aws-lc-rs = { version = "1.19", features = ["prebuilt-nasm"] }
 # QR codes of authenticator secrets, drawn by the admin page itself (corlith-admin).
 qrcodegen = "1.8"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# Whether an opened file is the one at a path, on every platform (corlith-media's local store).
+same-file = "1.0.6"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 quick-xml = "0.41"
 cap = { version = "0.1.2", features = ["stats"] }

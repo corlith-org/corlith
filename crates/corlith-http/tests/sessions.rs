@@ -368,3 +368,118 @@ async fn a_sign_out_that_fails_in_memory_can_be_repeated() {
 async fn a_sign_out_that_fails_in_the_database_can_be_repeated(db: Db) {
     a_sign_out_that_fails_can_be_repeated(session::store_for(&db).await.expect("store")).await;
 }
+
+/// Fiftieth review AQ6, on `store`: a sign-in in another tab ends the session a sign-out had
+/// read. The sign-out says that it did nothing, and sent once more it signs the browser out.
+async fn a_sign_out_that_loses_to_a_sign_in_says_so<S: SessionStore + Clone>(store: S) {
+    let store = Held::new(store);
+    let gate = Arc::clone(&store.at);
+    let (router, _) = app_with_store(Options::default(), store.clone());
+    let mut client = TestClient::new(router);
+    client.get("/items/new").await;
+    client.post_form("/login", &[]).await;
+    let mut beside = client.clone();
+    let late = stopped(&gate, &gate.delete, async move {
+        beside.post_form("/sign-out", &[]).await
+    })
+    .await;
+    client.post_form("/login", &[]).await;
+    let answer = released(&gate, late).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "dropped in silence");
+    assert_eq!(answer.header_all("set-cookie"), Vec::<&str>::new());
+    assert!(user(&mut client).await.is_string());
+
+    // What the site's client does with that refusal.
+    let signed_in = id_of(&client);
+    let again = client.post_form("/sign-out", &[]).await;
+    assert_eq!(again.status, StatusCode::FOUND);
+    assert!(user(&mut client).await.is_null());
+    assert!(store.load(&signed_in).await.expect("loads").is_none());
+}
+
+#[tokio::test]
+async fn a_sign_out_that_loses_to_a_sign_in_in_memory_says_so() {
+    a_sign_out_that_loses_to_a_sign_in_says_so(session::MemoryStore::default()).await;
+}
+
+#[corlith_db::test]
+async fn a_sign_out_that_loses_to_a_sign_in_in_the_database_says_so(db: Db) {
+    a_sign_out_that_loses_to_a_sign_in_says_so(session::store_for(&db).await.expect("store")).await;
+}
+
+/// Fifty-second review AS2, on `store`: two sign-outs of one browser overlap, and the first one's
+/// answer never reaches it. The late one is refused, sent again it still names the session that is
+/// gone, and that refusal's cookies let the third attempt end with nobody signed in.
+async fn an_overlapping_sign_out_ends_signed_out<S: SessionStore + Clone>(store: S) {
+    let store = Held::new(store);
+    let gate = Arc::clone(&store.at);
+    let (router, _) = app_with_store(Options::default(), store.clone());
+    let mut client = TestClient::new(router);
+    client.get("/items/new").await;
+    client.post_form("/login", &[]).await;
+    let ended = id_of(&client);
+    let mut beside = client.clone();
+    let late = stopped(&gate, &gate.delete, {
+        let mut client = client.clone();
+        async move { client.post_form("/sign-out", &[]).await }
+    })
+    .await;
+    assert_eq!(
+        beside.post_form("/sign-out", &[]).await.status,
+        StatusCode::FOUND
+    );
+    let answer = released(&gate, late).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.header_all("set-cookie"), Vec::<&str>::new());
+
+    let second = client.post_form("/sign-out", &[]).await;
+    assert_eq!(second.status, StatusCode::FORBIDDEN);
+    assert_ne!(id_of(&client), ended, "the refusal gives a new session");
+    // A sign-in that got in between is ended too, not left without a word.
+    client.post_form("/login", &[]).await;
+    let signed_in = id_of(&client);
+    let third = client.post_form("/sign-out", &[]).await;
+    assert_eq!(third.status, StatusCode::FOUND);
+    assert!(user(&mut client).await.is_null());
+    for id in [ended, signed_in] {
+        assert!(store.load(&id).await.expect("loads").is_none());
+    }
+}
+
+#[tokio::test]
+async fn an_overlapping_sign_out_in_memory_ends_signed_out() {
+    an_overlapping_sign_out_ends_signed_out(session::MemoryStore::default()).await;
+}
+
+#[corlith_db::test]
+async fn an_overlapping_sign_out_in_the_database_ends_signed_out(db: Db) {
+    an_overlapping_sign_out_ends_signed_out(session::store_for(&db).await.expect("store")).await;
+}
+
+/// Fiftieth review AQ7, on `store`: a page that ends its session and keeps nothing for the next
+/// one removes both cookies in the same answer.
+async fn a_page_that_ends_its_session_removes_the_cookies<S: SessionStore + Clone>(store: S) {
+    let (router, _) = app_with_store(Options::default(), store.clone());
+    let mut client = TestClient::new(router);
+    client.get("/items/new").await;
+    client.post_form("/login", &[]).await;
+    client.get("/items/new").await;
+    let ended = id_of(&client);
+    let answer = client.get("/ended").await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(answer.page().clear_history);
+    assert_eq!(client.cookie(SESSION_COOKIE), None, "a dead cookie is left");
+    assert_eq!(client.cookie(XSRF_COOKIE), None, "a dead token is left");
+    assert!(store.load(&ended).await.expect("loads").is_none());
+}
+
+#[tokio::test]
+async fn a_page_that_ends_its_session_in_memory_removes_the_cookies() {
+    a_page_that_ends_its_session_removes_the_cookies(session::MemoryStore::default()).await;
+}
+
+#[corlith_db::test]
+async fn a_page_that_ends_its_session_in_the_database_removes_the_cookies(db: Db) {
+    a_page_that_ends_its_session_removes_the_cookies(session::store_for(&db).await.expect("store"))
+        .await;
+}

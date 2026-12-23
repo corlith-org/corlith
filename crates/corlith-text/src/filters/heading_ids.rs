@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Filter, FilterContext};
 use crate::dom::{self, NodeId};
 use crate::error::TextError;
-use crate::policy::{HEADINGS, slug};
+use crate::policy::{HEADINGS, slug_of};
+use crate::steps::{READ, Steps, VISIT};
 
 /// Longest slug taken from a heading's text, leaving room for a number within
 /// [`MAX_ID_LEN`](crate::policy::MAX_ID_LEN).
@@ -25,35 +26,50 @@ impl Filter for HeadingIds {
     }
 
     fn apply(&self, input: &str, context: &FilterContext<'_>) -> Result<String, TextError> {
-        let mut tree = dom::parse(input, context.limits)?;
-        let headings: Vec<NodeId> = tree
-            .descendants()
-            .filter(|&id| HEADINGS.iter().any(|h| tree.is_html(id, h)))
-            .collect();
-        let mut used: BTreeSet<String> = BTreeSet::new();
-        // Per slug, the last number tried, so repeated headings stay linear.
-        let mut last: BTreeMap<String, usize> = BTreeMap::new();
-        for heading in headings {
-            let mut base = slug(&tree.text_content(heading), BASE_LEN);
-            if base.is_empty() {
-                base = "section".to_owned();
-            }
-            let mut n = last.get(&base).copied().unwrap_or(1);
-            let mut id = if n == 1 {
-                base.clone()
-            } else {
-                format!("{base}-{n}")
-            };
-            while used.contains(&id) {
-                n += 1;
-                id = format!("{base}-{n}");
-            }
-            last.insert(base, n);
-            tree.set_attr(heading, "id", &format!("{}{id}", context.id_prefix));
-            used.insert(id);
-        }
-        tree.serialize()
+        with_ids(input, context, &Steps::to_parse(input, context.limits))
     }
+}
+
+/// `input` with ids. A heading's text is read up to the end of its slug only, but may be read
+/// again for every heading around it: `steps` pay for that.
+fn with_ids(input: &str, context: &FilterContext<'_>, steps: &Steps) -> Result<String, TextError> {
+    let mut tree = dom::parse(input, context.limits)?;
+    let headings: Vec<NodeId> = tree
+        .descendants()
+        .filter(|&id| HEADINGS.iter().any(|h| tree.is_html(id, h)))
+        .collect();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    // Per slug, the last number tried, so repeated headings stay linear.
+    let mut last: BTreeMap<String, usize> = BTreeMap::new();
+    for heading in headings {
+        let text = tree
+            .descendants_of(heading)
+            .take_while(|_| steps.spend(VISIT))
+            .filter_map(|id| tree.node_text(id))
+            .flat_map(str::chars)
+            .take_while(|_| steps.spend(READ));
+        let mut base = slug_of(text, BASE_LEN);
+        if steps.ran_out() {
+            return Err(steps.error());
+        }
+        if base.is_empty() {
+            base = "section".to_owned();
+        }
+        let mut n = last.get(&base).copied().unwrap_or(1);
+        let mut id = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        while used.contains(&id) {
+            n += 1;
+            id = format!("{base}-{n}");
+        }
+        last.insert(base, n);
+        tree.set_attr(heading, "id", &format!("{}{id}", context.id_prefix));
+        used.insert(id);
+    }
+    tree.serialize()
 }
 
 #[cfg(test)]
@@ -92,6 +108,25 @@ mod tests {
             out,
             "<h2 id=\"text-a-2\">a-2</h2><h2 id=\"text-a\">a</h2><h2 id=\"text-a-3\">a</h2>"
         );
+    }
+
+    #[test]
+    fn every_reading_of_a_headings_text_is_paid() {
+        // What the headings around it add to the steps for one text of dashes, which never ends
+        // a slug.
+        let spent = |headings: usize, dashes: usize| {
+            let html = format!("{}{}", "<h2><div>".repeat(headings), "-".repeat(dashes));
+            let context = FilterContext {
+                limits: &Limits::DEFAULT,
+                id_prefix: "text-",
+            };
+            let steps = Steps::for_bytes(1 << 20);
+            with_ids(&html, &context, &steps).expect("ok");
+            steps.spent()
+        };
+        // One node, whatever its length, and each character once for each heading.
+        assert_eq!(spent(10, 5_000) - spent(10, 1_000), 10 * 4_000 * READ);
+        assert_eq!(spent(20, 5_000) - spent(20, 1_000), 20 * 4_000 * READ);
     }
 
     #[test]

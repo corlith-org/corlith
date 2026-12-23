@@ -124,10 +124,17 @@ codes, RFC 6238) after the password. Without the code the password alone signs n
   recorded in the audit log and mailed to the account's confirmed address, and end the
   account's other sessions and its API tokens (like a new password). A password reset by mail
   does **not** remove the second step.
-- **In the browser** the pages that show a key, recovery codes or a new API token are kept
-  encrypted in the browser's history, whose key is replaced when you sign in or out: after
-  signing out, going back does not show them again (this needs a secure page, `https:` or
-  `localhost`).
+- **In the browser** every page you are shown while you are signed in, of the administration and
+  of the site itself (the preview of unsaved work and unpublished items included), and those that
+  show a key or recovery codes at sign-in, are kept encrypted in the browser's history, whose key is
+  replaced when you sign in or out: after signing out, going back asks the server before it shows
+  any of them, in that tab or in any other tab of the same browser (this needs a secure page,
+  `https:` or `localhost`). Without a connection you see a message instead of the page.
+  A private window or another browser profile is signed in, and out, on its own. In a browser set to
+  refuse storage to the site, a tab that was asleep when you signed out may miss it. A page that was
+  just being opened in another tab when you signed out may be shown again there.
+  A page that is on the screen in another tab stays there, with what you typed, and when your
+  session only runs out nothing is forgotten: on a shared computer, sign out and close every tab.
 - **API tokens** do not take a second step: a token is made from a signed-in session with the
   password again (and a code, when you use two-step sign-in), and stops when two-step sign-in
   changes.
@@ -943,7 +950,8 @@ corlith content prune ./content --yes --expect <digest>
   does not give (`unchanged; left as it is, not in the file: fields.notice`), so look for those
   lines when you meant to remove something. The dry run names each field that would be emptied,
   and the text format of every formatted text that would be written, new or changed
-  (`fields.body (format basic)`, `fields.body (format plain → basic)`) — an import uses your
+  (`fields.body (format basic)`, `fields.body (format plain → basic)`; in a list with several
+  formats each text by its place, `fields.notes (format 1: plain → full, 2: basic)`) — an import uses your
   authority, every text format included, for whatever the files' authors wrote, so read the dry
   run of files others changed. It ends with a digest; `corlith content import ./content --expect
   <digest>` then does exactly what you read, or, if a file or an item changed since, nothing.
@@ -964,7 +972,9 @@ corlith content prune ./content --yes --expect <digest>
   set. A real run needs `--yes` and `--expect` with that digest, and is refused if the set changed
   since — even to another set of the same size, or a link pointed elsewhere. Each deletion is
   checked against the list again as it is made: should something change during the run, it stops
-  there, says how many items it had deleted, and deletes nothing you did not see. It is refused too if the directory has no item file at all, or if a type the manifest lists has
+  there, says how many items it had deleted, and deletes nothing you did not see. The menu links go
+  first: a run that stops at an item has already removed them, and says so; run it again, with
+  `--dry-run` first, to finish. It is refused too if the directory has no item file at all, or if a type the manifest lists has
   keyed items and no file (an empty or wrong directory would delete everything). Each deletion is
   in the audit log.
 - **Safety.** Only the site's operator, on the command line, can use these commands: the tools

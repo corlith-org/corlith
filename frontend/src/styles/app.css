@@ -957,6 +957,20 @@ input[type="checkbox"] {
   background: rgb(0 0 0 / 50%);
 }
 
+/* A page held back until the server has answered (src/lib/held-page.ts): nothing of it is seen, a
+   dialog of its own included, and the layout stays. In a layer, so that no theme shows it; without
+   transitions, which outrank it and would let the page fade away on the screen. */
+@layer corlith-protect {
+  html[data-held] body :not(.held-page, .held-page *) {
+    visibility: hidden !important;
+    transition: none !important;
+  }
+
+  .held-page {
+    display: block !important;
+  }
+}
+
 .dialog__title {
   margin-top: 0;
 }

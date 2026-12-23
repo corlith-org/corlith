@@ -277,6 +277,7 @@ mod tests {
             "<style>*{}</style>",
             "<svg><a href=\"javascript:x\">x</a></svg>",
             "<math><mi>x</mi></math>",
+            "<math><annotation-xml encoding=text/html><p>x</p></annotation-xml></math>",
             "<template><img src=x></template>",
             "<iframe src=\"https://x.test\"></iframe>",
             "<!-- comment -->",

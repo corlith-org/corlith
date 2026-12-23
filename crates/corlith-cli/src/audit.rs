@@ -80,15 +80,56 @@ pub async fn run(
     }
 }
 
+/// `value` as JSON that a terminal shows as it is: besides the control characters JSON itself
+/// escapes, every character that is not seen or that changes the direction of the text around it
+/// ([`corlith_i18n::catalogue::unseen_char`], the one list of them), and every space but the
+/// ordinary one, is written as its `\u` escape (forty-ninth review AP17, fiftieth review AQ13). So
+/// is a code point `unicode-properties` does not know as a character, which no font shows as what
+/// it is, and an accent that would be drawn on a quotation mark or on an escape, not on a letter
+/// of the text (fifty-second review AS7). Letters that look like others are shown as they are, and so are
+/// those written from right to left, though they turn the order of what stands beside them: text
+/// in those scripts could not be read otherwise.
+fn escaped(value: &serde_json::Value) -> String {
+    use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+    let mut out = String::new();
+    // Whether the character before is one of the text, shown as it is.
+    let mut carries = false;
+    // Characters left of an escape JSON itself wrote: the letter that ends `\n` is none of the
+    // text's (fifty-fifth review AV5).
+    let mut escape = 0_u8;
+    for c in value.to_string().chars() {
+        let escaping = escape > 0;
+        escape = match (escape, c) {
+            (0, '\\') => 1,
+            (1, 'u') => 4,
+            (left, _) => left.saturating_sub(1),
+        };
+        let hidden = corlith_i18n::catalogue::unseen_char(c)
+            || (c.is_whitespace() && c != ' ')
+            || c.general_category() == GeneralCategory::Unassigned
+            || (c.general_category_group() == GeneralCategoryGroup::Mark && !carries);
+        carries = !hidden && !escaping && !matches!(c, '"' | '\\');
+        if hidden {
+            let mut units = [0; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// What the operator reads before a record is carried as invalid (forty-seventh review AN10): what
-/// it says, as JSON (whoever wrote the row chose the text: its control characters are escaped),
-/// and what would be lost.
+/// it says, as JSON (whoever wrote the row chose the text: see [`escaped`]), and what would be
+/// lost.
 fn shown(found: &corlith_kernel::paths::UnknownRecord) -> Vec<String> {
     let mut lines = vec![
         format!(
             "Record {}: action {}, item {}, written at {}{}.",
             found.row,
-            serde_json::Value::from(found.action.as_str()),
+            escaped(&serde_json::Value::from(found.action.as_str())),
             found.item,
             found.recorded_at.to_text(),
             if found.stuck {
@@ -97,8 +138,11 @@ fn shown(found: &corlith_kernel::paths::UnknownRecord) -> Vec<String> {
                 " (less than ten minutes ago: not to be carried yet)"
             }
         ),
-        format!("It says it was made by {} (unverified).", found.by),
-        format!("It says: {} (unverified).", found.summary),
+        format!(
+            "It says it was made by {} (unverified).",
+            escaped(&found.by)
+        ),
+        format!("It says: {} (unverified).", escaped(&found.summary)),
     ];
     lines.extend(found.cut.iter().map(|(part, bytes)| {
         format!("Its `{part}` is {bytes} bytes long: carried cut, and only with --cut; the rest is lost.")
@@ -175,6 +219,99 @@ async fn verify_content(ctx: &corlith_kernel::AppContext, io: &mut Io<'_>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// Fiftieth review AQ13: every character that is not seen, and every space that is not the
+    /// ordinary one, is written as its escape; what is seen is not.
+    #[test]
+    fn nothing_unseen_is_shown_as_it_is() {
+        // Unicode 16: `Default_Ignorable_Code_Point`, then `White_Space` but U+0020, then blanks.
+        let ranges = [
+            (0x00AD, 0x00AD),
+            (0x034F, 0x034F),
+            (0x061C, 0x061C),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200F),
+            (0x202A, 0x202E),
+            (0x2060, 0x206F),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFF8),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0000, 0xE0FFF),
+            (0x0009, 0x000D),
+            (0x0085, 0x0085),
+            (0x00A0, 0x00A0),
+            (0x1680, 0x1680),
+            (0x2000, 0x200A),
+            (0x2028, 0x2029),
+            (0x202F, 0x202F),
+            (0x205F, 0x205F),
+            (0x3000, 0x3000),
+            (0x2800, 0x2800),
+            (0xFFFC, 0xFFFC),
+        ];
+        for c in ranges
+            .into_iter()
+            .flat_map(|(first, last)| (first..=last).filter_map(char::from_u32))
+        {
+            let said = serde_json::Value::from(format!("a{c}b"));
+            let shown = escaped(&said);
+            assert!(shown.is_ascii(), "U+{:04X} is shown: {shown}", u32::from(c));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&shown).expect("JSON"),
+                said
+            );
+        }
+        for seen in ["a b", "שלום é", "日本語", "नमस्ते", "a👍🏽b", "\u{FFFD}"]
+        {
+            assert_eq!(escaped(&json!(seen)), format!("\"{seen}\""));
+        }
+    }
+
+    /// Fifty-second review AS7: what no font shows as what it is, and an accent on something that
+    /// is not the text's; accents and vowel signs on letters are shown.
+    #[test]
+    fn unknown_characters_and_stray_accents_are_escaped() {
+        for (said, expected) in [
+            ("a\u{378}b", r#""a\u0378b""#),
+            ("a\u{13440}", r#""a\ud80d\udc40""#),
+            ("\u{301}a", r#""\u0301a""#),
+            ("\\\u{338}", r#""\\\u0338""#),
+            ("a\u{200b}\u{338}\u{338}", r#""a\u200b\u0338\u0338""#),
+            // Fifty-fifth review AV5: after an escape of JSON's own, short or long.
+            ("a\n\u{301}", r#""a\n\u0301""#),
+            ("\t\u{301}\u{301}", r#""\t\u0301\u0301""#),
+            ("\u{1b}\u{301}", r#""\u001b\u0301""#),
+            ("\"\u{301}", r#""\"\u0301""#),
+            // A letter after one is the text's again, an accent on it too.
+            ("\\ne\u{301}", "\"\\\\ne\u{301}\""),
+            ("\u{1b}u\u{301}", "\"\\u001bu\u{301}\""),
+        ] {
+            let shown = escaped(&json!(said));
+            assert_eq!(shown, expected);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&shown).expect("JSON"),
+                json!(said)
+            );
+        }
+        for seen in [
+            "e\u{301}",
+            "กำลัง",
+            "தமிழ்",
+            "မြန်မာ",
+            "עִבְרִית",
+            "العَرَبِيَّة",
+            "ខ្មែរ",
+        ] {
+            assert_eq!(escaped(&json!(seen)), format!("\"{seen}\""));
+        }
+    }
 
     /// Forty-seventh review AN10: before a record is carried as invalid the operator reads what
     /// it says, whether it is old enough, and what would be lost; whoever wrote the row does not
@@ -197,6 +334,31 @@ mod tests {
         assert!(text.contains(r#"{"kind":"account"}"#), "{text}");
         assert!(!text.contains('\u{1b}') && text.contains(r"a\nb"), "{text}");
         assert!(!text.contains("not to be carried yet") && !text.contains("--cut"));
+        // Forty-ninth review AP17 (exploit): nor does it turn the line around, hide a character
+        // or send a control character JSON leaves as it is; other scripts stay readable.
+        for hidden in [
+            '\u{202E}',
+            '\u{2066}',
+            '\u{200F}',
+            '\u{061C}',
+            '\u{200B}',
+            '\u{9B}',
+            '\u{7F}',
+            '\u{E0041}',
+        ] {
+            let said = json!({ "said": format!("a{hidden}b שלום é") });
+            found.action = format!("content.{hidden}new");
+            found.by = said.clone();
+            found.summary = said.clone();
+            let lines = shown(&found);
+            assert!(!lines.iter().any(|line| line.contains(hidden)), "{lines:?}");
+            assert!(lines[2].contains("b שלום é"), "{lines:?}");
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&escaped(&said)).expect("JSON"),
+                said,
+                "the same text, escaped"
+            );
+        }
         found.stuck = false;
         found.cut = vec![("summary", 9000)];
         let text = shown(&found).join("\n");

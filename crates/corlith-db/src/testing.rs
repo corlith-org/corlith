@@ -17,6 +17,7 @@
 //! time (`corlith_test_<unix seconds>_<uuid>`); older-style names without one are swept
 //! when nobody is connected.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +27,7 @@ use corlith_core::{Error, Result};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Connection};
+use sqlx::{Column, ConnectOptions, Connection, Row};
 use tempfile::TempDir;
 
 use crate::backend::{self, Scheme};
@@ -353,6 +354,72 @@ pub async fn execute_raw(db: &Db, sql: &str) -> Result<u64> {
     .storage()
 }
 
+/// What each row of a plan says, by column: the columns that hold text, named in lower case, with
+/// `NULL` as an empty one, so that a column that is missing could not be read (fifty-eighth review
+/// AY6). Servers disagree on whether such a column is text or bytes, and on the case of its name.
+macro_rules! text_columns {
+    ($rows:expr) => {
+        $rows
+            .iter()
+            .map(|row| {
+                row.columns()
+                    .iter()
+                    .filter_map(|column| {
+                        let at = column.ordinal();
+                        let text = row
+                            .try_get::<Option<String>, _>(at)
+                            .or_else(|_| {
+                                row.try_get::<Option<Vec<u8>>, _>(at).map(|bytes| {
+                                    bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                                })
+                            })
+                            .ok()?;
+                        Some((column.name().to_lowercase(), text.unwrap_or_default()))
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+}
+
+/// The plan the database makes for `statement`, without running it: one map for each row of its
+/// `EXPLAIN` (on SQLite `EXPLAIN QUERY PLAN`), from the column's name in lower case to its text.
+/// Numbers are left out; `NULL` is an empty text. Refused on a guarded handle or a scope, like
+/// [`execute_raw`].
+pub async fn explain(
+    db: &Db,
+    statement: &sea_query::SelectStatement,
+) -> Result<Vec<BTreeMap<String, String>>> {
+    if db.is_guarded() {
+        return Err(Error::access_denied("a guarded handle explains nothing"));
+    }
+    let (sql, values) = crate::exec::build(statement, db.dialect())?;
+    let explain = |verb: &str| trusted(format!("{verb} {}", sql.as_str()));
+    Ok(match db.pool() {
+        Some(crate::SqlxPool::Postgres(pool)) => {
+            let rows = sqlx::query_with(explain("EXPLAIN"), values).fetch_all(pool);
+            text_columns!(rows.await.storage()?)
+        }
+        Some(crate::SqlxPool::MySql(pool)) => {
+            let rows = sqlx::query_with(explain("EXPLAIN"), values).fetch_all(pool);
+            text_columns!(rows.await.storage()?)
+        }
+        Some(crate::SqlxPool::Sqlite(pool)) => {
+            let rows = sqlx::query_with(explain("EXPLAIN QUERY PLAN"), values).fetch_all(pool);
+            text_columns!(rows.await.storage()?)
+        }
+        None => return Err(Error::internal("a plan is asked of a pool, not of a scope")),
+    })
+}
+
+/// Say that `test` checks nothing on this database, and `why`. A test that returns early counts
+/// as passed, and what it prints is shown only when it fails: this goes to standard error
+/// itself, past the capture, so that a passing run shows it.
+pub fn skipped(test: &str, why: &str) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(format!("\nskipped: {test}: {why}\n").as_bytes());
+}
+
 /// The name of the database `db` is connected to (Postgres, MySQL/MariaDB; `None` on
 /// SQLite).
 pub async fn database_name(db: &Db) -> Result<Option<String>> {
@@ -452,6 +519,34 @@ pub async fn count<F: Future>(work: F) -> (F::Output, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fifty-fifth review AV1: a plan's column is read whether the server calls it text or bytes,
+    /// and however it writes its name.
+    #[tokio::test]
+    async fn a_plan_is_read_whatever_the_type_of_its_columns() {
+        let database = TestDatabase::create("sqlite:").await.expect("a database");
+        let db = database.db();
+        let Some(crate::SqlxPool::Sqlite(pool)) = db.pool() else {
+            panic!("a pool of SQLite");
+        };
+        let rows = sqlx::query(
+            "SELECT 1 AS id, x'5052494D415259' AS \"KEY\", 'Using where' AS \"Extra\", NULL AS ref",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("a row");
+        let read: Vec<BTreeMap<String, String>> = text_columns!(rows);
+        // The number is left out, as a column that cannot be read is; `NULL` is not (fifty-eighth
+        // review AY6).
+        let expected = [("key", "PRIMARY"), ("extra", "Using where"), ("ref", "")];
+        assert_eq!(
+            read,
+            [BTreeMap::from(
+                expected.map(|(name, text)| (name.to_owned(), text.to_owned()))
+            )]
+        );
+        database.drop_database().await.expect("dropped");
+    }
 
     #[test]
     fn only_old_or_untimed_test_names_are_swept() {

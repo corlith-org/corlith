@@ -1,4 +1,4 @@
-//! The forty-fourth review's findings (`docs/security/reviews/2026-12-28-forty-fourth-review.md`)
+//! The forty-fourth review's findings (`docs/security/reviews/2026-12-21-forty-fourth-review.md`)
 //! that the kernel answers alone, and the tests it found missing for earlier fixes (AK10): a
 //! deletion held to its revision inside its transaction (AK9), the card branch of a trim's excuse
 //! and a young record counting as recorded (AJ2), the card trim choosing by place (AJ14) and a
