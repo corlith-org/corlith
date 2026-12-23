@@ -29,7 +29,7 @@ use std::sync::{Arc, PoisonError};
 use corlith_core::{Error, Result};
 
 use crate::backend::Backend;
-use crate::db::{BaseTx, CUT_OFF, time_over};
+use crate::db::{BaseTx, CUT_OFF, cut_off_by_time};
 use crate::exec::Conn;
 use crate::{Db, Tx};
 
@@ -233,7 +233,7 @@ impl Guard<'_> {
     /// whole scope, as it does a [`Tx`]: undoing that statement alone would leave the first half
     /// of the work to be committed (PostgreSQL and MariaDB; SQLite has rolled back everything).
     pub(crate) fn note<T>(&mut self, outcome: &Result<T>) {
-        if outcome.is_err() && time_over() {
+        if cut_off_by_time(outcome) {
             self.state.poisoned = Some(CUT_OFF.to_owned());
         }
     }

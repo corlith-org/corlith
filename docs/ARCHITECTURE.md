@@ -1150,10 +1150,13 @@ REST layer for the UI.
   are before it counts, so that one that committed behind its place is read, too (fifty-ninth review
   AZ1, AZ8). It compares them in at most 128 parts and reads again only the parts that differ,
   each once, so revisions removed meanwhile do not send it back to its start (sixty-second review
-  BC1). Each run first looks whether the database's clock is behind the moment the last run began;
+  BC1); how far a part was read again is kept from run to run (sixty-seventh review BH2). Each run first looks whether the database's clock is behind the moment the last run began;
   if so, the items are read from the start (BC2). Plugins' records are read again in the
   same runs, first and last: a plugin's writes are numbered, and what has a higher number than the last
   one read with these formats (`plugin_record_stores.names_read`) is new, so no clock decides it.
+  The numbers begin anew when a plugin is removed and installed again, so the first reading of a
+  plugin's row gives it a random identity (`life`), and a run that finds another one ends
+  (sixty-seventh review BH1).
   The first recording of a site ends with the late
   saves and goes on after a stop in the same way (AZ3). A transaction of a pass holds at most 512
   KiB of stored values, or one larger value, and an item's revisions are read in as many as they
@@ -1322,13 +1325,16 @@ REST layer for the UI.
     (`file_uses::unreadable`, `corlith db check-file-uses`, a warning on `/healthz` and the
     dashboard); nothing is collected while one fails, and the site is not marked recorded. The
     reading of the items stays before the first that fails, and goes on past it only to list others:
-    until 20 failed, or for 500 transactions after the one that failed (fifty-ninth review AZ2).
+    until 20 failed, or for 500 transactions after the one that failed (fifty-ninth review AZ2). A
+    run takes a listed place from the list once it has read it, or when it is gone (sixty-seventh
+    review BH3).
   - *Warnings about the record* (fifty-ninth review AZ7) are made from the stored state when they are
     asked for (`warnings::standing`), so every instance shows and drops them, whichever ran the job:
     places that fail, items being read again, a first recording under way, and late saves that have
     not been read in full for a day, with the reason. For `/healthz` one call at a time on each
     instance asks the database for them, and none waits longer than a second: the others get the last
-    answer (sixty-second review BC7). The status is that of the database's ping alone.
+    answer (sixty-second review BC7), with a line that says so once a question had none (sixty-seventh
+    review BH6). The status is that of the database's ping alone.
   - *Lock conflicts* (Z5). An entity save that loses a deadlock or serialization failure runs
     its write transaction again, up to `corlith_db::TRANSIENT_ATTEMPTS` times
     (`corlith_db::retry_transient`; the checks and hooks before it are not repeated; not inside

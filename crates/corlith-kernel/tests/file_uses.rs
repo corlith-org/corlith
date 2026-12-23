@@ -2581,12 +2581,24 @@ async fn plugin_record(site: &Site, value: Value) {
 /// records after a change, the file a record shows by now was collected.
 #[corlith_db::test]
 async fn a_format_change_has_plugins_records_read_again(db: Db) {
-    let site = Site::new(db).await;
+    let site = Site::new(db.clone()).await;
     let ctx = site.ctx();
     store_format(&site, rich(false)).await;
+    // The site's own instance does not look for a change when a plugin writes.
+    let narrow = outdated_instance(&db).await;
     let (shown, garbage) = (site.upload().await, site.upload().await);
-    plugin_record(&site, json!({ "about": split_by_a_tag(&shown) })).await;
+    plugin_record_at(
+        narrow.context(),
+        "one",
+        json!({ "about": split_by_a_tag(&shown) }),
+    )
+    .await;
     read_with_these_formats(&site).await;
+    assert_eq!(
+        ctx.media.files().references(shown.id).await.expect("read"),
+        [],
+        "the file is known to be in use before the change: this test shows nothing"
+    );
     store_format(&site, rich(true)).await;
     let place = "plugin_record:shop:things:one".to_owned();
     ctx.media.uses().fail_recording_of(Some(place.clone()));
@@ -2979,6 +2991,282 @@ async fn a_plugin_installed_again_while_its_records_are_read_is_read_again(db: D
     site.assert_kept(&shown, "a record of the plugin installed again")
         .await;
     site.assert_collected(&garbage, "a file nothing names")
+        .await;
+}
+
+/// All a plugin had goes, as its removal takes it.
+async fn remove_plugins_records(ctx: &AppContext) {
+    use corlith_db::sea_query::Query;
+    for table in ["plugin_records", "plugin_record_stores"] {
+        let delete = Query::delete().from_table(table).to_owned();
+        ctx.db.execute(&delete).await.expect("removed");
+    }
+}
+
+/// Sixty-seventh review BH1 (exploit): a plugin removed and installed again while its records are
+/// read, and read by another run before the first goes on. The first stored its old number over the
+/// new count of writes, and what the plugin wrote until it came to that number was not read.
+#[corlith_db::test]
+async fn bh1_a_number_of_a_plugins_earlier_life_is_not_kept(db: Db) {
+    let site = Arc::new(Site::new(db.clone()).await);
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let behind = outdated_instance(&db).await;
+    store_format(&site, rich(true)).await;
+    let weak = Arc::downgrade(&site);
+    between_two_readings_of_records(&site, move || {
+        let site = weak.upgrade().expect("the site");
+        async move {
+            remove_plugins_records(site.ctx()).await;
+            plugin_record_at(site.ctx(), "new", json!({ "n": 1 })).await;
+            corlith_kernel::file_uses::collect(site.ctx())
+                .await
+                .expect("a whole run");
+        }
+    })
+    .await;
+    let ended = corlith_kernel::file_uses::collect(ctx).await;
+    let (shown, garbage) = (site.upload().await, site.upload().await);
+    plugin_record_at(
+        behind.context(),
+        "one",
+        json!({ "about": split_by_a_tag(&shown) }),
+    )
+    .await;
+    site.collect().await;
+    site.assert_kept(&shown, "a record of the plugin installed again")
+        .await;
+    site.assert_collected(&garbage, "a file nothing names")
+        .await;
+    ended.expect_err("a run that lost its place ends");
+}
+
+/// BH1, where the new life has as many writes as the run was to read: only the row's identity tells
+/// that the numbers count other records.
+#[corlith_db::test]
+async fn bh1_an_earlier_life_ends_a_run_whatever_was_written_since(db: Db) {
+    let site = Arc::new(Site::new(db.clone()).await);
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let behind = Arc::new(outdated_instance(&db).await);
+    store_format(&site, rich(true)).await;
+    let shown = site.upload().await;
+    let (weak, text) = (Arc::downgrade(&site), split_by_a_tag(&shown));
+    between_two_readings_of_records(&site, move || {
+        let site = weak.upgrade().expect("the site");
+        let (behind, text) = (Arc::clone(&behind), text.clone());
+        async move {
+            remove_plugins_records(site.ctx()).await;
+            plugin_record_at(site.ctx(), "new", json!({ "n": 1 })).await;
+            corlith_kernel::file_uses::collect(site.ctx())
+                .await
+                .expect("a whole run");
+            plugin_record_at(behind.context(), "one", json!({ "about": text })).await;
+            for n in 0..250 {
+                plugin_record_at(site.ctx(), &format!("{n:04}"), json!({ "n": n })).await;
+            }
+        }
+    })
+    .await;
+    let ended = corlith_kernel::file_uses::collect(ctx).await;
+    site.collect().await;
+    site.assert_kept(&shown, "a record of the plugin installed again")
+        .await;
+    ended.expect_err("a run that lost its place ends");
+}
+
+/// BH1, where the first batch was rolled back and its records are recorded one by one: the run has
+/// stored no number yet. Nor is anything recorded for a record of the new life that has the place and
+/// the number of one that was read: it would keep the file for good.
+#[corlith_db::test]
+async fn bh1_an_earlier_life_ends_a_run_that_stored_no_number_yet(db: Db) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let site = Arc::new(Site::new(db.clone()).await);
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let behind = outdated_instance(&db).await;
+    store_format(&site, rich(true)).await;
+    let (first, second) = (site.upload().await, site.upload().await);
+    for n in 0..250 {
+        let value = match n {
+            0 => json!({ "picture": first.id }),
+            1 => json!({ "picture": second.id }),
+            _ => json!({ "n": n }),
+        };
+        plugin_record_at(ctx, &format!("{n:04}"), value).await;
+    }
+    forget_uses(&site).await;
+    // The first batch fails at its second record, and only as a whole.
+    ctx.media
+        .uses()
+        .fail_recording_of(Some("plugin_record:shop:things:0001".to_owned()));
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (site, done, first) = (Arc::downgrade(&site), Arc::clone(&done), first.id);
+        ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+            let site = site
+                .upgrade()
+                .filter(|_| point == corlith_kernel::file_uses::PassPoint::GaveWay);
+            let done = Arc::clone(&done);
+            Box::pin(async move {
+                let Some(site) = site.filter(|_| !done.load(SeqCst)) else {
+                    return;
+                };
+                let ctx = site.ctx();
+                let recorded = ctx.media.files().references(first).await.expect("read");
+                if recorded.is_empty() || done.swap(true, SeqCst) {
+                    return;
+                }
+                ctx.media.uses().fail_recording_of(None);
+                remove_plugins_records(ctx).await;
+                plugin_record_at(ctx, "new", json!({ "n": 1 })).await;
+                plugin_record_at(ctx, "0001", json!({ "n": 2 })).await;
+                corlith_kernel::file_uses::collect(ctx)
+                    .await
+                    .expect("a whole run");
+            })
+        }));
+    }
+    let ended = corlith_kernel::file_uses::collect(ctx).await;
+    assert!(done.load(SeqCst), "the batch was recorded one by one");
+    assert_eq!(
+        ctx.media.files().references(second.id).await.expect("read"),
+        [],
+        "a record that does not name the file holds it"
+    );
+    let shown = site.upload().await;
+    plugin_record_at(
+        behind.context(),
+        "one",
+        json!({ "about": split_by_a_tag(&shown) }),
+    )
+    .await;
+    site.collect().await;
+    site.assert_kept(&shown, "a record of the plugin installed again")
+        .await;
+    ended.expect_err("a run that lost its place ends");
+}
+
+/// The plugins' row, changed by hand.
+async fn set_plugins_row(
+    ctx: &AppContext,
+    column: &'static str,
+    value: corlith_db::sea_query::Expr,
+) {
+    let changed = ctx
+        .db
+        .execute(
+            &corlith_db::sea_query::Query::update()
+                .table("plugin_record_stores")
+                .value(column, value)
+                .to_owned(),
+        )
+        .await
+        .expect("changed");
+    assert_eq!(changed, 1);
+}
+
+/// BH1: neither a number above the count of writes nor one stored by the code before, which did not
+/// look whether it still counted the same records, says that a record was read.
+#[corlith_db::test]
+async fn bh1_a_number_that_cannot_be_relied_on_is_not(db: Db) {
+    use corlith_db::sea_query::Expr;
+    let site = Site::new(db.clone()).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let behind = [outdated_instance(&db).await, outdated_instance(&db).await];
+    store_format(&site, rich(true)).await;
+    plugin_record_at(ctx, "zero", json!({ "n": 0 })).await;
+    site.collect().await;
+    for (app, by_the_code_before) in behind.iter().zip([false, true]) {
+        let shown = site.upload().await;
+        plugin_record_at(
+            app.context(),
+            "one",
+            json!({ "about": split_by_a_tag(&shown) }),
+        )
+        .await;
+        if by_the_code_before {
+            let with = format!(
+                "{}:{}",
+                corlith_kernel::file_uses::USES_VERSION,
+                items_read(&site).await["formats"]
+                    .as_str()
+                    .expect("a digest")
+            );
+            set_plugins_row(ctx, "names_read_with", Expr::val(with)).await;
+            set_plugins_row(ctx, "names_read", Expr::col("writes")).await;
+        } else {
+            set_plugins_row(ctx, "names_read", Expr::val(1_000_i64)).await;
+        }
+        site.collect().await;
+        site.assert_kept(&shown, "a record behind such a number")
+            .await;
+    }
+}
+
+/// BH1: no number above the count of writes is stored, should that ever be set back.
+#[corlith_db::test]
+async fn bh1_no_number_above_the_count_of_writes_is_stored(db: Db) {
+    use corlith_db::sea_query::{Expr, Query};
+    let site = Arc::new(Site::new(db).await);
+    let ctx = site.ctx();
+    let weak = Arc::downgrade(&site);
+    store_format(&site, rich(false)).await;
+    between_two_readings_of_records(&site, move || {
+        let site = weak.upgrade().expect("the site");
+        async move {
+            set_plugins_row(site.ctx(), "names_read", Expr::val(1_i64)).await;
+            set_plugins_row(site.ctx(), "writes", Expr::val(1_i64)).await;
+        }
+    })
+    .await;
+    corlith_kernel::file_uses::collect(ctx)
+        .await
+        .expect_err("a run that lost its place ends");
+    let (writes, read): (i64, i64) = ctx
+        .db
+        .fetch_one(
+            &Query::select()
+                .columns(["writes", "names_read"])
+                .from("plugin_record_stores")
+                .to_owned(),
+        )
+        .await
+        .expect("read");
+    assert_eq!((writes, read), (1, 1));
+}
+
+/// Sixty-seventh review BH4: a record whose file only a reading of the records found lets go of it
+/// when it is deleted.
+#[corlith_db::test]
+async fn bh4_a_record_read_again_lets_go_of_its_file(db: Db) {
+    let site = Site::new(db.clone()).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let behind = outdated_instance(&db).await;
+    store_format(&site, rich(true)).await;
+    let shown = site.upload().await;
+    plugin_record_at(
+        behind.context(),
+        "one",
+        json!({ "about": split_by_a_tag(&shown) }),
+    )
+    .await;
+    let references = || async {
+        let found = ctx.media.files().references(shown.id).await;
+        found.expect("read").len()
+    };
+    assert_eq!(references().await, 0, "known before it is read again");
+    site.collect().await;
+    assert_eq!(references().await, 1);
+    corlith_kernel::plugin_records::service_of(ctx)
+        .delete(&name("shop"), "things", "one", None)
+        .await
+        .expect("deleted");
+    assert_eq!(references().await, 0);
+    site.collect().await;
+    site.assert_collected(&shown, "a file only a deleted record named")
         .await;
 }
 
@@ -5144,6 +5432,173 @@ async fn bc1_the_warning_gives_the_cause(db: Db) {
         .expect("none fails");
     let text = warning().await;
     assert!(text.contains("none got to its end in its time"), "{text}");
+}
+
+/// One value in each transaction.
+fn one_at_a_time() -> corlith_kernel::file_uses::PassLimits {
+    corlith_kernel::file_uses::PassLimits {
+        bytes: 1,
+        ..corlith_kernel::file_uses::PassLimits::default()
+    }
+}
+
+/// How many parts the stopped reading of the late saves is stored in.
+async fn parts_of_a_reading(site: &Site) -> usize {
+    let read = items_read(site).await;
+    read["late"]["parts"].as_array().map_or(0, Vec::len)
+}
+
+/// 45 notes, read one by one in runs of twelve, of which the first was removed once it was read, up
+/// to a run that is stopped where it reads their part again: twenty notes, more than a run reads.
+async fn stopped_in_a_part_read_again(site: &Site, stops: &Stops) {
+    let ctx = site.ctx();
+    let mut notes = Vec::new();
+    for _ in 0..45 {
+        notes.push(site.note(formatted("<p>Text.</p>")).await);
+    }
+    ctx.media.uses().limit_passes(one_at_a_time());
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 12).await, "stopped");
+    remove_revision(site, notes[0].revision_id).await;
+    let mut runs = 1;
+    // Two parts of twenty are closed; a third is there once one of them is read again in part.
+    while parts_of_a_reading(site).await < 3 {
+        assert!(stops.collect(ctx, 12).await, "stopped");
+        runs += 1;
+        assert!(runs < 12, "no part is kept as read again in part");
+    }
+}
+
+/// Sixty-seventh review BH2 (exploit): a part of a reading that takes longer to read again than a
+/// run lasts was begun anew by each run, so one removed revision held collection for good. How far it
+/// was read again is kept; and what appears there after that is still found.
+#[corlith_db::test]
+async fn bh2_a_part_that_takes_several_runs_to_read_again_is_read(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let (late, garbage) = (site.upload().await, site.upload().await);
+    let stops = Stops::of(ctx);
+    stopped_in_a_part_read_again(&site, &stops).await;
+    // Recorded before all others and committed now, where the part was read again already.
+    note_from(&site, HOUR / 2, json!({ "body": split_by_a_tag(&late) })).await;
+    forget_uses(&site).await;
+    site.clock.advance(PAST_GRACE);
+    let mut runs = 0;
+    while stops.collect(ctx, 12).await {
+        assert!(is_stored(&site, &garbage).await, "not read to the end");
+        runs += 1;
+        assert!(runs < 12, "it does not end");
+    }
+    site.assert_kept(&late, "a save that committed late").await;
+    site.assert_collected(&garbage, "the run that ends it collects")
+        .await;
+}
+
+/// BH2: each run stopped in a part leaves one more, and they are joined before they are too many to
+/// be stored.
+#[corlith_db::test]
+async fn bh2_parts_left_by_stopped_runs_are_joined(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let garbage = site.upload().await;
+    let stops = Stops::of(ctx);
+    stopped_in_a_part_read_again(&site, &stops).await;
+    let mut read = items_read(&site).await;
+    let parts = read["late"]["parts"].as_array_mut().expect("parts");
+    let nil = uuid::Uuid::nil();
+    let empty = json!({ "last": { "at": null, "id": nil }, "seen": { "count": 0, "ids": nil } });
+    parts.splice(0..0, std::iter::repeat_n(empty, 200));
+    store_items_read(&site, &read).await;
+    assert!(stops.collect(ctx, 6).await, "stopped");
+    let left = parts_of_a_reading(&site).await;
+    assert!(left < 128, "{left} parts");
+    site.collect().await;
+    site.assert_collected(&garbage, "the reading goes on").await;
+}
+
+/// Sixty-seventh review BH3: a place that failed once and was read since, or that is gone, is no
+/// longer named, although no run gets to its end.
+#[corlith_db::test]
+async fn bh3_a_place_read_since_is_not_named_as_the_cause(db: Db) {
+    use corlith_db::sea_query::{Expr, Query};
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let mut notes = Vec::new();
+    for _ in 0..45 {
+        notes.push(site.note(formatted("<p>Text.</p>")).await);
+    }
+    plugin_record_at(ctx, "one", json!({ "n": 1 })).await;
+    ctx.kv
+        .namespace(name("shop"))
+        .set("entry", &json!("a value"))
+        .await
+        .expect("stored");
+    ctx.media.uses().limit_passes(one_at_a_time());
+    let stops = Stops::of(ctx);
+    let failing = |place: usize| format!("item {}", notes[place].id);
+    let listed = || async {
+        let found = corlith_kernel::file_uses::unreadable(ctx).await;
+        let found = found.expect("read");
+        assert!(found.total == 0 || !found.listed.is_empty());
+        found.listed
+    };
+    let list = |places: Vec<String>| async move {
+        ctx.kv
+            .namespace(name("media"))
+            .set(
+                "file_uses_unreadable",
+                &json!({ "total": places.len(), "listed": places }),
+            )
+            .await
+            .expect("stored");
+    };
+    ctx.media.uses().fail_recording_of([failing(0)]);
+    assert!(!stops.collect(ctx, 1_000).await, "ended");
+    assert_eq!(listed().await, [failing(0)]);
+    // Read again, it is the cause no more.
+    ctx.media.uses().fail_recording_of(None);
+    assert!(stops.collect(ctx, 2).await, "stopped");
+    assert_eq!(listed().await, [""; 0]);
+    time_passes(&site, DAY + HOUR).await;
+    let warnings = corlith_kernel::warnings::standing(ctx).await;
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("none got to its end in its time")),
+        "{warnings:?}"
+    );
+    // One that no run got to since stays named.
+    list(vec![failing(0), failing(44)]).await;
+    assert!(stops.collect(ctx, 2).await, "stopped");
+    assert_eq!(listed().await, [failing(0), failing(44)]);
+    // One that is gone does not: an item, a plugin's record and an entry.
+    for table in ["entity_revisions", "entities"] {
+        let id = if table == "entities" {
+            "id"
+        } else {
+            "entity_id"
+        };
+        ctx.db
+            .execute(
+                &Query::delete()
+                    .from_table(table)
+                    .and_where(Expr::col(id).eq(notes[44].id))
+                    .to_owned(),
+            )
+            .await
+            .expect("removed");
+    }
+    let record = "plugin_record:shop:things:gone".to_owned();
+    let entry = corlith_entity::kv_holder("shop", "nothing");
+    list(vec![failing(20), failing(44), record, entry]).await;
+    assert!(stops.collect(ctx, 2).await, "stopped");
+    assert_eq!(listed().await, [failing(20)]);
+    // What this run found stands, whatever an earlier one listed is read behind it.
+    let fails = corlith_entity::kv_holder("shop", "entry");
+    ctx.media.uses().fail_recording_of([fails.clone()]);
+    list(vec!["plugin_record:shop:things:one".to_owned()]).await;
+    assert!(stops.collect(ctx, 2).await, "stopped");
+    assert_eq!(listed().await, [fails]);
 }
 
 /// Sixty-second review BC2 (exploit): a database clock set back by more than an hour, a save, and no

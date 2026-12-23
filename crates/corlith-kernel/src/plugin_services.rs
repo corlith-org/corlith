@@ -165,6 +165,18 @@ const NAMES_READ_MIGRATION: Migration = Migration::new(
     ],
 );
 
+/// Which row of a plugin this is, given at random by the first reading for the files its records name:
+/// a plugin removed and installed again has another row, whose count of writes begins anew. Nothing
+/// else sets it, so it is empty in a row from before this or one an earlier release makes.
+const STORE_LIFE_MIGRATION: Migration = Migration::new(
+    PLUGIN_SERVICES_MODULE,
+    "0016_store_life",
+    &[Step::AddColumn {
+        table: RECORD_STORES,
+        column: Column::new("life", Type::Uuid).nullable(),
+    }],
+);
+
 /// The module's schema.
 pub const MIGRATIONS: &[Migration] = &[
     RECORDS_MIGRATION,
@@ -180,6 +192,7 @@ pub const MIGRATIONS: &[Migration] = &[
     crate::plugin_outside::senders::MIGRATION,
     crate::browse::MIGRATION,
     NAMES_READ_MIGRATION,
+    STORE_LIFE_MIGRATION,
 ];
 
 /// Delete plugins' records past their collection's `retain_days`, and the messages whose keys

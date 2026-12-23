@@ -119,3 +119,37 @@ True to the code as far as I compared them (the paragraph on late saves and plug
 - An optimised build.
 
 **This is an agent review; human review of the security-critical change it covers remains outstanding.**
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means awaiting independent verification. Tests are in
+`crates/corlith-kernel/tests/file_uses.rs` unless said otherwise.
+
+| Finding | Status |
+|---|---|
+| BH1 | Fix written, as suggested first. The first reading of a plugin's row gives it a random identity (`plugin_record_stores.life`, migration `0016_store_life`), in a transaction of its own before any record is read, and remembers it with its place. Every later transaction ends the run when the row has another identity or none, or fewer writes than are to be read; also where the first batch was rolled back and recorded one by one. No plugin code sets the identity: a row made again has none, whichever release made it. What is recorded one by one goes by the identity as well, so a record of the new life with the same place and number is not taken for the one read. A stored number that is not the count of writes means "to be read", and one above it is not gone on from. Numbers stored by the code before, for which nobody can tell which life they count, are marked differently and not relied on: all records are read once more after the upgrade, and again whenever a server on that code stored its own. The check that ended a run because another one had read with other formats is gone: within one life both numbers are true |
+| BH2 | Fix written. A part that differs is split as it is read again: what was read again, and the rest. Both are stored as any part is, so the next run goes on with the rest and still compares what was read again. The parts a stopped run leaves are joined before they are too many. The rest is in the ROADMAP |
+| BH3 | Fix written. A run takes a listed place from the list once it has read it, and when it is gone (an item, a plugin's record, a document, an entry, a working copy, a redirect). Once a run has found one that fails itself, its own list stands, as before. The limit with more than 20 places is in the ROADMAP |
+| BH4 | Test written (`bh4_a_record_read_again_lets_go_of_its_file`). `a_format_change_has_plugins_records_read_again` writes its record through an instance that holds the narrow format, and asserts that no reference exists before the format changes; its other assertions are as they were |
+| BH5 | Corrected in the ROADMAP, the module documentation, the self-hosting guide and the status table of the sixty-second review. Both cases stay open, under BC2 in the ROADMAP |
+| BH6 | First point: the health check says beside the last answer that it may be out of date once a question failed or took too long, until one succeeds (unit test in `warnings.rs`). Second: said in the module documentation. Third: in the ROADMAP |
+
+Of the guards, those that keep a file in use from being deleted were removed once each, on SQLite:
+
+| Guard removed | Tests that failed |
+|---|---|
+| A run ends when the plugin's row has another identity | `bh1_an_earlier_life_ends_a_run_whatever_was_written_since` (file collected) |
+| A run ends when there are fewer writes than it is to read | `bh1_no_number_above_the_count_of_writes_is_stored` |
+| A number stored by the code before is not relied on | `bh1_a_number_that_cannot_be_relied_on_is_not` (file collected) |
+| A number other than the count of writes means "to be read" | the same (file collected) |
+| A reading does not go on from a number above the count | the same (file collected) |
+| What was read, or read again, is compared | `bh2_a_part_that_takes_several_runs_to_read_again_is_read`, `bh2_parts_left_by_stopped_runs_are_joined` (both already where they wait for a part to be read again) |
+
+Not removed: the identity in what is recorded one by one, the mark on a record that names files (BH4),
+that a part's progress is kept and parts are joined (BH2), the four places that shorten the list of
+failing places and the check that a run's own list stands (BH3), and the health check's line (BH6).
+The exploit tests were written before the fixes but not run on the code before them.
+
+Tests run: `file_uses` on SQLite and PostgreSQL, `plugin_records` on SQLite, and clippy for the
+kernel. Not run by the author: MySQL and MariaDB, the kernel's unit tests (those changed here compile),
+the other test files and the command line's.

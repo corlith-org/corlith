@@ -35,6 +35,7 @@ pub fn map_error(error: sqlx::Error) -> Error {
                 constraint_name(db.as_ref())
             )),
             _ if transient(db.as_ref()) => Error::storage(format!("{TRANSIENT}: {error}")),
+            _ if timed_out(db.as_ref()) => Error::storage(format!("{TIMED_OUT}: {error}")),
             _ => Error::storage(error),
         },
         _ => Error::storage(error),
@@ -60,6 +61,28 @@ fn transient(db: &dyn DatabaseError) -> bool {
 /// transaction may be run again.
 pub fn is_transient(error: &Error) -> bool {
     matches!(error, Error::Storage(message) if message.starts_with(TRANSIENT))
+}
+
+/// How [`map_error`] begins the end of a statement by the server's own limit of time.
+const TIMED_OUT: &str = "the server ended the statement for its time";
+
+/// A statement ended by `statement_timeout` (PostgreSQL, which has no other code for one that was
+/// cancelled), `max_statement_time` (MariaDB) or `max_execution_time` (MySQL).
+fn timed_out(db: &dyn DatabaseError) -> bool {
+    if let Some(mysql) = db.try_downcast_ref::<MySqlDatabaseError>() {
+        return matches!(mysql.number(), 1969 | 3024);
+    }
+    db.code().as_deref() == Some("57014")
+}
+
+/// Whether `error` is a statement the server ended for its time, as [`map_error`] says it.
+pub(crate) fn is_timed_out(error: &Error) -> bool {
+    matches!(error, Error::Storage(message) if message.starts_with(TIMED_OUT))
+}
+
+#[cfg(test)]
+pub(crate) fn timed_out_for_tests() -> Error {
+    Error::storage(format!("{TIMED_OUT}: the driver's own words"))
 }
 
 /// The constraint a unique violation names, when `error` is one that [`map_error`] produced

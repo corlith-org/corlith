@@ -98,9 +98,14 @@ pub struct Tx {
 /// What a transaction that was cut off answers.
 pub(crate) const CUT_OFF: &str = "the time was over: the transaction is rolled back";
 
-/// Whether the time of the work is over ([`corlith_core::deadline`]).
-pub(crate) fn time_over() -> bool {
-    corlith_core::deadline::time_left().is_some_and(|left| left.is_zero())
+/// Whether a statement ended as `outcome` because the time of the work was over
+/// ([`corlith_core::deadline`]): it failed after that, or the server ended it for its time, which it
+/// may do a moment before this process's clock gets there.
+pub(crate) fn cut_off_by_time<T>(outcome: &Result<T>) -> bool {
+    let (Err(error), Some(left)) = (outcome, corlith_core::deadline::time_left()) else {
+        return false;
+    };
+    left.is_zero() || crate::error::is_timed_out(error)
 }
 
 #[derive(Debug)]
@@ -653,7 +658,7 @@ impl Tx {
 
     /// Note how a statement ended.
     pub(crate) fn note<T>(&mut self, outcome: &Result<T>) {
-        self.cut_off |= outcome.is_err() && time_over();
+        self.cut_off |= cut_off_by_time(outcome);
     }
 
     pub async fn commit(self) -> Result<()> {
@@ -824,6 +829,25 @@ mod tests {
     #[test]
     fn only_sqlite_busy_and_locked_are_busy() {
         assert!(!is_busy(&sqlx::Error::RowNotFound));
+    }
+
+    /// The server's clock may end a statement a moment before this process's has: the work around it
+    /// is given up all the same. Without a time for the work nothing is.
+    #[tokio::test]
+    async fn a_statement_the_server_ended_for_its_time_is_cut_off() {
+        let ended: Result<()> = Err(crate::error::timed_out_for_tests());
+        let other: Result<()> = Err(Error::storage("another failure"));
+        assert!(!cut_off_by_time(&ended), "nothing is timed");
+        let (later, now) = (Instant::now() + Duration::from_secs(60), Instant::now());
+        corlith_core::deadline::within(later, async {
+            assert!(cut_off_by_time(&ended));
+            assert!(!cut_off_by_time(&other) && !cut_off_by_time(&Ok(())));
+        })
+        .await;
+        corlith_core::deadline::within(now, async {
+            assert!(cut_off_by_time(&other) && !cut_off_by_time(&Ok(())));
+        })
+        .await;
     }
 
     /// Longer than a lock wait, so that this ends first, but never without an end.

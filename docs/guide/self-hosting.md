@@ -687,7 +687,7 @@ start, as a `warning:` line on `/healthz`, and on the admin dashboard:
 - No unused file is collected for now: a stored place cannot be read for the files it names, the text
   formats changed or the database's clock was set back and the items are being read again, or what was
   saved has not been read in full for a day. Every server shows this one, whichever ran the job. If
-  the database is slow, `/healthz` shows the last answer it had. Run `corlith db check-file-uses`.
+  the database is slow, `/healthz` shows the last answer it had, and says so if it got none since. Run `corlith db check-file-uses`.
 
 ## Run behind a reverse proxy
 
@@ -1131,8 +1131,9 @@ Notes:
   take longer than in earlier releases. The hourly run costs little unless much was saved: in a build
   without optimisation, 20,000 saved versions without formatted text took it 5 to 15 seconds, and
   4,000 with a line of formatted text 5 seconds to a minute, depending on the database.
-- **If the database's clock is set back** to before the last collection run began, the next run reads
-  every item with formatted text again, as after a change of the text formats. Keep the clock of the
+- **If the database's clock is set back** and is still behind the moment the last collection run began
+  when the next one begins, that run reads every item with formatted text again, as after a change of
+  the text formats. A clock put right before then is not noticed. Keep the clock of the
   database server right: after a jump of more than an hour, in either direction, a save made around
   it can in rare cases be missed.
 - **A place that cannot be read** for the files it names stops the collection of files until it can.

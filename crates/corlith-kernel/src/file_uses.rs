@@ -49,11 +49,12 @@
 //! that are there now ([`Seen`]), whenever they were recorded. It does so part by part
 //! ([`LatePart`]) and reads again only the parts that differ, each once: a revision that was removed
 //! makes one part differ, too, but does not send the reading back to its start (sixty-second review
-//! BC1).
+//! BC1). How far such a part was read again is kept as well (sixty-seventh review BH2).
 //!
 //! **Plugins' records** are late saves, too. They need no time: each plugin's writes are numbered,
 //! one after another, and what has a higher number than the last one read is new
-//! ([`read_plugin_records`]).
+//! ([`read_plugin_records`]). All are read again, since a write does not make its instance look whether
+//! the formats changed, so it is read with those the instance last looked at.
 //!
 //! **A clock that was set back** records what is saved now before what was saved then. Each run of
 //! the job looks at it first ([`look_at_the_clock`]); if it is behind the moment the last run began,
@@ -64,7 +65,7 @@
 //! succeeds. The run goes on past it for a while ([`PassLimits::look_on`], or until
 //! [`UNREADABLE_LISTED`] places failed), only to list the others: whoever repairs them sees them
 //! together, not one each hour, and a run that cannot end in success does not take the job's whole
-//! time.
+//! time. A run takes from the list what it has read, and what is gone (sixty-seventh review BH3).
 //!
 //! What is left, all of it for an address that only parsing brings together ([`corlith_media::named`]
 //! lists them; every other spelling is read from the string itself, whatever the format does:
@@ -76,8 +77,9 @@
 //!   the deletions of the same run are over; and one whose transaction stays open for more than an
 //!   hour after its revision was recorded, by the database's clock: also for a moment only, if that
 //!   clock is set forward meanwhile;
-//! - such a save after the database's clock was set back by more than an hour, if no run of the job
-//!   began within about an hour after that.
+//! - such a save after the database's clock was set back by more than an hour, if the next run of the
+//!   job finds it no longer behind the moment the last one began: none began for as long as the clock
+//!   was set back by, or it was put right again before one did.
 //!
 //! **Existing sites.** [`record_existing`] records what was stored before this rule existed
 //! (values of every entity and every revision, plugins' records and the files they saved,
@@ -535,6 +537,10 @@ pub fn redirect_holder(id: Uuid) -> String {
     format!("redirect:{}", id.hyphenated())
 }
 
+/// What the places [`unreadable`] lists begin with where they are items, and plugins' records.
+const ITEM: &str = "item ";
+const PLUGIN_RECORD: &str = "plugin_record:";
+
 /// What [`record_existing`] read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Recorded {
@@ -683,8 +689,10 @@ enum Stored {
         named: Vec<Uuid>,
         marker: &'static str,
     },
-    /// A plugin's record, whose row says whether it holds anything: its removal goes by that.
+    /// A plugin's record, whose row says whether it holds anything: its removal goes by that. Read
+    /// in the plugin's life `life` ([`RecordsPlace`]).
     PluginRecord {
+        life: Uuid,
         at: RecordPlace,
         version: i64,
         named: Vec<Uuid>,
@@ -700,21 +708,14 @@ impl RecordPlace {
         crate::plugin_records::holder(&self.0, &self.1, &self.2)
     }
 
-    /// The version of the record, if there is one, which nobody changes until `tx` ends: what writes
-    /// for a plugin takes its row first.
-    async fn version_in(&self, tx: &mut Tx) -> Result<Option<i64>> {
+    /// The version of the record, if there is one in the plugin's life `life`, which nobody changes
+    /// until `tx` ends: what writes for a plugin takes its row first.
+    async fn version_in(&self, tx: &mut Tx, life: Uuid) -> Result<Option<i64>> {
         let Self(plugin, collection, id) = self;
-        let store: Option<(i64,)> = tx
-            .fetch_optional(
-                &Query::select()
-                    .column("writes")
-                    .from(crate::plugin_services::RECORD_STORES)
-                    .and_where(Expr::col("plugin").eq(plugin.as_str()))
-                    .lock_exclusive()
-                    .to_owned(),
-            )
-            .await?;
-        if store.is_none() {
+        if records_row(tx, plugin)
+            .await?
+            .is_none_or(|row| row.life != Some(life))
+        {
             return Ok(None);
         }
         let found: Option<(i64,)> = tx
@@ -736,7 +737,7 @@ impl RecordPlace {
 impl Stored {
     fn label(&self) -> String {
         match self {
-            Self::Entity { id, .. } => format!("item {id}"),
+            Self::Entity { id, .. } => format!("{ITEM}{id}"),
             Self::Held { holder, .. } => holder.clone(),
             Self::PluginRecord { at, .. } => at.holder(),
         }
@@ -766,13 +767,18 @@ impl Stored {
                 named,
                 marker,
             } => files.keep_held_in(tx, holder, named, marker).await,
-            Self::PluginRecord { at, version, named } => {
+            Self::PluginRecord {
+                life,
+                at,
+                version,
+                named,
+            } => {
                 if named.is_empty() {
                     return Ok(());
                 }
                 // Not of a record written again or deleted since it was read, where this
                 // transaction is not the one that read it: nothing would take it back.
-                if at.version_in(tx).await? != Some(*version) {
+                if at.version_in(tx, *life).await? != Some(*version) {
                     return Ok(());
                 }
                 tx.execute(
@@ -800,6 +806,8 @@ struct Pass<'a> {
     /// Run by the collection job, which has a time limit, and not on demand.
     by_job: bool,
     failed: Unreadable,
+    /// What earlier runs could not record and this one has not read yet.
+    earlier: Unreadable,
     /// When the last transaction got the write lock.
     turn: Instant,
     /// Whether plugins' records are to be read from the start, whatever was read of them: on demand,
@@ -810,17 +818,18 @@ struct Pass<'a> {
 }
 
 impl<'a> Pass<'a> {
-    fn new(ctx: &'a AppContext, formats: &FormatsNow, by_job: bool) -> Self {
-        Self {
+    async fn new(ctx: &'a AppContext, formats: &FormatsNow, by_job: bool) -> Result<Self> {
+        Ok(Self {
             ctx,
             namer: Namer::new(formats.clone()),
             limits: ctx.media.uses().limits(),
             by_job,
             failed: Unreadable::default(),
+            earlier: unreadable(ctx).await?,
             turn: Instant::now(),
             records_from_start: !by_job,
             plugins: 0,
-        }
+        })
     }
 
     /// The next transaction of the pass, once the last one gave way.
@@ -851,9 +860,7 @@ impl<'a> Pass<'a> {
     /// cannot be recorded never stops the others, and is counted in `failed` (thirty-third review
     /// Z4). What failed is stored at once: the run may be stopped before it ends (fifty-ninth
     /// review AZ2).
-    ///
-    /// Whether `tx` was committed, with all that was done in it.
-    async fn record(&mut self, tx: Tx, places: &[Stored]) -> Result<bool> {
+    async fn record(&mut self, tx: Tx, places: &[Stored]) -> Result<()> {
         let ctx = self.ctx;
         let mut tx = tx;
         let mut whole = Ok(());
@@ -865,7 +872,7 @@ impl<'a> Pass<'a> {
         }
         if whole.is_ok() {
             tx.commit().await?;
-            return Ok(true);
+            return self.were_read(places).await;
         }
         drop(tx);
         let failures = self.failed.total;
@@ -888,7 +895,35 @@ impl<'a> Pass<'a> {
         if self.failed.total > failures {
             remember_unreadable(ctx, &self.failed).await?;
         }
-        Ok(false)
+        self.were_read(places).await
+    }
+
+    /// These were read: those an earlier run listed fail no longer.
+    async fn were_read(&mut self, places: &[Stored]) -> Result<()> {
+        if self.earlier.listed.is_empty() {
+            return Ok(());
+        }
+        let read: BTreeSet<String> = places.iter().map(Stored::label).collect();
+        self.no_longer_fail(|place| read.contains(place)).await
+    }
+
+    /// Take the places `read` knows from the list an earlier run left: they were read since, or are
+    /// gone (sixty-seventh review BH3). Once this run has found one that fails, its own list stands.
+    async fn no_longer_fail(&mut self, read: impl Fn(&str) -> bool) -> Result<()> {
+        let listed = self.earlier.listed.len();
+        self.earlier.listed.retain(|place| !read(place));
+        let taken = u64::try_from(listed - self.earlier.listed.len()).unwrap_or(u64::MAX);
+        if taken == 0 || self.failed.total > 0 {
+            return Ok(());
+        }
+        // Those beyond the listed ones have no name to know them by. The next run that finds one
+        // lists it.
+        self.earlier.total = if self.earlier.listed.is_empty() {
+            0
+        } else {
+            self.earlier.total.saturating_sub(taken)
+        };
+        remember_unreadable(self.ctx, &self.earlier).await
     }
 
     /// Whether a part that had `failures` before it and has a place that failed now is to end:
@@ -1003,7 +1038,8 @@ struct LateSaves {
     seen: Seen,
     /// The same, in parts that lie one behind the other: where revisions appeared or went since,
     /// only their part is read again (sixty-second review BC1). What is not in one of these yet is
-    /// the last part, up to `after` ([`part`](Self::part)).
+    /// the last part, up to `after` ([`part`](Self::part)). A part being read again is two: what was
+    /// read again, and the rest (sixty-seventh review BH2).
     #[serde(default)]
     parts: Vec<LatePart>,
     /// How many revisions a part holds at least before the next begins, where that is more than
@@ -1031,8 +1067,7 @@ impl LateSaves {
         }
     }
 
-    /// These, in their order, were read next. Parts are joined two by two once there are
-    /// [`LATE_PARTS`]: one holds a few batches, or about a sixty-fourth of what was read.
+    /// These, in their order, were read next.
     fn read(&mut self, places: &[LatePlace]) {
         for place in places {
             self.seen.add(place.id);
@@ -1046,20 +1081,27 @@ impl LateSaves {
             return;
         }
         self.parts.push(open);
-        if self.parts.len() >= LATE_PARTS {
-            self.parts = self
-                .parts
-                .chunks(2)
-                .filter_map(|joined| {
-                    let mut part = *joined.last()?;
-                    if let [first, _] = joined {
-                        part.seen = part.seen.with(first.seen);
-                    }
-                    Some(part)
-                })
-                .collect();
-            self.each = each.saturating_mul(2);
+        self.join_parts();
+    }
+
+    /// Join the parts two by two once there are [`LATE_PARTS`]: one holds a few batches, or about a
+    /// sixty-fourth of what was read.
+    fn join_parts(&mut self) {
+        if self.parts.len() < LATE_PARTS {
+            return;
         }
+        self.parts = self
+            .parts
+            .chunks(2)
+            .filter_map(|joined| {
+                let mut part = *joined.last()?;
+                if let [first, _] = joined {
+                    part.seen = part.seen.with(first.seen);
+                }
+                Some(part)
+            })
+            .collect();
+        self.each = std::cmp::Ord::max(self.each, ITEMS_BATCH).saturating_mul(2);
     }
 
     /// The part at `index`; behind the stored ones the one not stored yet, and then none.
@@ -1077,14 +1119,43 @@ impl LateSaves {
         self.parts.get(index).copied()
     }
 
-    /// The part at `index` was read again, and `seen` is what there is now.
-    fn read_again(&mut self, index: usize, seen: Seen) {
-        let Some(part) = self.part(index) else {
+    /// The part at `index`, which begins behind `start`, is to be read again: it becomes a part with
+    /// what was read again, nothing yet, and one with the rest.
+    fn split(&mut self, index: usize, start: LatePlace) {
+        self.parts.insert(
+            std::cmp::Ord::min(index, self.parts.len()),
+            LatePart {
+                last: start,
+                seen: Seen::default(),
+            },
+        );
+    }
+
+    /// `places`, in their order, were read again and go from the part behind `index` to the one there.
+    /// The rest now holds what was seen of the whole but for these: that is what is there only if
+    /// nothing changed in the whole. So a run that goes on here reads the rest again, too.
+    fn read_again(&mut self, index: usize, places: &[LatePlace]) {
+        for place in places {
+            if let Some(rest) = self.parts.get_mut(index + 1) {
+                rest.seen.take(place.id);
+            }
+            if let Some(part) = self.parts.get_mut(index) {
+                part.seen.add(place.id);
+                part.last = *place;
+            }
+        }
+    }
+
+    /// All behind the part at `index` up to the end of the next was read again: they are one part,
+    /// which holds what was read.
+    fn join_read_again(&mut self, index: usize) {
+        let Some(rest) = self.part(index + 1) else {
             return;
         };
-        self.seen = self.seen.without(part.seen).with(seen);
+        self.seen = self.seen.without(rest.seen);
+        let read = self.parts.remove(index);
         if let Some(part) = self.parts.get_mut(index) {
-            part.seen = seen;
+            part.seen = read.seen;
         }
     }
 }
@@ -1146,6 +1217,9 @@ struct LateEnd {
 /// Which revisions a reading saw: how many, and their ids combined so that order does not matter.
 /// Two sets that differ, by a revision that appeared or by one that is gone, are as good as never
 /// the same here: version 7 ids hold 74 random bits, and none is chosen by who saves.
+///
+/// The count wraps: of the rest of a part being read again ([`LateSaves::read_again`]) more may have
+/// been taken than it had, and both add up to what there is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Seen {
     count: u64,
@@ -1154,14 +1228,17 @@ struct Seen {
 
 impl Seen {
     fn add(&mut self, id: Uuid) {
-        self.count += 1;
-        self.ids = Uuid::from_u128(self.ids.as_u128() ^ id.as_u128());
+        *self = self.with(Self { count: 1, ids: id });
+    }
+
+    fn take(&mut self, id: Uuid) {
+        *self = self.without(Self { count: 1, ids: id });
     }
 
     /// These and `other`, which has none of them.
     fn with(self, other: Self) -> Self {
         Self {
-            count: self.count.saturating_add(other.count),
+            count: self.count.wrapping_add(other.count),
             ids: Uuid::from_u128(self.ids.as_u128() ^ other.ids.as_u128()),
         }
     }
@@ -1169,7 +1246,7 @@ impl Seen {
     /// These but for `some` of them.
     fn without(self, some: Self) -> Self {
         Self {
-            count: self.count.saturating_sub(some.count),
+            count: self.count.wrapping_sub(some.count),
             ids: Uuid::from_u128(self.ids.as_u128() ^ some.ids.as_u128()),
         }
     }
@@ -1193,6 +1270,13 @@ impl ItemsRead {
     /// Whether this code reads the items with `formats` as this reading does.
     fn is_with(&self, formats: &FormatsNow) -> bool {
         self.version == USES_VERSION && self.formats == formats.state()
+    }
+
+    /// What plugins' records are marked as read with (`plugin_record_stores.names_read_with`). Code
+    /// from before their rows had an identity left out the word, and a number it stored may count the
+    /// records of a plugin's earlier life (sixty-seventh review BH1): that is not relied on.
+    fn records_read_with(&self) -> String {
+        format!("{}:life:{}", self.version, self.formats)
     }
 
     /// Whether every item was read with `formats`.
@@ -1351,6 +1435,7 @@ async fn read_items(pass: &mut Pass<'_>, formats: &FormatsNow) -> Result<bool> {
         // Stored before the first batch: whatever stops this run, the next goes on with it.
         progress.keep(ctx).await?;
     }
+    forget_removed_items(pass).await?;
     let mut recorded = Recorded::default();
     // Before the items, which may take several runs: a record that fails is listed at once.
     let records =
@@ -1359,8 +1444,56 @@ async fn read_items(pass: &mut Pass<'_>, formats: &FormatsNow) -> Result<bool> {
     Ok(records && items && read_late_saves(pass, &mut progress, ReadWhat::Formatted).await?)
 }
 
+/// Items an earlier run listed as failing that were removed since: no reading comes by them.
+async fn forget_removed_items(pass: &mut Pass<'_>) -> Result<()> {
+    let item = |place: &str| Uuid::parse_str(place.strip_prefix(ITEM)?).ok();
+    let listed: Vec<Uuid> = pass
+        .earlier
+        .listed
+        .iter()
+        .filter_map(|place| item(place))
+        .collect();
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let there: Vec<(Uuid,)> = pass
+        .ctx
+        .db
+        .fetch_all(
+            &Query::select()
+                .column("id")
+                .from("entities")
+                .and_where(Expr::col("id").is_in(listed))
+                .to_owned(),
+        )
+        .await?;
+    pass.no_longer_fail(|place| item(place).is_some_and(|id| !there.contains(&(id,))))
+        .await
+}
+
 /// What a reading of one plugin's records finds in its row.
-type RecordsRow = (i64, Option<i64>, Option<String>);
+#[derive(sqlx::FromRow)]
+struct RecordsRow {
+    /// Which row of the plugin this is: none until a reading gives it one ([`RecordsPlace::life`]).
+    life: Option<Uuid>,
+    writes: i64,
+    names_read: Option<i64>,
+    names_read_with: Option<String>,
+}
+
+/// The row of `plugin`, taken as whatever writes for the plugin takes it first: nothing of the
+/// plugin changes until `tx` ends. None where it was removed, and all it had.
+async fn records_row(tx: &mut Tx, plugin: &str) -> Result<Option<RecordsRow>> {
+    tx.fetch_optional(
+        &Query::select()
+            .columns(["life", "writes", "names_read", "names_read_with"])
+            .from(crate::plugin_services::RECORD_STORES)
+            .and_where(Expr::col("plugin").eq(plugin))
+            .lock_exclusive()
+            .to_owned(),
+    )
+    .await
+}
 
 /// Read the plugins' records that were written since they were last read with these formats, or all
 /// of them where that was with others. Whether every one could be read.
@@ -1371,22 +1504,28 @@ type RecordsRow = (i64, Option<i64>, Option<String>);
 /// up to the first place that fails), whichever instance wrote it and with whatever formats. Each
 /// plugin is read up to the last write there was as its turn began: one that writes all the time does
 /// not keep this from ending.
+///
+/// A plugin that is removed and installed again counts from the start. So its row has an identity
+/// ([`RecordsPlace::life`]), and a run that finds another ends (sixty-seventh review BH1).
 async fn read_plugin_records(pass: &mut Pass<'_>, read: &ItemsRead) -> Result<bool> {
-    let with = format!("{}:{}", read.version, read.formats);
+    let with = read.records_read_with();
     let from_start = std::mem::take(&mut pass.records_from_start);
     let failures = pass.failed.total;
     let mut went_on = 0;
     for plugin in plugins_with_records_to_read(pass.ctx, &with, from_start).await? {
-        let mut place = None;
-        while let Some(next) =
-            keep_plugin_records(pass, &plugin, &with, from_start, place, failures).await?
-        {
-            place = Some(next);
+        let Some(mut place) = begin_plugin_records(pass, &plugin, &with, from_start).await? else {
+            continue;
+        };
+        while place.after < place.until {
+            place.after = keep_plugin_records(pass, &plugin, &with, place, failures).await?;
             if pass.failed.total > failures && pass.has_seen_enough(failures, &mut went_on) {
                 return Ok(false);
             }
         }
     }
+    // A listed record that is still there was read, and one that is not needs no reading.
+    pass.no_longer_fail(|place| place.starts_with(PLUGIN_RECORD))
+        .await?;
     Ok(pass.failed.total == failures)
 }
 
@@ -1408,7 +1547,7 @@ async fn plugins_with_records_to_read(
                 .add(Expr::col("names_read").is_null())
                 .add(Expr::col("names_read_with").is_null())
                 .add(Expr::col("names_read_with").ne(with))
-                .add(Expr::col("writes").gt(Expr::col("names_read"))),
+                .add(Expr::col("names_read").ne(Expr::col("writes"))),
         );
     }
     let found: Vec<(String,)> = ctx.db.fetch_all(&select).await?;
@@ -1418,63 +1557,72 @@ async fn plugins_with_records_to_read(
 /// How far the reading of one plugin's records got.
 #[derive(Debug, Clone, Copy)]
 struct RecordsPlace {
+    /// Which row of the plugin the numbers count for. The first reading of a row gives it this at
+    /// random, so a row made again has none or another, whichever release made it.
+    life: Uuid,
     /// The last write read.
     after: i64,
     /// The last write to read.
     until: i64,
-    /// Whether that is stored, too: not where nothing was read yet, or a place failed.
-    stored: bool,
 }
 
-/// The next records of `plugin` behind `place`, recorded as [`keep_configuration`] does documents.
-/// The place behind them; none when there are no more.
-async fn keep_plugin_records(
+/// Where the reading of the records of `plugin` begins, for good before any is read; none when it
+/// was removed.
+async fn begin_plugin_records(
     pass: &mut Pass<'_>,
     plugin: &str,
     with: &str,
     from_start: bool,
-    place: Option<RecordsPlace>,
-    failures: u64,
 ) -> Result<Option<RecordsPlace>> {
     let mut tx = pass.begin().await?;
-    // First, as whatever writes for the plugin does: nothing of it changes until this ends.
-    let row: Option<RecordsRow> = tx
-        .fetch_optional(
-            &Query::select()
-                .columns(["writes", "names_read", "names_read_with"])
-                .from(crate::plugin_services::RECORD_STORES)
-                .and_where(Expr::col("plugin").eq(plugin))
-                .lock_exclusive()
-                .to_owned(),
-        )
-        .await?;
-    // None: the plugin was removed, and all it had.
-    let Some((writes, names_read, names_read_with)) = row else {
+    let Some(row) = records_row(&mut tx, plugin).await? else {
         return Ok(None);
     };
-    let is_ours = names_read_with.as_deref() == Some(with);
-    let RecordsPlace {
-        after,
-        until,
-        stored,
-    } = place.unwrap_or(RecordsPlace {
-        after: if is_ours && !from_start {
-            names_read.unwrap_or(0)
-        } else {
-            0
-        },
-        until: writes,
-        stored: false,
-    });
-    if stored && !is_ours {
-        // Its numbers may count something else by now.
+    let life = match row.life {
+        Some(life) => life,
+        None => {
+            let life = Uuid::new_v4();
+            tx.execute(
+                &Query::update()
+                    .table(crate::plugin_services::RECORD_STORES)
+                    .value("life", life)
+                    .and_where(Expr::col("plugin").eq(plugin))
+                    .to_owned(),
+            )
+            .await?;
+            tx.commit().await?;
+            life
+        }
+    };
+    let read = row
+        .names_read
+        .filter(|read| *read <= row.writes && row.names_read_with.as_deref() == Some(with));
+    Ok(Some(RecordsPlace {
+        life,
+        after: if from_start { 0 } else { read.unwrap_or(0) },
+        until: row.writes,
+    }))
+}
+
+/// The next records of `plugin` behind `place`, recorded as [`keep_configuration`] does documents.
+/// The last write read then.
+async fn keep_plugin_records(
+    pass: &mut Pass<'_>,
+    plugin: &str,
+    with: &str,
+    place: RecordsPlace,
+    failures: u64,
+) -> Result<i64> {
+    let RecordsPlace { life, after, until } = place;
+    let mut tx = pass.begin().await?;
+    let Some(row) = records_row(&mut tx, plugin).await? else {
+        return Ok(until);
+    };
+    if row.life != Some(life) || row.writes < until {
         return Err(Error::conflict(format!(
-            "the records of the plugin {plugin} are being read for the files they name with other \
-             text formats, or it was removed meanwhile: run this again"
+            "the plugin {plugin} was removed and installed again while its records were read for \
+             the files they name: run this again"
         )));
-    }
-    if after >= until {
-        return Ok(None);
     }
     let next = |limit: u64| {
         Query::select()
@@ -1503,6 +1651,7 @@ async fn keep_plugin_records(
         let at = RecordPlace(plugin.to_owned(), collection, id);
         match serde_json::from_str::<Value>(&text) {
             Ok(value) => places.push(Stored::PluginRecord {
+                life,
                 named: pass.namer.named(&value),
                 at,
                 version,
@@ -1524,17 +1673,12 @@ async fn keep_plugin_records(
         )
         .await?;
     }
-    let before = pass.failed.total;
-    let whole = pass.record(tx, &places).await?;
+    pass.record(tx, &places).await?;
     if unread {
         // Once the transaction is over: this takes one of its own.
         remember_unreadable(pass.ctx, &pass.failed).await?;
     }
-    Ok(Some(RecordsPlace {
-        after: last,
-        until,
-        stored: stored || (whole && before == failures),
-    }))
+    Ok(last)
 }
 
 /// Read the items `progress` has not, `what` of them. How far it got is kept after each batch, up
@@ -1594,8 +1738,7 @@ async fn read_late_saves(
     let stopped = progress.read.late.clone();
     let went_on = stopped.is_some();
     let mut late = stopped.unwrap_or_else(|| LateSaves::begin(now, from));
-    let with = format!("{}:{}", progress.read.version, progress.read.formats);
-    if !plugins_with_records_to_read(ctx, &with, false)
+    if !plugins_with_records_to_read(ctx, &progress.read.records_read_with(), false)
         .await?
         .is_empty()
     {
@@ -1670,8 +1813,8 @@ async fn read_to_the_end(
 
 /// Read again the parts of `late` in which the revisions are not those that were read: one appeared
 /// or went. Each part is looked at once, so this ends whatever is saved or removed meanwhile, and
-/// what it did is kept: a run that is stopped here leaves less to the next (sixty-second review
-/// BC1). Whether every one could be read.
+/// what it did is kept batch by batch: a run that is stopped here leaves less to the next, however
+/// long one part takes (sixty-second review BC1, sixty-seventh BH2). Whether every one could be read.
 async fn read_what_changed(
     pass: &mut Pass<'_>,
     progress: &mut Progress,
@@ -1687,6 +1830,8 @@ async fn read_what_changed(
         // There are none without a time to look at.
         start = LatePlace::before_recorded(from);
     }
+    // A run stopped in a part leaves one more.
+    late.join_parts();
     let mut index = 0;
     while let Some(part) = late.part(index) {
         let until = LateEnd {
@@ -1698,27 +1843,28 @@ async fn read_what_changed(
             recorded: part.last.recorded(),
         };
         if seen_between(ctx, from, start, part.last, until).await? != part.seen {
-            let mut seen = Seen::default();
+            late.split(index, start);
             let mut after = start;
             while after < part.last {
                 #[cfg(any(test, feature = "testing"))]
                 ctx.media.uses().pause(PassPoint::Items).await;
-                let read = keep_late_saves(pass, after, until, what).await?;
+                let mut read = keep_late_saves(pass, after, until, what).await?;
                 if pass.failed.total > failures {
                     return Ok(false);
                 }
                 if let Some(last) = read.last() {
                     after = *last;
-                    for place in read.iter().filter(|place| **place <= part.last) {
-                        seen.add(place.id);
-                    }
+                    read.retain(|place| *place <= part.last);
+                    late.read_again(index, &read);
+                    progress.read.late = Some(late.clone());
+                    progress.keep_when_due(ctx).await?;
                 } else if after.at.is_none() && part.last.at.is_some() {
                     after = LatePlace::before_recorded(from);
                 } else {
                     break;
                 }
             }
-            late.read_again(index, seen);
+            late.join_read_again(index);
             progress.read.late = Some(late.clone());
             progress.keep_when_due(ctx).await?;
         }
@@ -1854,7 +2000,7 @@ pub async fn record_existing(ctx: &AppContext) -> Result<Recorded> {
 /// fifty-seventh review AX1), and what is counted is what this run read.
 async fn record(ctx: &AppContext, by_job: bool) -> Result<Recorded> {
     let formats = ctx.text.stored().await?;
-    let mut pass = Pass::new(ctx, &formats, by_job);
+    let mut pass = Pass::new(ctx, &formats, by_job).await?;
     let begun = if by_job {
         items_read(&ctx.kv).await?
     } else {
@@ -2542,11 +2688,14 @@ async fn before_collection(ctx: &AppContext) -> Result<bool> {
         record(ctx, true).await?.failed == 0
     } else {
         let formats = ctx.text.stored().await?;
-        let mut pass = Pass::new(ctx, &formats, true);
+        let mut pass = Pass::new(ctx, &formats, true).await?;
         keep_configuration(&mut pass).await?;
         keep_entries(&mut pass).await?;
         keep_working_copies(&mut pass).await?;
         keep_redirects(&mut pass).await?;
+        // All of these there are.
+        pass.no_longer_fail(|place| !place.starts_with(ITEM) && !place.starts_with(PLUGIN_RECORD))
+            .await?;
         // Newer code reads the items its own way, and this code collects nothing there.
         let read = version > USES_VERSION || read_items(&mut pass, &formats).await?;
         remember_unreadable(ctx, &pass.failed).await?;
@@ -3012,6 +3161,7 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("plugin_record_index", "id", Place::NotAUse(IDENTIFIER)),
     ("plugin_record_index", "plugin", Place::NotAUse(IDENTIFIER)),
     ("plugin_record_index", "sort_key", Place::NotAUse(DERIVED)),
+    ("plugin_record_stores", "life", Place::NotAUse(ROW_ID)),
     (
         "plugin_record_stores",
         "names_read_with",
@@ -3269,13 +3419,38 @@ mod tests {
                 count: 1,
                 ids: Uuid::now_v7(),
             };
-            late.read_again(index, expected[index]);
+            // Read again, with one revision there now, which it had not.
+            let start = index
+                .checked_sub(1)
+                .map_or(LatePlace::before(0), |before| parts[before].last);
+            let place = LatePlace {
+                at: parts[index].last.at,
+                id: expected[index].ids,
+            };
+            late.split(index, start);
+            late.read_again(index, &[place]);
+            assert_eq!(late.part(index).expect("read again").seen, expected[index]);
+            assert_ne!(
+                late.part(index + 1).expect("the rest").seen,
+                Seen::default()
+            );
+            late.join_read_again(index);
             let now: Vec<Seen> = (0..)
                 .map_while(|index| late.part(index))
                 .map(|part| part.seen)
                 .collect();
             assert_eq!(now, expected);
         }
+        // Runs that are stopped in a part, one after another, do not add up either (BH2).
+        for _ in 0..1_000 {
+            late.join_parts();
+            let before = late.part(5).expect("a part").last;
+            late.split(6, before);
+            late.read_again(6, &[before]);
+            assert!(late.parts.len() <= LATE_PARTS);
+        }
+        let stored = serde_json::to_vec(&late).expect("stored").len();
+        assert!(stored < 32 * 1024, "{stored} bytes");
     }
 
     /// BC1: a place stored by a build that kept no parts is one part.

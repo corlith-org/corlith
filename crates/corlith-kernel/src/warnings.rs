@@ -46,12 +46,17 @@ pub async fn standing(ctx: &crate::AppContext) -> Vec<String> {
 
 /// How long [`StoredWarnings`] waits for the database before it answers with what it knows.
 const STORED_WAIT: Duration = Duration::from_secs(1);
+/// Said beside the last answer once a question failed or took too long, until one is answered
+/// (sixty-seventh review BH6).
+const STORED_UNKNOWN: &str = "The warnings about the record of file uses could not be read just now: \
+     those shown may be out of date";
 /// How long one question for them may take in all.
 const STORED_LIMIT: Duration = Duration::from_secs(30);
 
 /// The warnings from stored state for `/healthz`, which anyone may ask for as often as they like
 /// (sixty-second review BC7): one call at a time asks the database for them, and none waits longer
-/// than [`STORED_WAIT`]. The others, and one that waited in vain, get the last answer there was.
+/// than [`STORED_WAIT`]. The others, and one that waited in vain, get the last answer there was, with
+/// [`STORED_UNKNOWN`] where a later question had none.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StoredWarnings {
     asking: Arc<tokio::sync::Mutex<()>>,
@@ -77,8 +82,13 @@ impl StoredWarnings {
             // A task of its own: a question given up on would cost the pool its connection.
             let asked = tokio::spawn(async move {
                 let _turn = turn;
-                match tokio::time::timeout(STORED_LIMIT, ask).await {
-                    Ok(Ok(found)) => *last.lock().unwrap_or_else(PoisonError::into_inner) = found,
+                let found = tokio::time::timeout(STORED_LIMIT, ask).await;
+                let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+                match found {
+                    Ok(Ok(found)) => {
+                        *last = found;
+                        return;
+                    }
                     Ok(Err(error)) => tracing::warn!(
                         %error,
                         "health check: the warnings about the record of file uses could not be read"
@@ -87,6 +97,9 @@ impl StoredWarnings {
                         "health check: the warnings about the record of file uses took too long to \
                          read"
                     ),
+                }
+                if last.iter().all(|warning| warning != STORED_UNKNOWN) {
+                    last.push(STORED_UNKNOWN.to_owned());
                 }
             });
             if tokio::time::timeout(STORED_WAIT, asked).await.is_err() {
@@ -196,5 +209,17 @@ mod tests {
         assert_eq!(stored.ask(std::future::pending()).await, [""; 0]);
         tokio::time::sleep(STORED_LIMIT).await;
         assert_eq!(stored.ask(known()).await, ["known"]);
+        // One that fails, or takes too long, leaves what is known, and says so until one succeeds.
+        for _ in 0..2 {
+            let fails = async { Err(corlith_core::Error::internal("a test's failure")) };
+            assert_eq!(stored.ask(fails).await, ["known", STORED_UNKNOWN]);
+        }
+        assert_eq!(stored.ask(known()).await, ["known"]);
+        stored.ask(std::future::pending()).await;
+        tokio::time::sleep(STORED_LIMIT).await;
+        assert_eq!(
+            stored.ask(std::future::pending()).await,
+            ["known", STORED_UNKNOWN]
+        );
     }
 }
