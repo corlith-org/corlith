@@ -1182,9 +1182,10 @@ fn perf_result(output: &[u8], github: bool, out: impl std::io::Write) -> Result<
 /// `cargo xtask annotate-log`: report what `log` says went wrong.
 fn annotate_log(title: &str, log: &Path) -> Result<(), String> {
     let bytes = std::fs::read(log).map_err(|error| format!("could not read the log: {error}"))?;
-    let lines = failures::of_log(&String::from_utf8_lossy(&bytes));
+    let log = String::from_utf8_lossy(&bytes);
+    let lines = failures::of_log(&log);
     let found = if lines.is_empty() {
-        "no finding was read from the log".to_owned()
+        failures::how_far(&log)
     } else {
         lines.join("\n")
     };
@@ -2379,7 +2380,7 @@ mod tests {
             "stop=\"$(openssl rand -hex 16)\"",
             "echo \"::stop-commands::$stop\"",
             "sudo systemd-run",
-            "| tee \"$log\" || failed=1",
+            "| tee \"$log\" || failed=$?",
             "printf '\\n::%s::\\n' \"$stop\"",
             "cargo xtask annotate-log",
         ]
@@ -2391,6 +2392,24 @@ mod tests {
         .collect();
         assert!(order.is_sorted(), "{order:?}");
         assert!(!step.contains("export"), "the run is not told the token");
+    }
+
+    /// `sudo` hands on nothing of the job's environment. With other settings than those the tests
+    /// were built with, cargo built everything anew inside the cgroup, where the compiler was
+    /// killed for its memory before any test ran.
+    #[test]
+    fn the_cgroup_step_builds_with_the_settings_of_the_job() {
+        let workflow =
+            std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("ci.yml");
+        let step = workflow
+            .split_once("name: Hostile images under a memory cgroup")
+            .and_then(|(_, rest)| rest.split_once("  e2e-sqlite:"))
+            .map(|(step, _)| step)
+            .expect("the step");
+        let (before, run) = step.split_once("sudo systemd-run").expect("the run");
+        assert!(before.contains("for name in $(compgen -e CARGO_); do"));
+        assert!(before.contains("settings+=(\"--setenv=$name=${!name}\")"));
+        assert!(run.contains("\"${settings[@]}\""));
     }
 
     /// The jobs of a workflow: each one's name with its text, comments left out.
