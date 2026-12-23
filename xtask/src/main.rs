@@ -2419,6 +2419,52 @@ mod tests {
         jobs
     }
 
+    /// A push runs the quick jobs alone; every night, and for a pull request, everything runs, in a
+    /// queue of its own: a run waiting for its turn gives way to the next of its queue.
+    #[test]
+    fn everything_runs_every_night_and_a_push_runs_the_quick_jobs() {
+        let workflow =
+            std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("ci.yml");
+        for trigger in [
+            "  push:",
+            "  pull_request:",
+            "  schedule:",
+            "  workflow_dispatch:",
+        ] {
+            assert!(workflow.lines().any(|line| line == trigger), "{trigger}");
+        }
+        assert!(workflow.contains("group: ci-${{ github.event_name }}-${{ github.ref }}"));
+        let jobs = jobs("ci.yml");
+        let when = |condition: Option<&str>| -> Vec<&str> {
+            jobs.iter()
+                .filter(|(_, job)| {
+                    job.lines().find_map(|l| l.strip_prefix("    if: ")) == condition
+                })
+                .map(|(name, _)| name.as_str())
+                .collect()
+        };
+        assert_eq!(
+            when(Some("github.event_name == 'push'")),
+            ["quick", "quick-db"]
+        );
+        assert_eq!(
+            when(Some("github.event_name != 'push'")),
+            ["ci", "db", "e2e-sqlite"]
+        );
+        assert_eq!(when(None), ["hostile-images", "audit"]);
+        let quick: String = jobs
+            .iter()
+            .filter(|(name, _)| name.starts_with("quick"))
+            .map(|(_, job)| job.as_str())
+            .collect();
+        for run in ["lint", "test-frontend", "test-db sqlite"] {
+            assert!(
+                quick.contains(&format!("- run: cargo xtask {run}\n")),
+                "{run}"
+            );
+        }
+    }
+
     /// Fifty-second review AS1: `actions/setup-node` registers three problem matchers, with which
     /// the runner makes a public annotation of any line of output shaped like an error of
     /// TypeScript or ESLint. Every job that uses it removes them before anything else runs, where

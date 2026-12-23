@@ -1,15 +1,21 @@
+# A push to main runs the quick jobs, the image checks and the audit. Everything runs once a
+# night, for a pull request, and when started by hand (Actions, CI, "Run workflow").
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "37 8 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # By event too: a push waiting for its turn would otherwise take that of the nightly run.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   # A push to main waits for the run before it, so that frequent pushes still get an answer.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -21,7 +27,55 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
+  # A push to main: lints and the frontend's tests here, every crate's database tests on SQLite,
+  # the image checks and the audit.
+  quick:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: quick
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Remove setup-node's problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+      - working-directory: frontend
+        run: npm ci
+      - run: bash .github/fenced.sh cargo build --package xtask
+      - run: cargo xtask lint
+      - run: cargo xtask test-frontend
+
+  quick-db:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    name: quick-db (sqlite)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: bash .github/make-room.sh
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: db
+      - run: bash .github/fenced.sh cargo build --package xtask
+      - run: cargo xtask test-db sqlite
+
   ci:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     # Every suite, a release build and the browser tests, then every suite again for coverage.
     timeout-minutes: 150
@@ -62,6 +116,7 @@ jobs:
   # backend. The `ci` job runs them on Postgres.
   # Locally: `cargo xtask test-db` runs all four in turn (compiled once).
   db:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 100
     strategy:
@@ -131,6 +186,7 @@ jobs:
   # (compose.e2e.sqlite.yaml: no database service, the data on a volume). The `ci` job runs
   # it against Postgres.
   e2e-sqlite:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
