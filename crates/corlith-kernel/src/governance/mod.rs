@@ -2291,6 +2291,8 @@ pub struct Governance {
     /// How many `audit.failure_detail` records each actor may still write
     /// ([`FAILURE_DETAILS_PER_MINUTE`]; thirty-first review X4).
     details: Arc<FailureDetails>,
+    /// The kernel's clock: whose hours the self-service records are counted in.
+    clock: Arc<dyn corlith_cache::Clock>,
 }
 
 /// What [`Governance::on_lock_declare`] runs: re-declare permissions from the configuration
@@ -2771,7 +2773,8 @@ impl Governance {
             cache: Arc::new(std::sync::OnceLock::new()),
             self_service: Arc::default(),
             declarations: Arc::new(std::sync::OnceLock::new()),
-            details: Arc::new(FailureDetails::new(clock)),
+            details: Arc::new(FailureDetails::new(Arc::clone(&clock))),
+            clock,
         }
     }
 
@@ -4299,7 +4302,7 @@ async fn record_request(
         RequestEffect::LinkIssued { user_id, .. } => (user_id, actions::USER_RESET_LINK),
         _ => return Ok(()),
     };
-    let hour = chrono::Utc::now().timestamp().div_euclid(3600);
+    let hour = governance.clock.now().timestamp().div_euclid(3600);
     let user = lock.users.get(user_id).await?;
     let (one_by_one, earlier) = governance
         .self_service
