@@ -109,12 +109,25 @@
     max-width: 35%;
   }
 
-  .ui-choices--two {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* Columns, but none narrower than its longest word: with a wide font one goes to the next row
+     rather than break it. A tenth of a pixel is left for rounding. */
+  .ui-choices.ui-choices--two,
+  .ui-choices.ui-choices--three {
+    --columns: 2;
+
+    display: flex;
+    flex-wrap: wrap;
+
+    > .ui-choice {
+      flex: 0 1 calc((100% - (var(--columns) - 1) * var(--space-2)) / var(--columns) - 0.1px);
+      min-inline-size: min-content;
+      /* "anywhere", which the page has, would count every letter as a word. */
+      overflow-wrap: break-word;
+    }
   }
 
-  .ui-choices--three {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .ui-choices.ui-choices--three {
+    --columns: 3;
   }
 }
 

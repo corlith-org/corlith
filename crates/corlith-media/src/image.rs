@@ -1425,7 +1425,9 @@ mod tests {
             let accepted = inspect(&png, RasterFormat::Png, &limits).is_ok();
             prop_assert_eq!(accepted, within(u64::from(width), u64::from(height), &limits));
 
-            let (w, h) = (u16::try_from(width % 65_536).unwrap_or(1).max(1), u16::try_from(height % 65_536).unwrap_or(1).max(1));
+            // Not below the 2×2 of its picture: one that sticks out of its screen is refused as well.
+            let side = |claimed: u32| u16::try_from(claimed % 65_536).unwrap_or(2).max(2);
+            let (w, h) = (side(width), side(height));
             let gif = dir.path().join("x.gif");
             std::fs::write(&gif, gif_claiming(w, h)).expect("written");
             let accepted = inspect(&gif, RasterFormat::Gif, &limits).is_ok();
