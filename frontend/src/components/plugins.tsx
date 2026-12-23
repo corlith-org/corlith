@@ -1,5 +1,15 @@
-import { useId, useState } from "react";
-import type { PluginConsentSubject, PluginStatus, PluginTrust, RecoverableVersion, RecoverPluginPayload } from "../types/contract";
+import { useId, useState, type ReactNode } from "react";
+import type {
+  PluginCapability,
+  PluginConsentSubject,
+  PluginDeclaredRoute,
+  PluginHook,
+  PluginStatus,
+  PluginTrust,
+  PluginWeight,
+  RecoverableVersion,
+  RecoverPluginPayload,
+} from "../types/contract";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Badge, Notice, type Tone } from "./display";
@@ -73,12 +83,14 @@ export function SecurityCriticalNotice() {
 /** A set of ticked ids, as the confirmation dialogs keep it. */
 function useTicks() {
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
-  const toggle = (id: string, on: boolean) => {
+  const toggle = (id: string | string[], on: boolean) => {
     const next = new Set(ticked);
-    if (on) {
-      next.add(id);
-    } else {
-      next.delete(id);
+    for (const each of [id].flat()) {
+      if (on) {
+        next.add(each);
+      } else {
+        next.delete(each);
+      }
     }
     setTicked(next);
   };
@@ -236,6 +248,8 @@ export interface ConsentDialogProps {
   /** The dialog's title and confirm label; default "Enable <name>?" / "Enable plugin". */
   title?: string;
   confirmLabel?: string;
+  /** The address of the plugin's picture, where one is known. */
+  picture?: string;
 }
 
 /**
@@ -257,65 +271,150 @@ export function RemovedRestrictions({ items }: { items: string[] }) {
   );
 }
 
-/** What else the administrator consents to: hooks, routes, permissions, settings, SBOM. */
+/** The first part of each address open to everyone: `/forms`, or `/plugins/forms` for one
+ * without a place of its own on the site. */
+export function publicPlaces(routes: PluginDeclaredRoute[]): string[] {
+  const places = routes
+    .filter((route) => route.audience !== "admin")
+    .map((route) => {
+      const parts = route.path.split("/");
+      return parts.slice(0, parts[1] === "plugins" ? 3 : 2).join("/");
+    });
+  return [...new Set(places)].sort();
+}
+
+/** A folded part of the review. Its summary counts what is in it and says why it can wait. */
+function ReviewFold({ label, summary, children }: { label: string; summary: string; children: ReactNode }) {
+  return (
+    <section aria-label={label}>
+      <details className="fold">
+        <summary>{summary}</summary>
+        <ul>{children}</ul>
+      </details>
+    </section>
+  );
+}
+
+function HookLine({ hook }: { hook: PluginHook }) {
+  const t = useT();
+  return (
+    <li>
+      <code>{hook.name}</code> {hook.description}
+      {!hook.influences && hook.problem === null && ` ${t("admin-plugins-review-read-only")}`}
+      {hook.problem !== null && <span className="text-danger"> {t("admin-plugins-review-refused", { problem: hook.problem })}</span>}
+    </li>
+  );
+}
+
+/**
+ * What must be read before deciding and no capability says: a hook that is refused or changes
+ * the site, a declaration the server marks, a setting it will not start without.
+ */
+function ReviewNotable({ plugin }: { plugin: PluginConsentSubject }) {
+  const t = useT();
+  const hooks = plugin.hooks.filter((hook) => hook.problem !== null || (hook.influences && !hook.name.startsWith(`${plugin.id}.`)));
+  const unset = plugin.settings.filter((setting) => setting.required && !setting.set);
+  if (hooks.length + unset.length + plugin.notable_declarations.length === 0) {
+    return null;
+  }
+  return (
+    <section className="consent__review" aria-label={t("admin-plugins-review-notable")}>
+      <h3>{t("admin-plugins-review-notable")}</h3>
+      <ul>
+        {plugin.notable_declarations.map((declaration) => (
+          <li key={declaration}>{declaration}</li>
+        ))}
+        {hooks.map((hook) => (
+          <HookLine key={hook.name} hook={hook} />
+        ))}
+        {unset.map((setting) => (
+          <li key={setting.name}>{t("admin-plugins-review-needs-setting", { title: setting.title })}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/**
+ * The whole of what the package declares, folded: each part says how much is in it and why it
+ * can be folded. The digest consent is bound to covers all of it, open or not.
+ */
 export function ReviewDetails({ plugin }: { plugin: PluginConsentSubject }) {
   const t = useT();
   const required = plugin.settings.filter((setting) => setting.required);
+  const open = plugin.declared_routes.filter((route) => route.audience !== "admin").length;
+  const inside = plugin.declared_routes.length - open;
   return (
     <div className="consent__review">
-      {plugin.hooks.length > 0 && (
-        <section aria-label={t("admin-plugins-review-hooks")}>
-          <h3>{t("admin-plugins-review-hooks-heading")}</h3>
-          <ul>
-            {plugin.hooks.map((hook) => (
-              <li key={hook.name}>
-                <code>{hook.name}</code> {hook.description}
-                {!hook.influences && hook.problem === null && ` ${t("admin-plugins-review-read-only")}`}
-                {hook.problem !== null && <span className="text-danger"> {t("admin-plugins-review-refused", { problem: hook.problem })}</span>}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <h3>{t("admin-plugins-review-all")}</h3>
+      <p className="field__description">{t("admin-plugins-review-all-help")}</p>
       {plugin.declared_routes.length > 0 && (
-        <section aria-label={t("admin-plugins-review-pages")}>
-          <h3>{t("admin-plugins-review-pages-heading")}</h3>
-          <ul>
-            {plugin.declared_routes.map((route) => (
-              <li key={`${route.method} ${route.path}`}>
-                <code>
-                  {route.method} {route.path}
-                </code>{" "}
-                {t("admin-plugins-review-holders")} <code>{route.permission}</code>
-              </li>
-            ))}
-          </ul>
-        </section>
+        <ReviewFold
+          label={t("admin-plugins-review-pages")}
+          summary={
+            open === 0
+              ? t("admin-plugins-review-pages-inside", { inside })
+              : t("admin-plugins-review-pages-open", { open, places: publicPlaces(plugin.declared_routes).join(", "), inside })
+          }
+        >
+          {plugin.declared_routes.map((route) => (
+            <li key={`${route.method} ${route.path}`}>
+              <code>
+                {route.method} {route.path}
+              </code>{" "}
+              {route.permission === "" ? (
+                t(route.audience === "webhook" ? "admin-plugins-review-webhook" : "admin-plugins-review-anyone")
+              ) : (
+                <>
+                  {t("admin-plugins-review-holders")} <code>{route.permission}</code>
+                </>
+              )}
+            </li>
+          ))}
+        </ReviewFold>
+      )}
+      {plugin.declarations.length > 0 && (
+        <ReviewFold
+          label={t("admin-plugins-review-declarations")}
+          summary={
+            plugin.records.kinds === 0
+              ? t("admin-plugins-review-keeps-nothing", { count: plugin.declarations.length })
+              : t("admin-plugins-review-keeps", { kinds: plugin.records.kinds, personal: plugin.records.personal })
+          }
+        >
+          {plugin.declarations.map((declaration) => (
+            <li key={declaration}>{declaration}</li>
+          ))}
+        </ReviewFold>
+      )}
+      {plugin.hooks.length > 0 && (
+        <ReviewFold label={t("admin-plugins-review-hooks")} summary={t("admin-plugins-review-hooks-sum", { count: plugin.hooks.length })}>
+          {plugin.hooks.map((hook) => (
+            <HookLine key={hook.name} hook={hook} />
+          ))}
+        </ReviewFold>
       )}
       {plugin.permissions.length > 0 && (
-        <section aria-label={t("admin-plugins-review-permissions")}>
-          <h3>{t("admin-plugins-review-permissions-heading")}</h3>
-          <ul>
-            {plugin.permissions.map((permission) => (
-              <li key={permission.id}>
-                <code>{permission.id}</code> {permission.title}
-                {permission.restricted && ` ${t("admin-plugins-review-restricted")}`}
-              </li>
-            ))}
-          </ul>
-        </section>
+        <ReviewFold
+          label={t("admin-plugins-review-permissions")}
+          summary={t("admin-plugins-review-permissions-sum", { count: plugin.permissions.length })}
+        >
+          {plugin.permissions.map((permission) => (
+            <li key={permission.id}>
+              <code>{permission.id}</code> {permission.title}
+              {permission.restricted && ` ${t("admin-plugins-review-restricted")}`}
+            </li>
+          ))}
+        </ReviewFold>
       )}
       {required.length > 0 && (
-        <section aria-label={t("admin-plugins-review-settings")}>
-          <h3>{t("admin-plugins-review-settings")}</h3>
-          <ul>
-            {required.map((setting) => (
-              <li key={setting.name}>
-                <code>{setting.name}</code> {setting.title} {setting.set ? t("admin-plugins-review-setting-set") : t("admin-plugins-review-setting-unset")}
-              </li>
-            ))}
-          </ul>
-        </section>
+        <ReviewFold label={t("admin-plugins-review-settings")} summary={t("admin-plugins-review-settings-sum", { count: required.length })}>
+          {required.map((setting) => (
+            <li key={setting.name}>
+              <code>{setting.name}</code> {setting.title} {setting.set ? t("admin-plugins-review-setting-set") : t("admin-plugins-review-setting-unset")}
+            </li>
+          ))}
+        </ReviewFold>
       )}
       <p className="field__description">
         {plugin.sbom_components === null
@@ -328,6 +427,19 @@ export function ReviewDetails({ plugin }: { plugin: PluginConsentSubject }) {
   );
 }
 
+/** What one box may stand for: only what works with the package's own and is not sensitive.
+ * Everything else is ticked one by one, so that ticking keeps its meaning. */
+function isOwnWork(capability: PluginCapability): boolean {
+  return capability.weight === "own" && !capability.sensitive;
+}
+
+/** The groups of the capabilities, weightiest first. */
+export const WEIGHTS: [PluginWeight, string][] = [
+  ["data", messageId("admin-plugins-weight-data")],
+  ["reach", messageId("admin-plugins-weight-reach")],
+  ["own", messageId("admin-plugins-weight-own")],
+];
+
 /** Lists each capability a plugin requests and enables it only once every one is ticked. */
 export function ConsentDialog({
   plugin,
@@ -337,12 +449,14 @@ export function ConsentDialog({
   reasons = [],
   title,
   confirmLabel,
+  picture,
 }: ConsentDialogProps) {
   const t = useT();
   const { ticked, toggle, reset: resetTicks } = useTicks();
   const acknowledged = useTicks();
   const [password, setPassword] = useState("");
   const passwordId = useId();
+  const missingId = useId();
   const reset = () => {
     resetTicks();
     acknowledged.reset();
@@ -356,6 +470,20 @@ export function ConsentDialog({
     reset();
     onCancel();
   };
+  const ownWork = plugin.capabilities.filter(isOwnWork);
+  const ownIds = ownWork.map((capability) => capability.id);
+  const ownTicked = ownIds.every((id) => ticked.has(id));
+  const ownId = `consent-${plugin.id}-${plugin.version}-own`;
+  // Boxes, not capabilities: its own work has one.
+  const unticked =
+    plugin.capabilities.filter((capability) => !isOwnWork(capability) && !ticked.has(capability.id)).length +
+    (ownTicked ? 0 : 1) +
+    removed.filter((item) => !acknowledged.ticked.has(item)).length;
+  // Why the button is grey, beside it.
+  const missing = [
+    ...(unticked > 0 ? [t("admin-plugins-missing-ticks", { count: unticked })] : []),
+    ...(password === "" ? [t("admin-plugins-missing-password")] : []),
+  ];
   return (
     <Dialog
       open={open}
@@ -364,10 +492,14 @@ export function ConsentDialog({
       className="dialog--wide"
       footer={
         <>
+          <p id={missingId} className="consent__missing" role="status">
+            {missing.length > 0 && t("admin-plugins-missing", { what: missing.join(` ${t("admin-plugins-missing-and")} `) })}
+          </p>
           <Button onClick={close}>{t("common-cancel")}</Button>
           <Button
             variant="primary"
             disabled={!allTicked || password === ""}
+            aria-describedby={missingId}
             onClick={() => {
               onEnable(
                 plugin.capabilities.map((capability) => capability.id),
@@ -384,6 +516,15 @@ export function ConsentDialog({
       }
     >
       <RemovedRestrictions items={removed} />
+      <div className="consent__subject">
+        {picture !== undefined && <img src={picture} alt="" width={64} height={64} />}
+        <div>
+          <p>{plugin.description}</p>
+          <p className="plugin__meta">
+            {t("admin-plugins-consent-subject", { version: plugin.version, author: plugin.author })} {open && <TrustBadge trust={plugin.trust} />}
+          </p>
+        </div>
+      </div>
       {reasons.length > 0 && (
         <Notice level="info" title={t("admin-plugins-why-review")}>
           <ul>
@@ -414,7 +555,6 @@ export function ConsentDialog({
           </dl>
         </Notice>
       )}
-      <ReviewDetails plugin={plugin} />
       {removed.length > 0 && (
         <fieldset className="consent">
           <legend>{t("admin-plugins-acknowledge-legend")}</legend>
@@ -447,30 +587,66 @@ export function ConsentDialog({
         <fieldset className="consent">
           <legend>{t("admin-plugins-asks-legend")}</legend>
           <p className="field__description">{t("admin-plugins-asks-help")}</p>
-          <ul className="consent__list">
-            {plugin.capabilities.map((capability) => {
-              const id = `consent-${plugin.id}-${plugin.version}-${capability.id}`;
-              return (
-                <li key={capability.id} className="consent__item">
-                  <input
-                    id={id}
-                    type="checkbox"
-                    checked={ticked.has(capability.id)}
-                    onChange={(event) => {
-                      toggle(capability.id, event.target.checked);
-                    }}
-                  />
-                  <label htmlFor={id}>
-                    <code>{capability.id}</code>{" "}
-                    {capability.sensitive && <Badge tone="warning">{t("admin-plugins-sensitive")}</Badge>}{" "}
-                    <span className="consent__description">{capability.description}</span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
+          {WEIGHTS.map(([weight, heading]) => {
+            const asked = plugin.capabilities.filter((capability) => capability.weight === weight && !isOwnWork(capability));
+            const headingId = `${passwordId}-${weight}`;
+            return (
+              asked.length > 0 && (
+                <div key={weight} role="group" aria-labelledby={headingId}>
+                  <h3 id={headingId}>{t(heading)}</h3>
+                  <ul className="consent__list">
+                    {asked.map((capability) => {
+                      const id = `consent-${plugin.id}-${plugin.version}-${capability.id}`;
+                      return (
+                        <li key={capability.id} className="consent__item">
+                          <input
+                            id={id}
+                            type="checkbox"
+                            checked={ticked.has(capability.id)}
+                            onChange={(event) => {
+                              toggle(capability.id, event.target.checked);
+                            }}
+                          />
+                          <label htmlFor={id}>
+                            <span className="consent__description">{capability.description}</span>{" "}
+                            {capability.sensitive && <Badge tone="warning">{t("admin-plugins-sensitive")}</Badge>} <code>{capability.id}</code>
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )
+            );
+          })}
+          {ownWork.length > 0 && (
+            <div role="group" aria-labelledby={`${ownId}-heading`}>
+              <h3 id={`${ownId}-heading`}>{t("admin-plugins-weight-own")}</h3>
+              <div className="consent__item">
+                <input
+                  id={ownId}
+                  type="checkbox"
+                  aria-describedby={`${ownId}-list`}
+                  checked={ownTicked}
+                  onChange={(event) => {
+                    toggle(ownIds, event.target.checked);
+                  }}
+                />
+                <label htmlFor={ownId}>{t("admin-plugins-own-work", { count: ownWork.length })}</label>
+              </div>
+              <ul id={`${ownId}-list`} className="consent__own">
+                {ownWork.map((capability) => (
+                  <li key={capability.id}>
+                    {capability.description} <code>{capability.id}</code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </fieldset>
       )}
+      <ReviewNotable plugin={plugin} />
+      <ReviewDetails plugin={plugin} />
       <Field
         id={passwordId}
         label={t("admin-plugins-password-label")}

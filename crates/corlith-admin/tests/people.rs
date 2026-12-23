@@ -70,6 +70,7 @@ async fn index_search_and_forms(db: Db) {
             "email",
             "status",
             "roles",
+            "lent_roles",
             "two_step_enrolled",
         ],
     );

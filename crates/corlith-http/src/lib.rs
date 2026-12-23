@@ -20,6 +20,7 @@ pub mod error;
 pub mod headers;
 pub mod html;
 pub mod inertia;
+pub mod pace;
 pub mod security;
 pub mod session;
 pub mod static_assets;

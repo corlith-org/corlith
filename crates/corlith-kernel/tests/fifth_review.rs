@@ -275,7 +275,7 @@ async fn v5_a_plugin_is_compiled_before_the_gate_is_taken(db: Db) {
             .map_or(0, |stats| stats.compiled)
     };
     let manifest =
-        "id = \"compiler\"\nname = \"Compiler\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n";
+        "id = \"compiler\"\nname = \"Compiler\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n";
     let component = example_guest("hostile").unwrap_or_else(|error| panic!("{error}"));
     let mut package = Package::new(manifest.as_bytes().to_vec(), component).expect("package");
     package.sign(&key);
@@ -629,7 +629,7 @@ const LEDGER_KEY_HEX: &str = "07070707070707070707070707070707070707070707070707
 
 fn tenancy_manifest(id: &str) -> String {
     format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [\"entity:read:content\", \"entity:write:content\"]\n\n\
          [[hooks]]\nname = \"entity.content.access\"\n"
     )

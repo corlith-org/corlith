@@ -2,7 +2,8 @@
 //! contains other parts, and its typed settings (what a field may set for it).
 //!
 //! The registry is fixed: each kind has one frontend component, so a kind can only be added
-//! together with its component (plugins contribute none; see `docs/ROADMAP.md`).
+//! together with its component. What plugins contribute is one kind, `piece`: a document of the
+//! host's own components.
 
 use std::collections::BTreeSet;
 
@@ -36,6 +37,7 @@ pub const KINDS: &[PartKind] = &[
     kind("separator", "Separator", false, false),
     kind("columns", "Columns", true, false),
     kind("group", "Group", true, false),
+    kind("piece", "From a plugin", false, false),
 ];
 
 const fn kind(name: &'static str, label: &'static str, container: bool, inline: bool) -> PartKind {
@@ -299,7 +301,7 @@ mod tests {
     #[test]
     fn every_kind_has_typed_settings_that_refuse_unknown_keys() {
         let kinds = PartKinds;
-        assert_eq!(kinds.all().len(), 12);
+        assert_eq!(kinds.all().len(), 13);
         for kind in kinds.all() {
             assert!(Identifier::new(kind.name).is_ok());
             assert!(

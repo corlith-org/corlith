@@ -6,6 +6,7 @@ import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { AliasRow, PathsAliasesProps, PathsPatternsProps, PathsSettingsProps, RegenerateStatus } from "../../../types/contract";
 import PathsAliases, { POLL_INTERVAL } from "./Aliases";
 import PathsPatterns from "./Patterns";
+import PathsPlugins from "./Plugins";
 import PathsSettings from "./Settings";
 
 function alias(overrides: Partial<AliasRow> = {}): AliasRow {
@@ -289,5 +290,30 @@ describe("Admin/Paths/Settings", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "robots.txt" }), "x");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(visit(visits)).toMatchObject({ data: { case: "redirect" } });
+  });
+});
+
+describe("Admin/Paths/Plugins", () => {
+  it("saves where a plugin's pages answer, and says when an address is not in use", async () => {
+    const visits = spyVisits();
+    const pages = [
+      { route: "", own: "/plugins/events/", proposed: "/events", address: "/events", in_use: false },
+      { route: "event/{slug}", own: "/plugins/events/event/{slug}", proposed: "/events/{slug}", address: "/fairs/{slug}", in_use: true },
+    ];
+    renderPage(PathsPlugins, { plugins: [{ id: "events", name: "Events", pages }] }, { errors: { "addresses.event/{slug}": "Keep {slug}." } });
+    expect(screen.getAllByText("Not in use: another page has this address")).toHaveLength(1);
+    expect(screen.getByText("Keep {slug}.")).toBeInTheDocument();
+    await userEvent.clear(screen.getByRole("textbox", { name: "Address of /plugins/events/" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits)).toMatchObject({
+      url: "/admin/paths/plugins/events",
+      method: "put",
+      data: { addresses: { "": "", "event/{slug}": "/fairs/{slug}" } },
+    });
+  });
+
+  it("says when there are none", () => {
+    renderPage(PathsPlugins, { plugins: [] });
+    expect(screen.getByText("No running plugin has public pages.")).toBeInTheDocument();
   });
 });

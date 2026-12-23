@@ -44,8 +44,11 @@ describe("renderPage (the render service)", () => {
     const markup = rootMarkup(body);
     expect(markup).toContain("Hello &lt;world&gt;");
     expect(markup).toContain('<a href="/login">Log in</a>');
-    // Timestamps are rendered in UTC on the server; the browser switches to local time.
+    // Timestamps are those of the site's clock: UTC, said so, where no zone is chosen.
     expect(markup).toContain(">Jan 1, 2026, 12:00 AM UTC</time>");
+    // What was written goes along, so that the browser writes the same (`lib/written.ts`).
+    expect(head.filter((element) => element.startsWith('<meta name="corlith-written" content="{'))).toHaveLength(1);
+    expect(head.join("")).toContain("&quot;Jan 1, 2026, 12:00 AM&quot;");
     expect(markup.toLowerCase()).not.toContain("<script");
     expect(markup).not.toContain("style=");
   });
@@ -101,6 +104,46 @@ describe("renderPage (the render service)", () => {
     expect(markup).toContain('aria-label="Breadcrumb"');
     expect(markup.toLowerCase()).not.toContain("<script");
     expect(markup).not.toContain("style=");
+  });
+
+  const meta = { title: "Fair", description: "", noindex: true, og: { title: "Fair", description: "", type: "website", url: "https://x.example/fair", site_name: "Acme" } };
+  const layout = { canonical_url: "https://x.example/fair", menus: {}, breadcrumbs: [], meta };
+  const order = {
+    version: 1,
+    title: "Order <now>",
+    words: { submit: "Send" },
+    body: [{ type: "form", action: "/plugins/shop/order", ticket: "sealed", key: "k", fields: [{ name: "who", label: "Who", input: { kind: "text" } }] }],
+  };
+
+  it("renders a plugin's page whole: its form needs no scripts", async () => {
+    const { body } = await renderPage(page("Site/Plugin", { plugin: { id: "shop", name: "Shop" }, layout, document: order }));
+    const markup = rootMarkup(body);
+    expect(markup).toContain("<h1>Order &lt;now&gt;</h1>");
+    expect(markup).toMatch(/<form class="form ui-form" action="\/plugins\/shop\/order" method="post">/);
+    expect(markup).toContain('<input type="hidden" name="_ticket" value="sealed"/>');
+    expect(markup).toContain(">Send</button>");
+    expect(markup).not.toContain("style=");
+  });
+
+  it("renders a plugin's piece in a zone and what a plugin adds to the head", async () => {
+    // As `json_ld_text` writes it.
+    const data = String.raw`{"name":"\u003c/script\u003e\u003cb\u003e \u0026 \"quoted\""}`;
+    const items = { items: [], total: 0, limit: 10, offset: 0 };
+    const zones = { before_content: [{ kind: "plugin", plugin: "shop", id: "p", title: "Offers", document: { version: 1, title: "", body: [{ type: "heading", level: 1, text: "Pears" }] } }] };
+    const { head, body } = await renderPage(
+      page("Site/Home", {
+        items, urls: {}, displays: {}, markup: {}, media: {},
+        theme: { id: "harbour", zones: ["header", "before_content"], arrangements: {}, classes: [], stylesheets: [] },
+        layout: { ...layout, zones, meta: { ...meta, nofollow: true, og: { ...meta.og, image: "https://x.example/files/1" }, verification: [{ name: "google-site-verification", content: "tok" }], json_ld: [data] } },
+      }),
+    );
+    expect(head.some((element) => element.includes('content="noindex, nofollow"'))).toBe(true);
+    expect(head.some((element) => element.includes('property="og:image" content="https://x.example/files/1"'))).toBe(true);
+    expect(head.some((element) => element.includes('name="google-site-verification" content="tok"'))).toBe(true);
+    const markup = rootMarkup(body);
+    expect(markup).toContain("<h3>Pears</h3>");
+    // The server writes the structured data itself, and refuses markup with a script element.
+    expect(markup).not.toContain("<script");
   });
 
   it("keeps a hostile site name inside the title element", async () => {

@@ -38,7 +38,7 @@ fn spy(id: &str, version: &str, capabilities: &[&str], hooks: &[&str]) -> String
         .collect::<Vec<_>>()
         .join(", ");
     let mut text = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [{list}]\n"
     );
     for hook in hooks {
@@ -125,6 +125,7 @@ async fn open_keyed(fixture: &Fixture, key: Option<LedgerKey>) -> Result<PluginM
             limits: Some(test_limits()),
             hook_policy: Some(access_policy()),
             clock: None,
+            ..ManagerOptions::default()
         },
         TrustAnchors::default(),
         key,

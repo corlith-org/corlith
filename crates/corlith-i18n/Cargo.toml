@@ -12,6 +12,8 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+# Names that look alike.
+unicode-normalization.workspace = true
 chrono.workspace = true
 fluent-bundle.workspace = true
 fluent-syntax.workspace = true

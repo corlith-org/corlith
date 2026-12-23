@@ -7,6 +7,7 @@ use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
 use serde::{Deserialize, Serialize};
 
+use crate::official::OfficialKeys;
 use crate::{Error, Result, brand};
 
 /// Deployment environment. Production turns the safety checks in [`Settings::validate`]
@@ -472,6 +473,151 @@ pub struct PluginSettings {
     /// are not affected.
     pub allow_unauthenticated_ledger: bool,
     pub release_age: ReleaseAgeSettings,
+    /// `[plugins.quotas]`: what each plugin may keep and send at most.
+    pub quotas: PluginQuotaSettings,
+    /// Trust the publisher keys that come with Corlith ([`crate::official`]) as if they stood in
+    /// `trusted_keys`. Default true; false leaves only the site's own.
+    pub trust_official_publisher: bool,
+    /// `[plugins.catalogue]`: the plugins an administrator can browse.
+    pub catalogue: CatalogueSettings,
+    /// The keys that come with Corlith.
+    #[serde(skip)]
+    pub official: OfficialKeys,
+}
+
+impl PluginSettings {
+    /// Every trusted publisher key: the site's own, then those that come with Corlith unless
+    /// they are left out.
+    pub fn all_trusted_keys(&self) -> Vec<String> {
+        let official = self.official.publisher_keys.iter();
+        let official = official.filter(|_| self.trust_official_publisher);
+        self.trusted_keys.iter().chain(official).cloned().collect()
+    }
+}
+
+/// `[plugins.catalogue]`: where the plugins an administrator can browse are listed. Nothing is
+/// asked of the address before an administrator opens the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CatalogueSettings {
+    /// False: no page to browse, and no request for one.
+    pub enabled: bool,
+    /// The catalogue's file (`https://…/index.json`), or the folder of this server it lies in (an
+    /// absolute path), for networks without connections to others.
+    pub address: String,
+    /// Hex ed25519 keys that sign its lists. Empty: the keys that come with Corlith, for the
+    /// official catalogue only.
+    pub keys: Vec<String>,
+    /// Hex ed25519 keys of its reserve, which says which keys sign from then on when they
+    /// change. Empty: then only this setting changes them.
+    pub reserve: Vec<String>,
+    /// False: the site never looks for updates on its own, and does not ask whether it should.
+    pub daily_look: bool,
+}
+
+impl Default for CatalogueSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            address: crate::official::CATALOGUE_ADDRESS.to_owned(),
+            keys: Vec::new(),
+            reserve: Vec::new(),
+            daily_look: true,
+        }
+    }
+}
+
+impl CatalogueSettings {
+    pub fn is_official(&self) -> bool {
+        self.address == crate::official::CATALOGUE_ADDRESS
+    }
+
+    /// It is a folder of this server, not an address.
+    pub fn is_folder(&self) -> bool {
+        Path::new(&self.address).is_absolute()
+    }
+
+    /// The server's name, or the folder.
+    pub fn place(&self) -> String {
+        if self.is_folder() {
+            return self.address.clone();
+        }
+        let after = self.address.strip_prefix("https://").unwrap_or_default();
+        after.split('/').next().unwrap_or_default().to_owned()
+    }
+
+    /// Refuse an address that nothing could be fetched from, and one without a key to check it.
+    pub fn validate(&self) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let refused = |why: &str| Err(Error::config(format!("plugins.catalogue.{why}")));
+        for (name, keys) in [("keys", &self.keys), ("reserve", &self.reserve)] {
+            for key in keys {
+                let key = key.trim();
+                if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return refused(&format!("{name}: `{key}` is not a key (64 hex digits)"));
+                }
+            }
+        }
+        if !self.is_folder() {
+            let rest = self.address.strip_prefix("https://");
+            let parts = rest.and_then(|rest| rest.split_once('/'));
+            let plain = |text: &str| {
+                text.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            };
+            let fits = parts.is_some_and(|(host, path)| {
+                host.contains('.')
+                    && plain(host)
+                    && plain(path)
+                    && !path.ends_with('/')
+                    && !path.is_empty()
+                    && !path
+                        .split('/')
+                        .any(|name| name.is_empty() || name.starts_with('.'))
+            });
+            if !fits {
+                return refused(
+                    "address must be https://<server>/<path to the file>, without a port, a name \
+                     or a query, or the absolute path of a folder of this server",
+                );
+            }
+        }
+        if self.keys.is_empty() && !self.is_official() {
+            return refused(
+                "keys must name the key that signs this catalogue: the keys that come with \
+                 Corlith are for the official one only",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `[plugins.quotas]`: limits of every plugin, each held to its own. (Its jobs are held to
+/// `[jobs.quotas]`, its key/value entries to the key/value quota.)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginQuotaSettings {
+    /// Records over all collections of one plugin.
+    pub max_records: u64,
+    /// Bytes its records take together.
+    pub max_record_bytes: u64,
+    /// Messages it may send in any sixty minutes.
+    pub mail_per_hour: u64,
+    /// Bytes of the media library's files it saved.
+    pub max_media_bytes: u64,
+}
+
+impl Default for PluginQuotaSettings {
+    fn default() -> Self {
+        Self {
+            max_records: 100_000,
+            max_record_bytes: 256 * 1024 * 1024,
+            mail_per_hour: 500,
+            max_media_bytes: 1024 * 1024 * 1024,
+        }
+    }
 }
 
 /// `[plugins.release_age]`: the soak period of upgrades that would activate on their own.
@@ -1312,8 +1458,12 @@ impl Default for PluginSettings {
             max_memory_bytes: 64 * 1024 * 1024,
             call_timeout_ms: 2_000,
             release_age: ReleaseAgeSettings::default(),
+            quotas: PluginQuotaSettings::default(),
             ledger_key: None,
             allow_unauthenticated_ledger: false,
+            trust_official_publisher: true,
+            catalogue: CatalogueSettings::default(),
+            official: OfficialKeys::default(),
         }
     }
 }
@@ -1382,6 +1532,7 @@ impl Settings {
         }
         self.database.validate_roles()?;
         self.plugins.release_age.validate()?;
+        self.plugins.catalogue.validate()?;
         if let Some(key) = &self.plugins.ledger_key {
             let key = key.expose().trim();
             if key.len() < 64
@@ -1492,6 +1643,58 @@ mod tests {
         Figment::from(Serialized::defaults(Settings::default()))
             .merge(Toml::string(toml))
             .extract_checked()
+    }
+
+    #[test]
+    fn a_catalogue_is_an_https_file_or_a_folder_with_a_key() {
+        let quoted = format!("\"{}\"", "ab".repeat(32));
+        let settings = |address: &str, keys: &str| {
+            from_toml(&format!(
+                "[plugins.catalogue]\naddress = \"{address}\"\nkeys = [{keys}]"
+            ))
+        };
+        let official = Settings::default().plugins.catalogue;
+        assert!(official.is_official() && official.place() == "corlith.org");
+        official.validate().expect("the default");
+        for good in ["https://example.org/plugins/index.json", "/srv/catalogue"] {
+            settings(good, &quoted).expect(good);
+            let error = settings(good, "").expect_err("no key").to_string();
+            assert!(error.contains("keys must name"), "{error}");
+        }
+        for bad in [
+            "",
+            "http://example.org/index.json",
+            "https://example.org",
+            "https://example.org/",
+            "https://example.org/plugins/",
+            "https://example.org:8443/index.json",
+            "https://user@example.org/index.json",
+            "https://example.org/index.json?a=b",
+            "https://example.org/../index.json",
+            "https://localhost/index.json",
+            "file:///srv/catalogue",
+            "srv/catalogue",
+        ] {
+            assert!(settings(bad, &quoted).is_err(), "{bad}");
+        }
+        assert!(settings("/srv/catalogue", "\"abc\"").is_err());
+        let off = "[plugins.catalogue]\nenabled = false\naddress = \"\"";
+        from_toml(off).expect("switched off, nothing is checked");
+        assert!(from_toml("[plugins.catalogue]\nadress = \"x\"").is_err());
+    }
+
+    #[test]
+    fn keys_that_come_with_corlith_can_be_left_out_and_no_setting_names_them() {
+        let mut plugins = PluginSettings {
+            trusted_keys: vec!["own".into()],
+            ..PluginSettings::default()
+        };
+        plugins.official.publisher_keys = vec!["official".into()];
+        assert_eq!(plugins.all_trusted_keys(), ["own", "official"]);
+        plugins.trust_official_publisher = false;
+        assert_eq!(plugins.all_trusted_keys(), ["own"]);
+        let named = from_toml("[plugins.official]\npublisher_keys = [\"x\"]");
+        assert!(named.map_or(true, |s| s.plugins.official == OfficialKeys::default()));
     }
 
     #[test]

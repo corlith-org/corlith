@@ -108,6 +108,7 @@ async fn export_preview_and_apply(db: Db) {
         &page,
         &[
             "site_settings",
+            "time_zone",
             "export_available",
             "import_preview",
             "max_archive_bytes",
@@ -129,10 +130,11 @@ async fn export_preview_and_apply(db: Db) {
         "{names:?}"
     );
 
-    // Change the site name in a copy of the export and drop the `page` subtype.
+    // Change the site name in a copy of the export and drop the `page` subtype
+    // with how it is shown.
     let mut changed: Vec<(String, String)> = files(&exported)
         .into_iter()
-        .filter(|(name, _)| name != "subtype.content.page.yml")
+        .filter(|(name, _)| !name.contains(".content.page."))
         .collect();
     changed.push((
         "system.site.yml".to_owned(),
@@ -168,7 +170,7 @@ async fn export_preview_and_apply(db: Db) {
             "digest": digest(&upload),
             "created": ["system.site"],
             "updated": [],
-            "deleted": ["subtype.content.page"],
+            "deleted": ["presentation.content.page.full", "subtype.content.page"],
         })
     );
     assert!(
@@ -241,7 +243,7 @@ async fn export_preview_and_apply(db: Db) {
     assert_redirect(&response, 302, CONFIG);
     assert_eq!(
         flash_after(&mut client, &response).await,
-        ["Configuration imported: 1 created, 0 updated, 1 deleted."]
+        ["Configuration imported: 1 created, 0 updated, 2 deleted."]
     );
     assert_eq!(ctx.site().await.expect("site").name, "Imported");
     assert!(

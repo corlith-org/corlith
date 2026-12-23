@@ -55,6 +55,8 @@ admin-display-add-one = Add one
 ## Entry form and presentation editors.
 admin-display-all = All presentations and forms
 admin-display-fields-offered = Fields offered
+admin-display-byline = Show type, author and date
+admin-display-byline-help = Under the title on the item's own page.
 admin-display-fields-shown = Fields shown
 admin-display-sections = Sections
 admin-display-edited-with = Edited with

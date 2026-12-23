@@ -383,15 +383,14 @@ async fn pages_skip_the_cache_when_anything_beyond_the_data_decides_what_is_seen
     ctx.hooks.remove_provider("someone_else");
     assert_eq!(ctx.pages.bypass_reason(&anonymous), None);
 
-    // An installed plugin.
+    // That a plugin is installed is none.
     governance::plugins::install(ctx, &Actor::testing_operator(), &hello())
         .await
         .expect("installed");
-    assert!(
-        ctx.pages
-            .bypass_reason(&anonymous)
-            .expect("a reason")
-            .contains("plugins are installed")
+    assert_eq!(
+        ctx.pages.bypass_reason(&anonymous),
+        None,
+        "only what a plugin subscribes to is a reason (corlith-admin's plugin_public tests)"
     );
     let _ = Capability::Log;
 }

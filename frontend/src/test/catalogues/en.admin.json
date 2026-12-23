@@ -964,7 +964,9 @@
     "admin-content-updated": "Updated",
     "admin-content-version": "Version",
     "admin-content-zone": "Site time zone",
-    "admin-content-zone-description": "An IANA zone name, such as Europe/Berlin or America/New_York.",
+    "admin-content-zone-change": "Change the site's time zone",
+    "admin-content-zone-description": "Every page shows times on this clock, to everybody, and times are entered on it. Choose a name such as Europe/Berlin or America/New_York. Changes already planned keep their moment; what plugins do daily or weekly follows the new clock.",
+    "admin-content-zone-none": "None is chosen yet: times are shown in each reader's own.",
     "admin-content-zone-save": "Save time zone",
     "admin-dashboard-content": "Content items",
     "admin-dashboard-empty": "No content yet.",
@@ -976,12 +978,23 @@
     "admin-dashboard-updated": "Updated",
     "admin-dashboard-users": "Users",
     "admin-dashboard-warning": "Configuration warning",
+    "admin-dashboard-zone": "Times are shown in each reader's own.",
+    "admin-dashboard-zone-choose": "Choose another",
+    "admin-dashboard-zone-title": "Your site has no time zone yet",
+    "admin-dashboard-zone-use": [
+      "Use ",
+      {
+        "v": "zone"
+      }
+    ],
     "admin-display-add-label": "Add a presentation or entry form",
     "admin-display-add-one": "Add one",
     "admin-display-add-section": "Add section",
     "admin-display-all": "All presentations and forms",
     "admin-display-built-in-changed": "Built in, changed",
     "admin-display-built-in-default": "Built in, default",
+    "admin-display-byline": "Show type, author and date",
+    "admin-display-byline-help": "Under the title on the item's own page.",
     "admin-display-custom": "Custom",
     "admin-display-delete-aria": [
       {
@@ -1965,6 +1978,12 @@
     "admin-jobs-no-match": "No job matches these filters.",
     "admin-jobs-no-schedules": "No schedules.",
     "admin-jobs-not-registered": "Not registered",
+    "admin-jobs-package": [
+      "Plugin: ",
+      {
+        "v": "package"
+      }
+    ],
     "admin-jobs-payload": [
       ", ",
       {
@@ -2366,6 +2385,48 @@
       "."
     ],
     "admin-listings-title": "Listings",
+    "admin-look-boxes": "Boxes",
+    "admin-look-boxes-filled": "Filled",
+    "admin-look-boxes-outlined": "With a line around them",
+    "admin-look-boxes-underlined": "With a line below them",
+    "admin-look-button": "Button",
+    "admin-look-button-filled": "Filled",
+    "admin-look-button-outlined": "With a line around it",
+    "admin-look-button-place": "Place of the button",
+    "admin-look-button-place-centre": "In the middle",
+    "admin-look-button-place-end": "At the end",
+    "admin-look-button-place-start": "At the start",
+    "admin-look-button-place-whole": "As wide as the form",
+    "admin-look-classic": "Classic",
+    "admin-look-colours": "Colours",
+    "admin-look-colours-accent": "On the theme’s accent",
+    "admin-look-colours-page": "Of the page",
+    "admin-look-colours-reversed": "Light and dark changed over",
+    "admin-look-colours-surface": "On the theme’s second background",
+    "admin-look-controls": "Size of boxes and buttons",
+    "admin-look-controls-large": "Large",
+    "admin-look-controls-medium": "Medium",
+    "admin-look-controls-small": "Small",
+    "admin-look-corners": "Corners",
+    "admin-look-corners-round": "Round",
+    "admin-look-corners-rounded": "Rounded",
+    "admin-look-corners-square": "Square",
+    "admin-look-corners-theme": "As on the rest of the site",
+    "admin-look-frame": "Around the form",
+    "admin-look-frame-line": "A line",
+    "admin-look-frame-none": "Nothing",
+    "admin-look-labels": "Labels",
+    "admin-look-labels-above": "Above the box",
+    "admin-look-labels-beside": "Beside the box",
+    "admin-look-modern": "Modern",
+    "admin-look-reset": "As the theme has it",
+    "admin-look-spacing": "Space between fields",
+    "admin-look-spacing-loose": "Much",
+    "admin-look-spacing-normal": "Normal",
+    "admin-look-spacing-tight": "Little",
+    "admin-look-text": "This look as text",
+    "admin-look-text-help": "Copy it into the same box of another form to give that the same look. Empty: as the theme has it.",
+    "admin-look-text-wrong": "This is not a look. Copy the whole line from another form.",
     "admin-mail-address": "Address",
     "admin-mail-allow": "Allow again",
     "admin-mail-allow-label": [
@@ -2396,6 +2457,31 @@
     "admin-mail-open": "Open",
     "admin-mail-reason": "Reason",
     "admin-mail-reset": "Password reset",
+    "admin-mail-sender-add": "Add a sender",
+    "admin-mail-sender-ask": "Send the link",
+    "admin-mail-sender-confirmed": "Confirmed",
+    "admin-mail-sender-new": "New sender address",
+    "admin-mail-sender-remove": "Remove",
+    "admin-mail-sender-remove-label": [
+      "Remove ",
+      {
+        "v": "address"
+      }
+    ],
+    "admin-mail-sender-remove-message": "Packages can no longer send from this address. Messages already waiting are still sent.",
+    "admin-mail-sender-remove-title": [
+      "Stop sending from ",
+      {
+        "v": "address"
+      },
+      "?"
+    ],
+    "admin-mail-sender-waiting": "Waiting: the link in the message works for three days",
+    "admin-mail-senders": "Other senders",
+    "admin-mail-senders-description": "Addresses that packages may send mail from, beside the one above. An address counts once whoever reads its mail has opened the link sent there and pressed its button.",
+    "admin-mail-senders-none": "Packages send from the site's own address only.",
+    "admin-mail-senders-records": "The mail records of the address's domain (SPF and DKIM) must allow this site's mail server to send for it. Corlith cannot check it, nor whether a message arrives: without them, messages may be refused or taken for spam, and nobody is told.",
+    "admin-mail-senders-records-title": "The domain has to allow it",
     "admin-mail-server": "Server",
     "admin-mail-signup": "Public sign-up",
     "admin-mail-since": "Since",
@@ -2766,6 +2852,8 @@
       }
     ],
     "admin-media-redirect-use": "A redirect",
+    "admin-media-renditions": "This site makes no smaller copies of its pictures, so pages load slowly on a phone. Whoever runs the site can add the lines below to its settings file and start it again. Pictures that are here already get their smaller copies when somebody first looks at them.",
+    "admin-media-renditions-title": "Visitors load every picture in full size",
     "admin-media-revision-use": "(one of its revisions names the file; it does not stop deleting it)",
     "admin-media-same-content": "Identical files",
     "admin-media-same-content-description": "These files you may manage have exactly the same content. Erasing this one leaves them: erase each one from its own page.",
@@ -2987,6 +3075,9 @@
     "admin-menus-kind-path": "A page on this site",
     "admin-menus-kind-term": "A term",
     "admin-menus-kind-url": "A web address",
+    "admin-menus-leave": "The changes to this menu are not saved. They are lost when you leave this page.",
+    "admin-menus-leave-confirm": "Leave without saving",
+    "admin-menus-leave-title": "Leave without saving?",
     "admin-menus-link": "Link",
     "admin-menus-link-text": "Link text",
     "admin-menus-link-text-help": "Leave empty to show the title of the item or term.",
@@ -3156,9 +3247,100 @@
       },
       " at the top level"
     ],
+    "admin-menus-unsaved": "These changes are not saved yet. Press Save to keep them.",
     "admin-menus-untitled": "Untitled link",
     "admin-menus-web-address": "Web address",
     "admin-menus-web-address-help": "An http(s) address, or a mailto: or tel: link.",
+    "admin-parts-account-clear": "Choose nobody",
+    "admin-parts-account-none": "No account chosen",
+    "admin-parts-account-search": "Search by user name or email",
+    "admin-parts-cards-failed": "These packages have a card here but gave no usable answer:",
+    "admin-parts-choose": [
+      "Choose “",
+      {
+        "v": "title"
+      },
+      "”"
+    ],
+    "admin-parts-choose-column": "Choose",
+    "admin-parts-chosen": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " item chosen"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " items chosen"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-parts-colour-clear": "Use no colour",
+    "admin-parts-colour-none": "No colour chosen",
+    "admin-parts-connection-answers": "Redirect address to register with the service:",
+    "admin-parts-connection-connect": "Sign in there",
+    "admin-parts-connection-connected": "Signed in. The package uses the access without seeing it.",
+    "admin-parts-connection-end": "End the access",
+    "admin-parts-connection-end-message": "The site forgets the access, and the package has none until somebody signs in again.",
+    "admin-parts-connection-ended": "The service took the access back. Sign in again.",
+    "admin-parts-connection-failed": "Signing in at the service failed. Start it again.",
+    "admin-parts-connection-hosts": [
+      "The access is sent only to: ",
+      {
+        "v": "hosts"
+      }
+    ],
+    "admin-parts-connection-none": "Nobody signed in there yet.",
+    "admin-parts-connections": "Accounts at other services",
+    "admin-parts-connections-aria": [
+      "Accounts at other services of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-parts-failed": "The package gave no usable answer.",
+    "admin-parts-format": "Format of its own text",
+    "admin-parts-format-aria": [
+      "Text format of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-parts-format-default": "The default (Basic)",
+    "admin-parts-format-help": "What the package writes in its own name is kept in this format, whatever it asks for.",
+    "admin-parts-format-password-help": "Your password, to confirm the change.",
+    "admin-parts-format-save": "Save the format",
+    "admin-parts-from": [
+      "From the package ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-parts-panels": "Panels of packages",
+    "admin-parts-proposals": "Proposed values",
+    "admin-parts-take": "Use this",
+    "admin-parts-take-aria": [
+      "Use this: ",
+      {
+        "v": "label"
+      }
+    ],
     "admin-paths-address": "Address",
     "admin-paths-all-types": "every content type and term set",
     "admin-paths-all-types-option": "All content types and term sets",
@@ -3200,6 +3382,7 @@
     "admin-paths-nav": "Addresses",
     "admin-paths-nav-aliases": "Aliases",
     "admin-paths-nav-patterns": "Patterns",
+    "admin-paths-nav-plugins": "Plugins’ pages",
     "admin-paths-nav-redirects": "Redirects",
     "admin-paths-no-term-sets": "There are no term sets.",
     "admin-paths-no-tokens": "No tokens are available.",
@@ -3215,6 +3398,24 @@
       }
     ],
     "admin-paths-patterns-title": "Address patterns",
+    "admin-paths-plugins-description": "Where the public pages of plugins answer on the site. Links and search engines follow a change at once.",
+    "admin-paths-plugins-empty": "No running plugin has public pages.",
+    "admin-paths-plugins-page": [
+      "Address of ",
+      {
+        "v": "address"
+      }
+    ],
+    "admin-paths-plugins-proposed": [
+      "The plugin proposes ",
+      {
+        "v": "address"
+      },
+      ". Keep the parts in braces. Empty: only at its own address."
+    ],
+    "admin-paths-plugins-saved": "The addresses were saved.",
+    "admin-paths-plugins-taken": "Not in use: another page has this address",
+    "admin-paths-plugins-title": "Addresses of plugins’ pages",
     "admin-paths-progress": [
       {
         "v": "state"
@@ -3352,6 +3553,17 @@
     "admin-people-key-hint": "Lowercase letters, digits and underscores.",
     "admin-people-kind": "Kind",
     "admin-people-last-login": "Last login",
+    "admin-people-lent-role": [
+      {
+        "v": "role"
+      },
+      ", by ",
+      {
+        "v": "giver"
+      },
+      ", until"
+    ],
+    "admin-people-lent-roles": "Roles given by plugins",
     "admin-people-never": "Never",
     "admin-people-new-password": "New password",
     "admin-people-no-match": "No users match this search.",
@@ -3447,6 +3659,137 @@
     "admin-people-username": "Username",
     "admin-people-username-or-email": "Username or email",
     "admin-people-users": "Users",
+    "admin-personal-address": "The person’s e-mail address",
+    "admin-personal-collection": "Collection",
+    "admin-personal-content": "Content",
+    "admin-personal-description": "What plugins keep about one person, also plugins that are turned off. The person’s own account is deleted on the people page.",
+    "admin-personal-erase": "Erase",
+    "admin-personal-erase-message": "Everything found is deleted for good, sent files included. Backups are not changed.",
+    "admin-personal-erase-title": [
+      "Erase everything plugins keep about ",
+      {
+        "v": "address"
+      },
+      "?"
+    ],
+    "admin-personal-erased-so-far": [
+      "Erased so far. Records: ",
+      {
+        "v": "records"
+      },
+      ". Queued messages: ",
+      {
+        "v": "messages"
+      },
+      ". Jobs: ",
+      {
+        "v": "jobs"
+      },
+      ". Files: ",
+      {
+        "v": "files"
+      },
+      ". Other values: ",
+      {
+        "v": "values"
+      },
+      "."
+    ],
+    "admin-personal-file": "File",
+    "admin-personal-find": "Show what is kept",
+    "admin-personal-grant": "Private file they may download until",
+    "admin-personal-incomplete": "Not everything was erased",
+    "admin-personal-job": "Job",
+    "admin-personal-kind": "Kind",
+    "admin-personal-left": "What is left, or may be",
+    "admin-personal-left-says": [
+      {
+        "v": "plugin"
+      },
+      " says: “",
+      {
+        "v": "text"
+      },
+      "”"
+    ],
+    "admin-personal-maybe-more": "There may be more",
+    "admin-personal-messages": "Queued messages",
+    "admin-personal-no-mail": "This address is in the list of those that get no mail. Erasing keeps it there, so that nothing is sent to it again.",
+    "admin-personal-none": "Plugins keep nothing about this address.",
+    "admin-personal-others": "Files, jobs and other values",
+    "admin-personal-plugin": "Plugin",
+    "admin-personal-records": "Records",
+    "admin-personal-running": [
+      "Messages and jobs that were running just now: ",
+      {
+        "v": "count"
+      },
+      ". Erase again in a few minutes to delete them."
+    ],
+    "admin-personal-save": "Save as a file",
+    "admin-personal-sender": "The site's mail may be from this address. Erasing takes it off the list of senders.",
+    "admin-personal-subject": "Subject",
+    "admin-personal-submission": "Form sent",
+    "admin-personal-title": "Personal data",
+    "admin-personal-value": "Value",
+    "admin-personal-why-cannot-say": [
+      {
+        "v": "plugin"
+      },
+      " takes data from people but cannot say what its own values hold about them."
+    ],
+    "admin-personal-why-failed": [
+      {
+        "v": "plugin"
+      },
+      " failed when asked for its own values. Try again, or ask its publisher."
+    ],
+    "admin-personal-why-mail": [
+      "Messages of ",
+      {
+        "v": "plugin"
+      },
+      " to others, in this person’s name until now, still speak of them. Try again once they are sent and gone from the queue."
+    ],
+    "admin-personal-why-more-left": [
+      {
+        "v": "plugin"
+      },
+      " says that it left more than is shown here."
+    ],
+    "admin-personal-why-not-running": [
+      {
+        "v": "plugin"
+      },
+      " does not run, so it could not be asked for its own values. Enable it and try again."
+    ],
+    "admin-personal-why-records": [
+      "Records “",
+      {
+        "v": "collection"
+      },
+      "” of ",
+      {
+        "v": "plugin"
+      },
+      " still name this person: the plugin left them, or does not say that they are about people."
+    ],
+    "admin-personal-why-unfinished": [
+      {
+        "v": "plugin"
+      },
+      " had more to go through than it may at once. Try again, or ask its publisher."
+    ],
+    "admin-personal-why-values": [
+      "Values of ",
+      {
+        "v": "plugin"
+      },
+      " name this person."
+    ],
+    "admin-pieces-choose": "- Choose -",
+    "admin-pieces-name": "Name of the piece (as the plugin documents it)",
+    "admin-pieces-piece": "Piece",
     "admin-placements-add": "Add a piece",
     "admin-placements-add-button": "Add",
     "admin-placements-added": [
@@ -3520,8 +3863,6 @@
     "admin-placements-off": "Hidden",
     "admin-placements-page-kinds": "Kinds of page",
     "admin-placements-paths": "Pages (one path a line: /about, /blog/*)",
-    "admin-placements-piece-name": "The plugin's piece",
-    "admin-placements-plugin": "Plugin",
     "admin-placements-remove": [
       "Remove ",
       {
@@ -3577,18 +3918,98 @@
       "?"
     ],
     "admin-plugins-active": "Active",
+    "admin-plugins-all": "All plugins",
     "admin-plugins-approve-update": "Approve update",
-    "admin-plugins-asks-help": "Tick each capability to grant it. All are required to enable the plugin.",
+    "admin-plugins-asks-help": "Tick each box to allow it. All are needed to enable the plugin.",
     "admin-plugins-asks-legend": "This plugin asks to:",
     "admin-plugins-capabilities": "Capabilities",
-    "admin-plugins-consent-password-help": "Granting capabilities gives this plugin authority on the site; confirm it is you.",
-    "admin-plugins-deprecated": "Deprecated",
-    "admin-plugins-description": [
-      "Sandboxed extensions. A plugin reaches site data only through the capabilities you grant, receives only the hooks its grant covers, and serves pages only under ",
+    "admin-plugins-capabilities-fold": [
       {
-        "v": "path"
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "May do ",
+              {
+                "v": "count"
+              },
+              " thing",
+              {
+                "d": 1,
+                "k": [
+                  [
+                    0.0,
+                    ""
+                  ],
+                  [
+                    "other",
+                    ", which is sensitive"
+                  ]
+                ],
+                "sel": {
+                  "v": "sensitive"
+                }
+              }
+            ]
+          ],
+          [
+            "other",
+            [
+              "May do ",
+              {
+                "v": "count"
+              },
+              " things, ",
+              {
+                "d": 1,
+                "k": [
+                  [
+                    0.0,
+                    "none"
+                  ],
+                  [
+                    "other",
+                    [
+                      {
+                        "v": "sensitive"
+                      }
+                    ]
+                  ]
+                ],
+                "sel": {
+                  "v": "sensitive"
+                }
+              },
+              " of them sensitive"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-plugins-consent-password-help": "Granting capabilities gives this plugin authority on the site; confirm it is you.",
+    "admin-plugins-consent-subject": [
+      "Version ",
+      {
+        "v": "version"
       },
-      " to holders of its permissions."
+      " · by ",
+      {
+        "v": "author"
+      },
+      " ·"
+    ],
+    "admin-plugins-deprecated": "Deprecated",
+    "admin-plugins-description": "Plugins add to your site what it cannot do by itself, and each may do only what you allow it.",
+    "admin-plugins-details": "Details",
+    "admin-plugins-details-aria": [
+      "Details of ",
+      {
+        "v": "name"
+      }
     ],
     "admin-plugins-disable": "Disable",
     "admin-plugins-disable-first": "Disable these enabled plugins first:",
@@ -3635,6 +4056,12 @@
     "admin-plugins-discard-update": "Discard update",
     "admin-plugins-empty": "No plugins are installed.",
     "admin-plugins-enable": "Enable",
+    "admin-plugins-enable-aria": [
+      "Enable ",
+      {
+        "v": "name"
+      }
+    ],
     "admin-plugins-enable-plugin": "Enable plugin",
     "admin-plugins-enable-title": [
       "Enable ",
@@ -3644,10 +4071,43 @@
       "?"
     ],
     "admin-plugins-failed": "That did not work",
+    "admin-plugins-found": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "No plugin fits"
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " plugin"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " plugins"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-plugins-granted": "(granted)",
     "admin-plugins-held-body": "It is not running, but its restrictions keep denying in its place until an administrator enables, disables or uninstalls it.",
     "admin-plugins-held-title": "Held — still denying",
-    "admin-plugins-install-heading": "Install a plugin",
+    "admin-plugins-install-heading": "Install a plugin from a file",
+    "admin-plugins-installed-list": "Installed",
     "admin-plugins-key-changed-body": "This version is signed by a different key than the version it replaced, so it inherited nothing. Make sure the new key really belongs to the same publisher.",
     "admin-plugins-key-changed-title": "The publisher's signing key changed",
     "admin-plugins-key-hex-help": "The publisher's public key: 64 hexadecimal digits. It need not be listed above.",
@@ -3684,14 +4144,57 @@
     "admin-plugins-key-unsigned": "unsigned",
     "admin-plugins-keys-description": "Packages signed by a trusted key install as trusted. A revoked key is refused for good: nothing it signed installs or runs.",
     "admin-plugins-keys-empty": "No publisher keys are trusted or revoked.",
+    "admin-plugins-keys-fold": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "No key yet. For the rare case that a key must be revoked"
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " key. For the rare case that a key must be revoked"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " keys. For the rare case that a key must be revoked"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-plugins-keys-heading": "Publisher keys",
-    "admin-plugins-ledger-open-1": "Nothing outside the database vouches for the record of which publisher keys are trusted for which plugins, so whoever can write to the database can inject a pin or an exemption. Set",
-    "admin-plugins-ledger-open-2": "in the settings (",
-    "admin-plugins-ledger-open-3": "makes one). If it is set and this still shows, the ledger was tampered with: affected plugins are held until an administrator reviews them.",
-    "admin-plugins-ledger-open-title": "The publisher ledger is not authenticated",
+    "admin-plugins-ledger-open-do": [
+      "To prevent it, run “",
+      {
+        "v": "command"
+      },
+      "” on the server and put what it prints into the settings as “",
+      {
+        "v": "setting"
+      },
+      "”."
+    ],
+    "admin-plugins-ledger-open-title": "Protect the record of trusted publishers",
+    "admin-plugins-ledger-open-why": "The site remembers which publisher it trusts for each plugin; today, somebody who can write to its database could change that without being noticed.",
     "admin-plugins-ledger-pending-1": "The ledger has entries beyond the head last exported outside the database, so the new",
     "admin-plugins-ledger-pending-2": "was not adopted and the plugins that depend on the ledger are held. An operator reviews those entries and decides on each with",
     "admin-plugins-ledger-pending-title": "The publisher ledger key waits for your decision",
+    "admin-plugins-ledger-problem-body": "Somebody may have changed it in the database, so plugins that depend on it are held. Find out who could write to the database, and restore the database and the key from a backup if you can.",
+    "admin-plugins-ledger-problem-title": "The record of trusted publishers cannot be trusted",
     "admin-plugins-lifts-default": "This plugin is security-critical: its restrictions stop applying.",
     "admin-plugins-lifts-legend": "These restrictions stop applying:",
     "admin-plugins-lifts-title": "This lifts security restrictions",
@@ -3706,10 +4209,97 @@
         "v": "version"
       }
     ],
+    "admin-plugins-missing": [
+      "To go on, ",
+      {
+        "v": "what"
+      },
+      "."
+    ],
+    "admin-plugins-missing-and": "and",
+    "admin-plugins-missing-password": "enter your password",
+    "admin-plugins-missing-ticks": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "tick the box that is left"
+          ],
+          [
+            "other",
+            [
+              "tick the ",
+              {
+                "v": "count"
+              },
+              " boxes that are left"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-plugins-need-held": [
+      "Held: ",
+      {
+        "v": "why"
+      }
+    ],
+    "admin-plugins-need-not-running": "It is enabled but could not be started. The site log has the reason.",
+    "admin-plugins-need-review": "It changed what it asks for, and stays off until you review it.",
+    "admin-plugins-need-setting": [
+      "It needs “",
+      {
+        "v": "title"
+      },
+      "” in its settings."
+    ],
+    "admin-plugins-need-suspended": "It failed repeatedly and is paused for a while.",
+    "admin-plugins-need-update": [
+      "Update ",
+      {
+        "v": "version"
+      },
+      " waits for your review."
+    ],
     "admin-plugins-no-capabilities": "This plugin requests no capabilities: it can only respond to the hooks and routes it declares.",
     "admin-plugins-not-granted": "(not granted)",
     "admin-plugins-not-running-body": "This plugin is enabled but could not be started on this server. The site log has the reason.",
     "admin-plugins-not-running-title": "Not running",
+    "admin-plugins-open": [
+      "Open ",
+      {
+        "v": "label"
+      }
+    ],
+    "admin-plugins-open-short": "Open",
+    "admin-plugins-own-work": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "Allow this, which works only with what is the plugin's own"
+          ],
+          [
+            "other",
+            [
+              "Allow these ",
+              {
+                "v": "count"
+              },
+              ", which work only with what is the plugin's own"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-plugins-package-help": [
       "A .tar.gz package containing plugin.toml, plugin.wasm and its signature, at most ",
       {
@@ -3819,17 +4409,226 @@
       " installed, out of range"
     ],
     "admin-plugins-requires": "Requires",
+    "admin-plugins-review-all": "Everything it declares",
+    "admin-plugins-review-all-help": "Folded, because the boxes and notes above already say what it may reach. Your consent covers all of it, and a later version that declares more waits for your review.",
+    "admin-plugins-review-anyone": "for anyone",
+    "admin-plugins-review-declarations": "What it keeps, runs and offers",
     "admin-plugins-review-digest": "Consent digest",
     "admin-plugins-review-digest-package": "(the package and its signer; manifest",
     "admin-plugins-review-enable": "Review and enable",
     "admin-plugins-review-holders": "for holders of",
     "admin-plugins-review-hooks": "Hooks",
-    "admin-plugins-review-hooks-heading": "Hooks it receives",
+    "admin-plugins-review-hooks-sum": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "Is told of ",
+              {
+                "v": "count"
+              },
+              " kind of event; if it can change the site by that, it says so above"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Is told of ",
+              {
+                "v": "count"
+              },
+              " kinds of events; where it can change the site by that, it says so above"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-plugins-review-keeps": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "Keeps ",
+              {
+                "v": "kinds"
+              },
+              " kind of records of its own, ",
+              {
+                "v": "personal"
+              },
+              " that may be about people; and what it runs and offers"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Keeps ",
+              {
+                "v": "kinds"
+              },
+              " kinds of records of its own, ",
+              {
+                "v": "personal"
+              },
+              " that may be about people; and what it runs and offers"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "kinds"
+        }
+      }
+    ],
+    "admin-plugins-review-keeps-nothing": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "Keeps no records; ",
+              {
+                "v": "count"
+              },
+              " note on what it runs and offers"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Keeps no records; ",
+              {
+                "v": "count"
+              },
+              " notes on what it runs and offers"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-plugins-review-needs-setting": [
+      "It does not start until “",
+      {
+        "v": "title"
+      },
+      "” is filled in, in its settings."
+    ],
     "admin-plugins-review-no-sbom": "The package carries no software bill of materials.",
+    "admin-plugins-review-notable": "Know this too",
     "admin-plugins-review-pages": "Pages",
-    "admin-plugins-review-pages-heading": "Pages it serves",
+    "admin-plugins-review-pages-inside": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "inside"
+              },
+              " address, only for people with a permission; none is open to everyone"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "inside"
+              },
+              " addresses, only for people with a permission; none is open to everyone"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "inside"
+        }
+      }
+    ],
+    "admin-plugins-review-pages-open": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "open"
+              },
+              " address open to everyone, under ",
+              {
+                "v": "places"
+              },
+              "; ",
+              {
+                "v": "inside"
+              },
+              " more only for people with a permission"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "open"
+              },
+              " addresses open to everyone, under ",
+              {
+                "v": "places"
+              },
+              "; ",
+              {
+                "v": "inside"
+              },
+              " more only for people with a permission"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "open"
+        }
+      }
+    ],
     "admin-plugins-review-permissions": "Permissions",
-    "admin-plugins-review-permissions-heading": "Permissions it declares",
+    "admin-plugins-review-permissions-sum": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "Brings ",
+              {
+                "v": "count"
+              },
+              " permission, which only administrators have until you give it to a role"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Brings ",
+              {
+                "v": "count"
+              },
+              " permissions, which only administrators have until you give them to a role"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-plugins-review-read-only": "(read only)",
     "admin-plugins-review-refused": [
       "Refused: ",
@@ -3860,7 +4659,38 @@
     "admin-plugins-review-setting-set": "(set)",
     "admin-plugins-review-setting-unset": "(not set: it will not start)",
     "admin-plugins-review-settings": "Required settings",
+    "admin-plugins-review-settings-sum": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "Needs ",
+              {
+                "v": "count"
+              },
+              " setting; if it is still empty, it is named above"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Needs ",
+              {
+                "v": "count"
+              },
+              " settings; those still empty are named above"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-plugins-review-update": "Review update",
+    "admin-plugins-review-webhook": "for other services (a webhook)",
     "admin-plugins-revoke-1": "Nothing this key signed installs or runs on this site again.",
     "admin-plugins-revoke-2": "Every plugin it signed stops now.",
     "admin-plugins-revoke-3": "Security-critical plugins it signed are held: their restrictions keep denying until you disable or uninstall them.",
@@ -3899,6 +4729,7 @@
       }
     ],
     "admin-plugins-rolled-back-title": "Rolled back automatically",
+    "admin-plugins-search": "Find a plugin",
     "admin-plugins-security-critical": "Security-critical",
     "admin-plugins-security-critical-body": "It restricts who may access, list, save or delete site data. Once enabled, disabling or uninstalling it lifts those restrictions, so that asks you to confirm each one.",
     "admin-plugins-security-critical-title": "Security-critical plugin",
@@ -3909,12 +4740,62 @@
       },
       " settings"
     ],
+    "admin-plugins-settings-fold": [
+      "Settings (",
+      {
+        "v": "count"
+      },
+      "): they can wait until it is enabled"
+    ],
     "admin-plugins-settings-locked": "Only administrators can change the settings of a plugin that restricts access.",
+    "admin-plugins-settings-more": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " more setting"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " more settings"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-plugins-settings-password-help": "This plugin restricts access; its settings can lift that, so saving them needs your password.",
     "admin-plugins-settings-save": "Save settings",
     "admin-plugins-soak-1": "Waiting to soak until",
     "admin-plugins-soak-2": ": the site only activates a release on its own once it is old enough, and then only if nothing else needs your review. You can approve it earlier.",
     "admin-plugins-soak-title": "Waiting to soak",
+    "admin-plugins-started-nothing": "It has no page of its own and nothing to set: it works from now on.",
+    "admin-plugins-started-page": [
+      "Go on with “Open ",
+      {
+        "v": "label"
+      },
+      "”: that is where you set it up and use it."
+    ],
+    "admin-plugins-started-settings": "It has no page of its own. What you can set stands below.",
+    "admin-plugins-started-title": [
+      {
+        "v": "name"
+      },
+      " is running"
+    ],
     "admin-plugins-status-disabled": "Disabled",
     "admin-plugins-status-enabled": "Enabled",
     "admin-plugins-status-installed": "Installed",
@@ -4035,8 +4916,18 @@
       " waits for review"
     ],
     "admin-plugins-upload": "Upload",
+    "admin-plugins-version": [
+      "Version ",
+      {
+        "v": "version"
+      }
+    ],
     "admin-plugins-versions": "Installed versions",
     "admin-plugins-versions-help": "A version that would get back capabilities you no longer grant, or that adds hooks, routes or permissions, needs your review again before it runs.",
+    "admin-plugins-waiting": "Waiting for you",
+    "admin-plugins-weight-data": "The site's content, and people",
+    "admin-plugins-weight-own": "Its own work",
+    "admin-plugins-weight-reach": "Outside the site, and in its name",
     "admin-plugins-why-review": "Why this needs review",
     "admin-redirects-add": "Add a redirect",
     "admin-redirects-add-button": "Add redirect",
@@ -4195,6 +5086,37 @@
     "admin-shell-log-out": "Log out",
     "admin-shell-menu": "Menu",
     "admin-shell-nav": "Administration",
+    "admin-shell-plugins-fewer": "Show fewer",
+    "admin-shell-plugins-more": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "Show ",
+              {
+                "v": "count"
+              },
+              " more"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Show ",
+              {
+                "v": "count"
+              },
+              " more"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
     "admin-shell-second-step-description": "Or one of your recovery codes.",
     "admin-shell-second-step-label": "Code from your authenticator app",
     "admin-shell-signed-in-as": "Signed in as",
@@ -4427,6 +5349,12 @@
     "admin-step-up-code": "Code from your authenticator app",
     "admin-step-up-code-description": "Only if you use two-step sign-in: a current code, or one of your recovery codes.",
     "admin-step-up-confirm": "Confirm",
+    "admin-step-up-goes-on": [
+      {
+        "v": "message"
+      },
+      " Then what you began goes on by itself."
+    ],
     "admin-step-up-then": [
       {
         "v": "message"
@@ -4761,6 +5689,9 @@
     "app-held-page": "This page has to be asked of the server again before it can be shown. If nothing happens, check your connection and try again.",
     "app-held-retry": "Try again",
     "app-no-script": "This page needs JavaScript. Turn it on in your browser, then load the page again.",
+    "app-page-failed-body": "Part of it did not arrive, or could not be shown. Often loading it again is enough.",
+    "app-page-failed-retry": "Load the page again",
+    "app-page-failed-title": "This page did not load completely",
     "auth-back-to-login": "Back to log in",
     "auth-cancel-start-over": "Cancel and start over",
     "auth-code": "Code",
@@ -4825,6 +5756,571 @@
     "auth-username": "Username",
     "auth-verify-submit": "Confirm and set password",
     "auth-verify-title": "Choose your username and password",
+    "browse-asks": "What it asks for",
+    "browse-asks-help": "What it could do with your permission. What it does with it stands below.",
+    "browse-asks-nothing": "Nothing.",
+    "browse-back": "All plugins",
+    "browse-before": "You had this plugin before. Its settings and what it kept were deleted when it was uninstalled.",
+    "browse-by": [
+      "By ",
+      {
+        "v": "author"
+      }
+    ],
+    "browse-can": "What it uses this for",
+    "browse-cannot": "What it cannot do",
+    "browse-category": "Category",
+    "browse-category-all": "All categories",
+    "browse-category-count": [
+      {
+        "v": "name"
+      },
+      " (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "browse-daily-help": [
+      "Your server then fetches the same list from ",
+      {
+        "v": "from"
+      },
+      " every day. Nothing is installed by itself."
+    ],
+    "browse-daily-is-off": "Your server looks for updates only when you press Look again.",
+    "browse-daily-is-on": "Your server looks for updates once a day.",
+    "browse-daily-no": "No",
+    "browse-daily-question": "Look for updates once a day?",
+    "browse-daily-start": "Look once a day",
+    "browse-daily-stop": "Stop looking",
+    "browse-daily-yes": "Yes, once a day",
+    "browse-description": "Find a plugin, read what it does and what it asks for, and install it.",
+    "browse-does": "What it does",
+    "browse-enable": "Review and enable",
+    "browse-failed": "It was not fetched",
+    "browse-fetch-told": [
+      {
+        "v": "from"
+      },
+      " sees that your server’s address fetches this plugin."
+    ],
+    "browse-fetching": "Fetching…",
+    "browse-foot": [
+      "List of ",
+      {
+        "v": "issued"
+      },
+      " from ",
+      {
+        "v": "from"
+      },
+      ", fetched ",
+      {
+        "v": "looked"
+      },
+      "."
+    ],
+    "browse-found": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " plugin"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " plugins"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "browse-install": "Install",
+    "browse-install-help": "Next you see what it asks for and enable it.",
+    "browse-installed-off-text": [
+      "Version ",
+      {
+        "v": "version"
+      },
+      " is installed, but not enabled."
+    ],
+    "browse-installed-plugins": "Installed plugins",
+    "browse-installed-text": [
+      "Version ",
+      {
+        "v": "version"
+      },
+      " is installed and enabled."
+    ],
+    "browse-key-official": "This key came with Corlith and signs Corlith’s own plugins. To stop trusting it, set in this site’s settings:",
+    "browse-ledger-missing-1": [
+      "The key that protects the record of trusted publishers is gone. Put the file ",
+      {
+        "v": "file"
+      },
+      " back into the plugin directory from your backup and restart; everything then runs as before."
+    ],
+    "browse-ledger-missing-2": "If you have no copy, make a new one with the first command, restart, and decide with the second about each entry the record has:",
+    "browse-ledger-missing-title": "All plugins are held: a key is missing",
+    "browse-ledger-unset-1": "Your site needs a key that is kept outside its database, and could not make a lasting one by itself. Run this command on your server:",
+    "browse-ledger-unset-2": "Then add this line to the environment of every server of the site, with what the command printed, and restart:",
+    "browse-ledger-unset-title": "One setting is missing before you can install plugins",
+    "browse-ledger-unset-value": "what the command printed",
+    "browse-license": [
+      "Licence: ",
+      {
+        "v": "license"
+      }
+    ],
+    "browse-look-again": "Look again",
+    "browse-looking": "Looking…",
+    "browse-manage": "Manage it",
+    "browse-misfit-corlith": [
+      "No version works with your Corlith. The newest needs Corlith ",
+      {
+        "v": "needs"
+      },
+      "."
+    ],
+    "browse-misfit-interface": [
+      "No version works with your Corlith. The newest needs a Corlith with plugin interface ",
+      {
+        "v": "needs"
+      },
+      "."
+    ],
+    "browse-needs": "Works with other plugins",
+    "browse-needs-have": [
+      "installed (",
+      {
+        "v": "version"
+      },
+      ")"
+    ],
+    "browse-needs-missing": "not installed",
+    "browse-needs-needed": "needed",
+    "browse-needs-optional": "optional",
+    "browse-needs-unlisted": "not in this list",
+    "browse-needs-wrong": [
+      "version ",
+      {
+        "v": "version"
+      },
+      " is installed, ",
+      {
+        "v": "range"
+      },
+      " is needed"
+    ],
+    "browse-news-one": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " (you have ",
+      {
+        "v": "installed"
+      },
+      ")"
+    ],
+    "browse-news-one-security": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      ", for security (you have ",
+      {
+        "v": "installed"
+      },
+      ")"
+    ],
+    "browse-news-title": "Plugin updates",
+    "browse-news-updates": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " update"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " updates"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "browse-news-updates-security": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " update, for security"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " updates, ",
+              {
+                "v": "security"
+              },
+              " of them for security"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "browse-news-waits": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " waits for your review"
+    ],
+    "browse-news-waits-until": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " waits until ",
+      {
+        "v": "until"
+      },
+      ", or approve it now"
+    ],
+    "browse-news-withdrawn": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "version"
+      },
+      " was withdrawn. The list of ",
+      {
+        "v": "from"
+      },
+      " says: “",
+      {
+        "v": "reason"
+      },
+      "”"
+    ],
+    "browse-no-keys": "So it asks nobody for the list and trusts no plugin signed by Corlith. Use a release of Corlith, or set a list of your own (plugins.catalogue).",
+    "browse-no-keys-title": "This build of Corlith has no keys for the official plugins",
+    "browse-not-yet": "Not yet",
+    "browse-nothing": "No plugin found. Try other words or all categories.",
+    "browse-off": "This site’s settings switch it off (plugins.catalogue.enabled). You can still upload a plugin’s file on the plugins page.",
+    "browse-off-title": "Browsing is switched off",
+    "browse-old": [
+      "Nobody has renewed it since ",
+      {
+        "v": "date"
+      },
+      ". Installing still works, but newer versions may be held back from your site."
+    ],
+    "browse-old-title": "This list is old",
+    "browse-only-installed": "Only installed plugins",
+    "browse-open": "Show the plugins",
+    "browse-open-folder": [
+      "The list of plugins is read from ",
+      {
+        "v": "from"
+      },
+      " on your server. No other server is asked."
+    ],
+    "browse-open-remote": [
+      "Your server will fetch the list of plugins from ",
+      {
+        "v": "from"
+      },
+      ". The list is the same for everyone and nothing about your site is sent, but ",
+      {
+        "v": "from"
+      },
+      " sees your server’s address, and when you open or install a plugin, which one it is."
+    ],
+    "browse-open-title": "Nothing has been fetched yet",
+    "browse-other-publisher": "Another publisher signed this version than the one you have. You will be asked to accept that.",
+    "browse-other-text": [
+      "This plugin is by ",
+      {
+        "v": "name"
+      },
+      ", not by Corlith. This version of Corlith cannot install plugins of other publishers from here."
+    ],
+    "browse-page": [
+      "Its page on ",
+      {
+        "v": "from"
+      }
+    ],
+    "browse-picture": "Picture",
+    "browse-picture-open": [
+      {
+        "v": "alt"
+      },
+      " Open large"
+    ],
+    "browse-problem-changed": [
+      {
+        "v": "from"
+      },
+      " sent a list that differs from yours under the same number, so it was not taken. Tell whoever runs it."
+    ],
+    "browse-problem-kept": "You see the last good list.",
+    "browse-problem-no_keys": "This site has no key to check a list with, so it takes none. Set plugins.catalogue.keys, or use a release of Corlith that has the keys of its own list.",
+    "browse-problem-not_signed": [
+      "The list from ",
+      {
+        "v": "from"
+      },
+      " is not signed by a key this site trusts, so it was not taken. If it stays so, somebody may be changing it on the way."
+    ],
+    "browse-problem-older": [
+      {
+        "v": "from"
+      },
+      " sent an older list than the one you have, so it was not taken. If it stays so, somebody may be holding back newer versions."
+    ],
+    "browse-problem-title": "No new list",
+    "browse-problem-unreachable": [
+      {
+        "v": "from"
+      },
+      " did not answer, or not with the list."
+    ],
+    "browse-problem-unreadable": [
+      "This version of Corlith cannot read the list from ",
+      {
+        "v": "from"
+      },
+      "."
+    ],
+    "browse-review": "Review it",
+    "browse-search-label": "Search plugins",
+    "browse-search-words": "Search",
+    "browse-size": [
+      {
+        "v": "size"
+      },
+      " to fetch."
+    ],
+    "browse-sort": "Sort by",
+    "browse-sort-best": "Best match",
+    "browse-sort-name": "Name",
+    "browse-sort-newest": "Newest",
+    "browse-sort-updated": "Last updated",
+    "browse-state-available": [
+      "Version ",
+      {
+        "v": "version"
+      }
+    ],
+    "browse-state-installed": [
+      "Installed (",
+      {
+        "v": "version"
+      },
+      ")"
+    ],
+    "browse-state-installed-off": [
+      "Installed, not enabled (",
+      {
+        "v": "version"
+      },
+      ")"
+    ],
+    "browse-state-misfit-corlith": [
+      "Needs Corlith ",
+      {
+        "v": "needs"
+      }
+    ],
+    "browse-state-misfit-interface": [
+      "Needs a newer Corlith (plugin interface ",
+      {
+        "v": "needs"
+      },
+      ")"
+    ],
+    "browse-state-other": [
+      "By ",
+      {
+        "v": "name"
+      },
+      ", not by Corlith"
+    ],
+    "browse-state-untrusted": "Publisher not trusted",
+    "browse-state-update": [
+      "Update to ",
+      {
+        "v": "version"
+      }
+    ],
+    "browse-state-update-security": [
+      "Security update to ",
+      {
+        "v": "version"
+      }
+    ],
+    "browse-state-waiting": [
+      {
+        "v": "version"
+      },
+      " waits"
+    ],
+    "browse-state-withdrawn": "Withdrawn",
+    "browse-then": "After enabling",
+    "browse-title": "Browse plugins",
+    "browse-unlisted-help": "They keep running. No updates are offered for them here.",
+    "browse-unlisted-title": "Installed, but not in this list",
+    "browse-untrusted-text": "It cannot be installed: this site does not trust who signed it.",
+    "browse-update": [
+      "Get version ",
+      {
+        "v": "version"
+      }
+    ],
+    "browse-update-help": [
+      "If it asks for something new, you review that first. Until it is active, version ",
+      {
+        "v": "version"
+      },
+      " keeps running."
+    ],
+    "browse-version-security": "Security update",
+    "browse-version-withdrawn": [
+      "Withdrawn. The list says: “",
+      {
+        "v": "reason"
+      },
+      "”"
+    ],
+    "browse-versions": "Versions",
+    "browse-versions-more": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "and ",
+              {
+                "v": "count"
+              },
+              " older version"
+            ]
+          ],
+          [
+            "other",
+            [
+              "and ",
+              {
+                "v": "count"
+              },
+              " older versions"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "browse-waiting-review": [
+      "Version ",
+      {
+        "v": "version"
+      },
+      " is here and waits for your review."
+    ],
+    "browse-waiting-until": [
+      "Version ",
+      {
+        "v": "version"
+      },
+      " is here and waits until ",
+      {
+        "v": "until"
+      },
+      ", or approve it now."
+    ],
+    "browse-withdrawn-here": "Your version was withdrawn",
+    "browse-withdrawn-here-text": [
+      "The version you have was withdrawn. The list of ",
+      {
+        "v": "from"
+      },
+      " says: “",
+      {
+        "v": "reason"
+      },
+      "”"
+    ],
+    "browse-withdrawn-key": "The list says this of everything this publisher signed. A list can be wrong or tampered with: ask the publisher another way before you revoke a key or remove a plugin.",
+    "browse-withdrawn-text": [
+      "It cannot be installed: it was withdrawn. The list of ",
+      {
+        "v": "from"
+      },
+      " says: “",
+      {
+        "v": "reason"
+      },
+      "”"
+    ],
     "common-actions": "Actions",
     "common-add": "Add",
     "common-cancel": "Cancel",
@@ -5280,7 +6776,8 @@
     "ui-shell-zone-before-content": "Before content",
     "ui-shell-zone-feature": "Feature",
     "ui-shell-zone-sidebar-end": "End sidebar",
-    "ui-shell-zone-sidebar-start": "Start sidebar"
+    "ui-shell-zone-sidebar-start": "Start sidebar",
+    "ui-time-just-now": "just now"
   },
   "rtl": false
 }

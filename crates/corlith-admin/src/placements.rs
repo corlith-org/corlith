@@ -8,7 +8,7 @@ use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::themes::BUILT_IN_ZONES;
-use corlith_kernel::themes::placements::{self, BLOCK, PLACEMENTS_ADMINISTER, piece_hook};
+use corlith_kernel::themes::placements::{self, BLOCK, PLACEMENTS_ADMINISTER};
 use corlith_kernel::{AppContext, Input, Principal};
 use corlith_theme::placements::{MAX_CONDITIONS, MAX_LISTING_ITEMS, MAX_PLACEMENTS};
 use corlith_theme::{PageKind, Placements, Zone};
@@ -91,21 +91,7 @@ pub async fn index(
         .into_iter()
         .map(|language| json!({ "name": language.code, "label": language.name }))
         .collect();
-    let plugin_pieces: Vec<String> = ctx
-        .plugins
-        .list()
-        .await?
-        .into_iter()
-        .filter(|plugin| {
-            let hook = piece_hook(&plugin.id);
-            plugin
-                .manifest
-                .hooks
-                .iter()
-                .any(|declared| declared.name == hook)
-        })
-        .map(|plugin| plugin.id.to_string())
-        .collect();
+    let plugin_pieces = corlith_kernel::plugin_public::pieces::choices(&ctx).await?;
     let listings: Vec<Value> = corlith_kernel::listings::stored(&ctx)
         .await?
         .into_iter()

@@ -6,10 +6,11 @@ use corlith_auth::UserQuery;
 use corlith_core::Identifier;
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::{HttpError, Inertia, Props};
+use corlith_kernel::editorial::{self, PUBLISHING_ADMINISTER};
 use corlith_kernel::{AppContext, CONTENT, Principal};
 use serde_json::json;
 
-use crate::permissions::ADMIN_ACCESS;
+use crate::permissions::{ADMIN_ACCESS, CONFIG_ADMINISTER};
 use crate::view::entity_summaries;
 
 /// Recently updated items shown.
@@ -47,6 +48,14 @@ pub async fn index(
         )
         .await?
         .items;
+    // Whoever may set the site's time zone is asked for it until somebody has.
+    let asks =
+        principal.can(PUBLISHING_ADMINISTER) && editorial::chosen_zone(&ctx).await?.is_none();
+    let time_zone_settings = asks.then_some(if principal.can(CONFIG_ADMINISTER) {
+        crate::editor::TIME_ZONE_SETTINGS
+    } else {
+        crate::editor::SCHEDULED_URL
+    });
     inertia
         .render(
             "Admin/Dashboard",
@@ -56,9 +65,15 @@ pub async fn index(
                     json!({ "content": total, "users": users, "plugins": plugins }),
                 )
                 .value("recent", entity_summaries(&ctx, &recent).await?)
+                .value(
+                    "cards",
+                    corlith_kernel::plugin_admin::cards(&ctx, &principal).await?,
+                )
+                .value("plugin_news", crate::browse::news(&ctx, &principal).await?)
                 // Configuration the running site found unsafe (sixth review W6), and what holds the
                 // collection of unused files.
-                .value("warnings", corlith_kernel::warnings::standing(&ctx).await),
+                .value("warnings", corlith_kernel::warnings::standing(&ctx).await)
+                .value("time_zone_settings", time_zone_settings),
         )
         .await
 }

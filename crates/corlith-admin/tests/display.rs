@@ -107,7 +107,7 @@ async fn hidden_fields_reach_no_prop_of_the_public_page(db: Db) {
     assert_props(
         &shown,
         &[
-            "subtype", "entity", "layout", "media", "display", "markup", "urls",
+            "subtype", "entity", "layout", "media", "display", "byline", "markup", "urls",
         ],
     );
     assert_eq!(field_names(&shown.props["display"]), ["summary", "note"]);
@@ -253,6 +253,9 @@ async fn display_admin_pages_list_edit_check_and_reset(db: Db) {
     assert_eq!(index.props["presentations"][1]["name"], "summary");
     assert_eq!(index.props["entry_forms"][0]["name"], "default");
     let url = "/admin/structure/content/article/presentations/full";
+    // A new site brings a presentation of its own: back to the built-in one.
+    let response = send(&mut root, Method::DELETE, url, json!({}), url).await;
+    assert_redirect(&response, 303, "/admin/structure/content/article/display");
     let shown = page(&mut root, url, "Admin/Display/Presentation").await;
     assert_props(
         &shown,

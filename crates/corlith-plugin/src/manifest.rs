@@ -13,12 +13,21 @@ use corlith_core::{Error, Identifier, Permission, Result, ValidationErrors, msg}
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::admin_features::{Card, ListAction, ListColumn, Panel};
 use crate::capability::Capability;
+use crate::content::ContentType;
+use crate::declared::{Audience, Piece, Schedule, validate_fields};
+use crate::declared_packages::{FilterHandlerSpec, Slot};
+use crate::declared_public::AccountPage;
 use crate::interface::InterfaceVersion;
+use crate::outside::Connection;
+use crate::packages::{ActionSpec, FilterSpec};
+use crate::records::Collection;
+use crate::visitors::{Measure, RedirectRule};
 
 /// Plugin API versions this host can run, newest first (see [`InterfaceVersion`]). A
 /// manifest naming anything else is refused.
-pub const SUPPORTED_API_VERSIONS: &[&str] = &["0.2", "0.1"];
+pub const SUPPORTED_API_VERSIONS: &[&str] = &["0.3", "0.2", "0.1"];
 /// Most packages one manifest may depend on.
 pub const MAX_DEPENDENCIES: usize = 32;
 /// Largest accepted `plugin.toml`.
@@ -63,10 +72,72 @@ pub struct Manifest {
     /// Optional schema of the plugin's configuration subtree.
     #[serde(default)]
     pub config: BTreeMap<Identifier, ConfigField>,
+    /// The plugin's collections of records (`[records.<collection>]`; needs `records`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub records: BTreeMap<String, Collection>,
+    /// Jobs the host runs at set times (`[[schedules]]`; needs `jobs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<Schedule>,
+    /// Pieces an editor can place (`[[pieces]]`; needs `page:pieces`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Piece>,
+    /// What the package does when another one, or the host, asks (`[[actions]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionSpec>,
+    /// Values other packages may change in turn (`[[filters]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<FilterSpec>,
+    /// Filters of other packages this one answers (`[[filter_handlers]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_handlers: Vec<FilterHandlerSpec>,
+    /// Pieces of other packages its documents may show (`[[slots]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<Slot>,
+    /// Content types it brings (`[[content_types]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_types: Vec<ContentType>,
+    /// Accounts of the site at other services (`[[connections]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<Connection>,
+    /// Beside the content form (`[[panels]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<Panel>,
+    /// On the dashboard (`[[cards]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<Card>,
+    /// In the content list (`[[list_columns]]`, `[[list_actions]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list_columns: Vec<ListColumn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list_actions: Vec<ListAction>,
+    /// Pages in a signed-in visitor's own area (`[[account_pages]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_pages: Vec<AccountPage>,
+    /// What the site's own script counts for it (`[[measures]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measures: Vec<Measure>,
+    /// Where missing pages lead (`[[redirect_rules]]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirect_rules: Vec<RedirectRule>,
+    /// The page the administration's menu leads to, as a route's path, named there by the route's
+    /// `title`. Without it: the route `""`, by the package's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_page: Option<String>,
+    /// The dependency whose guest ids it shares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_scope: Option<Identifier>,
+    /// The action the host calls when a guest signs in: `{guest, account}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_moved: Option<String>,
+    /// Packages this one works with where they are there, with semver ranges. They keep
+    /// nothing from being enabled; a call to one that does not run, or is out of range, is
+    /// `unavailable`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub optional_dependencies: BTreeMap<Identifier, semver::VersionReq>,
     /// Packages this one needs, with semver ranges: `dependencies = { other = "^1.2" }`.
     /// A package enables only while every dependency is installed, enabled and in range.
     /// Dependencies grant no authority: a dependent still talks to its dependency only
-    /// through hooks, like any other code.
+    /// through hooks and, since 0.3, the actions and filters it declares.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<Identifier, semver::VersionReq>,
     /// Declares the plugin security-critical even beyond what its hooks make it (a plugin
@@ -171,16 +242,125 @@ impl fmt::Display for Method {
 
 /// A route mounted by the host at `/plugins/<id>/<path>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawRoute")]
 pub struct Route {
     pub method: Method,
     /// Relative path: `""` (the mount itself), `items`, `items/{id}`.
     pub path: String,
-    /// Permission the visitor needs; declared by this plugin or an existing core one.
+    /// Permission the visitor needs; declared by this plugin or an existing core one. Empty
+    /// only for a public route open to everyone.
     pub permission: String,
+    #[serde(skip_serializing_if = "Audience::is_admin")]
+    pub audience: Audience,
+    /// Site path a public `GET` route is also served at (`/events/{slug}`); an administrator
+    /// may choose another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
+    /// Called by another service: a public `POST` without CSRF protection that answers only
+    /// a status and a short text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
+    /// The request headers a webhook needs to check who called (lower case).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signature_headers: Vec<String>,
+    /// The host tells people from machines before the plugin sees the request (a public
+    /// `POST` route).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub challenge: bool,
+    /// A public route for signed-in visitors only: the host turns everyone else away.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub signed_in: bool,
+    /// What the administration calls the page (an `admin` `GET` route without placeholders).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// A route as written: only a public one may leave its permission out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoute {
+    method: Method,
+    path: String,
+    permission: Option<String>,
+    #[serde(default)]
+    audience: Audience,
+    mount: Option<String>,
+    #[serde(default)]
+    webhook: bool,
+    #[serde(default)]
+    signature_headers: Vec<String>,
+    #[serde(default)]
+    challenge: bool,
+    #[serde(default)]
+    signed_in: bool,
+    title: Option<String>,
+}
+
+impl TryFrom<RawRoute> for Route {
+    type Error = &'static str;
+
+    fn try_from(raw: RawRoute) -> std::result::Result<Self, Self::Error> {
+        if raw.permission.is_none() && raw.audience.is_admin() {
+            return Err("missing field `permission`");
+        }
+        Ok(Self {
+            method: raw.method,
+            path: raw.path,
+            permission: raw.permission.unwrap_or_default(),
+            audience: raw.audience,
+            mount: raw.mount,
+            webhook: raw.webhook,
+            signature_headers: raw.signature_headers,
+            challenge: raw.challenge,
+            signed_in: raw.signed_in,
+            title: raw.title,
+        })
+    }
 }
 
 impl Route {
+    /// A route of the administration area.
+    pub fn admin(method: Method, path: impl Into<String>, permission: impl Into<String>) -> Self {
+        Self {
+            method,
+            path: path.into(),
+            permission: permission.into(),
+            audience: Audience::Admin,
+            mount: None,
+            webhook: false,
+            signature_headers: Vec::new(),
+            challenge: false,
+            signed_in: false,
+            title: None,
+        }
+    }
+
+    /// Whether it uses anything interface 0.3 added.
+    pub(crate) fn is_new(&self) -> bool {
+        !self.audience.is_admin()
+            || self.mount.is_some()
+            || self.webhook
+            || !self.signature_headers.is_empty()
+            || self.challenge
+            || self.signed_in
+            || self.title.is_some()
+    }
+
+    /// Whether `other` serves the same to the same people: what a page is called changes
+    /// nothing an administrator agreed to.
+    pub(crate) fn serves_as(&self, other: &Self) -> bool {
+        let untitled = |route: &Self| Self {
+            title: None,
+            ..route.clone()
+        };
+        untitled(self) == untitled(other)
+    }
+
+    /// Whether it can be linked as it is: a page of the administration, at one address.
+    pub fn is_page(&self) -> bool {
+        self.audience.is_admin() && self.method == Method::Get && !self.path.contains('{')
+    }
+
     /// Whether this route answers `method` on the (relative) `path`.
     pub fn matches(&self, method: Method, path: &str) -> bool {
         if self.method != method {
@@ -238,7 +418,46 @@ pub enum ConfigType {
     Integer,
     Number,
     Boolean,
+    /// Text sealed at rest, never shown again, exported or logged.
+    Secret,
+    /// One of the field's `options`.
+    Choice,
+    /// Text of several lines.
+    Text,
+    /// Lines of text.
+    List,
+    /// `#rrggbb`; the host holds it to a contrast text can be read at.
+    Colour,
+    /// One of [`SIZES`](crate::admin::SIZES).
+    Size,
+    /// One of [`POSITIONS`](crate::admin::POSITIONS).
+    Position,
+    /// The name of an icon.
+    Icon,
+    /// Text with the simple marks of a `rich_text` node.
+    #[serde(rename = "rich_text")]
+    RichText,
+    /// An account, chosen by an administrator who may list accounts; the value is its id.
+    Account,
+    /// A host name for `configured-fetch`. No default: an administrator types it.
+    Host,
+    /// How a form is drawn, as text ([`FormLook::code`](crate::ui::FormLook::code)).
+    Look,
 }
+
+impl ConfigType {
+    /// Whether interface 0.3 added it.
+    pub(crate) fn is_new(self) -> bool {
+        !matches!(
+            self,
+            Self::String | Self::Integer | Self::Number | Self::Boolean
+        )
+    }
+}
+
+/// Largest text setting, and most lines of a list.
+pub const MAX_CONFIG_TEXT_BYTES: usize = 20_000;
+pub const MAX_CONFIG_LIST: usize = 200;
 
 /// One entry of the plugin's configuration schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -253,6 +472,9 @@ pub struct ConfigField {
     pub required: bool,
     #[serde(default)]
     pub default: Option<Value>,
+    /// What a `choice` chooses from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 impl ConfigField {
@@ -263,11 +485,92 @@ impl ConfigField {
             ConfigType::Integer => value.is_i64() || value.is_u64(),
             ConfigType::Number => value.is_number(),
             ConfigType::Boolean => value.is_boolean(),
+            ConfigType::Secret => value
+                .as_str()
+                .is_some_and(|text| !text.is_empty() && text.len() <= MAX_CONFIG_TEXT_BYTES),
+            ConfigType::Choice => value
+                .as_str()
+                .is_some_and(|text| self.options.iter().any(|option| option == text)),
+            ConfigType::Text => value
+                .as_str()
+                .is_some_and(|text| text.len() <= MAX_CONFIG_TEXT_BYTES),
+            ConfigType::Colour => value.as_str().is_some_and(crate::admin::is_colour),
+            ConfigType::Size => value
+                .as_str()
+                .is_some_and(|size| crate::admin::SIZES.contains(&size)),
+            ConfigType::Position => value
+                .as_str()
+                .is_some_and(|position| crate::admin::POSITIONS.contains(&position)),
+            ConfigType::Icon => value.as_str().is_some_and(crate::admin::is_icon),
+            ConfigType::RichText => value.as_str().is_some_and(|text| {
+                text.len() <= MAX_CONFIG_TEXT_BYTES
+                    && !text.chars().any(|c| c.is_control() && c != '\n')
+            }),
+            ConfigType::Host => value
+                .as_str()
+                .is_some_and(|host| crate::capability::HostName::new(host).is_ok()),
+            ConfigType::Look => value
+                .as_str()
+                .is_some_and(|code| crate::ui::FormLook::from_code(code).is_some()),
+            ConfigType::Account => value
+                .as_str()
+                .is_some_and(|id| crate::services::check_key("the account", id).is_ok()),
+            ConfigType::List => value.as_array().is_some_and(|lines| {
+                lines.len() <= MAX_CONFIG_LIST
+                    && lines.iter().all(|line| {
+                        line.as_str().is_some_and(|line| {
+                            crate::services::check_line("a line", line, true).is_ok()
+                        })
+                    })
+            }),
         }
     }
 }
 
 impl Manifest {
+    /// A plugin of the current interface version that declares nothing, named by its id.
+    pub fn new(id: Identifier, version: semver::Version) -> Self {
+        Self {
+            name: id.to_string(),
+            id,
+            version,
+            description: String::new(),
+            author: String::new(),
+            license: String::new(),
+            api_version: InterfaceVersion::CURRENT.api_version().to_owned(),
+            capabilities: Vec::new(),
+            hooks: Vec::new(),
+            routes: Vec::new(),
+            permissions: Vec::new(),
+            config: BTreeMap::new(),
+            records: BTreeMap::new(),
+            schedules: Vec::new(),
+            pieces: Vec::new(),
+            actions: Vec::new(),
+            filters: Vec::new(),
+            filter_handlers: Vec::new(),
+            slots: Vec::new(),
+            content_types: Vec::new(),
+            account_pages: Vec::new(),
+            connections: Vec::new(),
+            panels: Vec::new(),
+            cards: Vec::new(),
+            list_columns: Vec::new(),
+            list_actions: Vec::new(),
+            measures: Vec::new(),
+            redirect_rules: Vec::new(),
+            main_page: None,
+            guest_scope: None,
+            guest_moved: None,
+            optional_dependencies: BTreeMap::new(),
+            dependencies: BTreeMap::new(),
+            security_critical: false,
+            kind: PackageKind::Plugin,
+            theme: None,
+            catalogues: BTreeMap::new(),
+        }
+    }
+
     /// Parse and validate `plugin.toml` bytes.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_MANIFEST_BYTES {
@@ -282,6 +585,14 @@ impl Manifest {
             .map_err(|error| Error::invalid("manifest", error.message().to_owned()))?;
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// The page of the administration that stands for the whole package, if it has one.
+    pub fn main_page(&self) -> Option<&Route> {
+        let path = self.main_page.as_deref().unwrap_or_default();
+        self.routes
+            .iter()
+            .find(|route| route.is_page() && route.path == path)
     }
 
     /// Where the host mounts the plugin's routes: `/plugins/<id>/`.
@@ -350,7 +661,7 @@ impl Manifest {
         self.routes
             .iter()
             .map(|route| route.permission.as_str())
-            .filter(|permission| !own.contains(permission))
+            .filter(|permission| !permission.is_empty() && !own.contains(permission))
             .collect()
     }
 
@@ -400,6 +711,17 @@ impl Manifest {
         self.validate_permissions(&mut errors);
         self.validate_routes(&mut errors);
         self.validate_config(&mut errors);
+        self.validate_since(&mut errors);
+        self.validate_records(&mut errors);
+        self.validate_schedules(&mut errors);
+        self.validate_pieces(&mut errors);
+        self.validate_public_routes(&mut errors);
+        self.validate_grantable_roles(&mut errors);
+        self.validate_packages(&mut errors);
+        self.validate_content(&mut errors);
+        self.validate_public(&mut errors);
+        self.validate_admin(&mut errors);
+        self.validate_outside(&mut errors);
         self.validate_kind(&mut errors);
         errors.into_result()
     }
@@ -429,9 +751,15 @@ impl Manifest {
                     ("routes", !self.routes.is_empty()),
                     ("permissions", !self.permissions.is_empty()),
                     ("config", !self.config.is_empty()),
+                    ("records", !self.records.is_empty()),
+                    ("schedules", !self.schedules.is_empty()),
+                    ("pieces", !self.pieces.is_empty()),
                     ("dependencies", !self.dependencies.is_empty()),
                     ("security_critical", self.security_critical),
-                ] {
+                ]
+                .into_iter()
+                .chain(self.extension_sections())
+                {
                     if declared {
                         errors.add(field, msg!("plugin-theme-no-code"));
                     }
@@ -606,7 +934,18 @@ impl Manifest {
                     ),
                 );
             }
-            if route.permission.is_empty() {
+            if let Some(title) = &route.title {
+                text(errors, "routes", title, MAX_SHORT_TEXT, true);
+                if !route.is_page() {
+                    errors.add(
+                        "routes",
+                        msg!("plugin-route-title", path = route.path.as_str()),
+                    );
+                }
+            }
+            if route.permission.is_empty() && !route.audience.is_admin() {
+                // Open to everyone, as the consent screen says.
+            } else if route.permission.is_empty() {
                 errors.add(
                     "routes",
                     msg!(
@@ -641,24 +980,7 @@ impl Manifest {
     }
 
     fn validate_config(&self, errors: &mut ValidationErrors) {
-        for (key, field) in &self.config {
-            text(errors, "config", &field.title, MAX_SHORT_TEXT, true);
-            text(errors, "config", &field.description, MAX_LONG_TEXT, false);
-            if let Some(default) = &field.default
-                && !field.accepts(default)
-            {
-                errors.add(
-                    "config",
-                    msg!("plugin-config-default-type", key = key.as_str()),
-                );
-            }
-        }
-        if self.config.len() > MAX_ENTRIES {
-            errors.add(
-                "config",
-                msg!("plugin-config-entries-count", max = MAX_ENTRIES),
-            );
-        }
+        validate_fields(errors, "config", &self.config);
     }
 }
 
@@ -667,9 +989,12 @@ pub fn mount_for(id: &Identifier) -> String {
     format!("/plugins/{id}/")
 }
 
+/// What the hook-bus providers of plugins start with ([`provider_for`]).
+pub const PROVIDER_PREFIX: &str = "plugin:";
+
 /// `plugin:<id>`, the provider name on the hook bus and permission registry.
 pub fn provider_for(id: &Identifier) -> String {
-    format!("plugin:{id}")
+    format!("{PROVIDER_PREFIX}{id}")
 }
 
 /// Prefix of every key/value namespace derived from a plugin id. Hosts must not give any
@@ -698,7 +1023,13 @@ pub fn config_prefix(id: &Identifier) -> String {
     format!("plugin.{id}")
 }
 
-fn text(errors: &mut ValidationErrors, field: &str, value: &str, max: usize, required: bool) {
+pub(crate) fn text(
+    errors: &mut ValidationErrors,
+    field: &str,
+    value: &str,
+    max: usize,
+    required: bool,
+) {
     if required && value.trim().is_empty() {
         errors.add(field, msg!("plugin-text-empty"));
     }
@@ -1034,10 +1365,13 @@ mod tests {
         let old = parse(&valid).expect("0.1 is still supported");
         assert_eq!(old.interface().expect("known"), InterfaceVersion::V0_1);
         assert_eq!(old.deprecations().len(), 1);
-        let current = parse(&valid.replace("\"0.1\"", "\"0.2\"")).expect("valid");
-        assert_eq!(current.interface().expect("known"), InterfaceVersion::V0_2);
+        let previous = parse(&valid.replace("\"0.1\"", "\"0.2\"")).expect("valid");
+        assert_eq!(previous.interface().expect("known"), InterfaceVersion::V0_2);
+        assert_eq!(previous.deprecations().len(), 1);
+        let current = parse(&valid.replace("\"0.1\"", "\"0.3\"")).expect("valid");
+        assert_eq!(current.interface().expect("known"), InterfaceVersion::V0_3);
         assert!(current.deprecations().is_empty());
-        assert_invalid(&valid.replace("\"0.1\"", "\"0.3\""), "newer than this host");
+        assert_invalid(&valid.replace("\"0.1\"", "\"0.4\""), "newer than this host");
         // A manifest built by hand (not parsed) with a bad version reports it.
         let mut manual = current;
         manual.api_version = "7".into();
@@ -1047,11 +1381,7 @@ mod tests {
 
     #[test]
     fn route_params_follow_the_pattern() {
-        let route = Route {
-            method: Method::Get,
-            path: "items/{id}/notes/{note}".into(),
-            permission: "content.view".into(),
-        };
+        let route = Route::admin(Method::Get, "items/{id}/notes/{note}", "content.view");
         assert!(route.matches(Method::Get, "items/7/notes/a-b"));
         assert_eq!(
             route.params("items/7/notes/a-b"),
@@ -1070,5 +1400,69 @@ mod tests {
             ..route
         };
         assert!(fixed.params("about").is_empty());
+    }
+
+    /// The menu leads to the route `""`, or to another page that the package names.
+    #[test]
+    fn one_page_stands_for_the_package() {
+        let manifest = |lines: &str| {
+            Manifest::parse(
+                format!(
+                    "id = \"hello\"\nname = \"Hello\"\nversion = \"1.0.0\"\n\
+                     api_version = \"0.3\"\n{lines}\n\
+                     [[permissions]]\nid = \"plugin.hello.view\"\ntitle = \"View\"\n\
+                     [[routes]]\nmethod = \"GET\"\npath = \"list\"\npermission = \"plugin.hello.view\"\n\
+                     [[routes]]\nmethod = \"GET\"\npath = \"one/{{id}}\"\npermission = \"plugin.hello.view\"\n\
+                     [[routes]]\nmethod = \"POST\"\npath = \"\"\npermission = \"plugin.hello.view\"\n\
+                     [[routes]]\nmethod = \"GET\"\npath = \"open\"\naudience = \"public\"\n"
+                )
+                .as_bytes(),
+            )
+        };
+        let without = manifest("").expect("reads");
+        assert!(without.main_page().is_none(), "a form's target is no page");
+        let named = manifest("main_page = \"list\"").expect("reads");
+        assert_eq!(
+            named.main_page().map(|route| route.path.as_str()),
+            Some("list")
+        );
+        for wrong in ["", "nowhere", "one/{id}", "open"] {
+            assert!(
+                manifest(&format!("main_page = \"{wrong}\"")).is_err(),
+                "{wrong}"
+            );
+        }
+    }
+
+    /// Only what can be linked has a name, and the name cannot spoof the page it stands on.
+    #[test]
+    fn a_page_of_the_administration_may_have_a_name() {
+        let route =
+            |lines: &str| {
+                Manifest::parse(format!(
+                "id = \"hello\"\nname = \"Hello\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
+                 [[permissions]]\nid = \"plugin.hello.view\"\ntitle = \"View\"\n\
+                 [[routes]]\npermission = \"plugin.hello.view\"\n{lines}\n"
+            ).as_bytes())
+            };
+        let named =
+            route("method = \"GET\"\npath = \"new\"\ntitle = \"New form\"").expect("a name");
+        assert_eq!(named.routes[0].title.as_deref(), Some("New form"));
+        assert!(named.routes[0].is_new());
+        for wrong in [
+            "method = \"POST\"\npath = \"new\"\ntitle = \"New form\"",
+            "method = \"GET\"\npath = \"forms/{form}\"\ntitle = \"One form\"",
+            "method = \"GET\"\npath = \"new\"\ntitle = \" \"",
+            "method = \"GET\"\npath = \"new\"\ntitle = \"a\\u202eb\"",
+        ] {
+            assert!(route(wrong).is_err(), "{wrong}");
+        }
+        // Another name asks for nothing: an update with it needs no new review.
+        let renamed =
+            route("method = \"GET\"\npath = \"new\"\ntitle = \"Another\"").expect("a name");
+        assert!(named.routes[0].serves_as(&renamed.routes[0]));
+        let elsewhere =
+            route("method = \"GET\"\npath = \"old\"\ntitle = \"New form\"").expect("a name");
+        assert!(!named.routes[0].serves_as(&elsewhere.routes[0]));
     }
 }

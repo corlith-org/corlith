@@ -32,6 +32,9 @@ const FIELDS: &str = "fields";
 const YES: &str = "yes";
 const NO_INPUT: &str = "no-input";
 const DRY_RUN: &str = "dry-run";
+/// `user create` sets up a site when it makes the first administrator, its time zone included.
+pub(crate) const USER_CREATE: &str = "user.create";
+const TIME_ZONE: &str = "time-zone";
 
 /// The tools whose command is `group` followed by one word (`group` empty: a top-level
 /// command of one word).
@@ -185,6 +188,14 @@ pub fn command(described: &Described) -> Command {
         }
         command = command.arg(arg);
     }
+    if definition.name == USER_CREATE {
+        command = command.arg(
+            Arg::new(TIME_ZONE)
+                .long(TIME_ZONE)
+                .value_name("ZONE")
+                .help("Also set the site's time zone, such as `Europe/Berlin`. Without it, and while the site has none, a terminal is asked for it when an administrator is created."),
+        );
+    }
     command
         .arg(
             Arg::new(FORMAT)
@@ -231,6 +242,30 @@ pub fn command(described: &Described) -> Command {
 pub struct ToolCommand {
     pub name: &'static str,
     matches: ArgMatches,
+}
+
+impl ToolCommand {
+    /// `--time-zone` of `user create`.
+    pub(crate) fn time_zone(&self) -> Option<&str> {
+        let given = self.matches.try_get_one::<String>(TIME_ZONE).ok().flatten();
+        given.map(String::as_str)
+    }
+
+    /// Whether it makes an administrator.
+    pub(crate) fn makes_administrator(&self) -> bool {
+        let roles = self.matches.try_get_many::<String>("roles").ok().flatten();
+        roles.is_some_and(|mut roles| roles.any(|role| role == corlith_auth::ADMINISTRATOR_ROLE))
+    }
+
+    /// Whether its output is for a person, who may also be asked something.
+    pub(crate) fn talks(&self) -> bool {
+        let conventions = Conventions::of(&self.matches);
+        conventions.format == Format::Text && conventions.fields.is_empty()
+    }
+
+    pub(crate) fn may_ask(&self) -> bool {
+        self.talks() && !self.matches.get_flag(NO_INPUT)
+    }
 }
 
 /// Add the commands of the tools of `group` to `command`.

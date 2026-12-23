@@ -50,8 +50,11 @@ COPY sdk/corlith-plugin-sdk/src sdk/corlith-plugin-sdk/src
 COPY examples/plugins/hello/plugin.toml examples/plugins/hello/plugin.toml
 # The plugin author guide, compiled into the assistant as its reference material.
 COPY docs/plugins docs/plugins
+# A release is built with `--build-arg CORLITH_RELEASE=1`: it then does not build without the
+# public keys that come with Corlith (crates/corlith-core/src/official.rs).
+ARG CORLITH_RELEASE=
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --release --locked --package corlith-cli --bin corlith \
+    CORLITH_RELEASE="$CORLITH_RELEASE" cargo build --release --locked --package corlith-cli --bin corlith \
     && install -D -m 0755 target/release/corlith /out/corlith
 
 # --- Render service: server-side rendering of public pages (`--target ssr`) ---------------

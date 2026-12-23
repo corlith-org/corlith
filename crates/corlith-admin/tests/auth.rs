@@ -117,6 +117,7 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
         json!([
             { "label": "Roles", "href": "/admin/people/roles" },
             { "label": "Permissions", "href": "/admin/people/permissions" },
+            { "label": "Personal data", "href": "/admin/people/personal-data" },
             { "label": "Account cards", "href": "/admin/people/cards" }
         ])
     );

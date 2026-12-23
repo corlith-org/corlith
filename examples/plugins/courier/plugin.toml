@@ -1,0 +1,49 @@
+# Test fixture: does what it is told with mail and other services, so the host's implementation
+# of them is tested through a real component. Never install it on a real site.
+id = "courier"
+name = "Courier fixture"
+version = "1.0.0"
+description = "Calls the outside services a request names (test fixture)."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = [
+  "mail:send", "connections", "http:fetch:configured", "http:fetch:pictures.example.com",
+  "links:results", "media:read", "media:write", "records", "config:read",
+]
+
+[records.results]
+
+[config.client_id]
+type = "string"
+title = "Client id"
+
+[config.client_secret]
+type = "secret"
+title = "Client secret"
+
+[config.shop]
+type = "host"
+title = "Shop"
+
+[[connections]]
+name = "calendar"
+title = "Calendar"
+authorize_url = "https://id.example.com/authorize"
+token_url = "https://id.example.com/token"
+hosts = ["api.example.com"]
+scopes = ["events.read", "events.write"]
+client_id = "client_id"
+client_secret = "client_secret"
+
+[[hooks]]
+name = "mail.result"
+
+[[routes]]
+method = "POST"
+path = "call"
+permission = "plugin.courier.call"
+
+[[permissions]]
+id = "plugin.courier.call"
+title = "Tell the courier what to do"

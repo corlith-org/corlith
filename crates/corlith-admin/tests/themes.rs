@@ -147,7 +147,16 @@ async fn a_theme_is_installed_reviewed_enabled_and_used(db: Db) {
     // Before any theme: the built-in look, everywhere but the admin.
     let built_in = theme_prop(&mut visitor, "/", "Site/Home").await;
     assert_eq!(built_in["id"], Value::Null);
-    assert_eq!(built_in["zones"], json!(["header", "navigation", "footer"]));
+    assert_eq!(
+        built_in["zones"],
+        json!([
+            "announcement",
+            "header",
+            "navigation",
+            "after_content",
+            "footer"
+        ])
+    );
     let admin_page = page(&mut root, "/admin", "Admin/Dashboard").await;
     assert!(
         admin_page.props.get("theme").is_none(),
@@ -173,7 +182,7 @@ async fn a_theme_is_installed_reviewed_enabled_and_used(db: Db) {
     assert_eq!(theme["usable"], json!(true));
     assert_eq!(theme["package"]["capabilities"], json!([]));
     // Themes are not plugins: the plugins page does not list them.
-    let plugins = page(&mut root, "/admin/plugins", "Admin/Plugins/Index").await;
+    let plugins = common::plugins(&mut root).await;
     assert_eq!(plugins.props["plugins"], json!([]));
 
     // Every public page carries it; the item and term pages are arranged with a sidebar.

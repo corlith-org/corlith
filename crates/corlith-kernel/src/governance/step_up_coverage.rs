@@ -183,7 +183,7 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     (
         "kernel/governance/mod.rs",
         "run_mail_action",
-        Exempt("mail suppression changes no authority or credential"),
+        Exempt("mail suppression and own senders change no authority or credential"),
     ),
     (
         "kernel/governance/mod.rs",
@@ -196,6 +196,13 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "run_media_action",
         Exempt(CONTENT),
     ),
+    ("kernel/governance/mod.rs", "run_personal_action", Held),
+    ("kernel/plugin_personal.rs", "export", Held),
+    ("kernel/plugin_personal.rs", "erase", Held),
+    ("kernel/plugin_personal.rs", "erase_within", Held),
+    ("kernel/governance/loans.rs", "end", Exempt(REDUCES)),
+    ("kernel/governance/loans.rs", "forget", Exempt(REDUCES)),
+    ("kernel/governance/loans.rs", "recheck", Exempt(REDUCES)),
     (
         "kernel/governance/mod.rs",
         "record_media_phase",
@@ -303,6 +310,26 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         Exempt(CHECK),
     ),
     ("kernel/governance/plugins.rs", "install", Held),
+    ("kernel/governance/plugins.rs", "install_from", Held),
+    ("kernel/governance/browse.rs", "install", Held),
+    (
+        "kernel/governance/browse.rs",
+        "open",
+        Exempt("lets the site fetch one public file from the address in its settings"),
+    ),
+    (
+        "kernel/governance/browse.rs",
+        "look_daily",
+        Exempt("how often that one public file is fetched"),
+    ),
+    (
+        "kernel/governance/browse.rs",
+        "decide",
+        Exempt(
+            "records the two decisions above, for a plugin administrator only; it installs and \
+             grants nothing",
+        ),
+    ),
     ("kernel/governance/plugins.rs", "enable", Held),
     ("kernel/governance/plugins.rs", "approve", Held),
     ("kernel/governance/plugins.rs", "reject", Held),
@@ -312,8 +339,25 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/governance/plugins.rs", "activate", Held),
     ("kernel/governance/plugins.rs", "rollback", Held),
     ("kernel/governance/plugins.rs", "save_settings", Held),
+    ("kernel/governance/plugins.rs", "save_text_format", Held),
     ("kernel/governance/plugins.rs", "revoke_publisher_key", Held),
     ("kernel/governance/plugins.rs", "adopt_ledger", Held),
+    // The content types a plugin brings.
+    ("kernel/plugin_content/types.rs", "check", Exempt(CHECK)),
+    (
+        "kernel/plugin_content/types.rs",
+        "make",
+        After(&[
+            "kernel/governance/plugins.rs::enable",
+            "kernel/governance/plugins.rs::approve",
+            "kernel/governance/plugins.rs::activate",
+        ]),
+    ),
+    (
+        "kernel/plugin_content/types.rs",
+        "create",
+        Exempt("a private helper of `make`, which runs after the gate of what let the plugin run"),
+    ),
     // Two-step sign-in.
     (
         "kernel/governance/two_step.rs",
@@ -495,6 +539,8 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "enqueue_regenerate",
         Exempt(CONTENT),
     ),
+    // Where plugins' public pages answer: the same class as aliases and path settings.
+    ("kernel/plugin_public/addresses.rs", "save", Exempt(CONTENT)),
     ("kernel/search.rs", "save_settings", Exempt(CONTENT)),
     ("kernel/search.rs", "enqueue_rebuild", Exempt(CONTENT)),
     ("kernel/search.rs", "rebuild_as", Exempt(CONTENT)),

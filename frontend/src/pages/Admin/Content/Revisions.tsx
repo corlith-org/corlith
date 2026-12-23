@@ -4,6 +4,7 @@ import { ConfirmAction } from "../../../components/Dialog";
 import { Badge, Time } from "../../../components/display";
 import { PageHeader } from "../../../components/PageHeader";
 import { useMessages, useT } from "../../../hooks/useMessages";
+import { useZone } from "../../../hooks/useShared";
 import { formatDateTime } from "../../../lib/format";
 import { contentUrl } from "../../../lib/routes";
 import type { ContentRevisionsProps, Revision, RevisionBy } from "../../../types/contract";
@@ -35,6 +36,7 @@ function MadeBy({ by }: { by: RevisionBy | null | undefined }) {
 export default function ContentRevisions({ entity, revisions }: ContentRevisionsProps) {
   const t = useT();
   const { lang } = useMessages();
+  const zone = useZone();
   return (
     <>
       <PageHeader
@@ -75,7 +77,7 @@ export default function ContentRevisions({ entity, revisions }: ContentRevisions
               ) : (
                 <ConfirmAction
                   label={t("admin-content-revert")}
-                  ariaLabel={t("admin-content-revert-aria", { date: formatDateTime(row.created_at, lang) })}
+                  ariaLabel={t("admin-content-revert-aria", { date: formatDateTime(row.created_at, lang, zone) })}
                   variant="secondary"
                   title={t("admin-content-revert-title")}
                   message={t("admin-content-revert-message")}

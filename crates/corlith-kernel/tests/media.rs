@@ -1326,3 +1326,87 @@ async fn the_module_registers_fields_jobs_and_reserves_its_name(db: Db) {
             .any(|p| p == media::MEDIA_MODULE)
     );
 }
+
+/// A new site makes two smaller copies of a picture, never larger than the picture, also after it
+/// was started again; what its settings say comes first.
+#[corlith_db::test]
+async fn a_new_site_has_two_renditions(db: Db) {
+    let names = |app: &App| -> Vec<String> {
+        let renditions = &app.context().media.settings().renditions;
+        renditions.iter().map(|one| one.name.to_string()).collect()
+    };
+    for _ in 0..2 {
+        let app = AppBuilder::testing(db.clone())
+            .build()
+            .await
+            .expect("builds");
+        assert_eq!(names(&app), ["medium", "large"]);
+        // What an older site is told to write into its settings makes the same ones.
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("corlith.toml");
+        std::fs::write(&file, media::STARTING_RENDITIONS).expect("written");
+        let told = Settings::load_from(&file).expect("settings");
+        let told = media::plan(&told).expect("media settings").renditions;
+        let made = &app.context().media.settings().renditions;
+        for (made, told) in made.iter().zip(&told) {
+            assert_eq!(
+                (&made.name, made.digest().ok()),
+                (&told.name, told.digest().ok())
+            );
+        }
+        assert_eq!(made.len(), told.len());
+    }
+    assert_eq!(names(&app(db.clone()).await), ["thumb"]);
+    let none = AppBuilder::testing(db)
+        .settings(|settings| {
+            settings.media = serde_json::from_value(json!({ "renditions": [] })).expect("settings");
+        })
+        .build()
+        .await
+        .expect("builds");
+    assert!(names(&none).is_empty());
+}
+
+/// Pictures uploaded before a rendition was set up get theirs when somebody first looks.
+#[corlith_db::test]
+async fn older_pictures_get_a_new_rendition_when_it_is_asked_for(db: Db) {
+    let app = AppBuilder::testing(db)
+        .settings(media_settings)
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    role(ctx, "editor", &[MEDIA_UPLOAD]).await;
+    let editor = user(ctx, "editor", &["editor"]).await;
+    let editor = principal(ctx, Some(&editor)).await;
+    let picture = png(16, 8);
+    let file = upload_as(ctx, &editor, "old.png", None, Visibility::Public, &picture).await;
+    let file = file.expect("uploaded");
+    // No job has made it, as none does for a picture that was there before.
+    let thumb = ctx
+        .media
+        .media()
+        .derivatives
+        .rendition("thumb")
+        .expect("one")
+        .clone();
+    let digest = thumb.digest().expect("digest");
+    let made = async || {
+        let found = ctx
+            .media
+            .files()
+            .derivative(file.id, &thumb.name, &digest)
+            .await;
+        found.expect("read").is_some()
+    };
+    assert!(!made().await);
+    let url = ctx.media.view(&file).renditions["thumb"].clone();
+    let (_, signed) = url.split_once('?').expect("signed");
+    let headers = HeaderMap::new();
+    let served = ctx
+        .media
+        .serve_rendition("thumb", file.id, &Method::GET, &headers, Some(signed))
+        .await;
+    assert_eq!(served.expect("served").status(), 200);
+    assert!(made().await);
+}

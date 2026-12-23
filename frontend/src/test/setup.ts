@@ -1,7 +1,9 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+import { setFallbackWords } from "../components/document/context";
 import { setFallbackMessages } from "../lib/messages";
+import ENGLISH_WORDS from "./catalogues/en.document.json";
 import { resetHarness } from "./harness";
 import { ENGLISH } from "./messages";
 
@@ -38,6 +40,7 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
 // Components format with the page's catalogue; outside a provider (every unit test) that is
 // the English catalogue compiled from the Fluent sources (`cargo xtask catalogues`).
 setFallbackMessages(ENGLISH);
+setFallbackWords(ENGLISH_WORDS);
 
 afterEach(() => {
   cleanup();

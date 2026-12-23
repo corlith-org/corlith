@@ -83,7 +83,8 @@ fn declared_length(request: &Request) -> Option<usize> {
         .ok()
 }
 
-fn too_large(limit: usize) -> Response {
+/// The readable answer to more than `limit` bytes.
+pub(crate) fn too_large(limit: usize) -> Response {
     let report = ErrorReport {
         status: StatusCode::PAYLOAD_TOO_LARGE,
         code: CODE,

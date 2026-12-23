@@ -3,3 +3,7 @@
 core-something-went-wrong = Something went wrong.
 core-key-invalid = `{ $value }` is not a valid key (lowercase letter first, then lowercase letters, digits or underscores; at most { $max } characters)
 core-permission-id-invalid = `{ $id }` is not a valid permission id
+
+## The page's shell, while its script has drawn nothing.
+core-page-waiting = This page has not loaded yet.
+core-page-reload = Load it again

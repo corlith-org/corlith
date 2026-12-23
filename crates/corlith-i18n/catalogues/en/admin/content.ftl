@@ -86,7 +86,9 @@ admin-content-scheduled-by = Scheduled by
 admin-content-action-publish = Publish
 admin-content-action-unpublish = Unpublish
 admin-content-zone = Site time zone
-admin-content-zone-description = An IANA zone name, such as Europe/Berlin or America/New_York.
+admin-content-zone-description = Every page shows times on this clock, to everybody, and times are entered on it. Choose a name such as Europe/Berlin or America/New_York. Changes already planned keep their moment; what plugins do daily or weekly follows the new clock.
+admin-content-zone-none = None is chosen yet: times are shown in each reader's own.
+admin-content-zone-change = Change the site's time zone
 admin-content-zone-save = Save time zone
 
 ## One item's schedule.

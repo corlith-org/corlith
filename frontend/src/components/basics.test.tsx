@@ -116,6 +116,18 @@ describe("DataTable", () => {
     expect(within(table).getAllByRole("columnheader")).toHaveLength(2);
   });
 
+  it("can fold with three columns, and is a table for screen readers all the same", () => {
+    const wide = [...columns, { key: "act", header: <span>Actions</span>, className: "table__actions", render: () => <button type="button">Edit</button> }];
+    render(<DataTable caption="Things" columns={wide} rows={[{ id: "1", name: "One" }]} rowKey={(row) => row.id} empty="None" />);
+    const table = screen.getByRole("table", { name: "Things" });
+    expect(table).toHaveClass("table--folds");
+    expect(table).toHaveAttribute("role", "table");
+    expect(within(table).getByRole("rowheader", { name: "One" })).toHaveClass("table__name");
+    // The heading stands before the value when the row is folded; one that is no plain text does not.
+    expect(within(table).getByRole("cell", { name: "1" })).toHaveAttribute("data-label", "Id");
+    expect(within(table).getByRole("cell", { name: "Edit" })).not.toHaveAttribute("data-label");
+  });
+
   it("shows the empty state", () => {
     render(<DataTable caption="Things" columns={columns} rows={[]} rowKey={(row) => row.id} empty="Nothing here." />);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
@@ -238,6 +250,21 @@ describe("display", () => {
     expect(screen.getByText("Heads up")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Error body");
     expect(screen.getByText("Info body").closest(".notice")).not.toHaveAttribute("role");
+  });
+});
+
+describe("Time", () => {
+  const value = "2026-12-22T23:27:00Z";
+  const shown = () => document.querySelector("time")?.textContent;
+
+  it("shows the reader's own clock until the site has a zone", () => {
+    renderWithPage(<Time value={value} />);
+    expect(shown()).toMatch(/11:27.PM$/);
+  });
+
+  it.each([["America/Denver", /4:27.PM$/], ["UTC", /11:27.PM UTC$/]])("shows the clock of the site's zone %s", (time_zone, expected) => {
+    renderWithPage(<Time value={value} />, { site: { name: "S", time_zone } });
+    expect(shown()).toMatch(expected);
   });
 });
 

@@ -7,6 +7,7 @@ import { CheckboxField, Field } from "../../../components/Field";
 import { FieldInput } from "../../../components/FieldInput";
 import { Select, TextInput } from "../../../components/inputs";
 import { ContentPathFields } from "../../../components/ContentPathFields";
+import { PluginPanels } from "../../../components/PluginParts";
 import { PageHeader } from "../../../components/PageHeader";
 import { latestMoves, LiveMoves, liveRevisionId, StageHistory, StageMoveFields, StageSummary } from "../../../components/ReviewStages";
 import { useAppForm } from "../../../hooks/useAppForm";
@@ -49,6 +50,7 @@ export default function ContentForm({
   schedule = null,
   translation = null,
   stages = null,
+  panels = [],
 }: ContentFormProps) {
   const t = useT();
   // Adding a translation: the form starts from the original's values but is a new item, so
@@ -119,6 +121,28 @@ export default function ContentForm({
   const discard = () => {
     setPendingCopy(null);
     void postJson(workingCopyUrl(subject, true), {}).catch(() => undefined);
+  };
+  // A panel proposes text; for formatted text the format stays the person's.
+  const take = (name: string, value: JsonValue) => {
+    if (name === "title") {
+      if (typeof value === "string") {
+        form.set("title", value);
+      }
+      return;
+    }
+    const definition = subtype.fields.find((field) => field.name === name);
+    if (definition === undefined || !offered.some((component) => component.field === name)) {
+      return;
+    }
+    form.update((data) => {
+      const held = data.fields[name];
+      const format =
+        typeof held === "object" && held !== null && !Array.isArray(held) && typeof held.format === "string"
+          ? held.format
+          : (text_formats.find((choice) => choice.permitted)?.name ?? "");
+      const taken = definition.field_type === "formatted_text" && typeof value === "string" ? { value, format } : value;
+      return { ...data, fields: { ...data.fields, [name]: taken } };
+    });
   };
   const openPreview = () => {
     void autosave.flush().then((saved) => {
@@ -341,6 +365,17 @@ export default function ContentForm({
           </span>
         </div>
       </form>
+      <PluginPanels
+        panels={adding ? [] : panels}
+        draft={{
+          entity_type: subtype.entity_type,
+          subtype: subtype.name,
+          ...(entity ? { id: entity.id } : {}),
+          title: form.data.title,
+          fields: draftPayload().fields as Record<string, JsonValue>,
+        }}
+        onTake={take}
+      />
       {entity && !adding && stages !== null && (
         <>
           <LiveMoves stages={stages} entityType={entity.entity_type} id={entity.id} revisionId={liveRevisionId(stages, entity.revision_id)} />

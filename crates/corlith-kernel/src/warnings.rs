@@ -13,6 +13,13 @@ pub const UNCONFIGURED_PROXY: &str = "unconfigured_proxy";
 /// The warning of an adoption of the ledger key that waits for an operator.
 pub const LEDGER_ADOPTION_PENDING: &str = "ledger_adoption_pending";
 
+/// The warning of a publisher ledger whose key is missing.
+pub const LEDGER_KEY_MISSING: &str = "ledger_key_missing";
+pub const LEDGER_KEY_MISSING_TEXT: &str = "the key that protects the record of trusted plugin \
+     publishers is missing, so all plugins are held: put the file .ledger-key back into the plugin \
+     directory from your backup and restart. If there is no copy, run `corlith plugin ledger-key \
+     generate --file`, restart, and decide on each entry with `corlith plugin ledger-adopt`";
+
 /// The warning of stored objects of deleted files that storage has not confirmed removed for
 /// a long time (thirty-third review Z2).
 pub const FILE_REMOVALS_STUCK: &str = "file_removals_stuck";

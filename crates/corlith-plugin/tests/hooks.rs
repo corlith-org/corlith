@@ -18,7 +18,7 @@ fn spy(capabilities: &[&str], hooks: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let mut text = format!(
-        "id = \"hostile\"\nname = \"Spy\"\nversion = \"0.1.0\"\napi_version = \"0.2\"\n\
+        "id = \"hostile\"\nname = \"Spy\"\nversion = \"0.1.0\"\napi_version = \"0.3\"\n\
          capabilities = [{list}]\n"
     );
     for hook in hooks {

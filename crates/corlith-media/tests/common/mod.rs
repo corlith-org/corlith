@@ -174,6 +174,104 @@ pub fn jpeg_with_exif(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// What a telephone writes: its name (`PhoneCam`), held on its side (orientation 6) and the
+/// place, 52° 30' N.
+pub fn phone_exif() -> Vec<u8> {
+    let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        let mut entry = tag.to_be_bytes().to_vec();
+        entry.extend(kind.to_be_bytes());
+        entry.extend(count.to_be_bytes());
+        entry.extend(value);
+        entry
+    };
+    let at = |offset: u32| offset.to_be_bytes();
+    let mut tiff = b"MM\0\x2A\0\0\0\x08\0\x03".to_vec();
+    // The first directory ends at 50, the name at 59, one byte of room.
+    tiff.extend(entry(0x010F, 2, 9, at(50)));
+    tiff.extend(entry(0x0112, 3, 1, [0, 6, 0, 0]));
+    tiff.extend(entry(0x8825, 4, 1, at(60)));
+    tiff.extend([0; 4]);
+    tiff.extend(b"PhoneCam\0\0");
+    tiff.extend([0, 2]);
+    tiff.extend(entry(0x0001, 2, 2, *b"N\0\0\0"));
+    tiff.extend(entry(0x0002, 5, 3, at(90)));
+    tiff.extend([0; 4]);
+    for number in [52_u32, 1, 30, 1, 0, 1] {
+        tiff.extend(number.to_be_bytes());
+    }
+    tiff
+}
+
+/// Not a real profile: bytes to find again.
+pub const PROFILE: &[u8] = b"the colour profile";
+
+/// 8 × 4 pixels as they are stored, the left half red and the right half blue, with
+/// [`phone_exif`], [`PROFILE`], XMP and comments (`XmpPlace`, `IptcPlace`, `SaidPlace`).
+pub fn phone_picture(format: ImageFormat) -> Vec<u8> {
+    use image::ImageEncoder;
+    let image = DynamicImage::ImageRgb8(RgbImage::from_fn(8, 4, |x, _| {
+        Rgb(if x < 4 { [255, 0, 0] } else { [0, 0, 255] })
+    }));
+    fn write(image: &DynamicImage, mut encoder: impl ImageEncoder) {
+        encoder
+            .set_icc_profile(PROFILE.to_vec())
+            .expect("a profile");
+        encoder.set_exif_metadata(phone_exif()).expect("EXIF");
+        image.write_with_encoder(encoder).expect("encodes");
+    }
+    let mut out = Vec::new();
+    match format {
+        ImageFormat::Jpeg => {
+            write(
+                &image,
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 100),
+            );
+            let mut more = Vec::new();
+            for (marker, text) in [
+                (0xE1, &b"http://ns.adobe.com/xap/1.0/\0<x>XmpPlace</x>"[..]),
+                (0xED, b"Photoshop 3.0\08BIM\x04\x04\0\0\0\0\0\x09IptcPlace"),
+                (0xFE, b"SaidPlace"),
+            ] {
+                more.extend([0xFF, marker]);
+                more.extend(u16::try_from(text.len() + 2).expect("short").to_be_bytes());
+                more.extend(text);
+            }
+            out.splice(2..2, more);
+        }
+        ImageFormat::Png => {
+            write(&image, image::codecs::png::PngEncoder::new(&mut out));
+            let mut more = Vec::new();
+            for (kind, text) in [
+                (b"iTXt", &b"XML:com.adobe.xmp\0\0\0\0\0<x>XmpPlace</x>"[..]),
+                (b"tEXt", b"Comment\0SaidPlace"),
+            ] {
+                more.extend(u32::try_from(text.len()).expect("short").to_be_bytes());
+                let typed = [&kind[..], text].concat();
+                more.extend(&typed);
+                more.extend(crc32(&typed).to_be_bytes());
+            }
+            // After the header.
+            out.splice(33..33, more);
+        }
+        _ => {
+            write(
+                &image,
+                image::codecs::webp::WebPEncoder::new_lossless(&mut out),
+            );
+            let text = b"<x>XmpPlace</x>!";
+            out.extend(b"XMP ");
+            out.extend(u32::try_from(text.len()).expect("short").to_le_bytes());
+            out.extend(text);
+            let size = u32::try_from(out.len() - 8).expect("short");
+            out[4..8].copy_from_slice(&size.to_le_bytes());
+            // "There is XMP", in the header's flags.
+            assert_eq!(&out[12..16], b"VP8X");
+            out[20] |= 0b100;
+        }
+    }
+    out
+}
+
 pub fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }

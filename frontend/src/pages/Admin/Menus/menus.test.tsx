@@ -1,4 +1,5 @@
-import { screen, within } from "@testing-library/react";
+import { router } from "@inertiajs/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
@@ -111,6 +112,38 @@ describe("Admin/Menus/Form", () => {
       ["link-2", "Two", 0],
       ["link-3", "Docs", 1],
     ]);
+  });
+
+  it("says that a link just added is not saved, and asks before the page is left", async () => {
+    renderPage(MenusForm, formProps());
+    const unsaved = "These changes are not saved yet. Press Save to keep them.";
+    expect(screen.queryByText(unsaved)).not.toBeInTheDocument();
+    const closing = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(closing()).toBe(false);
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Links to" }), "url");
+    await userEvent.type(screen.getByRole("textbox", { name: "Link text" }), "Docs");
+    await userEvent.type(screen.getByRole("textbox", { name: "Web address" }), "https://example.org/");
+    await userEvent.click(button("Add link"));
+    expect(screen.getByText(unsaved)).toBeInTheDocument();
+    expect(closing()).toBe(true);
+    act(() => {
+      router.visit("/admin/menus");
+    });
+    const dialog = await screen.findByRole("dialog", { name: "Leave without saving?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    act(() => {
+      router.visit("/admin/menus");
+    });
+    const visits = spyVisits();
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave without saving" }));
+    expect(visits.mock.calls[0]?.[0]).toMatchObject({ pathname: "/admin/menus" });
   });
 
   it("shows the errors of the menu, the tree and single links", () => {

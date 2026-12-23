@@ -307,7 +307,7 @@ pub fn state_colours(tokens: &Tokens) -> Vec<(&'static str, String)> {
         return Vec::new();
     };
     let ratio = |a: &str, b: &str| contrast(a, b).unwrap_or(0.0);
-    let dark = ratio(background, "#ffffff") > ratio(background, "#000000");
+    let dark = is_dark(background);
     let mut chosen: BTreeMap<&'static str, String> = STATE_COLOURS
         .iter()
         .map(|(variable, light, night)| (*variable, (if dark { night } else { light }).to_string()))
@@ -336,6 +336,11 @@ pub fn state_colours(tokens: &Tokens) -> Vec<(&'static str, String)> {
     chosen.into_iter().collect()
 }
 
+fn is_dark(background: &str) -> bool {
+    let ratio = |other: &str| contrast(background, other).unwrap_or(0.0);
+    ratio("#ffffff") > ratio("#000000")
+}
+
 /// The colour declarations of `tokens` (each a checked `#rrggbb`): the `--corlith-*` custom
 /// properties of [`COLOUR_TOKENS`], the frontend's own colour variables they stand for
 /// ([`APP_COLOURS`]), so Corlith's own components inside the site use the theme's colours in
@@ -343,6 +348,9 @@ pub fn state_colours(tokens: &Tokens) -> Vec<(&'static str, String)> {
 /// theme's), and Corlith's state colours chosen for them ([`state_colours`]). Every colour
 /// Corlith paints on the theme's background is either one of the theme's, held to the contrast
 /// checks, or chosen and checked against them.
+///
+/// What the browser itself draws (radio marks, scroll bars, `Canvas`) follows the theme too, and
+/// not the visitor's system.
 fn colour_declarations(css: &mut String, tokens: &Tokens) {
     for name in COLOUR_TOKENS {
         if let Some(value) = tokens.get(name)
@@ -362,6 +370,10 @@ fn colour_declarations(css: &mut String, tokens: &Tokens) {
         if is_colour(&value) {
             let _ = write!(css, "--color-{variable}:{value};");
         }
+    }
+    if let Some(background) = tokens.get("background") {
+        let scheme = if is_dark(background) { "dark" } else { "light" };
+        let _ = write!(css, "color-scheme:{scheme};");
     }
 }
 
@@ -540,6 +552,25 @@ mod tests {
                 .classes(&spec)
                 .contains(&"theme-density-comfortable".to_owned())
         );
+    }
+
+    /// What the browser draws itself fits the theme's ground, whatever the visitor's system.
+    #[test]
+    fn the_browser_draws_in_the_scheme_of_the_theme() {
+        for (background, text, scheme) in [
+            ("#fbfbf8", "#1c2430", "light"),
+            ("#101418", "#f0f0f0", "dark"),
+        ] {
+            let mut tokens = Tokens::default();
+            tokens.set("background", background.to_owned());
+            tokens.set("text", text.to_owned());
+            for css in [
+                account_token_stylesheet(&tokens),
+                token_stylesheet(&spec(), &tokens, &BTreeMap::new()),
+            ] {
+                assert!(css.contains(&format!(";color-scheme:{scheme};")), "{css}");
+            }
+        }
     }
 
     #[test]

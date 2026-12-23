@@ -7,18 +7,18 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use corlith_core::{Error, Result};
-use corlith_db::Timestamp;
 use corlith_db::sea_query::{
     Asterisk, Expr, ExprTrait, Func, Order, Query, SelectStatement, Value as SqlValue,
 };
 use corlith_db::sqlx::types::Json;
+use corlith_db::{Db, Timestamp};
 use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::clock;
 use crate::hooks;
-use crate::job::{EFFECTS_TABLE, JobState};
+use crate::job::{EFFECTS_TABLE, Job, JobState, Producer, UniqueKey};
 use crate::metrics::Counter;
 use crate::queue::{Jobs, TABLE};
 
@@ -393,6 +393,137 @@ impl Jobs {
             Some(_) => Ok(CancelOutcome::AlreadyFinished),
             None => Err(Error::not_found("job")),
         }
+    }
+
+    /// Cancel the pending job of `producer` and type `J` that holds the unique key `key`, if
+    /// there is one; whether there was. One that runs already is left alone.
+    pub async fn cancel_keyed<J: Job>(&self, producer: &Producer, key: &str) -> Result<bool> {
+        let stored = UniqueKey::Producer(key.to_owned()).stored(producer, J::TYPE);
+        let stamp = self.stamp().await?;
+        let cancelled = self
+            .db()
+            .execute(
+                &Query::update()
+                    .table(TABLE)
+                    .values([
+                        ("state", Expr::val(JobState::Cancelled.as_str())),
+                        ("finished_at", Expr::val(stamp)),
+                        ("updated_at", Expr::val(stamp)),
+                        ("unique_key", Expr::val(SqlValue::String(None))),
+                    ])
+                    .and_where(Expr::col("unique_key").eq(stored))
+                    .and_where(Expr::col("state").eq(JobState::Pending.as_str()))
+                    .to_owned(),
+            )
+            .await?;
+        if cancelled > 0 {
+            self.scrub().await?;
+            self.metrics().bump(Counter::Cancelled);
+        }
+        Ok(cancelled > 0)
+    }
+
+    /// Delete every job of `producer` that is not running, with the times its schedules are
+    /// due, in the caller's transaction (a package being removed). How many jobs went.
+    pub async fn forget_producer(&self, db: &Db, producer: &Producer) -> Result<u64> {
+        let key = producer.key();
+        let jobs = || {
+            Query::select()
+                .column("id")
+                .from(TABLE)
+                .and_where(Expr::col("producer").eq(key.as_str()))
+                .and_where(Expr::col("state").ne(JobState::Running.as_str()))
+                .to_owned()
+        };
+        db.execute(
+            &Query::delete()
+                .from_table(EFFECTS_TABLE)
+                .and_where(Expr::col("job_id").in_subquery(jobs()))
+                .to_owned(),
+        )
+        .await?;
+        let deleted = db
+            .execute(
+                &Query::delete()
+                    .from_table(TABLE)
+                    .and_where(Expr::col("producer").eq(key.as_str()))
+                    .and_where(Expr::col("state").ne(JobState::Running.as_str()))
+                    .to_owned(),
+            )
+            .await?;
+        let prefix = format!("{key}/");
+        let names: Vec<(String,)> = db
+            .fetch_all(
+                &Query::select()
+                    .column("name")
+                    .from("job_schedules")
+                    .to_owned(),
+            )
+            .await?;
+        for (name,) in names.iter().filter(|(name,)| name.starts_with(&prefix)) {
+            db.execute(
+                &Query::delete()
+                    .from_table("job_schedules")
+                    .and_where(Expr::col("name").eq(name.as_str()))
+                    .to_owned(),
+            )
+            .await?;
+        }
+        Ok(deleted)
+    }
+
+    /// Delete those of the jobs `ids` that are not running, with what they recorded, in the
+    /// caller's transaction (what they say about a person is to be erased). How many went.
+    pub async fn forget_jobs(&self, db: &Db, ids: &[Uuid]) -> Result<u64> {
+        let mut deleted = 0;
+        for ids in corlith_db::in_chunks(ids) {
+            // The jobs first: one that starts running meanwhile keeps both itself and the record
+            // of what it has done already.
+            deleted += db
+                .execute(
+                    &Query::delete()
+                        .from_table(TABLE)
+                        .and_where(Expr::col("state").ne(JobState::Running.as_str()))
+                        .and_where(Expr::col("id").is_in(ids.iter().copied()))
+                        .to_owned(),
+                )
+                .await?;
+            db.execute(
+                &Query::delete()
+                    .from_table(EFFECTS_TABLE)
+                    .and_where(Expr::col("job_id").is_in(ids.iter().copied()))
+                    .and_where(
+                        Expr::col("job_id")
+                            .not_in_subquery(Query::select().column("id").from(TABLE).to_owned()),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        }
+        Ok(deleted)
+    }
+
+    /// Give job `id`, unless it runs, another payload, and forget what its last failure said,
+    /// with `forget_key` also its unique key. Whether it was changed.
+    pub async fn rewrite_job(
+        &self,
+        db: &Db,
+        id: Uuid,
+        payload: Value,
+        forget_key: bool,
+    ) -> Result<bool> {
+        let mut update = Query::update();
+        update
+            .table(TABLE)
+            .value("payload", payload)
+            .value("last_error", Option::<String>::None)
+            .and_where(Expr::col("id").eq(id))
+            .and_where(Expr::col("state").ne(JobState::Running.as_str()));
+        if forget_key {
+            update.value("unique_key", Option::<String>::None);
+        }
+        let changed = db.execute(&update).await?;
+        Ok(changed > 0)
     }
 
     /// Delete finished jobs in one final state that finished before a time.

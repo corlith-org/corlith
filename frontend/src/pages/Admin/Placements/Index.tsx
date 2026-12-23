@@ -1,3 +1,4 @@
+import { PluginPieceFields } from "../../../components/PluginPieceFields";
 import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { Badge, Notice } from "../../../components/display";
@@ -45,8 +46,6 @@ export const PLACEMENTS_TEXT = {
   limit: messageId("admin-placements-limit"),
   listing: messageId("admin-placements-listing"),
   listingLimit: messageId("admin-placements-listing-limit"),
-  plugin: messageId("admin-placements-plugin"),
-  pieceName: messageId("admin-placements-piece-name"),
   choose: messageId("admin-placements-choose"),
   searchNote: messageId("admin-placements-search-note"),
   limitReached: messageId("admin-placements-limit-reached"),
@@ -328,32 +327,15 @@ export default function PlacementsIndex(props: PlacementsIndexProps) {
         );
       case "plugin":
         return (
-          <>
-            <Field id={`${id}-plugin`} label={t(PLACEMENTS_TEXT.plugin)} errors={field(placement, "plugin")}>
-              {(control) => (
-                <Select
-                  {...control}
-                  value={piece.plugin}
-                  placeholder={t(PLACEMENTS_TEXT.choose)}
-                  options={plugin_pieces.map((plugin) => ({ value: plugin, label: plugin }))}
-                  onValueChange={(plugin) => {
-                    setPiece(placement.id, { ...piece, plugin });
-                  }}
-                />
-              )}
-            </Field>
-            <Field id={`${id}-name`} label={t(PLACEMENTS_TEXT.pieceName)} errors={field(placement, "name")}>
-              {(control) => (
-                <TextInput
-                  {...control}
-                  value={piece.name}
-                  onValueChange={(name) => {
-                    setPiece(placement.id, { ...piece, name });
-                  }}
-                />
-              )}
-            </Field>
-          </>
+          <PluginPieceFields
+            id={id}
+            choices={plugin_pieces}
+            value={{ plugin: piece.plugin, name: piece.name, settings: piece.settings ?? {} }}
+            errors={(name) => field(placement, name)}
+            onChange={(chosen) => {
+              setPiece(placement.id, { ...piece, ...chosen });
+            }}
+          />
         );
       case "search":
         return <p className="field__description">{t(PLACEMENTS_TEXT.searchNote)}</p>;

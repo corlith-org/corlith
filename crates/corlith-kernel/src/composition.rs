@@ -28,7 +28,7 @@ use async_trait::async_trait;
 use corlith_auth::Principal;
 use corlith_composition::{
     COMPOSITION, ComposerInput, Composition, CompositionField, CompositionPresenter,
-    CompositionSettings, InlineRules, PartKinds, check_links,
+    CompositionSettings, InlineRules, Part, PartKinds, check_links,
 };
 use corlith_core::{Error, HookBus, Identifier, Result, Text, ValidationErrors, handler_fn, msg};
 use corlith_display::Registry;
@@ -56,6 +56,9 @@ fn missing_item(entity_type: &Identifier) -> Text {
     )
     .into()
 }
+
+/// The part kind that shows a plugin's piece.
+const PIECE_KIND: &str = "piece";
 
 /// Registers the `composition` field type.
 #[derive(Debug, Clone, Copy, Default)]
@@ -120,6 +123,8 @@ pub(crate) struct Checks {
     pub access: EntityAccess,
     pub entities: EntityService,
     pub subtypes: SubtypeStore,
+    /// The running application, which knows the plugins' pieces.
+    pub site: crate::host::Site,
 }
 
 /// Register the `entity.validate` handler.
@@ -225,6 +230,7 @@ impl Checks {
                     self.embed_problems(author.as_ref(), composition, &before)
                         .await?,
                 );
+                found.extend(self.piece_problems(composition, &old).await?);
                 for problem in found {
                     if !errors.get(&key).contains(&problem) {
                         errors.add(key.clone(), problem);
@@ -242,7 +248,7 @@ impl Checks {
         settings: &CompositionSettings,
         composition: &Composition,
     ) -> Result<Vec<Text>> {
-        let Some(author) = author else {
+        let Some(author) = author.filter(|author| !matches!(author, AuthorKind::Package(_))) else {
             return Ok(vec![msg!("kernel-composition-author").into()]);
         };
         let format = match self.text.format(settings.format.as_str()).await {
@@ -267,6 +273,53 @@ impl Checks {
             composition,
             &inline_rules(&format.format().policy),
         ))
+    }
+
+    /// Pieces placed or changed that their plugin does not offer. (One stored before stays,
+    /// whatever became of the plugin.)
+    async fn piece_problems(
+        &self,
+        composition: &Composition,
+        old: &[Composition],
+    ) -> Result<Vec<Text>> {
+        let known: Vec<&Part> = old
+            .iter()
+            .flat_map(|composition| composition.walk())
+            .map(|(part, _)| part)
+            .collect();
+        let mut problems = Vec::new();
+        for (part, _) in composition.walk() {
+            let Part::Piece {
+                plugin,
+                name,
+                settings,
+                ..
+            } = part
+            else {
+                continue;
+            };
+            if known.contains(&part) {
+                continue;
+            }
+            let ctx = self.site.context().map_err(Error::from)?;
+            let placed = crate::plugin_public::pieces::Placed {
+                plugin: plugin.clone(),
+                name: name.clone(),
+                settings: settings.clone(),
+            };
+            let found = crate::plugin_public::pieces::problems(&ctx, &placed).await?;
+            if !found.is_empty() {
+                problems.push(
+                    msg!(
+                        "kernel-composition-piece",
+                        plugin = plugin.as_str(),
+                        name = name.as_str()
+                    )
+                    .into(),
+                );
+            }
+        }
+        Ok(problems)
     }
 
     /// Items embedded anew that the author may not view (each reported as missing).
@@ -396,6 +449,8 @@ pub async fn form_props(
     subtype: &Subtype,
 ) -> Result<Value> {
     let mut out = Map::new();
+    let pieces = crate::plugin_public::pieces::choices(ctx).await?;
+    let no_pieces = pieces.as_array().is_none_or(Vec::is_empty);
     for field in composition_fields(subtype) {
         let Ok(settings) = CompositionSettings::parse(&field.settings) else {
             continue;
@@ -404,7 +459,18 @@ pub async fn form_props(
             .all()
             .iter()
             .filter(|kind| settings.kind(kind.name).is_some())
+            .filter(|kind| kind.name != PIECE_KIND || !no_pieces)
             .map(|kind| {
+                if kind.name == PIECE_KIND {
+                    // The pieces to choose from, in the place of settings: it has none.
+                    return json!({
+                        "name": kind.name,
+                        "label": kind.label,
+                        "container": false,
+                        "inline": false,
+                        "settings": { "pieces": pieces },
+                    });
+                }
                 json!({
                     "name": kind.name,
                     "label": kind.label,

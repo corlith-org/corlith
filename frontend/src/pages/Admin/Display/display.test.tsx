@@ -28,6 +28,7 @@ function presentationProps(overrides: Partial<DisplayPresentationProps> = {}): D
       ],
       hidden: ["title_line"],
       sections: [],
+      byline: true,
     },
     customised: false,
     built_in: true,
@@ -75,6 +76,18 @@ describe("Admin/Display/Index", () => {
 });
 
 describe("Admin/Display/Presentation", () => {
+  it("turns the line of type, author and date off, except for summaries, which have none", async () => {
+    const visits = spyVisits();
+    const { unmount } = renderPage(DisplayPresentation, presentationProps());
+    await userEvent.click(screen.getByRole("checkbox", { name: "Show type, author and date" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ byline: false });
+    unmount();
+    const { document } = presentationProps();
+    renderPage(DisplayPresentation, presentationProps({ document: { ...document, name: "summary" } }));
+    expect(screen.queryByRole("checkbox", { name: "Show type, author and date" })).not.toBeInTheDocument();
+  });
+
   it("reorders and hides fields with the keyboard and saves the document", async () => {
     const visits = spyVisits();
     renderPage(DisplayPresentation, presentationProps());

@@ -27,8 +27,21 @@
 //! Every host function is gated by a capability declared in `plugin.toml` and granted by
 //! the site administrator. A call without the capability returns an [`Error`] with code
 //! [`Error::CAPABILITY_DENIED`].
+//!
+//! Built for any other target (`cargo test` on the author's machine), the same functions
+//! talk to an in-memory host instead: see [`mock`].
 
+pub mod admin;
+pub mod content;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mock;
+pub mod outside;
+pub mod packages;
+pub mod personal;
+pub mod records;
+pub mod services;
 pub mod ui;
+pub mod visitors;
 
 /// Raw bindings generated from `wit/plugin.wit` (shipped inside this crate: a copy of the
 /// host repository's `wit/plugin.wit`, kept identical by a host test). Prefer the typed
@@ -44,8 +57,14 @@ pub mod bindings {
     });
 }
 
-use bindings::corlith::plugin::host as raw;
 use bindings::corlith::plugin::types as wit;
+#[cfg(target_arch = "wasm32")]
+use bindings::corlith::plugin::{
+    content as raw_content, host as raw, outside as raw_outside, packages as raw_packages,
+    visitors as raw_visitors,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use mock::{raw, raw_content, raw_outside, raw_packages, raw_visitors};
 pub use serde;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -62,8 +81,9 @@ pub mod prelude {
         Form, FormMethod, Input, NoticeLevel, SelectOption, UI_CONTENT_TYPE, UiDocument, UiNode,
     };
     pub use crate::{
-        Error, Plugin, Principal, Request, Response, Result, Value, config, entity, http, json, kv,
-        log, register_plugin,
+        Error, Plugin, Principal, Request, Response, Result, Value, accounts, config, connection,
+        entity, events, files, http, items, jobs, json, kv, links, log, mail, media, meta, package,
+        register_plugin, store, uploads, visitor,
     };
 }
 
@@ -83,6 +103,12 @@ impl Error {
     pub const INVALID: &'static str = "invalid";
     pub const NOT_FOUND: &'static str = "not_found";
     pub const PLUGIN: &'static str = "plugin";
+    /// Something changed meanwhile, or is taken.
+    pub const CONFLICT: &'static str = "conflict";
+    /// A quota is used up.
+    pub const LIMIT: &'static str = "limit";
+    pub const TOO_LARGE: &'static str = "too_large";
+    pub const UNAVAILABLE: &'static str = "unavailable";
 
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
@@ -98,6 +124,10 @@ impl Error {
 
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(Self::INVALID, message)
+    }
+
+    pub fn is_conflict(&self) -> bool {
+        self.code == Self::CONFLICT
     }
 
     pub fn is_capability_denied(&self) -> bool {
@@ -116,6 +146,12 @@ impl std::error::Error for Error {}
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
         Self::invalid(error.to_string())
+    }
+}
+
+impl From<services::ServiceError> for Error {
+    fn from(error: services::ServiceError) -> Self {
+        Self::new(error.code, error.message)
     }
 }
 
@@ -164,6 +200,10 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub principal: Principal,
+    /// Where the visitor reached the route (`/plugins/<id>/`, or the path it is mounted at).
+    pub mount: String,
+    /// Language of the page.
+    pub language: String,
 }
 
 impl Request {
@@ -181,6 +221,13 @@ impl Request {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Which drawing of a form or button was sent: new each time the host draws it, the same when
+    /// that drawing is sent again (a double click). It says nothing about the visitor, and they
+    /// cannot choose it. `None` for a request that came from no page of the site (a webhook).
+    pub fn drawn(&self) -> Option<&str> {
+        self.header("corlith-drawn")
     }
 
     /// Deserialize a JSON body.
@@ -233,6 +280,38 @@ impl Response {
         ))
     }
 
+    /// Send the visitor to another site after a `POST`: only to a host the plugin holds
+    /// `redirect:<host>` for.
+    pub fn redirect(location: impl Into<String>) -> Self {
+        Self {
+            status: 303,
+            headers: vec![("location".into(), location.into())],
+            body: Vec::new(),
+        }
+    }
+
+    /// A calendar the host writes as `text/calendar`.
+    pub fn calendar(calendar: &services::Calendar) -> Result<Self> {
+        calendar.check()?;
+        Self::typed(services::CALENDAR_REPLY, calendar)
+    }
+
+    /// A feed the host writes as RSS.
+    pub fn feed(feed: &services::Feed) -> Result<Self> {
+        feed.check()?;
+        Self::typed(services::FEED_REPLY, feed)
+    }
+
+    /// A file of the media library, sent as a download.
+    pub fn file(file: &services::FileReply) -> Result<Self> {
+        file.check()?;
+        Self::typed(services::FILE_REPLY, file)
+    }
+
+    fn typed<T: Serialize>(content_type: &str, value: &T) -> Result<Self> {
+        Ok(Self::new(200, content_type, serde_json::to_vec(value)?))
+    }
+
     pub fn text(body: impl Into<String>) -> Self {
         Self::new(200, "text/plain; charset=utf-8", body.into())
     }
@@ -269,6 +348,32 @@ pub trait Plugin: Default {
         let _ = request;
         Ok(Response::not_found())
     }
+
+    /// Do one of the manifest's `[[actions]]`, for another package or the host: `from` says
+    /// who asks. The answer has the shape the manifest declares.
+    fn on_action(&self, name: &str, from: packages::CallFrom, payload: Value) -> Result<Value> {
+        let _ = (from, payload);
+        Err(Error::new(
+            Error::NOT_FOUND,
+            format!("no action is called `{name}`"),
+        ))
+    }
+
+    /// Answer `filter` of the package `owner`, as `[[filter_handlers]]` declares.
+    fn on_filter(&self, owner: &str, filter: &str, payload: Value) -> Result<Value> {
+        let _ = payload;
+        Err(Error::new(
+            Error::NOT_FOUND,
+            format!("`{owner}.{filter}` is not answered"),
+        ))
+    }
+
+    /// Handle a job queued with [`jobs::enqueue`] or a schedule of the manifest. After an
+    /// error it is tried again, so doing it twice must do no harm.
+    fn on_job(&self, name: &str, payload: Value) -> Result<()> {
+        let _ = payload;
+        Err(Error::plugin(format!("no job is called `{name}`")))
+    }
 }
 
 /// Export a [`Plugin`] implementation as the component's entry points.
@@ -297,6 +402,24 @@ macro_rules! register_plugin {
             > {
                 $crate::__private::handle_request::<$plugin>(request)
             }
+
+            fn handle_job(
+                name: ::std::string::String,
+                payload: ::std::string::String,
+            ) -> ::std::result::Result<(), $crate::bindings::corlith::plugin::types::PluginError>
+            {
+                $crate::__private::handle_job::<$plugin>(&name, &payload)
+            }
+
+            fn handle_action(
+                name: ::std::string::String,
+                call: ::std::string::String,
+            ) -> ::std::result::Result<
+                ::std::string::String,
+                $crate::bindings::corlith::plugin::types::PluginError,
+            > {
+                $crate::__private::handle_action::<$plugin>(&name, &call)
+            }
         }
 
         $crate::bindings::__export_corlith_plugin!(
@@ -318,6 +441,27 @@ pub mod __private {
         Ok(serde_json::to_string(&result).map_err(Error::from)?)
     }
 
+    pub fn handle_job<P: Plugin>(
+        name: &str,
+        payload: &str,
+    ) -> std::result::Result<(), wit::PluginError> {
+        let payload: Value = serde_json::from_str(payload).map_err(Error::from)?;
+        Ok(P::default().on_job(name, payload)?)
+    }
+
+    pub fn handle_action<P: Plugin>(
+        name: &str,
+        call: &str,
+    ) -> std::result::Result<String, wit::PluginError> {
+        let call: packages::ActionCall = serde_json::from_str(call).map_err(Error::from)?;
+        let plugin = P::default();
+        let answer = match call.from {
+            packages::CallFrom::Filter { id } => plugin.on_filter(&id, name, call.payload)?,
+            from => plugin.on_action(name, from, call.payload)?,
+        };
+        Ok(serde_json::to_string(&answer).map_err(Error::from)?)
+    }
+
     pub fn handle_request<P: Plugin>(
         request: wit::Request,
     ) -> std::result::Result<wit::Response, wit::PluginError> {
@@ -335,6 +479,8 @@ pub mod __private {
             headers: request.headers,
             body: request.body,
             principal,
+            mount: request.mount,
+            language: request.language,
         })?;
         Ok(wit::Response {
             status: response.status,
@@ -434,6 +580,321 @@ pub mod entity {
     }
 }
 
+/// Content with everything interface 0.3 can do with it: in the package's own name, or, with
+/// `as_visitor`, in that of the person whose request it answers.
+pub mod items {
+    use super::*;
+    pub use crate::content::{
+        FieldCondition, FormattedValue, ItemOptions, ItemOrder, ItemPage, ItemQuery, ItemRef,
+        ItemSave, Order, PageSnapshot, PreviewLink, TimeRange, Translation,
+    };
+    use crate::services::{MediaItem, NewMedia};
+
+    /// `entity:read:<type>`, or `content:visible` for published content and terms as whoever
+    /// asks may see them (an anonymous visitor in a job, a hook or a kept piece).
+    pub fn get(entity_type: &str, id: &str, options: &ItemOptions) -> Result<Option<Value>> {
+        raw_content::content_get(entity_type, id, &to_json(options)?)?
+            .map(from_json)
+            .transpose()
+    }
+
+    /// `entity:read:<type>`, or `content:visible` as in [`get`].
+    pub fn query(entity_type: &str, query: &ItemQuery) -> Result<ItemPage> {
+        from_json(raw_content::content_query(entity_type, &to_json(query)?)?)
+    }
+
+    /// `entity:write:<type>`, and `content:dates` for a date.
+    pub fn save(entity_type: &str, item: &ItemSave) -> Result<Value> {
+        from_json(raw_content::content_save(entity_type, &to_json(item)?)?)
+    }
+
+    /// `entity:write:<type>`.
+    pub fn delete(entity_type: &str, id: &str, options: &ItemOptions) -> Result<()> {
+        Ok(raw_content::content_delete(
+            entity_type,
+            id,
+            &to_json(options)?,
+        )?)
+    }
+
+    /// `entity:write:<type>`, and `translations:publish` to publish it at once.
+    pub fn translate(entity_type: &str, id: &str, translation: &Translation) -> Result<Value> {
+        let translation = to_json(translation)?;
+        from_json(raw_content::translation_save(
+            entity_type,
+            id,
+            &translation,
+        )?)
+    }
+
+    /// `entity:write:<type>`.
+    pub fn set_order(entity_type: &str, order: &Order) -> Result<()> {
+        Ok(raw_content::order_set(entity_type, &to_json(order)?)?)
+    }
+
+    /// `content:preview`; `until` is `YYYY-MM-DDTHH:MM:SSZ`, at most 90 days from now.
+    pub fn preview(entity_type: &str, id: &str, until: &str) -> Result<PreviewLink> {
+        from_json(raw_content::preview_link(entity_type, id, until)?)
+    }
+
+    /// Whether there was such a link.
+    pub fn withdraw_preview(link: &str) -> Result<bool> {
+        Ok(raw_content::preview_withdraw(link)?)
+    }
+
+    /// The items the visitor of this request may view. Ask before showing anything about an
+    /// item: a comment, a review, a related post.
+    pub fn viewable(items: Vec<ItemRef>) -> Result<Vec<ItemRef>> {
+        if items.is_empty() {
+            return Ok(items);
+        }
+        let may: Vec<bool> = from_json(raw_content::can_view(&to_json(&items)?)?)?;
+        let answered = items.into_iter().zip(may);
+        Ok(answered
+            .filter_map(|(item, may)| may.then_some(item))
+            .collect())
+    }
+
+    /// The items `account` may view, from a job: ask before a mail tells it of one
+    /// (`accounts:ask`, and `entity:read:<type>` or `content:visible` for the items). The account
+    /// is one the package already knows. A deleted item is one nobody may view any more.
+    pub fn viewable_by(account: &str, items: Vec<ItemRef>) -> Result<Vec<ItemRef>> {
+        seen_by(account, items, false)
+    }
+
+    /// [`viewable_by`], for what is said about their latest version, published or not: a draft, a
+    /// change that waits for review (`entity:read:<type>`).
+    pub fn latest_viewable_by(account: &str, items: Vec<ItemRef>) -> Result<Vec<ItemRef>> {
+        seen_by(account, items, true)
+    }
+
+    fn seen_by(account: &str, items: Vec<ItemRef>, latest: bool) -> Result<Vec<ItemRef>> {
+        if items.is_empty() {
+            return Ok(items);
+        }
+        let may = raw_content::account_sees(account, &to_json(&items)?, latest)?;
+        let may: Vec<bool> = from_json(may)?;
+        let answered = items.into_iter().zip(may);
+        Ok(answered
+            .filter_map(|(item, may)| may.then_some(item))
+            .collect())
+    }
+
+    /// `media:write`: add a file in the name of the person whose request this is.
+    pub fn save_media_as_visitor(file: &NewMedia, bytes: &[u8]) -> Result<MediaItem> {
+        from_json(raw_content::visitor_media_save(&to_json(file)?, bytes)?)
+    }
+
+    /// `page:inspect`, from a job.
+    pub fn page_snapshot(entity_type: &str, id: &str) -> Result<PageSnapshot> {
+        from_json(raw_content::page_snapshot(entity_type, id)?)
+    }
+}
+
+/// Files visitors sent with a form (`uploads`). The value of a `file` input is an upload's id;
+/// one that was not sent to this package does not exist for it.
+pub mod uploads {
+    use super::*;
+    use crate::services::{MediaItem, NewMedia};
+    pub use crate::visitors::{MAX_UPLOAD_PART, Upload};
+
+    /// The name is the visitor's: show it, never trust it.
+    pub fn info(id: &str) -> Result<Upload> {
+        from_json(raw_visitors::upload_info(id)?)
+    }
+
+    /// At most [`MAX_UPLOAD_PART`] bytes from `offset`; empty after the end.
+    pub fn read(id: &str, offset: u64, length: u32) -> Result<Vec<u8>> {
+        Ok(raw_visitors::upload_read(id, offset, length)?)
+    }
+
+    /// Otherwise it is deleted after 24 hours.
+    pub fn keep(id: &str) -> Result<()> {
+        Ok(raw_visitors::upload_keep(id)?)
+    }
+
+    /// Whether there was one.
+    pub fn delete(id: &str) -> Result<bool> {
+        Ok(raw_visitors::upload_delete(id)?)
+    }
+
+    /// Move it into the media library (`media:write`).
+    pub fn promote(id: &str, file: &NewMedia) -> Result<MediaItem> {
+        from_json(raw_visitors::upload_promote(id, &to_json(file)?)?)
+    }
+}
+
+/// The visitor whose request this is. Outside of one (a hook, a job) every function here is
+/// refused.
+pub mod visitor {
+    use super::*;
+    pub use crate::visitors::{
+        Card, CardFilter, CardPage, ClientSignals, Consent, ConsentCategory, Contact,
+    };
+
+    /// `client:signals`.
+    pub fn signals() -> Result<ClientSignals> {
+        from_json(raw_visitors::client_signals()?)
+    }
+
+    /// Whether their address is in the list an administrator typed into this setting (`client:signals`).
+    pub fn is_listed(setting: &str) -> Result<bool> {
+        Ok(raw_visitors::client_listed(setting)?)
+    }
+
+    /// `client:address`. Personal data: keep it only as long as it is needed.
+    pub fn address() -> Result<String> {
+        Ok(raw_visitors::client_address()?)
+    }
+
+    /// `visitor:contact`; `None` when nobody is signed in.
+    pub fn contact() -> Result<Option<Contact>> {
+        raw_visitors::visitor_contact()?.map(from_json).transpose()
+    }
+
+    /// The name of `account`, if the visitor of this request may see the site's accounts
+    /// (`accounts:ask`).
+    pub fn account_name(account: &str) -> Result<Option<String>> {
+        Ok(raw_visitors::account_name(account, None)?)
+    }
+
+    /// The name of `account` for a mail to the account `reader`, from a job: `None` unless that
+    /// reader may see the site's accounts (`accounts:ask`).
+    pub fn account_name_for(account: &str, reader: &str) -> Result<Option<String>> {
+        Ok(raw_visitors::account_name(account, Some(reader))?)
+    }
+
+    /// The id of this browser for this package, if it has one (`visitor:guest`).
+    pub fn guest() -> Result<Option<String>> {
+        Ok(raw_visitors::guest_id(false)?)
+    }
+
+    /// [`guest`], made if there is none. Refused while answering a `GET`.
+    pub fn guest_or_new() -> Result<String> {
+        raw_visitors::guest_id(true)?.ok_or_else(|| Error::new("unavailable", "no guest id"))
+    }
+
+    /// Remember that this browser took part (`visitor:returning`). Refused while answering a `GET`.
+    pub fn remember(key: &str, days: u32) -> Result<()> {
+        Ok(raw_visitors::remember(key, days)?)
+    }
+
+    /// `visitor:returning`.
+    pub fn is_remembered(key: &str) -> Result<bool> {
+        Ok(raw_visitors::remembered(key)?)
+    }
+
+    /// What they agreed to; `None` until they chose.
+    pub fn consent() -> Result<Consent> {
+        from_json(raw_visitors::consent_get()?)
+    }
+
+    /// Keep what they just chose (`consent`). Refused while answering a `GET`.
+    pub fn set_consent(choices: &Consent) -> Result<()> {
+        Ok(raw_visitors::consent_set(&to_json(choices)?)?)
+    }
+
+    /// The people this visitor may see (`cards:visible`).
+    pub fn cards(filter: &CardFilter) -> Result<CardPage> {
+        from_json(raw_visitors::cards_visible(&to_json(filter)?)?)
+    }
+}
+
+/// Accounts of the site at other services (`connections`), which the manifest names in
+/// `[[connections]]`. The host holds the tokens and adds them to each request.
+pub mod connection {
+    use super::*;
+    pub use crate::outside::ConnectionState;
+
+    pub fn state(name: &str) -> Result<ConnectionState> {
+        from_json(raw_outside::connection_state(name)?)
+    }
+
+    /// To one of the connection's `hosts`. An `authorization` header of your own is refused.
+    pub fn fetch(name: &str, request: &http::Request) -> Result<http::Response> {
+        Ok(raw_outside::connection_fetch(name, request)?)
+    }
+}
+
+/// What the core found out about the links in published content (`links:results`).
+pub mod links {
+    use super::*;
+    pub use crate::outside::{FoundLink, LinkPage, LinkQuery};
+
+    pub fn query(query: &LinkQuery) -> Result<LinkPage> {
+        from_json(raw_outside::links_query(&to_json(query)?)?)
+    }
+
+    /// Ask for the links of an item to be tried again.
+    pub fn recheck(entity_type: &str, id: &str) -> Result<()> {
+        Ok(raw_outside::links_recheck(entity_type, id)?)
+    }
+}
+
+/// Private files for one person (`files:grant`, `media:read`).
+pub mod files {
+    use super::*;
+    pub use crate::visitors::{FileGrant, FileLink, Holder};
+
+    pub fn grant(grant: &FileGrant) -> Result<FileLink> {
+        from_json(raw_visitors::file_grant(&to_json(grant)?)?)
+    }
+
+    /// Whether there was such a grant.
+    pub fn revoke(id: &str) -> Result<bool> {
+        Ok(raw_visitors::file_revoke(id)?)
+    }
+}
+
+/// What the events of 0.3 bring to `Plugin::on_hook`: `serde_json::from_value` of the payload
+/// as a [`Batch`](events::Batch).
+pub mod events {
+    pub use crate::outside::{MailOutcome, MailResult};
+    pub use crate::visitors::{
+        AccountEvent, Batch, FileServed, Interaction, LinkFollowed, PageMeasured, PageMissing,
+        PieceInteracted, SearchChosen, SearchPerformed,
+    };
+}
+
+/// What every package may know of the site, and what one may be allowed to change for every
+/// visitor: from an administration route that is not a `GET`, or a job.
+pub mod site {
+    use super::*;
+    pub use crate::content::SiteInfo;
+    pub use crate::visitors::{
+        GateAnswer, GateRule, GateScope, GateStatus, PatternKind, RedirectRule, ShortLink,
+    };
+
+    /// Put `rules` in place of the package's own (`site:gate`).
+    pub fn set_gate(rules: &[GateRule]) -> Result<()> {
+        Ok(raw_visitors::gate_set(&to_json(&rules)?)?)
+    }
+
+    /// Put `rules` in place of those set before (`redirects:rules`).
+    pub fn set_redirects(rules: &[RedirectRule]) -> Result<()> {
+        Ok(raw_visitors::redirect_rules_set(&to_json(&rules)?)?)
+    }
+
+    /// `links:short`, only from an administration route.
+    pub fn set_short_link(link: &ShortLink) -> Result<()> {
+        Ok(raw_visitors::short_link_set(&to_json(link)?)?)
+    }
+
+    /// Whether there was one.
+    pub fn remove_short_link(path: &str) -> Result<bool> {
+        Ok(raw_visitors::short_link_remove(path)?)
+    }
+
+    /// `site:files`; empty text takes the file away.
+    pub fn set_file(name: &str, text: &str) -> Result<()> {
+        Ok(raw_visitors::site_file_set(name, text)?)
+    }
+
+    pub fn info() -> Result<SiteInfo> {
+        from_json(raw_content::site_info()?)
+    }
+}
+
 /// The plugin's own configuration (`config:read` capability).
 pub mod config {
     use super::*;
@@ -455,6 +916,12 @@ pub mod http {
         Ok(raw::http_fetch(request)?)
     }
 
+    /// To the host an administrator typed into this setting of type `host`
+    /// (`http:fetch:configured`).
+    pub fn fetch_configured(setting: &str, request: &Request) -> Result<Response> {
+        Ok(raw_outside::configured_fetch(setting, request)?)
+    }
+
     pub fn get(url: &str) -> Result<Response> {
         fetch(&Request {
             method: "GET".into(),
@@ -462,6 +929,267 @@ pub mod http {
             headers: Vec::new(),
             body: Vec::new(),
         })
+    }
+}
+
+fn from_json<T: DeserializeOwned>(json: String) -> Result<T> {
+    Ok(serde_json::from_str(&json)?)
+}
+
+fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    Ok(serde_json::to_string(value)?)
+}
+
+/// The plugin's own records (`records` capability), in the collections its manifest
+/// declares.
+pub mod store {
+    use super::*;
+    use crate::records::{Aggregate, Group, Groups, Increment, Page, Query, Stored};
+    pub use crate::records::{Change, Changed};
+
+    /// A stored record, read as `T`.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Versioned<T> {
+        pub value: T,
+        /// For [`replace`].
+        pub version: u64,
+    }
+
+    /// Store `value` whatever is there now; returns its version.
+    pub fn put<T: Serialize + ?Sized>(collection: &str, id: &str, value: &T) -> Result<u64> {
+        Ok(raw::records_put(collection, id, &to_json(value)?, None)?)
+    }
+
+    /// Store a new record; a `conflict` if there is one.
+    pub fn create<T: Serialize + ?Sized>(collection: &str, id: &str, value: &T) -> Result<u64> {
+        replace(collection, id, value, crate::records::ABSENT)
+    }
+
+    /// Store `value` only if the record still has version `expected`, else a `conflict`.
+    pub fn replace<T: Serialize + ?Sized>(
+        collection: &str,
+        id: &str,
+        value: &T,
+        expected: u64,
+    ) -> Result<u64> {
+        let value = to_json(value)?;
+        Ok(raw::records_put(collection, id, &value, Some(expected))?)
+    }
+
+    pub fn get<T: DeserializeOwned>(collection: &str, id: &str) -> Result<Option<Versioned<T>>> {
+        let Some(json) = raw::records_get(collection, id)? else {
+            return Ok(None);
+        };
+        let stored: Stored = from_json(json)?;
+        Ok(Some(Versioned {
+            value: serde_json::from_value(stored.value)?,
+            version: stored.version,
+        }))
+    }
+
+    /// Whether it existed.
+    pub fn delete(collection: &str, id: &str) -> Result<bool> {
+        Ok(raw::records_delete(collection, id, None)?)
+    }
+
+    pub fn query(collection: &str, query: &Query) -> Result<Page> {
+        from_json(raw::records_query(collection, &to_json(query)?)?)
+    }
+
+    pub fn aggregate(collection: &str, aggregate: &Aggregate) -> Result<Groups> {
+        from_json(raw::records_aggregate(collection, &to_json(aggregate)?)?)
+    }
+
+    /// How many records match `aggregate`'s conditions: its `count` measure over all of them.
+    pub fn count(collection: &str, query: &Query) -> Result<u64> {
+        let count = Aggregate {
+            filter: query.filter.clone(),
+            ..Aggregate::count()
+        };
+        let groups: Vec<Group> = aggregate(collection, &count)?.groups;
+        Ok(groups
+            .first()
+            .and_then(|group| group.values.get("count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0))
+    }
+
+    /// Make up to 50 changes, all of them or none; what each did, in the same order.
+    pub fn batch(changes: &[Change]) -> Result<Vec<Changed>> {
+        from_json(raw::records_batch(&to_json(changes)?)?)
+    }
+
+    /// Change one integer atomically; returns its new value. Leaving the bounds is a
+    /// `conflict` and changes nothing.
+    pub fn increment(collection: &str, id: &str, change: &Increment) -> Result<i64> {
+        Ok(raw::records_increment(collection, id, &to_json(change)?)?)
+    }
+}
+
+/// Other packages: asking them (`package:call:<id>` capability), and letting them change this
+/// one's values (`[[filters]]`).
+pub mod package {
+    use super::*;
+    pub use crate::packages::{CallFrom, FilterHandler};
+
+    /// Ask package `id` for one of its actions.
+    pub fn call<I: Serialize + ?Sized, O: DeserializeOwned>(
+        id: &str,
+        action: &str,
+        payload: &I,
+    ) -> Result<O> {
+        from_json(raw_packages::package_call(id, action, &to_json(payload)?)?)
+    }
+
+    pub fn handlers(filter: &str) -> Result<Vec<FilterHandler>> {
+        from_json(raw_packages::filter_handlers(filter)?)
+    }
+
+    /// Give `value` to every package that answers `filter`, in order, each seeing what the
+    /// ones before it made of it. `accept` is given the value and the answer: what it returns
+    /// is the next value, `None` drops the answer. So does a package that fails.
+    pub fn filter<T: Serialize, O: DeserializeOwned>(
+        filter: &str,
+        mut value: T,
+        accept: impl Fn(&T, O) -> Option<T>,
+    ) -> Result<T> {
+        for handler in handlers(filter)? {
+            let payload = to_json(&value)?;
+            let answer = raw_packages::filter_call(filter, &handler.package, &payload)
+                .map_err(Error::from)
+                .and_then(from_json);
+            match answer {
+                Ok(answer) => {
+                    if let Some(next) = accept(&value, answer) {
+                        value = next;
+                    }
+                }
+                Err(error) => log::warn(format!(
+                    "`{}` did not answer `{filter}`: {error}",
+                    handler.package
+                )),
+            }
+        }
+        Ok(value)
+    }
+}
+
+/// Mail from the site's own address (`mail:send` capability).
+pub mod mail {
+    use super::*;
+    pub use crate::outside::{Attachment, Delivery, Recipient};
+
+    /// A message to an address, an account or a role, with copies and files. Returns its id,
+    /// which the event `mail.result` names.
+    pub fn deliver(delivery: &Delivery) -> Result<String> {
+        Ok(raw_outside::mail_deliver(&to_json(delivery)?)?)
+    }
+
+    /// The addresses a delivery may name as its `sender`, the site's own first. Offer them in a
+    /// choice, and ask again before sending: an administrator may have taken one back.
+    pub fn senders() -> Result<Vec<String>> {
+        from_json(raw_outside::mail_senders()?)
+    }
+
+    pub use crate::services::{Mail, MailBlock};
+
+    pub fn send(mail: &Mail) -> Result<String> {
+        Ok(raw::mail_send(&to_json(mail)?)?)
+    }
+}
+
+/// Work done later (`jobs` capability): the host calls [`Plugin::on_job`].
+pub mod jobs {
+    use super::*;
+    pub use crate::services::JobOptions;
+
+    pub fn enqueue<T: Serialize + ?Sized>(
+        name: &str,
+        payload: &T,
+        options: &JobOptions,
+    ) -> Result<String> {
+        Ok(raw::job_enqueue(
+            name,
+            &to_json(payload)?,
+            &to_json(options)?,
+        )?)
+    }
+
+    /// Drop the waiting job with this key; whether there was one.
+    pub fn cancel(key: &str) -> Result<bool> {
+        Ok(raw::job_cancel(key)?)
+    }
+}
+
+/// The media library (`media:read` and `media:write` capabilities).
+pub mod media {
+    use super::*;
+
+    /// Fetch a picture from a host the package may fetch from into the library
+    /// (`media:write`), so no visitor's browser asks the other site for it.
+    pub fn import(
+        url: &str,
+        file: &crate::services::NewMedia,
+    ) -> Result<crate::services::MediaItem> {
+        from_json(raw_outside::media_import(url, &to_json(file)?)?)
+    }
+
+    /// The bytes of a picture, at most `width` (16 to 2,048) pixels wide and 1 MiB large.
+    pub fn read(id: &str, width: u32) -> Result<Vec<u8>> {
+        Ok(raw_outside::media_read(id, width)?)
+    }
+
+    pub use crate::services::{MediaItem, MediaKind, MediaPage, MediaPatch, MediaQuery, NewMedia};
+
+    pub fn get(id: &str) -> Result<Option<MediaItem>> {
+        raw::media_get(id)?.map(from_json).transpose()
+    }
+
+    pub fn query(query: &MediaQuery) -> Result<MediaPage> {
+        from_json(raw::media_query(&to_json(query)?)?)
+    }
+
+    pub fn save(file: &NewMedia, bytes: &[u8]) -> Result<MediaItem> {
+        from_json(raw::media_save(&to_json(file)?, bytes)?)
+    }
+
+    pub fn update(id: &str, patch: &MediaPatch) -> Result<MediaItem> {
+        from_json(raw::media_update(id, &to_json(patch)?)?)
+    }
+}
+
+/// Address, title, description and redirects of content (`content:meta` capability).
+pub mod meta {
+    use super::*;
+    pub use crate::services::{Meta, MetaPatch};
+
+    pub fn get(entity_type: &str, id: &str) -> Result<Option<Meta>> {
+        raw::meta_get(entity_type, id)?.map(from_json).transpose()
+    }
+
+    pub fn set(entity_type: &str, id: &str, patch: &MetaPatch) -> Result<Meta> {
+        from_json(raw::meta_set(entity_type, id, &to_json(patch)?)?)
+    }
+}
+
+/// Signing in through another service (`accounts:sign_in`) and roles that run out
+/// (`accounts:roles`).
+pub mod accounts {
+    use super::*;
+    pub use crate::services::{AccountLink, AccountLinked};
+
+    pub fn link(step: &AccountLink) -> Result<AccountLinked> {
+        from_json(raw::account_link(&to_json(step)?)?)
+    }
+
+    /// Give `account` a role until `until` (`YYYY-MM-DDTHH:MM:SSZ`).
+    pub fn grant(account: &str, role: &str, until: &str) -> Result<()> {
+        Ok(raw::account_grant(account, role, until)?)
+    }
+
+    /// Whether the plugin had given it.
+    pub fn revoke(account: &str, role: &str) -> Result<bool> {
+        Ok(raw::account_revoke(account, role)?)
     }
 }
 
@@ -499,3 +1227,6 @@ fn percent_decode(input: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+
+#[cfg(test)]
+mod tests;

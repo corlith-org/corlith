@@ -69,3 +69,6 @@ ui-link-unknown = Utilisez une adresse web (https://…), une adresse e-mail (ma
 ## JSON typed into a text area.
 ui-json-object = Doit être un objet JSON.
 ui-json-invalid = JSON invalide : { $reason }
+
+## A time less than a minute ago.
+ui-time-just-now = à l’instant

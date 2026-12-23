@@ -214,6 +214,8 @@ fn site_problems(format: &TextFormat, settings: &TextSettings) -> Option<Text> {
 pub(crate) enum AuthorKind {
     Principal(Box<Principal>),
     Site,
+    /// A package, whose text is in this format and no other (none: it writes no text).
+    Package(Option<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +256,21 @@ pub async fn as_site<F: Future>(work: F) -> F::Output {
         .await
 }
 
+/// Run the entity operation `work` as a package whose formatted text is in `format`, which an
+/// administrator chose for it. It is the author of nothing else: files and compositions are
+/// judged as for a save without one.
+pub(crate) async fn as_package<F: Future>(format: Option<&str>, work: F) -> F::Output {
+    AUTHOR
+        .scope(
+            Author {
+                kind: AuthorKind::Package(format.map(str::to_owned)),
+                depth: hook_depth(),
+            },
+            work,
+        )
+        .await
+}
+
 /// The author of the operation being validated, if it is the one the author started.
 pub(crate) fn current_author() -> Option<AuthorKind> {
     AUTHOR
@@ -268,7 +285,7 @@ pub(crate) fn acting_account() -> Option<uuid::Uuid> {
     AUTHOR
         .try_with(|author| match &author.kind {
             AuthorKind::Principal(principal) => principal.user_id(),
-            AuthorKind::Site => None,
+            AuthorKind::Site | AuthorKind::Package(_) => None,
         })
         .ok()
         .flatten()
@@ -288,6 +305,7 @@ pub(crate) fn may_use(author: &AuthorKind, format: &TextFormat) -> bool {
     match author {
         AuthorKind::Site => true,
         AuthorKind::Principal(principal) => principal.can(&format.permission_name()),
+        AuthorKind::Package(chosen) => chosen.as_deref() == Some(format.name.as_str()),
     }
 }
 

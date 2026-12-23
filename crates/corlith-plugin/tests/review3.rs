@@ -30,8 +30,8 @@ use serde_json::{Value, json};
 // Shared helpers.
 // ---------------------------------------------------------------------------------------
 
-/// A host whose `kv_set` takes `cost` of injected time: a plugin that records what it saw
-/// "takes" that long per call, with no wall-clock sleep.
+/// A host whose `log` takes `cost` of injected time, which is charged like the guest's own: a
+/// plugin that says what it does "takes" that long per call, with no wall-clock sleep.
 struct ClockedHost {
     inner: Arc<MemoryHost>,
     clock: Arc<ManualClock>,
@@ -43,6 +43,7 @@ struct ClockedHost {
 #[async_trait]
 impl Host for ClockedHost {
     async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
+        self.clock.advance(self.cost);
         self.inner.log(plugin, level, message).await;
     }
     async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
@@ -52,7 +53,6 @@ impl Host for ClockedHost {
         if !self.pause.is_zero() {
             tokio::time::sleep(self.pause).await;
         }
-        self.clock.advance(self.cost);
         self.inner.kv_set(plugin, key, value).await
     }
     async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
@@ -114,7 +114,7 @@ impl Host for ClockedHost {
 }
 
 /// A manager over the fixture's services whose admission control reads `clock`, and whose
-/// plugins' `kv_set` costs `cost` of that clock.
+/// plugins' `log` costs `cost` of that clock.
 async fn clocked_manager(
     fixture: &Fixture,
     clock: &Arc<ManualClock>,
@@ -143,6 +143,7 @@ async fn clocked_manager(
             limits: Some(limits),
             hook_policy: None,
             clock: Some(clock.clone()),
+            ..ManagerOptions::default()
         },
     )
     .await
@@ -164,7 +165,7 @@ fn spy(
         .collect::<Vec<_>>()
         .join(", ");
     let mut text = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [{list}]\n"
     );
     if !dependencies.is_empty() {
@@ -183,7 +184,7 @@ fn spy(
 
 const RESTRICT: &str = "entity.content.restrict_query";
 const ACCESS: &str = "entity.content.access";
-const WRITE: [&str; 3] = ["kv", "entity:read:content", "entity:write:content"];
+const WRITE: [&str; 4] = ["log", "kv", "entity:read:content", "entity:write:content"];
 const ACCOUNT: &str = "01900000-0000-7000-8000-000000000001";
 const ADMIN: &str = "01900000-0000-7000-8000-0000000000ad";
 
@@ -581,7 +582,7 @@ on_both_runtimes! {
         };
         let manager = Arc::new(clocked_manager(&fixture, &clock, Duration::from_millis(100), Duration::from_millis(20), limits).await);
         fixture
-            .install_enabled(&manager, &spy("hostile", "1.0.0", &["kv"], &["hostile.work"], &[]), wasm("hostile"), &["kv"])
+            .install_enabled(&manager, &spy("hostile", "1.0.0", &["log", "kv"], &["hostile.work"], &[]), wasm("hostile"), &["log", "kv"])
             .await;
         let mut calls = Vec::new();
         for n in 0..20 {

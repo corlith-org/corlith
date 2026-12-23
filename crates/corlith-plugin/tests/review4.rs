@@ -33,13 +33,13 @@ use serde_json::{Value, json};
 
 const RESTRICT: &str = "entity.content.restrict_query";
 const ACCESS: &str = "entity.content.access";
-const WRITE: [&str; 3] = ["kv", "entity:read:content", "entity:write:content"];
+const WRITE: [&str; 4] = ["log", "kv", "entity:read:content", "entity:write:content"];
 const READ_ONLY: [&str; 2] = ["kv", "entity:read:content"];
 
 /// A manifest running `component`'s behaviour under `id` with capabilities and hooks
-/// (`api` 0.2 unless the legacy component is meant).
+/// (`api` 0.3 unless the legacy component is meant).
 fn spy(id: &str, version: &str, capabilities: &[&str], hooks: &[&str]) -> String {
-    manifest_for(id, version, "0.2", capabilities, hooks, "")
+    manifest_for(id, version, "0.3", capabilities, hooks, "")
 }
 
 fn manifest_for(
@@ -318,7 +318,7 @@ on_both_runtimes! {
     async fn f1_dropping_security_critical_is_staged_and_the_gate_sees_it_critical() {
         let fixture = Fixture::new();
         let manager = manager_with_access(&fixture).await;
-        let declared = manifest_for("t", "1.0.0", "0.2", &["kv"], &["page.props"], "security_critical = true\n");
+        let declared = manifest_for("t", "1.0.0", "0.3", &["kv"], &["page.props"], "security_critical = true\n");
         install_enabled_by(&fixture, &manager, &declared, wasm("hostile"), &fixture.key, &["kv"]).await;
         let recording = Arc::new(Recording::default());
         let policy = InstallPolicy {
@@ -401,7 +401,7 @@ on_both_runtimes! {
 // F5: a failed call never yields a cached allow.
 // ---------------------------------------------------------------------------------------
 
-/// A host whose `kv_set` takes `cost` of injected time.
+/// A host whose `log` takes `cost` of injected time, charged like the guest's own.
 struct ClockedHost {
     inner: Arc<MemoryHost>,
     clock: Arc<ManualClock>,
@@ -411,13 +411,13 @@ struct ClockedHost {
 #[async_trait]
 impl Host for ClockedHost {
     async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
+        self.clock.advance(self.cost);
         self.inner.log(plugin, level, message).await;
     }
     async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         self.inner.kv_get(plugin, key).await
     }
     async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
-        self.clock.advance(self.cost);
         self.inner.kv_set(plugin, key, value).await
     }
     async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
@@ -504,6 +504,7 @@ async fn clocked_manager(
             limits: Some(limits),
             hook_policy: None,
             clock: Some(clock.clone()),
+            ..ManagerOptions::default()
         },
     )
     .await
@@ -654,6 +655,7 @@ async fn open_anchored(fixture: &Fixture, anchors: TrustAnchors) -> Result<Plugi
             limits: Some(test_limits()),
             hook_policy: Some(access_policy()),
             clock: None,
+            ..ManagerOptions::default()
         },
         anchors,
     )

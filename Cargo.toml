@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "xtask"]
 # Guest plugins target wasm32-wasip2 and are built separately (see `cargo xtask plugins`).
-exclude = ["examples", "plugins"]
+exclude = ["examples"]
 
 [workspace.package]
 version = "0.1.0"
@@ -62,6 +62,7 @@ hex = "0.4"
 idna = "1.1"
 # Unix open flags for reading content files without following links or waiting.
 libc = "0.2"
+http-body = "1"
 http-body-util = "0.1"
 # The route matcher axum uses; the kernel checks module routes with it before assembly.
 matchit = "0.8.4"
@@ -119,7 +120,11 @@ quick-xml = "0.41"
 cap = { version = "0.1.2", features = ["stats"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 croner = "5.0.2"
+# Empty components of each plugin interface version, for corlith-plugin's tests.
+wit-component = { version = "0.263", features = ["dummy-module"] }
+wit-parser = "0.263"
 chrono-tz = "0.10.4"
+iana-time-zone = "0.1"
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "hostname", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
 minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "serde"] }
 # The WHATWG HTML parser and serializer the text formats sanitise with (corlith-text).

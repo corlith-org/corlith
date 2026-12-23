@@ -21,7 +21,17 @@ async fn dashboard(db: Db) {
     article(ctx, "Two", false, None).await;
     let mut client = login(&app, "root").await;
     let page = page(&mut client, "/admin", "Admin/Dashboard").await;
-    assert_props(&page, &["stats", "recent", "warnings"]);
+    assert_props(
+        &page,
+        &[
+            "stats",
+            "recent",
+            "warnings",
+            "time_zone_settings",
+            "cards",
+            "plugin_news",
+        ],
+    );
     assert_eq!(page.props["warnings"], json!([]));
     assert_eq!(
         page.props["stats"],
@@ -44,6 +54,7 @@ async fn configuration(db: Db) {
         &page,
         &[
             "site_settings",
+            "time_zone",
             "export_available",
             "import_preview",
             "max_archive_bytes",
@@ -131,7 +142,7 @@ async fn site_pages_and_front_page_subtype(db: Db) {
     assert_props(
         &entity,
         &[
-            "subtype", "entity", "layout", "media", "display", "markup", "urls",
+            "subtype", "entity", "layout", "media", "display", "byline", "markup", "urls",
         ],
     );
     assert_keys(&entity.props["subtype"], &SUBTYPE_KEYS);

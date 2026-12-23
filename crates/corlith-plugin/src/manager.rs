@@ -74,20 +74,24 @@ use tokio::io::AsyncReadExt;
 use crate::admission::{AdmissionStats, Clock, PrincipalClass, SiteAdmission};
 use crate::assets::{self, PluginAsset};
 use crate::bindings::corlith::plugin::types as wit;
-use crate::capability::Capability;
+use crate::capability::{Capability, Weight};
 use crate::config::{self, SchemaHost};
+use crate::declared::PieceCache;
 use crate::deps;
 use crate::hook_policy::{Classification, HookPolicy, HookReview, RestrictionHook};
 use crate::host::Host;
+use crate::host_services::Callee;
 use crate::invoker::{ActivePlugin, HoldStub, Invoker, Probation, Slot, SlotHook, hold_provider};
 use crate::limits::{ArchiveLimits, Limits};
 use crate::manifest::{Manifest, Method, PermissionSpec, Route, provider_for};
 use crate::package::{ASSETS_DIR, COMPONENT_FILE, MANIFEST_FILE, Package, Verification};
+use crate::packages::{CallFrom, FilterHandler};
 pub use crate::response::PluginResponse;
-use crate::response::harden_response;
+use crate::response::{WebhookReply, harden_response, harden_webhook};
 use crate::restriction;
 use crate::runtime::{CachedArtifact, CallContext, CompiledPlugin, Runtime};
 use crate::sbom::Sbom;
+use crate::scope::{NestedCall, Origin, RequestScope};
 pub use crate::state::PluginStatus;
 use crate::state::{
     Exemption, LedgerEntry, PinReason, PluginRecord, PluginState, PluginStateStore,
@@ -100,6 +104,9 @@ const UNVOUCHED: &str = "the publisher ledger is missing although this plugin's 
 
 /// Why a release needs review as a publisher change when the publisher ledger was damaged
 /// (eighth review Y12).
+const KEY_GONE: &str = "the publisher ledger is signed with a key that is not configured any \
+     more, so nothing checks its entries; put the key back";
+
 const STALE_PIN: &str = "the publisher ledger was tampered with, so the publisher key pinned for \
      this plugin may be stale (a later pin, such as a key rotation, may have been removed): its \
      signer is treated as a new publisher and needs an administrator's approval";
@@ -109,6 +116,11 @@ const STALE_PIN: &str = "the publisher ledger was tampered with, so the publishe
 pub const LEDGER_ADOPTION_PENDING: &str = "the publisher ledger was written before its ledger key \
      was configured and waits for the key to be adopted; until then nothing it records is \
      trusted, so this plugin is held";
+
+/// Why a plugin does not start while the key its publisher ledger was written with is missing
+/// ([`PluginManager::ledger_key_missing`]).
+pub const LEDGER_KEY_MISSING: &str = "the publisher ledger was written with a ledger key that is \
+     missing now; until it is back nothing the ledger records can be checked, so this plugin is held";
 
 /// Why a change that records publisher facts is refused while the ledger waits for its key to
 /// be adopted (seventh review X13): an entry authenticated under the key before the adoption
@@ -548,7 +560,7 @@ impl InstallPolicy {
     pub fn from_settings(settings: &PluginSettings) -> Self {
         Self {
             allow_unsigned: settings.allow_unsigned,
-            trusted_keys: settings.trusted_keys.clone(),
+            trusted_keys: settings.all_trusted_keys(),
             revoked_keys: Vec::new(),
             gate: None,
             release_age: None,
@@ -638,6 +650,17 @@ impl InstallPolicy {
     }
 }
 
+/// Where the administration's menu leads for a running plugin ([`PluginManager::main_pages`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainPage {
+    pub plugin: Identifier,
+    /// The package's own word for it.
+    pub label: String,
+    pub href: String,
+    /// What opening it takes.
+    pub permission: String,
+}
+
 /// An installed plugin as shown to administrators.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InstalledPlugin {
@@ -705,6 +728,8 @@ pub struct CandidateSummary {
 pub struct PluginReview {
     pub id: Identifier,
     pub name: String,
+    pub description: String,
+    pub author: String,
     pub version: semver::Version,
     /// SHA-256 of the manifest (shown for reference; consent names
     /// [`consent_sha256`](Self::consent_sha256)).
@@ -718,6 +743,12 @@ pub struct PluginReview {
     /// capabilities), or why it is refused.
     pub hooks: Vec<HookReview>,
     pub routes: Vec<Route>,
+    /// What else it declares, one sentence each: records and personal data it keeps, jobs,
+    /// addresses open to everyone, webhooks, pieces, secrets
+    /// ([`Manifest::declarations`]).
+    pub declarations: Vec<Text>,
+    /// The kinds of records it keeps, and how many of them may be about people.
+    pub records: (usize, usize),
     pub permissions: Vec<PermissionSpec>,
     pub deprecations: Vec<String>,
     /// Why it needs review.
@@ -746,6 +777,8 @@ pub struct CapabilityReview {
     pub capability: Capability,
     pub description: Text,
     pub sensitive: bool,
+    /// The group of the consent screen it stands in.
+    pub weight: Weight,
 }
 
 /// The files of a running theme package (see [`PluginManager::theme_files`]).
@@ -793,6 +826,28 @@ pub struct PluginRequest {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub principal: PluginPrincipal,
+    /// The site path the visitor reached the route at, if it is mounted at one.
+    pub mount: Option<String>,
+    /// Language of the page (empty: `en`).
+    pub language: String,
+    /// Which drawing of a form or button was sent, once the host opened its ticket
+    /// ([`DRAWN_HEADER`]).
+    pub drawn: Option<String>,
+}
+
+/// The header that tells a plugin which drawing of a form or button was sent
+/// ([`PluginRequest::drawn`]). The host's own: what a browser sends under this name is dropped.
+pub const DRAWN_HEADER: &str = "corlith-drawn";
+
+/// The visitor behind `request` (whether the route is an administration one is known once it
+/// is found).
+fn scope_of(request: &PluginRequest, handle: Option<String>) -> RequestScope {
+    RequestScope {
+        account: request.principal.user_id.clone(),
+        admin: false,
+        changes: request.method != Method::Get.as_str(),
+        handle,
+    }
 }
 
 /// Request headers passed to plugins. Cookies, authorization and anything else that could
@@ -865,6 +920,10 @@ pub struct PluginManager {
     /// to the ledger and persists nothing at open (seventh review X13): one authenticated
     /// entry would make the adoption impossible for good.
     adoption_pending: bool,
+    /// `adoption_pending` because the key is missing, not because it is new.
+    key_missing: bool,
+    /// Why the publisher ledger was not trusted as it stood when this manager opened.
+    ledger_problem: Option<String>,
     /// While the adoption is pending: the state as loaded. Its ledger part (pins, bindings,
     /// exemptions, sightings, soak clocks) is what every save writes back, unchanged: this
     /// manager decides on the trusted (empty) view, but the row keeps what the open after the
@@ -885,6 +944,10 @@ pub struct ManagerOptions {
     /// The clock admission control reads (default: the system clock). Used when this
     /// manager creates the site's admission state; a live site keeps its clock.
     pub clock: Option<Arc<dyn Clock>>,
+    /// A ledger with entries authenticated under a key is not opened without one as if it had
+    /// none: every plugin is held and nothing is recorded until the key is back
+    /// ([`PluginManager::ledger_key_missing`]). `false`: the ledger counts as unauthenticated.
+    pub needs_its_ledger_key: bool,
 }
 
 impl std::fmt::Debug for ManagerOptions {
@@ -1004,6 +1067,7 @@ impl PluginManager {
                 limits: Some(limits),
                 hook_policy: Some(policy),
                 clock: None,
+                ..ManagerOptions::default()
             },
         )
         .await
@@ -1097,6 +1161,11 @@ impl PluginManager {
         let site = services
             .runtime
             .site_admission(&settings.dir, &limits, options.clock);
+        let key_missing = options.needs_its_ledger_key
+            && ledger_key.is_none()
+            && ledger
+                .as_ref()
+                .is_some_and(|raw| raw.iter().any(|entry| entry.mac().is_some()));
         let mut manager = Self {
             dir: settings.dir.clone(),
             limits,
@@ -1118,8 +1187,10 @@ impl PluginManager {
                 (Some(raw), Some(key)) => {
                     crate::state::adoption_possible(raw, key, anchors.ledger_head.as_ref())
                 }
-                _ => false,
+                _ => key_missing,
             },
+            key_missing,
+            ledger_problem: None,
             pending_row: None,
             open_skipped_writes: false,
             ledger_key,
@@ -1170,7 +1241,7 @@ impl PluginManager {
                 // adoption. Nothing is recorded about it (no suspension, no ledger entry):
                 // once adopted, the next open trusts the ledger and the plugins start as they
                 // were (seventh review X13).
-                tampered = Some((LEDGER_ADOPTION_PENDING.to_owned(), found.clone()));
+                tampered = Some((manager.why_waiting().to_owned(), found.clone()));
             } else if untrusted > 0 {
                 // Entries only this installation's manager could have authenticated are
                 // missing their code: appended by someone with the store's credentials (or
@@ -1234,7 +1305,16 @@ impl PluginManager {
                     })
                     .collect::<Vec<_>>(),
             );
+            if !key_missing
+                && manager.ledger_key.is_none()
+                && raw.iter().any(|entry| entry.mac().is_some())
+            {
+                manager.ledger_problem = Some(KEY_GONE.to_owned());
+            }
             if let Some((why, ids)) = tampered {
+                if !manager.adoption_pending {
+                    manager.ledger_problem = Some(why.clone());
+                }
                 tracing::error!(plugins = ?ids, %why, "publisher ledger tampering: everything found needs review");
                 let suspensions: Suspensions = ids
                     .iter()
@@ -1325,7 +1405,7 @@ impl PluginManager {
         }
         if self.unvouched.contains(id) {
             return Err(Error::access_denied(if self.adoption_pending {
-                LEDGER_ADOPTION_PENDING
+                self.why_waiting()
             } else {
                 UNVOUCHED
             }));
@@ -1528,6 +1608,30 @@ impl PluginManager {
     /// publisher facts are refused, so the adoption stays possible (seventh review X13).
     pub fn ledger_adoption_pending(&self) -> bool {
         self.adoption_pending
+    }
+
+    /// Whether the ledger was written with a key this manager was not given
+    /// ([`ManagerOptions::needs_its_ledger_key`]). It then waits like one whose key is to be
+    /// adopted ([`ledger_adoption_pending`](Self::ledger_adoption_pending) is true too): once
+    /// the key is back, the next open finds everything as it was.
+    pub fn ledger_key_missing(&self) -> bool {
+        self.key_missing
+    }
+
+    fn why_waiting(&self) -> &'static str {
+        if self.key_missing {
+            LEDGER_KEY_MISSING
+        } else {
+            LEDGER_ADOPTION_PENDING
+        }
+    }
+
+    /// What was wrong with the publisher ledger when this manager opened: it was tampered
+    /// with, or it was signed with a key that is no longer configured. `None` while it holds,
+    /// and while an adoption is pending
+    /// ([`ledger_adoption_pending`](Self::ledger_adoption_pending)).
+    pub fn ledger_problem(&self) -> Option<&str> {
+        self.ledger_problem.as_deref()
     }
 
     /// Place `entries` right after the ledger as stored now (each records its position and
@@ -3686,6 +3790,12 @@ impl PluginManager {
             .collect())
     }
 
+    /// The ids of all plugins that were ever installed here: their publishers stay pinned after
+    /// they are uninstalled.
+    pub async fn ever_installed(&self) -> BTreeSet<Identifier> {
+        self.state.lock().await.publishers.keys().cloned().collect()
+    }
+
     /// Every installed version of a plugin, lowest first (a staged candidate is not one).
     pub async fn versions(&self, id: &Identifier) -> Result<Vec<InstalledVersion>> {
         let state = self.state.lock().await;
@@ -4006,37 +4116,146 @@ impl PluginManager {
         plugin.invoker.hook(hook, payload, true).await
     }
 
-    /// Whether [`Self::handle_request`] would pass a request on, by its method, path and principal
-    /// alone: asked before its body is read.
-    pub fn admits(
-        &self,
-        id: &Identifier,
-        method: &str,
-        path: &str,
-        principal: &PluginPrincipal,
-    ) -> Result<()> {
-        let plugin = self.active_plugin(id)?;
-        let path = path.trim_start_matches('/');
-        admitted(&plugin.manifest, method, path, principal).map(drop)
-    }
-
-    /// Route a request to one of the plugin's declared routes, enforcing the route's
-    /// permission, filtering headers and validating any UI document returned (see
-    /// [`crate::response`]).
+    /// Route a request to one of the plugin's declared routes **of the administration
+    /// area**, enforcing the route's permission, filtering headers and validating any UI
+    /// document returned (see [`crate::response`]). A public route or webhook is not found
+    /// here: each has its own way in.
     pub async fn handle_request(
         &self,
         id: &Identifier,
         request: PluginRequest,
     ) -> Result<PluginResponse> {
+        let scope = scope_of(&request, None);
+        self.handle(id, request, scope, |route| route.audience.is_admin())
+            .await
+    }
+
+    /// [`handle_request`](Self::handle_request) or
+    /// [`handle_public_request`](Self::handle_public_request), telling the plugin's host
+    /// services which request it is: `handle` is the host's own name for it
+    /// ([`RequestScope::handle`]), never shown to the plugin.
+    pub async fn handle_request_as(
+        &self,
+        id: &Identifier,
+        request: PluginRequest,
+        audience: crate::Audience,
+        handle: String,
+    ) -> Result<PluginResponse> {
+        let scope = scope_of(&request, Some(handle));
+        self.handle(id, request, scope, |route| {
+            route.audience == audience && !route.webhook
+        })
+        .await
+    }
+
+    /// [`handle_request`](Self::handle_request) for the plugin's public routes, which
+    /// anonymous visitors may call. The caller has checked the CSRF token of a request that
+    /// changes something and the client's rate limit.
+    pub async fn handle_public_request(
+        &self,
+        id: &Identifier,
+        request: PluginRequest,
+    ) -> Result<PluginResponse> {
+        let scope = scope_of(&request, None);
+        self.handle(id, request, scope, |route| {
+            !route.audience.is_admin() && !route.webhook
+        })
+        .await
+    }
+
+    /// Hand another service's call to the plugin's webhook route. It gets the raw body, the
+    /// content type and the signature headers its manifest names, no principal whatever
+    /// session the request carried, and answers a status and a short text. The caller has
+    /// checked the client's rate limit; there is no CSRF token to check.
+    pub async fn handle_webhook(
+        &self,
+        id: &Identifier,
+        request: PluginRequest,
+    ) -> Result<WebhookReply> {
+        let request = PluginRequest {
+            principal: PluginPrincipal::default(),
+            ..request
+        };
+        let (response, _) = self
+            .answer(id, request, None, |route| route.webhook)
+            .await?;
+        harden_webhook(response)
+    }
+
+    async fn handle(
+        &self,
+        id: &Identifier,
+        request: PluginRequest,
+        scope: RequestScope,
+        serves: impl Fn(&Route) -> bool,
+    ) -> Result<PluginResponse> {
+        let is_post = request.method == Method::Post.as_str();
+        let (response, plugin) = self.answer(id, request, Some(scope), serves).await?;
+        let redirects = is_post.then_some(&*plugin.invoker.context.granted);
+        let response = harden_response(response, &plugin.manifest.mount(), redirects)?;
+        if let Some(document) = &response.ui {
+            plugin.manifest.check_slots(document)?;
+        }
+        Ok(response)
+    }
+
+    /// Run job `name` of the plugin: one it queued (whatever its name), or a schedule its
+    /// manifest declares. An error means "try again later", except
+    /// [`Error::NotFound`]/[`Error::AccessDenied`]: the plugin does not run or may have no
+    /// jobs (any more).
+    pub async fn run_job(&self, id: &Identifier, name: &str, payload: &Value) -> Result<()> {
+        let plugin = self.active_plugin(id)?;
+        if !plugin.invoker.context.granted.contains(&Capability::Jobs) {
+            return Err(Error::access_denied("requires the `jobs` capability"));
+        }
+        crate::services::check_job(name, payload, &crate::services::JobOptions::default())
+            .map_err(Error::from)?;
+        plugin.invoker.job(name, payload).await
+    }
+
+    /// Whether [`handle_request`](Self::handle_request) would pass `request` on, by all but its
+    /// body: asked before that is read.
+    pub fn admits(&self, id: &Identifier, request: &PluginRequest) -> Result<()> {
         let plugin = self.active_plugin(id)?;
         let path = request.path.trim_start_matches('/');
-        let route = admitted(&plugin.manifest, &request.method, path, &request.principal)?;
+        let serves = |route: &Route| route.audience.is_admin();
+        admitted(&plugin.manifest, request, path, serves).map(drop)
+    }
+
+    /// [`admits`](Self::admits) for [`handle_public_request`](Self::handle_public_request).
+    pub fn admits_public(&self, id: &Identifier, request: &PluginRequest) -> Result<()> {
+        let plugin = self.active_plugin(id)?;
+        let path = request.path.trim_start_matches('/');
+        let serves = |route: &Route| !route.audience.is_admin() && !route.webhook;
+        admitted(&plugin.manifest, request, path, serves).map(drop)
+    }
+
+    /// Find the route among those `serves` accepts, check its permission and ask the plugin.
+    async fn answer(
+        &self,
+        id: &Identifier,
+        request: PluginRequest,
+        scope: Option<RequestScope>,
+        serves: impl Fn(&Route) -> bool,
+    ) -> Result<(wit::Response, Arc<ActivePlugin>)> {
+        let plugin = self.active_plugin(id)?;
+        let path = request.path.trim_start_matches('/');
+        let route = admitted(&plugin.manifest, &request, path, serves)?;
         let principal = serde_json::to_string(&request.principal).map_err(Error::internal)?;
         let headers = request
             .headers
             .into_iter()
             .map(|(name, value)| (name.to_ascii_lowercase(), value))
-            .filter(|(name, _)| FORWARDED_REQUEST_HEADERS.contains(&name.as_str()))
+            .filter(|(name, _)| {
+                if name == DRAWN_HEADER {
+                    false
+                } else if route.webhook {
+                    name == "content-type" || route.signature_headers.contains(name)
+                } else {
+                    FORWARDED_REQUEST_HEADERS.contains(&name.as_str())
+                }
+            })
+            .chain(request.drawn.map(|drawn| (DRAWN_HEADER.to_owned(), drawn)))
             .collect();
         let class = if request.principal.user_id.is_some() {
             PrincipalClass::Authenticated
@@ -4055,11 +4274,146 @@ impl PluginManager {
                     headers,
                     body: request.body,
                     principal,
+                    mount: request.mount.unwrap_or_else(|| plugin.manifest.mount()),
+                    language: if request.language.is_empty() {
+                        "en".to_owned()
+                    } else {
+                        request.language
+                    },
                 },
                 class,
+                scope.map(|scope| {
+                    Arc::new(RequestScope {
+                        admin: route.audience.is_admin(),
+                        ..scope
+                    })
+                }),
             )
             .await?;
-        harden_response(response, &plugin.manifest.mount())
+        Ok((response, plugin))
+    }
+
+    /// The page of each running plugin that the administration's menu leads to
+    /// ([`Manifest::main_page`]), by id. Cheap: no I/O, and no plugin is asked.
+    pub fn main_pages(&self) -> Vec<MainPage> {
+        let slots = self.slots.read().unwrap_or_else(PoisonError::into_inner);
+        let page = |(id, slot): (&Identifier, &Arc<Slot>)| {
+            let plugin = slot.current()?;
+            let manifest = &plugin.manifest;
+            let route = manifest.main_page()?;
+            Some(MainPage {
+                plugin: id.clone(),
+                label: match &route.title {
+                    Some(title) if manifest.main_page.is_some() => title.clone(),
+                    _ => manifest.name.clone(),
+                },
+                href: format!("{}{}", manifest.mount(), route.path),
+                permission: route.permission.clone(),
+            })
+        };
+        let mut pages: Vec<MainPage> = slots.iter().filter_map(page).collect();
+        pages.sort_by(|a, b| a.plugin.cmp(&b.plugin));
+        pages
+    }
+
+    /// What the running package `id` offers others (`None`: it does not run), for a
+    /// [`PackagesService`](crate::PackagesService).
+    pub fn callee(&self, id: &Identifier) -> Option<Callee> {
+        let plugin = self.active_plugin(id).ok()?;
+        Some(Callee {
+            version: plugin.manifest.version.clone(),
+            actions: plugin.manifest.actions.clone(),
+        })
+    }
+
+    /// The running packages that answer `filter` of `owner`, by their priority and then their
+    /// id, for a [`PackagesService`](crate::PackagesService).
+    pub fn filter_handlers(&self, owner: &Identifier, filter: &str) -> Vec<FilterHandler> {
+        let slots = self.slots.read().unwrap_or_else(PoisonError::into_inner);
+        let mut found: Vec<(i32, Identifier)> = slots
+            .iter()
+            .filter_map(|(id, slot)| {
+                let plugin = slot.current()?;
+                let mut handlers = plugin.manifest.filter_handlers.iter();
+                let handler =
+                    handlers.find(|entry| &entry.package == owner && entry.filter == filter)?;
+                Some((handler.priority, id.clone()))
+            })
+            .collect();
+        found.sort();
+        found
+            .into_iter()
+            .map(|(_, id)| FilterHandler {
+                package: id.to_string(),
+            })
+            .collect()
+    }
+
+    /// Have the callee do what `call` asks, with its own capabilities, for a
+    /// [`PackagesService`](crate::PackagesService). What the broker checked is not checked
+    /// again, but that the callee declares it.
+    pub async fn run_action(&self, call: NestedCall) -> Result<Value> {
+        let plugin = self.active_plugin(&call.callee)?;
+        let manifest = &plugin.manifest;
+        let declared = match &call.call.from {
+            CallFrom::Filter { id } => manifest
+                .filter_handlers
+                .iter()
+                .any(|entry| entry.package.as_str() == id && entry.filter == call.name),
+            CallFrom::Package { .. } | CallFrom::Host { .. } => manifest
+                .actions
+                .iter()
+                .any(|action| action.name == call.name),
+        };
+        if !declared {
+            return Err(Error::not_found("action"));
+        }
+        plugin.invoker.action(call).await
+    }
+
+    /// What the plugin answers for one of its `[[pieces]]`, for the visitor of `scope`; the
+    /// caller checks the document as it does a page's, and [`Manifest::check_slots`]. A piece
+    /// that is cached with the page is drawn for nobody in particular; one that is not may ask
+    /// about the visitor, and is told who they are (`visitor`: `account` and `roles`) only
+    /// with `visitor:read`. Looking at a page changes nothing: `scope.changes` is not passed on.
+    pub async fn draw_piece(
+        &self,
+        id: &Identifier,
+        name: &str,
+        mut input: serde_json::Map<String, Value>,
+        scope: RequestScope,
+        roles: &BTreeSet<String>,
+    ) -> Result<Value> {
+        let plugin = self.active_plugin(id)?;
+        let granted = &plugin.invoker.context.granted;
+        let mut pieces = plugin.manifest.pieces.iter();
+        let piece = pieces
+            .find(|piece| piece.name == name)
+            .ok_or_else(|| Error::not_found("piece"))?;
+        if !granted.contains(&Capability::PagePieces) {
+            return Err(Error::access_denied(
+                "requires the `page:pieces` capability",
+            ));
+        }
+        let personal = piece.cache == PieceCache::None;
+        input.insert("name".to_owned(), Value::from(name));
+        input.remove("visitor");
+        if personal && granted.contains(&Capability::VisitorRead) {
+            let visitor = serde_json::json!({ "account": scope.account, "roles": roles });
+            input.insert("visitor".to_owned(), visitor);
+        }
+        let scope = personal.then(|| {
+            Arc::new(RequestScope {
+                admin: false,
+                changes: false,
+                ..scope
+            })
+        });
+        let hook = format!("{id}.piece");
+        plugin
+            .invoker
+            .piece(&hook, &Value::Object(input), scope)
+            .await
     }
 
     /// One asset of the active version of an enabled plugin (see [`crate::assets`]):
@@ -4277,6 +4631,17 @@ impl PluginManager {
         Ok(review)
     }
 
+    /// The manifest of the version of `id` waiting for approval.
+    pub async fn candidate_manifest(&self, id: &Identifier) -> Result<Manifest> {
+        let state = self.state.lock().await;
+        let staged = state
+            .plugins
+            .get(id)
+            .and_then(|record| record.staged.as_ref())
+            .ok_or_else(|| Error::not_found(format!("staged candidate of plugin `{id}`")))?;
+        self.read_manifest_at(&self.staged_dir(id, staged))
+    }
+
     /// What approving `staged` (beside `record`'s active version) removes: what the staging
     /// recorded against the running version and, for a plugin not in force (disabled), what
     /// it last enforced and the candidate lacks: approving runs it all the same (seventh review
@@ -4439,6 +4804,8 @@ impl PluginManager {
         PluginReview {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
+            description: manifest.description.clone(),
+            author: manifest.author.clone(),
             version: manifest.version.clone(),
             manifest_sha256: String::new(),
             consent_sha256: String::new(),
@@ -4451,6 +4818,7 @@ impl PluginManager {
                     capability: capability.clone(),
                     description: capability.description(),
                     sensitive: capability.is_sensitive(),
+                    weight: capability.weight(),
                 })
                 .collect(),
             hooks: self.policy.review(
@@ -4459,6 +4827,15 @@ impl PluginManager {
                 &requested,
             ),
             routes: manifest.routes.clone(),
+            declarations: manifest.declarations(),
+            records: (
+                manifest.records.len(),
+                manifest
+                    .records
+                    .values()
+                    .filter(|collection| collection.not_personal.is_none())
+                    .count(),
+            ),
             permissions: manifest.permissions.clone(),
             deprecations: manifest.deprecations(),
             reasons: Vec::new(),
@@ -4480,6 +4857,16 @@ impl PluginManager {
             restrictions,
             removed_restrictions: Vec::new(),
         }
+    }
+
+    /// The manifest and the grant of a running plugin.
+    pub(crate) fn running(
+        &self,
+        id: &Identifier,
+    ) -> Result<(Arc<Manifest>, Arc<BTreeSet<Capability>>)> {
+        let plugin = self.active_plugin(id)?;
+        let granted = Arc::clone(&plugin.invoker.context.granted);
+        Ok((Arc::new(plugin.manifest.clone()), granted))
     }
 
     fn active_plugin(&self, id: &Identifier) -> Result<Arc<ActivePlugin>> {
@@ -4639,10 +5026,13 @@ impl PluginManager {
             })
             .collect();
         let context = CallContext {
+            seat: None,
             plugin: record.id.clone(),
             granted: Arc::new(record.granted.clone()),
             host: SchemaHost::wrap(self.services.host.clone(), &manifest),
             limits: self.limits,
+            declared: Arc::new(manifest.declared()),
+            origin: Origin::default(),
         };
         let invoker = Arc::new(Invoker {
             runtime: self.services.runtime.clone(),
@@ -5272,25 +5662,8 @@ impl PluginManager {
     /// A plugin whose files cannot be read: listed with the error and a placeholder
     /// manifest naming only its id and version.
     fn describe_unreadable(&self, record: &PluginRecord, error: &Error) -> InstalledPlugin {
-        let manifest = Manifest {
-            id: record.id.clone(),
-            name: record.id.to_string(),
-            version: record.version.clone(),
-            description: String::new(),
-            author: String::new(),
-            license: String::new(),
-            api_version: String::new(),
-            capabilities: Vec::new(),
-            hooks: Vec::new(),
-            routes: Vec::new(),
-            permissions: Vec::new(),
-            config: BTreeMap::new(),
-            dependencies: BTreeMap::new(),
-            security_critical: false,
-            kind: crate::manifest::PackageKind::Plugin,
-            theme: None,
-            catalogues: BTreeMap::new(),
-        };
+        let mut manifest = Manifest::new(record.id.clone(), record.version.clone());
+        manifest.api_version = String::new();
         let mut described = self.describe(record, manifest);
         described.error = Some(format!("installed files cannot be read: {error}"));
         described
@@ -5425,20 +5798,29 @@ fn publisher_reason(change: &PublisherChange) -> String {
     )
 }
 
-/// The route of `manifest` that answers `method` on `path`, if `principal` may use it.
+/// The route of `manifest` among those that `serves` names that answers `request` on `path`, if
+/// whoever asks may use it.
 fn admitted<'a>(
     manifest: &'a Manifest,
-    method: &str,
+    request: &PluginRequest,
     path: &str,
-    principal: &PluginPrincipal,
+    serves: impl Fn(&Route) -> bool,
 ) -> Result<&'a Route> {
-    let route = Method::parse(method)
-        .and_then(|method| manifest.route(method, path))
+    let route = Method::parse(&request.method)
+        .and_then(|method| {
+            let mut routes = manifest.routes.iter();
+            routes.find(|route| serves(route) && route.matches(method, path))
+        })
         .ok_or_else(|| Error::not_found("page"))?;
-    if principal.permissions.contains(&route.permission) {
+    if route.signed_in && request.principal.user_id.is_none() {
+        return Err(Error::Unauthenticated);
+    }
+    // Only a public route may have none (the manifest's rules).
+    let open = route.permission.is_empty() && !route.audience.is_admin();
+    if open || request.principal.permissions.contains(&route.permission) {
         return Ok(route);
     }
-    Err(if principal.user_id.is_none() {
+    Err(if request.principal.user_id.is_none() {
         Error::Unauthenticated
     } else {
         Error::access_denied(format!("requires `{}`", route.permission))
@@ -5551,10 +5933,11 @@ fn widened_surface(old: &Manifest, new: &Manifest) -> Vec<String> {
         }
     }
     for route in &new.routes {
-        if !old.routes.contains(route) {
+        if !old.routes.iter().any(|before| before.serves_as(route)) {
             changes.push(format!("route `{} {}`", route.method, route.path));
         }
     }
+    changes.extend(new.declared_since(old));
     for permission in &new.permissions {
         if !old
             .permissions

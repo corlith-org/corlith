@@ -20,6 +20,23 @@ pub(crate) const SURFACES: &[Surface] = &[
         setup: None,
     },
     Surface {
+        name: "the site's clock",
+        calls: &[("editorial/mod.rs", "SETTINGS_DOCUMENT")],
+        read: |env| {
+            Box::pin(async move { debug(corlith_kernel::editorial::chosen_zone(env.one()).await) })
+        },
+        inputs: &[Input {
+            name: "the time zone saved",
+            change: |env, _| Box::pin(time_zone(env.two(), "America/Denver")),
+            expect: Expect::Changed {
+                new: |_| q("America/Denver"),
+                old: |_| "None".to_owned(),
+            },
+        }],
+        cached: Cached::In("kernel", "editorial.settings"),
+        setup: None,
+    },
+    Surface {
         name: "display documents",
         calls: &[
             ("display.rs", "&format!(\"display:{name}\")"),
@@ -865,6 +882,42 @@ pub(crate) const SURFACES: &[Surface] = &[
         setup: None,
     },
     Surface {
+        name: "package cards",
+        calls: &[
+            ("plugin_admin.rs", "&key"),
+            (
+                "crates/corlith-admin/src/plugin_parts.rs",
+                "draw_card(&ctx, &id, &name, &language.code)",
+            ),
+        ],
+        read: |env| {
+            Box::pin(async move {
+                let (ctx, root) = (env.one(), root_principal(env.one()).await);
+                let id = name("scribe");
+                debug(
+                    corlith_kernel::plugin_admin::draw_card(ctx, &root, &id, "scores", "en").await,
+                )
+            })
+        },
+        inputs: &[
+            Input {
+                name: "an unrelated change (an unpublished card saved)",
+                change: |env, _| Box::pin(env.unrelated_change()),
+                expect: Expect::Kept,
+            },
+            Input {
+                name: "a setting of the package saved",
+                change: |env, round| Box::pin(scribe_unit(env.two(), format!("units {round}"))),
+                expect: Expect::Changed {
+                    new: |round| format!("units {round}"),
+                    old: |_| "points".to_owned(),
+                },
+            },
+        ],
+        cached: Cached::In("kernel", "plugin_card:scribe:"),
+        setup: Some(|env, _| Box::pin(env.with_scribe())),
+    },
+    Surface {
         name: "item metadata",
         calls: &[
             ("paths/mod.rs", "&format!(\"meta:{id}\")"),
@@ -872,6 +925,8 @@ pub(crate) const SURFACES: &[Surface] = &[
             ("paths/changes.rs", "item_meta(stored.id)"),
             ("paths/layout.rs", "item_meta(id)"),
             ("crates/corlith-admin/src/content_paths.rs", "item_meta(id)"),
+            ("plugin_meta.rs", "item_meta(item)"),
+            ("plugin_meta.rs", "item_meta(item)"),
         ],
         read: |env| Box::pin(async move { debug(env.one().paths.item_meta(env.item).await) }),
         inputs: &[Input {
@@ -1059,26 +1114,7 @@ pub(crate) const SURFACES: &[Surface] = &[
             ("themes/placements.rs", "&key"),
             ("themes/placements.rs", "document(PLACEMENTS_DOCUMENT)"),
             ("shared.rs", "pieces(&self.ctx, &page)"),
-            (
-                "themes/placements.rs",
-                "pieces(ctx, &page_context(\"/\", PageKind::Home, None, code))",
-            ),
-            (
-                "themes/placements.rs",
-                "pieces(ctx, &page_context(&path, PageKind::Listing, None, code))",
-            ),
-            (
-                "themes/placements.rs",
-                "pieces(ctx, &page_context(&path, PageKind::Search, None, code))",
-            ),
-            (
-                "themes/placements.rs",
-                "pieces(ctx, &page_context(&path, kind, None, code))",
-            ),
-            (
-                "themes/placements.rs",
-                "pieces(ctx, &page_context(&path, kind, subtype, code))",
-            ),
+            ("themes/placements.rs", "pieces(ctx, &context)"),
         ],
         read: |env| Box::pin(env.shown("/", "/layout/zones")),
         inputs: &[
@@ -1115,6 +1151,64 @@ pub(crate) const SURFACES: &[Surface] = &[
         ],
         cached: Cached::Page(CachedPage::Home),
         setup: None,
+    },
+    Surface {
+        name: "a plugin's pieces",
+        calls: &[
+            ("plugin_public/pieces.rs", "&key"),
+            (
+                "plugin_public/pieces.rs",
+                "drawn(ctx, principal, page, placed)",
+            ),
+        ],
+        read: |env| Box::pin(env.shown("/", "/layout/zones")),
+        inputs: &[
+            Input {
+                name: "what the plugin stores",
+                change: |env, round| Box::pin(env.fairs_news(format!("Sold out {round}"))),
+                expect: Expect::Changed {
+                    new: |round| q(&format!("Sold out {round}")),
+                    old: |_| q("No news."),
+                },
+            },
+            Input {
+                name: "a record of the plugin",
+                change: |env, round| Box::pin(env.fairs_news(format!("sold: Seats {round}"))),
+                expect: Expect::Added {
+                    new: |round| q(&format!("Seats {round}")),
+                },
+            },
+            Input {
+                name: "the piece taken away",
+                change: |env, _| Box::pin(placements(env.two(), "Hello".to_owned(), &[])),
+                expect: Expect::Hidden {
+                    gone: |round| vec![q(&format!("Seats {}", round - 1))],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::In("kernel", "piece:e"),
+        setup: Some(|env, _| Box::pin(env.with_fairs())),
+    },
+    Surface {
+        name: "what plugins say about a page",
+        calls: &[
+            (
+                "plugin_public/head.rs",
+                "&format!(\"head:e{epoch}:{digest}\")",
+            ),
+            ("plugin_public/head.rs", "heads(ctx, page, path, layout)"),
+        ],
+        read: |env| Box::pin(env.shown("/", "/layout/meta")),
+        inputs: &[Input {
+            name: "what the plugin stores",
+            change: |env, round| Box::pin(env.fairs_news(format!("Sold out {round}"))),
+            expect: Expect::Added {
+                new: |round| format!("Sold out {round}"),
+            },
+        }],
+        cached: Cached::In("kernel", "head:e"),
+        setup: Some(|env, _| Box::pin(env.with_fairs())),
     },
     Surface {
         name: "home page",

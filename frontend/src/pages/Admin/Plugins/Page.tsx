@@ -1,6 +1,7 @@
 import { Notice } from "../../../components/display";
 import { PageHeader } from "../../../components/PageHeader";
-import { UiDocumentView } from "../../../components/UiDocumentView";
+import { PluginDocument } from "../../../components/PluginDocument";
+import { ReferencePicker } from "../../../components/ReferencePicker";
 import { useT } from "../../../hooks/useMessages";
 import type { PluginPageProps } from "../../../types/contract";
 
@@ -15,7 +16,7 @@ export default function PluginPage({ plugin, document }: PluginPageProps) {
         {t("admin-plugins-page-origin-body", { name: plugin.name })}
       </Notice>
       <section className="plugin-page" aria-label={t("admin-plugins-page-aria", { name: plugin.name })}>
-        <UiDocumentView pluginId={plugin.id} document={document} />
+        <PluginDocument pluginId={plugin.id} document={document} admin itemPicker={ReferencePicker} />
       </section>
     </>
   );

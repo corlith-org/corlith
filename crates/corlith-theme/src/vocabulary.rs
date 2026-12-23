@@ -182,7 +182,7 @@ impl PageKind {
     pub fn of_component(component: &str) -> Option<PageKind> {
         match component {
             "Site/Home" => Some(PageKind::Home),
-            "Site/Entity" | "Site/Preview" | "Site/Card" => Some(PageKind::Item),
+            "Site/Entity" | "Site/Preview" | "Site/Card" | "Site/Plugin" => Some(PageKind::Item),
             "Site/Term" => Some(PageKind::Term),
             "Site/Listing" => Some(PageKind::Listing),
             "Site/Search" => Some(PageKind::Search),

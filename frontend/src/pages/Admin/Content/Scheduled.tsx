@@ -1,22 +1,14 @@
 import { Link } from "@inertiajs/react";
-import type { SubmitEvent } from "react";
-import { Button } from "../../../components/Button";
-import { Field } from "../../../components/Field";
-import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
-import { useAppForm } from "../../../hooks/useAppForm";
+import { TimeZoneForm } from "../../../components/TimeZoneForm";
 import { useT } from "../../../hooks/useMessages";
-import { SCHEDULED_SETTINGS_URL } from "../../../lib/routes";
+import { useShared } from "../../../hooks/useShared";
 import type { ScheduledProps } from "../../../types/contract";
 
 /** The pending scheduled changes of the items the user may view, soonest first. */
-export default function Scheduled({ items, time_zone, can_administer }: ScheduledProps) {
+export default function Scheduled({ items, time_zone, can_administer, settings_url }: ScheduledProps) {
   const t = useT();
-  const form = useAppForm({ time_zone });
-  const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    form.submit("put", SCHEDULED_SETTINGS_URL);
-  };
+  const { site } = useShared();
   return (
     <>
       <PageHeader title={t("admin-content-scheduled-title")} description={t("admin-content-scheduled-description", { zone: time_zone })} />
@@ -49,26 +41,14 @@ export default function Scheduled({ items, time_zone, can_administer }: Schedule
           </tbody>
         </table>
       )}
-      {can_administer && (
-        <form className="form" onSubmit={onSubmit}>
-          <Field id="time_zone" label={t("admin-content-zone")} description={t("admin-content-zone-description")} errors={form.error("time_zone")}>
-            {(control) => (
-              <TextInput
-                {...control}
-                value={form.data.time_zone}
-                onValueChange={(value) => {
-                  form.set("time_zone", value);
-                }}
-              />
-            )}
-          </Field>
-          <div className="form__actions">
-            <Button type="submit" disabled={form.processing}>
-              {t("admin-content-zone-save")}
-            </Button>
-          </div>
-        </form>
-      )}
+      {can_administer &&
+        (settings_url === null ? (
+          <TimeZoneForm chosen={site.time_zone ?? null} />
+        ) : (
+          <p>
+            <Link href={settings_url}>{t("admin-content-zone-change")}</Link>
+          </p>
+        ))}
     </>
   );
 }

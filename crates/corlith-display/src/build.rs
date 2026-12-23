@@ -173,6 +173,7 @@ mod tests {
                 name: name("meta"),
                 label: "About".into(),
             }],
+            byline: true,
         };
         let id = Uuid::now_v7();
         let fields = json!({

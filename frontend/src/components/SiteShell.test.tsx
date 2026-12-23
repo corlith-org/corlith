@@ -60,6 +60,30 @@ describe("SiteShell", () => {
     expect(styles()).toEqual([]);
   });
 
+  it("has a place below the content without a theme", () => {
+    renderWithPage(<SiteShell kind="item">Body</SiteShell>, { auth: ANONYMOUS, layout: { ...LAYOUT, zones: { after_content: [{ kind: "text", id: "a", title: null, text: "Read next" }], feature: [{ kind: "text", id: "b", title: null, text: "Not here" }] } } });
+    const main = screen.getByRole("main");
+    expect(main).toHaveTextContent(/Body.*Read next/);
+    expect(screen.getByText("Read next").closest(".site-footer")).toBeNull();
+    expect(screen.queryByText("Not here")).not.toBeInTheDocument();
+  });
+
+  it("leaves no panel where a piece floats, nor a zone where none shows anything", () => {
+    const plugin = (id: string, body: object[]) => ({ kind: "plugin", id, title: null, plugin: "shop", document: { title: "", body } }) as unknown as Piece;
+    const floating = { type: "floating", corner: "bottom_right", children: [{ type: "text", text: "Ask us" }] };
+    const draw = (pieces: Piece[]) => {
+      const { unmount } = renderWithPage(<SiteShell kind="item">Body</SiteShell>, { auth: ANONYMOUS, layout: { ...LAYOUT, zones: { after_content: pieces } } });
+      const zone = document.querySelector("[data-zone=after_content]");
+      const seen = zone === null ? null : [zone.className, ...[...zone.querySelectorAll(".piece")].map((piece) => piece.className)];
+      unmount();
+      return seen;
+    };
+    expect(draw([plugin("a", [])])).toBeNull();
+    expect(draw([plugin("a", [floating])])).toEqual(["zone zone--bar zone--floating", "piece piece--floating"]);
+    expect(draw([plugin("a", [floating]), plugin("b", []), plugin("c", [{ type: "text", text: "Read on" }])])).toEqual(["zone", "piece piece--floating", "piece"]);
+    expect(draw([plugin("a", [floating, { type: "text", text: "Read on" }])])).toEqual(["zone", "piece"]);
+  });
+
   it("leaves the account links out for a visitor when the site hides them", () => {
     renderWithPage(<SiteShell kind="home">Body</SiteShell>, {
       site: { name: "Test Site", account_links: false },
@@ -233,7 +257,7 @@ describe("PieceView", () => {
     expect(screen.getByRole("region", { name: "News" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /More/ })).not.toBeInTheDocument();
     second.unmount();
-    const third = show({ kind: "plugin", id: "p", title: "Events", items: [{ text: "Fair", href: "/events/1" }, { text: "Plain", href: null }] });
+    const third = show({ kind: "plugin", plugin: "events", id: "p", title: "Events", items: [{ text: "Fair", href: "/events/1" }, { text: "Plain", href: null }] });
     expect(screen.getByRole("link", { name: "Fair" })).toHaveAttribute("href", "/events/1");
     expect(screen.getByText("Plain")).toBeInTheDocument();
     third.unmount();

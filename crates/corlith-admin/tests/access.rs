@@ -98,6 +98,11 @@ async fn every_admin_page_is_gated(db: Db) {
             vec!["plugin.administer"],
         ),
         (
+            "/admin/browse-plugins".into(),
+            "Admin/Plugins/Browse",
+            vec!["plugin.administer"],
+        ),
+        (
             "/admin/jobs".into(),
             "Admin/Jobs/Index",
             vec!["jobs.administer"],
@@ -151,13 +156,16 @@ async fn every_admin_page_is_gated(db: Db) {
     }
 
     // Mutations are gated the same way.
-    let mutations: [(Method, String); 9] = [
+    let mutations: [(Method, String); 12] = [
         (Method::PUT, "/admin/config".into()),
         (Method::PUT, "/admin/people/permissions".into()),
         (Method::POST, "/admin/people".into()),
         (Method::POST, "/admin/structure/content".into()),
         (Method::POST, "/admin/assistant".into()),
         (Method::POST, "/admin/plugins/hello/enable".into()),
+        (Method::POST, "/admin/browse-plugins/look-again".into()),
+        (Method::POST, "/admin/browse-plugins/once-a-day".into()),
+        (Method::POST, "/admin/browse-plugins/hello/install".into()),
         (Method::POST, "/admin/jobs/purge".into()),
         (
             Method::POST,

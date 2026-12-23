@@ -51,7 +51,6 @@ use serde_json::{Map, Value};
 pub use corlith_cache::{CacheMetadata, Computed, Context, Tag};
 
 use crate::module::Module;
-use crate::plugins::Plugins;
 
 /// The tag every cached entry depending on authority (accounts, roles, grants, subtypes,
 /// plugins, imported configuration) carries; the authority gate invalidates it inside every
@@ -240,6 +239,13 @@ fn is_read_hook(hook: &str) -> bool {
     (1..=3).contains(&rest.len()) && rest.last().is_some_and(|event| READ_EVENTS.contains(event))
 }
 
+/// Whether `hook` lets a plugin change the menus, which are kept with every page. `page.props`
+/// is none: it runs for each response, around the cached page and never inside it
+/// (`crate::shared`), so a page keeps being cached and still shows what the hook says now.
+fn is_menu_hook(hook: &str) -> bool {
+    hook.starts_with("menu_link.") && hook.ends_with(".prepare")
+}
+
 /// What the page cache has done since the process started.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PageStats {
@@ -247,8 +253,8 @@ pub struct PageStats {
     pub hits: u64,
     /// Pages rendered and offered to the cache.
     pub misses: u64,
-    /// Pages rendered without consulting the cache (signed-in visitors, plugins installed,
-    /// caching off).
+    /// Pages rendered without consulting the cache (signed-in visitors, a plugin deciding what
+    /// is seen, caching off).
     pub bypassed: u64,
 }
 
@@ -362,7 +368,6 @@ pub struct PageCache {
     kernel: CacheBin,
     db: Db,
     hooks: Arc<HookBus>,
-    plugins: Arc<Plugins>,
     settling: Settling,
     enabled: bool,
     ttl: u32,
@@ -408,7 +413,6 @@ impl PageCache {
         settings: &CacheSettings,
         db: Db,
         hooks: Arc<HookBus>,
-        plugins: Arc<Plugins>,
         settling: Settling,
     ) -> Result<Self> {
         let bin = |name: &str| Identifier::new(name).map(|name| cache.bin(name));
@@ -417,7 +421,6 @@ impl PageCache {
             kernel: bin(KERNEL_BIN)?,
             db,
             hooks,
-            plugins,
             settling,
             enabled: settings.pages && settings.backend != CacheBackendSetting::None,
             ttl: settings.page_ttl_secs,
@@ -461,23 +464,36 @@ impl PageCache {
         if principal.is_authenticated() {
             return Some("the visitor is signed in".to_owned());
         }
-        // A plugin's hooks may decide what a visitor sees by state outside the data this
-        // cache is invalidated by (its own storage, the clock).
-        if self.plugins.any_installed() {
-            return Some("plugins are installed".to_owned());
-        }
+        self.outside_decision()
+    }
+
+    /// Which hook decides what a visitor sees, or what menus hold, if one does: nothing that
+    /// shows content may then be kept, whoever it is for.
+    pub fn outside_decision(&self) -> Option<String> {
+        // A hook may decide what a visitor sees by state outside the data this cache is
+        // invalidated by (a plugin's own storage, the clock). That a plugin is installed is no
+        // reason by itself: only what it subscribes to is. (Its pieces and page metadata are kept
+        // apart, under its own tag: `crate::plugin_public`.)
+        //
         // Evaluated for every request, over whatever is registered now: a hook at any scope
         // for any entity type counts (the type-level `content` hooks alone were not enough).
         // On a closed bus there is no telling who subscribed: not cached (forty-seventh review
         // AN1).
-        let Ok(mut found) = self.hooks.registrations_matching(is_read_hook) else {
+        let Ok(mut found) = self
+            .hooks
+            .registrations_matching(|hook| is_read_hook(hook) || is_menu_hook(hook))
+        else {
             return Some("the application has stopped".to_owned());
         };
         found.sort();
         found
             .into_iter()
-            .find(|(_, provider)| {
-                !crate::module::TRUSTED_READ_PROVIDERS.contains(&provider.as_str())
+            .find(|(hook, provider)| {
+                if is_menu_hook(hook) {
+                    provider.starts_with(corlith_plugin::manifest::PROVIDER_PREFIX)
+                } else {
+                    !crate::module::TRUSTED_READ_PROVIDERS.contains(&provider.as_str())
+                }
             })
             .map(|(hook, provider)| format!("`{provider}` subscribes to `{hook}`"))
     }

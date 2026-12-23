@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{ALIASES_TAG, MENUS_TAG, META_TAG, hook_menu_links};
+use crate::boxed::Boxed;
 use crate::context::AppContext;
 
 /// The items `ids` of `entity_type`, as a listing restricted like every list.
@@ -411,16 +412,29 @@ const LAYOUT_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 /// it) and the page, and tagged with everything else it reads — menus, aliases, item
 /// metadata, the site settings, the item's patterns and subtype, the authority tag — so a
 /// warm hit reads no table but the counter's.
-pub async fn layout(
+pub fn layout<'a>(
+    ctx: &'a AppContext,
+    principal: &'a Principal,
+    page: LayoutPage<'a>,
+) -> Boxed<'a, Result<Value>> {
+    Box::pin(with_zones(ctx, principal, page))
+}
+
+async fn with_zones(
     ctx: &AppContext,
     principal: &Principal,
     page: LayoutPage<'_>,
 ) -> Result<Value> {
-    let mut layout = layout_without_zones(ctx, principal, page).await?;
+    let plain: Boxed<'_, _> = Box::pin(layout_without_zones(ctx, principal, page));
+    let mut layout = plain.await?;
     // The pieces of the theme zones, resolved for this page and viewer (`crate::themes`).
-    let zones = crate::themes::placements::for_layout(ctx, principal, page).await?;
+    let shown = crate::themes::placements::for_layout(ctx, principal, page).await?;
     if let Value::Object(layout) = &mut layout {
-        layout.insert("zones".to_owned(), zones);
+        layout.insert("zones".to_owned(), shown.zones);
+        if !shown.parts.is_empty() {
+            layout.insert("parts".to_owned(), Value::Object(shown.parts));
+        }
+        crate::plugin_public::head::describe(ctx, principal, page, &shown.path, layout).await;
     }
     Ok(layout)
 }
@@ -497,7 +511,16 @@ async fn layout_without_zones(
     }
 }
 
-async fn build_layout(
+/// [`built_layout`], on the heap: the cache hands it on through many functions.
+fn build_layout<'a>(
+    ctx: &'a AppContext,
+    principal: &'a Principal,
+    page: LayoutPage<'a>,
+) -> Boxed<'a, Result<Value>> {
+    Box::pin(built_layout(ctx, principal, page))
+}
+
+async fn built_layout(
     ctx: &AppContext,
     principal: &Principal,
     page: LayoutPage<'_>,

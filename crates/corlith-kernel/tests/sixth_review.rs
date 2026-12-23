@@ -15,7 +15,7 @@ use corlith_plugin::testing::example_guest;
 const LEDGER_KEY_HEX: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 
 fn tenancy_package(key: &ed25519_dalek::SigningKey) -> Vec<u8> {
-    let manifest = "id = \"tenancy\"\nname = \"tenancy\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+    let manifest = "id = \"tenancy\"\nname = \"tenancy\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [\"entity:read:content\", \"entity:write:content\"]\n\n\
          [[hooks]]\nname = \"entity.content.access\"\n";
     let component = example_guest("hostile").unwrap_or_else(|error| panic!("{error}"));
@@ -526,7 +526,7 @@ fn plugin_package(
         .map(|hook| format!("\n[[hooks]]\nname = \"{hook}\"\n"))
         .collect();
     let manifest = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [\"entity:read:content\", \"entity:write:content\"]\n{hooks}"
     );
     let component = example_guest("hostile").unwrap_or_else(|error| panic!("{error}"));

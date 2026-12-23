@@ -55,7 +55,7 @@ fn package(manifest: String, guest: &str, key: &SigningKey, published: Option<u6
 }
 
 fn guard_v(version: &str, hooks: &[&str], key: &SigningKey) -> Vec<u8> {
-    package(manifest(version, "0.2", hooks), "hostile", key, None)
+    package(manifest(version, "0.3", hooks), "hostile", key, None)
 }
 
 fn grant(list: &[&str]) -> BTreeSet<Capability> {
@@ -99,9 +99,7 @@ async fn site(db: Db, gate_setting: InstallGateSetting) -> (App, SigningKey, Str
 }
 
 async fn info(client: &mut TestClient, id: &str) -> Value {
-    page(client, "/admin/plugins", "Admin/Plugins/Index")
-        .await
-        .props["plugins"]
+    common::plugins(client).await.props["plugins"]
         .as_array()
         .expect("plugins")
         .iter()
@@ -122,14 +120,19 @@ async fn refused(client: &mut TestClient, response: &TestResponse) -> Value {
     client.inertia_get("/admin/plugins").await.page().props["errors"].clone()
 }
 
-fn done(response: &TestResponse) {
+/// The change was made, and leads to `to`.
+fn done_to(response: &TestResponse, to: &str) {
     assert!(
         [StatusCode::FOUND, StatusCode::SEE_OTHER].contains(&response.status),
         "not a redirect: {} {}",
         response.status,
         response.text()
     );
-    assert_eq!(response.location(), Some("/admin/plugins"));
+    assert_eq!(response.location(), Some(to));
+}
+
+fn done(response: &TestResponse) {
+    done_to(response, "/admin/plugins/guard");
 }
 
 async fn post(client: &mut TestClient, path: &str, body: Value) -> TestResponse {
@@ -375,13 +378,14 @@ async fn the_incident_revoke_the_key_then_recover_an_earlier_version(db: Db) {
     // Detected: the key is revoked. The plugin is held and its restriction still denies.
     let mut client = login(&app, "root").await;
     assert_eq!(info(&mut client, "guard").await["recoverable"], json!([]));
-    done(
+    done_to(
         &post(
             &mut client,
             "/admin/plugins/keys/revoke",
             json!({ "key": public, "reason": "malicious release 1.1.0", "password": PASSWORD }),
         )
         .await,
+        "/admin/plugins",
     );
     assert_eq!(
         visitor(&app).await.inertia_get(&path).await.status,

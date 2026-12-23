@@ -10,6 +10,7 @@ import type {
   ListingDescription,
   PluginCandidate,
   PluginInfo,
+  PluginRow,
   RenderTree,
   TwoStepEnrolment,
   UploadRules,
@@ -80,11 +81,11 @@ export function plugin(overrides: Partial<PluginInfo> = {}): PluginInfo {
     active: false,
     trust: "trusted",
     integrity: "intact",
-    api_version: "0.2",
+    api_version: "0.3",
     deprecations: [],
     capabilities: [
-      { id: "log", description: "Write to the site log.", sensitive: false, granted: false },
-      { id: "kv", description: "Store its own data.", sensitive: false, granted: false },
+      { id: "log", description: "Write to the site log.", sensitive: false, weight: "own", granted: false },
+      { id: "kv", description: "Store its own data.", sensitive: false, weight: "own", granted: false },
     ],
     routes: [{ path: "/plugins/hello/", label: "Hello page" }],
     requires: [],
@@ -94,7 +95,10 @@ export function plugin(overrides: Partial<PluginInfo> = {}): PluginInfo {
     consent_sha256: "cd".repeat(32),
     hooks: [{ name: "page.props", description: "Sees the page's shared props.", influences: true, problem: null }],
     permissions: [{ id: "plugin.hello.view", title: "View the hello page", description: "", restricted: false }],
-    declared_routes: [{ method: "GET", path: "/plugins/hello/", permission: "plugin.hello.view" }],
+    declared_routes: [{ method: "GET", path: "/plugins/hello/", permission: "plugin.hello.view", audience: "admin" }],
+    declarations: [],
+    notable_declarations: [],
+    records: { kinds: 0, personal: 0 },
     settings: [],
     publisher_change: null,
     sbom_components: null,
@@ -113,21 +117,32 @@ export function plugin(overrides: Partial<PluginInfo> = {}): PluginInfo {
   };
 }
 
+/** `plugin()` as a line of the list. */
+export function pluginRow(overrides: Partial<PluginRow> = {}): PluginRow {
+  const { id, name, version, description, status, trust } = plugin();
+  return { id, name, version, description, status, trust, home: null, needs: [], ...overrides };
+}
+
 /** A staged update of `plugin()`, asking for one more capability. */
 export function pluginCandidate(overrides: Partial<PluginCandidate> = {}): PluginCandidate {
   const base = plugin();
   return {
     id: base.id,
     name: base.name,
+    description: base.description,
+    author: base.author,
     version: "1.1.0",
     trust: "trusted",
     capabilities: [
       ...base.capabilities.map((capability) => ({ ...capability, granted: true })),
-      { id: "config:read", description: "Read its settings.", sensitive: false, granted: false },
+      { id: "config:read", description: "Read its settings.", sensitive: false, weight: "own", granted: false },
     ],
     hooks: base.hooks,
     permissions: base.permissions,
     declared_routes: base.declared_routes,
+    declarations: base.declarations,
+    notable_declarations: base.notable_declarations,
+    records: base.records,
     settings: [],
     publisher_change: null,
     sbom_components: null,

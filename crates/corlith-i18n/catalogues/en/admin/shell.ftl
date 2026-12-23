@@ -2,6 +2,11 @@
 
 admin-shell-skip = Skip to main content
 admin-shell-menu = Menu
+admin-shell-plugins-more = { $count ->
+    [one] Show { $count } more
+   *[other] Show { $count } more
+}
+admin-shell-plugins-fewer = Show fewer
 admin-shell-signed-in-as = Signed in as
 admin-shell-language = Admin language
 admin-shell-log-out = Log out

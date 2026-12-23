@@ -10,6 +10,10 @@ function props(overrides: Partial<MailIndexProps> = {}): MailIndexProps {
     transport: { kind: "smtp", configured: true, host: "smtp.example.com", port: 587, tls: "start_tls", from: "Site <no-reply@example.com>" },
     accounts: { registration: true, password_reset: true },
     queue: { queue: "mail", pending: 2, running: 1, dead: 4 },
+    senders: [
+      { address: "sales@example.com", added_at: "2026-01-01T00:00:00Z", confirmed_at: "2026-01-02T00:00:00Z" },
+      { address: "new@example.com", added_at: "2026-01-01T00:00:00Z", confirmed_at: null },
+    ],
     suppressions: [{ address: "bounced@example.com", reason: "bounce", created_at: "2026-01-01T00:00:00Z" }],
     paging: { offset: 0, page_size: 100, more: false },
     ...overrides,
@@ -45,6 +49,21 @@ describe("Admin/Mail/Index", () => {
     expect(screen.getByText("Off")).toBeInTheDocument();
     expect(screen.getByText("No address is suppressed.")).toBeInTheDocument();
     expect(screen.queryByText("Server")).not.toBeInTheDocument();
+  });
+
+  it("adds and removes senders, and says what they need", async () => {
+    const visits = spyVisits();
+    renderPage(MailIndex, props(), { errors: { sender: "It is confirmed already." } });
+    expect(screen.getByText(/SPF and DKIM/)).toHaveTextContent("Corlith cannot check it");
+    expect(screen.getByRole("row", { name: /new@example.com/ })).toHaveTextContent("Waiting");
+    const field = screen.getByLabelText("New sender address");
+    expect(field).toHaveAccessibleDescription("It is confirmed already.");
+    await userEvent.type(field, "info@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send the link" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/mail/senders", method: "post", data: { sender: "info@example.com" } });
+    await userEvent.click(screen.getByRole("button", { name: "Remove sales@example.com" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    expect(visit(visits, 1)).toMatchObject({ url: "/admin/mail/senders/remove", data: { sender: "sales@example.com" } });
   });
 
   it("adds a suppression and shows its error", async () => {

@@ -27,7 +27,8 @@
 //!    notifications have a lane of their own and run off the caller's path in a bounded
 //!    per-plugin background lane (at most [`Limits::max_background_calls_per_plugin`],
 //!    drops counted per plugin);
-//! 6. the call, its wall-clock time charged to the partition's budget (time spent waiting
+//! 6. the call, its wall-clock time charged to the partition's budget, but for what it waits for
+//!    the host in a waiting place (see "Waiting" below; time spent waiting
 //!    in a shared lane is not), and its outcome to the partition's breaker.
 //!
 //! **Partitions and shares.** Of [`Limits::call_budget`] per interval each plugin gets:
@@ -50,6 +51,41 @@
 //! `tests/review3.rs::t4_anonymous_load_never_denies_an_administrator` (an `access`
 //! plugin taking 10 ms, 300 anonymous requests per second for 10 s, injected time).
 //!
+//! **Waiting.** The budget protects the shared running slots and the processor from a plugin that
+//! is always busy just under the timeout. A call that waits for the host's database or for
+//! another server ([`Waits`]) needs neither, and how long it waits is mostly not its doing: in a
+//! rush each call waits for those before it. So for that time it gives its running slot back and
+//! is not charged, and stands in a *waiting place* instead. The invariant that keeps every
+//! protection of the budget: **a call that holds a running slot is charged for it**.
+//!
+//! * Waiting places are bounded, [`Limits::max_waiting_calls`] in a site: a quarter for each
+//!   partition, half of that for one plugin. Without a free one a call keeps its slot and is
+//!   charged for waiting: plugins that only wait gain nothing beyond them.
+//! * What the host computes for a call is the plugin's: only the time between the polls of a host
+//!   call is not charged, never the time inside them.
+//! * Back from waiting a call is charged again and takes a running slot if one is free; else it
+//!   runs on in its waiting place and keeps it. It never waits for a slot, so it cannot be held
+//!   up by others after it changed something, and running calls stay bounded by slots and
+//!   waiting places together.
+//! * It keeps its place in the plugin's own gate and its deadline throughout.
+//! * Everything else is charged as running, whatever it waits for: the guest's own sleep, and
+//!   host calls that may run other plugins' hooks or handlers.
+//!
+//! **Turns.** A host call that uses the database needs one of [`Limits::max_database_calls`]
+//! turns (`turns.rs` has the rules). They are shared between plugins, so one plugin's slow store
+//! delays another by one of its calls at most, and administrators always have one of their own.
+//!
+//! * The time a turn is held is charged to an allowance of its own, [`Limits::database_budget`]:
+//!   a plugin that keeps its turns busy all the time is refused itself.
+//! * A call that ran out of time after it waited **half of it** for turns that other plugins held
+//!   is answered `busy`: no fault, neither for the breaker nor on probation. With less, or behind
+//!   its own plugin's calls, it is a fault like any other, so nobody else's load keeps a plugin
+//!   that wastes its time from being suspended (forty-ninth review AP7).
+//! * The database is told how long the call has ([`corlith_core::deadline`]), and ends a statement
+//!   or a wait for a lock by then: what a call leaves behind is over soon after it (AP8).
+//! * A turn is given back when its statement has ended, not when the call gives up. The operation
+//!   goes no further then: it is dropped as soon as what it waits for has come.
+//!
 //! **Lifetime.** The admission state of a site (keyed by its plugin directory) lives in
 //! the [`Runtime`](crate::Runtime) and outlives the managers built on it: rebuilding the
 //! manager when the stored state changes, disabling and re-enabling a plugin or swapping
@@ -66,8 +102,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::guard::{Breaker, Budget, Gate, Pass};
+use crate::guard::{Breaker, Budget, Gate, Pass, Ticket};
 use crate::limits::Limits;
+use crate::turns::{Behind, Stay, Turn, Turns};
 
 /// Where admission control reads the time. Injected in tests ([`ManualClock`]); the
 /// default is [`SystemClock`].
@@ -314,10 +351,243 @@ impl Lanes {
     }
 }
 
+impl Lanes {
+    /// A running slot of `lane` if one is free now.
+    fn try_enter(&self, lane: Lane) -> Option<LanePass> {
+        let free = |semaphore: &Arc<Semaphore>| {
+            let permit = semaphore.clone().try_acquire_owned().ok()?;
+            Some(LanePass::Permit(permit))
+        };
+        match lane {
+            Lane::Critical(partition) => free(&self.critical[partition.index()]),
+            Lane::Background => free(&self.background),
+            Lane::Decoration => self.decoration.try_enter().map(LanePass::Gate),
+        }
+    }
+}
+
+/// One admitted call: what it is charged to and where it stands, in a running slot or in a
+/// waiting place.
+pub(crate) struct Seat {
+    site: Arc<SiteAdmission>,
+    guard: Arc<PluginGuard>,
+    plugin: Identifier,
+    class: PrincipalClass,
+    /// `None` for a call made by another plugin's call, which holds the slot and pays for it.
+    lane: Option<Lane>,
+    ticket: Ticket,
+    slot: Option<LanePass>,
+    place: Option<[OwnedSemaphorePermit; 2]>,
+    /// How long it waited for a turn that other plugins held.
+    behind_others: Duration,
+    /// Set from its first turn at the database on.
+    stays: Option<Stay>,
+}
+
+/// Shared by the invoker and the sandbox's host calls.
+pub(crate) type SharedSeat = Arc<Mutex<Seat>>;
+
+fn locked(seat: &SharedSeat) -> std::sync::MutexGuard<'_, Seat> {
+    seat.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Seat {
+    /// The seat of a call that was given `slot` of `lane`: charged from now.
+    pub(crate) fn new(
+        site: Arc<SiteAdmission>,
+        guard: Arc<PluginGuard>,
+        (plugin, class): (Identifier, PrincipalClass),
+        (lane, slot): (Option<Lane>, Option<LanePass>),
+        mut ticket: Ticket,
+    ) -> SharedSeat {
+        ticket.start();
+        Arc::new(Mutex::new(Self {
+            site,
+            guard,
+            plugin,
+            class,
+            lane,
+            ticket,
+            slot,
+            place: None,
+            behind_others: Duration::ZERO,
+            stays: None,
+        }))
+    }
+
+    /// It waits for the host from now: into a waiting place, if there is one. Whether it is
+    /// charged no longer.
+    fn wait(&mut self) -> bool {
+        if self.lane.is_some() && self.place.is_none() {
+            let class = self.class.partition().index();
+            let take = |places: &Arc<Semaphore>| places.clone().try_acquire_owned().ok();
+            let own = take(&self.guard.partitions[class].waiting);
+            let shared = take(&self.site.waiting[class]);
+            let (Some(own), Some(shared)) = (own, shared) else {
+                return false;
+            };
+            self.place = Some([own, shared]);
+        }
+        self.slot = None;
+        self.ticket.stop();
+        true
+    }
+
+    /// The host has answered.
+    fn go_on(&mut self) {
+        self.ticket.start();
+        if let (Some(lane), None) = (self.lane, &self.slot) {
+            self.slot = self.site.lanes.try_enter(lane);
+            if self.slot.is_some() {
+                self.place = None;
+            }
+        }
+    }
+
+    /// The call is over: charge it and give everything back. How long it waited behind other
+    /// plugins.
+    pub(crate) fn leave(seat: &SharedSeat) -> Duration {
+        let mut seat = locked(seat);
+        seat.ticket.stop();
+        seat.slot = None;
+        seat.place = None;
+        seat.stays = None;
+        seat.behind_others
+    }
+
+    /// Do `operation`, which waits for another server, off the running slot; only what it
+    /// computes is charged.
+    pub(crate) async fn away<T>(seat: &SharedSeat, operation: impl Future<Output = T>) -> T {
+        let off = locked(seat).wait();
+        let done = charging_polls(off.then(|| Arc::clone(seat)), operation).await;
+        locked(seat).go_on();
+        done
+    }
+
+    /// Do `operation`, which waits for the host's database, in a turn of its own and off the
+    /// running slot; only what it computes is charged to the running time.
+    pub(crate) async fn at_the_database<T: Send + 'static>(
+        seat: &SharedSeat,
+        operation: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T> {
+        let (off, site, guard, plugin, class) = {
+            let mut seat = locked(seat);
+            let off = seat.wait();
+            let (site, guard) = (Arc::clone(&seat.site), Arc::clone(&seat.guard));
+            (off, site, guard, seat.plugin.clone(), seat.class)
+        };
+        let turn = {
+            let queue = Queue {
+                seat,
+                behind_others: Arc::default(),
+            };
+            site.turns
+                .take(&plugin, class, &queue.behind_others)
+                .await?
+        };
+        let stay = || site.turns.stay(&plugin, class);
+        locked(seat).stays.get_or_insert_with(stay);
+        let held = guard
+            .partition(class.partition())
+            .database
+            .charge(&site.clock);
+        let mut statement = Statement(Some(Underway {
+            operation: Box::pin(charging_polls(off.then(|| Arc::clone(seat)), operation)),
+            turn,
+            _held: held,
+        }));
+        let done = std::future::poll_fn(|cx| statement.poll(cx)).await;
+        drop(statement);
+        locked(seat).go_on();
+        Ok(done)
+    }
+}
+
+/// Poll `operation`, charging the time of each poll to `seat` (`None`: it is charged all along).
+async fn charging_polls<T>(seat: Option<SharedSeat>, operation: impl Future<Output = T>) -> T {
+    let mut operation = std::pin::pin!(operation);
+    std::future::poll_fn(|cx| {
+        let Some(seat) = &seat else {
+            return operation.as_mut().poll(cx);
+        };
+        locked(seat).ticket.start();
+        let polled = operation.as_mut().poll(cx);
+        locked(seat).ticket.stop();
+        polled
+    })
+    .await
+}
+
+/// A call's place in the queue for a turn: notes how long it was behind other plugins, also when
+/// the call gives up there.
+struct Queue<'a> {
+    seat: &'a SharedSeat,
+    behind_others: Arc<Behind>,
+}
+
+impl Drop for Queue<'_> {
+    fn drop(&mut self) {
+        locked(self.seat).behind_others += self.behind_others.end();
+    }
+}
+
+/// An operation at the database, with the turn it holds.
+struct Underway<T> {
+    operation: std::pin::Pin<Box<dyn Future<Output = T> + Send>>,
+    turn: Turn,
+    _held: Ticket,
+}
+
+/// Gives an operation's turn back when its statement has ended, also if the call gives up before:
+/// the connection is at work until then.
+struct Statement<T: Send + 'static>(Option<Underway<T>>);
+
+impl<T: Send + 'static> Statement<T> {
+    fn poll(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
+        let Some(underway) = &mut self.0 else {
+            return std::task::Poll::Pending;
+        };
+        let polled = underway.operation.as_mut().poll(cx);
+        if polled.is_ready() {
+            self.0 = None;
+        }
+        polled
+    }
+}
+
+impl<T: Send + 'static> Drop for Statement<T> {
+    fn drop(&mut self) {
+        let Some(mut underway) = self.0.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        underway.turn.leave_behind();
+        runtime.spawn(async move {
+            // Looked at once, to be told when what it waits for has come. Then it goes no
+            // further: dropping it rolls its transaction back.
+            let mut waiting = false;
+            std::future::poll_fn(|cx| {
+                if waiting || underway.operation.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(());
+                }
+                waiting = true;
+                std::task::Poll::Pending
+            })
+            .await;
+            drop(underway);
+        });
+    }
+}
+
 /// One partition of one plugin's admission state.
 pub(crate) struct PartitionGuard {
     pub(crate) own: Gate,
-    pub(crate) budget: Budget,
+    pub(crate) budget: Arc<Budget>,
+    /// The time its host calls are at work at the database.
+    pub(crate) database: Arc<Budget>,
+    waiting: Arc<Semaphore>,
     pub(crate) breaker: Breaker,
 }
 
@@ -341,6 +611,10 @@ pub struct AdmissionStats {
     pub open_breakers: Vec<String>,
 }
 
+fn turns_of_a_class(limits: &Limits) -> u32 {
+    u32::try_from(Turns::of_a_class(limits.max_database_calls)).unwrap_or(u32::MAX)
+}
+
 /// Admission state of one plugin. Outlives version swaps, disabling and manager rebuilds.
 pub(crate) struct PluginGuard {
     partitions: [PartitionGuard; 4],
@@ -361,11 +635,21 @@ impl PluginGuard {
                 limits.max_concurrent_calls_per_plugin,
                 limits.max_queued_calls_per_plugin,
             ),
-            budget: Budget::new(
+            budget: Arc::new(Budget::new(
+                "call time",
                 limits.call_budget * partition.share() / 100,
                 limits.call_budget_interval,
                 clock.now(),
-            ),
+            )),
+            database: Arc::new(Budget::new(
+                "time at the database",
+                limits
+                    .database_budget
+                    .saturating_mul(turns_of_a_class(limits)),
+                limits.database_budget_interval,
+                clock.now(),
+            )),
+            waiting: Arc::new(Semaphore::new(limits.max_waiting_calls / 8)),
             breaker: Breaker::new(limits.breaker_threshold, limits.breaker_cooldown),
         };
         let background_size = u32::try_from(
@@ -639,6 +923,9 @@ pub(crate) struct SiteAdmission {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) limits: Limits,
     lanes: Lanes,
+    /// Waiting places of each partition.
+    waiting: [Arc<Semaphore>; 4],
+    turns: Arc<Turns>,
     guards: Mutex<HashMap<Identifier, Arc<PluginGuard>>>,
     /// Plugins whose denying stubs are registered on the bus in this process.
     pub(crate) held: Mutex<BTreeSet<Identifier>>,
@@ -664,6 +951,8 @@ impl SiteAdmission {
     pub(crate) fn new(limits: Limits, clock: Arc<dyn Clock>) -> Self {
         Self {
             lanes: Lanes::new(&limits),
+            waiting: [(); 4].map(|()| Arc::new(Semaphore::new(limits.max_waiting_calls / 4))),
+            turns: Turns::new(limits.max_database_calls),
             clock,
             limits,
             guards: Mutex::new(HashMap::new()),

@@ -70,7 +70,9 @@ admin-cards-saved = Saved the card of { $name }.
 admin-cards-translation-removed = Removed the translation of the card.
 admin-cards-settings-saved = Saved the card settings.
 admin-menu-permissions = Permissions
+admin-menu-browse-plugins = Browse plugins
 admin-menu-plugins = Plugins
+admin-menu-plugin-pages = From your plugins
 admin-menu-assistant = Assistant
 admin-menu-config = Configuration
 admin-menu-audit = Audit log
@@ -118,7 +120,12 @@ admin-languages-saved = Saved the languages.
 admin-languages-chosen = Saved your language.
 admin-schedule-unpublish-after-publish = must be after the publish time
 admin-schedule-saved = Saved the schedule.
-admin-schedule-time-zone-saved = Saved the publishing time zone.
+admin-schedule-time-zone-saved = Saved the time zone of the site: { $zone }.
+admin-schedule-time-zone-saved-planned = Saved the time zone of the site: { $zone }. { $planned ->
+    [one] One planned change keeps its moment, which reads as another time now. See it under Content, Scheduled.
+   *[other] { $planned } planned changes keep their moment, which reads as another time now. See them under Content, Scheduled.
+}
+admin-schedule-zone-changed = was entered in another time zone: the site has { $zone } now. Load the page again and check the times
 admin-already-in-use = is already in use
 admin-cannot-be-changed = cannot be changed
 admin-listings-created = Created the listing { $label }.
@@ -128,6 +135,8 @@ admin-listings-type-not-covered = is not a type listings cover
 admin-mail-suppressed-notice = No more mail will be sent to { $address }.
 admin-mail-allowed = Mail to { $address } is allowed again.
 admin-mail-not-suppressed = { $address } was not suppressed.
+admin-mail-sender-asked = A link was sent to { $address }. The address can be used once somebody opened it there and pressed the button.
+admin-mail-sender-removed = Packages can no longer send from { $address }. Messages already waiting are still sent.
 admin-media-choose-file-notice = choose a file to upload
 admin-media-visibility-invalid = must be public or private
 admin-media-deleted = Deleted “{ $name }”.
@@ -155,8 +164,8 @@ admin-plugins-installed = Installed { $name } { $version }.
 admin-plugins-active-notice = { $name } { $version } is now active.
 admin-plugins-unknown-capability = `{ $capability }` is not a capability
 admin-plugins-update-discarded = Discarded the update to { $id }.
-admin-plugins-enabled = Enabled { $id }.
-admin-plugins-disabled = Disabled { $id }.
+admin-plugins-enabled = Enabled { $name }.
+admin-plugins-disabled = Disabled { $name }.
 admin-plugins-uninstalled = Uninstalled { $id }.
 admin-plugins-confirm-version = Confirm the version shown with the restrictions.
 admin-plugins-key-revoked-notice = Revoked key { $fingerprint }. Nothing it signed will install or run.
@@ -226,3 +235,13 @@ admin-permission-mail-administer = Administer outbound mail
 admin-permission-mail-administer-description = See how mail is sent and the state of the mail queue, and stop or allow mail to an address (the suppression list). Mail carries account links, so this reaches every address the site writes to.
 admin-permission-audit-view = View the audit log
 admin-permission-audit-view-description = Read every recorded change of accounts, credentials, roles, permissions and configuration: who made it, from where, and what changed.
+admin-menu-personal-data = Personal data
+admin-personal-erased = Erased. Records: { $records }. Queued messages: { $messages }. Jobs: { $jobs }. Files: { $files }. Other values: { $values }.
+
+# Browsing for plugins.
+admin-browse-daily-off = This site no longer looks for updates on its own.
+admin-browse-daily-on = This site now looks for updates once a day.
+admin-browse-installed = Fetched { $name } { $version }. See what it asks for, then enable it.
+admin-browse-looked = This is the newest list.
+admin-browse-to-review = Fetched { $name } { $version }. It needs your review before it replaces the running version.
+admin-browse-waits = Fetched { $name } { $version }. It becomes active on its own once it is old enough, or approve it now.

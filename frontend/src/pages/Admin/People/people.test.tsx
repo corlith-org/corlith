@@ -95,13 +95,14 @@ describe("Admin/People/Form", () => {
     const visits = spyVisits();
     renderPage(
       PeopleForm,
-      { user: { id: "u2", username: "bob", email: "bob@example.com", status: "active", roles: ["editor"], two_step_enrolled: false }, roles, can_reset_two_step: false },
+      { user: { id: "u2", username: "bob", email: "bob@example.com", status: "active", roles: ["editor"], two_step_enrolled: false, lent_roles: [{ user_id: "u2", role: "member", given_by: "plugin:shop", ends_at: "2030-01-01T00:00:00Z" }] }, roles, can_reset_two_step: false },
       { errors: { email: "Already used." } },
     );
     expect(document.title).toBe("Edit bob");
     expect(screen.getByRole("checkbox", { name: "Editor" })).toBeChecked();
     expect(screen.getByRole("textbox", { name: /Email/ })).toHaveAccessibleDescription("Already used.");
     expect(screen.getByLabelText(/New password/)).not.toBeRequired();
+    expect(screen.getByText(/member, by shop, until/)).toBeInTheDocument();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: /Status/ }), "active");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     const sent = visit(visits);
@@ -111,7 +112,7 @@ describe("Admin/People/Form", () => {
 });
 
 describe("Admin/People/Form two-step sign-in", () => {
-  const bob = { id: "u2", username: "bob", email: "bob@example.com", status: "active" as const, roles: [], two_step_enrolled: true };
+  const bob = { id: "u2", username: "bob", email: "bob@example.com", status: "active" as const, roles: [], two_step_enrolled: true, lent_roles: [] };
 
   it("shows nothing about two-step sign-in on a new user", () => {
     renderPage(PeopleForm, { user: null, roles, can_reset_two_step: true });

@@ -9,7 +9,7 @@ export const BUILT_IN_THEME: ThemeProp = {
   tokens: null,
   account_tokens: null,
   classes: [],
-  zones: ["header", "navigation", "footer"],
+  zones: ["announcement", "header", "navigation", "after_content", "footer"],
   arrangements: { home: "single", item: "single", term: "single", listing: "single", search: "single", error: "single", account: "single" },
   logo: null,
 };
@@ -33,7 +33,7 @@ export function pageKind(component: string): PageKind | null {
   if (component === "Site/Home") {
     return "home";
   }
-  if (component === "Site/Entity" || component === "Site/Preview") {
+  if (component === "Site/Entity" || component === "Site/Preview" || component === "Site/Plugin") {
     return "item";
   }
   if (component === "Site/Term") {

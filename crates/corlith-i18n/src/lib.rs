@@ -20,6 +20,7 @@ mod message;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
+use unicode_normalization::UnicodeNormalization as _;
 
 use fluent_syntax::ast;
 
@@ -377,6 +378,39 @@ pub fn reveal_invisible(text: &str) -> String {
         }
     }
     out
+}
+
+/// A name as far as people tell it from another: its letters and digits, whatever their case and
+/// form, and with the Cyrillic and Greek letters that look like Latin ones taken for those.
+pub fn letters(name: &str) -> String {
+    name.nfkc()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| match c {
+            'а' | 'α' => 'a',
+            'в' | 'β' => 'b',
+            'с' => 'c',
+            'ԁ' => 'd',
+            'е' | 'ε' => 'e',
+            'ɡ' => 'g',
+            'һ' => 'h',
+            'і' | 'ı' | 'ι' => 'i',
+            'ј' => 'j',
+            'к' | 'κ' => 'k',
+            'ӏ' => 'l',
+            'м' | 'μ' => 'm',
+            'ո' | 'η' => 'n',
+            'о' | 'ο' | '0' => 'o',
+            'р' | 'ρ' => 'p',
+            'ѕ' => 's',
+            'т' | 'τ' => 't',
+            'υ' => 'u',
+            'ν' | 'ѵ' => 'v',
+            'х' | 'χ' => 'x',
+            'у' | 'γ' => 'y',
+            other => other,
+        })
+        .collect()
 }
 
 #[cfg(test)]

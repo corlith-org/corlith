@@ -56,6 +56,8 @@ admin-display-add-one = En ajouter un
 ## Éditeurs de formulaire de saisie et de présentation.
 admin-display-all = Toutes les présentations et tous les formulaires
 admin-display-fields-offered = Champs proposés
+admin-display-byline = Afficher le type, l'auteur et la date
+admin-display-byline-help = Sous le titre, sur la page de l'élément.
 admin-display-fields-shown = Champs affichés
 admin-display-sections = Sections
 admin-display-edited-with = Modifié avec

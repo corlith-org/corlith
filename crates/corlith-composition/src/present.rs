@@ -132,6 +132,7 @@ fn shown(parts: &[Part], rendition: Option<&str>) -> Vec<ShownPart> {
                     .map(|column| shown(&column.parts, rendition))
                     .collect(),
             },
+            Part::Piece { id, .. } => ShownPart::Piece { key: id.clone() },
             Part::Group { label, parts, .. } => ShownPart::Group {
                 label: label.clone(),
                 parts: shown(parts, rendition),

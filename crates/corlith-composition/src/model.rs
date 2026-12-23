@@ -103,6 +103,14 @@ pub enum Part {
         label: Option<String>,
         parts: Vec<Part>,
     },
+    /// What a plugin shows here: one of its pieces, with the settings filled in for it.
+    Piece {
+        id: String,
+        plugin: Identifier,
+        name: Identifier,
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        settings: serde_json::Map<String, serde_json::Value>,
+    },
 }
 
 impl Part {
@@ -121,6 +129,7 @@ impl Part {
             Self::Table { .. } => "table",
             Self::Columns { .. } => "columns",
             Self::Group { .. } => "group",
+            Self::Piece { .. } => "piece",
         }
     }
 
@@ -138,7 +147,8 @@ impl Part {
             | Self::Embed { id, .. }
             | Self::Table { id, .. }
             | Self::Columns { id, .. }
-            | Self::Group { id, .. } => id,
+            | Self::Group { id, .. }
+            | Self::Piece { id, .. } => id,
         }
     }
 

@@ -84,6 +84,17 @@ What the host does **not** do: it does not check the SBOM against the component 
 see which crates a wasm binary was built from); the SBOM is the publisher's signed
 statement, and reproducible builds are how anyone checks it.
 
+## The catalogue a site browses
+
+Plugins can be found through a signed list ([Browse plugins](../design/browse-plugins.md)). It adds checks
+and replaces none. **Enforced:** the list is signed by a key of its own, never a publisher's; the size and
+SHA-256 of a file must be the listed ones before the package is opened; its id, version, publisher and
+capabilities must be what the list says; and then the package goes through every check on this page as an
+uploaded one does. A list older than one the site has seen is refused.
+
+Corlith comes with the publisher key of its own plugins (`crates/corlith-core/src/official.rs`), which counts
+as if it stood in `plugins.trusted_keys`; `plugins.trust_official_publisher = false` leaves it out.
+
 ## Publisher keys and rotation
 
 **Enforced:** the key that signed the first install of a plugin id is pinned for that id in

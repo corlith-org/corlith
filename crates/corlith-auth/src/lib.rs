@@ -25,6 +25,7 @@ mod account;
 mod db;
 mod fair;
 mod gate;
+mod loan;
 mod notify;
 mod password;
 mod role;
@@ -46,6 +47,8 @@ pub use crate::account::{
 };
 pub use crate::fair::{FAIR_SHARE_WINDOW, FairShare, HashClaim};
 pub use crate::gate::{Authorized, GateMint};
+pub use crate::loan::RoleLoan;
+pub use crate::loan::TABLE as ROLE_LOANS_TABLE;
 pub use crate::notify::{AccountNotice, AccountNotifier};
 pub use crate::password::{
     DEFAULT_HASHING_MAX_WAIT, HASHING_BUSY, HashingStats, PASSWORD_MAX_LEN, PASSWORD_MIN_LEN,

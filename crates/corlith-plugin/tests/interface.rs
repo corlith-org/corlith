@@ -19,10 +19,16 @@ fn read(relative: &str) -> Vec<u8> {
 
 /// SHA-256 of each frozen interface file. A frozen file is never edited: if this test
 /// fails, revert the change to the frozen file (and make it in `wit/plugin.wit` instead).
-const FROZEN: &[(&str, &str)] = &[(
-    "wit/frozen/plugin@0.1.0.wit",
-    "3a302fa6e658b6f600fb60f473a2210f588e6af85d70dec329024c467b53e49c",
-)];
+const FROZEN: &[(&str, &str)] = &[
+    (
+        "wit/frozen/plugin@0.1.0.wit",
+        "3a302fa6e658b6f600fb60f473a2210f588e6af85d70dec329024c467b53e49c",
+    ),
+    (
+        "wit/frozen/plugin@0.2.0.wit",
+        "981d831edb74721e7f25ddede5a175f664e24b7ea2db59ab88099269f1c679a5",
+    ),
+];
 
 #[test]
 fn frozen_interfaces_never_change() {
@@ -96,6 +102,7 @@ fn the_example_guests_declare_the_version_they_are_built_against() {
     for (guest, expected) in [
         ("hello", InterfaceVersion::CURRENT),
         ("hostile", InterfaceVersion::CURRENT),
+        ("previous", InterfaceVersion::V0_2),
         ("legacy", InterfaceVersion::V0_1),
     ] {
         let manifest = corlith_plugin::Manifest::parse(&read(&format!(

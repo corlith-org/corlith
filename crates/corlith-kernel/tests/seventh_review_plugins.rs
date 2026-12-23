@@ -37,7 +37,7 @@ fn package(
         .collect::<Vec<_>>()
         .join(", ");
     let mut manifest = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [{capabilities}]\n"
     );
     if !dependencies.is_empty() {
@@ -402,7 +402,7 @@ fn unique_component(n: u8) -> Vec<u8> {
 
 fn package_with(key: &SigningKey, version: &str, component: Vec<u8>) -> Vec<u8> {
     let manifest = format!(
-        "id = \"p\"\nname = \"p\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"p\"\nname = \"p\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [\"kv\"]\n\n[[hooks]]\nname = \"page.props\"\n"
     );
     let mut package = Package::new(manifest.into_bytes(), component).expect("package");

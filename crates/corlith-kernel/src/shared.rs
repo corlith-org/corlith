@@ -138,6 +138,10 @@ impl KernelSharedProps {
         if !site.visitor_account_links {
             shown["account_links"] = Value::Bool(false);
         }
+        // Said once somebody chose it: every page then shows times on this clock.
+        if let Some(zone) = crate::editorial::chosen_zone(&self.ctx).await? {
+            shown["time_zone"] = Value::String(zone);
+        }
         core.insert("site".to_owned(), shown);
         core.insert("menu".to_owned(), json!(self.ctx.menu.tree(&principal)));
         core.insert(
@@ -177,7 +181,11 @@ impl KernelSharedProps {
         // (only the kernel decides it; handlers never see or set it).
         // The address as asked for, without a language's URL prefix (`/fr/admin` is the admin).
         let path = crate::language::resolve::page_path(parts);
-        if crate::themes::themed_path(&path) {
+        let public_page = parts
+            .extensions
+            .get::<crate::plugin_public::PublicPage>()
+            .is_some();
+        if public_page || crate::themes::themed_path(&path) {
             let mut theme = crate::themes::prop(&self.ctx, parts, &principal).await;
             // Sign-in and error pages have no `layout`: their zones' pieces come with the theme.
             if let Some(kind) = component
@@ -206,6 +214,11 @@ impl KernelSharedProps {
             props.insert("theme".to_owned(), theme);
         } else {
             props.remove("theme");
+            // The administration's: its menu leads to the plugins' pages too. Read from what runs
+            // at this moment, for this person; no plugin is asked, and handlers do not see it.
+            let pages = self.ctx.plugins.manager().main_pages();
+            let menu = self.ctx.menu.tree_with_plugins(&principal, pages);
+            props.insert("menu".to_owned(), json!(menu));
         }
         Ok(props)
     }

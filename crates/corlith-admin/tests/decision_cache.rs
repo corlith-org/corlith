@@ -29,7 +29,7 @@ const GRANT: [&str; 4] = [
 /// `deny_access` setting is on.
 fn guard_package() -> Vec<u8> {
     let manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n\n[[hooks]]\nname = \"entity.content.access\"\n\n\
          [config.deny_access]\ntype = \"boolean\"\ntitle = \"Deny every access\"\n",
         GRANT.map(|c| format!("\"{c}\"")).join(", ")
@@ -316,6 +316,9 @@ fn every_configuration_writer_moves_the_decision_epoch() {
     const WRITERS: &[&str] = &[
         "corlith-kernel/src/governance/mod.rs",
         "corlith-kernel/src/governance/plugins.rs",
+        // Roles plugins lend: writes no configuration; reads the plugin's `grantable_roles`
+        // in the transaction of `governance.lock_within()` (`loans::lendable`).
+        "corlith-kernel/src/governance/loans.rs",
         // Text formats: written only under `governance.lock()` (`text::save_format`,
         // the installation of the built-in formats).
         "corlith-kernel/src/text.rs",
@@ -346,6 +349,9 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // Search settings: `search.settings` through the authority gate (and its default,
         // written once when the module is installed).
         "corlith-kernel/src/search.rs",
+        // Where plugins' pages answer: written only under `governance.lock()`
+        // (`plugin_public::addresses`).
+        "corlith-kernel/src/plugin_public/addresses.rs",
         // The site's theme, theme settings and placements: written only under
         // `governance.lock()` (`themes::changes::use_theme`, `save_settings`,
         // `themes::placements::save`).
@@ -386,7 +392,9 @@ fn every_configuration_writer_moves_the_decision_epoch() {
                         .replace('\\', "/");
                     assert!(
                         source.contains("decisions_changed(")
-                            || source.contains("governance.lock()"),
+                            || source.contains("governance.lock()")
+                            // The same lock and the same end, with a bounded wait.
+                            || source.contains("governance.lock_within("),
                         "{relative} writes configuration without moving the decision epoch"
                     );
                     found.insert(relative);

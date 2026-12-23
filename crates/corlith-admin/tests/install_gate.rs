@@ -31,7 +31,7 @@ fn hello(version: &str, key: &SigningKey) -> Vec<u8> {
 /// A restriction plugin on content access (security-critical) at `version`.
 fn guard(version: &str, key: &SigningKey) -> Vec<u8> {
     let manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n\n[[hooks]]\nname = \"entity.content.access\"\n",
         GUARD_GRANT.map(|c| format!("\"{c}\"")).join(", ")
     );

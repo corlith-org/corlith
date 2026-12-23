@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
+use corlith_cache::{Computed, Tag};
 use corlith_core::{Error, Message, Permission, Result, ValidationErrors, msg};
 use corlith_db::schema::{Check, Column, Index, Migration, Step, Table, Type, Unique};
 use corlith_db::sea_query::{Query, Value as SqlValue};
@@ -342,6 +343,36 @@ pub async fn settings(ctx: &AppContext) -> Result<Settings> {
     })
 }
 
+/// The zone somebody chose for the site, cached until the settings change; `None` until then:
+/// pages show each reader's own, and [`settings`] answers UTC.
+pub async fn chosen_zone(ctx: &AppContext) -> Result<Option<String>> {
+    let read = || async {
+        let stored = ctx.config.get(SETTINGS_DOCUMENT).await?;
+        let settings = stored.and_then(|value| serde_json::from_value::<Settings>(value).ok());
+        Ok::<_, Error>(settings.map(|settings| settings.time_zone))
+    };
+    // Kept as text (empty for none): a kept "nothing" would look like nothing kept.
+    let cached = ctx
+        .pages
+        .kernel_bin()
+        .get_or_compute_json(SETTINGS_DOCUMENT, || async {
+            let tags = vec![
+                Tag::config(SETTINGS_DOCUMENT)?,
+                crate::pages::authority_tag()?,
+            ];
+            Ok(Computed::value(read().await?.unwrap_or_default(), tags))
+        })
+        .await;
+    match cached {
+        Ok(Some(zone)) => Ok(Some(zone).filter(|zone: &String| !zone.is_empty())),
+        Ok(None) => read().await,
+        Err(error) => {
+            tracing::warn!(%error, "the cache failed; reading the publishing settings directly");
+            read().await
+        }
+    }
+}
+
 /// Store the publishing settings as `actor` (who needs [`PUBLISHING_ADMINISTER`]), under the
 /// authority gate's lock, audited [`SETTINGS_UPDATE`].
 pub async fn save_settings(
@@ -365,6 +396,13 @@ pub async fn save_settings(
     )
     .await?;
     lock.release().await?;
+    if let Err(error) = ctx
+        .cache
+        .invalidate_tags(&[Tag::config(SETTINGS_DOCUMENT)?])
+        .await
+    {
+        tracing::warn!(%error, "the cache invalidation after a time zone change failed; it stays pending");
+    }
     Ok(settings)
 }
 

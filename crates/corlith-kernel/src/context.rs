@@ -68,6 +68,9 @@ pub struct Services {
     pub assistant: Option<Arc<PluginAssistant>>,
     /// The plugin manager, kept in step with changes made by other processes.
     pub plugins: Arc<Plugins>,
+    /// What plugins show to everyone: their addresses and the clients' limits
+    /// ([`crate::plugin_public`]).
+    pub plugin_public: crate::plugin_public::PluginPublic,
     pub install_policy: InstallPolicy,
     /// The site-wide lock and invariants of administration changes (see
     /// [`crate::governance`]).
@@ -83,6 +86,9 @@ pub struct Services {
     /// listings count "within the last N days" from. The system clock, or a test's
     /// ([`crate::AppBuilder::clock`]).
     pub clock: Arc<dyn corlith_cache::Clock>,
+    /// How requests to other servers leave the site ([`crate::plugin_outside::Outbound`]): the
+    /// network, or a test's ([`crate::AppBuilder::outbound`]).
+    pub outbound: Arc<dyn crate::plugin_outside::Outbound>,
     /// Cache of the public site's rendered pages.
     pub pages: crate::pages::PageCache,
     /// Largest accepted request body, in bytes.
@@ -116,6 +122,13 @@ pub struct Services {
     pub themes: crate::themes::ThemeService,
     /// Site search: the index and the search budgets ([`crate::search`]).
     pub search: crate::search::SearchService,
+    /// The page views plugins have not been told of yet ([`crate::plugin_visits`]).
+    pub(crate) visits: crate::plugin_visits::VisitLog,
+    /// The catalogue of plugins as it was last read ([`crate::browse`]).
+    pub(crate) browse: crate::browse::Memory,
+    /// The requests being answered, as plugins' services ask about them
+    /// ([`crate::plugin_visitors`]).
+    pub(crate) visitors: crate::plugin_visitors::Visiting,
     /// Operational events for the admin's events page ([`crate::events`]).
     pub events: crate::events::EventLog,
     /// What the application was built from — its modules' migrations and routes — for the

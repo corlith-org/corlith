@@ -1,6 +1,8 @@
 import type { GlobalEvent, Page } from "@inertiajs/core";
 import { router } from "@inertiajs/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { Boundary, PageFailed } from "./components/PageFailed";
 
 const createInertiaApp = vi.hoisted(() => vi.fn<(options: unknown) => Promise<void>>(() => Promise.resolve()));
 vi.mock("@inertiajs/react", async (importOriginal) => {
@@ -10,13 +12,46 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
 
 vi.mock("./lib/history-key", { spy: true });
 
-const { boot, escapeHtml, handleHttpException, handleNetworkError, NO_RESPONSE, pageTitle, resolvePage } = await import("./app");
+const { boot, escapeHtml, handleHttpException, handleNetworkError, NO_RESPONSE, pageTitle, resolveOrSay, resolvePage } = await import("./app");
 
 const pageWith = (props: Record<string, unknown>): Page => ({ props } as unknown as Page);
 
 const { HTTP_OPTIONS, SiteHttpClient } = await import("./lib/csrf");
 const { hold, release } = await import("./lib/held-page");
 const { drawArrived, pageArrives, watchHistoryKey } = await import("./lib/history-key");
+
+describe("a page that does not arrive whole", () => {
+  const Login = () => <p>Log in</p>;
+
+  it("is asked for once more", async () => {
+    const resolve = vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(Login);
+    await expect(resolveOrSay("Auth/Login", undefined, resolve)).resolves.toBe(Login);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it("says so and offers to load it again", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const resolve = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    const Shown = await resolveOrSay("Auth/Login", undefined, resolve);
+    render(<Shown />);
+    expect(screen.getByRole("alert")).toHaveTextContent("This page did not load completely");
+    expect(screen.getByRole("button", { name: "Load the page again" })).toBeInTheDocument();
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it("says so when it cannot be drawn, and draws the next one", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const Broken = (): never => {
+      throw new Error("no such field");
+    };
+    const { rerender } = render(<Boundary of="/a" instead={<PageFailed />}><Broken /></Boundary>);
+    expect(screen.getByRole("alert")).toHaveTextContent("could not be shown");
+    rerender(<Boundary of="/b" instead={<PageFailed />}><Login /></Boundary>);
+    expect(screen.getByText("Log in")).toBeInTheDocument();
+    logged.mockRestore();
+  });
+});
 
 describe("resolvePage", () => {
   it("loads pages by component name", async () => {

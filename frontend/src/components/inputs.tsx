@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type InputHTMLAttributes, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { useT, type Translate } from "../hooks/useMessages";
+import { useZone } from "../hooks/useShared";
 import { cx } from "../lib/cx";
 import { fromLocalInput, toLocalInput } from "../lib/format";
 import type { JsonValue } from "../types/json";
@@ -128,15 +129,16 @@ export interface DateTimeInputProps extends InputBase {
   onValueChange: (value: string) => void;
 }
 
-/** A local date-and-time picker that reads and writes RFC 3339 timestamps. */
+/** A date-and-time picker on the site's clock, as times are shown, that reads and writes RFC 3339 timestamps. */
 export function DateTimeInput({ value, onValueChange, className, ...rest }: DateTimeInputProps) {
+  const zone = useZone();
   return (
     <input
       type="datetime-local"
       className={cx("input", className)}
-      value={toLocalInput(value)}
+      value={toLocalInput(value, zone)}
       onChange={(event) => {
-        onValueChange(fromLocalInput(event.target.value));
+        onValueChange(fromLocalInput(event.target.value, zone));
       }}
       {...rest}
     />

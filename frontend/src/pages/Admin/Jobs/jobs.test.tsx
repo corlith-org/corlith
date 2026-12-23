@@ -46,8 +46,10 @@ function props(overrides: Partial<JobsIndexProps> = {}): JobsIndexProps {
         next_at: "2026-12-13T11:00:00Z",
         last_fired_at: null,
         registered: true,
+        package: null,
       },
-      { name: "module:old/old.gone", spec: "every:1000000us", next_at: null, last_fired_at: "2026-12-12T00:00:00Z", registered: false },
+      { name: "package:shop/nightly", spec: "", next_at: null, last_fired_at: null, registered: true, package: "shop" },
+      { name: "module:old/old.gone", spec: "every:1000000us", next_at: null, last_fired_at: "2026-12-12T00:00:00Z", registered: false, package: null },
     ],
     metrics: { succeeded: 4, retried: 1, dead: 1, recovered: 0, schedules_fired: 2 },
     ...overrides,
@@ -63,7 +65,8 @@ describe("Admin/Jobs/Index", () => {
     expect(within(counts).getAllByRole("cell").map((cell) => cell.textContent)).toContain("3");
     const schedules = screen.getByRole("table", { name: "Schedules" });
     expect(within(schedules).getByText("module:kernel/kernel.jobs_prune")).toBeInTheDocument();
-    expect(within(schedules).getByText("Active")).toBeInTheDocument();
+    expect(within(schedules).getByRole("row", { name: /kernel\.jobs_prune .*Active$/ })).toBeInTheDocument();
+    expect(within(schedules).getByRole("row", { name: /^nightly Plugin: shop .*Active$/ })).toBeInTheDocument();
     expect(within(schedules).getByText("Not registered")).toBeInTheDocument();
     const jobs = screen.getByRole("table", { name: "Jobs" });
     expect(within(jobs).getByText("demo.work")).toBeInTheDocument();

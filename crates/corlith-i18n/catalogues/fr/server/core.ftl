@@ -4,3 +4,7 @@
 core-something-went-wrong = Une erreur s’est produite.
 core-key-invalid = `{ $value }` n’est pas une clé valide (une lettre minuscule d’abord, puis des lettres minuscules, des chiffres ou des tirets bas ; au plus { $max } caractères)
 core-permission-id-invalid = `{ $id }` n’est pas un identifiant de permission valide
+
+## The page's shell, while its script has drawn nothing.
+core-page-waiting = Cette page n’est pas encore chargée.
+core-page-reload = La recharger

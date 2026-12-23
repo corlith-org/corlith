@@ -20,10 +20,9 @@
 //!   per request, so a piece one role may see never reaches another from a cache. The pieces
 //!   never enter the page cache itself: they reach a page in its `layout` prop (or, on
 //!   sign-in and error pages, in the `theme` shared prop), both built per response.
-//! * **Plugin pieces** come only from the plugin's own hook `<plugin id>.piece`, called
-//!   directly (the plugin declares it in its manifest), with the piece's name and the page's
-//!   kind and path (never the viewer); the reply is held to a strict, markup-free shape
-//!   (`corlith_theme::placements::check_plugin_reply`), anything else leaves the piece out.
+//! * **Plugin pieces** come only from the plugin's own hook `<plugin id>.piece`, asked after
+//!   the cache of the zones and kept (or not) as the plugin declares: see
+//!   `crate::plugin_public::pieces`.
 
 use std::time::Duration;
 
@@ -31,12 +30,11 @@ use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
 use corlith_core::{Error, Identifier, Result, ValidationErrors, msg};
 use corlith_entity::{Direction, EntityQuery, SortKey};
-use corlith_theme::placements::{
-    PLACEMENTS_DOCUMENT, PieceSpec, Placement, Placements, check_plugin_reply,
-};
+use corlith_theme::placements::{PLACEMENTS_DOCUMENT, PieceSpec, Placement, Placements, Shows};
 use corlith_theme::{PageContext, PageKind};
 use serde_json::{Map, Value, json};
 
+use crate::boxed::Boxed;
 use crate::context::AppContext;
 use crate::governance::{Actor, Target};
 use crate::terms::TERM;
@@ -78,7 +76,6 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
         .into_iter()
         .map(|menu| menu.name.to_string())
         .collect();
-    let installed = ctx.plugins.list().await?;
     let listings = crate::listings::stored(ctx).await?;
     for placement in &placements.placements {
         let at = format!("placements.{}", placement.id);
@@ -129,25 +126,21 @@ async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<V
                     );
                 }
             }
-            PieceSpec::Plugin { plugin, .. } => {
-                let hook = piece_hook(plugin);
-                let declares = installed.iter().any(|installed| {
-                    &installed.id == plugin
-                        && installed
-                            .manifest
-                            .hooks
-                            .iter()
-                            .any(|declared| declared.name == hook)
-                });
-                if !declares {
-                    errors.add(
-                        format!("{at}.plugin"),
-                        msg!(
-                            "kernel-themes-not-a-piece-plugin",
-                            plugin = plugin.as_str(),
-                            hook = hook.as_str()
-                        ),
-                    );
+            PieceSpec::Plugin {
+                plugin,
+                name,
+                settings,
+            } => {
+                let placed = crate::plugin_public::pieces::Placed {
+                    plugin: plugin.clone(),
+                    name: name.clone(),
+                    settings: settings.clone(),
+                };
+                let problems = crate::plugin_public::pieces::problems(ctx, &placed).await?;
+                for (field, messages) in problems.iter() {
+                    for message in messages {
+                        errors.add(format!("{at}.{field}"), message.clone());
+                    }
                 }
             }
             PieceSpec::Listing { listing, .. } => {
@@ -360,34 +353,20 @@ async fn resolve_piece(
             }
             shared(json!({ "kind": "terms", "id": id, "title": title(placement), "terms": terms }))
         }
-        PieceSpec::Plugin { plugin, name } => {
-            let payload = json!({ "name": name, "page": { "kind": page.kind.name(), "path": page.path, "language": page.language } });
-            let reply = match ctx
-                .plugins
-                .call_hook(plugin, &piece_hook(plugin), payload)
-                .await
-            {
-                Ok(reply) => reply,
-                Err(error) => {
-                    tracing::warn!(%error, plugin = %plugin, "a plugin piece failed; it is left out");
-                    return Ok(None);
-                }
-            };
-            let Some(items) = check_plugin_reply(&reply) else {
-                tracing::warn!(plugin = %plugin, "a plugin piece's reply is not the allowed shape; it is left out");
-                return Ok(None);
-            };
-            Ok(Some(Resolved {
-                piece: json!({
-                    "kind": "plugin",
-                    "id": id,
-                    "title": title(placement),
-                    "items": serde_json::to_value(items).map_err(Error::internal)?,
-                }),
-                // Plugins decide per request (and turn page caching off anyway).
-                shareable: false,
-            }))
-        }
+        // As placed: what it shows is asked for after the cache of the zones
+        // (`crate::plugin_public::pieces::fill`).
+        PieceSpec::Plugin {
+            plugin,
+            name,
+            settings,
+        } => shared(json!({
+            "kind": "plugin",
+            "id": id,
+            "title": title(placement),
+            "plugin": plugin,
+            "name": name,
+            "settings": settings,
+        })),
     }
 }
 
@@ -477,7 +456,15 @@ async fn listing_piece(
 
 /// The pieces of every zone for `page` and `principal`, by zone name, in order, and whether
 /// the result may be shared between anonymous visitors.
-async fn compute(
+fn compute<'a>(
+    ctx: &'a AppContext,
+    principal: &'a Principal,
+    page: &'a PageContext<'a>,
+) -> Boxed<'a, Result<(Map<String, Value>, bool)>> {
+    Box::pin(computed(ctx, principal, page))
+}
+
+async fn computed(
     ctx: &AppContext,
     principal: &Principal,
     page: &PageContext<'_>,
@@ -560,7 +547,10 @@ pub async fn pieces(ctx: &AppContext, principal: &Principal, page: &PageContext<
     }
     .await;
     match result {
-        Ok(value) => value,
+        Ok(mut zones) => {
+            crate::plugin_public::pieces::fill(ctx, principal, page, &mut zones).await;
+            zones
+        }
         Err(error) => {
             tracing::warn!(%error, "the pieces of this page could not be resolved; the zones show their defaults");
             json!({})
@@ -581,56 +571,44 @@ pub fn page_context<'a>(
         kind,
         subtype,
         language,
+        shows: None,
     }
 }
 
-/// The pieces of a public page with a layout (home, item, term pages and previews).
+/// What a public page with a layout shows of pieces: its zones, and those inside its content (by
+/// part id).
+pub(crate) struct LayoutPieces {
+    pub zones: Value,
+    pub parts: Map<String, Value>,
+    /// The page's address, without the language's prefix.
+    pub path: String,
+}
+
+/// The pieces of a public page with a layout (home, item, term, listing and search pages, plugins'
+/// pages and previews).
 pub(crate) async fn for_layout(
     ctx: &AppContext,
     principal: &Principal,
     page: crate::paths::LayoutPage<'_>,
-) -> Result<Value> {
+) -> Result<LayoutPieces> {
     use crate::paths::LayoutPage;
     let (code, _) = crate::language::translation::now(ctx).await?;
-    let code = code.as_str();
-    Ok(match page {
-        LayoutPage::Home => {
-            pieces(
-                ctx,
-                principal,
-                &page_context("/", PageKind::Home, None, code),
-            )
-            .await
-        }
+    let mut shown = None;
+    let (path, kind, subtype) = match page {
+        LayoutPage::Home => ("/".to_owned(), PageKind::Home, None),
         LayoutPage::Page { path, .. } => {
-            let path = path.to_lowercase();
             // Term pages; the preview of an item not saved yet is an item page.
-            let kind = if path.starts_with("/term/") {
+            let kind = if path.to_lowercase().starts_with("/term/") {
                 PageKind::Term
             } else {
                 PageKind::Item
             };
-            pieces(ctx, principal, &page_context(&path, kind, None, code)).await
+            (path.to_owned(), kind, None)
         }
-        LayoutPage::Listing { path, .. } => {
-            let path = path.to_lowercase();
-            pieces(
-                ctx,
-                principal,
-                &page_context(&path, PageKind::Listing, None, code),
-            )
-            .await
-        }
-        LayoutPage::Search { path, .. } => {
-            let path = path.to_lowercase();
-            pieces(
-                ctx,
-                principal,
-                &page_context(&path, PageKind::Search, None, code),
-            )
-            .await
-        }
+        LayoutPage::Listing { path, .. } => (path.to_owned(), PageKind::Listing, None),
+        LayoutPage::Search { path, .. } => (path.to_owned(), PageKind::Search, None),
         LayoutPage::Entity { entity } => {
+            shown = Some(entity);
             let entity_type = entity
                 .get("entity_type")
                 .and_then(Value::as_str)
@@ -649,13 +627,40 @@ pub(crate) async fn for_layout(
             // The item's address in the page's language (as the visitor reached it).
             let path = match (id, routed) {
                 (Some(id), Some(_)) => {
-                    crate::language::translation::path_for(ctx, principal, entity_type, id, code)
+                    crate::language::translation::path_for(ctx, principal, entity_type, id, &code)
                         .await?
-                        .to_lowercase()
                 }
                 _ => "/".to_owned(),
             };
-            pieces(ctx, principal, &page_context(&path, kind, subtype, code)).await
+            (path, kind, subtype)
         }
-    })
+    };
+    let lower = path.to_lowercase();
+    let mut context = page_context(&lower, kind, subtype, &code);
+    // The page was drawn from it, so this visitor sees it. A page made around something else (a
+    // preview link's, an error's) comes without one and names nothing.
+    context.shows = shown.and_then(|entity| {
+        Some(Shows {
+            entity_type: entity
+                .get("entity_type")
+                .and_then(Value::as_str)
+                .unwrap_or(crate::CONTENT),
+            id: entity.get("id").and_then(Value::as_str)?,
+            subtype: entity
+                .get("subtype")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        })
+    });
+    if let Some(shows) = context.shows {
+        crate::plugin_visits::shown(shows);
+    }
+    let zones = pieces(ctx, principal, &context).await;
+    let parts = match shown {
+        Some(entity) => {
+            crate::plugin_public::pieces::in_content(ctx, principal, &context, entity).await
+        }
+        None => Map::new(),
+    };
+    Ok(LayoutPieces { zones, parts, path })
 }

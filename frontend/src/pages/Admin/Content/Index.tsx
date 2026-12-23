@@ -9,22 +9,62 @@ import { Field } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
+import { cellOf, runListAction, usePluginCells, type ActionOutcome } from "../../../components/PluginParts";
+import { Notice } from "../../../components/display";
+import { Checkbox } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
 import { humanize } from "../../../lib/format";
 import { contentUrl, newContentUrl } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
-import type { ContentIndexProps, EntitySummary } from "../../../types/contract";
+import type { ContentIndexProps, EntitySummary, PluginPart } from "../../../types/contract";
 
 const STATUS_OPTIONS = [
   { value: "published", label: messageId("common-published") },
   { value: "unpublished", label: messageId("common-unpublished") },
 ];
 
-export default function ContentIndex({ entity_type, subtypes, items, filters, stages = [] }: ContentIndexProps) {
+export default function ContentIndex({ entity_type, subtypes, items, filters, stages = [], columns = [], actions = [] }: ContentIndexProps) {
   const t = useT();
   const [draft, setDraft] = useState({ ...filters, text: filters.text ?? "" });
   const path = contentUrl(entity_type);
+  const cells = usePluginCells(columns, entity_type, items.items.map((item) => item.id));
+  const bulk = actions.filter((action) => action.bulk === true);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [outcome, setOutcome] = useState<ActionOutcome | null>(null);
+  // Only what is on this page: a filter or another page leaves nothing chosen out of sight.
+  const selected = chosen.filter((id) => items.items.some((item) => item.id === id));
+  const run = (action: PluginPart, ids: string[]) => {
+    void runListAction(action, entity_type, ids, t("admin-parts-failed")).then((done) => {
+      setOutcome(done);
+      setChosen([]);
+      router.reload();
+    });
+  };
+  const actionButton = (action: PluginPart, ids: string[], about: string) =>
+    action.confirm === undefined ? (
+      <Button
+        key={`${action.plugin}/${action.name}`}
+        aria-label={`${action.title}: ${about}`}
+        disabled={ids.length === 0}
+        onClick={() => {
+          run(action, ids);
+        }}
+      >
+        {action.title}
+      </Button>
+    ) : ids.length === 0 ? null : (
+      <ConfirmAction
+        key={`${action.plugin}/${action.name}`}
+        label={action.title}
+        ariaLabel={`${action.title}: ${about}`}
+        title={action.title}
+        message={action.confirm}
+        onConfirm={() => {
+          run(action, ids);
+        }}
+      />
+    );
   const subtypeLabel = (name: string) => subtypes.find((subtype) => subtype.name === name)?.label ?? name;
   const applyFilters = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -123,12 +163,47 @@ export default function ContentIndex({ entity_type, subtypes, items, filters, st
           )}
         </div>
       </form>
+      {outcome !== null && (outcome.message !== "" || Object.keys(outcome.failed).length > 0) && (
+        <Notice level={Object.keys(outcome.failed).length > 0 ? "warning" : "info"}>
+          {outcome.message !== "" && <p>{outcome.message}</p>}
+          <ul>
+            {Object.entries(outcome.failed).map(([id, reason]) => (
+              <li key={id}>
+                {items.items.find((item) => item.id === id)?.title ?? id}: {reason}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      {bulk.length > 0 && (
+        <div className="form__actions" role="group" aria-label={t("admin-parts-chosen", { count: selected.length })}>
+          <span role="status">{t("admin-parts-chosen", { count: selected.length })}</span>
+          {bulk.map((action) => actionButton(action, selected, t("admin-parts-chosen", { count: selected.length })))}
+        </div>
+      )}
       <DataTable<EntitySummary>
         caption={t("admin-content-items-caption", { type: humanize(entity_type) })}
         rows={items.items}
         rowKey={(row) => row.id}
         empty={hasFilters ? t("admin-content-empty-filtered") : t("admin-content-empty")}
         columns={[
+          ...(bulk.length === 0
+            ? []
+            : [
+                {
+                  key: "choose",
+                  header: <span className="visually-hidden">{t("admin-parts-choose-column")}</span>,
+                  render: (row: EntitySummary) => (
+                    <Checkbox
+                      aria-label={t("admin-parts-choose", { title: row.title })}
+                      checked={selected.includes(row.id)}
+                      onCheckedChange={(checked) => {
+                        setChosen(checked ? [...selected, row.id] : selected.filter((id) => id !== row.id));
+                      }}
+                    />
+                  ),
+                },
+              ]),
           {
             key: "title",
             header: t("common-title"),
@@ -139,6 +214,11 @@ export default function ContentIndex({ entity_type, subtypes, items, filters, st
           { key: "status", header: t("common-status"), render: (row) => <PublishedBadge published={row.published} /> },
           { key: "owner", header: t("admin-content-author"), render: (row) => row.owner ?? "—" },
           { key: "updated", header: t("admin-content-updated"), render: (row) => <Time value={row.updated_at} /> },
+          ...columns.map((column) => ({
+            key: `${column.plugin}/${column.name}`,
+            header: column.title,
+            render: (row: EntitySummary) => cellOf(cells, column, row.id),
+          })),
           {
             key: "actions",
             header: <span className="visually-hidden">{t("common-actions")}</span>,
@@ -148,6 +228,7 @@ export default function ContentIndex({ entity_type, subtypes, items, filters, st
                 <Link href={contentUrl(entity_type, row.id, "revisions")} aria-label={t("admin-content-revisions-of", { title: row.title })}>
                   {t("common-revisions")}
                 </Link>
+                {actions.map((action) => actionButton(action, [row.id], row.title))}
                 <ConfirmAction
                   label={t("common-delete")}
                   ariaLabel={t("admin-content-delete-aria", { title: row.title })}

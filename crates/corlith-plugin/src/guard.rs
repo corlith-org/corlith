@@ -3,9 +3,8 @@
 //! circuit [`Breaker`]. Both time-based primitives read the time they are given, so the
 //! site's injected clock drives them.
 
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use corlith_core::{Error, Result};
@@ -19,8 +18,8 @@ use crate::admission::Clock;
 #[derive(Debug)]
 pub(crate) struct Gate {
     what: String,
-    admitted: std::sync::Arc<Semaphore>,
-    running: std::sync::Arc<Semaphore>,
+    admitted: Arc<Semaphore>,
+    running: Arc<Semaphore>,
 }
 
 /// Held for the duration of one call.
@@ -35,8 +34,8 @@ impl Gate {
         let running = running.max(1);
         Self {
             what: what.into(),
-            admitted: std::sync::Arc::new(Semaphore::new(running.saturating_add(queued))),
-            running: std::sync::Arc::new(Semaphore::new(running)),
+            admitted: Arc::new(Semaphore::new(running.saturating_add(queued))),
+            running: Arc::new(Semaphore::new(running)),
         }
     }
 
@@ -59,13 +58,24 @@ impl Gate {
             _running: running,
         })
     }
+
+    /// A running slot if one is free now.
+    pub(crate) fn try_enter(&self) -> Option<Pass> {
+        Some(Pass {
+            _admitted: self.admitted.clone().try_acquire_owned().ok()?,
+            _running: self.running.clone().try_acquire_owned().ok()?,
+        })
+    }
 }
 
-/// Wall-clock time one plugin's calls (in one partition) may take per interval. The time
+/// Time one plugin's calls (in one partition) may take per interval, on the wall clock. The time
 /// of calls still running counts: a call is admitted only while the time already charged
-/// plus the time the calls in flight have taken so far is below the allowance.
+/// plus the time the calls in flight have taken so far is below the allowance. What counts is
+/// for whoever holds the [`Ticket`] to say: it can be stopped and started again.
 #[derive(Debug)]
 pub(crate) struct Budget {
+    /// What it is for, as a refusal says.
+    what: &'static str,
     allowance: Duration,
     interval: Duration,
     origin: Instant,
@@ -76,21 +86,29 @@ pub(crate) struct Budget {
 struct BudgetState {
     window: Instant,
     spent: Duration,
-    /// Calls in flight, and the sum of their start times (since `origin`).
+    /// Calls whose time counts now, and the sum of their start times (since `origin`).
     inflight: u32,
     started_sum: Duration,
 }
 
-/// One admitted call; charges its time when dropped (also when the caller gives up).
-pub(crate) struct Ticket<'a> {
-    budget: &'a Budget,
-    clock: &'a dyn Clock,
-    started: Duration,
+/// One admitted call; charges its time when stopped or dropped (also when the caller gives up).
+#[derive(Debug)]
+pub(crate) struct Ticket {
+    budget: Arc<Budget>,
+    clock: Arc<dyn Clock>,
+    /// Since when its time counts; `None` while it does not.
+    started: Option<Duration>,
 }
 
 impl Budget {
-    pub(crate) fn new(allowance: Duration, interval: Duration, now: Instant) -> Self {
+    pub(crate) fn new(
+        what: &'static str,
+        allowance: Duration,
+        interval: Duration,
+        now: Instant,
+    ) -> Self {
         Self {
+            what,
             allowance,
             interval: interval.max(Duration::from_millis(1)),
             origin: now,
@@ -116,59 +134,94 @@ impl Budget {
         state
     }
 
-    /// Admit one call unless this interval's allowance is used up, counting the calls in
-    /// flight; the returned ticket charges the call's time when dropped.
-    pub(crate) fn reserve<'a>(&'a self, plugin: &str, clock: &'a dyn Clock) -> Result<Ticket<'a>> {
-        let now = clock.now();
-        let at = self.since_origin(now);
-        let mut state = self.current(now);
-        let running = (at * state.inflight).saturating_sub(state.started_sum);
-        if state.spent.saturating_add(running) >= self.allowance {
-            return Err(Error::plugin(format!(
-                "budget: plugin `{plugin}` used its {} ms of call time for this {} ms \
-                 interval; its calls are refused for another {} ms",
-                self.allowance.as_millis(),
-                self.interval.as_millis(),
-                self.interval
-                    .saturating_sub(now.saturating_duration_since(state.window))
-                    .as_millis()
-            )));
+    /// Refuse a call when this interval's allowance is used up, counting the calls in flight.
+    fn check(&self, state: &BudgetState, plugin: &str, now: Instant) -> Result<()> {
+        let running = (self.since_origin(now) * state.inflight).saturating_sub(state.started_sum);
+        if state.spent.saturating_add(running) < self.allowance {
+            return Ok(());
         }
-        state.inflight = state.inflight.saturating_add(1);
-        state.started_sum = state.started_sum.saturating_add(at);
+        Err(Error::plugin(format!(
+            "budget: plugin `{plugin}` used its {} ms of {} for this {} ms interval; its calls are \
+             refused for another {} ms",
+            self.allowance.as_millis(),
+            self.what,
+            self.interval.as_millis(),
+            self.interval
+                .saturating_sub(now.saturating_duration_since(state.window))
+                .as_millis()
+        )))
+    }
+
+    /// Whether a call would be admitted now.
+    pub(crate) fn has_left(&self, plugin: &str, now: Instant) -> Result<()> {
+        self.check(&self.current(now), plugin, now)
+    }
+
+    /// Admit one call, or refuse it as [`check`](Self::check) says; the returned ticket charges
+    /// the call's time. Checked and counted in one step.
+    pub(crate) fn reserve(
+        self: &Arc<Self>,
+        plugin: &str,
+        clock: &Arc<dyn Clock>,
+    ) -> Result<Ticket> {
+        let now = clock.now();
+        let mut state = self.current(now);
+        self.check(&state, plugin, now)?;
+        let started = self.count(&mut state, now);
+        drop(state);
         Ok(Ticket {
-            budget: self,
-            clock,
-            started: at,
+            budget: Arc::clone(self),
+            clock: Arc::clone(clock),
+            started: Some(started),
         })
     }
-}
 
-impl Ticket<'_> {
-    /// Start counting from now (time spent waiting for a shared lane is not charged).
-    pub(crate) fn restart(&mut self) {
-        let at = self.budget.since_origin(self.clock.now());
-        let mut state = self
-            .budget
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state.started_sum = state
-            .started_sum
-            .saturating_sub(self.started)
-            .saturating_add(at);
-        self.started = at;
+    /// A ticket that charges from now, whatever is left.
+    pub(crate) fn charge(self: &Arc<Self>, clock: &Arc<dyn Clock>) -> Ticket {
+        let mut ticket = Ticket {
+            budget: Arc::clone(self),
+            clock: Arc::clone(clock),
+            started: None,
+        };
+        ticket.start();
+        ticket
+    }
+
+    fn count(&self, state: &mut BudgetState, now: Instant) -> Duration {
+        let at = self.since_origin(now);
+        state.inflight = state.inflight.saturating_add(1);
+        state.started_sum = state.started_sum.saturating_add(at);
+        at
     }
 }
 
-impl Drop for Ticket<'_> {
-    fn drop(&mut self) {
+impl Ticket {
+    /// Count from now, if it does not already.
+    pub(crate) fn start(&mut self) {
+        if self.started.is_some() {
+            return;
+        }
+        let now = self.clock.now();
+        self.started = Some(self.budget.count(&mut self.budget.current(now), now));
+    }
+
+    /// Charge what it took since it was started, and count no further.
+    pub(crate) fn stop(&mut self) {
+        let Some(started) = self.started.take() else {
+            return;
+        };
         let now = self.clock.now();
         let at = self.budget.since_origin(now);
         let mut state = self.budget.current(now);
         state.inflight = state.inflight.saturating_sub(1);
-        state.started_sum = state.started_sum.saturating_sub(self.started);
-        state.spent = state.spent.saturating_add(at.saturating_sub(self.started));
+        state.started_sum = state.started_sum.saturating_sub(started);
+        state.spent = state.spent.saturating_add(at.saturating_sub(started));
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -274,7 +327,7 @@ mod tests {
 
     #[tokio::test]
     async fn gates_queue_then_refuse() {
-        let gate = std::sync::Arc::new(Gate::new("test", 1, 1));
+        let gate = Arc::new(Gate::new("test", 1, 1));
         let first = gate.enter().await.expect("runs");
         let waiting = {
             let gate = gate.clone();
@@ -291,36 +344,40 @@ mod tests {
 
     #[test]
     fn budgets_refuse_until_the_interval_ends_and_count_calls_in_flight() {
-        let clock = ManualClock::new();
-        let budget = Budget::new(
-            Duration::from_millis(30),
-            Duration::from_millis(60),
+        let manual = Arc::new(ManualClock::new());
+        let clock: Arc<dyn Clock> = manual.clone();
+        let millis = Duration::from_millis;
+        let budget = Arc::new(Budget::new(
+            "call time",
+            millis(30),
+            millis(60),
             clock.now(),
-        );
-        let charge = |millis: u64| {
-            let ticket = budget.reserve("p", &clock).expect("admitted");
-            clock.advance(Duration::from_millis(millis));
-            drop(ticket);
-        };
-        charge(20);
+        ));
+        let ticket = budget.reserve("p", &clock).expect("admitted");
+        manual.advance(millis(20));
+        drop(ticket);
         assert!(budget.reserve("p", &clock).is_ok());
         // Two calls in flight for 6 ms each: 20 + 12 ≥ 30 refuses a third before either
         // finished.
         let first = budget.reserve("p", &clock).expect("admitted");
         let mut second = budget.reserve("p", &clock).expect("admitted");
-        clock.advance(Duration::from_millis(6));
-        second.restart();
-        let refused = budget.reserve("p", &clock);
+        second.stop();
+        manual.advance(millis(6));
+        second.start();
         assert!(
-            refused.is_ok(),
-            "the second call restarted: 20 + 6 + 0 < 30"
+            budget.reserve("p", &clock).is_ok(),
+            "the second call was stopped: 20 + 6 + 0 < 30"
         );
-        drop(refused);
-        clock.advance(Duration::from_millis(3));
-        let refused = budget.reserve("p", &clock).err().expect("over budget");
+        manual.advance(millis(3));
+        let refused = budget.reserve("p", &clock).expect_err("over budget");
         assert!(refused.to_string().contains("budget"), "{refused}");
+        // Stopping charges what was taken: it never gives time back, however often.
+        second.stop();
+        second.stop();
+        manual.advance(millis(20));
+        assert!(budget.reserve("p", &clock).is_err());
         drop((first, second));
-        clock.advance(Duration::from_millis(60));
+        manual.advance(millis(60));
         assert!(
             budget.reserve("p", &clock).is_ok(),
             "a new interval starts afresh"

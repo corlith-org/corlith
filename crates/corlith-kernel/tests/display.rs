@@ -77,6 +77,52 @@ async fn principal(ctx: &AppContext, user: Option<&User>) -> Principal {
         .expect("principal")
 }
 
+#[corlith_db::test]
+async fn a_new_site_shows_its_main_text_without_a_label_until_it_is_told_otherwise(db: Db) {
+    let ctx = app(db.clone()).await.context().clone();
+    for kind in ["article", "page"] {
+        let subtype = ctx
+            .subtypes
+            .get(&name("content"), &name(kind))
+            .await
+            .expect("subtype");
+        let shown = ctx
+            .display
+            .presentation(&subtype, "full")
+            .await
+            .expect("full");
+        assert_eq!(shown.components.len(), 1, "{kind}");
+        assert_eq!(shown.components[0].field, name("body"));
+        assert_eq!(shown.components[0].label, LabelPlacement::None, "{kind}");
+        assert_eq!(shown.byline, kind == "article");
+        // As every site without a presentation of its own has it.
+        display::reset_document(
+            &ctx,
+            &Actor::testing_operator(),
+            display::Kind::Presentation,
+            &subtype,
+            "full",
+        )
+        .await
+        .expect("reset");
+    }
+    // Starting again changes nothing on a site that has the types.
+    let ctx = app(db).await.context().clone();
+    let subtype = ctx
+        .subtypes
+        .get(&name("content"), &name("page"))
+        .await
+        .expect("subtype");
+    let shown = ctx
+        .display
+        .presentation(&subtype, "full")
+        .await
+        .expect("full");
+    let components = shown.effective(&subtype, ctx.display.registry());
+    assert_eq!(components[0].label, LabelPlacement::Top);
+    assert!(shown.byline);
+}
+
 /// A `report` subtype: a required `summary`, an optional `note`, a `secret` and a reference.
 async fn reports(ctx: &AppContext) -> Subtype {
     let subtype = Subtype::new(name("content"), name("report"), "Report")
@@ -777,6 +823,8 @@ async fn display_changes_go_through_the_gate_and_are_audited(db: Db) {
             ctx,
             &AuditQuery {
                 action: Some(action.name().to_owned()),
+                // A new site stores how its first types are shown.
+                search: Some("report".to_owned()),
                 limit: 10,
                 ..AuditQuery::default()
             },

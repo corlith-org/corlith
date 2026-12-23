@@ -331,6 +331,21 @@ impl Jobs {
         Ok(fired)
     }
 
+    /// Fire `schedule` if its tick is due, without registering it: for schedules read anew each
+    /// time from what declares them (a package's manifest), so none outlives its declaration.
+    /// Held to its producer's shortest interval; once per tick across all instances.
+    pub async fn run_schedule(&self, schedule: &Schedule) -> Result<bool> {
+        self.check_producer(&schedule.job)?;
+        let quota = self.quota(&schedule.job.producer);
+        if schedule.every.shortest_gap(self.clock().now(), 64) < quota.min_schedule_interval {
+            return Err(Error::invalid(
+                "schedule",
+                "fires more often than its quota",
+            ));
+        }
+        self.tick(schedule).await
+    }
+
     /// The next tick of `every` after `at`, or the end of time.
     fn following(every: &Every, at: DateTime<Utc>) -> Timestamp {
         Timestamp::saturating(every.next_after(at).unwrap_or(DateTime::<Utc>::MAX_UTC))

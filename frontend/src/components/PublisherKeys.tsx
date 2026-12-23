@@ -10,12 +10,24 @@ import { Badge, Notice } from "./display";
 import { Field } from "./Field";
 import { TextInput } from "./inputs";
 
+/** The setting that leaves out the key that came with Corlith. */
+const TRUST_OFFICIAL_OFF = "plugins.trust_official_publisher = false";
 const HEX_KEY = /^[0-9a-f]{64}$/;
 
 /** `text` as a publisher key (trimmed, lowercase), or `null` when it is not 64 hex digits. */
 export function parseKey(text: string): string | null {
   const key = text.trim().toLowerCase();
   return HEX_KEY.test(key) ? key : null;
+}
+
+/** Whose key it is when it came with Corlith, and how to leave it out. */
+function OfficialKey({ entry }: { entry: PublisherKey }) {
+  const t = useT();
+  return entry.official === true ? (
+    <p className="field__description">
+      {t("browse-key-official")} <code>{TRUST_OFFICIAL_OFF}</code>
+    </p>
+  ) : null;
 }
 
 function KeyState({ entry }: { entry: PublisherKey }) {
@@ -152,6 +164,8 @@ export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
   return (
     <section className="card publisher-keys" aria-labelledby="publisher-keys-heading">
       <h2 id="publisher-keys-heading">{t("admin-plugins-keys-heading")}</h2>
+      <details className="fold">
+        <summary>{t("admin-plugins-keys-fold", { count: keys.length })}</summary>
       <p className="field__description">{t("admin-plugins-keys-description")}</p>
       {keys.length === 0 ? (
         <p className="empty-state">{t("admin-plugins-keys-empty")}</p>
@@ -180,6 +194,7 @@ export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
                   {entry.scope === null ? t("admin-plugins-key-scope-any") : t("admin-plugins-key-scope", { scope: entry.scope })}
                 </p>
               )}
+              <OfficialKey entry={entry} />
               {entry.revoked !== null && <p className="plugin__meta">{t("admin-plugins-key-revoked-reason", { reason: entry.revoked })}</p>}
             </li>
           ))}
@@ -212,9 +227,10 @@ export function PublisherKeys({ keys }: { keys: PublisherKey[] }) {
               </Button>
             </div>
           </form>
-          <RevokeDialog open={open} form={form} onCancel={cancel} onRevoke={revoke} />
         </>
       )}
+      </details>
+      {auth.is_admin && <RevokeDialog open={open} form={form} onCancel={cancel} onRevoke={revoke} />}
     </section>
   );
 }

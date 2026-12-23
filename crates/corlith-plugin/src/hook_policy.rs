@@ -10,6 +10,9 @@
 //! | [`Data::Entity`]`(T)` | `entity:read:T` | `entity:write:T` | the payload with the visitor minimised (below); without write the reply is ignored and errors never veto |
 //! | [`Data::Page`] (`page.props`) | nothing | nothing | the shared props **without** the visitor's `auth`, `flash`, `errors` and `old`, and without the visitor's `menu` unless `visitor:read` is granted; the reply may only add new keys and never set a key it was not shown |
 //! | [`Data::Own`] (`<id>.<…>`) | nothing | nothing | the payload: hooks in the plugin's own namespace are addressed to it alone |
+//! | [`Data::Visits`] (`page.viewed`) | `visits:read` | nothing (the reply is ignored) | batches of page views that name no visitor; anything else in the payload is removed |
+//! | [`Data::Head`] (`page.head`) | `page:head` | `page:head` | the page, without what other plugins added; the reply is checked metadata ([`crate::services::Head`]), never markup |
+//! | [`Data::Event`] ([`EVENTS`]) | `visits:read`, `files:grant`, `mail:send` or `accounts:observe` | nothing (the reply is ignored) | batches of typed events, searches without what may name a person; what is about a plugin's own piece, link or file reaches that plugin only |
 //! | [`Data::Open`] | nothing | nothing | the payload (only for hooks a module registers as carrying no site data) |
 //!
 //! Anything else is refused: a hook nobody classified is never delivered to a plugin.
@@ -47,6 +50,7 @@
 //! | `collect` (`validate`, `restrict_query`, `access`) | deny | deny | deny | deny | deny |
 //! | `alter` (`before_save`, `normalize_field`, `load`, own hooks) | veto | veto | veto | veto | veto |
 //! | `extend` (`page.props`) | skip | skip | skip | skip | skip |
+//! | `describe` (`page.head`) | skip | skip | skip | skip | skip |
 //!
 //! *deny*: the access check or listing is refused; *veto*: the operation fails with the
 //! error; *skip*: the payload passes on unchanged, as if the plugin were not subscribed;
@@ -101,8 +105,117 @@ pub enum Data {
     Page,
     /// The plugin's own namespace (`<id>.<…>`).
     Own,
+    /// Page views without their visitors (`page.viewed`).
+    Visits,
+    /// The page whose metadata is being written (`page.head`).
+    Head,
+    /// What happened on public pages or to accounts, in batches that name no visitor beyond
+    /// what the event is about.
+    Event(Event),
     /// No site data (only by explicit registration).
     Open,
+}
+
+/// An event of the core that a plugin may be told of ([`EVENTS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    PieceInteracted,
+    PageMissing,
+    PageMeasured,
+    SearchPerformed,
+    SearchChosen,
+    LinkFollowed,
+    FileServed,
+    AccountCreated,
+    AccountSignedIn,
+    MailResult,
+}
+
+/// The hooks of the [`Event`]s.
+pub const EVENTS: &[(&str, Event)] = &[
+    ("piece.interacted", Event::PieceInteracted),
+    ("page.missing", Event::PageMissing),
+    ("page.measured", Event::PageMeasured),
+    ("search.performed", Event::SearchPerformed),
+    ("search.chosen", Event::SearchChosen),
+    ("link.followed", Event::LinkFollowed),
+    ("file.served", Event::FileServed),
+    ("account.created", Event::AccountCreated),
+    ("account.signed_in", Event::AccountSignedIn),
+    ("mail.result", Event::MailResult),
+];
+
+impl Event {
+    fn capability(self) -> Capability {
+        match self {
+            Self::AccountCreated | Self::AccountSignedIn => Capability::AccountsObserve,
+            Self::FileServed => Capability::FilesGrant,
+            Self::MailResult => Capability::MailSend,
+            _ => Capability::VisitsRead,
+        }
+    }
+
+    /// Whether it is about something of one plugin's own (its piece, its link, its file), so
+    /// the payload names that plugin (`package`) and reaches no other.
+    fn is_own(self) -> bool {
+        matches!(
+            self,
+            Self::PieceInteracted
+                | Self::PageMeasured
+                | Self::LinkFollowed
+                | Self::FileServed
+                | Self::MailResult
+        )
+    }
+
+    /// The payload with nothing in it but what the event's type has.
+    fn typed(self, payload: &Value) -> Value {
+        use crate::visitors::{
+            AccountEvent, FileServed, LinkFollowed, PageMeasured, PageMissing, PieceInteracted,
+            SearchChosen, SearchPerformed, safe_words,
+        };
+        match self {
+            Self::PieceInteracted => batch::<PieceInteracted>(payload, |_| ()),
+            Self::PageMissing => batch::<PageMissing>(payload, |event| {
+                without_query(&mut event.path);
+            }),
+            Self::PageMeasured => batch::<PageMeasured>(payload, |event| {
+                without_query(&mut event.path);
+            }),
+            Self::SearchPerformed => batch::<SearchPerformed>(payload, |event| {
+                event.words = safe_words(&event.words);
+            }),
+            Self::SearchChosen => batch::<SearchChosen>(payload, |event| {
+                event.words = safe_words(&event.words);
+                without_query(&mut event.path);
+            }),
+            Self::LinkFollowed => batch::<LinkFollowed>(payload, |_| ()),
+            Self::FileServed => batch::<FileServed>(payload, |_| ()),
+            Self::MailResult => batch::<crate::outside::MailResult>(payload, |_| ()),
+            Self::AccountCreated | Self::AccountSignedIn => batch::<AccountEvent>(payload, |_| ()),
+        }
+    }
+}
+
+/// A query may name a person (`?email=…`).
+fn without_query(path: &mut String) {
+    if let Some(end) = path.find(['?', '#']) {
+        path.truncate(end);
+    }
+}
+
+fn batch<T: serde::de::DeserializeOwned + Serialize>(
+    payload: &Value,
+    clean: impl Fn(&mut T),
+) -> Value {
+    let read = serde_json::from_value::<crate::visitors::Batch<T>>(payload.clone());
+    let mut batch = read.unwrap_or_else(|error| {
+        tracing::error!(%error, "malformed events withheld from plugins");
+        crate::visitors::Batch::default()
+    });
+    batch.events.iter_mut().for_each(clean);
+    serde_json::to_value(batch).unwrap_or_default()
 }
 
 /// What a handler's reply can do.
@@ -120,6 +233,9 @@ pub enum Effect {
     Alter,
     /// The reply may only add new top-level keys.
     Extend,
+    /// The reply is a [`crate::services::Head`] (or `null`), checked and added to the
+    /// payload's `heads`, which no plugin sees.
+    Describe,
 }
 
 /// The class of one hook.
@@ -264,6 +380,11 @@ pub const FAILURE_TABLE: &[FailureRule] = &[
         OnFailure::Veto,
     ),
     row("extend", "`page.props`: additions only", OnFailure::Skip),
+    row(
+        "describe",
+        "`page.head`: checked metadata, added to what others gave",
+        OnFailure::Skip,
+    ),
 ];
 
 fn rule(class: &str) -> &'static FailureRule {
@@ -342,7 +463,10 @@ impl HookClass {
     pub fn read_capability(&self) -> Option<Capability> {
         match &self.data {
             Data::Entity(entity_type) => Some(Capability::EntityRead(entity_type.clone())),
-            _ => None,
+            Data::Visits => Some(Capability::VisitsRead),
+            Data::Head => Some(Capability::PageHead),
+            Data::Event(event) => Some(event.capability()),
+            Data::Page | Data::Own | Data::Open => None,
         }
     }
 
@@ -361,6 +485,11 @@ impl HookClass {
             Data::Entity(entity_type) => ("entity", entity_type.as_str()),
             Data::Page => ("page", ""),
             Data::Own => ("own", ""),
+            Data::Visits => ("visits", ""),
+            Data::Head => ("head", ""),
+            Data::Event(Event::AccountCreated | Event::AccountSignedIn) => ("accounts", ""),
+            Data::Event(event) if event.is_own() => ("own_events", ""),
+            Data::Event(_) => ("events", ""),
             Data::Open => ("open", ""),
         };
         let entity = matches!(self.data, Data::Entity(_));
@@ -370,6 +499,7 @@ impl HookClass {
             (true, Effect::Collect) => "entity_collect",
             (true, Effect::Alter) => "entity_alter",
             (_, Effect::Extend) => "extend",
+            (_, Effect::Describe) => "describe",
             (false, Effect::Veto) => "veto",
             (false, Effect::Collect) => "collect",
             (false, Effect::Alter) => "alter",
@@ -414,6 +544,22 @@ impl HookClass {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             ),
+            // Anything in a page view beyond what the type has may name the visitor.
+            (Data::Visits, payload) => {
+                let visits: crate::services::Visits = serde_json::from_value(payload.clone())
+                    .unwrap_or_else(|error| {
+                        tracing::error!(%error, "malformed page views withheld from plugins");
+                        crate::services::Visits::default()
+                    });
+                serde_json::to_value(visits).unwrap_or_default()
+            }
+            (Data::Event(event), payload) => event.typed(payload),
+            (Data::Head, Value::Object(map)) => Value::Object(
+                map.iter()
+                    .filter(|(key, _)| key.as_str() != HEADS)
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            ),
             (Data::Entity(_), Value::Object(_)) if !visitor => minimise_principal(payload),
             _ => payload.clone(),
         }
@@ -432,6 +578,7 @@ impl HookClass {
             (_, Effect::Veto) => rule("veto"),
             (_, Effect::Collect) => rule("collect"),
             (_, Effect::Extend) => rule("extend"),
+            (_, Effect::Describe) => rule("describe"),
             (_, Effect::Alter) => rule("alter"),
         }
     }
@@ -456,7 +603,9 @@ impl HookClass {
         let accepted = self.accept_reply_inner(hook, input, delivered, reply)?;
         Ok(match self.effect {
             // Replies that become the next handler's payload.
-            Effect::Alter | Effect::Extend => pin_principal_class(input, accepted),
+            Effect::Alter | Effect::Extend | Effect::Describe => {
+                pin_principal_class(input, accepted)
+            }
             Effect::Notify | Effect::Collect | Effect::Veto => accepted,
         })
     }
@@ -476,6 +625,30 @@ impl HookClass {
         match self.effect {
             Effect::Notify | Effect::Collect => Ok(reply),
             Effect::Veto => Ok(input.clone()),
+            Effect::Describe => {
+                let mut next = input.clone();
+                if reply.is_null() {
+                    return Ok(next);
+                }
+                let head: crate::services::Head = match serde_json::from_value(reply) {
+                    Ok(head) => head,
+                    Err(error) => return refuse(&error.to_string()),
+                };
+                if let Err(error) = head.check() {
+                    return refuse(&error.message);
+                }
+                let Some(page) = next.as_object_mut() else {
+                    return refuse("expected an object");
+                };
+                let heads = page
+                    .entry(HEADS)
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                match (heads, serde_json::to_value(head)) {
+                    (Value::Array(heads), Ok(head)) => heads.push(head),
+                    _ => return refuse("expected a list of metadata"),
+                }
+                Ok(next)
+            }
             Effect::Extend => {
                 let (Value::Object(base), Value::Object(added)) = (input, &reply) else {
                     return refuse("expected an object");
@@ -789,6 +962,13 @@ pub const RESERVED_NAMESPACES: &[&str] = &[
     "ai",
     "assistant",
 ];
+/// Batches of page views, after the responses ([`crate::services::Visits`]).
+pub const PAGE_VIEWED: &str = "page.viewed";
+/// The metadata of the page being rendered. The payload describes the page (`path`, `title`,
+/// `entity_type`, `id`…); what the plugins reply is collected in [`HEADS`], in bus order.
+pub const PAGE_HEAD: &str = "page.head";
+/// The key of the `page.head` payload holding the accepted [`crate::services::Head`]s.
+pub const HEADS: &str = "heads";
 /// The page props hook.
 pub const PAGE_PROPS: &str = "page.props";
 
@@ -807,6 +987,20 @@ impl HookPolicy {
             PAGE_PROPS.to_owned(),
             Classification::Class(HookClass::new(Data::Page, Effect::Extend)),
         );
+        exact.insert(
+            PAGE_VIEWED.to_owned(),
+            Classification::Class(HookClass::new(Data::Visits, Effect::Notify)),
+        );
+        exact.insert(
+            PAGE_HEAD.to_owned(),
+            Classification::Class(HookClass::new(Data::Head, Effect::Describe)),
+        );
+        for (hook, event) in EVENTS {
+            exact.insert(
+                (*hook).to_owned(),
+                Classification::Class(HookClass::new(Data::Event(*event), Effect::Notify)),
+            );
+        }
         Self {
             rules: RwLock::new(Rules {
                 exact,
@@ -997,9 +1191,10 @@ impl HookPolicy {
                     Classification::Class(class) => HookReview {
                         name: hook.to_owned(),
                         description: class.description(),
-                        influences: class
-                            .influence_capability()
-                            .is_none_or(|needed| capabilities.contains(&needed)),
+                        influences: class.effect != Effect::Notify
+                            && class
+                                .influence_capability()
+                                .is_none_or(|needed| capabilities.contains(&needed)),
                         class: Some(class),
                         problem,
                     },
@@ -1098,6 +1293,12 @@ impl HookPolicy {
                 "the payload is about `{other}` entities, not `{entity_type}`"
             ));
         }
+        if let Data::Event(event) = &class.data
+            && event.is_own()
+            && payload.get("package").and_then(Value::as_str) != Some(plugin.as_str())
+        {
+            return Delivery::Skip("the event is about another plugin's own".to_owned());
+        }
         match class.influence_capability() {
             Some(needed) if !granted.contains(&needed) => Delivery::Observe(class),
             _ => Delivery::Full(class),
@@ -1126,6 +1327,72 @@ mod tests {
             Classification::Class(class) => class,
             other => panic!("{hook}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn events_carry_only_what_their_type_has_to_whom_they_concern() {
+        let policy = HookPolicy::new();
+        let all = caps(&[
+            "visits:read",
+            "files:grant",
+            "accounts:observe",
+            "mail:send",
+        ]);
+        let at = "2027-01-01T00:00:00Z";
+        let search = json!({ "events": [{
+            "at": at, "words": "refund ann@example.org 0612345678", "results": 3, "page": 1,
+            "language": "en", "address": "203.0.113.7", "account": "7",
+        }], "session": "secret" });
+        let class = class(&policy, "search.performed");
+        assert_eq!(
+            class.prepare_for(&search, &all),
+            json!({ "events": [{
+                "at": at, "words": "refund", "results": 3, "page": 1, "language": "en",
+            }]})
+        );
+        let missing =
+            json!({ "events": [{ "at": at, "path": "/x?email=a@b.example", "count": 1 }] });
+        let HookClass { data, .. } = self::class(&policy, "page.missing");
+        let prepared = HookClass::new(data, Effect::Notify).prepare_for(&missing, &all);
+        assert_eq!(prepared["events"][0]["path"], "/x");
+        // Something else entirely is withheld, not passed on.
+        let odd = json!({ "events": "secret" });
+        assert_eq!(class.prepare_for(&odd, &all), json!({ "events": [] }));
+
+        let spy = name("spy");
+        for (hook, event) in EVENTS {
+            let about = |package: &str| json!({ "package": package, "events": [] });
+            let delivery = |granted: &BTreeSet<Capability>, payload: &Value| {
+                matches!(
+                    policy.delivery(&spy, hook, granted, payload),
+                    Delivery::Full(_)
+                )
+            };
+            assert!(delivery(&all, &about("spy")), "{hook}");
+            assert!(
+                !delivery(&BTreeSet::new(), &about("spy")),
+                "{hook}: not granted"
+            );
+            assert_eq!(delivery(&all, &about("shop")), !event.is_own(), "{hook}");
+            assert_eq!(
+                delivery(&all, &json!({ "events": [] })),
+                !event.is_own(),
+                "{hook}"
+            );
+            assert!(
+                policy.problem(&spy, hook, &BTreeSet::new()).is_some(),
+                "{hook}"
+            );
+        }
+        // A plugin named like the namespace does not own the events.
+        let named = policy.classify(&name("piece"), "piece.interacted");
+        assert!(matches!(
+            named,
+            Classification::Class(HookClass {
+                effect: Effect::Notify,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -1299,6 +1566,9 @@ mod tests {
             ["entity.content.before_save", "entity.load", "page.props"],
             &caps(&["entity:read:content"]),
         );
+        // Told and nothing more: the review says so, not that it changes something.
+        let told = policy.review(&spy, ["page.viewed"], &caps(&["visits:read"]));
+        assert!(!told[0].influences && told[0].problem.is_none());
         assert!(!review[0].influences && review[0].problem.is_none());
         assert!(review[0].description.contains("`content` entities"));
         assert!(review[1].class.is_none() && review[1].problem.is_some());

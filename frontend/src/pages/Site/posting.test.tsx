@@ -7,7 +7,8 @@
  */
 import { fireEvent } from "@testing-library/react";
 import type { ComponentType } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { loadDocumentView } from "../../components/PluginDocument";
 import { SiteShell } from "../../components/SiteShell";
 import { BUILT_IN_THEME, pageKind } from "../../lib/theme";
 import { subtype, entity, ENTITY_ID, listingDescription, renderTree } from "../../test/fixtures";
@@ -21,6 +22,7 @@ import type {
   SiteEntityProps,
   SiteHomeProps,
   SiteListingProps,
+  SitePluginProps,
   SitePreviewProps,
   SiteSearchProps,
   SiteTermProps,
@@ -44,6 +46,35 @@ const items = { items: [entity(), entity({ id: "e2", title: "Second" })], total:
 const item: SiteEntityProps = { ...context, subtype: subtype(), entity: entity({ owner_url: "/card/1" }), display: renderTree() };
 const link: NavLink = { id: "about", title: "About", href: "/about", external: false, active: false, in_trail: false, children: [] };
 
+const PIECES: { [K in Piece["kind"]]: Extract<Piece, { kind: K }> } = {
+  branding: { kind: "branding", id: "p1", title: null, show_logo: true },
+  menu: { kind: "menu", id: "p2", title: "Menu", menu: "main", links: [link] },
+  text: { kind: "text", id: "p3", title: "Text", text: "Hello" },
+  content: { ...context, kind: "content", id: "p4", title: "Block", item: { id: "b", title: "Block" }, display: renderTree() },
+  terms: { kind: "terms", id: "p5", title: "Terms", terms: [{ id: "t", title: "Tools", href: "/term/t" }] },
+  listing: { ...context, kind: "listing", id: "p6", title: "News", listing: listingDescription(), items: [{ id: "n", title: "One", subtype: "article" }], displays: {}, more: true },
+  search: { kind: "search", id: "p7", title: "Search", action: "/search" },
+  plugin: { kind: "plugin", plugin: "events", id: "p8", title: "Plugin", items: [{ text: "Item", href: "/plugins/x/" }] },
+};
+
+const ZONES: ZoneName[] = ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_start", "sidebar_end", "footer"];
+const THEME: ThemeProp = { ...BUILT_IN_THEME, id: "harbour", zones: ZONES };
+
+/** The frame with every kind of piece in `zones` (its default content in the others). */
+function layout(zones: ZoneName[]): Layout {
+  return {
+    canonical_url: "https://example.com/",
+    menus: { main: [link], footer: [link] },
+    languages: [
+      { code: "en", name: "English", dir: "ltr", href: "/", current: true, available: true },
+      { code: "fr", name: "Français", dir: "ltr", href: "/fr", current: false, available: true },
+    ],
+    breadcrumbs: [{ title: "Home", href: "/" }],
+    meta: { title: "", description: "", noindex: false, og: { title: "", description: "", type: "website", url: "", site_name: "" } },
+    zones: Object.fromEntries(zones.map((zone) => [zone, Object.values(PIECES).map((piece) => ({ ...piece, id: `${zone}-${piece.id}` }))])),
+  };
+}
+
 /** Every page with everything it can show. */
 const PAGES = {
   "Site/Card": { ...context, card: { id: "c", title: "Ada", fields: {} }, display: renderTree() } satisfies SiteCardProps,
@@ -61,6 +92,13 @@ const PAGES = {
     results: { items: items.items, total: 30, page: 2, page_size: 10, pages: 3, more: true },
     displays: {},
   } satisfies SiteListingProps,
+  // Without its forms: they are sent by the browser with a ticket of their own instead of the
+  // token (`plugin_public`), so the page needs no session either.
+  "Site/Plugin": {
+    plugin: { id: "events", name: "Events" },
+    document: { version: 1, title: "Events", body: [{ type: "text", text: "Soon" }, { type: "link", text: "More", href: "/events/more" }] },
+    layout: layout([]),
+  } satisfies SitePluginProps,
   "Site/Preview": { ...item, preview: { presentation: "full", presentations: [{ name: "full" }, { name: "summary" }], edit_url: "/admin/content" } } satisfies SitePreviewProps,
   "Site/Search": {
     search: { query: "garden", action: "/search", throttled: null },
@@ -85,35 +123,6 @@ const PAGES = {
   } satisfies SiteTermProps,
   Error: { status: 403, message: "No.", code: "csrf" } satisfies ErrorProps,
 };
-
-const PIECES: { [K in Piece["kind"]]: Extract<Piece, { kind: K }> } = {
-  branding: { kind: "branding", id: "p1", title: null, show_logo: true },
-  menu: { kind: "menu", id: "p2", title: "Menu", menu: "main", links: [link] },
-  text: { kind: "text", id: "p3", title: "Text", text: "Hello" },
-  content: { ...context, kind: "content", id: "p4", title: "Block", item: { id: "b", title: "Block" }, display: renderTree() },
-  terms: { kind: "terms", id: "p5", title: "Terms", terms: [{ id: "t", title: "Tools", href: "/term/t" }] },
-  listing: { ...context, kind: "listing", id: "p6", title: "News", listing: listingDescription(), items: [{ id: "n", title: "One", subtype: "article" }], displays: {}, more: true },
-  search: { kind: "search", id: "p7", title: "Search", action: "/search" },
-  plugin: { kind: "plugin", id: "p8", title: "Plugin", items: [{ text: "Item", href: "/plugins/x/" }] },
-};
-
-const ZONES: ZoneName[] = ["announcement", "header", "navigation", "feature", "before_content", "after_content", "sidebar_start", "sidebar_end", "footer"];
-const THEME: ThemeProp = { ...BUILT_IN_THEME, id: "harbour", zones: ZONES };
-
-/** The frame with every kind of piece in `zones` (its default content in the others). */
-function layout(zones: ZoneName[]): Layout {
-  return {
-    canonical_url: "https://example.com/",
-    menus: { main: [link], footer: [link] },
-    languages: [
-      { code: "en", name: "English", dir: "ltr", href: "/", current: true, available: true },
-      { code: "fr", name: "Français", dir: "ltr", href: "/fr", current: false, available: true },
-    ],
-    breadcrumbs: [{ title: "Home", href: "/" }],
-    meta: { title: "", description: "", noindex: false, og: { title: "", description: "", type: "website", url: "", site_name: "" } },
-    zones: Object.fromEntries(zones.map((zone) => [zone, Object.values(PIECES).map((piece) => ({ ...piece, id: `${zone}-${piece.id}` }))])),
-  };
-}
 
 /** Use everything on the page once and return the methods of the requests that came of it. */
 function methodsUsed(container: HTMLElement): string[] {
@@ -150,6 +159,8 @@ function methodsUsed(container: HTMLElement): string[] {
   vi.unstubAllGlobals();
   return [...visits.mock.calls.map((_, index) => visit(visits, index).method), ...other].map((method) => method.toLowerCase());
 }
+
+beforeAll(loadDocumentView);
 
 describe("a public page for a visitor who is not signed in", () => {
   it("is checked, whichever it is", () => {
@@ -206,6 +217,21 @@ describe("the code behind the public pages", () => {
     const modules = reached([...pages, "/src/layouts/SiteLayout.tsx"]);
     expect(modules).toContain("/src/components/SearchForm.tsx");
     const found = modules.flatMap((path) => Array.from(SOURCES[path]?.matchAll(POSTS) ?? [], ([text]) => `${path}: ${text}`));
-    expect(found).toEqual(["/src/components/SiteShell.tsx: router.delete", "/src/lib/session.ts: router.post"]);
+    // A plugin's forms on the site are the browser's own and carry a ticket, no token; what
+    // `send.ts` does is asked for in the administration only. `regions.tsx` sends such a form
+    // itself, ticket and all, and puts the answer in its place.
+    const documents = found.filter((use) => use.startsWith("/src/components/document/"));
+    expect(documents).toEqual([
+      '/src/components/document/FormView.tsx: method="',
+      '/src/components/document/GridView.tsx: method="',
+      '/src/components/document/ScheduleView.tsx: method="',
+      '/src/components/document/TableView.tsx: method="',
+      '/src/components/document/TableView.tsx: method="',
+      "/src/components/document/regions.tsx: fetch(",
+      "/src/components/document/regions.tsx: XMLHttpRequest",
+      '/src/components/document/regions.tsx: method: "',
+      "/src/components/document/send.ts: router.visit",
+    ]);
+    expect(found.filter((use) => !documents.includes(use))).toEqual(["/src/components/SiteShell.tsx: router.delete", "/src/lib/session.ts: router.post"]);
   });
 });

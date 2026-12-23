@@ -10,9 +10,9 @@ import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
-import { JOBS_URL, MAIL_SUPPRESS_URL, MAIL_UNSUPPRESS_URL, MAIL_URL } from "../../../lib/routes";
+import { JOBS_URL, MAIL_SENDER_REMOVE_URL, MAIL_SENDERS_URL, MAIL_SUPPRESS_URL, MAIL_UNSUPPRESS_URL, MAIL_URL } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
-import type { MailAddressPayload, MailIndexProps, MailSuppression } from "../../../types/contract";
+import type { MailAddressPayload, MailIndexProps, MailSender, MailSenderPayload, MailSuppression } from "../../../types/contract";
 
 /** The configuration key and value that send mail (names, not text). */
 const TRANSPORT_SETTING = "mail.transport";
@@ -58,8 +58,87 @@ function AddSuppression() {
   );
 }
 
+function AddSender() {
+  const t = useT();
+  const form = useAppForm<MailSenderPayload>({ sender: "" });
+  const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    form.submit("post", MAIL_SENDERS_URL, {
+      onSuccess: () => {
+        form.set("sender", "");
+      },
+    });
+  };
+  return (
+    <form className="filters" aria-label={t("admin-mail-sender-add")} onSubmit={onSubmit}>
+      <Field id="sender-email" label={t("admin-mail-sender-new")} errors={form.error("sender")}>
+        {(control) => (
+          <TextInput
+            {...control}
+            type="email"
+            value={form.data.sender}
+            onValueChange={(value) => {
+              form.set("sender", value);
+            }}
+          />
+        )}
+      </Field>
+      <div className="filters__actions">
+        <Button type="submit" disabled={form.processing || form.data.sender.trim() === ""}>
+          {t("admin-mail-sender-ask")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** The addresses packages may send from beside the site's own. */
+function Senders({ senders }: { senders: MailSender[] }) {
+  const t = useT();
+  return (
+    <>
+      <h2>{t("admin-mail-senders")}</h2>
+      <p>{t("admin-mail-senders-description")}</p>
+      <Notice level="info" title={t("admin-mail-senders-records-title")}>
+        <p>{t("admin-mail-senders-records")}</p>
+      </Notice>
+      <AddSender />
+      <DataTable<MailSender>
+        caption={t("admin-mail-senders")}
+        rows={senders}
+        rowKey={(row) => row.address}
+        empty={t("admin-mail-senders-none")}
+        columns={[
+          { key: "address", header: t("admin-mail-address"), rowHeader: true, render: (row) => row.address },
+          {
+            key: "confirmed",
+            header: t("admin-mail-sender-confirmed"),
+            render: (row) => (row.confirmed_at === null ? t("admin-mail-sender-waiting") : <Time value={row.confirmed_at} />),
+          },
+          {
+            key: "actions",
+            header: <span className="visually-hidden">{t("common-actions")}</span>,
+            className: "table__actions",
+            render: (row) => (
+              <ConfirmAction
+                label={t("admin-mail-sender-remove")}
+                ariaLabel={t("admin-mail-sender-remove-label", { address: row.address })}
+                title={t("admin-mail-sender-remove-title", { address: row.address })}
+                message={t("admin-mail-sender-remove-message")}
+                onConfirm={() => {
+                  router.post(MAIL_SENDER_REMOVE_URL, { sender: row.address }, { preserveScroll: true });
+                }}
+              />
+            ),
+          },
+        ]}
+      />
+    </>
+  );
+}
+
 /** How outbound mail is set up, the mail queue, and the addresses mail is not sent to. */
-export default function MailIndex({ transport, accounts, queue, suppressions, paging }: MailIndexProps) {
+export default function MailIndex({ transport, accounts, queue, senders, suppressions, paging }: MailIndexProps) {
   const t = useT();
   return (
     <>
@@ -95,6 +174,7 @@ export default function MailIndex({ transport, accounts, queue, suppressions, pa
           <Link href={buildUrl(JOBS_URL, { queue: queue.queue, state: "dead" })}>{t("admin-mail-jobs-link")}</Link>
         </dd>
       </dl>
+      <Senders senders={senders} />
       <h2>{t("admin-mail-suppressed")}</h2>
       <p>{t("admin-mail-suppressed-description")}</p>
       <AddSuppression />

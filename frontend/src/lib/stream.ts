@@ -5,27 +5,13 @@
  * so no server rule is relaxed for it.
  */
 import { fallbackMessages } from "./messages";
+import { XSRF_HEADER, xsrfToken } from "./xsrf";
+
+export { XSRF_COOKIE, XSRF_HEADER, xsrfToken } from "./xsrf";
 
 // Errors are raised outside components: their text is in the page's language by `fallbackMessages()`.
 
-export const XSRF_COOKIE = "XSRF-TOKEN";
-export const XSRF_HEADER = "X-XSRF-TOKEN";
 export const NDJSON = "application/x-ndjson";
-
-/** The CSRF token mirrored from the `XSRF-TOKEN` cookie, or `null` without one. */
-export function xsrfToken(cookies: string = document.cookie): string | null {
-  for (const part of cookies.split(";")) {
-    const [name, ...value] = part.trim().split("=");
-    if (name === XSRF_COOKIE) {
-      try {
-        return decodeURIComponent(value.join("="));
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
 
 /** Parse every complete line of `body` as JSON, in order. */
 export async function* ndjsonLines(body: ReadableStream<Uint8Array>): AsyncGenerator {
@@ -125,6 +111,15 @@ export async function postJson(url: string, data: unknown, signal?: AbortSignal)
     body: JSON.stringify(data),
     signal,
   });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return response.json();
+}
+
+/** `GET` the JSON answer of `url`. Rejects like [`postJson`]. */
+export async function getJson(url: string, signal?: AbortSignal): Promise<unknown> {
+  const response = await fetch(url, { credentials: "same-origin", redirect: "manual", headers: { Accept: "application/json" }, signal });
   if (!response.ok) {
     throw await refusal(response);
   }

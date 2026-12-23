@@ -2,7 +2,7 @@ import { Link } from "@inertiajs/react";
 import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { ArrangedList, SectionsEditor } from "../../../components/DisplayEditor";
-import { Field } from "../../../components/Field";
+import { CheckboxField, Field } from "../../../components/Field";
 import { JsonInput, Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
@@ -40,12 +40,13 @@ interface Data {
   components: PresentationComponent[];
   hidden: string[];
   sections: DisplaySection[];
+  byline: boolean;
 }
 
 /** One presentation of a content type: which fields it shows, in what order and how. */
 export default function DisplayPresentation({ subtype, document, built_in, presenters, image_renditions }: DisplayPresentationProps) {
   const t = useT();
-  const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections });
+  const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections, byline: document.byline });
   const [announcement, setAnnouncement] = useState("");
   form.transform((data): PresentationPayload => data);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -83,6 +84,17 @@ export default function DisplayPresentation({ subtype, document, built_in, prese
             />
           )}
         </Field>
+        {document.name !== "summary" && (
+          <CheckboxField
+            id="presentation-byline"
+            label={t("admin-display-byline")}
+            description={t("admin-display-byline-help")}
+            checked={form.data.byline}
+            onCheckedChange={(byline) => {
+              form.set("byline", byline);
+            }}
+          />
+        )}
         <h2>{t("admin-display-fields-shown")}</h2>
         <ArrangedList<PresentationComponent>
           components={form.data.components}

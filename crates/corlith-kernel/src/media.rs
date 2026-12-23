@@ -54,6 +54,7 @@ use corlith_core::{Error, HookBus, Identifier, Permission, Result, Settings, msg
 use corlith_db::Db;
 use corlith_entity::{Entity, KvStore, Subtype, SubtypeStore};
 use corlith_http::HttpError;
+use corlith_media::rendition::{self, ImageRendition};
 use corlith_media::{
     ClientKey, FileField, FilePage, FileRecord, FileStore, Media, MediaSettings, UploadPolicy,
     UploadRequest, UploadSlots, Visibility,
@@ -124,6 +125,56 @@ fn resolved(path: &Path) -> PathBuf {
 /// Whether `inner` is `outer` or below it.
 fn is_within(inner: &Path, outer: &Path) -> bool {
     resolved(inner).starts_with(resolved(outer))
+}
+
+/// The renditions a new site has when its settings name none, as lines of a settings file: wide
+/// enough for a phone and for a page, never larger than the picture itself. ([`start_renditions`]
+/// makes the same ones.)
+pub const STARTING_RENDITIONS: &str = r#"[media]
+renditions = [
+  { name = "medium", operations = [{ op = "scale", width = 800 }] },
+  { name = "large", operations = [{ op = "scale", width = 1600 }] },
+]
+"#;
+
+/// Marks a site made since there are [`STARTING_RENDITIONS`]. Of this installation, like the
+/// modules' own markers, so configuration moved to another site does not carry it.
+const STARTS_WITH_RENDITIONS: &str = "system.module.renditions";
+
+/// Give a new site [`STARTING_RENDITIONS`], unless `[media] renditions` is set (`[]` for none).
+/// A site that existed before them keeps what it has.
+pub(crate) async fn start_renditions(
+    config: &corlith_entity::ConfigStore,
+    settings: &Settings,
+    media: &mut MediaSettings,
+) -> Result<()> {
+    let mut starts = config.get(STARTS_WITH_RENDITIONS).await?.is_some();
+    // Before any module is installed: a start that is interrupted leaves the site a new one.
+    if !starts && config.get("system.module.system").await?.is_none() {
+        config
+            .set(STARTS_WITH_RENDITIONS, &json!({ "version": "1" }))
+            .await?;
+        starts = true;
+    }
+    if starts && settings.media.get("renditions").is_none() {
+        for (name, width) in [("medium", 800), ("large", 1600)] {
+            let scale = rendition::Operation::Scale {
+                width: Some(width),
+                height: None,
+                upscale: false,
+            };
+            let one = ImageRendition::new(Identifier::new(name)?, vec![scale]);
+            media.renditions.push(one);
+        }
+    }
+    Ok(())
+}
+
+/// What an administrator could add to the settings of a site that makes no smaller pictures and
+/// never said that it wants none.
+pub fn suggested_renditions(ctx: &AppContext) -> Option<&'static str> {
+    let none = ctx.media.settings().renditions.is_empty();
+    (none && ctx.settings.media.get("renditions").is_none()).then_some(STARTING_RENDITIONS)
 }
 
 /// `[media]` as the media crate's settings, validated for this site before anything starts
@@ -611,7 +662,7 @@ impl MediaService {
                     upload: principal.can(MEDIA_UPLOAD),
                     administer: principal.can(MEDIA_ADMINISTER),
                 },
-                None => Writer::Nobody,
+                Some(crate::text::AuthorKind::Package(_)) | None => Writer::Nobody,
             });
         let namer = self.inner.namer.clone();
         // What the account that introduced an undecided name may do now (thirty-fifth review

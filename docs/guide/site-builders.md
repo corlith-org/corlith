@@ -321,6 +321,12 @@ they are edited). Open them from **Structure**: the **Display of …** link besi
   API and other presentations by anyone who may see it. To keep a field from some people, use
   field access (a built-in feature's or a plugin's `view_fields` rule), which every page, form, listing and
   API answer follows.
+- **The line under the title.** *Show type, author and date* decides whether an item's own page
+  says them.
+- **On a new site** the main text ("Body") of articles and basic pages has no label on their own
+  page, and basic pages do not say type, author and date. To change either, open **Structure**,
+  **Display of …**, the presentation `full`: the text's **Label**, and *Show type, author and
+  date*. **Reset** there shows both. A site made before this keeps what it shows until you change it.
 - **Entry forms.** `default` is the form editors get. You can add others (a short "quick" form);
   editors switch between them at the top of the content form. For each field choose whether it
   is offered, in what order, with which input (a text line, a text area, a drop-down list or
@@ -386,11 +392,27 @@ deleted after a save, and after 30 days.
 public page would show it (pick another presentation there). Only you can open it; it is never
 stored by a cache or indexed by search engines, and it follows your edits while it is open.
 
+## Dates and times
+
+A site has one time zone. Once it is chosen, every page shows dates and times on that clock, to
+everybody: visitors, editors and administrators, wherever they are. Times you type into a date and
+time field are on it too.
+
+- **A new site** is asked for its time zone when its first administrator is made with
+  `corlith user create` (see the [command line guide](command-line.md#people-and-roles)).
+- **A site without one** shows each reader their own time, in fields too. Publishing schedules are
+  in UTC then, and say so. The dashboard asks whoever may choose (*Administer publishing*) and
+  suggests the time zone of their browser.
+- **To choose or change it**, open **Configuration**, *Site time zone*. Without the right to open
+  Configuration, you find it on **Content → Scheduled**.
+- **What is already planned does not move.** A schedule is kept as a moment, so it runs when it
+  would have run, and shows as another time of day on the new clock. Saving the time zone tells you
+  how many there are. What plugins do daily or weekly follows the new clock.
+
 ## Scheduled publishing
 
 With *Schedule publishing*, the edit form of an item shows *Publish at* and *Unpublish at*. The
-times are in the site's time zone (set on **Content → Scheduled** by whoever holds *Administer
-publishing*; UTC until set) and stored in UTC. When a time comes, the change is made with your
+times are in the site's [time zone](#dates-and-times), UTC until one is chosen, and stored in UTC. When a time comes, the change is made with your
 rights **as they are then**: if your account was blocked, lost *Schedule publishing* or may no
 longer edit the item, nothing happens and the audit log records why. **Content → Scheduled**
 lists what is waiting. For a content type with review stages a schedule makes the set's chosen
@@ -1069,6 +1091,13 @@ a password.
 - **Accounts.** Whether sign-up and password reset are on.
 - **Queue.** How many mail jobs are pending, running and dead. Dead jobs link to the Jobs page,
   where an administrator with `jobs.administer` can retry them.
+- **Other senders.** Addresses packages may send from beside the site's own. Add one, and a link
+  goes there; the address counts once whoever reads its mail has opened it, within three days, and
+  said yes. The mail records of its domain (SPF, DKIM) must allow the site's mail server to send
+  for it. Corlith cannot check that: without them messages may be refused or taken for spam, and
+  nobody is told. Removing one stops it at once, except for messages that already wait. If the
+  personal data of whoever has the address is erased, those go out from the site's own address.
+  Each step is audited.
 - **Suppression list.** Addresses that no mail is sent to, with the reason (`bounce`,
   `complaint` or `manual`) and the date. You can add an address and remove one. Each change is
   audited. Corlith does not read bounce reports itself, so the list holds what someone added.
@@ -1085,16 +1114,32 @@ to your server, files or network except what you explicitly grant. The **Plugins
 ### Trust
 
 A package carries a signature from its publisher. Your site installs a package only if it is
-signed by a key the site operator has trusted (`plugins.trusted_keys`). A package signed by an
+signed by a key the site operator has trusted (`plugins.trusted_keys`), or by the key that comes with
+Corlith. The Plugins page lists the trusted keys and says which one came with Corlith and how to leave
+it out (`plugins.trust_official_publisher`). A package signed by an
 unknown key, or not signed, is refused. This cannot be turned off on a production site.
 
 Once a plugin is installed, its publisher's key is **pinned** to it. A later version signed by a
 different key is not trusted automatically; it waits for your review.
 
-### Install
+### Find and install
 
-Upload the package on the Plugins page. A new plugin starts **disabled**, with nothing
-granted. Installing does not run it.
+**Plugins > Browse plugins** shows the plugins your site can install. The first time, it says whom your
+server will ask for the list and what they learn from it; nothing is fetched before you press **Show the
+plugins**. Then search, choose a category, or sort. A plugin's page says what it does, what it asks for,
+what it cannot do, which other plugins it needs or works with, and whether it works with your version of
+Corlith.
+
+Press **Install** to fetch it. You then see what it asks for and enable it. A new plugin starts
+**disabled**, with nothing granted: fetching it does not run it.
+
+You can also upload a package file on the Plugins page.
+
+If something is wrong with the list, the page says so and keeps showing the last good one:
+
+- **No new list:** the other server did not answer, or sent a list your site does not trust. If that goes
+  on, tell whoever runs your server.
+- **This list is old:** nobody has renewed it for more than 60 days. Newer versions may be held back.
 
 ### Review and enable
 
@@ -1121,6 +1166,16 @@ restrictions" and asks you to tick each one. Only a full administrator can do th
 You can grant only capabilities whose matching permissions you hold. Reading and writing a
 content type match the view, create, edit and delete permissions of that type. Anything else is
 for administrators only.
+
+### Updates
+
+When a newer version of an installed plugin is in the list, the Plugins page and the dashboard say so,
+for example "2 updates, 1 of them for security". Open the plugin and press **Get version …** to fetch it.
+What happens next is in the section below: nothing is fetched or installed by itself.
+
+Your site looks for new versions when somebody presses **Look again** on Browse, and once a day if you say
+yes to that there. A version that its publisher took back is named with the reason. A plugin that is not in
+the list keeps running; Browse names it under **Only installed plugins**.
 
 ### Upgrades: staging, soak period and probation
 

@@ -2562,6 +2562,107 @@ async fn ax1_a_format_change_has_the_items_read_again(db: Db) {
         .await;
 }
 
+/// A plugin's record `one` in the collection `things`, holding `value`, written as the plugin does.
+async fn plugin_record(site: &Site, value: Value) {
+    corlith_kernel::plugin_records::service_of(site.ctx())
+        .put(
+            &name("shop"),
+            "things",
+            &corlith_plugin::records::Collection::default(),
+            "one",
+            value,
+            None,
+        )
+        .await
+        .expect("a record");
+}
+
+/// What text in a plugin's record names depends on its format as well. Without a reading of the
+/// records after a change, the file a record shows by now was collected.
+#[corlith_db::test]
+async fn a_format_change_has_plugins_records_read_again(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let (shown, garbage) = (site.upload().await, site.upload().await);
+    plugin_record(&site, json!({ "about": split_by_a_tag(&shown) })).await;
+    read_with_these_formats(&site).await;
+    store_format(&site, rich(true)).await;
+    let place = "plugin_record:shop:things:one".to_owned();
+    ctx.media.uses().fail_recording_of(Some(place.clone()));
+    site.collect().await;
+    site.assert_kept(&garbage, "a run that cannot read the record")
+        .await;
+    let failed = corlith_kernel::file_uses::unreadable(ctx).await;
+    assert_eq!(failed.expect("read").listed, [place]);
+    ctx.media.uses().fail_recording_of(None);
+    site.collect().await;
+    site.assert_kept(&shown, "a link the format of a plugin's text shows by now")
+        .await;
+    site.assert_collected(&garbage, "a file nothing names")
+        .await;
+    // Its removal lets go of what was only found later.
+    corlith_kernel::plugin_records::service_of(ctx)
+        .delete(&name("shop"), "things", "one", None)
+        .await
+        .expect("deleted");
+    site.collect().await;
+    site.assert_collected(&shown, "a file only a deleted record named")
+        .await;
+}
+
+/// A site recorded by older code records what plugins keep once more, too: a file a record names,
+/// and one a plugin saved.
+#[corlith_db::test]
+async fn what_plugins_keep_is_part_of_the_record_of_a_site(db: Db) {
+    use corlith_db::sea_query::{Expr, Query};
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let (named, saved, garbage) = (
+        site.upload().await,
+        site.upload().await,
+        site.upload().await,
+    );
+    plugin_record(&site, json!({ "picture": named.id })).await;
+    ctx.db
+        .execute(
+            &Query::insert()
+                .into_table("plugin_media")
+                .columns(["plugin", "file_id", "saved", "alt", "bytes"])
+                .values([
+                    "shop".into(),
+                    saved.id.into(),
+                    true.into(),
+                    "".into(),
+                    1_i64.into(),
+                ])
+                .expect("a row")
+                .to_owned(),
+        )
+        .await
+        .expect("saved");
+    ctx.db
+        .execute(
+            &Query::delete()
+                .from_table("file_references")
+                .and_where(Expr::col("file_id").eq(named.id))
+                .to_owned(),
+        )
+        .await
+        .expect("forgotten");
+    ctx.kv
+        .namespace(name("media"))
+        .set("file_uses_recorded", &json!(3))
+        .await
+        .expect("marked by version 3");
+    site.collect().await;
+    site.assert_kept(&named, "a file a plugin's record names")
+        .await;
+    site.assert_kept(&saved, "a file a plugin saved").await;
+    site.assert_collected(&garbage, "a file nothing names")
+        .await;
+}
+
 /// Fifty-seventh review AX1: only what can name something else is read again. A change of a
 /// format's label reads no old item, and a change of its rules none without formatted text.
 #[corlith_db::test]

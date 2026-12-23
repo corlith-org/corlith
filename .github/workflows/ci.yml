@@ -41,7 +41,7 @@ jobs:
           echo "::remove-matcher owner=eslint-compact::"
       - name: Install Playwright browsers
         working-directory: frontend
-        run: npm ci && npx playwright install --with-deps chromium
+        run: npm ci && npx playwright install --with-deps chromium webkit firefox
       # What building the tasks prints is not theirs to fence, so that is done first.
       - run: bash .github/fenced.sh cargo build --package xtask
       # One entry point: this job runs exactly what `cargo xtask ci` runs locally.
@@ -144,7 +144,7 @@ jobs:
           echo "::remove-matcher owner=eslint-compact::"
       - name: Install Playwright browsers
         working-directory: frontend
-        run: npm ci && npx playwright install --with-deps chromium
+        run: npm ci && npx playwright install --with-deps chromium webkit firefox
       - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask e2e --db sqlite
 

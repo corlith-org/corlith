@@ -1,0 +1,12 @@
+[package]
+name = "desk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+corlith-plugin-sdk.workspace = true

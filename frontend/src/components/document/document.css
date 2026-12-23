@@ -1,0 +1,2379 @@
+/* Plugins' documents: one look for every plugin, in every theme. Loaded only with a document.
+ *
+ * Nothing here names a colour a theme could contradict. Text, lines and tints derive from the text
+ * colour around them (`currentColor`), so they hold on whatever background the theme paints, in
+ * either scheme; what has a background of its own brings the text colour that was checked with it.
+ * Selectors are single classes, so a theme's own rules win over them. */
+.ui-document {
+  --ui-line: color-mix(in srgb, currentColor 22%, transparent);
+  --ui-line-strong: color-mix(in srgb, currentColor 58%, transparent);
+  --ui-tint: color-mix(in srgb, currentColor 5%, transparent);
+  --ui-accent: var(--corlith-accent, var(--color-primary));
+  --color-muted: color-mix(in srgb, currentColor 80%, transparent);
+  --color-border: var(--ui-line);
+  container-type: inline-size;
+  display: flow-root;
+  overflow-wrap: break-word;
+}
+
+.ui-document > * + *,
+.ui-section > * + *,
+.ui-columns__column > * + *,
+.ui-panel__body > * + *,
+.ui-tabs__panel > * + *,
+.ui-steps > li > * + * {
+  margin-block-start: var(--space-4);
+}
+
+.ui-document > :is(h2, h3, h4, h5, h6),
+.ui-document > .ui-section {
+  margin-block-start: var(--space-8);
+}
+
+.ui-document > :first-child {
+  margin-block-start: 0;
+}
+
+.ui-document p {
+  margin-block-end: 0;
+}
+
+.ui-document .notice {
+  margin-block-end: 0;
+}
+
+.ui-muted {
+  color: var(--color-muted);
+}
+
+.ui-section > :is(h2, h3, h4) {
+  margin-block: 0;
+}
+
+/* ---- Forms ---- */
+.ui-form {
+  gap: var(--space-6);
+  max-width: 40rem;
+}
+
+.ui-form .input {
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
+  color: inherit;
+  background: transparent;
+  border-color: var(--ui-line-strong);
+}
+
+/* The share of the row a field has; on a narrow page all of it. */
+.ui-fields {
+  display: grid;
+  gap: inherit;
+  min-width: 0;
+}
+
+.ui-fields__part {
+  min-width: 0;
+}
+
+.ui-fields__part[hidden] {
+  display: none;
+}
+
+@container (min-width: 32rem) {
+  .ui-fields {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .ui-fields__part {
+    grid-column: span 6;
+  }
+
+  .ui-fields__part--half {
+    grid-column: span 3;
+  }
+
+  .ui-fields__part--third {
+    grid-column: span 2;
+  }
+
+  .ui-fields__part--two-thirds {
+    grid-column: span 4;
+  }
+
+  .ui-fields__part--medium .input {
+    max-width: 65%;
+  }
+
+  .ui-fields__part--small .input {
+    max-width: 35%;
+  }
+
+  .ui-choices--two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ui-choices--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* A look chosen for one form. Its colours are pairs of the theme that carry text
+   (`Colours::pairs` of the SDK); --look-back and --look-text are read before what is inside gives the
+   theme's names another meaning. */
+.ui-look {
+  --look-page: var(--corlith-background, var(--color-bg));
+  --look-page-text: var(--corlith-text, var(--color-text));
+  --look-accent: var(--corlith-accent, var(--color-primary));
+  --look-accent-text: var(--corlith-accent-text, var(--color-on-primary));
+}
+
+.ui-look--frame-line {
+  padding: var(--space-6);
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--radius);
+}
+
+.ui-look--colours-surface,
+.ui-look--colours-accent,
+.ui-look--colours-reversed {
+  padding: var(--space-6);
+  color: var(--look-text);
+  background: var(--look-back);
+  border-radius: var(--radius);
+}
+
+.ui-look--colours-surface {
+  --look-back: var(--corlith-surface, var(--color-surface));
+  --look-text: var(--look-page-text);
+}
+
+.ui-look--colours-accent {
+  --look-back: var(--look-accent);
+  --look-text: var(--look-accent-text);
+}
+
+.ui-look--colours-reversed {
+  --look-back: var(--look-page-text);
+  --look-text: var(--look-page);
+}
+
+/* What was derived from the page's text colour starts from this one. Nothing is paler than the
+   text: only the pair itself was checked. */
+.ui-look--colours-accent > *,
+.ui-look--colours-reversed > * {
+  --color-muted: currentColor;
+  --ui-line-strong: currentColor;
+  --ui-accent: var(--look-text);
+  --corlith-accent: var(--look-text);
+  --corlith-accent-text: var(--look-back);
+}
+
+/* The boxes have the page's own colours: the pair is checked, and so are the browser's own parts
+   in them (the mark that opens a list, a calendar). */
+.ui-look--colours-accent :is(.input, .ui-choice, .ui-stars-input__star),
+.ui-look--colours-reversed :is(.input, .ui-choice, .ui-stars-input__star) {
+  --ui-accent: var(--look-accent);
+  color: var(--look-page-text);
+  background-color: var(--look-page);
+}
+
+.ui-look--colours-surface .field__description {
+  color: var(--corlith-muted, var(--color-muted));
+}
+
+.ui-look--colours-surface a,
+.ui-look--colours-accent a:not(.btn),
+.ui-look--colours-reversed a:not(.btn) {
+  color: inherit;
+}
+
+/* The other of the theme's two backgrounds: text was checked on both. */
+.ui-look--boxes-filled :is(.input, .ui-choice, .ui-stars-input__star) {
+  background-color: var(--corlith-surface, var(--color-surface));
+  border-color: transparent;
+  border-block-end-color: var(--ui-line-strong);
+}
+
+.ui-look--colours-surface.ui-look--boxes-filled :is(.input, .ui-choice, .ui-stars-input__star) {
+  background-color: var(--look-page);
+}
+
+.ui-look--boxes-underlined .input:not(.ui-file) {
+  border-color: transparent;
+  border-block-end-color: var(--ui-line-strong);
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.ui-look--corners-square {
+  --radius: 0px;
+}
+
+.ui-look--corners-rounded {
+  --radius: 0.75rem;
+}
+
+.ui-look--corners-round {
+  --radius: 1.4rem;
+}
+
+.ui-look--corners-square .btn,
+.ui-look--corners-rounded .btn,
+.ui-look--corners-round .btn {
+  border-radius: var(--radius);
+}
+
+.ui-look--corners-round .input:not(textarea) {
+  padding-inline: var(--space-4);
+}
+
+.ui-look--spacing-tight,
+.ui-look--spacing-tight .ui-step {
+  gap: var(--space-3);
+}
+
+.ui-look--spacing-loose,
+.ui-look--spacing-loose .ui-step {
+  gap: var(--space-8);
+}
+
+.ui-look--controls-small :is(.input, .btn, .ui-choice, .ui-stars-input__star) {
+  min-height: 2.25rem;
+  padding-block: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.ui-look--controls-large :is(.input, .btn, .ui-choice, .ui-stars-input__star) {
+  min-height: 3.25rem;
+  padding-block: var(--space-3);
+  font-size: 1.125rem;
+}
+
+.ui-look--button-outlined .form__actions .btn--primary {
+  color: inherit;
+  background: transparent;
+  border: 2px solid currentColor;
+}
+
+.ui-look--button-place-centre .form__actions {
+  justify-content: center;
+}
+
+.ui-look--button-place-end .form__actions {
+  justify-content: flex-end;
+}
+
+.ui-look--button-place-whole .form__actions .btn {
+  flex: 1 1 100%;
+}
+
+@container (min-width: 32rem) {
+  /* Labels beside: every field has a row of its own and every label the first column, so that the
+     labels are one column and the boxes another. A width is then that of the box. */
+  .ui-look--labels-beside .ui-fields__part {
+    grid-column: 1 / -1;
+  }
+
+  .ui-look--labels-beside .ui-fields__part--two-thirds .input {
+    max-width: 80%;
+  }
+
+  .ui-look--labels-beside .ui-fields__part--half .input {
+    max-width: 65%;
+  }
+
+  .ui-look--labels-beside .ui-fields__part--third .input {
+    max-width: 45%;
+  }
+
+  .ui-look--labels-beside .field:not(.field--checkbox, .fieldset) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: 0 var(--space-4);
+    align-items: start;
+
+    > .field__label {
+      grid-column: 1;
+      grid-row: 1 / span 6;
+      margin: 0;
+      padding-block: var(--space-2);
+    }
+
+    /* One that is hidden would leave a hole in the column. */
+    > .field__label.visually-hidden {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip: auto;
+      white-space: normal;
+    }
+
+    > :not(.field__label) {
+      grid-column: 2;
+    }
+
+    > .field__description,
+    > .field__errors {
+      margin-block: var(--space-1);
+    }
+  }
+
+  /* A legend is no cell of a grid in every browser, so it is put into the first column. */
+  .ui-look--labels-beside .ui-group {
+    position: relative;
+    min-block-size: 3rem;
+    padding-inline-start: calc((100% - var(--space-4)) / 3 + var(--space-4));
+
+    > .field__label {
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline-start: 0;
+      width: calc((100% - var(--space-4)) / 3);
+      height: auto;
+      margin: 0;
+      padding-block: var(--space-2);
+      overflow: visible;
+      clip: auto;
+      white-space: normal;
+    }
+  }
+
+  .ui-look--labels-beside .field--checkbox {
+    margin-inline-start: calc((100% - var(--space-4)) / 3 + var(--space-4));
+  }
+}
+
+.ui-form .input::placeholder {
+  color: var(--color-muted);
+  opacity: 1;
+}
+
+.ui-form option {
+  color: CanvasText;
+  background: Canvas;
+}
+
+.ui-form .field {
+  gap: var(--space-2);
+}
+
+.ui-form .field--invalid > .input {
+  border-width: 2px;
+}
+
+.ui-form .field__label--required::after {
+  color: inherit;
+}
+
+/* On the background it was checked with, whatever the page's is. */
+.ui-form .field__errors {
+  justify-self: start;
+  padding: var(--space-1) var(--space-3);
+  font-weight: 600;
+  color: var(--color-danger-fg);
+  background: var(--color-danger-bg);
+  border-radius: var(--radius);
+}
+
+.ui-document .btn {
+  min-height: 2.75rem;
+  padding-inline: var(--space-6);
+}
+
+.ui-document .btn--secondary {
+  color: inherit;
+  background: transparent;
+  border-color: var(--ui-line-strong);
+}
+
+.ui-document .btn--ghost {
+  padding-inline: var(--space-2);
+  color: inherit;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+/* The theme's accent; a theme that styles buttons itself still wins. */
+:where(.ui-document) .btn--primary {
+  color: var(--corlith-accent-text, var(--color-on-primary));
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+}
+
+.ui-document a.btn--primary {
+  color: var(--corlith-accent-text, var(--color-on-primary));
+  text-decoration: none;
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+}
+
+/* Red in every theme: what it says is that this cannot be taken back. */
+.ui-document .btn--danger {
+  color: var(--color-on-danger);
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+}
+
+/* Buttons that follow each other stand side by side. */
+.ui-document .ui-action {
+  display: inline-block;
+  margin-inline-end: var(--space-3);
+  /* Only the first node of a document has no margin above it: aligned at the top, a button there
+     would stand higher than those beside it. */
+  vertical-align: bottom;
+}
+
+.ui-document a.btn--secondary {
+  color: inherit;
+}
+
+.ui-form__summary {
+  display: grid;
+  gap: var(--space-3);
+}
+
+/* On the notice's own background: a theme's link colour was not chosen for it. */
+.ui-document .ui-form__summary .notice a {
+  color: inherit;
+}
+
+.ui-form__summary ul {
+  margin: 0;
+  padding-inline-start: var(--space-6);
+}
+
+.ui-short {
+  max-width: 16rem;
+}
+
+.ui-file {
+  border-style: dashed;
+}
+
+/* Out of sight and out of the way, not `display: none`, which programs look for. */
+.ui-trap {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ui-conditional {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ui-conditional[hidden],
+.ui-challenge[hidden],
+.ui-step[hidden] {
+  display: none;
+}
+
+.ui-group,
+.ui-repeat {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ui-group > legend,
+.ui-repeat > legend {
+  padding: 0;
+  margin-block-end: var(--space-2);
+}
+
+.ui-choices {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ui-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.ui-choices--inline {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.ui-choice:has(input:checked) {
+  background-image: linear-gradient(var(--ui-tint), var(--ui-tint));
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.ui-choice input,
+.ui-stars-input input {
+  flex: none;
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  margin: 0;
+  accent-color: var(--ui-accent);
+}
+
+.ui-choice__picture {
+  inline-size: 3.5rem;
+  block-size: 3.5rem;
+  object-fit: cover;
+  border-radius: calc(var(--radius) / 2);
+}
+
+.ui-choice__icon {
+  flex: none;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ui-note__title {
+  font-weight: 600;
+}
+
+.ui-note > p {
+  margin-block: 0;
+}
+
+/* It has a value and takes none. */
+.ui-form .input:read-only:not([type="file"], select) {
+  border-style: dashed;
+}
+
+.ui-typed,
+.ui-suggestion > p {
+  margin-block: var(--space-1) 0;
+  font-size: 0.875rem;
+}
+
+.ui-suggestion > .btn {
+  margin-block-start: var(--space-1);
+}
+
+.ui-search {
+  position: relative;
+}
+
+.ui-search__options {
+  position: absolute;
+  z-index: 5;
+  inset-inline: 0;
+  max-block-size: 16rem;
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1);
+  overflow-y: auto;
+  list-style: none;
+  color: var(--corlith-text, var(--color-text));
+  background: var(--corlith-background, var(--color-bg));
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+}
+
+.ui-search__option {
+  min-height: 2.25rem;
+  padding: var(--space-1) var(--space-3);
+  border-radius: calc(var(--radius) / 2);
+  cursor: pointer;
+}
+
+.ui-search__option[aria-selected="true"] {
+  font-weight: 700;
+}
+
+.ui-search__option--at,
+.ui-search__option:hover {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.ui-stars-input {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ui-stars-input__star {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.ui-stars-input__star:has(input:checked) {
+  background-image: linear-gradient(var(--ui-tint), var(--ui-tint));
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.ui-step {
+  gap: var(--space-6);
+}
+
+.ui-step > legend {
+  padding: 0;
+  margin-block-end: var(--space-4);
+  font-size: var(--text-lg);
+  font-weight: 700;
+}
+
+.ui-step + .ui-step {
+  padding-block-start: var(--space-6);
+  border-block-start: 1px solid var(--ui-line);
+}
+
+.ui-step__place {
+  display: block;
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--color-muted);
+}
+
+.ui-repeat {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.ui-repeat__entry {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius);
+}
+
+.ui-repeat__entry > legend {
+  padding-inline: var(--space-2);
+  font-weight: 600;
+}
+
+.ui-repeat__add,
+.ui-repeat__remove {
+  justify-self: start;
+}
+
+.ui-signature {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+/* Paper: the pen is dark in either scheme. */
+.ui-signature__pad {
+  inline-size: 100%;
+  aspect-ratio: 10 / 3;
+  background: #fff;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--radius);
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.ui-totals {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-block: var(--space-4);
+  border-block: 1px solid var(--ui-line);
+}
+
+.ui-totals__item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+.ui-totals dd {
+  margin: 0;
+}
+
+.ui-totals output {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Tables ---- */
+.ui-document .table th,
+.ui-document .table td {
+  text-align: start;
+}
+
+.ui-document .table thead th {
+  color: inherit;
+  border-block-end-color: var(--ui-line-strong);
+}
+
+.ui-table {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.ui-table__filter {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 24rem;
+}
+
+.ui-table__filter p {
+  min-height: 1.5em;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.ui-table__filter .input,
+.ui-copy .input {
+  min-height: 2.75rem;
+  color: inherit;
+  background: transparent;
+  border-color: var(--ui-line-strong);
+}
+
+.ui-document .ui-table__sort {
+  min-height: 1.75rem;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.ui-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ui-actions .btn {
+  min-height: 2rem;
+  padding-inline: var(--space-3);
+}
+
+/* Room for a row's own action beside "More": a narrow table would put one below the other, and
+   show half as many rows. */
+.ui-actions:has(> .ui-more) {
+  min-inline-size: 10.5rem;
+}
+
+.ui-more {
+  display: contents;
+}
+
+/* In the row, not above it: the table scrolls, and would cut off what lies over its edge. */
+.ui-more__actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: var(--space-2);
+}
+
+.ui-more__actions[hidden] {
+  display: none;
+}
+
+.ui-document .ui-more__button[aria-expanded="true"] {
+  background: var(--ui-tint);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.ui-actions--bulk {
+  padding: var(--space-3);
+  background: var(--ui-tint);
+  border-radius: var(--radius);
+}
+
+/* ---- Sections of a package ---- */
+.ui-sections > ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-end: 1px solid var(--ui-line);
+}
+
+.ui-document .ui-sections a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  padding-inline: var(--space-3);
+  color: inherit;
+  text-decoration: none;
+  border-block-end: 3px solid transparent;
+}
+
+.ui-document .ui-sections a:hover {
+  text-decoration: underline;
+}
+
+.ui-document .ui-sections a[aria-current] {
+  font-weight: 700;
+  border-block-end-color: currentColor;
+}
+
+.ui-list a[aria-current] {
+  font-weight: 700;
+  text-decoration-thickness: 3px;
+}
+
+/* ---- Filters ---- */
+.ui-form--compact {
+  max-width: none;
+}
+
+/* A filter that always has a value is nothing people must fill in. */
+.ui-form--compact .field__label--required::after {
+  content: none;
+}
+
+.ui-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.ui-filters > .field,
+.ui-filters > .ui-conditional,
+.ui-filters > .ui-group {
+  flex: 0 1 12rem;
+  min-width: 0;
+}
+
+.ui-document .ui-filters > .btn {
+  padding-inline: var(--space-4);
+}
+
+.ui-filters__more[open] {
+  flex-basis: 100%;
+}
+
+.ui-filters__more > summary {
+  inline-size: fit-content;
+  padding-block: var(--space-2);
+  cursor: pointer;
+}
+
+@container (max-width: 32rem) {
+  .ui-filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ui-filters > .btn {
+    justify-self: start;
+  }
+}
+
+/* ---- Pictures and video ---- */
+.ui-image {
+  margin: 0;
+}
+
+.ui-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+
+.ui-image figcaption {
+  margin-block-start: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+
+/* On a wide page these would be larger than what they say. */
+.ui-chart,
+.ui-video {
+  max-inline-size: 48rem;
+}
+
+.ui-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr));
+  gap: var(--space-4);
+  margin-block-end: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-gallery img {
+  inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.ui-gallery a {
+  display: block;
+}
+
+.ui-viewer {
+  width: min(64rem, 100vw - 2rem);
+}
+
+.ui-viewer .ui-image img {
+  max-height: 65vh;
+  margin-inline: auto;
+}
+
+/* However low the screen and long the caption, the ways on and out stay in sight. */
+.ui-viewer .dialog__footer {
+  position: sticky;
+  inset-block-end: calc(-1 * var(--space-6));
+  margin-block-end: calc(-1 * var(--space-6));
+  padding-block: var(--space-3);
+  background: inherit;
+}
+
+/* A file's name may be one long word. */
+.ui-form .field label,
+.ui-form legend,
+.ui-image figcaption,
+.ui-gallery figcaption {
+  overflow-wrap: anywhere;
+}
+
+.ui-video {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #17191c;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius);
+}
+
+.ui-video img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.ui-video__label {
+  position: relative;
+  max-width: calc(100% - 2rem);
+  padding: var(--space-2) var(--space-4);
+  font-weight: 600;
+  color: #fff;
+  background: #17191c;
+  border: 1px solid #fff;
+  border-radius: var(--radius);
+}
+
+.ui-video__player {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: var(--radius);
+}
+
+/* ---- Small things ---- */
+.ui-rating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ui-rating > svg {
+  height: 1.25rem;
+  width: auto;
+}
+
+.ui-rating__empty {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+
+.ui-rating__full {
+  fill: currentColor;
+}
+
+.ui-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--space-1) var(--space-4);
+}
+
+.ui-progress label {
+  font-weight: 600;
+}
+
+.ui-progress__value {
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-progress progress {
+  grid-column: 1 / -1;
+  inline-size: 100%;
+  block-size: 0.625rem;
+  overflow: hidden;
+  appearance: none;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+}
+
+.ui-progress progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.ui-progress progress::-webkit-progress-value {
+  background: currentColor;
+}
+
+.ui-progress progress::-moz-progress-bar {
+  background: currentColor;
+}
+
+.ui-countdown__left {
+  display: block;
+  font-size: clamp(1.125rem, 6.5cqi, var(--text-xl));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-copy {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 40rem;
+}
+
+.ui-copy__row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.ui-place {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+  padding-inline-start: var(--space-4);
+  font-style: normal;
+  border-inline-start: 3px solid var(--ui-line-strong);
+}
+
+.ui-empty {
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  border: 1px dashed var(--ui-line-strong);
+  border-radius: var(--radius);
+}
+
+.ui-empty__title {
+  font-size: var(--text-lg);
+  font-weight: 700;
+}
+
+/* ---- Containers ---- */
+.ui-columns {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.ui-columns__column {
+  min-width: 0;
+}
+
+@container (min-width: 36rem) {
+  .ui-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ui-columns--3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 56rem) {
+  .ui-columns--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.ui-document .ui-tabs__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  border-block-end: 1px solid var(--ui-line-strong);
+}
+
+.ui-document .ui-tabs__tab {
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-4);
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-block-end: 3px solid transparent;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.ui-document .ui-tabs__tab--chosen {
+  font-weight: 700;
+  border-block-end-color: currentColor;
+}
+
+.ui-tabs__panel {
+  padding-block-start: var(--space-4);
+}
+
+.ui-panel {
+  border-block-end: 1px solid var(--ui-line);
+}
+
+.ui-accordion {
+  border-block-start: 1px solid var(--ui-line);
+}
+
+/* The line below another accordion is one already. */
+.ui-accordion + .ui-accordion {
+  border-block-start: 0;
+  margin-block-start: 0;
+}
+
+/* The line below the sections is one already. */
+.ui-sections + .ui-accordion {
+  border-block-start: 0;
+  margin-block-start: 0;
+}
+
+.ui-panel > summary {
+  padding-block: var(--space-3);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ui-panel__body {
+  padding-block: 0 var(--space-4);
+}
+
+.ui-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: ui-step;
+}
+
+.ui-steps > li {
+  position: relative;
+  padding-inline-start: 3.25rem;
+  padding-block-end: var(--space-6);
+  counter-increment: ui-step;
+}
+
+.ui-steps > li::before {
+  content: counter(ui-step);
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 0;
+  display: grid;
+  place-items: center;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  font-weight: 700;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.ui-steps__title {
+  padding-block-start: 0.35rem;
+  font-weight: 700;
+}
+
+.ui-bar {
+  display: flex;
+  /* Never wraps: what closes it stays at the top end, beside the message. */
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  color: var(--ui-bar-ink);
+  background: var(--ui-bar-ground);
+}
+
+/* Pairs that themes are checked for (`CONTRAST_PAIRS`). */
+.ui-bar--accent {
+  --ui-bar-ground: var(--corlith-accent, var(--color-primary));
+  --ui-bar-ink: var(--corlith-accent-text, var(--color-on-primary));
+}
+
+.ui-bar--surface {
+  --ui-bar-ground: var(--corlith-surface, var(--color-surface));
+  --ui-bar-ink: var(--corlith-text, var(--color-text));
+}
+
+.ui-bar--plain {
+  --ui-bar-ground: var(--corlith-background, var(--color-bg));
+  --ui-bar-ink: var(--corlith-text, var(--color-text));
+  border-block: 1px solid var(--color-border);
+}
+
+.ui-document .ui-bar a:not(.btn) {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.ui-document .ui-bar p,
+.ui-document .ui-bar .ui-action {
+  margin: 0;
+}
+
+.ui-document .ui-bar .btn {
+  min-height: 2.25rem;
+  max-width: 100%;
+  white-space: normal;
+}
+
+/* On the accent the button is the pair turned round. */
+.ui-document .ui-bar--accent .btn:not(.btn--ghost):not(.btn--danger) {
+  color: var(--ui-bar-ground);
+  background: var(--ui-bar-ink);
+  border-color: var(--ui-bar-ink);
+}
+
+.ui-document .ui-bar :focus-visible {
+  outline-color: var(--ui-bar-ink);
+}
+
+@media (pointer: coarse) {
+  .ui-document .ui-bar .btn {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+.ui-bar__body {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  min-width: 0;
+  min-height: 2.25rem;
+  overflow-wrap: anywhere;
+  gap: var(--space-2) var(--space-6);
+}
+
+/* ---- Charts ---- */
+/* One set of hues for both schemes: each pair of neighbours stays apart for colour-blind
+ * readers, on white and on near-black. Names and numbers never wear them. */
+.ui-series {
+  --ui-hue: currentColor;
+  color: var(--ui-hue);
+  fill: var(--ui-hue);
+}
+
+.ui-series--1 {
+  --ui-hue: #338ced;
+}
+
+.ui-series--2 {
+  --ui-hue: #e76624;
+}
+
+.ui-series--3 {
+  --ui-hue: #00a888;
+}
+
+.ui-series--4 {
+  --ui-hue: #d28e05;
+}
+
+.ui-series--5 {
+  --ui-hue: #e24d8b;
+}
+
+.ui-series--6 {
+  --ui-hue: #0aac23;
+}
+
+.ui-series--7 {
+  --ui-hue: #9887ef;
+}
+
+.ui-series--8 {
+  --ui-hue: #eb6263;
+}
+
+.ui-series--9 {
+  --ui-hue: #808691;
+}
+
+.ui-chart {
+  margin-inline: 0;
+}
+
+.ui-chart__title {
+  margin-block-end: var(--space-2);
+  font-weight: 700;
+}
+
+.ui-chart__plot {
+  display: block;
+  inline-size: 100%;
+  height: auto;
+}
+
+.ui-chart__grid {
+  stroke: currentColor;
+  stroke-opacity: 0.15;
+}
+
+.ui-chart__base {
+  stroke: currentColor;
+  stroke-opacity: 0.6;
+}
+
+.ui-chart__plot--narrow {
+  display: none;
+}
+
+@container (max-width: 28rem) {
+  .ui-chart__plot--wide {
+    display: none;
+  }
+
+  .ui-chart__plot--narrow {
+    display: block;
+  }
+}
+
+.ui-chart__text {
+  font-size: 13px;
+  fill: currentColor;
+}
+
+.ui-chart__line {
+  fill: none;
+  stroke: var(--ui-hue);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ui-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.ui-legend--share {
+  margin-block: var(--space-3) 0;
+}
+
+.ui-legend__key {
+  display: inline-block;
+  inline-size: 0.75rem;
+  block-size: 0.75rem;
+  margin-inline-end: var(--space-1);
+  background: var(--ui-hue);
+  border-radius: 2px;
+}
+
+.ui-chart__data {
+  margin-block-start: var(--space-3);
+}
+
+.ui-chart__data > summary {
+  cursor: pointer;
+}
+
+/* ---- Calendar: a grid where there is room, else a list ---- */
+.ui-calendar__grid {
+  display: none;
+  inline-size: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.ui-calendar__grid caption,
+.ui-calendar__name {
+  margin-block-end: var(--space-2);
+  font-weight: 700;
+  text-align: start;
+}
+
+.ui-calendar__grid th {
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  text-align: start;
+}
+
+.ui-calendar__grid td {
+  block-size: 5.5rem;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  vertical-align: top;
+  border: 1px solid var(--ui-line);
+}
+
+.ui-calendar__outside {
+  background: var(--ui-tint);
+}
+
+.ui-calendar__day {
+  font-weight: 600;
+}
+
+.ui-calendar ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-calendar__list li {
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--ui-line);
+}
+
+.ui-calendar__when {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+
+@container (min-width: 44rem) {
+  .ui-calendar__grid {
+    display: table;
+  }
+
+  .ui-calendar__list {
+    display: none;
+  }
+}
+
+/* ---- Slides: in turn with scripts, below each other without ---- */
+.ui-slides {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.ui-slides--full {
+  inline-size: 100vw;
+  margin-inline: calc(50% - 50vw);
+}
+
+:root:has(.ui-slides--full) {
+  overflow-x: clip;
+}
+
+.ui-slides__stage {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.ui-slide {
+  position: relative;
+  display: grid;
+  grid-template: repeat(3, auto) / repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  min-block-size: 14rem;
+  overflow: hidden;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius);
+}
+
+.ui-slide[hidden] {
+  display: none;
+}
+
+.ui-slide > img,
+.ui-slide__link {
+  grid-area: 1 / 1 / -1 / -1;
+}
+
+.ui-slide img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  max-block-size: 36rem;
+  object-fit: cover;
+}
+
+.ui-slide__link:focus-visible {
+  outline-offset: -4px;
+}
+
+/* On a surface of its own: what is under it may be any picture. */
+.ui-layer {
+  z-index: 1;
+  margin: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  color: #fff;
+  background: #17191c;
+  border-radius: var(--radius);
+}
+
+.ui-layer :is(h2, h3, h4, h5, h6, a:not(.btn)) {
+  margin-block: 0;
+  color: inherit;
+}
+
+.ui-layer--narrow-top_left {
+  grid-area: 1 / 1 / 2 / -1;
+  align-self: start;
+  justify-self: start;
+}
+
+.ui-layer--narrow-top {
+  grid-area: 1 / 1 / 2 / -1;
+  align-self: start;
+  justify-self: center;
+}
+
+.ui-layer--narrow-top_right {
+  grid-area: 1 / 1 / 2 / -1;
+  align-self: start;
+  justify-self: end;
+}
+
+.ui-layer--narrow-left {
+  grid-area: 2 / 1 / 3 / -1;
+  align-self: center;
+  justify-self: start;
+}
+
+.ui-layer--narrow-centre {
+  grid-area: 2 / 1 / 3 / -1;
+  align-self: center;
+  justify-self: center;
+}
+
+.ui-layer--narrow-right {
+  grid-area: 2 / 1 / 3 / -1;
+  align-self: center;
+  justify-self: end;
+}
+
+.ui-layer--narrow-bottom_left {
+  grid-area: 3 / 1 / 4 / -1;
+  align-self: end;
+  justify-self: start;
+}
+
+.ui-layer--narrow-bottom {
+  grid-area: 3 / 1 / 4 / -1;
+  align-self: end;
+  justify-self: center;
+}
+
+.ui-layer--narrow-bottom_right {
+  grid-area: 3 / 1 / 4 / -1;
+  align-self: end;
+  justify-self: end;
+}
+
+@container (min-width: 36rem) {
+  .ui-layer--top_left {
+    grid-area: 1 / 1 / 2 / -1;
+    align-self: start;
+    justify-self: start;
+  }
+
+  .ui-layer--top {
+    grid-area: 1 / 1 / 2 / -1;
+    align-self: start;
+    justify-self: center;
+  }
+
+  .ui-layer--top_right {
+    grid-area: 1 / 1 / 2 / -1;
+    align-self: start;
+    justify-self: end;
+  }
+
+  .ui-layer--left {
+    grid-area: 2 / 1 / 3 / -1;
+    align-self: center;
+    justify-self: start;
+  }
+
+  .ui-layer--centre {
+    grid-area: 2 / 1 / 3 / -1;
+    align-self: center;
+    justify-self: center;
+  }
+
+  .ui-layer--right {
+    grid-area: 2 / 1 / 3 / -1;
+    align-self: center;
+    justify-self: end;
+  }
+
+  .ui-layer--bottom_left {
+    grid-area: 3 / 1 / 4 / -1;
+    align-self: end;
+    justify-self: start;
+  }
+
+  .ui-layer--bottom {
+    grid-area: 3 / 1 / 4 / -1;
+    align-self: end;
+    justify-self: center;
+  }
+
+  .ui-layer--bottom_right {
+    grid-area: 3 / 1 / 4 / -1;
+    align-self: end;
+    justify-self: end;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-slides__stage--fade .ui-slide {
+    animation: ui-fade 400ms ease-out;
+  }
+
+  .ui-slides__stage--slide .ui-slide {
+    animation: ui-slide 400ms ease-out;
+  }
+}
+
+@keyframes ui-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ui-slide {
+  from {
+    transform: translateX(3rem);
+  }
+}
+
+.ui-slides__controls,
+.ui-slides__choose {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-document .ui-slides__choose button {
+  min-inline-size: 2.75rem;
+  min-block-size: 2.75rem;
+  padding: var(--space-1);
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.ui-document .ui-slides__choose button[aria-current] {
+  font-weight: 700;
+  outline: 3px solid currentColor;
+  outline-offset: 1px;
+}
+
+.ui-slides__choose img {
+  display: block;
+  inline-size: 5rem;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+/* ---- Files, sound, two pictures, places ---- */
+.ui-pdf {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--radius);
+}
+
+.ui-audio {
+  display: grid;
+  gap: var(--space-4);
+  max-inline-size: 48rem;
+}
+
+.ui-audio > img {
+  inline-size: 12rem;
+  max-inline-size: 100%;
+  border-radius: var(--radius);
+}
+
+.ui-audio__body {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.ui-audio audio {
+  inline-size: 100%;
+}
+
+.ui-audio__title {
+  font-weight: 700;
+}
+
+.ui-audio__speed .input,
+.ui-move .input {
+  min-height: 2.75rem;
+  inline-size: auto;
+  max-inline-size: 100%;
+  color: inherit;
+  background: transparent;
+  border-color: var(--ui-line-strong);
+}
+
+.ui-document option {
+  color: CanvasText;
+  background: Canvas;
+}
+
+@container (min-width: 36rem) {
+  .ui-audio:has(> img) {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+
+.ui-compare {
+  display: grid;
+  gap: var(--space-2);
+  max-inline-size: 48rem;
+}
+
+.ui-compare--apart {
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+}
+
+/* What the slider changes is for screen readers; the two names say it to the eye. */
+.ui-compare > label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ui-compare__stage {
+  position: relative;
+}
+
+.ui-compare__stage img {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+}
+
+.ui-compare__over {
+  position: absolute;
+  inset: 0;
+}
+
+.ui-compare input,
+.ui-range input {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  accent-color: var(--ui-accent);
+}
+
+.ui-compare__names {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.ui-map {
+  margin: 0;
+}
+
+.ui-map > figcaption {
+  margin-block-end: var(--space-2);
+  font-weight: 700;
+}
+
+.ui-map > svg {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 48rem;
+  height: auto;
+  margin-block-end: var(--space-3);
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius);
+}
+
+.ui-map__area {
+  fill: currentColor;
+  fill-opacity: 0.12;
+  stroke: currentColor;
+}
+
+.ui-map__line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.ui-map__pin circle {
+  fill: #17191c;
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.ui-map__pin text {
+  font-size: 14px;
+  font-weight: 700;
+  fill: #fff;
+}
+
+/* Small surfaces: their own padding is the space around what is in them. */
+.ui-document :is(.ui-layer, .ui-floating, .ui-entry) > p {
+  margin-block: 0;
+}
+
+/* ---- A corner of the window ---- */
+.ui-floating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.ui-floating[popover] {
+  position: fixed;
+  inset: auto;
+  max-inline-size: min(22rem, 100vw - 2rem);
+  margin: 0;
+  padding: var(--space-3);
+  color: CanvasText;
+  background: Canvas;
+  border: 1px solid;
+  border-radius: var(--radius);
+}
+
+.ui-floating[popover] a:not(.btn) {
+  color: inherit;
+}
+
+.ui-floating[popover]:not(:popover-open) {
+  position: static;
+}
+
+.ui-floating.ui-floating--top_left,
+.ui-floating.ui-floating--top_right {
+  inset-block-start: 1rem;
+}
+
+.ui-floating.ui-floating--bottom_left,
+.ui-floating.ui-floating--bottom_right {
+  inset-block-end: 1rem;
+}
+
+.ui-floating.ui-floating--top_left,
+.ui-floating.ui-floating--bottom_left {
+  inset-inline-start: 1rem;
+}
+
+.ui-floating.ui-floating--top_right,
+.ui-floating.ui-floating--bottom_right {
+  inset-inline-end: 1rem;
+}
+
+@media print {
+  .ui-floating[popover] {
+    position: static;
+  }
+}
+
+/* ---- Pictures in other layouts ---- */
+.ui-gallery--justified {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.ui-gallery--justified > li {
+  flex: 1 1 auto;
+}
+
+.ui-gallery--justified img {
+  inline-size: 100%;
+  block-size: 12rem;
+  aspect-ratio: auto;
+}
+
+.ui-gallery--masonry {
+  display: block;
+  columns: 14rem;
+}
+
+.ui-gallery--masonry > li {
+  break-inside: avoid;
+  margin-block-end: var(--space-4);
+}
+
+.ui-gallery--masonry img,
+.ui-gallery--single img {
+  aspect-ratio: auto;
+}
+
+.ui-gallery--single {
+  grid-template-columns: minmax(0, 48rem);
+}
+
+/* ---- Schedules ---- */
+.ui-schedule {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.ui-schedule ul,
+.ui-schedule dl,
+.ui-schedule dd {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-schedule__column {
+  min-inline-size: 0;
+  padding-block-start: var(--space-2);
+  border-block-start: 2px solid var(--ui-line-strong);
+}
+
+.ui-schedule__day {
+  margin-block-end: var(--space-2);
+  font-weight: 700;
+}
+
+.ui-schedule--over {
+  background: var(--ui-tint);
+  outline: 2px dashed currentColor;
+}
+
+.ui-entry {
+  margin-block-end: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--ui-line);
+  border-inline-start-width: 4px;
+  border-radius: var(--radius);
+}
+
+.ui-entry--info {
+  border-inline-start-color: #338ced;
+}
+
+.ui-entry--success {
+  border-inline-start-color: #0aac23;
+}
+
+.ui-entry--warning {
+  border-inline-start-color: #d28e05;
+}
+
+.ui-entry--error {
+  border-inline-start-color: #eb6263;
+}
+
+.ui-lane {
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-3);
+  border-block-start: 1px solid var(--ui-line);
+}
+
+.ui-lane dt {
+  font-weight: 700;
+}
+
+.ui-lane ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ui-move > summary {
+  min-block-size: 1.75rem;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.ui-move form {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+@container (min-width: 36rem) {
+  .ui-lane {
+    grid-template-columns: 10rem minmax(0, 1fr);
+  }
+}
+
+@container (min-width: 60rem) {
+  .ui-schedule--week {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+}
+
+/* ---- Tables to type in ---- */
+.ui-form.ui-grid {
+  display: grid;
+  max-width: none;
+}
+
+.ui-grid .input {
+  min-inline-size: 8rem;
+}
+
+.ui-grid input[type="checkbox"] {
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+}
+
+.ui-grid .field__errors {
+  display: block;
+  margin-block-start: var(--space-1);
+}
+
+.ui-grid__name {
+  display: none;
+}
+
+@container (max-width: 36rem) {
+  .ui-grid--cards :is(table, tbody, tr, th, td) {
+    display: block;
+  }
+
+  .ui-grid--cards thead {
+    display: none;
+  }
+
+  .ui-grid--cards tr {
+    margin-block-end: var(--space-4);
+    border: 1px solid var(--ui-line-strong);
+    border-radius: var(--radius);
+  }
+
+  .ui-grid--cards .ui-grid__name {
+    display: block;
+  }
+
+  .ui-grid--cards .input {
+    inline-size: 100%;
+  }
+}
+
+/* ---- Inputs with a value beside them ---- */
+.ui-range,
+.ui-colour {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ui-range output {
+  min-inline-size: 3rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-colour input[type="color"] {
+  flex: none;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  padding: 2px;
+  background: transparent;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--radius);
+}
+
+@media (forced-colors: active) {
+  .ui-series,
+  .ui-legend__key {
+    forced-color-adjust: none;
+  }
+}
+
+/* A dialog has a surface of its own, whatever colour a theme gives the page's headings. */
+.dialog.ui-popup :is(h1, h2, h3, h4, h5, h6),
+.dialog.ui-viewer :is(h1, h2, h3, h4, h5, h6) {
+  color: inherit;
+}
+
+/* ---- Quotations ---- */
+.ui-quote {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: 0;
+  padding: var(--space-6);
+  background: var(--corlith-surface, var(--color-surface));
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.ui-quote :is(blockquote, p, figcaption) {
+  margin: 0;
+}
+
+.ui-quote blockquote {
+  font-size: var(--text-lg);
+}
+
+.ui-quote blockquote p::before {
+  content: open-quote;
+}
+
+.ui-quote blockquote p::after {
+  content: close-quote;
+}
+
+.ui-quote__title,
+.ui-quote__name {
+  font-weight: 700;
+}
+
+/* The source stays at the bottom when a card beside it is taller. */
+.ui-quote figcaption {
+  display: grid;
+  gap: var(--space-3);
+  margin-block-start: auto;
+}
+
+.ui-quote__who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ui-quote__who > div {
+  min-width: 0;
+}
+
+.ui-quote__who img {
+  flex: none;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.ui-quote__source {
+  font-size: var(--text-sm);
+}
+
+/* In columns, the cards of a row are equally high. */
+.ui-columns__column:has(.ui-quote) {
+  display: flex;
+  flex-direction: column;
+}
+
+.ui-columns__column > .ui-quote,
+.ui-columns__column > .ui-section:has(> .ui-quote) {
+  flex: 1;
+}
+
+.ui-columns__column > .ui-section:has(> .ui-quote) {
+  display: flex;
+  flex-direction: column;
+}
+
+.ui-columns__column > .ui-section > .ui-quote {
+  flex: 1;
+}
+
+/* A row of items that each begin with their link, without pictures, is a row of cards. */
+.ui-columns:not(:has(img))
+  > .ui-columns__column:has(
+    > .ui-section:only-child > p:first-child:not(.ui-action) > a:only-child
+  ) {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-4);
+  background: var(--corlith-surface, var(--color-surface));
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius);
+}
+
+/* One quotation after another, each in its own section, never touches the next. */
+.ui-section:has(> .ui-quote) + .ui-section:has(> .ui-quote) {
+  margin-block-start: var(--space-6);
+}
+
+/* ---- Threads ---- */
+.ui-thread,
+.ui-post__answers {
+  margin-inline: 0;
+  margin-block-end: 0;
+  padding: 0;
+  /* Not `none`, with which Safari no longer calls it a list. */
+  list-style-type: "";
+}
+
+.ui-thread + * {
+  margin-block-start: var(--space-8);
+}
+
+/* A line and room between threads; inside one, less room and no line. */
+.ui-thread > .ui-post + .ui-post {
+  margin-block-start: var(--space-6);
+  padding-block-start: var(--space-6);
+  border-block-start: 1px solid var(--ui-line);
+}
+
+.ui-post {
+  min-width: 0;
+  /* Also where the theme centres what is around it. */
+  text-align: start;
+  overflow-wrap: break-word;
+}
+
+.ui-post__who p,
+.ui-post__said :is(p, figure, blockquote) {
+  margin: 0;
+}
+
+.ui-post__who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.ui-post__who > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-3);
+  min-width: 0;
+}
+
+.ui-post__who img {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.ui-post__who > p > * {
+  min-width: 0;
+}
+
+.ui-post__about {
+  font-size: var(--text-sm);
+}
+
+.ui-document .ui-post__about a {
+  color: inherit;
+}
+
+.ui-post__said {
+  margin-block-start: var(--space-2);
+}
+
+.ui-document .ui-post__said > * + *,
+.ui-document .ui-post__said .formatted-text > * + *,
+.ui-document .ui-post__opened > * + * {
+  margin-block-start: var(--space-3);
+}
+
+.ui-post__said blockquote {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 2px solid var(--ui-line-strong);
+}
+
+.ui-post__opened {
+  margin-block: var(--space-2) var(--space-4);
+}
+
+.ui-post__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
+
+.ui-document .ui-post__actions .ui-action {
+  margin: 0;
+}
+
+/* Text to look at, a button to touch. */
+.ui-document .ui-post__actions .btn {
+  min-width: 2.75rem;
+  padding-inline: 0;
+  justify-content: flex-start;
+  color: inherit;
+  font-size: var(--text-sm);
+  background: transparent;
+  border-color: transparent;
+  border-inline-width: 0;
+}
+
+.ui-document .ui-post__actions .btn:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.ui-post__answers {
+  margin-block-start: var(--space-3);
+}
+
+.ui-post__answers > .ui-post + .ui-post {
+  margin-block-start: var(--space-3);
+}
+
+/* Set in twice, and once where there is little room; deeper answers stay there. */
+.ui-thread > .ui-post > .ui-post__answers,
+.ui-thread > .ui-post > .ui-post__answers > .ui-post > .ui-post__answers {
+  padding-inline-start: var(--space-4);
+  border-inline-start: 2px solid var(--ui-line);
+}
+
+@container (max-width: 40rem) {
+  .ui-thread > .ui-post > .ui-post__answers > .ui-post > .ui-post__answers {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+}
+
+/* Parts of a popup are told apart. */
+.ui-popup .ui-section {
+  margin-block-start: var(--space-4);
+  border-block-start: 1px solid var(--ui-line, currentColor);
+  padding-block-start: var(--space-4);
+}

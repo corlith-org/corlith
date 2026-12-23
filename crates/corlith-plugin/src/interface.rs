@@ -3,8 +3,8 @@
 //! The contract is in `docs/plugins/interface-stability.md`. In short: the WIT package is
 //! versioned (`corlith:plugin@MAJOR.MINOR.PATCH`; while the major is 0 the minor acts as
 //! the major), a manifest's `api_version` names the version its component was built
-//! against, the host runs the current and the previous version side by side, and the
-//! previous one is deprecated and logged as such until it is removed.
+//! against, the host runs the current and the previous versions side by side, and the
+//! previous ones are deprecated and logged as such until they are removed.
 
 use std::fmt;
 
@@ -15,21 +15,24 @@ use serde::Serialize;
 pub enum InterfaceVersion {
     /// `corlith:plugin@0.1.0`, frozen in `wit/frozen/plugin@0.1.0.wit`. Deprecated.
     V0_1,
-    /// `corlith:plugin@0.2.0`, `wit/plugin.wit`. Current.
+    /// `corlith:plugin@0.2.0`, frozen in `wit/frozen/plugin@0.2.0.wit`. Deprecated.
     V0_2,
+    /// `corlith:plugin@0.3.0`, `wit/plugin.wit`. Current.
+    V0_3,
 }
 
 impl InterfaceVersion {
     /// What new plugins target.
-    pub const CURRENT: Self = Self::V0_2;
+    pub const CURRENT: Self = Self::V0_3;
     /// Every version this host runs, newest first.
-    pub const SUPPORTED: &'static [Self] = &[Self::V0_2, Self::V0_1];
+    pub const SUPPORTED: &'static [Self] = &[Self::V0_3, Self::V0_2, Self::V0_1];
 
-    /// The `api_version` string a manifest uses for this version (`"0.2"`).
+    /// The `api_version` string a manifest uses for this version (`"0.3"`).
     pub fn api_version(self) -> &'static str {
         match self {
             Self::V0_1 => "0.1",
             Self::V0_2 => "0.2",
+            Self::V0_3 => "0.3",
         }
     }
 
@@ -38,6 +41,7 @@ impl InterfaceVersion {
         match self {
             Self::V0_1 => "corlith:plugin@0.1.0",
             Self::V0_2 => "corlith:plugin@0.2.0",
+            Self::V0_3 => "corlith:plugin@0.3.0",
         }
     }
 
@@ -46,14 +50,15 @@ impl InterfaceVersion {
         match self {
             Self::V0_1 => (0, 1),
             Self::V0_2 => (0, 2),
+            Self::V0_3 => (0, 3),
         }
     }
 
     /// Why this version should no longer be targeted, if it is deprecated.
     pub fn deprecation(self) -> Option<String> {
         match self {
-            Self::V0_2 => None,
-            Self::V0_1 => Some(format!(
+            Self::V0_3 => None,
+            Self::V0_2 | Self::V0_1 => Some(format!(
                 "api_version {} ({}) is deprecated: rebuild the plugin against {} (api_version \
                  {}) before the host release that removes it (see \
                  docs/plugins/interface-stability.md)",
@@ -96,7 +101,7 @@ impl InterfaceVersion {
         })
     }
 
-    /// `0.2, 0.1 (deprecated)`.
+    /// `0.3, 0.2 (deprecated), 0.1 (deprecated)`.
     pub fn supported_list() -> String {
         Self::SUPPORTED
             .iter()
@@ -137,10 +142,11 @@ mod tests {
 
     #[test]
     fn parses_supported_versions_and_explains_the_rest() {
+        assert_eq!(InterfaceVersion::parse("0.3"), Ok(InterfaceVersion::V0_3));
         assert_eq!(InterfaceVersion::parse("0.2"), Ok(InterfaceVersion::V0_2));
         assert_eq!(InterfaceVersion::parse("0.1"), Ok(InterfaceVersion::V0_1));
-        assert_eq!(InterfaceVersion::CURRENT, InterfaceVersion::V0_2);
-        let newer = InterfaceVersion::parse("0.3").expect_err("newer");
+        assert_eq!(InterfaceVersion::CURRENT, InterfaceVersion::V0_3);
+        let newer = InterfaceVersion::parse("0.4").expect_err("newer");
         assert!(
             newer.contains("newer than this host") && newer.contains("upgrade"),
             "{newer}"
@@ -149,21 +155,26 @@ mod tests {
         assert!(newer.contains("newer"), "{newer}");
         let older = InterfaceVersion::parse("0.0").expect_err("older");
         assert!(
-            older.contains("no longer supported") && older.contains("0.2"),
+            older.contains("no longer supported") && older.contains("0.3"),
             "{older}"
         );
         for junk in ["", "0", "0.1.0", "x.y", "0.2 ", "v0.2"] {
             let error = InterfaceVersion::parse(junk).expect_err(junk);
             assert!(!error.is_empty());
         }
-        assert_eq!(InterfaceVersion::supported_list(), "0.2, 0.1 (deprecated)");
+        assert_eq!(
+            InterfaceVersion::supported_list(),
+            "0.3, 0.2 (deprecated), 0.1 (deprecated)"
+        );
     }
 
     #[test]
-    fn only_the_previous_version_is_deprecated() {
-        assert!(InterfaceVersion::V0_2.deprecation().is_none());
-        let notice = InterfaceVersion::V0_1.deprecation().expect("deprecated");
-        assert!(notice.contains("corlith:plugin@0.2.0"), "{notice}");
+    fn only_the_previous_versions_are_deprecated() {
+        assert!(InterfaceVersion::V0_3.deprecation().is_none());
+        for old in [InterfaceVersion::V0_2, InterfaceVersion::V0_1] {
+            let notice = old.deprecation().expect("deprecated");
+            assert!(notice.contains("corlith:plugin@0.3.0"), "{notice}");
+        }
         assert_eq!(InterfaceVersion::V0_1.to_string(), "corlith:plugin@0.1.0");
     }
 

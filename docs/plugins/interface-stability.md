@@ -9,10 +9,11 @@ enforced in code; the tests named below fail if it is broken.
 
 The interface is everything a plugin component and the host exchange:
 
-- the WIT package `corlith:plugin` in `wit/plugin.wit`: the `types` and `host` interfaces
-  and the `plugin` world (`handle-hook`, `handle-request`);
+- the WIT package `corlith:plugin` in `wit/plugin.wit`: the `types`, `host`, `packages`,
+  `content`, `visitors` and `outside` interfaces and the `plugin` world (`handle-hook`, `handle-request`, `handle-job`,
+  `handle-action`);
 - the meaning of its values: the stable error `code`s (`capability_denied`, `invalid`,
-  `not_found`, `too_large`, `limit`, `unavailable`, `plugin`), the JSON shape of
+  `not_found`, `too_large`, `limit`, `conflict`, `unavailable`, `plugin`), the JSON shape of
   `principal`, and how the host treats a guest's answer (status, headers, content types, UI
   documents);
 - the WASI 0.2 imports the host links (with filesystem, sockets, environment and precise
@@ -34,12 +35,13 @@ a core hook's name or payload staying the same between host versions.
 The WIT package carries a semantic version: `package corlith:plugin@MAJOR.MINOR.PATCH;`.
 While MAJOR is 0, MINOR plays the role of the major version (`0.1` and `0.2` are
 incompatible; `0.2.0` and `0.2.3` are compatible), exactly as wasmtime matches imports.
-A manifest's `api_version` is `MAJOR.MINOR` (`"0.2"`) and must name the version the
+A manifest's `api_version` is `MAJOR.MINOR` (`"0.3"`) and must name the version the
 component was built against; `InterfaceVersion` (`crates/corlith-plugin/src/interface.rs`)
 lists the versions this host runs.
 
-The current version is **`corlith:plugin@0.2.0`** (`api_version = "0.2"`). The previous
-version, `0.1.0`, is frozen in `wit/frozen/plugin@0.1.0.wit` and is **deprecated**.
+The current version is **`corlith:plugin@0.3.0`** (`api_version = "0.3"`). It is **not frozen
+yet**: until a release declares it, it may still change without a new version. `0.2.0` and `0.1.0`
+are frozen in `wit/frozen/` and are **deprecated**; both still run.
 
 ### What is a breaking change (needs a new major)
 
@@ -57,7 +59,8 @@ fail at run time or behave differently:
 
 Example: 0.2.0 added `route` and `params` to `request`. A 0.1 guest would fail to lift the
 larger record, so this was a new major version, and the host adapts requests for 0.1
-guests (see below).
+guests (see below). 0.3.0 added `mount` and `language` to `request` and the exports
+`handle-job` and `handle-action`.
 
 ### What is not breaking (minor or patch)
 
@@ -70,28 +73,30 @@ guests (see below).
 Adding a host import is still gated by a capability like every other; a new capability is
 a manifest change administrators review.
 
-## How the host supports two versions side by side
+## How the host supports several versions side by side
 
 - **One `bindgen!` world per supported version** (`crates/corlith-plugin/src/bindings.rs`):
-  `current` from `wit/plugin.wit`, `v0_1` from the frozen file. Both are linked into the
+  `current` from `wit/plugin.wit`, `v0_2` and `v0_1` from the frozen files. All are linked into the
   same linker; their imports have different versioned names, so they never collide.
-- **One broker.** The previous version's host imports are implemented by converting their
+- **One broker.** The previous versions' host imports are implemented by converting their
   arguments and delegating to the current implementation (`src/compat.rs`), so the
   capability checks, limits and logging are the same code for every version.
 - **One adapter per call** (`WorldPre` in `src/runtime/mod.rs`). A component is matched to
   exactly one world when it is compiled; a component that exports one version but imports
   another is refused. Calls go through the matched world, translating current-version
-  requests and responses for older guests (a 0.1 guest gets the request without `route` and
-  `params`).
+  requests and responses for older guests (a 0.2 guest gets the request without `mount` and
+  `language`, a 0.1 guest also without `route` and `params`; neither is ever given a job).
 - **The gate.** `Manifest::parse` refuses an `api_version` the host does not run, with an
   error that says whether the plugin is too new ("upgrade Corlith") or too old ("rebuild
-  against 0.2"). Install and every start refuse a component whose actual interface differs
+  against 0.3"). Install and every start refuse a component whose actual interface differs
   from its manifest's `api_version`.
 
-Tests: `tests/versions.rs` (`the_previous_interface_runs_beside_the_current_one`,
+Tests: `tests/worlds.rs` (components of every version, made from the WIT files alone),
+`tests/versions.rs` (`the_previous_interface_runs_beside_the_current_one`,
 `api_version_must_match_the_component`), `tests/interface.rs` (frozen files are pinned by
 hash, the SDK's copy is identical to `wit/plugin.wit`, the version lists agree),
-`examples/plugins/legacy` (a guest built directly against the frozen 0.1 file).
+`examples/plugins/previous` and `examples/plugins/legacy` (guests built directly against the
+frozen 0.2 and 0.1 files).
 
 ## Releasing a new major version
 
@@ -107,8 +112,9 @@ hash, the SDK's copy is identical to `wit/plugin.wit`, the version lists agree),
 
 ## Deprecation policy
 
-- The host runs the **current and the previous** major version. When a new major is
-  released, the previous one becomes deprecated and the one before it is removed.
+- The host runs the **current and the previous** major version at least. When a new major is
+  released, the previous one becomes deprecated and the one before it is removed once the
+  promise below allows it: 0.1 runs beside 0.3 for that reason.
 - A deprecated version keeps working for **at least six months and at least two host
   minor releases** after the release that deprecated it, whichever is longer. Its removal is
   announced in the release notes of the release before the one that removes it.

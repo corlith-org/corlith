@@ -137,6 +137,28 @@ impl Vite {
 
     /// HTML tags loading `entry` (a manifest key / source path such as `src/main.tsx`).
     ///
+    /// The stylesheets of the module `key`, which pages load only when they need it
+    /// (`src/components/….tsx`): linked by a page known to need it, it is styled without
+    /// scripts too. None in dev mode, where modules bring their styles themselves.
+    pub fn styles(&self, key: &str) -> Vec<String> {
+        let Mode::Build {
+            manifest,
+            public_path,
+        } = &self.mode
+        else {
+            return Vec::new();
+        };
+        let Some(chunk) = manifest.chunk(key) else {
+            return Vec::new();
+        };
+        let mut css = Vec::new();
+        let mut visited = HashSet::from([key.to_owned()]);
+        collect(manifest, chunk, &mut visited, &mut css, &mut Vec::new());
+        css.iter()
+            .map(|file| format!("{public_path}/{file}"))
+            .collect()
+    }
+
     /// Build mode: entry CSS, CSS of every statically imported chunk (recursively,
     /// de-duplicated), the entry module script, then `modulepreload` links for the
     /// imported chunks. Dev mode: React refresh preamble (with `nonce`), `@vite/client`
@@ -286,6 +308,20 @@ mod tests {
         assert_eq!(tags.lines().collect::<Vec<_>>(), expected);
         assert!(!tags.contains("Lazy"), "dynamic imports are not preloaded");
         assert!(!tags.contains("nonce"));
+    }
+
+    #[test]
+    fn a_module_loaded_on_demand_has_styles_of_its_own() {
+        let manifest = br#"{
+            "src/main.tsx": { "file": "assets/main.js", "css": ["assets/main.css"], "isEntry": true },
+            "src/View.tsx": { "file": "assets/View.js", "css": ["assets/View.css"], "isDynamicEntry": true, "imports": ["src/main.tsx"] }
+        }"#;
+        let vite = Vite::from_manifest(manifest, "/build").expect("a manifest");
+        assert_eq!(
+            vite.styles("src/View.tsx"),
+            ["/build/assets/View.css", "/build/assets/main.css"]
+        );
+        assert!(vite.styles("src/Other.tsx").is_empty());
     }
 
     #[test]

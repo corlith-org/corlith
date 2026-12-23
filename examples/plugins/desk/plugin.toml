@@ -1,0 +1,67 @@
+# Test fixture: a front desk that does what it is told with what interface 0.3 gives packages of
+# visitors, so the host's implementation is tested through a real component. Never install it on
+# a real site.
+id = "desk"
+name = "Desk fixture"
+version = "1.0.0"
+description = "Uses uploads, guest ids, file grants and signals as a request says (test fixture)."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = [
+  "records", "uploads", "media:read", "media:write", "files:grant", "client:signals",
+  "client:address", "visitor:contact", "visitor:guest", "visitor:returning", "kv",
+  "mail:send",
+]
+guest_moved = "take_over"
+
+[records.log]
+indexes = { address = "text", person = "text" }
+personal = "address"
+personal_id = "person"
+
+# Who a line names only the package knows.
+[records.book]
+personal_by_hook = true
+
+[config.blocked]
+type = "text"
+title = "Blocked addresses"
+
+[[actions]]
+name = "take_over"
+input = { guest = "text", account = "text" }
+
+[[hooks]]
+name = "file.served"
+
+# What its own values hold of a person.
+[[hooks]]
+name = "desk.personal_export"
+
+[[hooks]]
+name = "desk.personal_erase"
+
+# The same for everyone: what the body says.
+[[routes]]
+method = "POST"
+path = "call"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "look"
+audience = "public"
+
+# Reached only by whoever met the challenge.
+[[routes]]
+method = "POST"
+path = "send"
+audience = "public"
+challenge = true
+
+[[routes]]
+method = "POST"
+path = "send_other"
+audience = "public"
+challenge = true

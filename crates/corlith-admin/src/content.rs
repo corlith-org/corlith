@@ -207,6 +207,7 @@ pub async fn index(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let entity_type = entity_type(&ctx, &kind)?;
+    let (columns, actions) = corlith_kernel::plugin_admin::list_parts(&ctx, &entity_type).await?;
     let subtypes = ctx.subtypes.list(&entity_type).await?;
     let mut filters =
         json!({ "subtype": "", "status": "", "stage": "", "q": text(&params, "q"), "text": "" });
@@ -322,6 +323,8 @@ pub async fn index(
                     .value("subtypes", subtype_views(&subtypes))
                     .value("items", items)
                     .value("stages", stage_filters)
+                    .value("columns", &columns)
+                    .value("actions", &actions)
                     .value("filters", filters),
             )
             .await;
@@ -340,6 +343,8 @@ pub async fn index(
                 .value("subtypes", subtype_views(&subtypes))
                 .value("items", items)
                 .value("stages", stage_filters)
+                .value("columns", &columns)
+                .value("actions", &actions)
                 .value("filters", filters),
         )
         .await
@@ -443,7 +448,14 @@ pub(crate) async fn form(
     if adding_translation && let Value::Object(stages) = &mut stages {
         stages.insert("moves".to_owned(), json!([]));
     }
+    let panels = if adding_translation {
+        Vec::new()
+    } else {
+        let (kind, name) = (&subtype_definition.entity_type, &subtype_definition.name);
+        corlith_kernel::plugin_admin::panels(ctx, kind, name).await?
+    };
     let mut props = Props::new()
+        .value("panels", panels)
         .value("stages", stages)
         .value("subtype", subtype)
         .value("entity", entity)

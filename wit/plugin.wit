@@ -7,17 +7,24 @@
 /// services.
 ///
 /// Versioning: see `docs/plugins/interface-stability.md`. Every released version is frozen
-/// in `wit/frozen/`, and the host keeps running guests built against the previous one.
-/// 0.2.0 (current) added `request.route` and `request.params` to 0.1.0.
-package corlith:plugin@0.2.0;
+/// in `wit/frozen/`, and the host keeps running guests built against the previous ones.
+/// 0.3.0 (current, not frozen yet) added records, mail, jobs, media, content metadata and
+/// accounts, the interfaces `packages`, `content`, `visitors` and `outside`, the `handle-job` and `handle-action` exports, and `request.mount` and `request.language` to 0.2.0.
+///
+/// The JSON types named below (`Query`, `Mail`, ...) are defined once, with their limits, in
+/// the SDK's `src/records.rs`, `src/services.rs` and `src/packages.rs`, which the host
+/// compiles in.
+package corlith:plugin@0.3.0;
 
 interface types {
     /// A failure crossing the boundary in either direction.
     ///
     /// `code` is a stable machine-readable identifier (`capability_denied`, `invalid`,
-    /// `not_found`, `too_large`, `limit`, `unavailable`, `plugin`); `message` is for logs.
+    /// `not_found`, `too_large`, `limit`, `unavailable`, `plugin`, `conflict`); `message` is
+    /// for logs.
     /// The host returns only the codes each import documents on its `Errors:` line;
-    /// `limit` and `plugin` are for guests to return.
+    /// `plugin` is for guests to return, and `limit` too in the imports 0.2 had. Since 0.3,
+    /// `conflict` says that something changed or is taken, `limit` that a quota is used up.
     record plugin-error {
         code: string,
         message: string,
@@ -43,6 +50,11 @@ interface types {
         body: list<u8>,
         /// JSON: `{ "user_id": string | null, "permissions": [string] }`.
         principal: string,
+        /// Where the visitor reached the route: `/plugins/<id>/`, or the site path the route
+        /// is mounted at. Links to the route start with it.
+        mount: string,
+        /// Language of the page, e.g. `en`.
+        language: string,
     }
 
     /// The plugin's answer. Response headers are filtered through an allow-list by the
@@ -121,12 +133,311 @@ interface host {
     /// [`http:fetch:<host>`] Only allow-listed hosts, `https`, public addresses.
     /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`.
     http-fetch: func(request: http-request) -> result<http-response, plugin-error>;
+
+    /// [`records`] Store a JSON object in a collection the manifest declares; returns its new
+    /// version. `expected` is the version it must have now (0: it must not exist), else
+    /// `conflict`; a second record with the value of a unique field is a `conflict` too.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    records-put: func(collection: string, id: string, value: string, expected: option<u64>) -> result<u64, plugin-error>;
+    /// [`records`] `Stored` as JSON, if it exists.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    records-get: func(collection: string, id: string) -> result<option<string>, plugin-error>;
+    /// [`records`] Whether it existed. `expected` as in `records-put`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    records-delete: func(collection: string, id: string, expected: option<u64>) -> result<bool, plugin-error>;
+    /// [`records`] `query` is a `Query`; the result a `Page` of at most 200 records.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    records-query: func(collection: string, query: string) -> result<string, plugin-error>;
+    /// [`records`] `aggregate` is an `Aggregate`; the result `Groups`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    records-aggregate: func(collection: string, aggregate: string) -> result<string, plugin-error>;
+    /// [`records`] Change one integer atomically (`change` is an `Increment`); returns its new
+    /// value. A result outside the change's bounds is a `conflict` and changes nothing.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    records-increment: func(collection: string, id: string, change: string) -> result<s64, plugin-error>;
+
+    /// [`records`] Up to 50 puts, deletes and increments (a list of `Change`), all of them or
+    /// none; returns a list of `Changed` in the same order. The error is that of the first
+    /// change that cannot be made.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    records-batch: func(changes: string) -> result<string, plugin-error>;
+
+    /// [`mail:send`] Queue a `Mail` from the site's own address; returns its id. Whether the
+    /// address is on the suppression list is not told.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    mail-send: func(mail: string) -> result<string, plugin-error>;
+
+    /// [`jobs`] Queue a call of `handle-job`; `options` is a `JobOptions`. Returns its id.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    job-enqueue: func(name: string, payload: string, options: string) -> result<string, plugin-error>;
+    /// [`jobs`] Drop the waiting job with this unique key; whether there was one.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    job-cancel: func(key: string) -> result<bool, plugin-error>;
+
+    /// [`media:read`] A `MediaItem`, if it exists.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    media-get: func(id: string) -> result<option<string>, plugin-error>;
+    /// [`media:read`] `query` is a `MediaQuery`; the result a `MediaPage`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    media-query: func(query: string) -> result<string, plugin-error>;
+    /// [`media:write`] Add a file (`file` is a `NewMedia`); returns the `MediaItem`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    media-save: func(file: string, bytes: list<u8>) -> result<string, plugin-error>;
+    /// [`media:write`] `patch` is a `MediaPatch`; returns the `MediaItem`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    media-update: func(id: string, patch: string) -> result<string, plugin-error>;
+
+    /// [`content:meta`] The `Meta` of an item, if it exists.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    meta-get: func(entity-type: string, id: string) -> result<option<string>, plugin-error>;
+    /// [`content:meta`] `patch` is a `MetaPatch`; returns the `Meta`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    meta-set: func(entity-type: string, id: string, patch: string) -> result<string, plugin-error>;
+
+    /// [`accounts:sign_in`] One step of signing the visitor of this request in through an
+    /// OpenID Connect provider the host talks to itself: an `AccountLink`, answered by an
+    /// `AccountLinked`. Only while handling a request; never for an account with an
+    /// administrative role.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    account-link: func(step: string) -> result<string, plugin-error>;
+    /// [`accounts:roles`] Give an account a role until `until` (`YYYY-MM-DDTHH:MM:SSZ`): only
+    /// roles an administrator listed in the plugin's `grantable_roles` setting, never an
+    /// administrative one.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    account-grant: func(account: string, role: string, until: string) -> result<_, plugin-error>;
+    /// [`accounts:roles`] Take back such a role; whether the plugin had given it.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    account-revoke: func(account: string, role: string) -> result<bool, plugin-error>;
+}
+
+/// Packages working together. JSON both ways, held to the shapes the called package declares;
+/// the called package works with its own capabilities, never the caller's.
+interface packages {
+    use types.{plugin-error};
+
+    /// [`package:call:<id>`] Ask another package, which this one's manifest names as a
+    /// dependency, for one of its `[[actions]]` that lists this one as a caller. At most three
+    /// packages deep, and no package twice. A package that does not run is `unavailable`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    package-call: func(id: string, action: string, payload: string) -> result<string, plugin-error>;
+    /// [no capability] The packages that answer one of this package's own `[[filters]]`: a
+    /// list of `FilterHandler`, in the order to call them.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    filter-handlers: func(filter: string) -> result<string, plugin-error>;
+    /// [no capability] Have one of them answer: what `[[filters]]` declares as `output`. Check
+    /// what it says before using it, and leave out an answer that breaks your rules.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    filter-call: func(filter: string, id: string, payload: string) -> result<string, plugin-error>;
+}
+
+/// Content, in the package's own name or in that of the person whose request it answers.
+/// `as_visitor` in the JSON says which: then that person's rights, formats, stages and field
+/// access apply as well as the package's grant, only while answering a request of somebody
+/// signed in, and for a change only one that was not a `GET`. The JSON types are in the SDK's
+/// `src/content.rs`.
+interface content {
+    use types.{plugin-error};
+
+    /// [no capability] The site's name, address, languages, time zone, date format and
+    /// currency: a `SiteInfo`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    site-info: func() -> result<string, plugin-error>;
+    /// [`entity:read:<type>` or `content:visible`] The item as JSON, if it exists (and the
+    /// person may see it). With `content:visible` alone: only published content and terms, as
+    /// the visitor of the request may see them, else as an anonymous one.
+    /// `options` is an `ItemOptions`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    content-get: func(entity-type: string, id: string, options: string) -> result<option<string>, plugin-error>;
+    /// [`entity:read:<type>` or `content:visible`] `query` is an `ItemQuery`; the result an `ItemPage`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    content-query: func(entity-type: string, query: string) -> result<string, plugin-error>;
+    /// [`entity:write:<type>`] Create or change an item (`item` is an `ItemSave`); returns it
+    /// as JSON. Dates need `content:dates` too.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    content-save: func(entity-type: string, item: string) -> result<string, plugin-error>;
+    /// [`entity:write:<type>`] `options` is an `ItemOptions`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    content-delete: func(entity-type: string, id: string, options: string) -> result<_, plugin-error>;
+    /// [`entity:write:<type>`] Write a `Translation` of an item, as a draft; published only
+    /// with `translations:publish` too. Returns it as JSON.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    translation-save: func(entity-type: string, id: string, translation: string) -> result<string, plugin-error>;
+    /// [`entity:write:<type>`] Set positions in one of the package's own lists: an `Order`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    order-set: func(entity-type: string, order: string) -> result<_, plugin-error>;
+    /// [`content:preview`] A signed address that shows only this item's latest version until
+    /// `until` (`YYYY-MM-DDTHH:MM:SSZ`, at most 90 days): a `PreviewLink`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    preview-link: func(entity-type: string, id: string, until: string) -> result<string, plugin-error>;
+    /// [`content:preview`] End a preview link this package made; whether there was one.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    preview-withdraw: func(id: string) -> result<bool, plugin-error>;
+    /// [no capability] Whether the visitor of this request may view each of up to 100 items (a
+    /// list of `ItemRef`): a list of booleans in the same order. An item that does not exist is
+    /// one they may not view.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    can-view: func(items: string) -> result<string, plugin-error>;
+    /// [`accounts:ask`] Whether `account`, one the package already knows, may view each of up to
+    /// 100 items (a list of `ItemRef`) that the package may read itself; with `latest` also
+    /// their latest version, published or not. Only from a job. An item that is not there, one
+    /// that is hidden, and any item for an account that is blocked or gone: `false`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    account-sees: func(account: string, items: string, latest: bool) -> result<string, plugin-error>;
+    /// [`media:write`] `media-save` in the name of the person whose request this is, with their
+    /// rights.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    visitor-media-save: func(file: string, bytes: list<u8>) -> result<string, plugin-error>;
+    /// [`page:inspect`] The finished public page of an item, as an anonymous visitor finds it:
+    /// a `PageSnapshot`. Only from a job.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    page-snapshot: func(entity-type: string, id: string) -> result<string, plugin-error>;
+}
+
+/// Public pages: what visitors upload, who they are as far as a package may know, and what
+/// closes, redirects or describes the site. "Of this request" functions answer only while the
+/// package answers a visitor (a route, or a piece that is not cached); what sets a cookie
+/// only on a request that was not a `GET`. What changes the site for everyone answers only an
+/// administration route that was not a `GET`, or a job. The JSON types are in the SDK's
+/// `src/visitors.rs`.
+interface visitors {
+    use types.{plugin-error};
+
+    /// [`uploads`] What is known of a file a visitor sent to this package: an `Upload`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    upload-info: func(id: string) -> result<string, plugin-error>;
+    /// [`uploads`] Up to 1 MiB of the file from `offset`; empty after its end.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    upload-read: func(id: string, offset: u64, length: u32) -> result<list<u8>, plugin-error>;
+    /// [`uploads`] Keep the file, private to this package, instead of deleting it after 24
+    /// hours.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    upload-keep: func(id: string) -> result<_, plugin-error>;
+    /// [`uploads`] Delete the file; whether there was one.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    upload-delete: func(id: string) -> result<bool, plugin-error>;
+    /// [`uploads`, `media:write`] Move the file into the media library (`file` is a
+    /// `NewMedia`): a `MediaItem`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    upload-promote: func(id: string, file: string) -> result<string, plugin-error>;
+    /// [`client:signals`] What tells people from machines, of this request: `ClientSignals`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    client-signals: func() -> result<string, plugin-error>;
+    /// [`client:signals`] Whether the address of this request is in the list of addresses and
+    /// ranges an administrator typed into this setting (`list` or `text`).
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    client-listed: func(setting: string) -> result<bool, plugin-error>;
+    /// [`client:address`] The address of this request.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    client-address: func() -> result<string, plugin-error>;
+    /// [`visitor:contact`] The display name and confirmed address of the person whose request
+    /// this is, if somebody is signed in: a `Contact`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    visitor-contact: func() -> result<option<string>, plugin-error>;
+    /// [`accounts:ask`] The name of `account`, for a reader who may see the site's accounts: the
+    /// visitor of this request, or in a job the account `reader`, which a mail goes to. `none`
+    /// for any other reader, and for an account that is not there.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    account-name: func(account: string, reader: option<string>) -> result<option<string>, plugin-error>;
+    /// [`visitor:guest`] The id of this browser for this package, for 30 days. With `create`
+    /// one is made if there is none.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    guest-id: func(create: bool) -> result<option<string>, plugin-error>;
+    /// [`visitor:returning`] Remember for 1 to 365 days that this browser took part in `key`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    remember: func(key: string, days: u32) -> result<_, plugin-error>;
+    /// [`visitor:returning`] Whether it did.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    remembered: func(key: string) -> result<bool, plugin-error>;
+    /// [`files:grant`, `media:read`] A signed address of one file for one account or guest,
+    /// with an end and a number of downloads (`grant` is a `FileGrant`): a `FileLink`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    file-grant: func(grant: string) -> result<string, plugin-error>;
+    /// [`files:grant`] End a grant this package made; whether there was one.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    file-revoke: func(id: string) -> result<bool, plugin-error>;
+    /// [no capability] What the visitor of this request agreed to: a `Consent`, `null` until
+    /// they chose.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    consent-get: func() -> result<string, plugin-error>;
+    /// [`consent`] Keep the choice the visitor made with this request (a `Consent`), with a
+    /// dated proof that names nobody.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    consent-set: func(choices: string) -> result<_, plugin-error>;
+    /// [`site:gate`] Put these rules (a list of `GateRule`) in place of the package's own. The
+    /// strictest of all packages' rules holds.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    gate-set: func(rules: string) -> result<_, plugin-error>;
+    /// [`redirects:rules`] Put these rules (a list of `RedirectRule`) in place of those the
+    /// package set before.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    redirect-rules-set: func(rules: string) -> result<_, plugin-error>;
+    /// [`links:short`] Make or change a short link (a `ShortLink`). Only while answering an
+    /// administration route.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    short-link-set: func(link: string) -> result<_, plugin-error>;
+    /// [`links:short`] Remove a short link of this package; whether there was one.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    short-link-remove: func(path: string) -> result<bool, plugin-error>;
+    /// [`site:files`] Write one of the site's text files; empty text takes it away.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    site-file-set: func(name: string, text: string) -> result<_, plugin-error>;
+    /// [`cards:visible`] The cards of people that the visitor of this request may see (`filter`
+    /// is a `CardFilter`): a `CardPage`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    cards-visible: func(filter: string) -> result<string, plugin-error>;
+}
+
+/// Mail and other services beyond what the interface `host` has. The JSON types are in the
+/// SDK's `src/outside.rs`.
+interface outside {
+    use types.{plugin-error, http-request, http-response};
+
+    /// [`mail:send`] Queue a message (a `Delivery`) to an address, an account or everybody with
+    /// a role; attachments need `uploads` or `media:read`. Returns its id, for `mail.result`,
+    /// and never who it went to.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    mail-deliver: func(delivery: string) -> result<string, plugin-error>;
+    /// [`mail:send`] The addresses a delivery may name as its `sender`: a list of strings, the
+    /// site's own first, then those an administrator added and their readers confirmed.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    mail-senders: func() -> result<string, plugin-error>;
+    /// [`connections`] Whether an administrator signed in at the service of this
+    /// `[[connections]]` entry: a `ConnectionState`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    connection-state: func(name: string) -> result<string, plugin-error>;
+    /// [`connections`] `http-fetch` to one of the connection's `hosts`, with its token added by
+    /// the host. The package never sees the token, and an answer that repeats it is withheld.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    connection-fetch: func(name: string, request: http-request) -> result<http-response, plugin-error>;
+    /// [`http:fetch:configured`] `http-fetch` to the host an administrator typed into this
+    /// setting of type `host`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    configured-fetch: func(setting: string, request: http-request) -> result<http-response, plugin-error>;
+    /// [`http:fetch:<host>`, `media:write`] Fetch a picture from a granted host into the media
+    /// library (`file` is a `NewMedia`): a `MediaItem`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    media-import: func(url: string, file: string) -> result<string, plugin-error>;
+    /// [`media:read`] A picture of the media library, scaled to at most `width` pixels, up to 1
+    /// MiB; never a private one of somebody else.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    media-read: func(id: string, width: u32) -> result<list<u8>, plugin-error>;
+    /// [`links:results`] What the core found out about the links in published content (`query`
+    /// is a `LinkQuery`): a `LinkPage`.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    links-query: func(query: string) -> result<string, plugin-error>;
+    /// [`links:results`] Ask for the links of an item to be tried again.
+    /// Errors: `capability_denied`, `invalid`, `too_large`, `not_found`, `unavailable`, `conflict`, `limit`.
+    links-recheck: func(entity-type: string, id: string) -> result<_, plugin-error>;
 }
 
 world plugin {
     use types.{plugin-error, request, response};
 
     import host;
+    import packages;
+    import content;
+    import visitors;
+    import outside;
 
     /// Called for every hook listed in the manifest that the plugin's capabilities let it
     /// receive (see `docs/plugins/manifest.md`, "Hooks and capabilities"). `payload` and
@@ -136,4 +447,13 @@ world plugin {
 
     /// Called for requests to one of the routes listed in the manifest.
     export handle-request: func(request: request) -> result<response, plugin-error>;
+
+    /// Called for a job the plugin queued or a schedule of its manifest. An error makes the
+    /// host try again later, so doing the same job twice must do no harm.
+    export handle-job: func(name: string, payload: string) -> result<_, plugin-error>;
+
+    /// Called for one of the manifest's `[[actions]]` (another package or the host asks) or
+    /// `[[filter_handlers]]` (`name` is then the filter). `call` is an `ActionCall`; the host
+    /// wrote who asks. The result is JSON of the declared shape.
+    export handle-action: func(name: string, call: string) -> result<string, plugin-error>;
 }

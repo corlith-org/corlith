@@ -10,6 +10,7 @@ use clap::Parser;
 use corlith_ai::testing::{MockProvider, minimal_plugin_files, submission};
 use corlith_auth::UserStatus;
 use corlith_cli::{Cli, Environment, Io, plugin};
+use corlith_core::official::PUBLISHER_KEYS;
 use corlith_core::{Error, Result, Settings};
 use corlith_db::Db;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -113,6 +114,70 @@ async fn migrate_reports_what_it_applied_then_nothing(db: Db) {
         fails(&broken, &["migrate"], "").await,
         Error::Storage(_)
     ));
+}
+
+#[corlith_db::test]
+async fn the_first_administrator_is_asked_for_the_time_zone(db: Db) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut env = environment(&db, dir.path());
+    env.password_env = Some(PASSWORD.to_owned());
+    let setup = env.setup().await.expect("setup");
+    let chosen = async || {
+        corlith_kernel::editorial::chosen_zone(setup.context())
+            .await
+            .expect("zone")
+    };
+    fn create<'a>(who: &'a str, mail: &'a str, more: &[&'a str]) -> Vec<&'a str> {
+        let first = ["user", "create", who, mail, "--role", "administrator"];
+        [&first[..], more].concat()
+    }
+    // A zone that is none: no account is made.
+    fails(
+        &env,
+        &create("ann", "ann@example.com", &["--time-zone", "Mars/Olympus"]),
+        "",
+    )
+    .await;
+    // Nobody to ask: it is said.
+    let out = ok(&env, &create("ann", "ann@example.com", &[]), "").await;
+    assert!(out.contains("has no time zone yet"), "{out}");
+    let json = ok(
+        &env,
+        &create("bob", "bob@example.com", &["--format", "json"]),
+        "",
+    )
+    .await;
+    assert!(!json.contains("time zone"), "{json}");
+    assert_eq!(chosen().await, None);
+
+    // At a terminal: asked again after a mistake; Enter takes this machine's, but never UTC.
+    env.terminal = true;
+    env.time_zone = Some("Etc/UTC".to_owned());
+    let out = ok(&env, &create("cat", "cat@example.com", &[]), "\n").await;
+    assert!(out.contains("to choose later"), "{out}");
+    assert_eq!(chosen().await, None);
+    env.time_zone = Some("Europe/Paris".to_owned());
+    let out = ok(&env, &create("dan", "dan@example.com", &[]), "Paris\n\n").await;
+    assert!(
+        out.contains("Paris is not the name of a time zone."),
+        "{out}"
+    );
+    assert!(
+        out.contains("The site's time zone is Europe/Paris."),
+        "{out}"
+    );
+    assert_eq!(chosen().await.as_deref(), Some("Europe/Paris"));
+
+    // Not asked twice; the option changes it.
+    let out = ok(&env, &create("eve", "eve@example.com", &[]), "").await;
+    assert!(!out.contains("ime zone"), "{out}");
+    ok(
+        &env,
+        &create("fay", "fay@example.com", &["--time-zone", "UTC"]),
+        "",
+    )
+    .await;
+    assert_eq!(chosen().await.as_deref(), Some("UTC"));
 }
 
 #[corlith_db::test]
@@ -948,7 +1013,7 @@ async fn plugin_versions_rollback_activate_and_dependencies(db: Db) {
     let needy = signed_package(
         dir.path(),
         "needy",
-        "id = \"needy\"\nname = \"Needy\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"needy\"\nname = \"Needy\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [\"log\"]\ndependencies = { hello = \"^0.3\" }\n\n[[hooks]]\nname = \"page.props\"\n",
         &sign,
     );
@@ -967,7 +1032,7 @@ async fn plugin_versions_rollback_activate_and_dependencies(db: Db) {
     )
     .await;
     let listed = ok(&env, &["plugin", "list"], "").await;
-    assert!(listed.contains("  interface: 0.2"), "{listed}");
+    assert!(listed.contains("  interface: 0.3"), "{listed}");
     assert!(
         listed.contains("  installed versions: 0.1.0, 0.2.0, 0.3.0"),
         "{listed}"
@@ -1132,7 +1197,7 @@ async fn ai_draft_writes_the_draft_or_explains_what_is_missing() {
     let mut files = minimal_plugin_files("saver");
     files[0].1 = files[0]
         .1
-        .replacen('\n', "\nname = \"Saver\"\napi_version = \"0.2\"\n", 1);
+        .replacen('\n', "\nname = \"Saver\"\napi_version = \"0.3\"\n", 1);
     let refs: Vec<(&str, &str)> = files
         .iter()
         .map(|(p, c)| (p.as_str(), c.as_str()))
@@ -1516,7 +1581,7 @@ fn host_valid_answer(
                         ),
                     );
                     file["contents"] =
-                        format!("{first}\nname = \"Q\"\napi_version = \"0.2\"\n{rest}").into();
+                        format!("{first}\nname = \"Q\"\napi_version = \"0.3\"\n{rest}").into();
                 }
             }
         }
@@ -1708,7 +1773,7 @@ async fn security_critical_plugins_and_key_revocation(db: Db) {
     let mut env = environment(&db, dir.path());
     let (key, public) = corlith_plugin::generate_keypair();
     env.settings.plugins.trusted_keys = vec![public.clone()];
-    let manifest = "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+    let manifest = "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [\"kv\", \"entity:read:content\", \"entity:write:content\"]\n\n\
          [[hooks]]\nname = \"entity.content.access\"\n";
     let component = corlith_plugin::testing::example_guest("hostile").expect("guest");
@@ -1915,7 +1980,7 @@ const BUILDABLE_LIB: &str = "use corlith_plugin_sdk::prelude::*;\n\n#[derive(Def
      log::info(\"hello\");\n        Ok(payload)\n    }\n}\n\nregister_plugin!(Greeter);\n";
 
 const BUILDABLE_MANIFEST: &str = "id = \"greeter\"\nname = \"Greeter\"\nversion = \"0.1.0\"\n\
-     api_version = \"0.2\"\ncapabilities = [\"log\"]\n\n[[hooks]]\nname = \"page.props\"\n";
+     api_version = \"0.3\"\ncapabilities = [\"log\"]\n\n[[hooks]]\nname = \"page.props\"\n";
 
 fn write_buildable_draft(dir: &Path, lib: &str) {
     let draft = corlith_ai::PluginDraft {
@@ -1995,13 +2060,18 @@ async fn plugin_review_names_every_risk(db: Db) {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut env = environment(&db, dir.path());
     let keys = ok(&env, &["plugin", "keys"], "").await;
-    assert_eq!(keys.trim(), "No publisher keys are trusted or revoked.");
+    // A site trusts the key of Corlith's own plugins from the start, and no other.
+    let listed: Vec<&str> = keys.trim().lines().collect();
+    assert_eq!(listed.len(), PUBLISHER_KEYS.len(), "{keys}");
+    for (line, key) in listed.iter().zip(PUBLISHER_KEYS) {
+        assert!(line.ends_with(&format!(" {key} trusted")), "{keys}");
+    }
     let (key, public) = corlith_plugin::generate_keypair();
     let (other, other_public) = corlith_plugin::generate_keypair();
     env.settings.plugins.trusted_keys = vec![public, other_public];
     let manifest = |version: &str| {
         format!(
-            "id = \"risky\"\nname = \"Risky\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+            "id = \"risky\"\nname = \"Risky\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
              capabilities = [\"kv\", \"entity:read:content\", \"entity:write:content\"]\n\n\
              [[hooks]]\nname = \"entity.content.before_save\"\n\n\
              [[permissions]]\nid = \"plugin.risky.manage\"\ntitle = \"Manage risks\"\nrestricted = true\n\n\
@@ -2150,7 +2220,7 @@ async fn pack_carries_assets_and_verify_reports_the_package() {
     std::fs::create_dir_all(src.join("assets/css/deep")).expect("dirs");
     std::fs::write(
         src.join("plugin.toml"),
-        "id = \"quiet\"\nname = \"Quiet\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n",
+        "id = \"quiet\"\nname = \"Quiet\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n",
     )
     .expect("manifest");
     std::fs::write(src.join("assets/logo.png"), b"\x89PNG\r\n\x1a\n").expect("asset");
@@ -2191,6 +2261,45 @@ async fn pack_carries_assets_and_verify_reports_the_package() {
                 "{args:?} failing at line {fail_at}: {error}"
             );
         }
+    }
+}
+
+/// `plugin verify` refuses a package that a public form reaches and that leaves open whom its
+/// records are about, until it says so.
+#[tokio::test]
+async fn verify_refuses_a_package_that_is_silent_about_personal_data() {
+    let env = Environment::default();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("form.tar.gz");
+    let component = corlith_plugin::testing::example_guest("hello").expect("guest");
+    let verify = async |collection: &str| {
+        let manifest = format!(
+            "id = \"form\"\nname = \"Form\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
+             capabilities = [\"records\"]\n[records.answers]\n{collection}\n\
+             [[routes]]\nmethod = \"POST\"\npath = \"send\"\naudience = \"public\"\n"
+        );
+        let package = corlith_plugin::Package::new(manifest.into_bytes(), component.clone())
+            .expect("a package")
+            .to_archive()
+            .expect("packs");
+        std::fs::write(&file, package).expect("written");
+        let (done, _) = exec(&env, &["plugin", "verify", path(&file)], "").await;
+        // Nobody signed it, so it is refused in the end whatever it says.
+        done.expect_err("refused").to_string()
+    };
+    let refused = verify("").await;
+    assert!(refused.contains("`answers`"), "{refused}");
+    assert!(refused.contains("not_personal"), "{refused}");
+    let refused = verify("personal_by_hook = true").await;
+    assert!(refused.contains("`form.personal_erase`"), "{refused}");
+    // With each way of saying it, only the missing signature is left to refuse.
+    for says in [
+        "indexes = { email = \"text\" }\npersonal = \"email\"",
+        "indexes = { who = \"text\" }\npersonal_id = \"who\"",
+        "not_personal = \"Counts answers, never who gave them.\"",
+    ] {
+        let refused = verify(says).await;
+        assert!(!refused.contains("answers"), "{says}: {refused}");
     }
 }
 
@@ -2275,7 +2384,7 @@ async fn ai_draft_lists_declared_dependencies() {
     let mut files = minimal_plugin_files("deps");
     files[0].1 = files[0]
         .1
-        .replacen('\n', "\nname = \"Deps\"\napi_version = \"0.2\"\n", 1);
+        .replacen('\n', "\nname = \"Deps\"\napi_version = \"0.3\"\n", 1);
     let refs: Vec<(&str, &str)> = files
         .iter()
         .map(|(p, c)| (p.as_str(), c.as_str()))
@@ -2696,7 +2805,7 @@ const ACCESS_HOOK: &str = "entity.content.access";
 /// `guard` at `version` with the given hooks (the `hostile` guest), signed by `key`.
 fn guard_package(version: &str, hooks: &[&str], key: &ed25519_dalek::SigningKey) -> Vec<u8> {
     let mut manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n",
         GUARD_CAPABILITIES.map(|c| format!("\"{c}\"")).join(", ")
     );

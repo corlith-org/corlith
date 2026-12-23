@@ -1,4 +1,4 @@
-//! `plugin keygen|pack|verify|install|enable|disable|uninstall|list|versions|activate|rollback`.
+//! `plugin catalogue|search|outdated|update|keygen|pack|verify|install|enable|disable|uninstall|list|versions|activate|rollback`.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -17,7 +17,10 @@ use corlith_plugin::{
     Verification, generate_keypair, pack as pack_dir, verify as verify_package,
 };
 
-use crate::{Environment, Io, LedgerKeyCommand, PluginCommand};
+use crate::{Environment, Io, LedgerKeyCommand, PluginCommand, boxed};
+
+mod browse;
+
 use corlith_kernel::tools::OperatorKey;
 
 /// Secret key file written by `keygen` (hex; keep it private).
@@ -41,9 +44,17 @@ pub async fn run(
     match command {
         PluginCommand::Keygen { out, keep_existing } => keygen(&out, keep_existing, io),
         PluginCommand::LedgerAdopt { accept, reject } => {
-            ledger_adopt(env.setup().await?.context(), accept, reject, io, operator).await
+            boxed(|| async move {
+                ledger_adopt(env.setup().await?.context(), accept, reject, io, operator).await
+            })
+            .await
         }
-        PluginCommand::LedgerKey(LedgerKeyCommand::Generate) => ledger_key_generate(io),
+        PluginCommand::LedgerKey(LedgerKeyCommand::Generate { file: false }) => {
+            ledger_key_generate(io)
+        }
+        PluginCommand::LedgerKey(LedgerKeyCommand::Generate { file: true }) => {
+            ledger_key_replace(env, io)
+        }
         PluginCommand::Pack {
             src,
             out,
@@ -68,8 +79,36 @@ pub async fn run(
             io,
         ),
         PluginCommand::Verify { file, trusted_keys } => verify(env, &file, &trusted_keys, io),
-        PluginCommand::Install { file } => {
-            install(env.setup().await?.context(), &file, io, operator).await
+        PluginCommand::Catalogue(command) => crate::catalogue::run(command, io),
+        PluginCommand::Search { words, look } => {
+            boxed(|| async move {
+                browse::search(env.setup().await?.context(), &words, look, io, operator).await
+            })
+            .await
+        }
+        PluginCommand::Outdated { look } => {
+            boxed(|| async move {
+                browse::outdated(env.setup().await?.context(), look, io, operator).await
+            })
+            .await
+        }
+        PluginCommand::Update { id } => {
+            boxed(|| async move {
+                let id = plugin_id(&id)?;
+                browse::update(env.setup().await?.context(), &id, io, operator).await
+            })
+            .await
+        }
+        PluginCommand::Install { what } => {
+            boxed(|| async move {
+                let setup = env.setup().await?;
+                // No file of a package can be named like an id: it ends in `.tar.gz`.
+                match Identifier::new(what.as_str()) {
+                    Ok(id) => browse::install(setup.context(), &id, io, operator).await,
+                    Err(_) => install(setup.context(), Path::new(&what), io, operator).await,
+                }
+            })
+            .await
         }
         PluginCommand::Enable {
             id,
@@ -78,25 +117,29 @@ pub async fn run(
             reviewed,
             accept_removed,
         } => {
-            let setup = env.setup().await?;
-            let grants = if grant_all_requested {
-                None
-            } else {
-                Some(grants)
-            };
-            enable(
-                setup.context(),
-                &id,
-                grants.as_deref(),
-                &reviewed,
-                &accept_removed,
-                io,
-                operator,
-            )
+            boxed(|| async move {
+                let setup = env.setup().await?;
+                let grants = if grant_all_requested {
+                    None
+                } else {
+                    Some(grants)
+                };
+                enable(
+                    setup.context(),
+                    &id,
+                    grants.as_deref(),
+                    &reviewed,
+                    &accept_removed,
+                    io,
+                    operator,
+                )
+                .await
+            })
             .await
         }
         PluginCommand::Review { id, candidate } => {
-            review(env.setup().await?.context(), &id, candidate, io).await
+            boxed(|| async move { review(env.setup().await?.context(), &id, candidate, io).await })
+                .await
         }
         PluginCommand::Approve {
             id,
@@ -106,26 +149,30 @@ pub async fn run(
             reviewed,
             accept_removed,
         } => {
-            let setup = env.setup().await?;
-            let grants = if grant_all_requested {
-                None
-            } else {
-                Some(grants)
-            };
-            approve(
-                setup.context(),
-                &id,
-                &version,
-                grants.as_deref(),
-                &reviewed,
-                &accept_removed,
-                io,
-                operator,
-            )
+            boxed(|| async move {
+                let setup = env.setup().await?;
+                let grants = if grant_all_requested {
+                    None
+                } else {
+                    Some(grants)
+                };
+                approve(
+                    setup.context(),
+                    &id,
+                    &version,
+                    grants.as_deref(),
+                    &reviewed,
+                    &accept_removed,
+                    io,
+                    operator,
+                )
+                .await
+            })
             .await
         }
         PluginCommand::Reject { id } => {
-            reject(env.setup().await?.context(), &id, io, operator).await
+            boxed(|| async move { reject(env.setup().await?.context(), &id, io, operator).await })
+                .await
         }
         PluginCommand::Disable {
             id,
@@ -133,14 +180,17 @@ pub async fn run(
             confirm_version,
             confirm_digest,
         } => {
-            let confirmation = confirmation(confirm, confirm_version, confirm_digest)?;
-            disable(
-                env.setup().await?.context(),
-                &id,
-                confirmation.as_ref(),
-                io,
-                operator,
-            )
+            boxed(|| async move {
+                let confirmation = confirmation(confirm, confirm_version, confirm_digest)?;
+                disable(
+                    env.setup().await?.context(),
+                    &id,
+                    confirmation.as_ref(),
+                    io,
+                    operator,
+                )
+                .await
+            })
             .await
         }
         PluginCommand::Uninstall {
@@ -149,14 +199,17 @@ pub async fn run(
             confirm_version,
             confirm_digest,
         } => {
-            let confirmation = confirmation(confirm, confirm_version, confirm_digest)?;
-            uninstall(
-                env.setup().await?.context(),
-                &id,
-                confirmation.as_ref(),
-                io,
-                operator,
-            )
+            boxed(|| async move {
+                let confirmation = confirmation(confirm, confirm_version, confirm_digest)?;
+                uninstall(
+                    env.setup().await?.context(),
+                    &id,
+                    confirmation.as_ref(),
+                    io,
+                    operator,
+                )
+                .await
+            })
             .await
         }
         PluginCommand::Recover {
@@ -166,37 +219,55 @@ pub async fn run(
             accept_removed,
             reason,
         } => {
-            let setup = env.setup().await?;
-            recover(
-                setup.context(),
-                &id,
-                &version,
-                &contents,
-                accept_removed,
-                &reason,
-                io,
-                operator,
-            )
+            boxed(|| async move {
+                let setup = env.setup().await?;
+                recover(
+                    setup.context(),
+                    &id,
+                    &version,
+                    &contents,
+                    accept_removed,
+                    &reason,
+                    io,
+                    operator,
+                )
+                .await
+            })
             .await
         }
-        PluginCommand::Keys => keys(env.setup().await?.context(), io).await,
-        PluginCommand::RevokeKey { key, reason } => {
-            revoke_key(env.setup().await?.context(), &key, &reason, io, operator).await
+        PluginCommand::Keys => {
+            boxed(|| async move { keys(env.setup().await?.context(), io).await }).await
         }
-        PluginCommand::List => list(env.setup().await?.context(), io).await,
-        PluginCommand::Versions { id } => versions(env.setup().await?.context(), &id, io).await,
+        PluginCommand::RevokeKey { key, reason } => {
+            boxed(|| async move {
+                revoke_key(env.setup().await?.context(), &key, &reason, io, operator).await
+            })
+            .await
+        }
+        PluginCommand::List => {
+            boxed(|| async move { list(env.setup().await?.context(), io).await }).await
+        }
+        PluginCommand::Versions { id } => {
+            boxed(|| async move { versions(env.setup().await?.context(), &id, io).await }).await
+        }
         PluginCommand::Activate { id, version } => {
-            activate(
-                env.setup().await?.context(),
-                &id,
-                Some(&version),
-                io,
-                operator,
-            )
+            boxed(|| async move {
+                activate(
+                    env.setup().await?.context(),
+                    &id,
+                    Some(&version),
+                    io,
+                    operator,
+                )
+                .await
+            })
             .await
         }
         PluginCommand::Rollback { id } => {
-            activate(env.setup().await?.context(), &id, None, io, operator).await
+            boxed(|| async move {
+                activate(env.setup().await?.context(), &id, None, io, operator).await
+            })
+            .await
         }
     }
 }
@@ -217,6 +288,21 @@ pub fn ledger_key_generate(io: &mut Io<'_>) -> Result<()> {
     let secret: [u8; 32] = rand::random();
     io.line(hex::encode(secret))?;
     io.line("Set it as plugins.ledger_key (or CORLITH_PLUGINS__LEDGER_KEY) in the settings, outside the database.")
+}
+
+/// Put a new ledger key where the site keeps its own, in place of a lost one.
+fn ledger_key_replace(env: &Environment, io: &mut Io<'_>) -> Result<()> {
+    if env.settings.plugins.ledger_key.is_some() {
+        return Err(Error::conflict(
+            "plugins.ledger_key is set in the settings and goes before the file: change it there",
+        ));
+    }
+    let file = corlith_kernel::plugins::replace_lost_ledger_key(&env.settings.plugins.dir)?;
+    io.line(format!("Made a new ledger key in {}", file.display()))?;
+    io.line("Back it up apart from the database, then restart the server.")?;
+    io.line(
+        "Then run corlith plugin ledger-adopt and decide on each entry; until that the plugins are held.",
+    )
 }
 
 pub fn keygen(dir: &Path, keep_existing: bool, io: &mut Io<'_>) -> Result<()> {
@@ -476,6 +562,7 @@ pub fn verify(
         "Published: {}",
         describe_published(package.published_at())
     ))?;
+    manifest.check_personal()?;
     policy.check(&manifest.id, &verification)?;
     io.line("Accepted by this site's trust policy.")
 }
@@ -516,6 +603,15 @@ pub async fn install(
 ) -> Result<()> {
     let bytes = fs::read(file).map_err(io_error(file))?;
     let installed = plugins::install(ctx, &Actor::operator(operator), &bytes).await?;
+    say_installed(ctx, &installed, io).await
+}
+
+/// What became of a package that was brought in, and what it asks for.
+async fn say_installed(
+    ctx: &AppContext,
+    installed: &InstalledPlugin,
+    io: &mut Io<'_>,
+) -> Result<()> {
     let requested = installed.manifest.requested();
     if installed.staged {
         io.line(format!(
@@ -600,10 +696,20 @@ async fn print_review(
         }
     }
     for route in &review.routes {
+        let who = if route.webhook {
+            "webhook, anyone".to_owned()
+        } else if route.permission.is_empty() {
+            "anyone".to_owned()
+        } else {
+            format!("permission {}", route.permission)
+        };
         io.line(format!(
-            "  route {} /plugins/{}/{} (permission {})",
-            route.method, review.id, route.path, route.permission
+            "  route {} /plugins/{}/{} ({who})",
+            route.method, review.id, route.path
         ))?;
+    }
+    for declaration in &review.declarations {
+        io.line(format!("  declares: {}", declaration.current()))?;
     }
     for permission in &review.permissions {
         io.line(format!(

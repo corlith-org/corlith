@@ -662,3 +662,199 @@ async fn a_scopes_bound_on_lock_waits_is_set_on_the_transaction_and_set_back() {
     scope.commit().await.expect("committed");
     db.close().await;
 }
+
+/// Forty-ninth review AP8: a statement ends with the time of the work it is for
+/// ([`corlith_core::deadline`]), whether it computes or waits for a lock another connection holds,
+/// though nobody waits for it any more; and whoever has the connection next has no such limit.
+#[tokio::test]
+async fn a_statement_ends_with_the_time_of_its_work() {
+    const LIMIT: Duration = Duration::from_millis(1000);
+    /// Well beyond the limit in whole seconds, and well below every server's own.
+    const SOON: Duration = Duration::from_secs(4);
+    let url = corlith_db::testing::test_database_url().expect("a test database URL");
+    let dir = tempfile::tempdir().expect("a directory");
+    let url = if url.starts_with("sqlite") {
+        format!("sqlite://{}/time.db", dir.path().display())
+    } else {
+        url
+    };
+    let connect = || async {
+        Db::connect(&DatabaseSettings {
+            url: url.clone(),
+            max_connections: 1,
+            ..DatabaseSettings::default()
+        })
+        .await
+        .expect("connects")
+    };
+    let (db, other) = (connect().await, connect().await);
+    let table = format!("time_probe_{}", uuid::Uuid::now_v7().simple());
+    let raw = async |sql: String| corlith_db::testing::execute_raw(&other, &sql).await;
+    raw(format!(
+        "CREATE TABLE {table} (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"
+    ))
+    .await
+    .expect("created");
+    let rows: Vec<String> = (0..1000).map(|id| format!("({id}, 0)")).collect();
+    raw(format!(
+        "INSERT INTO {table} (id, v) VALUES {}",
+        rows.join(",")
+    ))
+    .await
+    .expect("inserted");
+    let session = lock_wait_setting(&db).await;
+
+    // A thousand million rows to look at.
+    let long = format!(
+        "(SELECT COUNT(*) FROM {table} a, {table} b, {table} c WHERE a.v + b.v + c.v > a.id - 5000)"
+    );
+    let long = Query::select()
+        .expr(
+            corlith_db::frag(
+                db.dialect(),
+                Box::leak(long.into_boxed_str()),
+                std::iter::empty::<corlith_db::sea_query::Value>(),
+            )
+            .expect("sql"),
+        )
+        .to_owned();
+    let started = Instant::now();
+    let answer = corlith_core::deadline::within(started + LIMIT, db.fetch_one::<(i64,)>(&long));
+    assert!(answer.await.is_err(), "the query went on to its end");
+    assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
+
+    // A lock another holds, waited for by a call that then gives up.
+    let touch = Query::update()
+        .table(&*Box::leak(table.clone().into_boxed_str()))
+        .value("v", 1)
+        .and_where(Expr::col("id").eq(1))
+        .to_owned();
+    let mut holder = other.begin_write().await.expect("transaction");
+    holder.execute(&touch).await.expect("locked");
+    let started = Instant::now();
+    let gives_up = corlith_core::deadline::within(started + LIMIT, db.execute(&touch));
+    let gave_up = tokio::time::timeout(LIMIT / 2, gives_up).await;
+    assert!(gave_up.is_err(), "it waits for the lock");
+    // The only connection of the pool: free when that statement has ended.
+    let next = tokio::time::timeout(Duration::from_secs(20), lock_wait_setting(&db))
+        .await
+        .expect("the connection came back");
+    assert_eq!(next, session, "the limit outlived its work");
+    let first = Query::select()
+        .column("v")
+        .from(&*Box::leak(table.clone().into_boxed_str()))
+        .and_where(Expr::col("id").eq(1))
+        .to_owned();
+    let (v,): (i32,) = db.fetch_one(&first).await.expect("the connection works");
+    assert_eq!(v, 0, "what gave up wrote nothing");
+    assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
+    holder.rollback().await.expect("let go");
+
+    // Without a limit again: what takes longer than the last one had is done.
+    let mut tx = db.begin_write().await.expect("transaction");
+    tokio::time::sleep(LIMIT).await;
+    tx.execute(&touch).await.expect("written");
+    tx.commit().await.expect("committed");
+    raw(format!("DROP TABLE {table}")).await.expect("dropped");
+    db.close().await;
+    other.close().await;
+}
+
+/// Forty-ninth review AP11: a transaction whose statement was cut off leaves nothing, also what a
+/// caller that did not heed the failure does in it afterwards. (SQLite rolls such a transaction
+/// back by itself, and each later statement would be kept.)
+#[corlith_db::test]
+async fn a_transaction_that_was_cut_off_leaves_nothing(db: Db) {
+    db.migrate(&[NOTES]).await.expect("migrates");
+    let sqlite = db.dialect() == Dialect::Sqlite;
+    let deadline = Instant::now() + Duration::from_millis(700);
+    let work = corlith_core::deadline::within(deadline, async {
+        let mut tx = db.begin_write().await.expect("transaction");
+        for id in 0..300 {
+            tx.execute(&insert(id)).await.expect("inserted");
+        }
+        // Writes a row for each of 27 million: cut off everywhere but on MySQL, which has no
+        // limit for writes; there it waits until the time is over and fails by its own fault.
+        if tx.backend().dialect() == Dialect::MySql {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            tx.execute(&insert(1)).await.expect_err("there already");
+        } else {
+            let id = Expr::col(("a", "id"))
+                .mul(90_000)
+                .add(Expr::col(("b", "id")).mul(300))
+                .add(Expr::col(("c", "id")))
+                .add(1000);
+            let many = Query::insert()
+                .into_table("notes")
+                .columns(["id", "body"])
+                .select_from(
+                    Query::select()
+                        .expr(id)
+                        .expr(Expr::col(("b", "body")))
+                        .from_as("notes", "a")
+                        .from_as("notes", "b")
+                        .from_as("notes", "c")
+                        .to_owned(),
+                )
+                .expect("two columns")
+                .to_owned();
+            tx.execute(&many).await.expect_err("cut off");
+        }
+        let after = tx.execute(&insert(5000)).await;
+        after.expect_err("nothing runs in it any more");
+        tx.commit().await.expect_err("nor is it committed");
+    });
+    work.await;
+    assert_eq!(count(&db).await, 0, "sqlite: {sqlite}");
+    db.execute(&insert(1)).await.expect("the connection works");
+}
+
+/// The same for work in a [`corlith_db::Scope`], whose handles are given to services that know of
+/// no transaction (forty-ninth review, fourth part).
+#[corlith_db::test]
+async fn a_scope_that_was_cut_off_leaves_nothing(db: Db) {
+    if db.dialect() == Dialect::MySql {
+        return; // No limit for writes there.
+    }
+    db.migrate(&[NOTES]).await.expect("migrates");
+    let deadline = Instant::now() + Duration::from_millis(700);
+    let work = corlith_core::deadline::within(deadline, async {
+        let scope = corlith_db::Scope::begin(&db).await.expect("scope");
+        for id in 0..300 {
+            scope.db().execute(&insert(id)).await.expect("inserted");
+        }
+        let id = Expr::col(("a", "id"))
+            .mul(90_000)
+            .add(Expr::col(("b", "id")).mul(300))
+            .add(Expr::col(("c", "id")))
+            .add(1000);
+        let mut select = Query::select();
+        select
+            .expr(id)
+            .expr(Expr::col(("b", "body")))
+            .from_as("notes", "a")
+            .from_as("notes", "b")
+            .from_as("notes", "c");
+        let mut many = Query::insert();
+        many.into_table("notes")
+            .columns(["id", "body"])
+            .select_from(select)
+            .expect("two columns");
+        scope.db().execute(&many).await.expect_err("cut off");
+        // A caller that does not heed it.
+        let after = scope.db().execute(&insert(5000)).await;
+        let committed = scope.commit().await;
+        assert!(after.is_err() || committed.is_err(), "it went on");
+    });
+    work.await;
+    let (left,): (i64,) = db
+        .fetch_one(
+            &Query::select()
+                .expr(Expr::col("id").count())
+                .from("notes")
+                .to_owned(),
+        )
+        .await
+        .expect("counts");
+    assert_eq!(left, 0, "something of it was kept");
+}

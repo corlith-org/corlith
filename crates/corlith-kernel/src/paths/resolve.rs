@@ -263,7 +263,9 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
             .map_err(|_| Error::internal("a stored redirect status is not a status"))?;
         return Ok(redirect(status, &location));
     }
-    Ok(not_found())
+    Ok(crate::plugin_public::mounted(ctx, &found.canonical, &parts)
+        .await?
+        .unwrap_or_else(not_found))
 }
 
 /// What a visit finds among the aliases at a path, in a language ([`alias_for_visit`]).

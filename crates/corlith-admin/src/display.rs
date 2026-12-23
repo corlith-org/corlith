@@ -148,6 +148,7 @@ pub async fn presentation(
                         "components": components,
                         "hidden": hidden,
                         "sections": doc.sections,
+                        "byline": doc.byline,
                     }),
                 )
                 .value(
@@ -226,7 +227,7 @@ pub async fn entry_form(
         .await
 }
 
-/// `{ label, components, hidden, sections }` of a presentation.
+/// `{ label, components, hidden, sections, byline }` of a presentation.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PresentationInput {
@@ -238,6 +239,8 @@ struct PresentationInput {
     hidden: Vec<Identifier>,
     #[serde(default)]
     sections: Vec<Section>,
+    /// Shown unless it is said that it is not.
+    byline: Option<bool>,
 }
 
 /// `{ label, components, hidden, sections }` of an entry form.
@@ -289,6 +292,7 @@ pub async fn save_presentation(
             .collect(),
         hidden: input.hidden,
         sections: input.sections,
+        byline: input.byline.unwrap_or(true),
     };
     let saved = display::save_presentation(&ctx, &principal.actor(), doc).await?;
     done(

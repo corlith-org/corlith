@@ -17,6 +17,7 @@ kernel-display-no-content-type = describes a content type that does not exist
 ## Compositions
 
 kernel-composition-author = a composition can only be written by a signed-in author or the site itself
+kernel-composition-piece = The piece “{ $name }” of the plugin “{ $plugin }” does not exist, or one of its settings is not filled in correctly.
 kernel-text-no-format = the text format `{ $format }` does not exist
 kernel-text-format-not-allowed = you may not use the text format “{ $label }”
 
@@ -133,7 +134,7 @@ kernel-editorial-throttled = Too many requests in a short time; wait a moment.
 kernel-editorial-permission-schedule = Schedule publishing
 kernel-editorial-permission-schedule-description = Set when items one may edit are published or unpublished. The change is made with the scheduling account's own rights when it is due: an account that has lost them by then gets nothing done.
 kernel-editorial-permission-administer = Administer publishing
-kernel-editorial-permission-administer-description = Set the site's time zone for schedules.
+kernel-editorial-permission-administer-description = Set the site's time zone.
 kernel-editorial-bad-time-zone = is not a time zone name (such as `Europe/Berlin`)
 kernel-editorial-bad-local-time = is not a date and time (YYYY-MM-DDTHH:MM)
 kernel-editorial-skipped-local-time = does not exist in the site's time zone (a clock change skips it)

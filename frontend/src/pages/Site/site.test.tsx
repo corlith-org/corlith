@@ -50,6 +50,16 @@ describe("Site/Entity with a layout", () => {
     expect(within(crumbs).getByText("Hello world")).toHaveAttribute("aria-current", "page");
   });
 
+  it("says type and date under the title unless the presentation leaves them out", () => {
+    const props = { subtype: subtype(), entity: entity(), display: renderTree(), markup: {}, urls: {}, media: {} };
+    const { container, unmount } = renderPage(SiteEntity, props);
+    expect(container.querySelector(".entity__header time")).not.toBeNull();
+    unmount();
+    renderPage(SiteEntity, { ...props, byline: false });
+    expect(document.querySelector(".entity__header time")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Hello world");
+  });
+
   it("has no breadcrumbs without a layout", () => {
     renderPage(SiteEntity, { subtype: subtype(), entity: entity(), display: renderTree(), markup: {}, urls: {}, media: {} });
     expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).not.toBeInTheDocument();

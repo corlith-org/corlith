@@ -6,6 +6,11 @@ export function useShared(): SharedProps {
   return usePage().props;
 }
 
+/** The zone the site has chosen, on whose clock everybody reads and enters times; none until then. */
+export function useZone(): string | undefined {
+  return useShared().site.time_zone;
+}
+
 const LEVELS = new Set(["success", "info", "warning", "error"]);
 
 function isFlashMessage(value: unknown): value is FlashMessage {

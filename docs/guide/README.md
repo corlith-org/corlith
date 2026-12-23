@@ -15,6 +15,7 @@ its "Open items" section lists known gaps.
 | Using the `corlith` command | [Command-line reference](command-line.md) | Every command and option, grouped by area, with an example for each. |
 | The commands that are tools | [Tool commands](tool-commands.md) | Generated from the tool definitions: each command's permission, effect, audit action, arguments, and the shared options and exit statuses. |
 | An AI agent, or directing one | [Agents](agents.md) | Actors and authority, what an agent may do today, why outside text is data, configuring a model (including a self-hosted one), and how generated plugin code is sandboxed. |
+| Running a list of plugins | [Running a catalogue](running-a-catalogue.md) | Making, signing and serving the list that sites browse, keeping it, and changing its keys. |
 | Writing a theme | [Theme authoring](../themes/authoring.md) | The theme package, zones and arrangements, the page structure to style, what stylesheets may contain, design tokens and options, checking, packing and signing. |
 | Writing a plugin | [Plugin authoring](../plugins/authoring.md) | The manifest, capabilities, hooks, the SDK, building, signing, packaging and the install, review and upgrade commands. |
 

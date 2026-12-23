@@ -70,10 +70,21 @@ pub(crate) fn build(statement: &impl Statement, dialect: Dialect) -> Result<(Sql
 /// * its Postgres and SQLite binders `unwrap` a `u64` into `i64` (a panic above
 ///   `i64::MAX`), so that conversion is checked here instead;
 /// * SQLite stores instants as the fixed-width [`Timestamp`] text (sqlx would write
-///   variable-width RFC 3339), so every zoned datetime becomes that text.
+///   variable-width RFC 3339), so every zoned datetime becomes that text;
+/// * MySQL and MariaDB store instants as UTC in `DATETIME(6)`, but sqlx binds a zoned datetime
+///   as a `TIMESTAMP`, which ends in 2038: later ones became NULL on MariaDB. They are bound
+///   as the `DATETIME` they are stored as.
 fn bind_values(values: SqlxValues, dialect: Dialect) -> Result<SqlxValues> {
     if dialect == Dialect::MySql {
-        return Ok(values);
+        let values = values.0.0.into_iter().map(|value| match value {
+            Value::ChronoDateTimeUtc(at) => Value::ChronoDateTime(at.map(|at| at.naive_utc())),
+            Value::ChronoDateTimeLocal(at) => Value::ChronoDateTime(at.map(|at| at.naive_utc())),
+            Value::ChronoDateTimeWithTimeZone(at) => {
+                Value::ChronoDateTime(at.map(|at| at.naive_utc()))
+            }
+            other => other,
+        });
+        return Ok(SqlxValues(sea_query::Values(values.collect())));
     }
     let sqlite = dialect == Dialect::Sqlite;
     let text = |at: Option<chrono::DateTime<chrono::Utc>>| {
@@ -349,13 +360,19 @@ impl Tx {
     /// Run an `INSERT`, `UPDATE` or `DELETE`; returns the number of rows it matched.
     pub async fn execute(&mut self, statement: &impl Statement) -> Result<u64> {
         check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        on_tx!(self, target => target.execute(statement).await)
+        self.check_time()?;
+        let outcome = on_tx!(self, target => target.execute(statement).await);
+        self.note(&outcome);
+        outcome
     }
 
     /// Every row the statement returns.
     pub async fn fetch_all<T: FromAnyRow>(&mut self, statement: &impl Statement) -> Result<Vec<T>> {
         check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        on_tx!(self, target => target.fetch_all(statement).await)
+        self.check_time()?;
+        let outcome = on_tx!(self, target => target.fetch_all(statement).await);
+        self.note(&outcome);
+        outcome
     }
 
     /// The first row, or `None`.
@@ -364,7 +381,10 @@ impl Tx {
         statement: &impl Statement,
     ) -> Result<Option<T>> {
         check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        on_tx!(self, target => target.fetch_optional(statement).await)
+        self.check_time()?;
+        let outcome = on_tx!(self, target => target.fetch_optional(statement).await);
+        self.note(&outcome);
+        outcome
     }
 
     /// The first row; [`Error::NotFound`] when there is none.

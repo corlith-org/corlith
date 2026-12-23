@@ -19,9 +19,22 @@ export function peopleUrl(id?: string, ...rest: string[]): string {
   return ["/admin/people", ...(id === undefined ? [] : [seg(id)]), ...rest.map(seg)].join("/");
 }
 
+/** What a package draws or does at its place in the administration. */
+export function pluginPartUrl(part: { plugin: string; name: string }, kind: "panels" | "cards" | "columns" | "actions"): string {
+  return ["/admin/plugin-parts", seg(part.plugin), kind, seg(part.name)].join("/");
+}
+
+/** Sign in at a connection's provider (`POST`), or forget the access (`DELETE`). */
+export function pluginConnectionUrl(plugin: string, name: string): string {
+  return ["/admin/plugins", seg(plugin), "connections", seg(name)].join("/");
+}
+
+/** Accounts for a package's `account` setting: `?q=` searches, `?id=` names one. */
+export const PLUGIN_ACCOUNTS_URL = "/admin/plugin-parts/accounts";
+
 export function pluginAdminUrl(
   id?: string,
-  action?: "enable" | "disable" | "activate" | "rollback" | "settings" | "approve" | "reject" | "recover",
+  action?: "enable" | "disable" | "activate" | "rollback" | "settings" | "text-format" | "approve" | "reject" | "recover",
 ): string {
   return ["/admin/plugins", ...(id === undefined ? [] : [seg(id)]), ...(action === undefined ? [] : [action])].join("/");
 }
@@ -64,9 +77,13 @@ export const ACCOUNT_TWO_STEP_CANCEL_URL = "/admin/account/security/two-step/can
 export const ACCOUNT_RECOVERY_CODES_URL = "/admin/account/security/recovery-codes";
 /** Confirm it is you before a privileged change (`{ password, otp }`). */
 export const STEP_UP_URL = "/admin/account/step-up";
+export const PERSONAL_EXPORT_URL = "/admin/people/personal-data/export";
+export const PERSONAL_ERASE_URL = "/admin/people/personal-data/erase";
 export const MAIL_URL = "/admin/mail";
 export const MAIL_SUPPRESS_URL = "/admin/mail/suppress";
 export const MAIL_UNSUPPRESS_URL = "/admin/mail/unsuppress";
+export const MAIL_SENDERS_URL = "/admin/mail/senders";
+export const MAIL_SENDER_REMOVE_URL = "/admin/mail/senders/remove";
 
 export function resendVerificationUrl(id: string): string {
   return `/admin/people/${seg(id)}/resend-verification`;
@@ -81,6 +98,7 @@ export function textFormatUrl(name: string, ...rest: string[]): string {
 
 export const PATHS_URL = "/admin/paths";
 export const PATHS_PATTERNS_URL = "/admin/paths/patterns";
+export const PATHS_PLUGINS_URL = "/admin/paths/plugins";
 export const PATHS_SETTINGS_URL = "/admin/paths/settings";
 export const PATHS_REGENERATE_URL = "/admin/paths/regenerate";
 

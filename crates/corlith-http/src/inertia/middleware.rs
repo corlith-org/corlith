@@ -4,7 +4,7 @@ use axum::Form;
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{FromRequest, Request, State};
 use axum::http::header::{
-    ACCEPT, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, SET_COOKIE, VARY,
+    ACCEPT, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, RETRY_AFTER, SET_COOKIE, VARY,
 };
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
@@ -20,7 +20,9 @@ use super::{
 use crate::error::{ErrorReport, HttpError};
 use crate::headers::{
     PURPOSE, X_INERTIA_ERROR_BAG, X_INERTIA_LOCATION, X_INERTIA_REDIRECT, X_INERTIA_VERSION,
+    is_refresh,
 };
+use crate::pace::is_too_slow;
 use crate::session::{self, Session};
 use crate::url::Origin;
 
@@ -116,15 +118,15 @@ pub async fn middleware(
 
 /// `replacement` with the `Set-Cookie` headers inner layers put on `original`, and its
 /// `Cache-Control` (a route that is never stored stays so when its error is rendered here;
-/// seventh review X9).
+/// seventh review X9) and `Retry-After`, which programs read.
 fn keep_cookies(original: &Response, mut replacement: Response) -> Response {
     for cookie in original.headers().get_all(SET_COOKIE) {
         replacement.headers_mut().append(SET_COOKIE, cookie.clone());
     }
-    if let Some(cache) = original.headers().get(CACHE_CONTROL) {
-        replacement
-            .headers_mut()
-            .insert(CACHE_CONTROL, cache.clone());
+    for name in [CACHE_CONTROL, RETRY_AFTER] {
+        if let Some(value) = original.headers().get(&name) {
+            replacement.headers_mut().insert(name, value.clone());
+        }
     }
     replacement
 }
@@ -255,6 +257,7 @@ async fn buffer_input(request: &mut Request) -> Result<Option<OldInput>, StatusC
     let bytes = match body.collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(error) if is_length_limit(&error) => return Err(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(error) if is_too_slow(&error) => return Err(StatusCode::REQUEST_TIMEOUT),
         Err(error) => {
             tracing::debug!(%error, "could not read the request body");
             return Err(StatusCode::BAD_REQUEST);
@@ -296,7 +299,8 @@ async fn render_error(
     report: ErrorReport,
     old_input: Option<OldInput>,
 ) -> Response {
-    if wants_json(head) {
+    // A region that asks for itself again keeps what it shows, and prepares no way to sign in.
+    if wants_json(head) || is_refresh(&head.method, &head.headers) {
         return report.json_response();
     }
     let session = head.extensions.get::<Session>();

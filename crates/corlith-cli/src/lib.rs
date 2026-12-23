@@ -10,11 +10,13 @@
 pub mod ai;
 pub mod api;
 pub mod audit;
+pub mod catalogue;
 pub mod db;
 pub mod files;
 pub mod jobs;
 mod logging;
 pub mod mail;
+mod personal;
 pub mod plugin;
 pub mod reference;
 pub mod search;
@@ -23,8 +25,9 @@ pub mod theme;
 pub mod tool;
 pub mod user;
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -100,6 +103,9 @@ pub enum Command {
     /// Outbound mail: send a test message, manage the suppression list.
     #[command(subcommand)]
     Mail(MailCommand),
+    /// What plugins keep about one person: export or erase it.
+    #[command(subcommand)]
+    Personal(PersonalCommand),
     /// The web API: make, list and revoke API tokens.
     #[command(subcommand)]
     Api(ApiCommand),
@@ -248,6 +254,20 @@ pub enum MailCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum PersonalCommand {
+    /// Print as JSON the records and queued messages plugins keep about ADDRESS, also of
+    /// disabled plugins (audited, without the address).
+    Export { address: String },
+    /// Delete what `export` prints. It cannot be undone; without `--yes` it only says how much
+    /// there is.
+    Erase {
+        address: String,
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum SearchCommand {
     /// Index every searched item again, in this process, and forget what is no longer
     /// searched (audited). Searching keeps working meanwhile.
@@ -345,6 +365,7 @@ pub enum SiteKeyArg {
     TwoStep,
     ApiToken,
     ListingContinuation,
+    PluginSecrets,
 }
 
 /// `ai …`: the assistant's commands ([`AiCommand`]) and building a draft.
@@ -420,11 +441,109 @@ pub enum UserCommand {
 pub enum LedgerKeyCommand {
     /// Print a new random ledger key (64 hex digits) to put in the settings file as
     /// `plugins.ledger_key` (or `CORLITH_PLUGINS__LEDGER_KEY`). It is shown once and kept nowhere.
-    Generate,
+    Generate {
+        /// Write it to `.ledger-key` in the plugin directory instead, when the one the site kept
+        /// there is lost and you have no copy. Never over a file that is there. The next start
+        /// takes it, or says what to decide first (`plugin ledger-adopt`).
+        #[arg(long)]
+        file: bool,
+    },
+}
+
+/// `corlith plugin catalogue …`: for whoever runs a catalogue. No site is needed.
+#[derive(Debug, Subcommand)]
+pub enum CatalogueCommand {
+    /// Make the folder a web server serves from the plugins' pages and packages, and sign the
+    /// list. A folder made before is brought up to date: it says what changed, its number goes
+    /// up, and a version once published stays as it was.
+    Build {
+        /// The folder with `catalogue.yml` (its `name`) and `<id>/page/<id>.md` for each plugin,
+        /// with its pictures and, for news, security and withdrawn versions, `versions.yml`.
+        pages: PathBuf,
+        /// The folder with the signed packages (`*.tar.gz`), every version that stays on offer.
+        #[arg(long, value_name = "DIR")]
+        packages: PathBuf,
+        /// The folder to write: `index.json`, `files/` and `pictures/`. Your own copy, not the
+        /// server's.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Secret key file that signs the list (from `plugin keygen`; not the one that signs
+        /// packages, and not the reserve). Repeatable.
+        #[arg(long = "key", value_name = "FILE", required = true)]
+        keys: Vec<PathBuf>,
+        /// Public key that may have signed the list that is there, when it was another.
+        #[arg(long, value_name = "PUBLIC_KEY")]
+        trust: Vec<String>,
+    },
+    /// Sign the same list again with today's date and a higher number, after checking that it is
+    /// the one you signed. Sites warn of a list that nobody renewed for 60 days.
+    Renew {
+        /// The folder `build` wrote: your own copy, not the server's.
+        folder: PathBuf,
+        /// Secret key file that signs the list (repeatable).
+        #[arg(long = "key", value_name = "FILE", required = true)]
+        keys: Vec<PathBuf>,
+        /// Public key that may have signed the list that is there, when it was another.
+        #[arg(long, value_name = "PUBLIC_KEY")]
+        trust: Vec<String>,
+    },
+    /// Read the folder as a new site would: signatures, every file; and say how many days are
+    /// left before sites call the list old.
+    Check {
+        /// The folder `build` wrote.
+        folder: PathBuf,
+        /// Public key a site starts from (repeatable); none: those that come with Corlith.
+        #[arg(long = "trust", value_name = "PUBLIC_KEY")]
+        keys: Vec<String>,
+        /// Public key of the reserve a site starts from.
+        #[arg(long, value_name = "PUBLIC_KEY", requires = "keys")]
+        reserve: Vec<String>,
+    },
+    /// With the reserve: say which keys sign the list from now on, and sign it with them. Every
+    /// key not named here ends at once, on every site that sees this list: for a change of keys,
+    /// and after a theft.
+    Appoint {
+        /// The folder `build` wrote: your own copy, not the server's.
+        folder: PathBuf,
+        /// Secret key file of the reserve. Put it away again afterwards.
+        #[arg(long, value_name = "FILE")]
+        reserve: PathBuf,
+        /// Secret key file that signs from now on, and signs this list (repeatable).
+        #[arg(long = "key", value_name = "FILE", required = true)]
+        keys: Vec<PathBuf>,
+        /// Public key that also signs from now on.
+        #[arg(long, value_name = "PUBLIC_KEY")]
+        also: Vec<String>,
+        /// Public key that signed the list that is there.
+        #[arg(long, value_name = "PUBLIC_KEY")]
+        trust: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
+    /// Make and keep a catalogue: the signed list of plugins that sites browse.
+    #[command(subcommand)]
+    Catalogue(CatalogueCommand),
+    /// Search the plugins this site can browse (Plugins > Browse in the admin).
+    Search {
+        /// Words the plugin's name or description holds; none: all plugins.
+        words: Vec<String>,
+        /// Fetch the list anew first. The first time this is needed: your server then asks the
+        /// address in `plugins.catalogue.address` (corlith.org), which sees your server's address.
+        #[arg(long)]
+        look: bool,
+    },
+    /// List the installed plugins that have a newer version, and those whose version was
+    /// withdrawn.
+    Outdated {
+        /// Fetch the list anew first (see `plugin search --look`).
+        #[arg(long)]
+        look: bool,
+    },
+    /// Fetch the newest version of an installed plugin. It replaces the running one, waits or is
+    /// staged for review as this site's settings say, as an uploaded file would.
+    Update { id: String },
     /// The publisher ledger key (`plugins.ledger_key`).
     #[command(subcommand)]
     LedgerKey(LedgerKeyCommand),
@@ -485,8 +604,12 @@ pub enum PluginCommand {
         #[arg(long = "trust", value_name = "PUBLIC_KEY")]
         trusted_keys: Vec<String>,
     },
-    /// Install a package (it starts disabled).
-    Install { file: PathBuf },
+    /// Install a plugin (it starts disabled): by its id from the plugins this site can browse, or
+    /// from a package file.
+    Install {
+        /// A plugin's id (`forms`), or a file (`forms-1.0.0.tar.gz`, `./forms`).
+        what: String,
+    },
     /// Grant capabilities and enable an installed plugin.
     Enable {
         id: String,
@@ -664,8 +787,15 @@ pub struct Environment {
     pub provider: Option<Arc<dyn ModelProvider>>,
     /// The value of [`PASSWORD_ENV`].
     pub password_env: Option<String>,
+    /// Whether a person at a terminal can be asked something.
+    pub terminal: bool,
+    /// The time zone of this machine, to suggest for the site.
+    pub time_zone: Option<String>,
     /// Deliver mail through this transport instead of the one `[mail]` describes (tests).
     pub mail_transport: Option<Arc<dyn corlith_mail::Transport>>,
+    /// Keep the ledger key in the plugin directory when the settings have none
+    /// ([`AppBuilder::keep_ledger_key`]): on for a loaded environment.
+    pub keep_ledger_key: bool,
 }
 
 impl std::fmt::Debug for Environment {
@@ -685,6 +815,12 @@ impl Environment {
         Ok(Self {
             settings: Settings::load_from(file)?,
             password_env: std::env::var(PASSWORD_ENV).ok(),
+            keep_ledger_key: true,
+            terminal: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+            time_zone: std::env::var("TZ")
+                .ok()
+                .filter(|zone| !zone.is_empty())
+                .or_else(|| iana_time_zone::get_timezone().ok()),
             ..Self::default()
         })
     }
@@ -692,6 +828,9 @@ impl Environment {
     /// The application builder, configured exactly as the server's.
     pub fn builder(&self) -> AppBuilder {
         let mut builder = App::builder(self.settings.clone()).module(AdminModule);
+        if self.keep_ledger_key {
+            builder = builder.keep_ledger_key();
+        }
         if let Some(db) = &self.db {
             builder = builder.db(db.clone());
         }
@@ -770,11 +909,9 @@ pub async fn run(
     operator: &corlith_kernel::tools::OperatorKey,
 ) -> Result<()> {
     match command {
-        Command::Serve => Box::pin(serve::run(env, serve::shutdown_signal())).await,
-        Command::Healthcheck => Box::pin(serve::healthcheck(env, io)).await,
-        Command::Migrate => Box::pin(migrate(env, io)).await,
-        // Boxed: each command's future is large (debug builds especially), and an enum
-        // of all of them would be as large as the largest on the caller's stack.
+        Command::Serve => boxed(|| serve::run(env, serve::shutdown_signal())).await,
+        Command::Healthcheck => boxed(|| serve::healthcheck(env, io)).await,
+        Command::Migrate => boxed(|| migrate(env, io)).await,
         Command::Tool(tool::TopTools(command))
         | Command::Role(tool::RoleTools(command))
         | Command::Config(tool::ConfigTools(command))
@@ -782,21 +919,24 @@ pub async fn run(
         | Command::Content(tool::ContentTools(command))
         | Command::Term(tool::TermTools(command))
         | Command::Menu(tool::MenuTools(command))
-        | Command::User(UserCommand::Tool(tool::UserTools(command)))
         | Command::Search(SearchCommand::Tool(tool::SearchTools(command)))
         | Command::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => {
-            Box::pin(tool::run(&command, env, io, operator)).await
+            boxed(|| tool::run(&command, env, io, operator)).await
         }
-        Command::User(command) => Box::pin(user::run(command, env, io, operator)).await,
-        Command::Plugin(command) => Box::pin(plugin::run(command, env, io, operator)).await,
-        Command::Audit(command) => Box::pin(audit::run(command, env, io, operator)).await,
-        Command::Db(command) => Box::pin(db::run(command, env, io, operator)).await,
-        Command::Jobs(command) => Box::pin(jobs::run(command, env, io, operator)).await,
-        Command::Mail(command) => Box::pin(mail::run(command, env, io, operator)).await,
-        Command::Api(command) => Box::pin(api::run(command, env, io, operator)).await,
-        Command::Theme(command) => Box::pin(theme::run(command, env, io, operator)).await,
-        Command::Search(command) => Box::pin(search::run(command, env, io, operator)).await,
-        Command::Ai(AiCommands::Assistant(command)) => Box::pin(ai::run(command, env, io)).await,
+        Command::User(UserCommand::Tool(tool::UserTools(command))) => {
+            boxed(|| user::tool(&command, env, io, operator)).await
+        }
+        Command::User(command) => boxed(|| user::run(command, env, io, operator)).await,
+        Command::Plugin(command) => boxed(|| plugin::run(command, env, io, operator)).await,
+        Command::Audit(command) => boxed(|| audit::run(command, env, io, operator)).await,
+        Command::Db(command) => boxed(|| db::run(command, env, io, operator)).await,
+        Command::Jobs(command) => boxed(|| jobs::run(command, env, io, operator)).await,
+        Command::Mail(command) => boxed(|| mail::run(command, env, io, operator)).await,
+        Command::Personal(command) => boxed(|| personal::run(command, env, io, operator)).await,
+        Command::Api(command) => boxed(|| api::run(command, env, io, operator)).await,
+        Command::Theme(command) => boxed(|| theme::run(command, env, io, operator)).await,
+        Command::Search(command) => boxed(|| search::run(command, env, io, operator)).await,
+        Command::Ai(AiCommands::Assistant(command)) => boxed(|| ai::run(command, env, io)).await,
         Command::Ai(AiCommands::Build {
             dir,
             out,
@@ -808,9 +948,19 @@ pub async fn run(
                 digest: image_digest,
                 ..corlith_kernel::assistant::Sandbox::default()
             };
-            Box::pin(ai::build(&dir, out.as_deref(), sandbox, io)).await
+            boxed(|| ai::build(&dir, out.as_deref(), sandbox, io)).await
         }
     }
+}
+
+/// The future `make` gives, on the heap. Each command's is large (unoptimised builds especially).
+/// `Box::pin` of one has it on the caller's stack first, and a function that chooses between
+/// commands has room there for every one of them: here it is this function's, and gone after.
+#[inline(never)]
+fn boxed<'a, F: Future + 'a>(
+    make: impl FnOnce() -> F,
+) -> Pin<Box<dyn Future<Output = F::Output> + 'a>> {
+    Box::pin(make())
 }
 
 /// `migrate`: apply migrations and module installs, and list what changed.
@@ -846,15 +996,21 @@ pub async fn migrate(env: &Environment, io: &mut Io<'_>) -> Result<()> {
 /// Windows (1 MiB), and more than the runtime's threads have by default (2 MiB). Reserved, not used.
 const STACK_BYTES: usize = 16 * 1024 * 1024;
 
-/// The runtime commands and the server run on. An optimised build serves from the default stacks:
-/// room it does not need would only hide a recursion that grows (sixtieth review BA7).
+/// Stack of the threads that answer requests in an optimised build, twice tokio's own: an
+/// overflow ends the program (fiftieth review BB4). No more than that: room it does not need
+/// would only hide a recursion that grows (sixtieth review BA7).
+const SERVING_STACK_BYTES: usize = 4 * 1024 * 1024;
+
+/// The runtime commands and the server run on.
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    builder.enable_all();
-    if cfg!(debug_assertions) {
-        builder.thread_stack_size(STACK_BYTES);
-    }
-    builder.build()
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(if cfg!(debug_assertions) {
+            STACK_BYTES
+        } else {
+            SERVING_STACK_BYTES
+        })
+        .build()
 }
 
 /// Entry point of the binary: parse, set up logging, run, report errors.
@@ -1002,7 +1158,7 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, status, routes, user(6), role(5: create, list, permissions, grant, revoke), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // corlith, serve, healthcheck, migrate, status, routes, user(6), personal(2: export, erase), role(5: create, list, permissions, grant, revoke), plugin(19, with `ledger-key` and its `generate`), config(2),
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status), content(15: types, list,
@@ -1014,6 +1170,7 @@ mod tests {
             seen,
             1 + 5
                 + (1 + 6)
+                + (1 + 2)
                 + (1 + 5)
                 + (1 + 19 + 1)
                 + (1 + 2)

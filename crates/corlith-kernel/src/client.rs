@@ -110,6 +110,20 @@ pub async fn watch_proxy(
     next.run(request).await
 }
 
+/// Whether a trusted proxy handed this request on: only then does a header it adds (a country)
+/// say anything.
+pub(crate) fn from_proxy(ctx: &AppContext, extensions: &Extensions) -> bool {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(peer)| {
+            ctx.settings
+                .http
+                .trusted_proxy_networks()
+                .iter()
+                .any(|network| network.contains(peer.ip()))
+        })
+}
+
 /// The client address of a request served by the application (`None` without connection
 /// information, as in tests that call the router directly).
 pub fn request_client_ip(

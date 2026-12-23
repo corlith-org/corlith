@@ -1,9 +1,10 @@
 import { router } from "@inertiajs/react";
-import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type SubmitEvent } from "react";
 import { useT } from "../hooks/useMessages";
 import { useShared } from "../hooks/useShared";
 import { errorList } from "../lib/errors";
 import { STEP_UP_URL } from "../lib/routes";
+import { forgetInterrupted, goOn, hasInterrupted, subscribeInterrupted } from "../lib/stepUp";
 import type { ValidationErrors } from "../types/contract";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
@@ -14,7 +15,7 @@ import { TextInput } from "./inputs";
  * Asks the signed-in account to confirm it is itself when the server refused a privileged change
  * for want of it (the `step_up` error): its password again and, if it uses two-step sign-in, a
  * code. For a few minutes after, the session may make such changes; the change itself is then
- * made again by hand. A refused confirmation comes back keyed `step_up_password` and
+ * made again by hand, or by itself where its form left word how (`lib/stepUp`). A refused confirmation comes back keyed `step_up_password` and
  * `step_up_otp`, and the dialog stays open. Its fields are its own state, never the page's
  * previous input.
  */
@@ -26,7 +27,9 @@ export function StepUpDialog() {
   const [otp, setOtp] = useState("");
   const [processing, setProcessing] = useState(false);
   const message = errors.step_up ?? "";
+  const goesOn = useSyncExternalStore(subscribeInterrupted, hasInterrupted, () => false);
   const close = () => {
+    forgetInterrupted();
     setDismissed(errors);
     setPassword("");
     setOtp("");
@@ -43,6 +46,8 @@ export function StepUpDialog() {
         onStart: () => {
           setProcessing(true);
         },
+        // Only a confirmation the server accepted gets here: a refused one comes back with errors.
+        onSuccess: goOn,
         onFinish: () => {
           setProcessing(false);
           setPassword("");
@@ -103,7 +108,7 @@ export function StepUpDialog() {
     >
       {open && (
         <form id="step-up-form" className="form" onSubmit={submit}>
-          <p id="step-up-message">{t("admin-step-up-then", { message })}</p>
+          <p id="step-up-message">{t(goesOn ? "admin-step-up-goes-on" : "admin-step-up-then", { message })}</p>
           <Field
             id="step-up-password"
             label={t("admin-account-your-password")}

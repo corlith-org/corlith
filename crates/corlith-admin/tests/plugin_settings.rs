@@ -101,23 +101,23 @@ async fn plugin_settings_are_checked_against_the_manifest(db: Db) {
     .expect("installed");
     let mut client = login(&app, "root").await;
 
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(
         greeting(&listed),
         json!({
             "name": "greeting", "title": "Greeting word", "description": "",
-            "required": false, "set": true, "kind": "string", "value": "Hello",
+            "required": false, "set": true, "kind": "string", "value": "Hello", "options": [],
         })
     );
 
     // A value of the declared type is stored.
     let response = save(&mut client, json!({ "greeting": "Howdy" })).await;
-    assert_redirect(&response, 303, "/admin/plugins");
+    assert_redirect(&response, 303, "/admin/plugins/hello");
     assert_eq!(
         ctx.config.get("plugin.hello.greeting").await.expect("get"),
         Some(json!("Howdy"))
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(greeting(&listed)["value"], json!("Howdy"));
 
     // A wrong type, or a key the plugin does not declare, is refused; nothing is written.
@@ -136,12 +136,12 @@ async fn plugin_settings_are_checked_against_the_manifest(db: Db) {
 
     // `null` reverts to the default.
     let response = save(&mut client, json!({ "greeting": null })).await;
-    assert_redirect(&response, 303, "/admin/plugins");
+    assert_redirect(&response, 303, "/admin/plugins/hello");
     assert_eq!(
         ctx.config.get("plugin.hello.greeting").await.expect("get"),
         None
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(greeting(&listed)["value"], json!("Hello"));
 
     // Only plugin administrators may change them.
@@ -195,8 +195,8 @@ async fn secret_settings_are_redacted_and_kept(db: Db) {
     ctx.config.mark_secret("plugin.hello.greeting");
     let mut client = login(&app, "root").await;
     let response = save(&mut client, json!({ "greeting": "Psst" })).await;
-    assert_redirect(&response, 303, "/admin/plugins");
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    assert_redirect(&response, 303, "/admin/plugins/hello");
+    let listed = common::plugins(&mut client).await;
     assert_eq!(greeting(&listed)["value"], json!(corlith_entity::REDACTED));
     assert!(
         !serde_json::to_string(&listed.props)
@@ -205,7 +205,7 @@ async fn secret_settings_are_redacted_and_kept(db: Db) {
     );
 
     let response = save(&mut client, json!({ "greeting": corlith_entity::REDACTED })).await;
-    assert_redirect(&response, 303, "/admin/plugins");
+    assert_redirect(&response, 303, "/admin/plugins/hello");
     let redacted = format!("'{}'\n", corlith_entity::REDACTED);
     let back =
         read_archive(&archive(&[("plugin.hello.greeting.yml", &redacted)])).expect("archive");

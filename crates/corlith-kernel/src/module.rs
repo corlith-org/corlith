@@ -21,7 +21,7 @@ pub const KERNEL_PROVIDER: &str = "kernel";
 /// `kernel` provider and the modules the builder adds itself. Trust is granted by name (the
 /// page cache's rule about who may subscribe to entity read hooks, the job producer minted
 /// for `kernel`), so a module added by the application cannot take one: [`reject_reserved`].
-pub const RESERVED_NAMES: [&str; 22] = [
+pub const RESERVED_NAMES: [&str; 23] = [
     KERNEL_PROVIDER,
     corlith_entity::PROVIDER,
     corlith_auth::PROVIDER,
@@ -44,6 +44,7 @@ pub const RESERVED_NAMES: [&str; 22] = [
     crate::search::SEARCH_MODULE,
     crate::events::EVENTS_MODULE,
     crate::cards::CARDS_MODULE,
+    crate::plugin_services::PLUGIN_SERVICES_MODULE,
 ];
 
 /// The providers the page cache lets subscribe to the entity read hooks of a cached page: the

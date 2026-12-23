@@ -4,6 +4,7 @@ import { Notice } from "../../../components/display";
 import { CheckboxField, Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { TimeZoneForm } from "../../../components/TimeZoneForm";
 import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { formatBytes, KEY_PATTERN, tooLargeMessage } from "../../../lib/format";
@@ -232,12 +233,13 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
   );
 }
 
-export default function ConfigIndex({ site_settings, export_available, max_archive_bytes }: ConfigProps) {
+export default function ConfigIndex({ site_settings, time_zone, export_available, max_archive_bytes }: ConfigProps) {
   const t = useT();
   return (
     <>
       <PageHeader title={t("admin-config-title")} actions={<TranslateLink document="system.site" />} />
       <SiteForm site={site_settings} />
+      {time_zone && <TimeZoneForm chosen={time_zone.chosen} />}
       {export_available && (
         <>
           <div className="card" role="region" aria-labelledby="export-heading">

@@ -15,6 +15,8 @@
 //! | Each revision (a pending version included) | the same recorder: the revision holds what it names; a trimmed or deleted revision holds nothing (its rows go with the entity's delete, or before the next collection) |
 //! | Configuration documents (theme settings and their logo, site settings, placements and pieces, menus, listings, mail texts, overlays of configuration translation, imports) | [`ConfigStore::watch`](corlith_entity::ConfigStore::watch): every set, import, rename and removal, in its transaction. Subtype documents are written past the store (open item (b)): read again before each collection |
 //! | Key/value entries (plugins' data and settings) | [`KvStore::watch`](corlith_entity::KvStore::watch): every set and removal, in its transaction |
+//! | Plugins' records | [`crate::plugin_records`]: every write, deletion and expiry, in its transaction. Read again with the items, since formatted text in them depends on its format too |
+//! | Files plugins saved | [`crate::plugin_media`]: with the file's note and its removal, in their transaction |
 //! | Working copies | [`crate::editorial::working::save`], in its transaction (kept only); copies removed are forgotten before each collection |
 //! | Redirects | [`crate::paths::changes::save_redirect`] and `delete_redirect`, in their transaction; removed ones forgotten before each collection |
 //!
@@ -62,8 +64,8 @@
 //!   hour after its revision was recorded.
 //!
 //! **Existing sites.** [`record_existing`] records what was stored before this rule existed
-//! (values of every entity and every revision, configuration, key/value entries, working
-//! copies, redirects), reads what was saved meanwhile as late saves are (fifty-ninth review AZ3) and
+//! (values of every entity and every revision, plugins' records and the files they saved,
+//! configuration, key/value entries, working copies, redirects), reads what was saved meanwhile as late saves are (fifty-ninth review AZ3) and
 //! then marks the site recorded ([`USES_VERSION`]); collection refuses to run until it has
 //! ([`crate::media::MediaService::collect_garbage`]). The collection job does the same first when it
 //! is needed, going on where its last run was stopped; `corlith db record-file-uses` runs it on
@@ -510,6 +512,8 @@ pub struct Recorded {
     pub entries: u64,
     pub working_copies: u64,
     pub redirects: u64,
+    /// Plugins' records, and the files plugins saved.
+    pub plugins: u64,
     /// Places whose recording failed (thirty-third review Z4): the site is not marked recorded
     /// while any does, and they are listed by [`unreadable`].
     pub failed: u64,
@@ -637,6 +641,18 @@ enum Stored {
         named: Vec<Uuid>,
         marker: &'static str,
     },
+    /// A plugin's record, whose row says whether it holds anything: its removal goes by that.
+    PluginRecord { at: RecordPlace, named: Vec<Uuid> },
+}
+
+/// A plugin's record: the plugin, the collection and the id, the order they are read in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RecordPlace(String, String, String);
+
+impl RecordPlace {
+    fn holder(&self) -> String {
+        crate::plugin_records::holder(&self.0, &self.1, &self.2)
+    }
 }
 
 impl Stored {
@@ -644,6 +660,7 @@ impl Stored {
         match self {
             Self::Entity { id, .. } => format!("item {id}"),
             Self::Held { holder, .. } => holder.clone(),
+            Self::PluginRecord { at, .. } => at.holder(),
         }
     }
 
@@ -671,6 +688,23 @@ impl Stored {
                 named,
                 marker,
             } => files.keep_held_in(tx, holder, named, marker).await,
+            Self::PluginRecord { at, named } => {
+                if named.is_empty() {
+                    return Ok(());
+                }
+                tx.execute(
+                    &Query::update()
+                        .table(crate::plugin_services::RECORDS)
+                        .value("names_files", true)
+                        .and_where(Expr::col("plugin").eq(at.0.as_str()))
+                        .and_where(Expr::col("collection").eq(at.1.as_str()))
+                        .and_where(Expr::col("id").eq(at.2.as_str()))
+                        .and_where(Expr::col("names_files").eq(false))
+                        .to_owned(),
+                )
+                .await?;
+                files.keep_held_in(tx, &at.holder(), named, KEPT).await
+            }
         }
     }
 }
@@ -821,8 +855,12 @@ struct ItemsRead {
     recording: bool,
     /// The formats they were read with ([`FormatsNow::state`]; fifty-seventh review AX1).
     formats: String,
-    /// How far they were read; none once every one has been.
+    /// How far they were read; none once every one has been. Plugins' records are read before
+    /// them, so then those have been, too.
     after: Option<ItemPlace>,
+    /// How far plugins' records were read; none once every one has been.
+    #[serde(default = "first_record")]
+    records: Option<RecordPlace>,
     /// What was recorded before this (the database's clock, in milliseconds) has been read, but for
     /// saves that took their time to commit: what was recorded from [`LATE_SAVES_MS`] before it on
     /// is read again before each collection. When the reading of the items began, then when the last
@@ -830,6 +868,15 @@ struct ItemsRead {
     since: u64,
     /// The reading of the late saves that has not reached the end, if a run was stopped in one.
     late: Option<LateSaves>,
+}
+
+/// Where the reading of plugins' records begins, also for one stored by code that read none.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the default of a field that is an option"
+)]
+fn first_record() -> Option<RecordPlace> {
+    Some(RecordPlace::default())
 }
 
 /// How far the items were read, in the order of their ids: all before `item`, and of `item` its
@@ -923,6 +970,7 @@ impl ItemsRead {
             recording,
             formats: formats.state(),
             after: Some(ItemPlace::behind(Uuid::nil())),
+            records: first_record(),
             since: database_now(ctx).await?,
             late: None,
         })
@@ -1004,8 +1052,8 @@ pub async fn formats_recorded(ctx: &AppContext) -> Result<bool> {
     items_read_with(&ctx.kv, &ctx.text.stored().await?).await
 }
 
-/// Read again, with `formats` (those of `pass`), what formatted text in items names: every item
-/// unless they were read with these formats already, then what was saved since. Adds only. Whether
+/// Read again, with `formats` (those of `pass`), what formatted text in items and in plugins'
+/// records names: every one unless they were read with these formats already, then what was saved since. Adds only. Whether
 /// the end was reached and every place could be read.
 async fn read_items(pass: &mut Pass<'_>, formats: &FormatsNow) -> Result<bool> {
     let ctx = pass.ctx;
@@ -1027,9 +1075,91 @@ async fn read_items(pass: &mut Pass<'_>, formats: &FormatsNow) -> Result<bool> {
     }
     let mut recorded = Recorded::default();
     Ok(
-        read_every_item(pass, &mut progress, ReadWhat::Formatted, &mut recorded).await?
+        read_every_record(pass, &mut progress, ReadWhat::Formatted, &mut recorded).await?
+            && read_every_item(pass, &mut progress, ReadWhat::Formatted, &mut recorded).await?
             && read_late_saves(pass, &mut progress, ReadWhat::Formatted).await?,
     )
+}
+
+/// Read the plugins' records `progress` has not, `what` of them, as [`read_every_item`] the items,
+/// and before those. Whether every one has been read.
+async fn read_every_record(
+    pass: &mut Pass<'_>,
+    progress: &mut Progress,
+    what: ReadWhat,
+    recorded: &mut Recorded,
+) -> Result<bool> {
+    if progress.read.after.is_none() {
+        return Ok(true);
+    }
+    let Some(mut after) = progress.read.records.clone() else {
+        return Ok(true);
+    };
+    let ctx = pass.ctx;
+    let failures = pass.failed.total;
+    let mut went_on = 0;
+    loop {
+        let mut tx = ctx.db.begin_write().await?;
+        let next = |limit: u64| {
+            let RecordPlace(plugin, collection, id) = &after;
+            let behind =
+                |column: &'static str, value: &String| Expr::col(column).gt(value.as_str());
+            let at = |column: &'static str, value: &String| Expr::col(column).eq(value.as_str());
+            Query::select()
+                .from(crate::plugin_services::RECORDS)
+                .cond_where(
+                    Cond::any()
+                        .add(behind("plugin", plugin))
+                        .add(at("plugin", plugin).and(behind("collection", collection)))
+                        .add(
+                            at("plugin", plugin)
+                                .and(at("collection", collection))
+                                .and(behind("id", id)),
+                        ),
+                )
+                .order_by("plugin", Order::Asc)
+                .order_by("collection", Order::Asc)
+                .order_by("id", Order::Asc)
+                .limit(limit)
+                .lock_shared()
+                .to_owned()
+        };
+        let fit = next_fitting(pass, &mut tx, next(BATCH), "value").await?;
+        let batch: Vec<(String, String, String, String)> = if fit == 0 {
+            Vec::new()
+        } else {
+            tx.fetch_all(next(fit).columns(["plugin", "collection", "id", "value"]))
+                .await?
+        };
+        let Some((plugin, collection, id, _)) = batch.last() else {
+            break;
+        };
+        after = RecordPlace(plugin.clone(), collection.clone(), id.clone());
+        recorded.plugins += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+        let mut places = Vec::new();
+        for (plugin, collection, id, text) in batch {
+            let value: Value = serde_json::from_str(&text).map_err(Error::internal)?;
+            if what.wants(&value) {
+                places.push(Stored::PluginRecord {
+                    at: RecordPlace(plugin, collection, id),
+                    named: pass.namer.named(&value),
+                });
+            }
+        }
+        pass.record(tx, &places).await?;
+        if pass.failed.total == failures {
+            progress.read.records = Some(after.clone());
+            progress.keep(ctx).await?;
+        } else if pass.has_seen_enough(failures, &mut went_on) {
+            return Ok(false);
+        }
+    }
+    if pass.failed.total > failures {
+        return Ok(false);
+    }
+    progress.read.records = None;
+    progress.keep(ctx).await?;
+    Ok(true)
 }
 
 /// Read the items `progress` has not, `what` of them. How far it got is kept after each batch, up
@@ -1267,7 +1397,9 @@ async fn record(ctx: &AppContext, by_job: bool) -> Result<Recorded> {
     progress.keep(ctx).await?;
     let mut recorded = Recorded::default();
     let everything = ReadWhat::Everything;
-    let read = read_every_item(&mut pass, &mut progress, everything, &mut recorded).await?;
+    let read = read_every_record(&mut pass, &mut progress, everything, &mut recorded).await?
+        && read_every_item(&mut pass, &mut progress, everything, &mut recorded).await?;
+    recorded.plugins += keep_plugin_media(&mut pass).await?;
     recorded.documents = keep_configuration(&mut pass).await?;
     recorded.entries = keep_entries(&mut pass).await?;
     recorded.working_copies = keep_working_copies(&mut pass).await?;
@@ -1786,6 +1918,55 @@ async fn keep_entries(pass: &mut Pass<'_>) -> Result<u64> {
     Ok(read)
 }
 
+/// The files plugins saved, as [`keep_configuration`] reads documents.
+async fn keep_plugin_media(pass: &mut Pass<'_>) -> Result<u64> {
+    let ctx = pass.ctx;
+    let mut read = 0_u64;
+    let mut after = (String::new(), Uuid::nil());
+    loop {
+        let mut tx = ctx.db.begin_write().await?;
+        let batch: Vec<(String, Uuid)> = tx
+            .fetch_all(
+                &Query::select()
+                    .columns(["plugin", "file_id"])
+                    .from(crate::plugin_media::PLUGIN_MEDIA)
+                    .and_where(Expr::col("saved").eq(true))
+                    .cond_where(
+                        Cond::any()
+                            .add(Expr::col("plugin").gt(after.0.as_str()))
+                            .add(
+                                Expr::col("plugin")
+                                    .eq(after.0.as_str())
+                                    .and(Expr::col("file_id").gt(after.1)),
+                            ),
+                    )
+                    .order_by("plugin", Order::Asc)
+                    .order_by("file_id", Order::Asc)
+                    .limit(BATCH)
+                    .lock_shared()
+                    .to_owned(),
+            )
+            .await?;
+        let Some(last) = batch.last() else {
+            break;
+        };
+        after = last.clone();
+        let places = batch
+            .into_iter()
+            .map(|(plugin, file)| {
+                Ok(Stored::Held {
+                    holder: crate::plugin_media::holder(&Identifier::new(plugin)?, file),
+                    named: vec![file],
+                    marker: KEPT,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        read += u64::try_from(places.len()).unwrap_or(u64::MAX);
+        pass.record(tx, &places).await?;
+    }
+    Ok(read)
+}
+
 /// Working copies (kept only), as [`keep_configuration`] reads documents.
 async fn keep_working_copies(pass: &mut Pass<'_>) -> Result<u64> {
     keep_rows(
@@ -1955,6 +2136,10 @@ const ENTITY_HOOKS: &str = "the media recorder (EntityUses, a BeforeCommit of ev
 const REVISIONS: &str = "the media recorder, in each write's own transaction: what the revision it wrote names; record_existing for older ones";
 const CONFIGURATION: &str =
     "ConfigStore::watch, with every write in its transaction; read again before each collection";
+const PLUGIN_RECORDS: &str = "plugin_records, with every write, deletion and expiry of a record in its transaction; read \
+     again when a text format changed";
+const PLUGIN_MEDIA: &str =
+    "plugin_media, with every file a plugin saves and with its removal, in their transaction";
 const KEY_VALUE: &str = "KvStore::watch, with every write in its transaction";
 const WORKING_COPIES: &str =
     "editorial::working::save, in its transaction; removed copies forgotten before each collection";
@@ -1963,6 +2148,7 @@ const IDENTIFIER: &str = "an identifier, name, key, state or code: never a file'
 const HISTORY: &str = "a record of what happened: it shows no file, and a file it mentions is not in use because of it";
 const DERIVED: &str =
     "derived from content recorded elsewhere (a cache, an index, a folded copy, a stored response)";
+const CATALOGUE: &str = "the signed list of plugins to install, as its publisher wrote it, and what this site saw of it: its pictures are kept outside the library";
 const SECRET: &str = "a secret, hash or digest";
 const PLAIN_TEXT: &str = "plain text shown as text: a file's address written there is no use of it";
 const FILE_RECORD: &str = "the media library's own record of a file, its derivatives, its uses and the stored objects left to remove";
@@ -2186,6 +2372,9 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("login_attempts", "ip", Place::NotAUse(HISTORY)),
     ("mail_deliveries", "message_id", Place::NotAUse(IDENTIFIER)),
     ("mail_rate_counters", "bucket", Place::NotAUse(IDENTIFIER)),
+    ("mail_senders", "address", Place::NotAUse(IDENTIFIER)),
+    ("mail_senders", "id", Place::NotAUse(ROW_ID)),
+    ("mail_senders", "token", Place::NotAUse(IDENTIFIER)),
     ("mail_suppressions", "address", Place::NotAUse(IDENTIFIER)),
     ("mail_suppressions", "reason", Place::NotAUse(HISTORY)),
     ("page_metadata", "description", Place::NotAUse(PLAIN_TEXT)),
@@ -2211,8 +2400,166 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("path_redirects", "sources", Place::NotAUse(IDENTIFIER)),
     ("path_redirects", "target", Place::Recorded(REDIRECTS)),
     ("path_redirects", "target_kind", Place::NotAUse(IDENTIFIER)),
+    ("plugin_catalogue", "file", Place::NotAUse(CATALOGUE)),
+    ("plugin_catalogue", "id", Place::NotAUse(DERIVED)),
+    ("plugin_catalogue", "kept", Place::NotAUse(CATALOGUE)),
+    ("plugin_catalogue", "problem", Place::NotAUse(HISTORY)),
     ("plugin_ledger", "entry", Place::NotAUse(HISTORY)),
+    (
+        "plugin_connection_attempts",
+        "account",
+        Place::NotAUse(ROW_ID),
+    ),
+    (
+        "plugin_connection_attempts",
+        "declared",
+        Place::NotAUse(DERIVED),
+    ),
+    (
+        "plugin_connection_attempts",
+        "name",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    (
+        "plugin_connection_attempts",
+        "plugin",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    (
+        "plugin_connection_attempts",
+        "sealed",
+        Place::NotAUse(SECRET),
+    ),
+    (
+        "plugin_connection_attempts",
+        "state",
+        Place::NotAUse(SECRET),
+    ),
+    ("plugin_connections", "declared", Place::NotAUse(DERIVED)),
+    ("plugin_connections", "name", Place::NotAUse(IDENTIFIER)),
+    ("plugin_connections", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_connections", "sealed", Place::NotAUse(SECRET)),
+    (
+        "plugin_content_choices",
+        "plugin",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    (
+        "plugin_content_choices",
+        "text_format",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    ("plugin_content_dates", "action", Place::NotAUse(IDENTIFIER)),
+    ("plugin_content_dates", "item", Place::NotAUse(ROW_ID)),
+    ("plugin_content_dates", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_content_dates", "revision", Place::NotAUse(ROW_ID)),
+    (
+        "plugin_content_positions",
+        "entity_type",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    ("plugin_content_positions", "item", Place::NotAUse(ROW_ID)),
+    (
+        "plugin_content_positions",
+        "list",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    (
+        "plugin_content_positions",
+        "plugin",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    ("plugin_content_previews", "id", Place::NotAUse(ROW_ID)),
+    ("plugin_content_previews", "item", Place::NotAUse(ROW_ID)),
+    (
+        "plugin_content_previews",
+        "plugin",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    ("plugin_content_types", "name", Place::NotAUse(IDENTIFIER)),
+    ("plugin_content_types", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_deliveries", "delivery", Place::NotAUse(ROW_ID)),
+    ("plugin_deliveries", "id", Place::NotAUse(ROW_ID)),
+    ("plugin_deliveries", "job", Place::NotAUse(ROW_ID)),
+    ("plugin_deliveries", "plugin", Place::NotAUse(IDENTIFIER)),
+    (
+        "plugin_link_uses",
+        "entity_type",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    ("plugin_link_uses", "item", Place::NotAUse(ROW_ID)),
+    ("plugin_link_uses", "link", Place::NotAUse(DERIVED)),
+    ("plugin_links", "address", Place::NotAUse(DERIVED)),
+    ("plugin_links", "id", Place::NotAUse(DERIVED)),
+    ("plugin_links", "leads_to", Place::NotAUse(DERIVED)),
+    ("plugin_media", "alt", Place::NotAUse(PLAIN_TEXT)),
+    ("plugin_media", "file_id", Place::Recorded(PLUGIN_MEDIA)),
+    ("plugin_media", "holder", Place::NotAUse(IDENTIFIER)),
+    ("plugin_media", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_messages", "id", Place::NotAUse(ROW_ID)),
+    ("plugin_messages", "job_id", Place::NotAUse(ROW_ID)),
+    ("plugin_messages", "message_key", Place::NotAUse(IDENTIFIER)),
+    ("plugin_messages", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_messages", "route", Place::NotAUse(IDENTIFIER)),
+    ("plugin_messages", "token", Place::NotAUse(SECRET)),
+    ("plugin_file_grants", "file_id", Place::NotAUse(ROW_ID)),
+    ("plugin_file_grants", "holder", Place::NotAUse(IDENTIFIER)),
+    ("plugin_file_grants", "id", Place::NotAUse(ROW_ID)),
+    ("plugin_file_grants", "plugin", Place::NotAUse(IDENTIFIER)),
+    (
+        "plugin_record_collections",
+        "collection",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    (
+        "plugin_record_collections",
+        "declaration",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    (
+        "plugin_record_collections",
+        "plugin",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    (
+        "plugin_record_index",
+        "collection",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    ("plugin_record_index", "field", Place::NotAUse(IDENTIFIER)),
+    ("plugin_record_index", "fraction", Place::NotAUse(DERIVED)),
+    ("plugin_record_index", "id", Place::NotAUse(IDENTIFIER)),
+    ("plugin_record_index", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_record_index", "sort_key", Place::NotAUse(DERIVED)),
+    ("plugin_record_stores", "plugin", Place::NotAUse(IDENTIFIER)),
+    (
+        "plugin_record_words",
+        "collection",
+        Place::NotAUse(IDENTIFIER),
+    ),
+    ("plugin_record_words", "id", Place::NotAUse(IDENTIFIER)),
+    ("plugin_record_words", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_record_words", "word", Place::NotAUse(DERIVED)),
+    ("plugin_records", "collection", Place::NotAUse(IDENTIFIER)),
+    ("plugin_records", "id", Place::NotAUse(IDENTIFIER)),
+    ("plugin_records", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_records", "value", Place::Recorded(PLUGIN_RECORDS)),
+    ("plugin_spent", "claim", Place::NotAUse(ROW_ID)),
+    ("plugin_spent", "digest", Place::NotAUse(SECRET)),
     ("plugin_state", "state", Place::NotAUse(IDENTIFIER)),
+    ("plugin_submissions", "client", Place::NotAUse(SECRET)),
+    ("plugin_submissions", "holder", Place::NotAUse(IDENTIFIER)),
+    ("plugin_submissions", "id", Place::NotAUse(ROW_ID)),
+    ("plugin_submissions", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_uploads", "backend", Place::NotAUse(IDENTIFIER)),
+    ("plugin_uploads", "client", Place::NotAUse(SECRET)),
+    ("plugin_uploads", "holder", Place::NotAUse(IDENTIFIER)),
+    ("plugin_uploads", "id", Place::NotAUse(ROW_ID)),
+    ("plugin_uploads", "media_type", Place::NotAUse(IDENTIFIER)),
+    ("plugin_uploads", "name", Place::NotAUse(PLAIN_TEXT)),
+    ("plugin_uploads", "plugin", Place::NotAUse(IDENTIFIER)),
+    ("plugin_visit_salts", "day", Place::NotAUse(IDENTIFIER)),
+    ("plugin_visit_salts", "salt", Place::NotAUse(SECRET)),
     ("publication_schedule", "action", Place::NotAUse(IDENTIFIER)),
     (
         "publication_schedule",
@@ -2266,6 +2613,9 @@ pub const PLACES: &[(&str, &str, Place)] = &[
         "user_id",
         Place::NotAUse(ROW_ID),
     ),
+    ("role_loans", "given_by", Place::NotAUse(IDENTIFIER)),
+    ("role_loans", "role", Place::NotAUse(IDENTIFIER)),
+    ("role_loans", "user_id", Place::NotAUse(ROW_ID)),
     ("two_step_methods", "pending_secret", Place::NotAUse(SECRET)),
     ("two_step_methods", "secret", Place::NotAUse(SECRET)),
     ("two_step_methods", "user_id", Place::NotAUse(ROW_ID)),

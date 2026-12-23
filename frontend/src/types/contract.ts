@@ -2,6 +2,7 @@
  * The page contract between the server and the frontend, mirroring `docs/PAGES.md`.
  * Change both sides together. Pages import their prop types from here and nowhere else.
  */
+import type { LedgerKeyState, PluginNews } from "./browse";
 import type { JsonValue } from "./json";
 import type { UiDocument } from "./ui-document";
 
@@ -37,6 +38,13 @@ export interface MenuItem {
   children?: MenuItem[];
 }
 
+/** The plugins' own pages in the administration's menu: `label` is a heading, not a link. */
+export interface PluginPagesMenu {
+  label: string;
+  href?: undefined;
+  children: MenuItem[];
+}
+
 /**
  * Validation errors: the first message per submitted field name (`fields.<name>` for entity
  * fields). `{}` when valid.
@@ -64,8 +72,11 @@ export interface PageLanguage extends LanguageChoice {
 
 // A type alias (not an interface) so it is assignable to Inertia's `PageProps` index type.
 export type SharedProps = {
-  /** `account_links` is sent, as `false`, only when the site shows visitors no account links. */
-  site: { name: string; account_links?: false };
+  /**
+   * `account_links` is sent, as `false`, only when the site shows visitors no account links;
+   * `time_zone` (an IANA name) once somebody has chosen it: until then each reader has their own.
+   */
+  site: { name: string; account_links?: false; time_zone?: string };
   auth: Auth;
   /** The page's language (absent only on pages rendered before languages existed). */
   language?: PageLanguage;
@@ -73,7 +84,7 @@ export type SharedProps = {
   /** Previous form input; only present after a validation failure. */
   old?: Record<string, unknown>;
   /** Admin navigation, already filtered by access. */
-  menu: MenuItem[];
+  menu: (MenuItem | PluginPagesMenu)[];
   /** The theme of every page but the admin's (absent there): the site's, or this session's preview. */
   theme?: ThemeProp;
 };
@@ -288,8 +299,12 @@ export interface PluginCapability {
   description: string;
   /** Reaches data or systems beyond the plugin's own. */
   sensitive: boolean;
+  /** Its group on the consent screen: content and people, the outside, the plugin's own. */
+  weight: PluginWeight;
   granted: boolean;
 }
+
+export type PluginWeight = "data" | "reach" | "own";
 
 /** A hook as the consent screen shows it. */
 export interface PluginHook {
@@ -313,10 +328,13 @@ export interface PluginDeclaredRoute {
   method: string;
   /** Under the plugin's mount, e.g. `/plugins/hello/greet`. */
   path: string;
+  /** Empty for a public route anyone may call. */
   permission: string;
+  audience: "admin" | "public" | "webhook";
 }
 
-export type PluginSettingKind = "string" | "integer" | "number" | "boolean";
+export type PluginSettingKind = "string" | "integer" | "number" | "boolean" | "secret" | "choice" | "text" | "list" | "colour" | "size" | "position" | "icon" | "rich_text" | "account" | "host" | "look";
+export type PluginSettingValue = string | number | boolean | string[] | null;
 
 export interface PluginSetting {
   name: string;
@@ -326,14 +344,17 @@ export interface PluginSetting {
   set: boolean;
   /** The declared type of the setting. */
   kind: PluginSettingKind;
-  /** The value the plugin sees (stored, else its default); `null` when it has none. */
-  value: string | number | boolean | null;
+  /** What a `choice` chooses from; empty for every other kind. */
+  options: string[];
+  /** The value the plugin sees (stored, else its default); `null` when it has none. A stored
+   * secret is a fixed placeholder that, sent back, keeps it. */
+  value: PluginSettingValue;
 }
 
 /** `PUT /admin/plugins/{id}/settings`: `null` reverts a setting to its default. Errors are
  * keyed `settings.<name>`. */
 export interface SavePluginSettingsPayload {
-  settings: Record<string, string | number | boolean | null>;
+  settings: Record<string, PluginSettingValue>;
   /** Required (error keyed `password`) for a plugin whose `removal` is not empty: its
    * settings can switch its restrictions off. */
   password?: string;
@@ -380,6 +401,12 @@ export interface PluginInfo {
   hooks: PluginHook[];
   permissions: PluginPermission[];
   declared_routes: PluginDeclaredRoute[];
+  /** What it keeps, runs, opens and offers, one sentence each. */
+  declarations: string[];
+  /** Those of them that are shown without being asked. */
+  notable_declarations: string[];
+  /** The kinds of records it keeps; `personal`: all but those it says are about nobody. */
+  records: { kinds: number; personal: number };
   settings: PluginSetting[];
   /** Fingerprints of the previous and current publisher keys (`null`: unsigned). */
   publisher_change: { previous: string | null; current: string | null } | null;
@@ -437,6 +464,8 @@ export interface PublisherKey {
   scope: string | null;
   /** Trusted by the site's settings. */
   trusted: boolean;
+  /** It came with Corlith; `plugins.trust_official_publisher = false` leaves it out. */
+  official?: boolean;
   /** Why it was revoked (`null`: not revoked). Revocation is permanent. */
   revoked: string | null;
 }
@@ -446,12 +475,17 @@ export type PluginConsentSubject = Pick<
   PluginInfo,
   | "id"
   | "name"
+  | "description"
+  | "author"
   | "version"
   | "trust"
   | "capabilities"
   | "hooks"
   | "permissions"
   | "declared_routes"
+  | "declarations"
+  | "notable_declarations"
+  | "records"
   | "settings"
   | "publisher_change"
   | "sbom_components"
@@ -486,14 +520,43 @@ export interface PluginDraft {
 // Per-page props (page-specific part; every page also receives SharedProps)
 // ---------------------------------------------------------------------------------------
 
+/** A part of the administration a package draws or fills (`[[panels]]`, `[[cards]]`,
+ * `[[list_columns]]`, `[[list_actions]]`); the page asks for its contents by itself. */
+export interface PluginPart {
+  plugin: string;
+  plugin_name: string;
+  name: string;
+  title: string;
+  /** List actions: what is asked first. */
+  confirm?: string;
+  /** List actions: also for several items at once. */
+  bulk?: boolean;
+}
+
+/** What a panel would put into the form, if the person takes it over. */
+export interface PanelProposal {
+  field: string;
+  label: string;
+  value: JsonValue;
+}
+
 export interface DashboardProps {
+  /** The cards of packages this person may see. */
+  cards?: PluginPart[];
   stats: { content: number; users: number; plugins: number };
   recent: EntitySummary[];
   /** Configuration the running site found unsafe (for example requests through a proxy it was not told about). */
   warnings: string[];
+  /** New versions of the installed plugins, for whoever may administer plugins. */
+  plugin_news?: PluginNews | null;
+  /** Where to choose the site's time zone, for whoever may, until one is chosen. */
+  time_zone_settings?: string | null;
 }
 
 export interface ContentIndexProps {
+  /** Columns and actions of packages for this list. */
+  columns?: PluginPart[];
+  actions?: PluginPart[];
   entity_type: string;
   subtypes: Subtype[];
   items: Paginated<EntitySummary>;
@@ -505,6 +568,8 @@ export interface ContentIndexProps {
 }
 
 export interface ContentFormProps {
+  /** The panels of packages beside the form (none while a translation is added). */
+  panels?: PluginPart[];
   subtype: Subtype;
   entity: Entity | null;
   /** The entry form the item is edited in: what it offers, in order. */
@@ -707,7 +772,8 @@ export type Part =
   | { kind: "embed"; id: string; entity_type: string; item: string }
   | { kind: "table"; id: string; header: boolean; rows: Run[][][] }
   | { kind: "columns"; id: string; columns: { parts: Part[] }[] }
-  | { kind: "group"; id: string; label?: string; parts: Part[] };
+  | { kind: "group"; id: string; label?: string; parts: Part[] }
+  | { kind: "piece"; id: string; plugin: string; name: string; settings?: Record<string, PieceSetting> };
 
 export type PartKindName = Part["kind"];
 
@@ -796,8 +862,11 @@ export interface ScheduledChange {
 
 export interface ScheduledProps {
   items: ScheduledChange[];
+  /** The zone the times are shown in: UTC until one is chosen. */
   time_zone: string;
   can_administer: boolean;
+  /** Where the site's zone is set, for whoever may open the site settings. */
+  settings_url: string | null;
 }
 
 /** `Site/Preview`: an unsaved working copy shown as the public page would show it. */
@@ -1024,8 +1093,73 @@ export interface AuditIndexProps {
   chain: AuditChain;
 }
 
+/** A role a plugin gave an account until a moment. */
+export interface LentRole {
+  user_id: string;
+  role: string;
+  /** `plugin:<id>`. */
+  given_by: string;
+  ends_at: string;
+}
+
+/** What plugins keep about one person. */
+export interface PersonalData {
+  records: { plugin: string; collection: string; id: string; value: unknown }[];
+  messages: { plugin: string; id: string; state: JobState; subject: string; text: string | null }[];
+  jobs: { plugin: string; id: string; state: JobState; name: string; payload: unknown }[];
+  /** Sent by the person (`held`: in no library yet), or made for them alone. */
+  files: { plugin: string; id: string; name: string; bytes: number; place: "held" | "library" }[];
+  /** Private files they may download. */
+  grants: { plugin: string; id: string; file: string; downloads: number; until: string }[];
+  /** That they sent a form within the day. */
+  submissions: { plugin: string; id: string; sent_at: string }[];
+  /** Of key/value stores; `key` where the host found it because the plugin did not answer. */
+  values: { plugin: string; key: string | null; value: unknown }[];
+  /** Their entry in the list of addresses that get no mail, which an erasure keeps. */
+  no_mail: { reason: "bounce" | "complaint" | "manual"; since: string } | null;
+  /** Their address as one the site's mail may be from. */
+  sender: MailSender | null;
+  unreached: PersonalUnreached[];
+}
+
+/** Where a plugin may keep more than was found or erased. */
+export interface PersonalUnreached {
+  plugin: string;
+  why: "cannot_say" | "not_running" | "failed" | "unfinished" | "more_left" | "values_name_them" | "mail_names_them" | "records_name_them";
+  /** With `records_name_them`. */
+  collection: string | null;
+}
+
+/** An erasure that left something, or cannot say. */
+export interface PersonalErased {
+  records: number;
+  messages: number;
+  jobs: number;
+  files: number;
+  grants: number;
+  submissions: number;
+  values: number;
+  /** Messages and jobs that were running: erase again to delete them. */
+  running: number;
+  no_mail_kept: boolean;
+  /** What plugins had to leave and what to do about it, in their own words: plain text. */
+  left: { plugin: string; text: string }[];
+  unreached: PersonalUnreached[];
+  /** The site's mail could be from the address, and no more can. */
+  sender: boolean;
+}
+
+export interface PersonalDataProps {
+  /** The address looked for; empty before. */
+  email: string;
+  /** `null` before an address was looked for. */
+  found: PersonalData | null;
+  /** `null` unless the answer to an erasure that is not complete. */
+  erased: PersonalErased | null;
+}
+
 export interface PeopleFormProps {
-  user: (Pick<UserSummary, "id" | "username" | "email" | "status" | "roles"> & { two_step_enrolled: boolean }) | null;
+  user: (Pick<UserSummary, "id" | "username" | "email" | "status" | "roles"> & { two_step_enrolled: boolean; lent_roles: LentRole[] }) | null;
   roles: RoleOption[];
   /** The visitor may remove another account's authenticator (`user.two_step.reset`, or an administrator). */
   can_reset_two_step: boolean;
@@ -1051,8 +1185,53 @@ export interface RoleFormProps {
   can_set_admin: boolean;
 }
 
+/** An account of the site at another service (`[[connections]]`); its tokens are never shown. */
+export interface PluginConnection {
+  name: string;
+  title: string;
+  state: "none" | "connected" | "ended";
+  hosts: string[];
+  /** What to register with the provider as the redirect address. */
+  answers_at: string;
+}
+
+/** Why a plugin waits for somebody. `text`: the server's sentence (`held`), a version
+ * (`update`) or the title of a setting (`setting`). */
+export interface PluginNeed {
+  kind: "held" | "review" | "update" | "setting" | "suspended" | "modified" | "not_running";
+  text: string | null;
+}
+
+/** A plugin in the list: what one line shows. Everything else is `Admin/Plugins/Show`. */
+export interface PluginRow {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  status: PluginStatus;
+  trust: PluginTrust;
+  /** Its own first page, while it runs. */
+  home: PluginRoute | null;
+  /** Empty for a plugin that needs nothing. Those that need something come first. */
+  needs: PluginNeed[];
+  /** The address of its emblem, where it has one. */
+  picture?: string | null;
+}
+
+/** `GET /admin/plugins/{id}`; `?review` opens the question before enabling, or its update's. */
+export interface PluginShowProps {
+  plugin: PluginInfo;
+  connections?: PluginConnection[];
+  text_formats?: TextFormatChoice[];
+  /** The format of what it writes itself (`null`: the default); absent when it writes none. */
+  chosen_format?: string | null;
+}
+
 export interface PluginsIndexProps {
-  plugins: PluginInfo[];
+  plugins: PluginRow[];
+  /** The plugins whose files are not what was installed: told after the page, for it takes
+   * reading them all. */
+  modified?: string[];
   allow_unsigned: boolean;
   /** Largest package the upload accepts, in bytes. */
   max_upload_bytes: number;
@@ -1062,6 +1241,14 @@ export interface PluginsIndexProps {
   ledger_authenticated: boolean;
   /** A configured ledger key was not adopted at start (entries beyond the exported head) and waits for `corlith plugin ledger-adopt`; plugins are held meanwhile. */
   ledger_adoption_pending: boolean;
+  /** New versions of the installed plugins. */
+  plugin_news?: PluginNews | null;
+  /** The ledger's key is lost (`missing`), or has to be set by hand (`unset`). */
+  ledger_key?: LedgerKeyState;
+  /** There is a catalogue to browse. */
+  browse?: boolean;
+  /** The ledger was tampered with, or the key it is signed with is gone: what is wrong. */
+  ledger_problem?: string | null;
 }
 
 export interface PluginPageProps {
@@ -1072,6 +1259,8 @@ export interface PluginPageProps {
 export interface ConfigProps {
   /** The site settings (not `site`: that shared prop belongs to the kernel). */
   site_settings: { name: string; front_page_subtype: string; visitor_account_links: boolean };
+  /** The site's time zone (`null` until one is chosen); absent for whoever may not set it. */
+  time_zone?: { chosen: string | null } | null;
   export_available: boolean;
   /** Set after an archive was uploaded for preview. */
   import_preview: ImportPreview | null;
@@ -1106,6 +1295,8 @@ export interface SiteEntityProps {
   media: Record<string, FileView>;
   /** The item in its `full` presentation. */
   display: RenderTree;
+  /** Whether its type, author and date stand under the title (the presentation's choice; shown when absent). */
+  byline?: boolean;
   /** Rendered formatted text of the tree, by `markup` node key. */
   markup: Record<string, SafeHtml>;
   /** Item id → address, for the items the tree links to. */
@@ -1217,6 +1408,17 @@ export interface MailSuppression {
   created_at: string;
 }
 
+/** An address packages may send from beside the site's own, once its reader confirmed it. */
+export interface MailSender {
+  address: string;
+  added_at: string;
+  confirmed_at: string | null;
+}
+
+export interface MailSenderPayload {
+  sender: string;
+}
+
 export interface MailIndexProps {
   transport: {
     kind: "smtp" | "log" | "custom";
@@ -1229,6 +1431,7 @@ export interface MailIndexProps {
   };
   accounts: { registration: boolean; password_reset: boolean };
   queue: { queue: string; pending: number; running: number; dead: number };
+  senders: MailSender[];
   suppressions: MailSuppression[];
   paging: { offset: number; page_size: number; more: boolean };
 }
@@ -1409,8 +1612,10 @@ export interface ScheduleRow {
   /** `null` until a scheduler has seen the schedule. */
   next_at: string | null;
   last_fired_at: string | null;
-  /** This server has it registered. */
+  /** This server has it registered; a plugin's: the plugin runs and may have jobs. */
   registered: boolean;
+  /** The plugin whose schedule it is; `null` for the site's own. */
+  package: string | null;
 }
 
 export interface JobsIndexProps {
@@ -1589,7 +1794,27 @@ export interface PageMetadata {
   /** Plain text; empty: no tag. */
   description: string;
   noindex: boolean;
-  og: { title: string; description: string; type: "website" | "article"; url: string; site_name: string };
+  /** Set by a plugin, as are the fields below (`page:head`). */
+  nofollow?: boolean;
+  /** Further limits for search engines. */
+  robots?: ("noarchive" | "nosnippet" | "noimageindex" | "notranslate")[];
+  /** What a link to the page looks like where it is shared. */
+  social_card?: { card: "summary" | "summary_large_image"; image?: string; creator?: string };
+  /** The pages before and after it in a series. */
+  previous?: string;
+  next?: string;
+  og: { title: string; description: string; type: "website" | "article"; url: string; site_name: string; image?: string };
+  /** Tokens that prove to a search engine whose site this is. */
+  verification?: { name: string; content: string }[];
+  /** Structured data (JSON): the server writes it into the document's head, no component does. */
+  json_ld?: string[];
+}
+
+/** What a plugin's piece says: lines (interface 0.2) or a document. */
+export interface PluginPieceContent {
+  plugin: string;
+  items?: { text: string; href: string | null }[];
+  document?: UiDocument;
 }
 
 /** Public-page layout data (absent on the `Error` page). */
@@ -1605,6 +1830,15 @@ export interface Layout {
   meta: PageMetadata;
   /** The pieces placed in each zone for this page and visitor; a zone not named shows its default. */
   zones?: Partial<Record<ZoneName, Piece[]>>;
+  /** Plugins' pieces inside the page's content, by the key of their part. */
+  parts?: Record<string, PluginPieceContent>;
+}
+
+/** `Site/Plugin`: a plugin's page in the site's theme. */
+export interface SitePluginProps {
+  plugin: { id: string; name: string };
+  document: UiDocument;
+  layout: Layout;
 }
 
 export interface ContentPathState {
@@ -1817,6 +2051,8 @@ export interface MediaIndexProps {
   upload: UploadRules;
   /** The user administers media: every file is listed, not only their own. */
   all_files: boolean;
+  /** The site makes no smaller copies of pictures; the lines of the settings file that would. */
+  suggested_renditions: string | null;
 }
 
 /**
@@ -1912,7 +2148,9 @@ export type ShownPart =
   | { part: "embed"; node: Extract<RenderNode, { kind: "item" }> }
   | { part: "columns"; columns: ShownPart[][] }
   | { part: "group"; label?: string; parts: ShownPart[] }
-  | { part: "table"; header: boolean; rows: Run[][][] };
+  | { part: "table"; header: boolean; rows: Run[][][] }
+  /** A plugin's piece; what it says is `layout.parts[key]`. */
+  | { part: "piece"; key: string };
 
 export interface RenderField {
   kind: "field";
@@ -2017,7 +2255,7 @@ export interface DisplayIndexProps {
 /** `Admin/Display/Presentation`: one presentation with every field placed. */
 export interface DisplayPresentationProps {
   subtype: Subtype;
-  document: { name: string; label: string; components: PresentationComponent[]; hidden: string[]; sections: DisplaySection[] };
+  document: { name: string; label: string; components: PresentationComponent[]; hidden: string[]; sections: DisplaySection[]; byline: boolean };
   customised: boolean;
   /** `full` and `summary` always exist: they are reset, never deleted. */
   built_in: boolean;
@@ -2041,6 +2279,8 @@ export interface PresentationPayload {
   components: PresentationComponent[];
   hidden: string[];
   sections: DisplaySection[];
+  /** Shown when absent. */
+  byline?: boolean;
 }
 
 export interface EntryFormPayload {
@@ -2415,7 +2655,7 @@ export type Piece =
   | { kind: "terms"; id: string; title: string | null; terms: { id: string; title: string; href: string }[] }
   | ListingPiece
   | SearchPiece
-  | { kind: "plugin"; id: string; title: string | null; items: { text: string; href: string | null }[] };
+  | ({ kind: "plugin"; id: string; title: string | null } & PluginPieceContent);
 
 /** The site search form in a zone: it sends visitors to the search page (`action`). */
 export interface SearchPiece {
@@ -2516,7 +2756,7 @@ export type PieceSpec =
   | { kind: "terms"; set: string; limit: number }
   | { kind: "listing"; listing: string; limit: number }
   | { kind: "search" }
-  | { kind: "plugin"; plugin: string; name: string };
+  | { kind: "plugin"; plugin: string; name: string; settings?: Record<string, PieceSetting> };
 
 export type PieceKind = PieceSpec["kind"];
 
@@ -2557,7 +2797,7 @@ export interface PlacementsIndexProps {
   roles: NamedChoice[];
   /** The site's languages (`name`: the code), for the language condition. */
   languages: NamedChoice[];
-  plugin_pieces: string[];
+  plugin_pieces: PluginPieceChoice[];
   /** The listings a listing piece may show. */
   listings: NamedChoice[];
   page_kinds: PageKind[];
@@ -2771,4 +3011,49 @@ export interface SiteCardProps extends RenderContext {
   card: { id: string; title: string; fields: Record<string, unknown> };
   display: RenderTree;
   layout?: Layout;
+}
+
+/** The value of one setting of a plugin's piece. */
+export type PieceSetting = string | number | boolean | string[];
+
+/** How a piece's setting is declared (`ConfigField` of the manifest). */
+export interface PieceSettingField {
+  type: "string" | "integer" | "number" | "boolean" | "secret" | "choice" | "text" | "list" | "look";
+  title: string;
+  description: string;
+  required?: boolean;
+  default?: PieceSetting | null;
+  options?: string[];
+}
+
+/** A piece an enabled plugin offers: declared (`[[pieces]]`), or one it names itself (`name` null). */
+export interface PluginPieceChoice {
+  plugin: string;
+  plugin_name: string;
+  name: string | null;
+  title: string;
+  description: string;
+  settings: Record<string, PieceSettingField>;
+}
+
+export interface PluginAddresses {
+  id: string;
+  name: string;
+  pages: {
+    /** The path of the route, which names the page when its address is saved. */
+    route: string;
+    /** Where it is reached whatever is chosen. */
+    own: string;
+    /** Empty when the plugin proposes none. */
+    proposed: string;
+    /** Chosen, else proposed; empty: at its own address only. */
+    address: string;
+    /** `false` with an address: another page has it. */
+    in_use: boolean;
+  }[];
+}
+
+/** `Admin/Paths/Plugins`; `PUT /admin/paths/plugins/{id}` with `{ addresses }` by route. */
+export interface PathsPluginsProps {
+  plugins: PluginAddresses[];
 }

@@ -32,6 +32,8 @@ pub struct Presented {
     pub entity: Entity,
     pub tree: RenderTree,
     pub media: PageMedia,
+    /// Whether the item's own page says its type, author and date ([`corlith_display::Presentation`]).
+    pub byline: bool,
 }
 
 /// `entity` (as the `load` hooks left it) in presentation `name` for `principal`.
@@ -109,16 +111,21 @@ async fn present_with(
         .await?;
     let mut shown = entity.clone();
     shown.fields.retain(|field, _| visible.contains(field));
-    let tree = match through {
+    let (tree, byline) = match through {
         Through::Named(name) => {
-            ctx.display
+            let byline = ctx.display.presentation(subtype, name).await?.byline;
+            let tree = ctx
+                .display
                 .render(ctx, principal, &shown, subtype, name, &visible)
-                .await?
+                .await?;
+            (tree, byline)
         }
         Through::Given(presentation) => {
-            ctx.display
+            let tree = ctx
+                .display
                 .render_presentation(ctx, principal, &shown, subtype, presentation, &visible)
-                .await?
+                .await?;
+            (tree, presentation.byline)
         }
     };
     // Only what the tree shows goes into the page.
@@ -133,6 +140,7 @@ async fn present_with(
         entity: shown,
         tree,
         media,
+        byline,
     })
 }
 

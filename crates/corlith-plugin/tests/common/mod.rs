@@ -73,7 +73,7 @@ pub fn with_version(manifest: &str, version: &str) -> String {
 /// id (hello's hook only touches its own key/value namespace), with dependencies.
 pub fn minimal(id: &str, version: &str, dependencies: &[(&str, &str)]) -> String {
     let mut manifest = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [\"log\", \"kv\"]\n"
     );
     if !dependencies.is_empty() {

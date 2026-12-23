@@ -1,0 +1,223 @@
+# What a plugin may show to visitors: pages at an address of the site, a form anyone can send, a
+# piece for a zone or inside content, a calendar, a feed, a webhook and what search engines read.
+# It also misbehaves on request (`bad/{how}`), for the host's tests.
+id = "fairs"
+name = "Events"
+version = "0.1.0"
+description = "A programme of events that visitors book."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = ["log", "kv", "records", "uploads", "page:head", "page:pieces", "redirect:pay.example.com",
+  "visitor:read", "visitor:returning"]
+
+[optional_dependencies]
+stalls = "*"
+
+[[slots]]
+package = "stalls"
+piece = "next"
+
+[records.sales]
+not_personal = "What was sold last, without who bought it."
+
+[[hooks]]
+name = "fairs.piece"
+
+[[hooks]]
+name = "page.head"
+
+[[routes]]
+method = "GET"
+path = ""
+audience = "public"
+mount = "/events"
+
+[[routes]]
+method = "GET"
+path = "event/{slug}"
+audience = "public"
+mount = "/events/{slug}"
+
+[[routes]]
+method = "POST"
+path = "book"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "cancel"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "pay"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "showcase"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "larger"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "looks"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "inputs"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "message"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "message"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "desk"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "desk/{what}"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "office"
+permission = "plugin.fairs.manage"
+
+[[routes]]
+method = "POST"
+path = "office/{what}"
+permission = "plugin.fairs.manage"
+
+[[routes]]
+method = "GET"
+path = "seats"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "stock"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "move"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "find"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "calendar"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "feed"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "bad/{how}"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "paid"
+audience = "public"
+webhook = true
+signature_headers = ["x-pay-signature"]
+
+[[routes]]
+method = "GET"
+path = "apply"
+audience = "public"
+
+[[routes]]
+method = "POST"
+path = "apply"
+audience = "public"
+challenge = true
+
+[[routes]]
+method = "POST"
+path = "withdraw"
+audience = "public"
+challenge = true
+
+[[routes]]
+method = "GET"
+path = "plans/{id}"
+permission = "plugin.fairs.manage"
+
+[[routes]]
+method = "GET"
+path = "bookings"
+permission = "plugin.fairs.manage"
+
+[[permissions]]
+id = "plugin.fairs.manage"
+title = "See the bookings"
+
+[[pieces]]
+name = "next"
+title = "Next events"
+description = "The events that come next, with a link to each."
+cache = "page"
+
+[pieces.settings.count]
+type = "integer"
+title = "How many"
+default = 2
+
+[[pieces]]
+name = "apply"
+title = "Apply for a stall"
+description = "The form for a stall, with the plan as a file."
+cache = "page"
+
+[[pieces]]
+name = "place"
+title = "Keep a place"
+description = "A form, drawn as you choose."
+cache = "page"
+
+[pieces.settings.look]
+type = "look"
+title = "Look"
+
+[[pieces]]
+name = "here"
+title = "What this page is"
+description = "What a piece hears of its page."
+cache = "page"
+
+[[pieces]]
+name = "again"
+title = "Been here"
+description = "Whether the visitor wrote to the fair before."
+cache = "none"
+
+[[pieces]]
+name = "clock"
+title = "Asked anew"
+description = "How often it was asked for: never kept."
+cache = "none"

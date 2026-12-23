@@ -1,6 +1,6 @@
 //! Header and cookie names used by this crate, defined once.
 
-use axum::http::HeaderName;
+use axum::http::{HeaderMap, HeaderName, Method};
 
 /// Marks an Inertia request and an Inertia JSON response.
 pub const X_INERTIA: HeaderName = HeaderName::from_static("x-inertia");
@@ -28,6 +28,11 @@ pub const X_INERTIA_INFINITE_SCROLL_MERGE_INTENT: HeaderName =
     HeaderName::from_static("x-inertia-infinite-scroll-merge-intent");
 /// Name of the error bag validation errors are nested under.
 pub const X_INERTIA_ERROR_BAG: HeaderName = HeaderName::from_static("x-inertia-error-bag");
+/// The site's own frontend asks for part of a page that is open (a region of a plugin's
+/// document), not for a page: `refresh` when the region does so by itself, `answer` when somebody
+/// used a form or button. Anyone can send it, so it may only ever take something away from a
+/// request.
+pub const X_CORLITH_REGION: HeaderName = HeaderName::from_static("x-corlith-region");
 /// The CSRF token echoed by the client on unsafe requests.
 pub const X_XSRF_TOKEN: HeaderName = HeaderName::from_static("x-xsrf-token");
 /// Where a request comes from, as the browser says it (`same-origin`, `cross-site`, …).
@@ -41,3 +46,12 @@ pub const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 pub const XSRF_COOKIE: &str = "XSRF-TOKEN";
 /// The session cookie.
 pub const SESSION_COOKIE: &str = "corlith_session";
+
+/// Whether a region asks for itself again: nobody did anything, so the answer renews no session,
+/// takes nothing out of it that waits for the next page, and starts none.
+pub fn is_refresh(method: &Method, headers: &HeaderMap) -> bool {
+    method == Method::GET
+        && headers
+            .get(X_CORLITH_REGION)
+            .is_some_and(|why| why == "refresh")
+}

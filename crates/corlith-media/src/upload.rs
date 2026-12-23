@@ -299,6 +299,126 @@ impl MediaService {
         self.image_work.run(requester, deadline, job).await
     }
 
+    /// The backend private files go to, for bytes held outside the library.
+    pub fn private_storage(&self) -> Result<(&str, &Arc<dyn Storage>)> {
+        let name = self.private_backend.as_str();
+        Ok((name, self.storages.get(name)?))
+    }
+
+    /// Decide what `bytes` are without storing them in the library: the type sniffed from them,
+    /// which the extension of `name` must fit (office documents are archives), nothing
+    /// dangerous, and every scanner content. Returns the MIME type and the file as it may be
+    /// kept: a picture is held to the limits of `policy` and loses its metadata as one of the
+    /// library does ([`Self::settle_picture`]).
+    pub async fn examine(
+        &self,
+        requester: Requester,
+        name: &str,
+        bytes: Vec<u8>,
+        policy: &UploadPolicy,
+    ) -> Result<(&'static str, Vec<u8>)> {
+        const OFFICE: &[&str] = &["docx", "xlsx", "pptx", "odt", "ods", "odp"];
+        let extension = filename::extension(name)
+            .ok_or_else(|| invalid(msg!("media-upload-extension-missing")))?;
+        if bytes.is_empty() {
+            return Err(invalid(msg!("media-upload-empty")));
+        }
+        let file_type = match sniff::sniff(&bytes[..bytes.len().min(SNIFF_BYTES)]) {
+            Sniffed::Known(file_type) => file_type,
+            Sniffed::Dangerous(what) => return Err(invalid(sniff::refusal(what))),
+            Sniffed::Unknown => return Err(invalid(msg!("media-upload-type-unknown"))),
+        };
+        let fits = file_type.extensions.contains(&extension.as_str())
+            || (file_type.mime == "application/zip" && OFFICE.contains(&extension.as_str()));
+        if !fits {
+            return Err(invalid(msg!(
+                "media-upload-extension-mismatch",
+                extension = extension.as_str(),
+                mime = file_type.mime
+            )));
+        }
+        if file_type.mime == "image/svg+xml" {
+            if bytes.len() > svg::MAX_SVG_BYTES {
+                return Err(invalid(msg!("media-upload-svg-too-large")));
+            }
+            if let Some(problem) = svg::problem(&bytes) {
+                return Err(invalid(svg::refusal(problem)));
+            }
+        }
+        let staging = tempfile::Builder::new()
+            .prefix("corlith-upload-")
+            .tempdir_in(&self.temp_dir)
+            .map_err(io)?;
+        let path = staging.path().join("upload");
+        tokio::fs::write(&path, &bytes).await.map_err(io)?;
+        let display = filename::sanitize(name);
+        let subject = ScanSubject {
+            path: &path,
+            mime: file_type.mime,
+            size: bytes.len() as u64,
+            sha256: &hex::encode(Sha256::digest(&bytes)),
+            filename: &display,
+        };
+        scan::run(self.scanner.as_deref(), self.hooks.as_deref(), &subject).await?;
+        let Some(format) = RasterFormat::from_mime(file_type.mime).filter(|_| file_type.raster)
+        else {
+            return Ok((file_type.mime, bytes));
+        };
+        let output = staging.path().join("normalized");
+        let (_, rewritten) = self
+            .settle_picture(requester, &path, &output, format, policy)
+            .await?;
+        if rewritten {
+            let bytes = tokio::fs::read(&output).await.map_err(io)?;
+            return Ok((file_type.mime, bytes));
+        }
+        Ok((file_type.mime, bytes))
+    }
+
+    /// Hold the picture at `received` to the limits of `policy` and, if its metadata (the place
+    /// it was taken at) or its animation is not to be kept, write it to `output` without them.
+    /// Returns its size and whether it was written.
+    async fn settle_picture(
+        &self,
+        requester: Requester,
+        received: &Path,
+        output: &Path,
+        format: RasterFormat,
+        policy: &UploadPolicy,
+    ) -> Result<((u32, u32), bool)> {
+        let limits = policy.image;
+        let input = received.to_owned();
+        let info = self
+            .image_job(requester, &limits, move || {
+                image::inspect(&input, format, &limits)
+            })
+            .await?;
+        if policy.max_width.is_some_and(|max| info.width > max)
+            || policy.max_height.is_some_and(|max| info.height > max)
+        {
+            return Err(invalid(msg!(
+                "media-upload-too-large-pixels",
+                width = info.width,
+                height = info.height,
+                max_width = limit(policy.max_width),
+                max_height = limit(policy.max_height)
+            )));
+        }
+        // An animation that is not to be kept is flattened even when metadata may stay:
+        // keeping its bytes would keep every frame.
+        let flatten = info.animated && limits.animation != Animation::Keep;
+        if !policy.strip_metadata && !flatten {
+            return Ok(((info.width, info.height), false));
+        }
+        let (input, target) = (received.to_owned(), output.to_owned());
+        let info = self
+            .image_job(requester, &limits, move || {
+                image::normalize(&input, &target, format, &limits)
+            })
+            .await?;
+        Ok(((info.width, info.height), true))
+    }
+
     /// Validate and store an upload. See the [module docs](self) for the order of checks.
     pub async fn upload(
         &self,
@@ -377,37 +497,12 @@ impl MediaService {
         let (mut stored, mut size, mut sha256) = (received.clone(), size, sha256);
         let mut dimensions = None;
         if let Some(format) = RasterFormat::from_mime(file_type.mime).filter(|_| file_type.raster) {
-            let limits = policy.image;
-            let input = received.clone();
-            let info = self
-                .image_job(requester, &limits, move || {
-                    image::inspect(&input, format, &limits)
-                })
+            let output = staging.path().join("normalized");
+            let (settled, rewritten) = self
+                .settle_picture(requester, &received, &output, format, policy)
                 .await?;
-            if policy.max_width.is_some_and(|max| info.width > max)
-                || policy.max_height.is_some_and(|max| info.height > max)
-            {
-                return Err(invalid(msg!(
-                    "media-upload-too-large-pixels",
-                    width = info.width,
-                    height = info.height,
-                    max_width = limit(policy.max_width),
-                    max_height = limit(policy.max_height)
-                )));
-            }
-            dimensions = Some((info.width, info.height));
-            // An animation that is not to be kept is flattened even when metadata may stay:
-            // keeping its bytes would keep every frame.
-            let flatten = info.animated && limits.animation != Animation::Keep;
-            if policy.strip_metadata || flatten {
-                let output = staging.path().join("normalized");
-                let (input, target) = (received.clone(), output.clone());
-                let info = self
-                    .image_job(requester, &limits, move || {
-                        image::normalize(&input, &target, format, &limits)
-                    })
-                    .await?;
-                dimensions = Some((info.width, info.height));
+            dimensions = Some(settled);
+            if rewritten {
                 (size, sha256) = hash_file(&output).await?;
                 stored = output;
             }

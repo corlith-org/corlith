@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use corlith_auth::{ANONYMOUS_ROLE, AUTHENTICATED_ROLE};
 use corlith_core::{Error, Identifier, Permission, Result};
 use corlith_db::schema::{Check, Column, Index, Migration, Sql, Step, Table, Type};
+use corlith_display::{LabelPlacement, Presentation, Registry};
 use corlith_entity::{FieldDefinition, Subtype};
 
 use crate::access::view_permission;
@@ -431,6 +432,20 @@ fn default_subtypes() -> Result<Vec<Subtype>> {
     ])
 }
 
+/// How a new site shows an item of `subtype` on its own page: the main text without a label,
+/// and type, author and date only of an article (nobody wants them on a contact page).
+fn first_presentation(subtype: &Subtype, registry: &Registry) -> Result<Presentation> {
+    let mut page = Presentation::default_for(subtype, &name(corlith_display::FULL)?, registry);
+    page.components = page.effective(subtype, registry);
+    for component in &mut page.components {
+        if component.field.as_str() == "body" {
+            component.label = LabelPlacement::None;
+        }
+    }
+    page.byline = subtype.name.as_str() == "article";
+    Ok(page)
+}
+
 #[async_trait]
 impl Module for SystemModule {
     fn name(&self) -> &'static str {
@@ -503,12 +518,14 @@ impl Module for SystemModule {
 
     async fn install(&self, ctx: &AppContext) -> Result<()> {
         for subtype in default_subtypes()? {
-            match ctx
-                .entity_access
-                .create_subtype(&crate::governance::Actor::system(), subtype)
-                .await
-            {
-                Ok(_) | Err(Error::Conflict(_)) => {}
+            let system = crate::governance::Actor::system();
+            match ctx.entity_access.create_subtype(&system, subtype).await {
+                // Only with the type itself: a site that has it keeps how it is shown.
+                Ok(created) => {
+                    let page = first_presentation(&created, ctx.display.registry())?;
+                    crate::display::save_presentation(ctx, &system, page).await?;
+                }
+                Err(Error::Conflict(_)) => {}
                 Err(error) => return Err(error),
             }
         }

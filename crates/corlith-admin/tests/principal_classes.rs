@@ -22,8 +22,8 @@ use corlith_plugin::{
 };
 use serde_json::Value;
 
-/// The kernel's host, but every `kv_set` takes `cost` of injected time: the spying plugin
-/// records each hook it gets, so each of its calls "takes" that long.
+/// The kernel's host, but every `log` takes `cost` of injected time, charged like the guest's
+/// own: the spying plugin logs each hook it gets, so each of its calls "takes" that long.
 struct ClockedHost {
     inner: Arc<dyn Host>,
     clock: Arc<ManualClock>,
@@ -33,13 +33,13 @@ struct ClockedHost {
 #[async_trait]
 impl Host for ClockedHost {
     async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
+        self.clock.advance(self.cost);
         self.inner.log(plugin, level, message).await;
     }
     async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>> {
         self.inner.kv_get(plugin, key).await
     }
     async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
-        self.clock.advance(self.cost);
         self.inner.kv_set(plugin, key, value).await
     }
     async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
@@ -100,12 +100,12 @@ impl Host for ClockedHost {
     }
 }
 
-const GRANT: [&str; 3] = ["kv", "entity:read:content", "entity:write:content"];
+const GRANT: [&str; 4] = ["log", "kv", "entity:read:content", "entity:write:content"];
 
 /// A restriction plugin (the `hostile` guest's spy) on every load and save of content.
 fn guard_package() -> Vec<u8> {
     let manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n\n[[hooks]]\nname = \"entity.content.load\"\n\n\
          [[hooks]]\nname = \"entity.content.before_save\"\n",
         GRANT.map(|c| format!("\"{c}\"")).join(", ")

@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::capability::HostName;
 use crate::host::{Host, LogLevel, OutboundRequest, OutboundResponse};
+use crate::host_services::HostServices;
 use crate::manifest::{ConfigField, Manifest};
 
 impl ConfigField {
@@ -221,6 +222,10 @@ impl Host for SchemaHost {
             );
         }
         Ok(field.effective(stored))
+    }
+
+    fn services(&self) -> HostServices {
+        self.inner.services()
     }
 
     async fn resolve(&self, host: &HostName) -> Result<Vec<IpAddr>> {

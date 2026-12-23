@@ -9,6 +9,7 @@ pub mod api_tokens;
 mod assistant;
 mod audit;
 mod auth;
+mod browse;
 mod caches;
 mod cards;
 mod config;
@@ -29,12 +30,16 @@ mod menus;
 mod paths;
 mod people;
 pub mod permissions;
+mod personal;
 mod placements;
+mod plugin_addresses;
+mod plugin_parts;
 mod plugins;
 mod presented;
 mod redirects;
 mod roles;
 mod search;
+mod shared_preview;
 mod site;
 mod stages;
 mod structure;
@@ -58,7 +63,7 @@ use crate::permissions::{
     ADMIN_ACCESS, ASSISTANT_USE, AUDIT_VIEW, CACHE_ADMINISTER, CONFIG_ADMINISTER, JOBS_ADMINISTER,
     MAIL_ADMINISTER, PLUGIN_ADMINISTER, ROLE_ADMINISTER, STRUCTURE_ADMINISTER, USER_VIEW,
 };
-pub use crate::plugins::{MULTIPART_OVERHEAD as PLUGIN_MULTIPART_OVERHEAD, json_to_form};
+pub use crate::plugins::MULTIPART_OVERHEAD as PLUGIN_MULTIPART_OVERHEAD;
 
 /// Module and provider name.
 pub const PROVIDER: &str = "admin";
@@ -126,10 +131,24 @@ impl Module for AdminModule {
             )
             .requires(ROLE_ADMINISTER)
             .parent("people"),
+            MenuItem::new(
+                "personal_data",
+                msg!("admin-menu-personal-data"),
+                personal::PAGE,
+            )
+            .requires(crate::permissions::USER_ADMINISTER)
+            .parent("people"),
             MenuItem::new("plugins", msg!("admin-menu-plugins"), "/admin/plugins")
                 .icon("puzzle")
                 .requires(PLUGIN_ADMINISTER)
                 .position(40),
+            MenuItem::new(
+                "browse_plugins",
+                msg!("admin-menu-browse-plugins"),
+                browse::INDEX,
+            )
+            .requires(PLUGIN_ADMINISTER)
+            .parent("plugins"),
             MenuItem::new(
                 "assistant",
                 msg!("admin-menu-assistant"),
@@ -375,6 +394,22 @@ impl Module for AdminModule {
                 editor::preview_new,
             )
             .no_store("/admin/content/{type}/{id}/preview")
+            .post(plugin_parts::PANEL, plugin_parts::panel)
+            .get(plugin_parts::CARD, plugin_parts::card)
+            .post(plugin_parts::COLUMN, plugin_parts::column)
+            .post(plugin_parts::ACTION, plugin_parts::action)
+            .no_store(plugin_parts::CARD)
+            .get(plugin_parts::ACCOUNTS, plugin_parts::accounts)
+            .no_store(plugin_parts::ACCOUNTS)
+            .post(plugin_parts::CONNECTION, plugin_parts::connect)
+            .delete(plugin_parts::CONNECTION, plugin_parts::disconnect)
+            .get(
+                corlith_kernel::plugin_outside::connections::CALLBACK,
+                plugin_parts::connected,
+            )
+            .no_store(corlith_kernel::plugin_outside::connections::CALLBACK)
+            .page(shared_preview::PAGE, shared_preview::page)
+            .get(shared_preview::FILE, shared_preview::file)
             .no_store("/admin/content/{type}/new/{subtype}/preview")
             .put("/admin/content/{type}/{id}/schedule", editor::save_schedule)
             .get(editor::SCHEDULED_URL, editor::scheduled)
@@ -437,6 +472,10 @@ impl Module for AdminModule {
             .get("/admin/people/new", people::create_form)
             .get("/admin/people/permissions", people::permissions)
             .put("/admin/people/permissions", people::save_permissions)
+            .get(personal::PAGE, personal::index)
+            .post("/admin/people/personal-data/export", personal::export)
+            .no_store("/admin/people/personal-data/export")
+            .post("/admin/people/personal-data/erase", personal::erase)
             .get("/admin/people/roles", roles::index)
             .post("/admin/people/roles", roles::create)
             .get("/admin/people/roles/new", roles::create_form)
@@ -465,6 +504,8 @@ impl Module for AdminModule {
             .get("/admin/mail", mail::index)
             .post("/admin/mail/suppress", mail::suppress)
             .post("/admin/mail/unsuppress", mail::unsuppress)
+            .post("/admin/mail/senders", mail::add_sender)
+            .post("/admin/mail/senders/remove", mail::remove_sender)
             .get("/admin/caches", caches::index)
             .post("/admin/caches/clear", caches::clear)
             .get("/admin/text-formats", text_formats::index)
@@ -479,6 +520,8 @@ impl Module for AdminModule {
                 "/admin/paths/patterns/{entity_type}/{subtype}",
                 paths::save_pattern,
             )
+            .get("/admin/paths/plugins", plugin_addresses::index)
+            .put("/admin/paths/plugins/{id}", plugin_addresses::save)
             .get("/admin/paths/settings", paths::settings)
             .put("/admin/paths/settings", paths::save_settings)
             .put("/admin/paths/{id}", paths::update_alias)
@@ -539,6 +582,7 @@ impl Module for AdminModule {
             .get("/admin/plugins", plugins::index)
             .post("/admin/plugins", plugins::install)
             .post("/admin/plugins/keys/revoke", plugins::revoke_key)
+            .get("/admin/plugins/{id}", plugins::show)
             .delete("/admin/plugins/{id}", plugins::uninstall)
             .post("/admin/plugins/{id}/enable", plugins::enable)
             .post("/admin/plugins/{id}/disable", plugins::disable)
@@ -548,6 +592,21 @@ impl Module for AdminModule {
             .post("/admin/plugins/{id}/approve", plugins::approve)
             .post("/admin/plugins/{id}/reject", plugins::reject)
             .put("/admin/plugins/{id}/settings", plugins::save_settings)
+            .put(
+                "/admin/plugins/{id}/text-format",
+                plugin_parts::save_text_format,
+            )
+            .get(browse::INDEX, browse::index)
+            // No plugin's id has a hyphen, so none of these is one's page.
+            .post("/admin/browse-plugins/look-again", browse::look)
+            .post("/admin/browse-plugins/once-a-day", browse::daily)
+            .get(
+                "/admin/browse-plugins/listed-pictures/{digest}",
+                browse::picture,
+            )
+            .get("/admin/browse-plugins/{id}", browse::show)
+            .get("/admin/browse-plugins/{id}/emblem", browse::emblem)
+            .post("/admin/browse-plugins/{id}/install", browse::install)
             .get("/admin/themes", themes::index)
             .put("/admin/themes/site", themes::use_theme)
             .delete("/admin/themes/preview", themes::end_preview)

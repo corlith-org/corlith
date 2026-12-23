@@ -170,7 +170,7 @@ const LEDGER_KEY_HEX: &str = "07070707070707070707070707070707070707070707070707
 
 fn package(key: &SigningKey, id: &str, version: &str) -> Vec<u8> {
     let manifest = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [\"kv\"]\n\n[[hooks]]\nname = \"page.props\"\n"
     );
     let component = example_guest("hostile").unwrap_or_else(|error| panic!("{error}"));

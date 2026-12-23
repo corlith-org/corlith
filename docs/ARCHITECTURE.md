@@ -200,13 +200,18 @@ is built from modules. They implement `corlith_kernel::Module`.
   component and its decompressed code have been checked; after loading, the loaded code
   must equal the checked code. Anything else fails closed: it is recompiled, never run.
   Entries are keyed by wasmtime version and engine configuration, so upgrades miss.
-- **Interface:** `wit/plugin.wit` (`corlith:plugin@0.2.0`). Payloads are JSON strings so
+- **Interface:** `wit/plugin.wit` (`corlith:plugin@0.3.0`): the interface `host`, and beside it
+  `packages`, `content`, `visitors` and `outside`. Payloads are JSON strings so
   the contract matches the hook bus exactly. Guests are built for `wasm32-wasip2` with
   `wit-bindgen` (the SDK in `sdk/` ships its own copy of the file and is publishable on its
   own); any language with component-model support can target the same world. The host runs
-  the current and the previous interface version side by side; what counts as a breaking
+  the current interface version and the ones before it side by side; what counts as a breaking
   change and how long an old version keeps working is in
   [`docs/plugins/interface-stability.md`](plugins/interface-stability.md).
+- **Secret settings:** a setting of type `secret` is sealed (AES-256-GCM, a site key of its own)
+  before it is stored and bound to its document's name, so neither a database copy, an export nor
+  another setting yields it; pages show a placeholder, imports refuse one in the clear. Tested by
+  `crates/corlith-kernel/tests/plugin_interface_0_3.rs`.
 - **UI:** plugins do not ship JavaScript into the admin. A plugin route returns a declarative
   UI document (headings, text, tables, forms) rendered by one generic frontend page.
 - **Publisher pins and revocations** live in the kernel's insert-only `plugin_ledger` table,
@@ -670,13 +675,21 @@ REST layer for the UI.
   check. No route is exempt, and a request without a session has no token to match, so it is
   refused. The site's own client sends a request refused with the code `csrf` once more, with
   the token the refusal set (`frontend/src/lib/csrf.ts`), so what was typed is not lost.
-- **Cookies** (*written, awaiting independent verification*). The site sets two:
+- **Cookies** (*written, awaiting independent verification*). For itself the site sets two:
   `corlith_session` (the session's id; `HttpOnly`) and `XSRF-TOKEN` (that session's CSRF token;
   readable by scripts). Both are `Path=/; SameSite=Lax`, for the host name alone (no `Domain`),
   `Secure` when the configured base URL is https, with a `Max-Age` of two hours: closing the
   browser does not end them. They are a pair, made one in `corlith_http::csrf::with_sessions` around the session
   layer of the pages and of the web API: an answer that sets one sets the other, for the same
   time.
+
+  Packages add none of their own; for them the site sets two more, each sealed, `HttpOnly` and
+  otherwise like these, and only on the answer to a request that changes something:
+  `corlith-guest-<package>` (a random id of a visitor without an account, 30 days; removed when
+  they sign in) and `corlith-seen-<package>` (what this browser took part in, at most 365 days).
+  An answer that sets one is `private, no-store` (`corlith_kernel::plugin_visitors`). Erasing a
+  person's data (`corlith_kernel::plugin_personal`) ends their guest ids, so a cookie that is
+  left counts no more.
 
   **Set.** A visitor who has no session gets both from exactly these answers:
   - a page that may hold a form that posts: every page rendered with `Inertia::render`, except
@@ -743,8 +756,9 @@ REST layer for the UI.
   the visitor is, by any answer that changes what the session holds, and by any page-side answer
   to a browser whose `XSRF-TOKEN` is missing or another. Not by an answer with a server error,
   which also saves nothing (a waiting message goes on waiting), by the refusal of another site's
-  request, by one given before the session is read (below), or by one whose session has ended
-  meanwhile. Files, feeds, JSON and plain redirects otherwise renew nothing. A session ends two
+  request, by one given before the session is read (below), by one whose session has ended
+  meanwhile, or by a region of a plugin's page that asks for itself again
+  (`X-Corlith-Region: refresh`): a page left open keeps nobody signed in. Files, feeds, JSON and plain redirects otherwise renew nothing. A session ends two
   hours after its last renewal.
 
   **Removed.** By an answer that reads the session, when the session cookie names no live session
@@ -1873,7 +1887,7 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   structs that refuse unknown keys and check ranges and plain text: no template, markup, class,
   style or URL comes from configuration. Compiled-in modules may register more; a presenter
   yields only render tree nodes and an input names one of the frontend's fixed controls.
-  Plugins contribute none (see the open items).
+  What plugins contribute is one kind, `piece` (`[[pieces]]`), drawn with the page like a zone's.
 - **Field access**: `entity.view_fields`, `entity.<type>.view_fields`,
   `entity.<type>.<subtype>.view_fields` — *collect*, hide wins: payload `{entity_type, subtype, id,
   entity (as stored), original (for a translation, the item it is a version of, as stored;
@@ -2441,8 +2455,7 @@ a plugin, which would drop its restrictions without review). A theme upgrade tha
 something the installed version did not have — a stylesheet, a font, a zone, an option
 (`ThemeSpec::added_since`) — waits for review like a plugin upgrade that declares a new hook;
 changed contents of files it already had pass the same checks at every compile. Installed themes
-do not count as installed plugins for the page cache's plugin rule (they run nothing), but do
-for the publisher-ledger rule at start.
+count as installed plugins for the publisher-ledger rule at start.
 
 ### What a theme's files may be
 
@@ -2592,7 +2605,8 @@ pages included (fourteenth review E5). They reach a page in its `layout`
 prop (`layout.zones`), and on sign-in and error pages in the `theme` shared prop
 (`theme.pieces`, for which the HTTP layer tells the shared props the page's component:
 `SharedProps::shared_for`); both are built per response, so pieces never enter the page cache.
-For visitors whose pages are cached (not signed in, no plugin installed) the resolved pieces
+For visitors whose pages are cached (not signed in, and no plugin subscribes to a hook that decides
+what they see) the resolved pieces, except those of plugins, which are filled in afterwards,
 are cached in the `paths` bin keyed by the shared change counter, the page and its language,
 tagged with the placements document, for at most an hour, and never when a content piece shows
 a private file nor for error pages (which answer any address); everyone else's are resolved per
@@ -2605,6 +2619,8 @@ language } }` — never the viewer. The reply must be exactly `{ "items": [{ "te
 addresses that are paths of this site or `https://` URLs (`check_plugin_reply`); anything else
 leaves the piece out (logged). The frontend renders the items as text and links (a path through
 Inertia, an `https` URL with `rel="noopener noreferrer nofollow"`).
+Since interface 0.3 the reply may be a UI document instead (`plugin_public::pieces`), in a zone or as
+a `piece` part of content, checked and prepared like a plugin's page (`plugin_public::documents`).
 
 ### Rendering and accessibility
 

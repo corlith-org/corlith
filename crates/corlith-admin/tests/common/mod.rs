@@ -163,7 +163,10 @@ pub fn assert_shared_props_own(page: &Page, component: &str) {
     type Shape = fn(&serde_json::Value) -> bool;
     let shapes: [(&str, Shape); 5] = [
         ("site", |site| {
-            keys(site) == BTreeSet::from(["name".to_owned()])
+            // `time_zone` only where the site has chosen one.
+            let mut own = keys(site);
+            own.remove("time_zone");
+            own == BTreeSet::from(["name".to_owned()])
         }),
         ("auth", |auth| {
             keys(auth)
@@ -329,10 +332,40 @@ pub fn plugin_files(id: &str) -> Vec<(String, String)> {
         (
             "plugin.toml".to_owned(),
             format!(
-                "id = \"{id}\"\nname = \"Greeter\"\nversion = \"0.1.0\"\napi_version = \"0.2\"\n\
+                "id = \"{id}\"\nname = \"Greeter\"\nversion = \"0.1.0\"\napi_version = \"0.3\"\n\
                  capabilities = [\"log\"]\n"
             ),
         ),
         ("src/lib.rs".to_owned(), "// minimal plugin\n".to_owned()),
     ]
+}
+
+/// The page Plugins, with everything the page of each plugin says about it in its line's place.
+#[allow(dead_code)] // Not every test file administers plugins.
+pub async fn plugins(client: &mut TestClient) -> Page {
+    let mut list = page(client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let rows = list.props["plugins"].as_array().cloned().expect("a list");
+    let (mut formats, mut connections) = (serde_json::Map::new(), serde_json::Map::new());
+    for (at, row) in rows.iter().enumerate() {
+        let id = row["id"].as_str().expect("an id");
+        let shown = page(
+            client,
+            &format!("/admin/plugins/{id}"),
+            "Admin/Plugins/Show",
+        )
+        .await;
+        for name in ["id", "name", "version", "description", "status"] {
+            assert_eq!(row[name], shown.props["plugin"][name], "the line of {id}");
+        }
+        list.props["plugins"][at] = shown.props["plugin"].clone();
+        if let Some(format) = shown.props.get("chosen_format") {
+            formats.insert(id.to_owned(), format.clone());
+        }
+        if let Some(shown) = shown.props.get("connections") {
+            connections.insert(id.to_owned(), shown.clone());
+        }
+    }
+    list.props.insert("chosen_formats".into(), formats.into());
+    list.props.insert("connections".into(), connections.into());
+    list
 }

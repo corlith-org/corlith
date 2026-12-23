@@ -124,6 +124,19 @@ function PurgeForm({ queues }: { queues: string[] }) {
   );
 }
 
+/** A plugin's schedule says whose it is; the name of its row says that only to those who know. */
+function ScheduleName({ row }: { row: ScheduleRow }) {
+  const t = useT();
+  if (row.package === null) {
+    return <code>{row.name}</code>;
+  }
+  return (
+    <>
+      <code>{row.name.slice(row.name.indexOf("/") + 1)}</code> <Badge tone="info">{t("admin-jobs-package", { package: row.package })}</Badge>
+    </>
+  );
+}
+
 function Schedules({ schedules }: { schedules: ScheduleRow[] }) {
   const t = useT();
   return (
@@ -133,7 +146,7 @@ function Schedules({ schedules }: { schedules: ScheduleRow[] }) {
       rowKey={(row) => row.name}
       empty={t("admin-jobs-no-schedules")}
       columns={[
-        { key: "name", header: t("admin-jobs-schedule"), rowHeader: true, render: (row) => <code>{row.name}</code> },
+        { key: "name", header: t("admin-jobs-schedule"), rowHeader: true, render: (row) => <ScheduleName row={row} /> },
         { key: "spec", header: t("admin-jobs-timing"), render: (row) => (row.spec === "" ? "—" : <code>{row.spec}</code>) },
         { key: "next", header: t("admin-jobs-next-run"), render: (row) => (row.next_at === null ? "—" : <Time value={row.next_at} />) },
         {

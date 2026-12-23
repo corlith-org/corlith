@@ -5,10 +5,30 @@ import { useShared } from "../hooks/useShared";
 import { contentLanguageAttributes } from "../lib/language";
 import { safeExternalUrl } from "../lib/url";
 import type { ContentPiece, ListingPiece, NavLink, Piece, ThemeLogo } from "../types/contract";
+import { useHydrated } from "./display";
 import { ListingResults } from "./ListingResults";
 import { NavTree } from "./NavTree";
+import { PluginDocument } from "./PluginDocument";
 import { RenderTreeView } from "./RenderTree";
 import { SearchForm } from "./SearchForm";
+
+/**
+ * A piece that needs no panel: one of bars alone brings its own ground, and one that floats has
+ * left its place (with scripts; without them it stands there like any other).
+ */
+export function unframed(piece: Piece, hydrated: boolean): "bar" | "floating" | undefined {
+  const body = piece.kind === "plugin" && piece.title === null ? (piece.document?.body ?? []) : [];
+  const only = (type: string) => body.length > 0 && body.every((node) => node.type === type);
+  if (only("bar")) {
+    return "bar";
+  }
+  return hydrated && only("floating") ? "floating" : undefined;
+}
+
+/** Whether there is anything of a piece to see: a plugin may have nothing to say on a page. */
+export function showsSomething(piece: Piece): boolean {
+  return piece.kind !== "plugin" || piece.title !== null || (piece.document?.body ?? piece.items ?? []).length > 0;
+}
 
 /** The site's name and logo, linking home. */
 export function Branding({ site, logo, showLogo = true }: { site: string; logo: ThemeLogo | null; showLogo?: boolean }) {
@@ -41,8 +61,9 @@ function PieceLink({ href, children }: { href: string; children: ReactNode }) {
 
 function Titled({ piece, children, label }: { piece: Piece; children: ReactNode; label?: string }) {
   const headingId = `piece-${piece.id}`;
+  const bare = unframed(piece, useHydrated());
   return (
-    <section className="piece" data-piece={piece.kind} aria-labelledby={piece.title === null ? undefined : headingId} aria-label={piece.title === null ? label : undefined}>
+    <section className={bare === undefined ? "piece" : `piece piece--${bare}`} data-piece={piece.kind} aria-labelledby={piece.title === null ? undefined : headingId} aria-label={piece.title === null ? label : undefined}>
       {piece.title !== null && (
         <h2 className="piece-title" id={headingId}>
           {piece.title}
@@ -131,10 +152,17 @@ export function PieceView({ piece, site, logo }: { piece: Piece; site: string; l
         </Titled>
       );
     case "plugin":
+      if (piece.document !== undefined) {
+        return (
+          <Titled piece={piece}>
+            <PluginDocument pluginId={piece.plugin} document={piece.document} level={piece.title === null ? 2 : 3} />
+          </Titled>
+        );
+      }
       return (
         <Titled piece={piece}>
           <ul className="piece-list">
-            {piece.items.map((item, index) => (
+            {(piece.items ?? []).map((item, index) => (
               <li key={`${item.text}-${String(index)}`}>{item.href === null ? item.text : <PieceLink href={item.href}>{item.text}</PieceLink>}</li>
             ))}
           </ul>
@@ -149,7 +177,7 @@ export function PieceView({ piece, site, logo }: { piece: Piece; site: string; l
 export function PieceList({ pieces, site, logo }: { pieces: readonly Piece[]; site: string; logo: ThemeLogo | null }) {
   return (
     <>
-      {pieces.map((piece) => (
+      {pieces.filter(showsSomething).map((piece) => (
         <PieceView key={piece.id} piece={piece} site={site} logo={logo} />
       ))}
     </>

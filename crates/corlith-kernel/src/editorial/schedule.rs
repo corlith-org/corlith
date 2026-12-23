@@ -64,7 +64,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use corlith_auth::Principal;
 use corlith_core::{Error, Identifier, Result, Text, msg};
 use corlith_db::Timestamp;
-use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
+use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -459,6 +459,18 @@ pub async fn pending_unpublish_notice(
         )
         .into(),
     ))
+}
+
+/// How many changes wait for their time. Each is kept as a moment, not as a time of day, so none
+/// moves when the site's time zone changes; whoever changes it is told how many read differently.
+pub async fn pending_count(ctx: &AppContext) -> Result<u64> {
+    let query = Query::select()
+        .expr(Func::count(Expr::col("id")))
+        .from(SCHEDULES)
+        .and_where(Expr::col("state").eq("pending"))
+        .to_owned();
+    let (count,): (i64,) = ctx.db.fetch_one(&query).await?;
+    Ok(u64::try_from(count).unwrap_or_default())
 }
 
 /// The pending schedules of item `id`, soonest first.

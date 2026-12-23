@@ -95,7 +95,14 @@ async fn the_mail_page_is_restricted_and_shows_status_queue_and_suppressions(db:
     let page = page(&mut client, "/admin/mail", "Admin/Mail/Index").await;
     assert_props(
         &page,
-        &["transport", "accounts", "queue", "suppressions", "paging"],
+        &[
+            "transport",
+            "accounts",
+            "queue",
+            "senders",
+            "suppressions",
+            "paging",
+        ],
     );
     assert_eq!(page.props["transport"]["kind"], json!("custom"));
     assert_eq!(page.props["transport"]["configured"], json!(true));
@@ -405,4 +412,109 @@ async fn an_administrators_password_change_tells_the_owner(db: Db) {
             .expect("text")
             .contains("/forgot-password")
     );
+}
+
+/// An administrator adds an address, whoever reads its mail confirms it by pressing the button of
+/// the page behind the link, and every step is audited. Opening the link confirms nothing.
+#[corlith_db::test]
+async fn a_sender_is_added_confirmed_by_its_reader_and_removed(db: Db) {
+    let (app, sent) = mail_app(db, Registration::Closed).await;
+    let ctx = app.context();
+    role(ctx, "mailer", &["admin.access", "mail.administer"]).await;
+    role(ctx, "viewer", &["admin.access", "jobs.administer"]).await;
+    user(ctx, "mona", &["mailer"]).await;
+    user(ctx, "vic", &["viewer"]).await;
+    let ask = json!({ "sender": "Sales@Example.net" });
+
+    let mut other = login(&app, "vic").await;
+    for path in ["/admin/mail/senders", "/admin/mail/senders/remove"] {
+        let refused = send(&mut other, Method::POST, path, ask.clone(), "/admin/mail").await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let mut client = login(&app, "mona").await;
+    let own = ctx.mail.mailer().config().from.address().to_owned();
+    for wrong in ["", "nobody", "a@example.net, b@example.net", own.as_str()] {
+        let wrong = json!({ "sender": wrong });
+        let answer = send(
+            &mut client,
+            Method::POST,
+            "/admin/mail/senders",
+            wrong,
+            "/admin/mail",
+        )
+        .await;
+        let errors = errors_after(&mut client, &answer, "/admin/mail").await;
+        assert!(
+            errors["sender"].is_array() || errors["sender"].is_string(),
+            "{errors}"
+        );
+    }
+    let added = send(
+        &mut client,
+        Method::POST,
+        "/admin/mail/senders",
+        ask.clone(),
+        "/admin/mail",
+    )
+    .await;
+    assert_redirect(&added, 302, "/admin/mail");
+    let shown = page(&mut client, "/admin/mail", "Admin/Mail/Index").await;
+    assert_eq!(
+        shown.props["senders"][0]["address"],
+        json!("sales@example.net")
+    );
+    assert_eq!(shown.props["senders"][0]["confirmed_at"], Value::Null);
+
+    deliver(ctx).await;
+    let message = sent.sent().pop().expect("the link");
+    let text = message.text.clone().unwrap_or_default();
+    let (_, rest) = text.split_once("/plugins/-/sender/").expect("a link");
+    let token = rest.split_whitespace().next().expect("a token").to_owned();
+    let path = format!("/plugins/-/sender/{token}");
+    let mut reader = visitor(&app).await;
+    // The page tells a wrong link from a right one only once the button was pressed.
+    let looked = reader.get(&path).await;
+    let guessed = reader.get("/plugins/-/sender/guessed").await;
+    assert_eq!(looked.status, StatusCode::OK);
+    assert_eq!(looked.text(), guessed.text());
+    let waiting = page(&mut client, "/admin/mail", "Admin/Mail/Index").await;
+    assert_eq!(
+        waiting.props["senders"][0]["confirmed_at"],
+        Value::Null,
+        "only looked"
+    );
+    // Without the token of the form protection: the link itself is what allows it.
+    let press = async |path: &str| {
+        let mut anyone = corlith_http::testing::TestClient::new(app.router());
+        let request = corlith_http::testing::post_form(path, &[]);
+        anyone.send_without_xsrf(request).await.status
+    };
+    assert_eq!(
+        press("/plugins/-/sender/guessed").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(press(&path).await, StatusCode::OK);
+    assert_eq!(press(&path).await, StatusCode::NOT_FOUND, "once");
+    let confirmed = page(&mut client, "/admin/mail", "Admin/Mail/Index").await;
+    assert!(confirmed.props["senders"][0]["confirmed_at"].is_string());
+
+    let removed = send(
+        &mut client,
+        Method::POST,
+        "/admin/mail/senders/remove",
+        ask,
+        "/admin/mail",
+    )
+    .await;
+    assert_redirect(&removed, 302, "/admin/mail");
+    let left = page(&mut client, "/admin/mail", "Admin/Mail/Index").await;
+    assert_eq!(left.props["senders"], json!([]));
+    for (action, times) in [
+        ("mail.sender.add", 4),
+        ("mail.sender.confirm", 1),
+        ("mail.sender.remove", 2),
+    ] {
+        let records = actions(ctx, action).await;
+        assert_eq!(records.len(), times, "{action}: {records:?}");
+    }
 }

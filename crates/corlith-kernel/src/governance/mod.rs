@@ -110,6 +110,8 @@ use crate::context::AppContext;
 
 pub mod api_tokens;
 pub mod audit;
+pub mod browse;
+pub(crate) mod loans;
 pub mod plugins;
 #[cfg(test)]
 mod step_up_coverage;
@@ -406,6 +408,7 @@ pub const AUTHORITY_TABLES: &[&str] = &[
     "users",
     "roles",
     "user_roles",
+    corlith_auth::ROLE_LOANS_TABLE,
     "role_permissions",
     "user_tokens",
     api_tokens::TOKENS_TABLE,
@@ -432,6 +435,9 @@ pub const USER_ADMINISTER: &str = "user.administer";
 pub const MAIL_SUPPRESS: crate::governance::AuditAction = actions::MAIL_SUPPRESS;
 pub const MAIL_UNSUPPRESS: crate::governance::AuditAction = actions::MAIL_UNSUPPRESS;
 pub const MAIL_TEST: crate::governance::AuditAction = actions::MAIL_TEST;
+pub const MAIL_SENDER_ADD: crate::governance::AuditAction = actions::MAIL_SENDER_ADD;
+pub const MAIL_SENDER_CONFIRM: crate::governance::AuditAction = actions::MAIL_SENDER_CONFIRM;
+pub const MAIL_SENDER_REMOVE: crate::governance::AuditAction = actions::MAIL_SENDER_REMOVE;
 pub const USER_RESEND_VERIFICATION: crate::governance::AuditAction =
     actions::USER_RESEND_VERIFICATION;
 
@@ -440,6 +446,8 @@ pub const JOB_RETRY: crate::governance::AuditAction = actions::JOB_RETRY;
 pub const JOB_CANCEL: crate::governance::AuditAction = actions::JOB_CANCEL;
 pub const JOB_PURGE: crate::governance::AuditAction = actions::JOB_PURGE;
 pub const CACHE_CLEAR: crate::governance::AuditAction = actions::CACHE_CLEAR;
+pub(crate) const PERSONAL_EXPORT: crate::governance::AuditAction = actions::PERSONAL_EXPORT;
+pub(crate) const PERSONAL_ERASE: crate::governance::AuditAction = actions::PERSONAL_ERASE;
 
 /// Store the (validated) site settings under the gate's lock: the write moves the decision
 /// epoch and the cache entries built from the document are invalidated in the same
@@ -518,6 +526,9 @@ pub enum SiteKeyName {
     /// The key of listing continuations: links to later pages a visitor holds stop working
     /// (they lead to the first page).
     ListingContinuation,
+    /// The key of plugins' secret settings: every one of them is removed and must be entered
+    /// again.
+    PluginSecrets,
 }
 
 impl SiteKeyName {
@@ -526,6 +537,7 @@ impl SiteKeyName {
             Self::TwoStep => "two-step",
             Self::ApiToken => "api-token",
             Self::ListingContinuation => "listing-continuation",
+            Self::PluginSecrets => "plugin-secrets",
         }
     }
 }
@@ -561,11 +573,27 @@ pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName)
             crate::listings::KEY_NAME,
             corlith_auth::SealingKey::generate().to_hex(),
         ),
+        SiteKeyName::PluginSecrets => (
+            crate::plugin_secrets::KEY_NAMESPACE,
+            crate::plugin_secrets::KEY_NAME,
+            corlith_auth::SealingKey::generate().to_hex(),
+        ),
     };
     let affected = match which {
         SiteKeyName::TwoStep => lock.users.remove_all_two_step(&lock.witness()).await?,
         SiteKeyName::ApiToken => api_tokens::revoke_all(&lock).await?,
         SiteKeyName::ListingContinuation => 0,
+        SiteKeyName::PluginSecrets => {
+            let config = ctx.config.on(lock.db());
+            let mut removed = 0;
+            for (name, value) in config.list("plugin").await? {
+                if crate::plugin_secrets::is_sealed(&value) {
+                    config.delete(&name).await?;
+                    removed += 1;
+                }
+            }
+            removed
+        }
     };
     ctx.kv
         .on(lock.db())
@@ -836,6 +864,34 @@ where
         permission,
         action,
         Target::file(target),
+        intent,
+        operation,
+        outcome,
+    )
+    .await
+}
+
+/// [`run_job_action`] for what plugins keep about a person ([`crate::plugin_records`]): audited
+/// as `action`, without whose it is, behind the session's step-up and `user.administer`.
+pub(crate) async fn run_personal_action<T, F, Fut>(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: AuditAction,
+    intent: Value,
+    operation: F,
+    outcome: impl FnOnce(&T) -> Value,
+) -> Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    require_step_up(actor)?;
+    run_action(
+        ctx,
+        actor,
+        USER_ADMINISTER,
+        action,
+        Target::of("personal_data", "records"),
         intent,
         operation,
         outcome,
@@ -3263,7 +3319,9 @@ async fn guard_account(
     if actor.is_unnarrowed_self(target) {
         return Ok(());
     }
-    for role in g.users.roles_of(target).await? {
+    let lent = g.users.loans_of(target).await?;
+    let lent = lent.into_iter().map(|loan| loan.role);
+    for role in g.users.roles_of(target).await?.into_iter().chain(lent) {
         match beyond(g, plan, held, &role) {
             Some(reason) if reason == admin_roles_only_by_admins() => {
                 return Err(Error::access_denied(said(admin_account())));
@@ -4460,7 +4518,9 @@ async fn check_import(
     }
     refuse_nothing(authority)?;
     check_namespaces(authority, documents)?;
-    check_plugin_settings(ctx, documents, &ctx.plugins.manager().list().await?)?;
+    let installed = ctx.plugins.manager().list().await?;
+    crate::plugin_secrets::mark(&ctx.config, installed.iter().map(|plugin| &plugin.manifest));
+    check_plugin_settings(ctx, db, documents, &installed).await?;
     let stored = ctx.config.on(db.clone()).list("").await?;
     // Text formats: widening one needs full authority, as in the admin.
     crate::text::check_import(authority, &documents.0, &stored)?;

@@ -392,6 +392,14 @@ pub fn plugin_context(plugin: &Identifier) -> Value {
     json!({ "kind": "plugin", "plugin": plugin })
 }
 
+/// Have a delete with `context` (a [`query_context`]) made through `plugin`: every entity it
+/// removes must also be of a type the plugin may write.
+pub(crate) fn through_plugin(context: &mut Value, plugin: &Identifier) {
+    if let Value::Object(context) = context {
+        context.insert("through".to_owned(), json!(plugin));
+    }
+}
+
 /// What a principal holds, as far as entity access is concerned: the one access rule.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Grants {
@@ -867,6 +875,19 @@ impl EntityAccess {
             .and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| Error::access_denied("delete of an unidentified entity"))?;
         let entity = self.inner.entities.get_raw(id).await?;
+        if let Some(through) = context.get("through") {
+            let plugin = through.as_str().and_then(|id| Identifier::new(id).ok());
+            let may = match &plugin {
+                Some(plugin) => self.plugin_may_write(plugin, &entity.entity_type).await?,
+                None => false,
+            };
+            if !may {
+                return Err(Error::access_denied(format!(
+                    "the plugin may not delete a `{}` entity",
+                    entity.entity_type
+                )));
+            }
+        }
         let mut target = Target::entity(&entity);
         // A translation's "own" is its original's owner (thirteenth review D23).
         let original = match entity.translation_of {

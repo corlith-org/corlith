@@ -26,7 +26,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use corlith_core::{Error, Result, ValidationErrors};
+use corlith_core::{Error, Result, Text, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -57,7 +57,7 @@ pub(crate) fn page_version(assets: &str, catalogue: Option<&PageCatalogue>) -> S
 use crate::headers::{
     X_INERTIA, X_INERTIA_ERROR_BAG, X_INERTIA_EXCEPT_ONCE_PROPS,
     X_INERTIA_INFINITE_SCROLL_MERGE_INTENT, X_INERTIA_PARTIAL_COMPONENT, X_INERTIA_PARTIAL_DATA,
-    X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET,
+    X_INERTIA_PARTIAL_EXCEPT, X_INERTIA_RESET, is_refresh,
 };
 use crate::html;
 use crate::security::CspNonce;
@@ -182,6 +182,31 @@ pub const CATALOGUE_VERSION_SEPARATOR: char = '~';
 /// so no stylesheet from elsewhere and no markup can reach the document through it.
 pub trait PageStyles: Send + Sync {
     fn stylesheets(&self, page: &Page) -> Vec<String>;
+
+    /// The frontend modules `page` shows that are loaded on demand (manifest keys): their
+    /// styles are linked before [`stylesheets`](Self::stylesheets), so the page is styled
+    /// before, and without, its scripts.
+    fn modules(&self, _page: &Page) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Structured data about `page` for search engines, each a JSON document. The server writes
+    /// it into the head itself ([`structured_data`]): the renderer's markup may hold no script
+    /// element, whatever its type.
+    fn structured_data(&self, _page: &Page) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// `data` as `application/ld+json` elements. What is not a JSON object or list is left out, and
+/// the rest is written anew, so nothing can close the element.
+fn structured_data(data: &[String]) -> String {
+    data.iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|value| value.is_object() || value.is_array())
+        .filter_map(|value| html::script_json(&value).ok())
+        .map(|json| format!("<script type=\"application/ld+json\">{json}</script>\n"))
+        .collect()
 }
 
 /// Whether `href` may be linked as a page stylesheet (see [`PageStyles`]).
@@ -479,7 +504,12 @@ pub(crate) async fn render(
         }
     }
 
-    let session = parts.extensions.get::<Session>();
+    // What waits in the session is for a page somebody looks at. Reading it also renews the
+    // session, which a page left open must not.
+    let session = parts
+        .extensions
+        .get::<Session>()
+        .filter(|_| !is_refresh(&parts.method, &parts.headers));
     if !props.contains_key("errors") {
         props.insert("errors".to_owned(), errors_prop(parts, session).await?);
         shared_props.push("errors".to_owned());
@@ -591,7 +621,29 @@ pub(crate) async fn render(
             )
         })
         .unwrap_or_default();
-    let tags = format!("{preload}{tags}{styles}");
+    let mut module_styles = String::new();
+    for module in config
+        .styles
+        .as_ref()
+        .map(|styles| styles.modules(&page))
+        .unwrap_or_default()
+    {
+        for href in config.vite.styles(&module) {
+            let link = format!(
+                "<link rel=\"stylesheet\" href=\"{}\">\n",
+                html::escape(&href)
+            );
+            if !tags.contains(&link) && !module_styles.contains(&link) {
+                module_styles.push_str(&link);
+            }
+        }
+    }
+    let about = config
+        .styles
+        .as_ref()
+        .map(|styles| structured_data(&styles.structured_data(&page)))
+        .unwrap_or_default();
+    let tags = format!("{preload}{tags}{module_styles}{styles}{about}");
     let document = document(&template, &tags, &json, rendered.as_ref(), rtl);
     let mut response = (status, Html(document)).into_response();
     response.headers_mut().insert(
@@ -639,10 +691,15 @@ fn document(
             "<div data-server-rendered=\"true\" id=\"app\">{}</div>",
             output.html
         ),
-        // Drawn by the scripts alone: without them the page would be blank and say nothing.
+        // Drawn by the scripts alone. Without scripts the page would be blank and say nothing.
+        // Should they not arrive, or draw nothing, the stylesheet lets the last line be seen after
+        // some seconds; without a stylesheet it is seen at once.
         None => format!(
-            "<noscript><p>{}</p></noscript>\n<div id=\"app\"></div>",
-            html::escape(&corlith_i18n::Text::from(corlith_i18n::msg!("app-no-script")).current())
+            "<noscript><p>{}</p></noscript>\n<div id=\"app\"></div>\n\
+             <p class=\"page-waiting\" data-nosnippet>{} <a href=\"\">{}</a></p>",
+            html::escape(&Text::from(msg!("app-no-script")).current()),
+            html::escape(&Text::from(msg!("core-page-waiting")).current()),
+            html::escape(&Text::from(msg!("core-page-reload")).current()),
         ),
     };
     format!(
@@ -813,6 +870,22 @@ mod tests {
     }
 
     #[test]
+    fn structured_data_is_json_that_cannot_leave_its_element() {
+        let given = [
+            r#"{"name":"</script><script>alert(1)</script>"}"#,
+            "</script><script>alert(1)</script>",
+            "\"text\"",
+            r#"[{"a":1}]"#,
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            structured_data(&given),
+            "<script type=\"application/ld+json\">{\"name\":\"\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\"}</script>\n\
+             <script type=\"application/ld+json\">[{\"a\":1}]</script>\n"
+        );
+    }
+
+    #[test]
     fn document_escapes_template_fields() {
         let template = RootTemplate {
             lang: "en\"".into(),
@@ -825,6 +898,8 @@ mod tests {
         assert!(html.contains("<meta name=\"x\">\n<tags>"));
         assert!(html.contains("<script data-page=\"app\" type=\"application/json\">{}</script>\n"));
         assert!(html.contains("\n<div id=\"app\"></div>\n"));
+        // Said should the script never draw anything.
+        assert!(html.contains("This page has not loaded yet. <a href=\"\">Load it again</a></p>"));
 
         let rendered = SsrOutput {
             head: vec!["<title>SSR</title>".into(), "<meta name=\"d\">".into()],
@@ -839,6 +914,7 @@ mod tests {
         assert!(html.contains(
             "{}</script>\n<div data-server-rendered=\"true\" id=\"app\"><h1>Hi</h1></div>"
         ));
+        assert!(!html.contains("page-waiting"), "it is drawn already");
         let untitled = SsrOutput {
             head: vec![],
             html: String::new(),

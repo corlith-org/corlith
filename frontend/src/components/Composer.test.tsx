@@ -57,6 +57,28 @@ function lastParts(spy: ReturnType<typeof vi.fn>): Part[] {
 }
 
 describe("Composer", () => {
+  it("places a plugin's piece with its settings", async () => {
+    const onValue = vi.fn();
+    const pieces = [
+      {
+        plugin: "shop",
+        plugin_name: "Shop",
+        name: "offers",
+        title: "Offers",
+        description: "What is on offer.",
+        settings: { count: { type: "integer", title: "How many", description: "", default: 3 }, tags: { type: "list", title: "Tags", description: "" }, dear: { type: "boolean", title: "Dear ones", description: "" } },
+      },
+    ];
+    const rules = { ...RULES, kinds: [...KINDS, { name: "piece", label: "From a plugin", container: false, inline: false, settings: { pieces } } as OfferedKind] };
+    render(<Harness initial={[{ kind: "piece", id: "p", plugin: "", name: "" }]} rules={rules} onValue={onValue} />);
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Piece" }), "Shop: Offers");
+    expect(screen.getByRole("textbox", { name: "How many" })).toHaveValue("3");
+    fireEvent.change(screen.getByRole("textbox", { name: "How many" }), { target: { value: "5" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Tags" }), { target: { value: "a\n\nb" } });
+    await userEvent.click(screen.getByRole("checkbox", { name: "Dear ones" }));
+    expect(lastParts(onValue)).toEqual([{ kind: "piece", id: "p", plugin: "shop", name: "offers", settings: { count: 5, tags: ["a", "b"], dear: true } }]);
+  });
+
   it("adds parts from a keyboard-operated menu and focuses the new part", async () => {
     const user = userEvent.setup();
     const onValue = vi.fn();

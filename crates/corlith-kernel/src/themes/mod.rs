@@ -69,7 +69,13 @@ pub const ACTIVATE: crate::governance::AuditAction = crate::governance::actions:
 pub const SETTINGS_UPDATE: crate::governance::AuditAction =
     crate::governance::actions::THEME_SETTINGS_UPDATE;
 /// The zones of the built-in look (no theme, or one that cannot be used).
-pub const BUILT_IN_ZONES: [Zone; 3] = [Zone::Header, Zone::Navigation, Zone::Footer];
+pub const BUILT_IN_ZONES: [Zone; 5] = [
+    Zone::Announcement,
+    Zone::Header,
+    Zone::Navigation,
+    Zone::AfterContent,
+    Zone::Footer,
+];
 /// Compiled themes kept in memory (the site's, previews).
 const MAX_COMPILED: usize = 4;
 /// Token stylesheets kept in memory.
@@ -785,6 +791,25 @@ impl corlith_http::PageStyles for ThemeStyles {
         }
         out
     }
+
+    fn modules(&self, page: &Page) -> Vec<String> {
+        if crate::plugin_public::shows_document(page) {
+            vec![crate::plugin_public::DOCUMENT_VIEW.to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn structured_data(&self, page: &Page) -> Vec<String> {
+        page.props
+            .get("layout")
+            .and_then(|layout| layout.pointer("/meta/json_ld"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|text| text.as_str().map(str::to_owned))
+            .collect()
+    }
 }
 
 /// The schema of `theme.*` documents (checked on import): `theme.site` names a theme by id;
@@ -1137,7 +1162,16 @@ mod tests {
     #[test]
     fn the_built_in_look_has_header_navigation_and_footer() {
         let prop = built_in();
-        assert_eq!(prop["zones"], json!(["header", "navigation", "footer"]));
+        assert_eq!(
+            prop["zones"],
+            json!([
+                "announcement",
+                "header",
+                "navigation",
+                "after_content",
+                "footer"
+            ])
+        );
         assert_eq!(prop["arrangements"]["item"], "single");
         assert_eq!(prop["stylesheets"], json!([]));
     }

@@ -132,9 +132,10 @@ impl<'r> Decode<'r, Postgres> for Timestamp {
     }
 }
 
+/// A `DATETIME` in UTC, as it is stored: a `TIMESTAMP` would end in 2038.
 impl Type<MySql> for Timestamp {
     fn type_info() -> MySqlTypeInfo {
-        <DateTime<Utc> as Type<MySql>>::type_info()
+        <NaiveDateTime as Type<MySql>>::type_info()
     }
 
     fn compatible(ty: &MySqlTypeInfo) -> bool {
@@ -144,7 +145,7 @@ impl Type<MySql> for Timestamp {
 
 impl Encode<'_, MySql> for Timestamp {
     fn encode_by_ref(&self, buf: &mut Vec<u8>) -> Result<IsNull, BoxDynError> {
-        Encode::<MySql>::encode_by_ref(&self.0, buf)
+        Encode::<MySql>::encode_by_ref(&self.0.naive_utc(), buf)
     }
 }
 

@@ -34,6 +34,7 @@ admin-account-remove-confirm-message = La connexion n’exigera plus que votre m
 admin-step-up-title = Confirmez que c’est bien vous
 admin-step-up-confirm = Confirmer
 admin-step-up-then = { $message } Refaites ensuite la modification.
+admin-step-up-goes-on = { $message } Ensuite, ce que vous avez commencé se poursuit tout seul.
 admin-step-up-code = Code de votre application d’authentification
 admin-step-up-code-description = Seulement si vous utilisez la connexion en deux étapes : un code actuel, ou l’un de vos codes de récupération.
 

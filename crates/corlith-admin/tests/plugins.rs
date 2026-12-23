@@ -39,7 +39,7 @@ fn hello_package_with(key: Option<&SigningKey>, extra: &str) -> Vec<u8> {
 /// The enable body the consent dialog sends: the grant and the consent digest (package
 /// and signer) the page showed.
 async fn consent(client: &mut TestClient, id: &str, capabilities: Value) -> Value {
-    let listed = page(client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(client).await;
     let digest = listed.props["plugins"]
         .as_array()
         .expect("plugins")
@@ -52,7 +52,7 @@ async fn consent(client: &mut TestClient, id: &str, capabilities: Value) -> Valu
 
 /// The approve body the candidate's consent dialog sends.
 async fn approval(client: &mut TestClient, id: &str, capabilities: Value) -> Value {
-    let listed = page(client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(client).await;
     let candidate = listed.props["plugins"]
         .as_array()
         .expect("plugins")
@@ -111,7 +111,9 @@ async fn hello_plugin_lifecycle(db: Db) {
     user(ctx, "plain", &["visitor"]).await;
     let mut client = login(&app, "root").await;
 
-    let empty = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let empty = common::plugins(&mut client).await;
+    // Which files were changed is told after the page.
+    assert_eq!(empty.deferred_props["files"], ["modified"]);
     assert_props(
         &empty,
         &[
@@ -119,24 +121,35 @@ async fn hello_plugin_lifecycle(db: Db) {
             "allow_unsigned",
             "max_upload_bytes",
             "publisher_keys",
+            "chosen_formats",
+            "connections",
             "ledger_authenticated",
             "ledger_adoption_pending",
+            "ledger_problem",
+            "ledger_key",
+            "plugin_news",
+            "browse",
         ],
     );
     assert_eq!(empty.props["plugins"], json!([]));
     // No ledger key in these settings: the page says the ledger is not authenticated.
     assert_eq!(empty.props["ledger_authenticated"], json!(false));
     assert_eq!(empty.props["ledger_adoption_pending"], json!(false));
+    assert_eq!(empty.props["ledger_problem"], json!(null));
+    assert_eq!(empty.props["ledger_key"], json!(null));
+    // A catalogue can be browsed; nobody has opened it, so nothing is known of updates.
+    assert_eq!(empty.props["browse"], json!(true));
+    assert_eq!(empty.props["plugin_news"], json!(null));
     assert_eq!(empty.props["allow_unsigned"], json!(false));
 
     // Upload: installed, not running.
     let response = upload(&mut client, &hello_package(Some(&key))).await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
     assert_eq!(
         flash_after(&mut client, &response).await,
         ["Installed Hello 0.1.0."]
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let info = plugin(&listed);
     assert_keys(
         &info,
@@ -161,6 +174,9 @@ async fn hello_plugin_lifecycle(db: Db) {
             "consent_sha256",
             "hooks",
             "permissions",
+            "declarations",
+            "notable_declarations",
+            "records",
             "declared_routes",
             "settings",
             "publisher_change",
@@ -202,12 +218,12 @@ async fn hello_plugin_lifecycle(db: Db) {
     );
     assert_eq!(
         info["declared_routes"][1],
-        json!({ "method": "POST", "path": "/plugins/hello/greet", "permission": "plugin.hello.greet" })
+        json!({ "audience": "admin", "method": "POST", "path": "/plugins/hello/greet", "permission": "plugin.hello.greet" })
     );
     assert_eq!(
         info["settings"],
         json!([{ "name": "greeting", "title": "Greeting word", "description": "", "required": false,
-                 "set": true, "kind": "string", "value": "Hello" }])
+                 "set": true, "kind": "string", "value": "Hello", "options": [] }])
     );
     assert_eq!(info["publisher_change"], Value::Null);
     assert_eq!(info["sbom_components"], Value::Null);
@@ -217,6 +233,9 @@ async fn hello_plugin_lifecycle(db: Db) {
         json!({ "keys": 0, "bytes": 0, "max_keys": 10000, "max_bytes": 8388608 })
     );
     assert_eq!(info["capabilities"][0]["sensitive"], json!(false));
+    // What sums up the folded parts of the review, and nothing there to read unasked.
+    assert_eq!(info["records"], json!({ "kinds": 0, "personal": 0 }));
+    assert_eq!(info["notable_declarations"], json!([]));
     // Consent given for another manifest never enables this one.
     let response = send(
         &mut client,
@@ -238,13 +257,13 @@ async fn hello_plugin_lifecycle(db: Db) {
     )
     .await;
     errors_after(&mut client, &response, "/admin/plugins").await;
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(plugin(&listed)["status"], json!("installed"), "not enabled");
     assert_eq!(info["status"], json!("installed"));
     assert_eq!(info["active"], json!(false));
     assert_eq!(info["trust"], json!("trusted"));
     assert_eq!(info["integrity"], json!("intact"));
-    assert_eq!(info["api_version"], json!("0.2"));
+    assert_eq!(info["api_version"], json!("0.3"));
     assert_eq!(info["deprecations"], json!([]));
     assert_eq!(info["requires"], json!([]));
     assert_eq!(info["dependents"], json!([]));
@@ -259,8 +278,8 @@ async fn hello_plugin_lifecycle(db: Db) {
     assert_eq!(
         info["capabilities"],
         json!([
-            { "id": "log", "description": "Write messages to the site log.", "sensitive": false, "granted": false },
-            { "id": "kv", "description": "Store and read its own private key/value data.", "sensitive": false, "granted": false }
+            { "id": "log", "description": "Write messages to the site log.", "sensitive": false, "weight": "own", "granted": false },
+            { "id": "kv", "description": "Store and read its own private key/value data.", "sensitive": false, "weight": "own", "granted": false }
         ])
     );
     let home = page(&mut client, "/admin", "Admin/Dashboard").await;
@@ -303,8 +322,8 @@ async fn hello_plugin_lifecycle(db: Db) {
         referer,
     )
     .await;
-    assert_redirect(&response, 302, referer);
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    assert_redirect(&response, 302, "/admin/plugins/hello");
+    let listed = common::plugins(&mut client).await;
     assert_eq!(plugin(&listed)["status"], json!("enabled"));
     assert!(ctx.permissions.contains("plugin.hello.view"));
 
@@ -327,7 +346,7 @@ async fn hello_plugin_lifecycle(db: Db) {
         .await
         .expect("kv");
     assert_eq!(visits, Some(json!("1")), "stored through the kernel host");
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(plugin(&listed)["storage"]["keys"], json!(1), "usage shown");
     assert!(plugin(&listed)["storage"]["bytes"].as_u64().expect("bytes") > 0);
     assert_redirect(
@@ -336,12 +355,18 @@ async fn hello_plugin_lifecycle(db: Db) {
         "/plugins/hello/",
     );
 
+    let ticket = rendered.props["document"]["body"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|node| node["ticket"].as_str())
+        .expect("the form's ticket");
     // Its form posts JSON (as the Inertia client does); the host hands it over as a form.
     let response = send(
         &mut client,
         Method::POST,
         "/plugins/hello/greet",
-        json!({ "name": "Ada" }),
+        json!({ "name": "Ada", "_ticket": ticket }),
         "/plugins/hello/",
     )
     .await;
@@ -356,7 +381,7 @@ async fn hello_plugin_lifecycle(db: Db) {
         &mut client,
         Method::POST,
         "/plugins/hello/greet",
-        json!({ "name": "" }),
+        json!({ "name": "", "_ticket": ticket }),
         "/plugins/hello/",
     )
     .await;
@@ -405,14 +430,14 @@ async fn hello_plugin_lifecycle(db: Db) {
     let response = client
         .inertia_json(Method::POST, "/admin/plugins/hello/disable", &json!({}))
         .await;
-    assert_redirect(&response, 302, referer);
+    assert_redirect(&response, 302, "/admin/plugins/hello");
     let home = page(&mut client, "/admin", "Admin/Dashboard").await;
     assert!(home.props.get("hello").is_none());
     assert_eq!(
         client.inertia_get("/plugins/hello/").await.status,
         StatusCode::NOT_FOUND
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(plugin(&listed)["status"], json!("disabled"));
 
     // Uninstall: plugin, its data and its grants are gone.
@@ -426,7 +451,7 @@ async fn hello_plugin_lifecycle(db: Db) {
         flash_after(&mut client, &response).await,
         ["Uninstalled hello."]
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(listed.props["plugins"], json!([]));
     assert!(
         ctx.kv
@@ -510,8 +535,44 @@ async fn unsigned_and_malformed_packages_are_refused(db: Db) {
     let errors = errors_after(&mut client, &response, referer).await;
     assert!(errors["package"].is_string());
 
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(listed.props["plugins"], json!([]));
+}
+
+/// A package that names its pages is linked to those and to its first one; what it does not name
+/// (a download, say) stays in the review, not among the links.
+#[corlith_db::test]
+async fn pages_are_linked_by_their_names(db: Db) {
+    let app = app_with(db, |builder| {
+        builder.settings(|s| s.plugins.allow_unsigned = true)
+    })
+    .await;
+    admin(app.context()).await;
+    let mut client = login(&app, "root").await;
+    let route = |path: &str, title: &str| {
+        format!(
+            "\n[[routes]]\nmethod = \"GET\"\npath = \"{path}\"\npermission = \"plugin.hello.view\"\n{title}"
+        )
+    };
+    let extra = route("greetings/new", "title = \"New greeting\"\n") + &route("export/all", "");
+    let response = upload(&mut client, &hello_package_with(None, &extra)).await;
+    assert_redirect(&response, 302, "/admin/plugins/hello");
+    let listed = common::plugins(&mut client).await;
+    let info = plugin(&listed);
+    assert_eq!(
+        info["routes"],
+        json!([
+            { "path": "/plugins/hello/", "label": "Hello" },
+            { "path": "/plugins/hello/greetings/new", "label": "New greeting" }
+        ])
+    );
+    let declared = info["declared_routes"].as_array().expect("routes");
+    assert!(
+        declared
+            .iter()
+            .any(|route| route["path"] == "/plugins/hello/export/all"),
+        "{declared:?}"
+    );
 }
 
 #[corlith_db::test]
@@ -526,22 +587,22 @@ async fn unsigned_packages_install_when_explicitly_allowed(db: Db) {
     let extra =
         "\n[[routes]]\nmethod = \"GET\"\npath = \"raw\"\npermission = \"plugin.hello.view\"\n";
     let response = upload(&mut client, &hello_package_with(None, extra)).await;
-    assert_redirect(&response, 302, "/admin/plugins");
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    assert_redirect(&response, 302, "/admin/plugins/hello");
+    let listed = common::plugins(&mut client).await;
     assert_eq!(listed.props["allow_unsigned"], json!(true));
     assert_eq!(plugin(&listed)["trust"], json!("unsigned"));
     assert_eq!(
         plugin(&listed)["routes"],
         json!([
             { "path": "/plugins/hello/", "label": "Hello" },
-            { "path": "/plugins/hello/raw", "label": "raw" }
+            { "path": "/plugins/hello/raw", "label": "Raw" }
         ])
     );
     let body = consent(&mut client, "hello", json!(["log", "kv"])).await;
     let response = client
         .inertia_json(Method::POST, "/admin/plugins/hello/enable", &body)
         .await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
 
     // Non-UI content is passed through with the plugin crate's hardened headers only.
     let raw = client.get("/plugins/hello/raw").await;
@@ -582,7 +643,7 @@ async fn oversized_uploads_get_a_readable_413(db: Db) {
     let ctx = app.context();
     admin(ctx).await;
     let mut client = login(&app, "root").await;
-    let page = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let page = common::plugins(&mut client).await;
     assert_eq!(
         page.props["max_upload_bytes"],
         json!(LIMIT - corlith_admin::PLUGIN_MULTIPART_OVERHEAD)
@@ -647,7 +708,7 @@ async fn oversized_uploads_get_a_readable_413(db: Db) {
 /// `minimal`-style manifest: `id` running the `hello` component on `page.props`.
 fn minimal_manifest(id: &str, version: &str, dependencies: &str) -> String {
     format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [\"log\", \"kv\"]\n{dependencies}\n[[hooks]]\nname = \"page.props\"\n"
     )
 }
@@ -709,10 +770,10 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
     };
 
     let response = upload(&mut client, &upload_version("0.1.0", "\"log\", \"kv\"")).await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
     let body = consent(&mut client, "hello", json!(["log", "kv"])).await;
     let response = post(&mut client, "/admin/plugins/hello/enable", body).await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
 
     // Nothing to roll back to yet: explained on the page, not an error page.
     let response = post(&mut client, "/admin/plugins/hello/rollback", json!({})).await;
@@ -732,7 +793,7 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
         flash_after(&mut client, &response).await,
         ["Hello 0.2.0 needs review before it replaces the running version: review the update."]
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let hello = find(&listed, "hello");
     assert_eq!(hello["version"], json!("0.1.0"));
     assert_eq!(hello["status"], json!("enabled"));
@@ -779,7 +840,7 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
         flash_after(&mut client, &response).await,
         ["Hello 0.2.0 is now active."]
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let hello = find(&listed, "hello");
     assert_eq!(hello["version"], json!("0.2.0"));
     assert_eq!(hello["status"], json!("enabled"));
@@ -793,7 +854,7 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
     );
     // 0.3.0 asks for less again and keeps running.
     upload(&mut client, &upload_version("0.3.0", "\"log\", \"kv\"")).await;
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let hello = find(&listed, "hello");
     assert_eq!(hello["version"], json!("0.3.0"));
     assert_eq!(hello["status"], json!("enabled"));
@@ -812,12 +873,12 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
         json!({ "version": "0.2.0" }),
     )
     .await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
     assert_eq!(
         flash_after(&mut client, &response).await,
         ["Hello 0.2.0 needs review before it replaces the running version: review the update."]
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let hello = find(&listed, "hello");
     assert_eq!(hello["version"], json!("0.3.0"));
     assert_eq!(hello["status"], json!("enabled"));
@@ -825,8 +886,8 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
     assert_eq!(hello["candidate"]["version"], json!("0.2.0"));
     let body = approval(&mut client, "hello", json!(["log", "kv", "config:read"])).await;
     let response = post(&mut client, "/admin/plugins/hello/approve", body).await;
-    assert_redirect(&response, 302, "/admin/plugins");
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    assert_redirect(&response, 302, "/admin/plugins/hello");
+    let listed = common::plugins(&mut client).await;
     assert_eq!(find(&listed, "hello")["version"], json!("0.2.0"));
     let home = page(&mut client, "/admin", "Admin/Dashboard").await;
     assert_eq!(home.props["hello"], json!("Hello, world!"));
@@ -837,7 +898,7 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
         flash_after(&mut client, &response).await,
         ["Hello 0.3.0 is now active."]
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(find(&listed, "hello")["status"], json!("enabled"));
 
     // Unknown or malformed versions are field errors.
@@ -880,7 +941,7 @@ async fn versions_rollback_and_activation_with_review(db: Db) {
         let response = post(&mut editor, path, json!({ "version": "0.1.0" })).await;
         assert_eq!(response.status, StatusCode::FORBIDDEN, "{path}");
     }
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(find(&listed, "hello")["version"], json!("0.3.0"));
 }
 
@@ -904,10 +965,10 @@ async fn a_staged_update_can_be_discarded_and_the_running_version_is_untouched(d
         &package_from(&hello_at("0.1.0", capabilities), hello_wasm(), &first),
     )
     .await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
     let body = consent(&mut client, "hello", json!(["log", "kv"])).await;
     let response = post(&mut client, "/admin/plugins/hello/enable", body).await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
 
     // Nothing staged yet: discarding is explained on the page.
     let response = post(&mut client, "/admin/plugins/hello/reject", json!({})).await;
@@ -919,8 +980,8 @@ async fn a_staged_update_can_be_discarded_and_the_running_version_is_untouched(d
         &package_from(&hello_at("0.2.0", capabilities), hello_wasm(), &second),
     )
     .await;
-    assert_redirect(&response, 302, "/admin/plugins");
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    assert_redirect(&response, 302, "/admin/plugins/hello");
+    let listed = common::plugins(&mut client).await;
     let hello = find(&listed, "hello");
     assert_eq!(hello["version"], json!("0.1.0"));
     assert_eq!(hello["status"], json!("enabled"));
@@ -934,12 +995,29 @@ async fn a_staged_update_can_be_discarded_and_the_running_version_is_untouched(d
     let home = page(&mut client, "/admin", "Admin/Dashboard").await;
     assert_eq!(home.props["hello"], json!("Hello, world!"), "still running");
 
+    // In the list it stands on top, with the reason.
+    let list = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    assert_eq!(
+        list.props["plugins"][0],
+        json!({
+            "id": "hello", "name": "Hello", "version": "0.1.0",
+            "description": hello["description"], "status": "enabled", "trust": "trusted",
+            "home": { "path": "/plugins/hello/", "label": "Hello" },
+            "needs": [{ "kind": "update", "text": "0.2.0" }], "picture": null
+        })
+    );
+    // What is not installed has no page.
+    for none in ["/admin/plugins/nobody", "/admin/plugins/No%20body"] {
+        let response = client.inertia_get(none).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{none}");
+    }
+
     let response = post(&mut client, "/admin/plugins/hello/reject", json!({})).await;
     assert_eq!(
         flash_after(&mut client, &response).await,
         ["Discarded the update to hello."]
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let hello = find(&listed, "hello");
     assert_eq!(hello["candidate"], Value::Null);
     assert_eq!(hello["version"], json!("0.1.0"));
@@ -960,7 +1038,7 @@ async fn dependencies_deprecations_and_local_modification(db: Db) {
     upload(&mut client, &package_from(&needy, hello_wasm(), &key)).await;
 
     // Unmet: hello is installed but off; enabling needy is refused in place.
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(
         find(&listed, "needy")["requires"],
         json!([{ "id": "hello", "requirement": "^0.1", "installed": "0.1.0", "enabled": false, "satisfied": false }])
@@ -979,9 +1057,9 @@ async fn dependencies_deprecations_and_local_modification(db: Db) {
     for id in ["hello", "needy"] {
         let body = consent(&mut client, id, json!(["log", "kv"])).await;
         let response = post(&mut client, &format!("/admin/plugins/{id}/enable"), body).await;
-        assert_redirect(&response, 302, "/admin/plugins");
+        assert_redirect(&response, 302, &format!("/admin/plugins/{id}"));
     }
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(
         find(&listed, "needy")["requires"][0]["satisfied"],
         json!(true)
@@ -1003,7 +1081,7 @@ async fn dependencies_deprecations_and_local_modification(db: Db) {
             "{path}: {errors}"
         );
     }
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(find(&listed, "hello")["status"], json!("enabled"));
 
     // A plugin built against the deprecated interface says so.
@@ -1011,7 +1089,7 @@ async fn dependencies_deprecations_and_local_modification(db: Db) {
     let manifest =
         std::fs::read_to_string(examples_dir().join("legacy/plugin.toml")).expect("manifest");
     upload(&mut client, &package_from(&manifest, legacy, &key)).await;
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let legacy = find(&listed, "legacy");
     assert_eq!(legacy["api_version"], json!("0.1"));
     let notice = legacy["deprecations"][0].as_str().expect("a notice");
@@ -1028,12 +1106,20 @@ async fn dependencies_deprecations_and_local_modification(db: Db) {
     let mut bytes = std::fs::read(&component).expect("read");
     bytes.push(0);
     std::fs::write(&component, bytes).expect("tamper");
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let needy = find(&listed, "needy");
     assert_eq!(needy["trust"], json!("modified"));
     assert_eq!(needy["integrity"], json!("modified"));
     assert_eq!(needy["versions"][0]["trust"], json!("modified"));
     assert_eq!(find(&listed, "hello")["trust"], json!("trusted"));
+    // The list is told so after it is shown.
+    let request = corlith_http::testing::inertia(Method::GET, "/admin/plugins", client.version())
+        .header("x-inertia-partial-component", "Admin/Plugins/Index")
+        .header("x-inertia-partial-data", "modified")
+        .body(Body::empty())
+        .expect("request");
+    let told = client.send(request).await.page();
+    assert_eq!(told.props["modified"], json!(["needy"]));
 }
 
 #[corlith_db::test]

@@ -359,8 +359,8 @@ mod plugin_pieces {
     use corlith_plugin::{Package, generate_keypair};
 
     fn hostile_package(key: &ed25519_dalek::SigningKey) -> Vec<u8> {
-        let manifest = "id = \"hostile\"\nname = \"Hostile\"\nversion = \"0.1.0\"\napi_version = \"0.2\"\n\
-                        capabilities = [\"kv\"]\n[[hooks]]\nname = \"hostile.piece\"\n";
+        let manifest = "id = \"hostile\"\nname = \"Hostile\"\nversion = \"0.1.0\"\napi_version = \"0.3\"\n\
+                        capabilities = [\"kv\", \"page:pieces\"]\n[[hooks]]\nname = \"hostile.piece\"\n";
         let wasm = corlith_plugin::testing::example_guest("hostile")
             .unwrap_or_else(|error| panic!("{error}"));
         let mut package = Package::new(manifest.as_bytes().to_vec(), wasm).expect("package");
@@ -390,7 +390,10 @@ mod plugin_pieces {
             &Actor::testing_operator(),
             None,
             &installed.id,
-            ["kv".parse().expect("capability")].into_iter().collect(),
+            ["kv", "page:pieces"]
+                .map(|c| c.parse().expect("capability"))
+                .into_iter()
+                .collect(),
             &review.consent_sha256,
             &[],
         )
@@ -900,5 +903,27 @@ async fn a_language_condition_names_a_configured_language(db: Db) {
     assert_eq!(
         listed.props["languages"],
         json!([{ "name": "en", "label": "English" }, { "name": "fr", "label": "Français" }])
+    );
+}
+
+#[corlith_db::test]
+async fn without_a_theme_the_announcement_zone_shows_its_pieces(db: Db) {
+    let app = app(db).await;
+    admin(app.context()).await;
+    let mut root = login(&app, "root").await;
+    let response = save(
+        &mut root,
+        json!([text("notice", "announcement", "Closed today", json!({}))]),
+    )
+    .await;
+    assert_redirect(&response, 303, URL);
+    let mut visitor = visitor(&app).await;
+    let home = page(&mut visitor, "/", "Site/Home").await;
+    assert_eq!(home.props["theme"]["id"], Value::Null);
+    let zones = home.props["theme"]["zones"].as_array().expect("zones");
+    assert!(zones.contains(&json!("announcement")), "{zones:?}");
+    assert_eq!(
+        ids(&pieces(&mut visitor, "/", "Site/Home", "announcement").await),
+        ["notice"]
     );
 }

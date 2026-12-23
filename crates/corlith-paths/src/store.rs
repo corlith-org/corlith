@@ -1113,6 +1113,29 @@ fn covered_problems(claim: &Claim, alias: Option<String>, redirect: Option<Strin
 }
 
 impl PathStore {
+    /// The stored claims whose owner starts with `owners`, by owner.
+    pub async fn claims_of(&self, owners: &str) -> Result<Vec<(String, Claim)>> {
+        let select = Query::select()
+            .columns(["owner", "path", "parameter", "feed", "below"])
+            .from(CLAIMS)
+            .and_where(starts_with(self.db.dialect(), "owner", owners)?)
+            .order_by("owner", Order::Asc)
+            .to_owned();
+        let rows: Vec<(String, String, bool, bool, bool)> = self.db.fetch_all(&select).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(owner, path, parameter, feed, below)| {
+                let claim = Claim {
+                    path,
+                    parameter,
+                    feed,
+                    below,
+                };
+                (owner, claim)
+            })
+            .collect())
+    }
+
     /// Why `claim` would shadow a stored alias or redirect (see [`claim_paths`]), if it would.
     pub async fn claim_problems(&self, claim: &Claim) -> Result<Vec<Text>> {
         let dialect = self.db.dialect();

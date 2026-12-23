@@ -113,19 +113,11 @@ impl RotationStatement {
         {
             return false;
         }
-        let Some(key) =
-            decode_fixed::<32>(previous).and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
-        else {
-            return false;
-        };
-        let Some(signature) = decode_fixed::<64>(&self.signature) else {
-            return false;
-        };
-        key.verify_strict(
+        signed(
+            previous,
             &Self::message(plugin, previous, next),
-            &Signature::from_bytes(&signature),
+            &self.signature,
         )
-        .is_ok()
     }
 }
 
@@ -221,15 +213,8 @@ impl ReleaseAttestation {
         {
             return false;
         }
-        let Some(key) = decode_fixed::<32>(&self.registry_key)
-            .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
-        else {
-            return false;
-        };
-        let Some(signature) = decode_fixed::<64>(&self.signature) else {
-            return false;
-        };
-        key.verify_strict(
+        signed(
+            &self.registry_key,
             &Self::message(
                 &self.plugin,
                 &self.version,
@@ -237,9 +222,8 @@ impl ReleaseAttestation {
                 self.urgent,
                 self.issued_at,
             ),
-            &Signature::from_bytes(&signature),
+            &self.signature,
         )
-        .is_ok()
     }
 }
 
@@ -965,6 +949,16 @@ fn read_file(path: &Path, limits: &ArchiveLimits, total: &mut u64) -> Result<Vec
         )));
     }
     Ok(data)
+}
+
+/// Whether `signature` (hex) over `message` was made with `key` (hex).
+pub(crate) fn signed(key: &str, message: &[u8], signature: &str) -> bool {
+    let key = decode_fixed::<32>(key).and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok());
+    let signature = decode_fixed::<64>(signature);
+    key.zip(signature).is_some_and(|(key, signature)| {
+        key.verify_strict(message, &Signature::from_bytes(&signature))
+            .is_ok()
+    })
 }
 
 fn decode_fixed<const N: usize>(hex_text: &str) -> Option<[u8; N]> {

@@ -42,7 +42,7 @@ fn guard() -> Identifier {
 /// A restriction plugin (the `hostile` guest's spy) subscribed to `hook`, signed.
 fn guard_package(key: &SigningKey, hook: &str) -> Vec<u8> {
     let manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n\n[[hooks]]\nname = \"{hook}\"\n\n\
          [config.deny_access]\ntype = \"boolean\"\ntitle = \"Deny every access\"\n",
         GRANT.map(|c| format!("\"{c}\"")).join(", ")
@@ -96,7 +96,7 @@ fn confirmation(info: &Value, password: Option<&str>) -> Value {
 }
 
 async fn guard_info(client: &mut TestClient) -> Value {
-    let listed = page(client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(client).await;
     listed.props["plugins"]
         .as_array()
         .expect("plugins")
@@ -213,7 +213,7 @@ async fn v3_an_administrator_needs_the_password_to_remove_a_security_critical_pl
         "/admin/plugins",
     )
     .await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/guard");
     assert!(!guard_active(ctx).await);
     let audit = audit_log(
         ctx,
@@ -519,6 +519,6 @@ async fn v4_the_plugins_page_reports_an_authenticated_ledger(db: Db) {
     .await;
     admin(app.context()).await;
     let mut root = login(&app, "root").await;
-    let listed = page(&mut root, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut root).await;
     assert_eq!(listed.props["ledger_authenticated"], json!(true));
 }

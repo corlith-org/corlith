@@ -79,11 +79,13 @@ async fn site_key_reset(
         SiteKeyArg::TwoStep => SiteKeyName::TwoStep,
         SiteKeyArg::ApiToken => SiteKeyName::ApiToken,
         SiteKeyArg::ListingContinuation => SiteKeyName::ListingContinuation,
+        SiteKeyArg::PluginSecrets => SiteKeyName::PluginSecrets,
     };
     let removed = match which {
         SiteKeyName::TwoStep => "every authenticator, recovery code and enrolment code",
         SiteKeyName::ApiToken => "every API token",
         SiteKeyName::ListingContinuation => "every link to a later listing page",
+        SiteKeyName::PluginSecrets => "every secret setting of every plugin",
     };
     if !yes {
         return Err(Error::invalid(
@@ -224,13 +226,14 @@ async fn record_file_uses(
     let recorded = corlith_kernel::file_uses::record_existing(ctx).await?;
     io.line(format!(
         "Recorded the files named by {} items ({} revisions), {} configuration documents, {} \
-         key/value entries, {} working copies and {} redirects.",
+         key/value entries, {} working copies, {} redirects and {} records and files of plugins.",
         recorded.entities,
         recorded.revisions,
         recorded.documents,
         recorded.entries,
         recorded.working_copies,
-        recorded.redirects
+        recorded.redirects,
+        recorded.plugins
     ))?;
     if recorded.failed > 0 {
         return Err(Error::conflict(format!(

@@ -2,7 +2,7 @@ import { Link } from "@inertiajs/react";
 import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { Dialog } from "../../../components/Dialog";
-import { Badge } from "../../../components/display";
+import { Badge, Time } from "../../../components/display";
 import { CheckboxField, Field, Fieldset } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
@@ -168,6 +168,18 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
             />
           ))}
         </Fieldset>
+        {user !== null && user.lent_roles.length > 0 && (
+          <>
+            <h2>{t("admin-people-lent-roles")}</h2>
+            <ul>
+              {user.lent_roles.map((loan) => (
+                <li key={`${loan.given_by}/${loan.role}`}>
+                  {t("admin-people-lent-role", { role: loan.role, giver: loan.given_by.replace(/^plugin:/, "") })} <Time value={loan.ends_at} />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
         <Field
           id="password"
           label={user ? t("admin-people-new-password") : t("admin-people-password")}

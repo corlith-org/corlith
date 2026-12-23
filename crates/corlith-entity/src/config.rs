@@ -301,6 +301,8 @@ struct Shared {
     hooks: OnceLock<Arc<HookBus>>,
     /// Name prefixes of documents holding secrets (see [`ConfigStore::mark_secret`]).
     secrets: RwLock<Vec<String>>,
+    /// Whole names of documents holding secrets ([`ConfigStore::mark_secret_document`]).
+    secret_documents: RwLock<std::collections::BTreeSet<String>>,
     /// What each written document names, recorded with the write ([`ConfigStore::watch`]).
     watch: crate::watch::Watch,
     /// What a subtype change that strips a removed field's values from its entities runs for
@@ -400,8 +402,28 @@ impl ConfigStore {
         }
     }
 
-    /// Whether document `name` holds a secret ([`mark_secret`](Self::mark_secret)).
+    /// [`mark_secret`](Self::mark_secret) for the document `name` alone, not for the others
+    /// its name is a prefix of.
+    pub fn mark_secret_document(&self, name: impl Into<String>) {
+        self.shared
+            .secret_documents
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.into());
+    }
+
+    /// Whether document `name` holds a secret ([`mark_secret`](Self::mark_secret),
+    /// [`mark_secret_document`](Self::mark_secret_document)).
     pub fn is_secret(&self, name: &str) -> bool {
+        let exact = self
+            .shared
+            .secret_documents
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name);
+        if exact {
+            return true;
+        }
         self.shared
             .secrets
             .read()

@@ -27,6 +27,7 @@ function indexProps(overrides: Partial<MediaIndexProps> = {}): MediaIndexProps {
     },
     upload: uploadRules(),
     all_files: true,
+    suggested_renditions: null,
     ...overrides,
   };
 }
@@ -36,6 +37,12 @@ beforeEach(() => {
 });
 
 describe("Admin/Media/Index", () => {
+  it("suggests smaller copies of pictures where the site makes none", () => {
+    renderPage(MediaIndex, indexProps({ suggested_renditions: "[media]\nrenditions = []" }));
+    expect(screen.getByText("Visitors load every picture in full size")).toBeInTheDocument();
+    expect(screen.getByText(/renditions = \[\]/)).toBeInTheDocument();
+  });
+
   it("lists the library with previews, sizes, visibility, owners and usage", () => {
     renderPage(MediaIndex, indexProps());
     expect(document.title).toBe("Media");

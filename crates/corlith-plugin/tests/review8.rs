@@ -45,7 +45,7 @@ fn manifest_for(
 }
 
 fn spy(id: &str, version: &str, capabilities: &[&str], hooks: &[&str]) -> String {
-    manifest_for(id, version, "0.2", capabilities, hooks)
+    manifest_for(id, version, "0.3", capabilities, hooks)
 }
 
 async fn listed(manager: &PluginManager, name: &str) -> InstalledPlugin {
@@ -86,6 +86,7 @@ async fn open(
             limits: Some(test_limits()),
             hook_policy: Some(access_policy()),
             clock: None,
+            ..ManagerOptions::default()
         },
         TrustAnchors {
             ledger_head: head.cloned(),

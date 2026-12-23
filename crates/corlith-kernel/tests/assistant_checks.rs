@@ -22,7 +22,7 @@ const GOOD_LIB: &str = "use corlith_plugin_sdk::prelude::*;\n\n#[derive(Default)
      impl Plugin for Greeter {\n    fn on_hook(&self, _hook: &str, payload: Value) -> Result<Value> {\n        \
      log::info(\"hello\");\n        Ok(payload)\n    }\n}\n\nregister_plugin!(Greeter);\n";
 
-const MANIFEST: &str = "id = \"greeter\"\nname = \"Greeter\"\nversion = \"0.1.0\"\napi_version = \"0.2\"\n\
+const MANIFEST: &str = "id = \"greeter\"\nname = \"Greeter\"\nversion = \"0.1.0\"\napi_version = \"0.3\"\n\
      capabilities = [\"log\"]\n\n[[hooks]]\nname = \"page.props\"\n";
 
 fn draft(files: &[(&str, &str)]) -> PluginDraft {
@@ -124,7 +124,7 @@ async fn manifest_check_applies_the_hosts_validation() {
             .all(|p| p.file.as_deref() == Some("plugin.toml"))
     );
 
-    let legacy = MANIFEST.replace("api_version = \"0.2\"", "api_version = \"0.1\"");
+    let legacy = MANIFEST.replace("api_version = \"0.3\"", "api_version = \"0.1\"");
     let notices = check
         .check(&draft(&[("plugin.toml", &legacy)]))
         .await
@@ -768,7 +768,7 @@ fn installable_answer(task: &corlith_ai::qualification::QualificationTask) -> Pl
                              id = \"plugin.{id}.view\"\ntitle = \"View\"\n"
                         ),
                     );
-                    contents = format!("{first}\nname = \"Q\"\napi_version = \"0.2\"\n{rest}");
+                    contents = format!("{first}\nname = \"Q\"\napi_version = \"0.3\"\n{rest}");
                 }
                 files.insert(path, contents);
             }

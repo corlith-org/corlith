@@ -5,6 +5,10 @@
 ## Tableau de bord.
 admin-dashboard-title = Tableau de bord
 admin-dashboard-warning = Avertissement de configuration
+admin-dashboard-zone-title = Votre site n'a pas encore de fuseau horaire
+admin-dashboard-zone = Les heures sont affichées dans le fuseau de chaque lecteur.
+admin-dashboard-zone-use = Utiliser { $zone }
+admin-dashboard-zone-choose = En choisir un autre
 admin-dashboard-glance = En un coup d’œil
 admin-dashboard-content = Contenus
 admin-dashboard-users = Utilisateurs
@@ -150,6 +154,20 @@ admin-mail-allow = Autoriser de nouveau
 admin-mail-allow-label = Autoriser de nouveau le courrier vers { $address }
 admin-mail-allow-title = Envoyer de nouveau du courrier à { $address } ?
 admin-mail-allow-message = Le courrier vers cette adresse n’est plus ignoré.
+admin-mail-senders = Autres expéditeurs
+admin-mail-senders-description = Adresses depuis lesquelles les extensions peuvent envoyer des messages, en plus de celle ci-dessus. Une adresse compte dès que la personne qui lit son courrier a ouvert le lien qui y est envoyé et appuyé sur son bouton.
+admin-mail-senders-records-title = Le domaine doit l’autoriser
+admin-mail-senders-records = Les enregistrements de messagerie du domaine de l’adresse (SPF et DKIM) doivent autoriser le serveur de messagerie de ce site à envoyer pour lui. Corlith ne peut pas le vérifier, ni savoir si un message arrive : sans eux, des messages peuvent être refusés ou pris pour du courrier indésirable, sans que personne en soit averti.
+admin-mail-senders-none = Les extensions n’envoient que depuis l’adresse du site.
+admin-mail-sender-add = Ajouter un expéditeur
+admin-mail-sender-new = Nouvelle adresse d’expéditeur
+admin-mail-sender-ask = Envoyer le lien
+admin-mail-sender-confirmed = Confirmée
+admin-mail-sender-waiting = En attente : le lien du message fonctionne trois jours
+admin-mail-sender-remove = Retirer
+admin-mail-sender-remove-label = Retirer { $address }
+admin-mail-sender-remove-title = Ne plus envoyer depuis { $address } ?
+admin-mail-sender-remove-message = Les extensions ne pourront plus envoyer depuis cette adresse. Les messages déjà en attente partent encore.
 
 ## Événements.
 admin-events-severity-info = info
@@ -239,3 +257,41 @@ admin-languages-resolution = Comment la langue d’un visiteur est choisie
 admin-languages-resolution-description = Le préfixe d’adresse décide toujours en premier.
 admin-languages-by-host = Par nom d’hôte
 admin-languages-by-browser = Par les langues préférées du navigateur
+admin-jobs-package = Extension : { $package }
+
+## Ce que les paquets dessinent ou remplissent dans l’administration.
+admin-parts-from = Du paquet { $name }
+admin-parts-failed = Le paquet n’a pas donné de réponse utilisable.
+admin-parts-cards-failed = Ces paquets ont une carte ici mais n’ont pas donné de réponse utilisable :
+admin-parts-panels = Panneaux des paquets
+admin-parts-proposals = Valeurs proposées
+admin-parts-take = Utiliser
+admin-parts-take-aria = Utiliser : { $label }
+admin-parts-choose-column = Choisir
+admin-parts-choose = Choisir « { $title } »
+admin-parts-chosen = { $count ->
+    [one] { $count } élément choisi
+   *[other] { $count } éléments choisis
+}
+admin-parts-colour-none = Aucune couleur choisie
+admin-parts-colour-clear = N’utiliser aucune couleur
+admin-parts-account-none = Aucun compte choisi
+admin-parts-account-search = Chercher par nom d’utilisateur ou adresse e-mail
+admin-parts-account-clear = Ne choisir personne
+admin-parts-format = Format de ses propres textes
+admin-parts-format-aria = Format de texte de { $name }
+admin-parts-format-help = Ce que le paquet écrit en son nom est gardé dans ce format, quoi qu’il demande.
+admin-parts-format-default = Le format par défaut (de base)
+admin-parts-format-password-help = Votre mot de passe, pour confirmer le changement.
+admin-parts-format-save = Enregistrer le format
+admin-parts-connections = Comptes auprès d’autres services
+admin-parts-connections-aria = Comptes auprès d’autres services de { $name }
+admin-parts-connection-none = Personne ne s’y est encore connecté.
+admin-parts-connection-connected = Connecté. Le paquet utilise l’accès sans le voir.
+admin-parts-connection-ended = Le service a retiré l’accès. Connectez-vous à nouveau.
+admin-parts-connection-hosts = L’accès n’est envoyé qu’à : { $hosts }
+admin-parts-connection-answers = Adresse de redirection à enregistrer auprès du service :
+admin-parts-connection-connect = S’y connecter
+admin-parts-connection-end = Mettre fin à l’accès
+admin-parts-connection-end-message = Le site oublie l’accès, et le paquet n’en a plus jusqu’à ce que quelqu’un se connecte à nouveau.
+admin-parts-connection-failed = La connexion au service a échoué. Recommencez.

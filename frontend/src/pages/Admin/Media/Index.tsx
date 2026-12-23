@@ -2,7 +2,7 @@ import { Link, router } from "@inertiajs/react";
 import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { DataTable } from "../../../components/DataTable";
-import { Badge, Time } from "../../../components/display";
+import { Badge, Notice, Time } from "../../../components/display";
 import { Field } from "../../../components/Field";
 import { Select } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
@@ -113,7 +113,7 @@ function UploadForm({ upload }: { upload: UploadRules }) {
 }
 
 /** The media library: every file the user may see, newest first, and the upload form. */
-export default function MediaIndex({ files, upload, all_files }: MediaIndexProps) {
+export default function MediaIndex({ files, upload, all_files, suggested_renditions }: MediaIndexProps) {
   const t = useT();
   return (
     <>
@@ -121,6 +121,12 @@ export default function MediaIndex({ files, upload, all_files }: MediaIndexProps
         title={t("admin-media-title")}
         description={all_files ? t("admin-media-all") : t("admin-media-own")}
       />
+      {suggested_renditions !== null && (
+        <Notice title={t("admin-media-renditions-title")}>
+          <p>{t("admin-media-renditions")}</p>
+          <pre className="code-block prewrap">{suggested_renditions}</pre>
+        </Notice>
+      )}
       {upload.allowed ? (
         <UploadForm upload={upload} />
       ) : (

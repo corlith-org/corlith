@@ -311,3 +311,44 @@ async fn of_two_instances_that_read_one_tick_exactly_one_fires_it(db: Db) {
     }
     assert_eq!(f.hooks.named(hooks::SCHEDULE_FIRED).len(), 3);
 }
+
+/// Schedules read anew each time (a plugin's manifest) are held to the same shortest interval,
+/// fire once per tick, and leave with their producer, whose name another's may begin with.
+#[corlith_db::test]
+async fn unregistered_schedules_are_limited_and_leave_with_their_producer(db: Db) {
+    let f = fixture(db).await;
+    let producer = |id: &str| {
+        f.mint
+            .package(id, Grants::new().job::<Task>())
+            .expect("valid")
+    };
+    let (gone, stays) = (producer("weather"), producer("weather_two"));
+    let schedule = |producer: &Producer, seconds: u64| {
+        Schedule::with_job(
+            "look",
+            Every::interval(Duration::from_secs(seconds)).expect("valid"),
+            NewJob::new(producer, &Task::new(1, Action::Succeed)).expect("serializes"),
+        )
+        .expect("valid")
+    };
+    let error = f
+        .jobs
+        .run_schedule(&schedule(&gone, 60))
+        .await
+        .expect_err("faster than the package minimum");
+    assert!(matches!(error, Error::Validation(_)));
+    for producer in [&gone, &stays] {
+        let hourly = schedule(producer, 3_600);
+        assert!(!f.jobs.run_schedule(&hourly).await.expect("first seen"));
+    }
+    f.clock.advance(Duration::from_secs(3_600));
+    for producer in [&gone, &stays] {
+        let hourly = schedule(producer, 3_600);
+        assert!(f.jobs.run_schedule(&hourly).await.expect("fires"));
+        assert!(!f.jobs.run_schedule(&hourly).await.expect("once"));
+    }
+    assert_eq!(f.jobs.forget_producer(&f.db, &gone).await.expect("goes"), 1);
+    let left = f.jobs.list(&JobFilter::default()).await.expect("lists");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].producer, "package:weather_two");
+}

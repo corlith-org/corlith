@@ -257,6 +257,7 @@ macro_rules! surfaces {
 
 surfaces! {
     site_settings_follow_their_inputs, site_settings_follow_their_inputs_at_the_default_interval => "site settings",
+    the_clock_follows_its_inputs, the_clock_follows_its_inputs_at_the_default_interval => "the site's clock",
     display_documents_follow_their_inputs, display_documents_follow_their_inputs_at_the_default_interval => "display documents",
     configuration_translations_follow_their_inputs, configuration_translations_follow_their_inputs_at_the_default_interval => "configuration translations",
     interface_overrides_follow_their_inputs, interface_overrides_follow_their_inputs_at_the_default_interval => "interface overrides",
@@ -270,6 +271,7 @@ surfaces! {
     rendered_text_follows_its_inputs, rendered_text_follows_its_inputs_at_the_default_interval => "rendered text",
     theme_documents_follow_their_inputs, theme_documents_follow_their_inputs_at_the_default_interval => "theme documents",
     the_theme_pages_show_follows_its_inputs, the_theme_pages_show_follows_its_inputs_at_the_default_interval => "the theme pages show",
+    package_cards_follow_their_inputs, package_cards_follow_their_inputs_at_the_default_interval => "package cards",
     paths_documents_follow_their_inputs, paths_documents_follow_their_inputs_at_the_default_interval => "paths documents",
     menus_follow_their_inputs, menus_follow_their_inputs_at_the_default_interval => "menus",
     path_lookups_follow_their_inputs, path_lookups_follow_their_inputs_at_the_default_interval => "path lookups",
@@ -282,6 +284,8 @@ surfaces! {
     the_sitemap_follows_its_inputs, the_sitemap_follows_its_inputs_at_the_default_interval => "sitemap",
     address_sources_follow_their_inputs, address_sources_follow_their_inputs_at_the_default_interval => "address sources",
     pieces_follow_their_inputs, pieces_follow_their_inputs_at_the_default_interval => "pieces",
+    a_plugins_pieces_follow_their_inputs, a_plugins_pieces_follow_their_inputs_at_the_default_interval => "a plugin's pieces",
+    what_plugins_say_about_a_page_follows_its_inputs, what_plugins_say_about_a_page_follows_its_inputs_at_the_default_interval => "what plugins say about a page",
     the_home_page_follows_its_inputs, the_home_page_follows_its_inputs_at_the_default_interval => "home page",
     the_french_home_page_follows_its_inputs, the_french_home_page_follows_its_inputs_at_the_default_interval => "home page in French",
     an_item_page_follows_its_inputs, an_item_page_follows_its_inputs_at_the_default_interval => "item page",
@@ -890,6 +894,79 @@ impl Env {
         banded_header(self.one(), false).await;
     }
 
+    /// Run `examples/plugins/fairs` on both instances, its piece `next` on every page.
+    async fn with_fairs(&self) {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/fairs");
+        let manifest = std::fs::read(folder.join("plugin.toml")).expect("the example's manifest");
+        let granted = corlith_plugin::Manifest::parse(&manifest)
+            .expect("a manifest")
+            .capabilities;
+        let wasm =
+            corlith_plugin::testing::example_guest("fairs").unwrap_or_else(|e| panic!("{e}"));
+        let mut package = Package::new(manifest, wasm).expect("valid package");
+        package.sign(&self.key);
+        let archive = package.to_archive().expect("archive");
+        let (ctx, operator, id) = (self.one(), Actor::testing_operator(), name("fairs"));
+        governance::plugins::install(ctx, &operator, &archive)
+            .await
+            .expect("installed");
+        let review = ctx.plugins.review(&id).await.expect("review");
+        governance::plugins::enable(
+            ctx,
+            &operator,
+            None,
+            &id,
+            granted.into_iter().collect(),
+            &review.consent_sha256,
+            &[],
+        )
+        .await
+        .expect("enabled");
+        self.two().plugins.refresh().await.expect("refreshed");
+        let placed = serde_json::from_value(json!({ "placements": [
+            { "id": "next", "zone": "footer", "title": "",
+              "piece": { "kind": "plugin", "plugin": "fairs", "name": "next", "settings": {} } },
+        ]}))
+        .expect("placements");
+        corlith_kernel::themes::placements::save(ctx, &operator, placed)
+            .await
+            .expect("placed");
+    }
+
+    /// The plugin stores `news`, told by its payment service on the second instance.
+    async fn fairs_news(&self, news: String) {
+        let request = corlith_http::testing::request(Method::POST, "/plugins/fairs/paid")
+            .header("content-type", "text/plain")
+            .header("x-pay-signature", "right")
+            .body(Body::from(news))
+            .expect("request");
+        let response = TestClient::new(self.two.router())
+            .send_without_xsrf(request)
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    }
+
+    /// The `scribe` fixture on both instances, with its card's unit set.
+    async fn with_scribe(&self) {
+        let dir = corlith_plugin::testing::examples_dir().join("scribe");
+        let manifest = std::fs::read(dir.join("plugin.toml")).expect("manifest");
+        let wasm = corlith_plugin::testing::example_guest("scribe")
+            .unwrap_or_else(|error| panic!("{error}"));
+        let mut package = Package::new(manifest, wasm).expect("a package");
+        package.sign(&self.key);
+        let archive = package.to_archive().expect("archive");
+        let (ctx, operator) = (self.one(), Actor::testing_operator());
+        let installed = governance::plugins::install(ctx, &operator, &archive).await;
+        let installed = installed.expect("installs");
+        let granted = installed.manifest.capabilities.iter().cloned().collect();
+        let (id, consent) = (name("scribe"), &installed.consent_sha256);
+        governance::plugins::enable(ctx, &operator, None, &id, granted, consent, &[])
+            .await
+            .expect("enables");
+        scribe_unit(ctx, "points".to_owned()).await;
+        self.two().plugins.refresh().await.expect("refreshed");
+    }
+
     /// A public image of the media library as the theme's logo.
     async fn with_logo(&self) {
         let ctx = self.one();
@@ -1091,6 +1168,14 @@ fn edit(title: &str, published: bool) -> EntityEdit {
     }
 }
 
+async fn scribe_unit(ctx: &AppContext, unit: String) {
+    let values = BTreeMap::from([("unit".to_owned(), json!(unit))]);
+    let operator = Actor::testing_operator();
+    governance::plugins::save_settings(ctx, &operator, None, &name("scribe"), &values)
+        .await
+        .expect("saves");
+}
+
 async fn root_principal(ctx: &AppContext) -> corlith_auth::Principal {
     let root = ctx
         .users
@@ -1238,6 +1323,17 @@ async fn override_in_french(ctx: &AppContext, round: usize) {
     )
     .await
     .expect("overridden");
+}
+
+/// The site's time zone.
+async fn time_zone(ctx: &AppContext, zone: &str) {
+    use corlith_kernel::editorial;
+    let settings = editorial::Settings {
+        time_zone: zone.to_owned(),
+    };
+    editorial::save_settings(ctx, &Actor::testing_operator(), settings)
+        .await
+        .expect("time zone");
 }
 
 /// The card settings: chosen pages, `bylines`, the biography's `audience`.

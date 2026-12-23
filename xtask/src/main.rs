@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode};
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod failures;
+mod package;
 
 #[derive(Debug, Parser)]
 #[command(about = "Corlith developer tasks")]
@@ -71,6 +72,11 @@ enum Task {
     /// artifacts with that invocation alone: one that also builds test targets unifies their
     /// features into the binary.
     ReleaseFeatures,
+    /// Check that the public keys a release needs are filled in
+    /// (`crates/corlith-core/src/official.rs`): the catalogue's key in use, its reserve and the
+    /// publisher's. Compiles that crate as a release is compiled (`CORLITH_RELEASE=1`), which
+    /// fails and says what is missing. Not a part of `ci`: a build that is no release needs none.
+    ReleaseKeys,
     /// Rust coverage report (requires `cargo install cargo-llvm-cov`).
     Coverage,
     /// Dependency audits: `cargo deny check` on every Rust workspace (requires
@@ -82,6 +88,21 @@ enum Task {
     /// fails when a page is over its budget ([`PERF_BUDGETS`]). Needs Node and the frontend's
     /// `node_modules` (`npm ci`).
     Perf,
+    /// Check and pack one plugin, wherever its folder is (docs/plugins/authoring.md, "Checking a
+    /// plugin"): format, lints, unit tests with coverage, the component, its signature and, where
+    /// it has them, its tests in the real host and its journey in a browser. Writes
+    /// `results.json` into the folder.
+    Package {
+        /// The plugin's folder, with its `plugin.toml` and `Cargo.toml`.
+        folder: PathBuf,
+        /// The folder of the crate that runs the plugin's `tests/host.rs` in the real host, as
+        /// its test named like the plugin.
+        #[arg(long, value_name = "FOLDER")]
+        host_tests: Option<PathBuf>,
+        /// Run nothing: only say whether results.json is good and of the sources as they are.
+        #[arg(long)]
+        results: bool,
+    },
     /// Fuzz the untrusted-input parsers of the plugin, media and text crates with cargo-fuzz
     /// (nightly toolchain, `cargo install cargo-fuzz`). libFuzzer runs on Linux and macOS
     /// only; elsewhere this explains why and only checks that the targets compile.
@@ -139,6 +160,13 @@ const CATALOGUES: Step = Step {
     program: "cargo",
     args: &["test", "-p", "corlith-i18n", "--test", "client_catalogues"],
     env: &[("CORLITH_WRITE_CATALOGUES", "1")],
+};
+/// Fails while a release has no keys to come with (`cargo xtask release-keys`).
+const RELEASE_KEYS: Step = Step {
+    dir: ".",
+    program: "cargo",
+    args: &["check", "-p", "corlith-core"],
+    env: &[("CORLITH_RELEASE", "1")],
 };
 const GUESTS: &str = "examples/plugins";
 
@@ -323,6 +351,51 @@ const PACK_GUARD: Step = corlith!(
     "--out",
     "target/plugins/guard.tar.gz",
 );
+/// What plugins show to visitors (`examples/plugins/fairs`, `frontend/e2e/plugin-public.spec.ts`).
+const PACK_FAIRS: Step = corlith!(
+    "plugin",
+    "pack",
+    "examples/plugins/fairs",
+    "--component",
+    "examples/plugins/target/wasm32-wasip2/release/fairs.wasm",
+    "--key",
+    "target/plugins/dev-key/signing.key",
+    "--out",
+    "target/plugins/fairs.tar.gz",
+);
+/// The key of the end-to-end stacks' catalogue of plugins, and its folder: made anew in each run
+/// ([`main`] deletes it first, since a version once listed may not change).
+const KEYGEN_LIST: Step = corlith!(
+    "plugin",
+    "keygen",
+    "--out",
+    "target/plugins/list-key",
+    "--keep-existing"
+);
+const E2E_LIST: &str = "target/plugins/catalogue";
+const PACK_LISTED: Step = corlith!(
+    "plugin",
+    "pack",
+    "examples/plugins/hello",
+    "--component",
+    "examples/plugins/target/wasm32-wasip2/release/hello.wasm",
+    "--key",
+    "target/plugins/dev-key/signing.key",
+    "--out",
+    "target/plugins/listed/hello.tar.gz",
+);
+const BUILD_LIST: Step = corlith!(
+    "plugin",
+    "catalogue",
+    "build",
+    "frontend/e2e/catalogue",
+    "--packages",
+    "target/plugins/listed",
+    "--out",
+    "target/plugins/catalogue",
+    "--key",
+    "target/plugins/list-key/signing.key",
+);
 /// The default theme (`themes/harbour`), a package of kind `theme`, signed with the dev key.
 const PACK_THEME: Step = corlith!(
     "plugin",
@@ -399,7 +472,15 @@ const E2E_DOWN: Step = step(
 const PLAYWRIGHT_BROWSER: Step = step(
     FRONTEND,
     "npm",
-    &["exec", "--", "playwright", "install", "chromium"],
+    &[
+        "exec",
+        "--",
+        "playwright",
+        "install",
+        "chromium",
+        "webkit",
+        "firefox",
+    ],
 );
 const FMT: Step = step(".", "cargo", &["fmt", "--all", "--check"]);
 const CLIPPY: Step = step(
@@ -674,8 +755,13 @@ impl Task {
                 .chain(FUZZ_CRATES.iter().map(|krate| krate.deny.clone()))
                 .chain([NPM_AUDIT])
                 .collect(),
-            // Not a fixed list of steps: see `fuzz`, `release_features` and `annotate_log`.
-            Self::Fuzz { .. } | Self::ReleaseFeatures | Self::AnnotateLog { .. } => Vec::new(),
+            // Not a fixed list of steps: see `fuzz`, `package`, `release_features` and
+            // `annotate_log`.
+            Self::Fuzz { .. }
+            | Self::Package { .. }
+            | Self::ReleaseFeatures
+            | Self::AnnotateLog { .. } => Vec::new(),
+            Self::ReleaseKeys => vec![RELEASE_KEYS],
             Self::Up => vec![UP],
             Self::Down => vec![DOWN],
             Self::Plugins => vec![PLUGINS],
@@ -730,7 +816,11 @@ impl Task {
                 PACK_HELLO,
                 VERIFY_HELLO,
                 PACK_GUARD,
+                PACK_FAIRS,
                 PACK_THEME,
+                KEYGEN_LIST,
+                PACK_LISTED,
+                BUILD_LIST,
                 PLAYWRIGHT_BROWSER,
                 E2E_DOWN,
                 E2E_UP,
@@ -742,7 +832,11 @@ impl Task {
                 PACK_HELLO,
                 VERIFY_HELLO,
                 PACK_GUARD,
+                PACK_FAIRS,
                 PACK_THEME,
+                KEYGEN_LIST,
+                PACK_LISTED,
+                BUILD_LIST,
                 PLAYWRIGHT_BROWSER,
                 E2E_SQLITE_DOWN,
                 E2E_SQLITE_UP,
@@ -769,7 +863,11 @@ impl Task {
                 PACK_HELLO,
                 VERIFY_HELLO,
                 PACK_GUARD,
+                PACK_FAIRS,
                 PACK_THEME,
+                KEYGEN_LIST,
+                PACK_LISTED,
+                BUILD_LIST,
                 PLAYWRIGHT_BROWSER,
                 E2E_DOWN,
                 E2E_UP,
@@ -813,6 +911,15 @@ fn resolve_program(program: &str, windows: bool) -> String {
 /// to start without it, so no fixed key is ever published).
 const E2E_LEDGER_KEY_VAR: &str = "CORLITH_E2E_LEDGER_KEY";
 
+/// The variable they read the public key of their catalogue from ([`KEYGEN_LIST`]).
+const E2E_LIST_KEY_VAR: &str = "CORLITH_E2E_LIST_KEY";
+
+/// That key; empty before it was made, which the compose files refuse.
+fn e2e_list_key(root: &Path) -> String {
+    let key = std::fs::read_to_string(root.join("target/plugins/list-key/signing.pub"));
+    key.map(|key| key.trim().to_owned()).unwrap_or_default()
+}
+
 /// A throwaway ledger key for the end-to-end stacks, made once per `cargo xtask` run: 64 hex
 /// digits from the standard library's per-process random hasher keys (not a cryptographic
 /// generator, and it need not be: it guards a test stack that lives for one run).
@@ -854,6 +961,7 @@ fn run(root: &Path, step: &Step) -> Result<(), String> {
         .envs(step.env.iter().copied())
         // The e2e stacks (and the specs that restart their services) read it; harmless elsewhere.
         .env(E2E_LEDGER_KEY_VAR, e2e_ledger_key())
+        .env(E2E_LIST_KEY_VAR, e2e_list_key(root))
         .current_dir(root.join(step.dir));
     finish(&mut command, &rendered)
 }
@@ -889,7 +997,7 @@ fn finish(command: &mut Command, rendered: &str) -> Result<(), String> {
 /// own `target/` whatever is set: the packaging steps and tests read the components there.
 /// Unset, the workspace (`.`) and the guests use their default; every other crate run on its own (the fuzz crates) builds into the root
 /// `target/`, so no nested `target/` directory ever appears
-/// (`no_target_directories_outside_the_two_intended_ones`).
+/// (`no_target_directories_outside_the_intended_ones`).
 fn target_dir_for(root: &Path, step_dir: &str, set: Option<std::ffi::OsString>) -> Option<PathBuf> {
     match set.map(PathBuf::from) {
         Some(_) if step_dir == GUESTS => Some(root.join(GUESTS).join("target")),
@@ -1096,6 +1204,25 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Task::Package {
+        folder,
+        host_tests,
+        results,
+    } = &cli.task
+    {
+        let outcome = if *results {
+            package::still_holds(&root, folder)
+        } else {
+            package::package(&root, folder, host_tests.as_deref())
+        };
+        return match outcome {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                failures::report(&message);
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Task::AnnotateLog { title, log } = &cli.task {
         return match annotate_log(title, log) {
             Ok(()) => ExitCode::SUCCESS,
@@ -1128,6 +1255,10 @@ fn main() -> ExitCode {
         if let Err(message) = run(&root, &step) {
             failures::show(&format!("xtask: (advisory, not failing) {message}"));
         }
+    }
+    if cli.task.steps().contains(&BUILD_LIST) {
+        // Absent on a first run.
+        let _ = std::fs::remove_dir_all(root.join(E2E_LIST));
     }
     match execute(&cli.task.steps(), &cli.task.cleanup(), |step| {
         run(&root, step)
@@ -1478,11 +1609,11 @@ mod tests {
         }
     }
 
-    /// No build output lands anywhere but the root `target/` and the guests'
-    /// `examples/plugins/target/`: a nested `target/` directory (a fuzz crate or a guest
-    /// built with its own default) fails this check.
+    /// No build output lands anywhere but the root `target/` and that of the guests' workspace,
+    /// `examples/plugins/target/`: a nested `target/` directory (a fuzz crate or a guest built with
+    /// its own default) fails this check.
     #[test]
-    fn no_target_directories_outside_the_two_intended_ones() {
+    fn no_target_directories_outside_the_intended_ones() {
         fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
@@ -1507,7 +1638,8 @@ mod tests {
                     continue;
                 }
                 if name == "target" {
-                    if relative != "target" && relative != "examples/plugins/target" {
+                    let meant = ["target", "examples/plugins/target"];
+                    if !meant.contains(&relative.as_str()) {
                         found.push(relative);
                     }
                     continue;
@@ -1520,7 +1652,7 @@ mod tests {
         walk(&root, &root, &mut found);
         assert!(
             found.is_empty(),
-            "build output outside the root `target/` and `examples/plugins/target/`: {found:?}"
+            "build output outside the two intended folders: {found:?}"
         );
     }
 
@@ -1699,6 +1831,16 @@ mod tests {
         assert!(matches!(parsed.task, Task::ReleaseFeatures));
     }
 
+    #[test]
+    fn the_keys_of_a_release_are_checked_as_it_is_built() {
+        let parsed = Cli::try_parse_from(["xtask", "release-keys"]).expect("a subcommand");
+        assert_eq!(parsed.task.steps(), [RELEASE_KEYS]);
+        // The image is built with the same switch, and passes it on.
+        let image = include_str!("../../Dockerfile");
+        assert!(image.contains("ARG CORLITH_RELEASE=\n"));
+        assert!(image.contains("CORLITH_RELEASE=\"$CORLITH_RELEASE\" cargo build --release"));
+    }
+
     fn position(steps: &[Step], wanted: &Step) -> usize {
         steps
             .iter()
@@ -1779,6 +1921,26 @@ mod tests {
             assert!(
                 text.contains("TEST ONLY"),
                 "{file} says it is for tests only"
+            );
+        }
+    }
+
+    /// Both stacks browse the catalogue made for them, checked with its key, from a folder.
+    #[test]
+    fn both_e2e_stacks_browse_a_catalogue_of_their_own() {
+        for db in [E2eDb::Postgres, E2eDb::Sqlite] {
+            let steps = Task::E2e { db }.steps();
+            let order =
+                [KEYGEN, KEYGEN_LIST, PACK_LISTED, BUILD_LIST].map(|s| position(&steps, &s));
+            assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{db:?}");
+        }
+        assert!(BUILD_LIST.args.contains(&E2E_LIST));
+        for file in [E2E_COMPOSE, E2E_SQLITE_COMPOSE] {
+            let text = std::fs::read_to_string(repo_root().join(file)).unwrap_or_default();
+            assert!(text.contains(&format!("${{{E2E_LIST_KEY_VAR}:?")), "{file}");
+            assert!(
+                text.contains(&format!("./{E2E_LIST}:/app/catalogue:ro")),
+                "{file}"
             );
         }
     }

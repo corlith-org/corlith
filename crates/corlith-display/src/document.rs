@@ -82,6 +82,9 @@ pub struct Presentation {
     pub hidden: Vec<Identifier>,
     #[serde(default)]
     pub sections: Vec<Section>,
+    /// Whether the item's own page says its type, author and date under the title.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub byline: bool,
 }
 
 /// One field of an entry form.
@@ -117,6 +120,15 @@ pub struct EntryForm {
     pub hidden: Vec<Identifier>,
     #[serde(default)]
     pub sections: Vec<Section>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde asks for a reference.
+fn is_yes(value: &bool) -> bool {
+    *value
 }
 
 fn empty_object() -> Value {
@@ -364,6 +376,7 @@ impl Presentation {
             components: Vec::new(),
             hidden: Vec::new(),
             sections: Vec::new(),
+            byline: true,
         };
         if name.as_str() != crate::SUMMARY {
             return presentation;
@@ -779,7 +792,15 @@ mod tests {
             }],
             hidden: vec![name("tags")],
             sections: Vec::new(),
+            byline: true,
         };
+        // Said only where it is off, so documents from before it stay as they are.
+        let mut kept = serde_json::to_value(&doc).expect("json");
+        assert!(kept.get("byline").is_none(), "{kept}");
+        kept["byline"] = json!(false);
+        let off: Presentation = serde_json::from_value(kept.clone()).expect("reads");
+        assert!(!off.byline);
+        assert_eq!(serde_json::to_value(&off).expect("json"), kept);
         let shown: Vec<String> = doc
             .effective(&subtype(), &registry())
             .iter()

@@ -50,7 +50,27 @@ use crate::governance::{self, Actor, AuditQuery, Recorded, actions};
 /// The revision metadata of a save `principal` makes, with `log`: attributed to who makes it
 /// ([`governance::author_of`]: the author the caller handed over, else the request's actor).
 pub(crate) fn meta(principal: &Principal, log: impl Into<String>) -> RevisionMeta {
+    let mut log = log.into();
+    if let Ok(plugin) = THROUGH.try_with(Clone::clone) {
+        log = format!("{log} (through plugin {plugin})")
+            .trim_start()
+            .to_owned();
+    }
     RevisionMeta::new(principal.user_id(), log).by(governance::author_of(principal).attribution())
+}
+
+tokio::task_local! {
+    /// The package through which a person makes this task's saves ([`through`]).
+    static THROUGH: corlith_core::Identifier;
+}
+
+/// Run `work` — saves a person makes through `plugin` — so that each revision's log, which its
+/// hash covers, names the package beside its author.
+pub(crate) async fn through<F>(plugin: &corlith_core::Identifier, work: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    THROUGH.scope(plugin.clone(), work).await
 }
 
 /// What destroyed revisions.

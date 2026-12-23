@@ -261,7 +261,9 @@ See [plugin authoring](../plugins/authoring.md).
 The publisher ledger (which keys are pinned or exempted for which plugins) is only as trustworthy as
 the database unless it is authenticated: set `plugins.ledger_key` (or `CORLITH_PLUGINS__LEDGER_KEY`)
 to 64 or more hex digits made by `corlith plugin ledger-key generate`, and keep it in the settings
-file or the environment, never in the database. The first start with a key adopts the existing ledger
+file or the environment, never in the database. A new site without one makes its own at its first
+start and keeps it in the plugin directory (`.ledger-key`); a site that already has plugins or
+ledger entries never does. The first start with a key adopts the existing ledger
 once, through the authority gate and with an audit record (`plugin.ledger_key.adopt`); from then on
 every ledger entry carries an HMAC and an entry written straight into the database is not trusted.
 Only a ledger that is exactly the head last exported to `.ledger-head` is adopted on its own: if

@@ -95,3 +95,5 @@ admin-media-delete-unseen = { $count ->
  }
 admin-media-same-content = Identical files
 admin-media-same-content-description = These files you may manage have exactly the same content. Erasing this one leaves them: erase each one from its own page.
+admin-media-renditions-title = Visitors load every picture in full size
+admin-media-renditions = This site makes no smaller copies of its pictures, so pages load slowly on a phone. Whoever runs the site can add the lines below to its settings file and start it again. Pictures that are here already get their smaller copies when somebody first looks at them.

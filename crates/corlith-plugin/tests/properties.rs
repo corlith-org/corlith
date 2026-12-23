@@ -22,7 +22,7 @@ use semver::{Version, VersionReq};
 const VALID: &str = r#"id = "demo"
 name = "Demo"
 version = "1.2.3"
-api_version = "0.2"
+api_version = "0.3"
 capabilities = ["log", "kv", "http:fetch:api.example.com"]
 dependencies = { base = "^1.2" }
 
@@ -74,7 +74,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
         identifier(),
         "[A-Za-z][A-Za-z0-9 ]{0,20}",
         (0u64..20, 0u64..20, 0u64..20),
-        prop::sample::select(vec!["0.1", "0.2"]),
+        prop::sample::select(vec!["0.1", "0.2", "0.3"]),
         prop::collection::btree_set(capability(), 0..6),
         prop::collection::btree_map("[a-z]{1,6}\\.[a-z]{1,6}", -1000i32..=1000, 0..5),
         prop::collection::btree_set("[a-z]{1,6}(/\\{[a-z]{1,4}\\}|/[a-z0-9_-]{1,5}){0,3}", 0..4),
@@ -98,11 +98,7 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                         .collect(),
                     routes: paths
                         .into_iter()
-                        .map(|path| Route {
-                            method: Method::Get,
-                            path,
-                            permission: permission.clone(),
-                        })
+                        .map(|path| Route::admin(Method::Get, path, permission.clone()))
                         .collect(),
                     permissions: vec![PermissionSpec {
                         id: permission,
@@ -110,17 +106,13 @@ fn manifest() -> impl Strategy<Value = Manifest> {
                         description: String::new(),
                         restricted: false,
                     }],
-                    config: BTreeMap::new(),
                     dependencies: dependencies
                         .into_iter()
                         .filter(|(dependency, _)| *dependency != id.as_str())
                         .map(|(dependency, req)| (Identifier::new(dependency).expect("name"), req))
                         .collect(),
                     security_critical: patch % 2 == 0,
-                    kind: corlith_plugin::manifest::PackageKind::Plugin,
-                    theme: None,
-                    id,
-                    catalogues: BTreeMap::new(),
+                    ..Manifest::new(id, Version::new(0, 0, 0))
                 }
             },
         )
@@ -489,7 +481,8 @@ proptest! {
     }
 
     /// Generated documents (nested, with hostile links): accepted ones re-serialize to an
-    /// equal document and every link and form action satisfies `check_href`.
+    /// equal document, every form action satisfies `check_href`, and a real URL parser resolves
+    /// every link to this site or, only where the link says `https://` itself, to another one.
     #[test]
     fn accepted_documents_round_trip(
         title in "\\PC{0,20}",
@@ -513,7 +506,14 @@ proptest! {
             prop_assert_eq!(&parsed, &document);
             prop_assert!(depth <= corlith_plugin::ui::MAX_DEPTH);
             for (href, _) in &links {
-                prop_assert!(check_href(href, MOUNT).is_ok());
+                let base = reqwest::Url::parse("https://site.example/plugins/demo/items/7")
+                    .expect("base");
+                let resolved = base.join(href).map_err(|error| TestCaseError::fail(format!("{href:?}: {error}")))?;
+                prop_assert_eq!(resolved.scheme(), "https", "{:?}", href);
+                prop_assert!(
+                    resolved.origin() == base.origin() || href.starts_with("https://"),
+                    "{:?} -> {}", href, resolved
+                );
             }
             for action in &actions {
                 prop_assert!(check_href(action, MOUNT).is_ok());

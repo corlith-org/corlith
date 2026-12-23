@@ -41,7 +41,8 @@ corlith-listing.workspace = true
 corlith-search.workspace = true
 corlith-mail = { workspace = true, features = ["auth"] }
 async-trait.workspace = true
-axum.workspace = true
+base64.workspace = true
+axum = { workspace = true, features = ["multipart"] }
 flate2.workspace = true
 hex.workspace = true
 http-body-util.workspace = true
@@ -64,10 +65,13 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 corlith-db = { workspace = true, features = ["statement-count"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote.workspace = true
 syn = { workspace = true, features = ["full", "visit", "extra-traits"] }
+wit-component.workspace = true
+wit-parser.workspace = true
 corlith-auth = { workspace = true, features = ["testing"] }
 corlith-entity = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }

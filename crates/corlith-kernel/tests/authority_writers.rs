@@ -208,7 +208,8 @@ impl Scanner {
     }
 
     fn mentions_witness(&self, expr: &syn::Expr) -> bool {
-        let text = text(expr);
+        // `FileServer::serve_authorized` sends a file whose access was decided: no witness.
+        let text = text(expr).replace("serve_authorized(", "(");
         text.contains("witness")
             || text.contains("authorized")
             || text.contains("Authorized")
@@ -468,6 +469,19 @@ fn the_scanner_sees_every_kind_of_write() {
         Some("users")
     );
     assert_eq!(sql_writes_table("SELECT * FROM users"), None);
+}
+
+/// Sending a file is no authority write; what is written beside it is still found.
+#[test]
+fn a_served_file_is_no_witness() {
+    let source = "async fn a(s: &S, ctx: &C) {\n    \
+                  let sent = s.serve_authorized(file, method, &headers).await;\n    \
+                  told(ctx, sent);\n    \
+                  let key = gate.authorized();\n    \
+                  write(ctx, key);\n    \
+                  write(ctx, s.serve_authorized(gate.witness()));\n}\n";
+    let lines: Vec<usize> = writes(source).iter().map(|(line, _)| *line).collect();
+    assert_eq!(lines, [5, 6, 6], "{:?}", writes(source));
 }
 
 /// Seventh review X8: the self-service requests (sign-up and reset, run by the mail worker)

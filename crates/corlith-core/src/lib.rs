@@ -5,9 +5,11 @@
 //! extension mechanism, the [`PermissionRegistry`] and [`ValidationErrors`].
 
 pub mod brand;
+pub mod deadline;
 mod error;
 pub mod hooks;
 mod identifier;
+pub mod official;
 pub mod permission;
 pub mod settings;
 mod validation;

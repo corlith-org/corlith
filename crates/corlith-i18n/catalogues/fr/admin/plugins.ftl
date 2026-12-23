@@ -3,12 +3,31 @@
 ### et les documents fournis par les extensions (le texte d'une extension est affiché tel quel).
 
 admin-plugins-title = Extensions
-admin-plugins-description = Extensions isolées. Une extension n'accède aux données du site qu'à travers les capacités que vous accordez, ne reçoit que les points d'ancrage couverts par cet accord et ne sert des pages que sous { $path } aux titulaires de ses permissions.
+admin-plugins-description = Les extensions ajoutent à votre site ce qu'il ne sait pas faire seul, et chacune ne peut faire que ce que vous lui permettez.
 admin-plugins-empty = Aucune extension n'est installée.
+admin-plugins-all = Toutes les extensions
+admin-plugins-version = Version { $version }
+admin-plugins-open-short = Ouvrir
+admin-plugins-details = Détails
+admin-plugins-details-aria = Détails de { $name }
+admin-plugins-search = Chercher une extension
+admin-plugins-found = { $count ->
+    [0] Aucune extension ne correspond
+    [one] { $count } extension
+   *[other] { $count } extensions
+}
+admin-plugins-waiting = En attente de votre décision
+admin-plugins-installed-list = Installées
+admin-plugins-need-held = Suspendue : { $why }
+admin-plugins-need-review = Elle a changé ce qu'elle demande et reste arrêtée jusqu'à votre examen.
+admin-plugins-need-update = La mise à jour { $version } attend votre examen.
+admin-plugins-need-setting = Il lui faut « { $title } » dans ses réglages.
+admin-plugins-need-suspended = Elle a échoué plusieurs fois et fait une pause.
+admin-plugins-need-not-running = Elle est activée mais n'a pas pu démarrer. Le journal du site en donne la raison.
 admin-plugins-failed = Cela n'a pas fonctionné
 
 ## Le formulaire de téléversement.
-admin-plugins-install-heading = Installer une extension
+admin-plugins-install-heading = Installer une extension depuis un fichier
 admin-plugins-package-label = Paquet de l'extension
 admin-plugins-package-help = Un paquet .tar.gz contenant plugin.toml, plugin.wasm et sa signature, d'au plus { $limit }.
 admin-plugins-upload = Téléverser
@@ -17,10 +36,11 @@ admin-plugins-upload = Téléverser
 admin-plugins-ledger-pending-title = La clé du registre des éditeurs attend votre décision
 admin-plugins-ledger-pending-1 = Le registre contient des entrées au-delà de la dernière tête exportée hors de la base de données, donc la nouvelle clé
 admin-plugins-ledger-pending-2 = n'a pas été adoptée et les extensions qui dépendent du registre sont suspendues. Un opérateur examine ces entrées et se prononce sur chacune avec
-admin-plugins-ledger-open-title = Le registre des éditeurs n'est pas authentifié
-admin-plugins-ledger-open-1 = Rien en dehors de la base de données ne garantit quelles clés d'éditeur sont de confiance pour quelles extensions : quiconque peut écrire dans la base peut injecter une épingle ou une exemption. Définissez
-admin-plugins-ledger-open-2 = dans les réglages (
-admin-plugins-ledger-open-3 = en crée une). Si elle est définie et que cet avis s'affiche encore, le registre a été altéré : les extensions concernées sont suspendues jusqu'à ce qu'un administrateur les examine.
+admin-plugins-ledger-problem-title = Le registre des éditeurs de confiance n'est plus fiable
+admin-plugins-ledger-problem-body = Quelqu'un l'a peut-être modifié dans la base de données ; les extensions qui en dépendent sont donc suspendues. Cherchez qui pouvait écrire dans la base de données et, si possible, restaurez la base et la clé depuis une sauvegarde.
+admin-plugins-ledger-open-title = Protéger le registre des éditeurs de confiance
+admin-plugins-ledger-open-why = Le site retient à quel éditeur il fait confiance pour chaque extension ; aujourd'hui, quiconque peut écrire dans sa base de données pourrait le modifier sans que cela se voie.
+admin-plugins-ledger-open-do = Pour l'éviter, exécutez « { $command } » sur le serveur et placez le résultat dans les réglages sous « { $setting } ».
 admin-plugins-unsigned-title = Les paquets non signés sont autorisés
 admin-plugins-unsigned-body = Ce site accepte les paquets d'extension non signés et non fiables. À n'utiliser que pour le développement.
 
@@ -76,6 +96,16 @@ admin-plugins-not-running-title = Ne s'exécute pas
 admin-plugins-not-running-body = Cette extension est activée mais n'a pas pu démarrer sur ce serveur. Le journal du site en donne la raison.
 admin-plugins-deprecated = Obsolète
 admin-plugins-capabilities = Capacités
+admin-plugins-capabilities-fold = { $count ->
+    [one] Peut faire { $count } chose{ $sensitive ->
+        [0] {""}
+       *[other] , qui est sensible
+    }
+   *[other] Peut faire { $count } choses, dont { $sensitive ->
+        [0] aucune
+       *[other] { $sensitive }
+    } sensibles
+}
 admin-plugins-granted = (accordée)
 admin-plugins-not-granted = (non accordée)
 admin-plugins-requires = Nécessite
@@ -83,7 +113,13 @@ admin-plugins-storage = Données stockées : { NUMBER($keys, useGrouping: "false
 admin-plugins-required-by = Requise par les extensions activées :
 admin-plugins-pages-aria = Pages de { $name }
 admin-plugins-locked = Seuls les administrateurs peuvent désactiver, désinstaller ou modifier les réglages d'une extension qui restreint l'accès.
+admin-plugins-open = Ouvrir { $label }
+admin-plugins-started-title = { $name } fonctionne
+admin-plugins-started-page = Continuez avec « Ouvrir { $label } » : c'est là que vous la configurez et l'utilisez.
+admin-plugins-started-settings = Elle n'a pas de page à elle. Ce que vous pouvez régler se trouve ci-dessous.
+admin-plugins-started-nothing = Elle n'a pas de page à elle ni rien à régler : elle travaille dès maintenant.
 admin-plugins-disable = Désactiver
+admin-plugins-enable-aria = Activer { $name }
 admin-plugins-enable = Activer
 admin-plugins-review-enable = Examiner et activer
 admin-plugins-uninstall = Désinstaller
@@ -124,14 +160,14 @@ admin-plugins-removed-title = Ce changement supprime des restrictions de sécuri
 admin-plugins-removed-label = Ce changement supprime ces restrictions :
 admin-plugins-removed-note = L'extension qui les appliquait ne les appliquera plus une fois cette opération effectuée.
 admin-plugins-review-hooks = Points d'ancrage
-admin-plugins-review-hooks-heading = Points d'ancrage qu'elle reçoit
 admin-plugins-review-read-only = (lecture seule)
 admin-plugins-review-refused = Refusé : { $problem }
 admin-plugins-review-pages = Pages
-admin-plugins-review-pages-heading = Pages qu'elle sert
 admin-plugins-review-holders = pour les titulaires de
+admin-plugins-review-anyone = pour tout le monde
+admin-plugins-review-webhook = pour d'autres services (un webhook)
+admin-plugins-review-declarations = Ce qu'elle conserve, exécute et propose
 admin-plugins-review-permissions = Permissions
-admin-plugins-review-permissions-heading = Permissions qu'elle déclare
 admin-plugins-review-restricted = (restreinte)
 admin-plugins-review-settings = Réglages requis
 admin-plugins-review-setting-set = (défini)
@@ -152,7 +188,54 @@ admin-plugins-acknowledge-legend = Restrictions que ce changement supprime :
 admin-plugins-acknowledge-help = Cochez chacune pour en prendre acte. Toutes sont requises.
 admin-plugins-no-capabilities = Cette extension ne demande aucune capacité : elle ne peut répondre qu'aux points d'ancrage et aux routes qu'elle déclare.
 admin-plugins-asks-legend = Cette extension demande à :
-admin-plugins-asks-help = Cochez chaque capacité pour l'accorder. Toutes sont requises pour activer l'extension.
+admin-plugins-asks-help = Cochez chaque case pour l'autoriser. Toutes sont nécessaires pour activer l'extension.
+admin-plugins-consent-subject = Version { $version } · par { $author } ·
+admin-plugins-weight-data = Le contenu du site et les personnes
+admin-plugins-weight-reach = Hors du site, et en son nom
+admin-plugins-weight-own = Son propre travail
+admin-plugins-own-work = { $count ->
+    [one] Autoriser ceci, qui ne concerne que ce qui appartient à l'extension
+   *[other] Autoriser ces { $count } points, qui ne concernent que ce qui appartient à l'extension
+}
+admin-plugins-missing = Pour continuer, { $what }.
+admin-plugins-missing-and = et
+admin-plugins-missing-ticks = { $count ->
+    [one] cochez la case restante
+   *[other] cochez les { $count } cases restantes
+}
+admin-plugins-missing-password = saisissez votre mot de passe
+admin-plugins-review-notable = À savoir aussi
+admin-plugins-review-needs-setting = Elle ne démarre pas tant que « { $title } » n'est pas rempli dans ses réglages.
+admin-plugins-review-all = Tout ce qu'elle déclare
+admin-plugins-review-all-help = Replié, car les cases et les notes ci-dessus disent déjà ce qu'elle peut atteindre. Votre accord porte sur l'ensemble, et une version ultérieure qui déclare davantage attend votre examen.
+admin-plugins-review-pages-open = { $open ->
+    [one] { $open } adresse ouverte à tous, sous { $places } ; { $inside } de plus, réservées aux titulaires d'une permission
+   *[other] { $open } adresses ouvertes à tous, sous { $places } ; { $inside } de plus, réservées aux titulaires d'une permission
+}
+admin-plugins-review-pages-inside = { $inside ->
+    [one] { $inside } adresse, réservée aux titulaires d'une permission ; aucune n'est ouverte à tous
+   *[other] { $inside } adresses, réservées aux titulaires d'une permission ; aucune n'est ouverte à tous
+}
+admin-plugins-review-keeps = { $kinds ->
+    [one] Conserve { $kinds } type d'enregistrements, dont { $personal } peut concerner des personnes ; et ce qu'elle exécute et propose
+   *[other] Conserve { $kinds } types d'enregistrements, dont { $personal } peuvent concerner des personnes ; et ce qu'elle exécute et propose
+}
+admin-plugins-review-keeps-nothing = { $count ->
+    [one] Ne conserve aucun enregistrement ; { $count } note sur ce qu'elle exécute et propose
+   *[other] Ne conserve aucun enregistrement ; { $count } notes sur ce qu'elle exécute et propose
+}
+admin-plugins-review-hooks-sum = { $count ->
+    [one] Est informée de { $count } type d'événement ; si elle peut ainsi modifier le site, c'est dit ci-dessus
+   *[other] Est informée de { $count } types d'événements ; là où elle peut ainsi modifier le site, c'est dit ci-dessus
+}
+admin-plugins-review-permissions-sum = { $count ->
+    [one] Apporte { $count } permission, réservée aux administrateurs tant que vous ne la donnez pas à un rôle
+   *[other] Apporte { $count } permissions, réservées aux administrateurs tant que vous ne les donnez pas à un rôle
+}
+admin-plugins-review-settings-sum = { $count ->
+    [one] Nécessite { $count } réglage ; s'il est encore vide, il est nommé ci-dessus
+   *[other] Nécessite { $count } réglages ; ceux encore vides sont nommés ci-dessus
+}
 admin-plugins-sensitive = Sensible
 admin-plugins-consent-password-help = Accorder des capacités donne à cette extension de l'autorité sur le site ; confirmez que c'est bien vous.
 
@@ -174,6 +257,11 @@ admin-plugins-recover-password-help = Récupérer une version change ce qui s'ex
 ## Clés d'éditeur.
 admin-plugins-keys-heading = Clés d'éditeur
 admin-plugins-keys-description = Les paquets signés par une clé de confiance s'installent comme étant de confiance. Une clé révoquée est refusée définitivement : rien de ce qu'elle a signé ne s'installe ni ne s'exécute.
+admin-plugins-keys-fold = { $count ->
+    [0] Aucune clé pour l'instant. Pour le cas rare où une clé doit être révoquée
+    [one] { $count } clé. Pour le cas rare où une clé doit être révoquée
+   *[other] { $count } clés. Pour le cas rare où une clé doit être révoquée
+}
 admin-plugins-keys-empty = Aucune clé d'éditeur n'est de confiance ou révoquée.
 admin-plugins-key-revoked = Révoquée
 admin-plugins-key-trusted = De confiance
@@ -203,6 +291,11 @@ admin-plugins-settings-aria = Réglages de { $name }
 admin-plugins-settings-locked = Seuls les administrateurs peuvent modifier les réglages d'une extension qui restreint l'accès.
 admin-plugins-settings-password-help = Cette extension restreint l'accès ; ses réglages peuvent lever cette restriction, donc les enregistrer demande votre mot de passe.
 admin-plugins-settings-save = Enregistrer les réglages
+admin-plugins-settings-fold = Réglages ({ $count }) : ils peuvent attendre l'activation
+admin-plugins-settings-more = { $count ->
+    [one] { $count } autre réglage
+   *[other] { $count } autres réglages
+}
 
 ## Une page fournie par une extension.
 admin-plugins-page-description = Fournie par l'extension { $name }.

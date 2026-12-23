@@ -51,7 +51,7 @@ async fn app(db: Db) -> App {
 /// The `hostile` guest as plugin `id`, requesting and granted `capabilities`.
 async fn enable_plugin(ctx: &AppContext, id: &str, capabilities: &[&str]) {
     let manifest = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n",
         capabilities
             .iter()

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANONYMOUS } from "./test/harness";
 import { entity } from "./test/fixtures";
 import { ENGLISH } from "./test/messages";
+import { noted, writtenTag, type Written } from "./lib/written";
 
 // The real Inertia client (the test setup stubs `usePage` and `<Head>` for page tests).
 vi.unmock("@inertiajs/react");
@@ -32,20 +33,25 @@ const PAGE = {
 
 /** The document as the Rust server writes it for a server-rendered page. */
 async function serverRenderedDocument(): Promise<HTMLElement> {
+  return (await notedDocument()).drawn;
+}
+
+/** The same, and what the server wrote on it. */
+async function notedDocument(shown = PAGE): Promise<{ drawn: HTMLElement; written: Written }> {
   const component = await resolvePage(PAGE.component);
-  const markup = renderToString(
+  const { drawn: markup, written } = noted(() => renderToString(
     appTree(App as never, {
-      initialPage: PAGE,
+      initialPage: shown,
       initialComponent: component,
       resolveComponent: (name: string) => resolvePage(name),
       titleCallback: pageTitle,
       defaultLayout: layoutFor,
     }),
-  );
+  ));
   const data = document.createElement("script");
   data.dataset.page = "app";
   data.type = "application/json";
-  data.textContent = JSON.stringify(PAGE);
+  data.textContent = JSON.stringify(shown);
   const el = document.createElement("div");
   el.dataset.serverRendered = "true";
   el.id = "app";
@@ -62,7 +68,7 @@ async function serverRenderedDocument(): Promise<HTMLElement> {
     "fetch",
     vi.fn(() => Promise.resolve(new Response(JSON.stringify(ENGLISH.data), { status: 200 }))),
   );
-  return el;
+  return { drawn: el, written };
 }
 
 afterEach(() => {
@@ -72,7 +78,7 @@ afterEach(() => {
 });
 
 describe("hydration of server-rendered pages", () => {
-  it("hydrates the server markup in place, without mismatches, then shows local time", async () => {
+  it("hydrates the server markup in place, without mismatches, then shows the reader's own time", async () => {
     const errors = vi.spyOn(console, "error");
     const el = await serverRenderedDocument();
     const heading = el.querySelector("h2");
@@ -86,6 +92,44 @@ describe("hydration of server-rendered pages", () => {
     });
     expect(el.querySelector("h2")).toBe(heading);
     expect(heading?.textContent).toBe("Hydrated story");
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("keeps the time the server wrote where the site has a zone", async () => {
+    const errors = vi.spyOn(console, "error");
+    const site = { ...(PAGE.props.site as object), time_zone: "America/Denver" };
+    const { drawn: el } = await notedDocument({ ...PAGE, props: { ...PAGE.props, site } });
+    const time = el.querySelector("time")?.textContent;
+    const heading = el.querySelector("h2");
+    expect(time).not.toMatch(/ UTC$/);
+    await boot();
+    await vi.waitFor(() => {
+      expect(el.querySelector("h2")).toBe(heading);
+    });
+    expect(el.querySelector("time")?.textContent).toBe(time);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("hydrates a page whose server writes dates in another way than the browser", async () => {
+    const errors = vi.spyOn(console, "error");
+    const { drawn: el, written } = await notedDocument();
+    const time = el.querySelector("time");
+    const heading = el.querySelector("h2");
+    const own = time?.textContent ?? "";
+    const theirs = own.replace(/, (?=\d+:)/, " at ");
+    expect(theirs).not.toBe(own);
+    if (time !== null) {
+      time.textContent = theirs;
+    }
+    const tag = writtenTag(JSON.parse(JSON.stringify(written).replaceAll(own.replace(" UTC", ""), theirs.replace(" UTC", ""))) as typeof written);
+    document.head.append(document.createRange().createContextualFragment(tag ?? ""));
+
+    await boot();
+
+    await vi.waitFor(() => {
+      expect(el.querySelector("time")?.textContent).not.toMatch(/ UTC$/);
+    });
+    expect(el.querySelector("h2")).toBe(heading);
     expect(errors).not.toHaveBeenCalled();
   });
 

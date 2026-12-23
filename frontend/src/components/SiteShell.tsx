@@ -1,3 +1,4 @@
+import { PageBoundary } from "./PageFailed";
 import { Link, router } from "@inertiajs/react";
 import { useRef, type ReactNode } from "react";
 import { useT } from "../hooks/useMessages";
@@ -13,9 +14,10 @@ import type { PageKind, Piece, ThemeProp, ZoneName } from "../types/contract";
 import { Button } from "./Button";
 import { FlashMessages } from "./FlashMessages";
 import { FocusRing } from "./FocusRing";
+import { useHydrated } from "./display";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { NavTree } from "./NavTree";
-import { Branding, menuLinks, PieceList } from "./Pieces";
+import { Branding, menuLinks, PieceList, showsSomething, unframed } from "./Pieces";
 
 /** The message ids of the zones that have a name of their own. */
 const ZONE_LABELS = {
@@ -49,17 +51,20 @@ function OptionalZone({
   as?: "div" | "aside";
 }) {
   const t = useT();
-  const pieces = placed(all, zone);
-  if (!theme.zones.includes(zone) || pieces === undefined || pieces.length === 0) {
+  const hydrated = useHydrated();
+  const pieces = placed(all, zone)?.filter(showsSomething) ?? [];
+  if (!theme.zones.includes(zone) || pieces.length === 0) {
     return null;
   }
   const label = t(ZONE_LABELS[zone]);
+  const bare = pieces.map((piece) => unframed(piece, hydrated));
+  const frame = cx("zone", bare.every((one) => one !== undefined) && "zone--bar", bare.every((one) => one === "floating") && "zone--floating");
   return Element === "aside" ? (
-    <aside className="site-sidebar zone" data-zone={zone} aria-label={label}>
+    <aside className={cx("site-sidebar", frame)} data-zone={zone} aria-label={label}>
       <PieceList pieces={pieces} site={site} logo={theme.logo} />
     </aside>
   ) : (
-    <div className="zone" data-zone={zone} role="region" aria-label={label}>
+    <div className={frame} data-zone={zone} role="region" aria-label={label}>
       <PieceList pieces={pieces} site={site} logo={theme.logo} />
     </div>
   );
@@ -155,7 +160,7 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
         <main id="main" className={cx("site-main", kind === "account" && "site-main--account")} tabIndex={-1}>
           <FlashMessages />
           <OptionalZone theme={theme} all={all} zone="before_content" site={site.name} />
-          {children}
+          <PageBoundary>{children}</PageBoundary>
           <OptionalZone theme={theme} all={all} zone="after_content" site={site.name} />
         </main>
         {showsSidebar(arrangement, "sidebar_end") && <OptionalZone theme={theme} all={all} zone="sidebar_end" site={site.name} as="aside" />}

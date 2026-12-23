@@ -197,6 +197,10 @@ async fn resolve(mut on: On<'_>, user_id: Option<Uuid>, epoch: Option<i64>) -> R
                 .and_where(Expr::col("user_id").eq(user.id))
                 .to_owned(),
         ));
+        // Lent roles, until they end; an administrator role is never lent.
+        held = held.or(Expr::col("is_admin")
+            .eq(false)
+            .and(Expr::col("name").in_subquery(crate::loan::in_force(user.id))));
     }
     let roles: Vec<(String, bool)> = on
         .fetch_all(

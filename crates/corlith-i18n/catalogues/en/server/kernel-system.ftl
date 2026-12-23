@@ -1,5 +1,14 @@
 ### Text the kernel shows to people: refusals of the authority gate, permission titles, API messages, configuration imports and account notices.
 
+# Browsing for plugins.
+kernel-browse-daily-off = This site’s settings do not let it look for updates on its own (plugins.catalogue.daily_look).
+kernel-browse-no-catalogue = This site has no list of plugins to install from. Look for it again on the page Browse.
+kernel-browse-not-offered = This version is not on offer for your site any more. Open the plugin again to see what is.
+kernel-browse-not-opened = An administrator must first open the page Browse, which says whom your server will ask.
+kernel-browse-off = Browsing for plugins is switched off in this site’s settings (plugins.catalogue.enabled).
+kernel-browse-package-differs = The file is not the one the list describes, so it was not opened and nothing was installed. Try again later; if it stays so, tell whoever runs the list.
+kernel-browse-package-unreachable = The plugin’s file could not be fetched. Nothing was installed. Try again later.
+
 kernel-access-subtype-create = { $subtype }: create new
 kernel-access-subtype-delete-any = { $subtype }: delete any
 kernel-access-subtype-delete-own = { $subtype }: delete own
@@ -81,6 +90,7 @@ kernel-config-invalid-yaml = { $name }: invalid YAML: { $error }
 kernel-config-not-a-plugin-setting = { $name }: not a plugin setting (`{ $form }`)
 kernel-config-not-imported = { $name }: not configuration this site imports (no registered schema)
 kernel-config-plugin-not-installed = { $name }: plugin `{ $id }` is not installed here
+kernel-config-plugin-secret = { $name }: a secret is not imported; enter it on the plugin’s settings page (`{ $redacted }` keeps the one stored here)
 kernel-config-secret-redacted = { $name }: the secret was redacted and is not set here
 kernel-config-only-missing = not among the documents given: { $names }
 kernel-config-site-local = { $name }: describes the installation it came from and cannot be imported
@@ -128,6 +138,34 @@ kernel-governance-self-demote = You cannot remove your own administrator access.
 kernel-governance-self-lockout = You cannot remove your own access to this page.
 kernel-governance-titled-reason = { $title }: { $reason }
 kernel-governance-trusted-roles-only = Uploading and managing files can be granted only to roles an administrator assigns, never to every signed-in user or to visitors: anyone can become a signed-in user where sign-up is open.
+kernel-plugin-address-placeholders = must have the changing parts of the page, once each and nothing else in braces: { $names }
+kernel-plugin-address-reserved = must not start with “{ $segment }”: the site uses it
+kernel-plugin-address-shape = must be a path such as /events: small letters, digits, hyphens and underscores
+kernel-plugin-address-used = is already the address of another plugin's page: { $address }
+kernel-plugin-form-entries = Add or remove entries: there are too many or too few.
+kernel-plugin-form-expired = This form was open for a long time. Your answers are still here: please send it again.
+kernel-plugin-form-file-again = Please choose the file again: a page cannot keep it.
+kernel-plugin-form-file-size = This file is too large. It can be up to { $max } MB.
+kernel-plugin-form-file-type = This type of file is not accepted. Choose one of these: { $types }.
+kernel-plugin-form-files = Choose at most { $max } files.
+kernel-plugin-form-invalid = What was sent could not be read.
+kernel-plugin-form-none-chosen = Nothing was chosen. Go back and choose at least one row.
+kernel-plugin-form-refused = What was sent was not accepted, because it does not come from a page you opened here. Go back, reload the page and try again.
+kernel-plugin-form-refused-title = Not sent
+kernel-plugin-form-required = Please fill this in.
+kernel-plugin-form-too-fast = That was very quick. Please check your answers and send the form again.
+kernel-plugin-form-too-long = This is too long.
+kernel-plugin-form-trapped = A field that must stay empty was filled in, perhaps by your browser. Go back, clear it and try again.
+kernel-plugin-form-value = This does not look right. Please check it.
+kernel-plugin-page-busy = Too many requests came from your connection. Try again in { NUMBER($seconds, useGrouping: "false") } seconds.
+kernel-plugin-page-busy-title = Please wait a moment
+kernel-plugin-page-full = Too much is being sent to this site at the moment. Try again in { NUMBER($seconds, useGrouping: "false") } seconds.
+kernel-plugin-page-slow = The request arrived too slowly. Please try again, perhaps with a smaller file.
+kernel-plugin-page-leaving = You are being taken to { $host }.
+kernel-plugin-page-leaving-link = Continue to { $host }
+kernel-plugin-page-leaving-title = Continue at { $host }
+kernel-plugin-piece-setting = is not a value this setting takes
+kernel-plugin-piece-unknown = “{ $plugin }” has no piece “{ $name }”
 kernel-plugins-acknowledge-each = This change removes these restrictions: { $restrictions }. Acknowledge each of them to go ahead.
 kernel-plugins-acknowledge-nothing = This change removes no restrictions; there is nothing to acknowledge.
 kernel-plugins-capability-admins-only = only administrators can grant it
@@ -164,3 +202,53 @@ kernel-two-step-change-wrong-codes-locked = Your password was used to sign in, b
 kernel-two-step-sign-in-again = Your sign-in took too long or was not started here. Log in again.
 kernel-system-permission-status = See the site's status and routes
 kernel-system-permission-status-description = Read the site's version, database and migration state, storage, mail, jobs, search and cache backend, and every route with what it needs (the tools `site.status` and `routes.list`). It describes how the site is run, so it is restricted.
+kernel-plugin-mail-unsubscribe = Unsubscribe
+kernel-plugin-mail-unsubscribe-question = Stop receiving these messages?
+kernel-plugin-mail-unsubscribed = You will not receive these messages any more.
+kernel-plugin-mail-unsubscribe-failed = You could not be unsubscribed. Please try again later.
+kernel-mail-sender-invalid = This is no e-mail address.
+kernel-mail-sender-own = This is the site's own address already.
+kernel-mail-sender-known = It is confirmed already.
+kernel-mail-sender-suppressed = No mail is sent to this address, so its link would not arrive. Allow it again first.
+kernel-mail-sender-most = A site has at most { $most } senders.
+kernel-mail-sender-subject = May { $site } send mail from this address?
+kernel-mail-sender-text = An administrator of { $site } wants its mail to be from { $address }. If you agree, confirm it within { $days } days. If you do not know why you get this message, do nothing.
+kernel-mail-sender-button = Confirm the address
+kernel-mail-sender-question = Let the site send mail from your address?
+kernel-mail-sender-done = Thank you. The site may now send mail from your address.
+kernel-mail-sender-over = This link does not work any more. Ask the site's administrator for a new one.
+kernel-mail-sender-failed = The address could not be confirmed. Please try again later.
+kernel-plugin-challenge-number = { $n ->
+    [1] one
+    [2] two
+    [3] three
+    [4] four
+    [5] five
+    [6] six
+    [7] seven
+    [8] eight
+    [9] nine
+    [10] ten
+    [11] eleven
+    [12] twelve
+    [13] thirteen
+    [14] fourteen
+    [15] fifteen
+    [16] sixteen
+    [17] seventeen
+   *[18] eighteen
+}
+kernel-plugin-challenge-question = To show that a person is sending this: how much is { $a } plus { $b }?
+kernel-plugin-challenge-continue = Continue
+kernel-plugin-challenge-hint = A number or a word. Your browser may answer for you.
+kernel-plugin-challenge-wrong = That was not the answer. Please answer the new question and send the form again.
+kernel-plugin-challenge-again = Please answer the question again: this one was used already or is too old.
+kernel-plugin-upload-required = Choose a file.
+kernel-plugin-upload-count = At most { $max } files.
+kernel-plugin-upload-type = Files of these types are taken: { $types }.
+kernel-plugin-upload-size = A file may have at most { $max } bytes.
+kernel-plugin-upload-grown = The picture is rewritten without its hidden details, and is then larger than { $max } bytes. Choose a smaller one.
+kernel-plugin-upload-too-many = You have sent too many files today. Please try again tomorrow.
+kernel-plugin-upload-full = Files cannot be received at the moment.
+kernel-plugin-connection-settings = Fill in the setting “{ $setting }” first.
+kernel-plugin-connection-attempt = This sign-in was not started here, took too long, or was used already. Start it again.

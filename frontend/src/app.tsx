@@ -3,11 +3,14 @@ import { createInertiaApp, router } from "@inertiajs/react";
 import { StrictMode, type ComponentType, type ReactElement } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { MessagesProvider } from "./hooks/useMessages";
+import { PageFailed } from "./components/PageFailed";
+import { loadDocumentView, showsDocument } from "./components/PluginDocument";
 import { layoutFor } from "./layouts";
 import { HTTP_OPTIONS, SiteHttpClient } from "./lib/csrf";
 import { isHeld } from "./lib/held-page";
 import { drawArrived, pageArrives, watchHistoryKey } from "./lib/history-key";
 import { catalogueHref, fallbackMessages, loadMessages, setFallbackMessages, type Messages } from "./lib/messages";
+import { recall } from "./lib/written";
 import type { SharedProps } from "./types/contract";
 
 type PageModule = { default: ComponentType };
@@ -22,6 +25,35 @@ export async function resolvePage(name: string, pages: PageLoaders = PAGES): Pro
     throw new Error(`Unknown page component: ${name}`);
   }
   return (await load()).default;
+}
+
+/**
+ * The component of `page`, once everything it is drawn with has arrived: a page that shows a
+ * plugin's document also waits for the code that draws those, which no other page loads.
+ */
+export async function resolveFor(name: string, page?: Page): Promise<ComponentType> {
+  const [component] = await Promise.all([resolvePage(name), page !== undefined && showsDocument(page) ? loadDocumentView() : undefined]);
+  return component;
+}
+
+/** Milliseconds before what did not arrive is asked for once more. */
+const AGAIN_AFTER = 400;
+
+/**
+ * `resolveFor` in the browser. A part of the page that does not arrive (a connection that broke, or
+ * a new release whose files have other names) is asked for once more; then the page says so, with a
+ * button that loads all of it anew. Unhandled it would leave a first visit blank.
+ */
+export async function resolveOrSay(name: string, page?: Page, resolve: typeof resolveFor = resolveFor): Promise<ComponentType> {
+  try {
+    return await resolve(name, page).catch(async () => {
+      await new Promise((done) => setTimeout(done, AGAIN_AFTER));
+      return resolve(name, page);
+    });
+  } catch (error) {
+    console.error(error);
+    return PageFailed;
+  }
 }
 
 /** `text` with the HTML special characters escaped. */
@@ -136,12 +168,13 @@ export function mount(el: HTMLElement, tree: ReactElement): void {
 export async function boot(doc: Document = document): Promise<void> {
   const messages = await loadMessages(catalogueHref(doc), doc.documentElement.lang || "en");
   setFallbackMessages(messages);
+  recall(doc);
   router.on("httpException", handleHttpException);
   router.on("networkError", handleNetworkError);
   // Before the client library starts: it reads the history's key at once.
   watchHistoryKey();
   return createInertiaApp({
-    resolve: (name) => resolvePage(name),
+    resolve: (name, page) => resolveOrSay(name, page),
     layout: layoutFor,
     title: pageTitle,
     http: new SiteHttpClient(HTTP_OPTIONS),

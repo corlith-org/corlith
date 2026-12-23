@@ -32,7 +32,7 @@ const GUARD_GRANT: [&str; 4] = [
 /// The `hostile` guest packaged as `guard`, requesting `capabilities`, signed by `key`.
 fn guard_package(key: &SigningKey, capabilities: &[&str]) -> Vec<u8> {
     let manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n\n[[hooks]]\nname = \"entity.content.access\"\n",
         capabilities
             .iter()
@@ -97,7 +97,7 @@ async fn send_to(client: &mut TestClient, method: Method, path: &str, body: Valu
 
 /// The listed plugin `id` as the plugins page shows it.
 async fn listed(client: &mut TestClient, id: &str) -> Value {
-    let page = page(client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let page = common::plugins(client).await;
     page.props["plugins"]
         .as_array()
         .expect("plugins")
@@ -205,7 +205,7 @@ async fn f2_a_plugin_administrator_confers_what_it_holds(db: Db) {
         }),
     )
     .await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/hello");
     assert_eq!(status_of(ctx, "hello").await, PluginStatus::Enabled);
     let records = plugin_records(ctx).await;
     let enable = records
@@ -259,7 +259,7 @@ async fn f2_an_administrators_enable_needs_the_password_and_is_audited(db: Db) {
         enable(Some(PASSWORD)),
     )
     .await;
-    assert_redirect(&response, 302, "/admin/plugins");
+    assert_redirect(&response, 302, "/admin/plugins/guard");
     assert_eq!(status_of(ctx, "guard").await, PluginStatus::Enabled);
 
     let records = plugin_records(ctx).await;

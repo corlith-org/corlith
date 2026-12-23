@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { plugin } from "../test/fixtures";
 import { renderPage, spyVisits, userAuth, visit } from "../test/harness";
 import type { PluginSetting } from "../types/contract";
-import PluginsIndex from "../pages/Admin/Plugins/Index";
+import { Shown } from "../test/pluginShown";
 import { settingValue } from "./PluginSettingsForm";
 
 const setting = (overrides: Partial<PluginSetting>): PluginSetting => ({
@@ -14,6 +14,7 @@ const setting = (overrides: Partial<PluginSetting>): PluginSetting => ({
   required: false,
   set: true,
   kind: "string",
+  options: [],
   value: "Hello",
   ...overrides,
 });
@@ -28,7 +29,7 @@ describe("PluginSettingsForm", () => {
       setting({ name: "loud", title: "Loud", kind: "boolean", value: false }),
     ];
     renderPage(
-      PluginsIndex,
+      Shown,
       { plugins: [plugin({ settings })], allow_unsigned: false, max_upload_bytes: 1024, publisher_keys: [], ledger_authenticated: true, ledger_adoption_pending: false },
       { errors: { "settings.limit": "`limit` must be of type integer" } },
     );
@@ -57,7 +58,7 @@ describe("PluginSettingsForm", () => {
   });
 
   it("is absent for a plugin without settings", () => {
-    renderPage(PluginsIndex, { plugins: [plugin({ settings: [] })], allow_unsigned: false, max_upload_bytes: 1024, publisher_keys: [], ledger_authenticated: true, ledger_adoption_pending: false });
+    renderPage(Shown, { plugins: [plugin({ settings: [] })], allow_unsigned: false, max_upload_bytes: 1024, publisher_keys: [], ledger_authenticated: true, ledger_adoption_pending: false });
     expect(screen.queryByRole("form", { name: "Hello settings" })).toBeNull();
   });
 
@@ -70,6 +71,25 @@ describe("PluginSettingsForm", () => {
     expect(settingValue(setting({ kind: "number" }), "abc")).toBe("abc");
     expect(settingValue(setting({ kind: "boolean" }), true)).toBe(true);
     expect(settingValue(setting({}), "text")).toBe("text");
+    expect(settingValue(setting({ kind: "list" }), " a \n\nb")).toEqual(["a", "b"]);
+    expect(settingValue(setting({ kind: "secret" }), "")).toBeNull();
+  });
+
+  it("keeps a stored secret unless something else is typed, and offers a choice's options", async () => {
+    const visits = spyVisits();
+    const settings = [
+      setting({ name: "api_key", title: "API key", kind: "secret", value: "[secret: kept as stored]" }),
+      setting({ name: "mode", title: "Mode", kind: "choice", options: ["test", "live"], value: "test" }),
+      setting({ name: "roles", title: "Roles", kind: "list", value: ["member"] }),
+    ];
+    renderPage(Shown, { plugins: [plugin({ settings })], allow_unsigned: false, max_upload_bytes: 1024, publisher_keys: [], ledger_authenticated: true, ledger_adoption_pending: false });
+    const form = within(screen.getByRole("form", { name: "Hello settings" }));
+    expect(form.getByLabelText("API key")).toHaveAttribute("type", "password");
+    await userEvent.selectOptions(form.getByLabelText("Mode"), "live");
+    await userEvent.click(form.getByRole("button", { name: "Save settings" }));
+    expect(visit(visits).data).toEqual({
+      settings: { api_key: "[secret: kept as stored]", mode: "live", roles: ["member"] },
+    });
   });
 });
 
@@ -89,7 +109,7 @@ describe("PluginSettingsForm of a security-critical plugin", () => {
 
   it("needs the password: saving is refused until it is typed, and it is sent with the settings", async () => {
     const visits = spyVisits();
-    renderPage(PluginsIndex, page([critical()]), { errors: { password: "This is not your current password." } });
+    renderPage(Shown, page([critical()]), { errors: { password: "This is not your current password." } });
     const form = within(screen.getByRole("form", { name: "Hello settings" }));
     const save = form.getByRole("button", { name: "Save settings" });
     expect(save).toBeDisabled();
@@ -101,7 +121,7 @@ describe("PluginSettingsForm of a security-critical plugin", () => {
   });
 
   it("is not offered to someone who is not an administrator", () => {
-    renderPage(PluginsIndex, page([critical()]), { auth: userAuth(["plugin.administer"]) });
+    renderPage(Shown, page([critical()]), { auth: userAuth(["plugin.administer"]) });
     const form = within(screen.getByRole("form", { name: "Hello settings" }));
     expect(form.getByRole("button", { name: "Save settings" })).toBeDisabled();
     expect(form.queryByLabelText("Your current password")).toBeNull();
@@ -109,7 +129,7 @@ describe("PluginSettingsForm of a security-critical plugin", () => {
   });
 
   it("asks for no password for an ordinary plugin", () => {
-    renderPage(PluginsIndex, page([plugin({ settings: [setting({})] })]));
+    renderPage(Shown, page([plugin({ settings: [setting({})] })]));
     expect(within(screen.getByRole("form", { name: "Hello settings" })).queryByLabelText("Your current password")).toBeNull();
   });
 });

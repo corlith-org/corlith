@@ -15,7 +15,7 @@ interface Described {
   errorId: string | undefined;
 }
 
-function describe(id: string, description: string | undefined, errors: readonly string[]): Described {
+function describe(id: string, description: ReactNode, errors: readonly string[]): Described {
   const descriptionId = description ? `${id}-description` : undefined;
   const errorId = errors.length > 0 ? `${id}-error` : undefined;
   const ids = [descriptionId, errorId].filter(Boolean).join(" ");
@@ -41,39 +41,45 @@ export function FieldErrors({ id, errors }: { id: string | undefined; errors: re
  * "Password *"), which is what assistive technology announces, voice control users say and
  * label-based queries match. `required` itself is exposed on the control.
  */
-function labelClass(required: boolean): string {
-  return cx("field__label", required && "field__label--required");
+function labelClass(required: boolean, hidden = false): string {
+  return cx("field__label", required && "field__label--required", hidden && "visually-hidden");
 }
 
 export interface FieldProps {
   id: string;
   label: ReactNode;
-  description?: string;
+  description?: ReactNode;
   errors?: readonly string[];
   required?: boolean;
+  /** Read out and not shown: what goes in is then said in sight some other way. */
+  labelHidden?: boolean;
+  /** The description stands below, so that the boxes of fields side by side are level. */
+  hintBelow?: boolean;
   /** Renders the control, wired to the label, description and errors. */
   children: (control: ControlProps) => ReactNode;
 }
 
 /** A labelled form control with description and error text (linked via aria-describedby). */
-export function Field({ id, label, description, errors = [], required = false, children }: FieldProps) {
+export function Field({ id, label, description, errors = [], required = false, labelHidden = false, hintBelow = false, children }: FieldProps) {
   const { describedBy, descriptionId, errorId } = describe(id, description, errors);
+  const hint = description && (
+    <p id={descriptionId} className="field__description">
+      {description}
+    </p>
+  );
   return (
     <div className={cx("field", errorId && "field--invalid")}>
-      <label htmlFor={id} className={labelClass(required)}>
+      <label htmlFor={id} className={labelClass(required, labelHidden)}>
         {label}
       </label>
-      {description && (
-        <p id={descriptionId} className="field__description">
-          {description}
-        </p>
-      )}
+      {!hintBelow && hint}
       {children({
         id,
         "aria-describedby": describedBy,
         "aria-invalid": errorId ? true : undefined,
         required,
       })}
+      {hintBelow && hint}
       <FieldErrors id={errorId} errors={errors} />
     </div>
   );
@@ -131,29 +137,34 @@ export function CheckboxField({
 export interface FieldsetProps {
   id: string;
   legend: ReactNode;
-  description?: string;
+  description?: ReactNode;
   errors?: readonly string[];
   required?: boolean;
+  labelHidden?: boolean;
+  /** The description stands below, so that the boxes of fields side by side are level. */
+  hintBelow?: boolean;
   children: ReactNode;
   className?: string;
 }
 
 /** A group of controls (checkbox lists, multi-value fields) under one legend. */
-export function Fieldset({ id, legend, description, errors = [], required = false, children, className }: FieldsetProps) {
+export function Fieldset({ id, legend, description, errors = [], required = false, labelHidden = false, hintBelow = false, children, className }: FieldsetProps) {
   const { describedBy, descriptionId, errorId } = describe(id, description, errors);
+  const hint = description && (
+    <p id={descriptionId} className="field__description">
+      {description}
+    </p>
+  );
   return (
     <fieldset
       id={id}
       className={cx("field", "fieldset", errorId && "field--invalid", className)}
       aria-describedby={describedBy}
     >
-      <legend className={labelClass(required)}>{legend}</legend>
-      {description && (
-        <p id={descriptionId} className="field__description">
-          {description}
-        </p>
-      )}
+      <legend className={labelClass(required, labelHidden)}>{legend}</legend>
+      {!hintBelow && hint}
       {children}
+      {hintBelow && hint}
       <FieldErrors id={errorId} errors={errors} />
     </fieldset>
   );

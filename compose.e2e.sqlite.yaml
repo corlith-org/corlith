@@ -32,6 +32,9 @@ x-app: &app
     CORLITH_APP__ALLOW_INSECURE_BASE_URL: "true"
     CORLITH_HTTP__BEHIND_PROXY: "false"
     CORLITH_PLUGINS__ALLOW_UNSIGNED: "false"
+    # Plugins > Browse: a folder made and signed for this run by `cargo xtask e2e`.
+    CORLITH_PLUGINS__CATALOGUE__ADDRESS: /app/catalogue
+    CORLITH_PLUGINS__CATALOGUE__KEYS: '["${CORLITH_E2E_LIST_KEY:?set by cargo xtask e2e}"]'
     # A throwaway ledger key for this throwaway stack, generated per run by `cargo xtask e2e`:
     # production refuses to install plugins without one (`corlith plugin ledger-key generate`
     # makes a real one).
@@ -52,6 +55,7 @@ x-app: &app
     CORLITH_API__ENABLED: "true"
   volumes:
     - data:/app/storage
+    - ./target/plugins/catalogue:/app/catalogue:ro
 
 services:
   # One-shot, through the CLI, on the same volume: migrate and create the admin the

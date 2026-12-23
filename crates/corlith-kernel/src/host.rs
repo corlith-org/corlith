@@ -7,7 +7,7 @@
 //! calling plugin's own namespace.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -17,7 +17,8 @@ use corlith_entity::{
     RevisionMeta, validate_config_name,
 };
 use corlith_plugin::host::{Host, LogLevel, OutboundRequest, OutboundResponse};
-use corlith_plugin::{PluginPrincipal, fetch};
+use corlith_plugin::services::ServiceError;
+use corlith_plugin::{HostServices, PluginPrincipal, ServiceResult};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -147,6 +148,29 @@ struct PluginQuery {
     offset: Option<u64>,
 }
 
+/// The running application, for services made before it is: empty until
+/// [`KernelHost::attach`], and holding it weakly, since it holds the plugins and their host.
+#[derive(Debug, Clone, Default)]
+pub struct Site(Arc<OnceLock<crate::context::WeakContext>>);
+
+impl Site {
+    /// The site `ctx` runs (tests of one service).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn of(ctx: &crate::AppContext) -> Self {
+        let site = Self::default();
+        let _ = site.0.set(ctx.downgrade());
+        site
+    }
+
+    /// The application, or `unavailable` while it starts or stops.
+    pub fn context(&self) -> ServiceResult<crate::AppContext> {
+        self.0
+            .get()
+            .and_then(crate::context::WeakContext::upgrade)
+            .ok_or_else(|| ServiceError::unavailable("the application is not running"))
+    }
+}
+
 /// The [`Host`] over the real services.
 #[derive(Debug, Clone)]
 pub struct KernelHost {
@@ -156,9 +180,18 @@ pub struct KernelHost {
     logs: Arc<LogLimiter>,
     /// The review stages a write of a live staged item waits in (sixteenth review G5).
     access: Option<crate::EntityAccess>,
+    site: Site,
+    services: HostServices,
 }
 
 impl KernelHost {
+    /// What `plugin` shows is made of what it stores: forget what is kept of it.
+    async fn stored_changed(&self, plugin: &Identifier) {
+        if let Ok(ctx) = self.site.context() {
+            crate::plugin_public::pieces::changed(&ctx.cache, plugin).await;
+        }
+    }
+
     /// `kv` carries the plugin quota ([`PLUGIN_KV_LIMITS`] unless configured otherwise).
     /// Without [`with_access`](Self::with_access), a write that would change a live item of a
     /// staged content type is refused by the save guard instead of waiting for review.
@@ -174,13 +207,36 @@ impl KernelHost {
         kv: KvStore,
         access: Option<crate::EntityAccess>,
     ) -> Arc<Self> {
+        let site = Site::default();
+        let services = HostServices {
+            records: crate::plugin_records::service(site.clone()),
+            mail_jobs: crate::plugin_mail_jobs::service(site.clone()),
+            data: crate::plugin_data::service(site.clone()),
+            packages: crate::plugin_packages::service(site.clone()),
+            content: crate::plugin_content::service(site.clone()),
+            visitors: crate::plugin_visitors::service(site.clone()),
+            outside: crate::plugin_outside::service(site.clone()),
+        };
         Arc::new(Self {
+            site,
+            services,
             entities,
             config,
             kv,
             logs: Arc::default(),
             access,
         })
+    }
+
+    /// Give the services of interface 0.3 the application they work for (once; later calls
+    /// change nothing).
+    pub(crate) fn attach(&self, application: crate::context::WeakContext) {
+        let _ = self.site.0.set(application);
+    }
+
+    /// The application this host serves, once it runs.
+    pub(crate) fn site(&self) -> Site {
+        self.site.clone()
     }
 
     fn namespace(&self, plugin: &Identifier) -> Result<KvNamespace> {
@@ -238,6 +294,43 @@ fn malformed(what: &str, error: impl std::fmt::Display) -> Error {
     Error::invalid(what, error.to_string())
 }
 
+/// Setting `key` of `plugin` as the plugin reads it, a secret opened.
+pub(crate) async fn setting(
+    ctx: &crate::AppContext,
+    plugin: &Identifier,
+    key: &str,
+) -> Result<Option<Value>> {
+    setting_in(&ctx.config, &ctx.kv, plugin, key).await
+}
+
+async fn setting_in(
+    config: &ConfigStore,
+    kv: &KvStore,
+    plugin: &Identifier,
+    key: &str,
+) -> Result<Option<Value>> {
+    validate_config_name(key)
+        .map_err(|_| Error::invalid("key", "must be dot-separated identifiers"))?;
+    let name = format!("{}.{key}", config_prefix(plugin));
+    match config.get(&name).await? {
+        // Only this site's own seal of this very setting opens.
+        Some(stored) if crate::plugin_secrets::is_sealed(&stored) => {
+            crate::plugin_secrets::open(kv, &name, &stored).await
+        }
+        stored => Ok(stored),
+    }
+}
+
+impl KernelHost {
+    /// How requests leave the site ([`crate::AppBuilder::outbound`]).
+    fn outbound(&self) -> Arc<dyn crate::plugin_outside::Outbound> {
+        match self.site.context() {
+            Ok(ctx) => Arc::clone(&ctx.outbound),
+            Err(_) => Arc::new(crate::plugin_outside::Network),
+        }
+    }
+}
+
 #[async_trait]
 impl Host for KernelHost {
     /// Sanitized ([`sanitize_log_line`]), rate-limited per plugin (excess lines are
@@ -274,11 +367,15 @@ impl Host for KernelHost {
     async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
         self.namespace(plugin)?
             .set(key, &Value::String(value.to_owned()))
-            .await
+            .await?;
+        self.stored_changed(plugin).await;
+        Ok(())
     }
 
     async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
-        self.namespace(plugin)?.delete(key).await.map(drop)
+        self.namespace(plugin)?.delete(key).await?;
+        self.stored_changed(plugin).await;
+        Ok(())
     }
 
     async fn kv_list(
@@ -430,11 +527,15 @@ impl Host for KernelHost {
     }
 
     async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>> {
-        validate_config_name(key)
-            .map_err(|_| Error::invalid("key", "must be dot-separated identifiers"))?;
-        self.config
-            .get(&format!("{}.{key}", config_prefix(plugin)))
-            .await
+        setting_in(&self.config, &self.kv, plugin, key).await
+    }
+
+    fn services(&self) -> HostServices {
+        self.services.clone()
+    }
+
+    async fn resolve(&self, host: &corlith_plugin::HostName) -> Result<Vec<std::net::IpAddr>> {
+        self.outbound().resolve(host).await
     }
 
     async fn http_fetch(
@@ -442,7 +543,7 @@ impl Host for KernelHost {
         _plugin: &Identifier,
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
-        fetch::fetch_pinned(&request).await
+        self.outbound().fetch(request).await
     }
 }
 

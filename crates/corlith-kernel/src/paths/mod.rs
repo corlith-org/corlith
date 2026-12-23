@@ -249,6 +249,9 @@ pub(crate) fn reserved_prefixes(modules: &[Arc<dyn Module>]) -> Reserved {
     // Theme files are mounted beside the routes too.
     reserved.add(corlith_theme::ASSETS_MOUNT.trim_end_matches('/'));
     reserved.add(crate::themes::TOKENS_MOUNT.trim_end_matches('/'));
+    // Where the host unsubscribes readers of plugins' mail.
+    reserved.add(crate::plugin_mail::UNSUBSCRIBE);
+    reserved.add(crate::plugin_outside::senders::CONFIRM);
     reserved
 }
 
@@ -1286,6 +1289,16 @@ impl ConfigSchema for PathsSchema {
                         }
                     }
                 }
+                Err(error) => {
+                    errors.add(
+                        "",
+                        msg!("kernel-paths-not-settings", error = error.to_string()),
+                    );
+                }
+            }
+        } else if name == crate::plugin_public::addresses::DOCUMENT {
+            match serde_json::from_value::<crate::plugin_public::addresses::Chosen>(data.clone()) {
+                Ok(chosen) => errors = chosen.problems(),
                 Err(error) => {
                     errors.add(
                         "",

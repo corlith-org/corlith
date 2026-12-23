@@ -43,6 +43,8 @@ const STORE_DIR: &str = "artifacts";
 const WORK_DIR: &str = "work";
 /// Where wasmtime keeps entries inside its cache directory.
 const MODULES_DIR: &str = "modules";
+/// Where what wasmtime must not find again waits to be deleted, beside [`MODULES_DIR`].
+const DISCARDED_DIR: &str = "discarded";
 
 /// A compile-cache entry, as vouched for by the caller's trusted state.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -242,13 +244,23 @@ impl DiskCache {
         self.remove(artifact);
     }
 
+    /// Empty the directory wasmtime reads entries from. It is moved aside in one step and deleted
+    /// there: wasmtime's own thread writes statistics beside an entry some time after a compile,
+    /// and a file it adds while a directory is deleted makes that fail ("Directory not empty").
     fn clear_work(&self) -> Result<()> {
-        match std::fs::remove_dir_all(self.work.join(MODULES_DIR)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        let discarded = self.work.join(DISCARDED_DIR);
+        std::fs::create_dir_all(&discarded).map_err(|error| storage("clear work dir", error))?;
+        let suffix: u64 = rand::random();
+        let aside = discarded.join(format!("{suffix:016x}"));
+        match std::fs::rename(self.work.join(MODULES_DIR), aside) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             // Fail closed: an entry that cannot be removed could be loaded unchecked.
-            Err(error) => Err(storage("clear work dir", error)),
+            Err(error) => return Err(storage("clear work dir", error)),
         }
+        // Nothing reads what is there: what cannot be deleted now is the next time.
+        let _ = std::fs::remove_dir_all(discarded);
+        Ok(())
     }
 
     /// Empty the working directory and copy the vouched-for entry into it, returning the
@@ -390,6 +402,51 @@ mod tests {
         assert!(!is_hex_digest(&"A".repeat(64)));
         assert!(!is_hex_digest(&"a".repeat(63)));
         assert!(!is_hex_digest(&format!("{}/", "a".repeat(63))));
+    }
+
+    /// wasmtime's cache has a thread of its own that writes statistics beside an entry some time
+    /// after a compile: also while the directory is emptied for the next.
+    #[test]
+    fn the_work_directory_is_emptied_while_wasmtime_writes_into_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (disk, _cache) = DiskCache::open(dir.path()).expect("opens");
+        let entries = disk.work.join(MODULES_DIR).join("wasmtime");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let (entries, stop) = (&entries, &stop);
+                scope.spawn(move || {
+                    for n in 0u64..200_000 {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        // As wasmtime does: into the directory if it is there.
+                        let _ = std::fs::write(entries.join(format!("{writer}-{n}.stats")), "x");
+                    }
+                });
+            }
+            let mut failed = Vec::new();
+            for _ in 0..200 {
+                // A compile makes both.
+                let made = std::fs::create_dir_all(&entries)
+                    .and_then(|()| std::fs::write(entries.join("entry"), "code"));
+                failed.extend(made.map_err(|error| storage("make", error)).err());
+                failed.extend(disk.clear_work().err());
+                if entries.join("entry").exists() {
+                    failed.push(Error::internal("an entry is left"));
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            assert!(
+                failed.is_empty(),
+                "{} of 200: {:?}",
+                failed.len(),
+                failed.first()
+            );
+        });
+        // What was moved aside does not pile up.
+        disk.clear_work().expect("clears");
+        assert!(!disk.work.join(DISCARDED_DIR).exists());
     }
 
     #[test]

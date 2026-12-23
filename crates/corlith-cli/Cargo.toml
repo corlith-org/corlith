@@ -28,11 +28,17 @@ corlith-paths.workspace = true
 corlith-i18n.workspace = true
 corlith-admin.workspace = true
 corlith-tools.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# The pages and notes a catalogue is made from.
+serde_yaml_ng.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 clap.workspace = true
+# The keys of a catalogue.
+ed25519-dalek.workspace = true
 hex.workspace = true
+iana-time-zone.workspace = true
 rand.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
@@ -46,10 +52,8 @@ libc.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 schemars.workspace = true
-serde.workspace = true
 axum.workspace = true
 corlith-api.workspace = true
-serde_yaml_ng.workspace = true
 corlith-http = { workspace = true, features = ["testing"] }
 corlith-auth = { workspace = true, features = ["testing"] }
 corlith-ai = { workspace = true, features = ["testing"] }
@@ -58,7 +62,6 @@ corlith-db.workspace = true
 corlith-listing.workspace = true
 corlith-mail = { workspace = true, features = ["auth", "testing"] }
 corlith-plugin = { workspace = true, features = ["testing"] }
-ed25519-dalek.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true

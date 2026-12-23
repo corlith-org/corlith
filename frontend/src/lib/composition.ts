@@ -105,6 +105,8 @@ export function emptyPart(kind: PartKindName, id: string, taken: Set<string>): P
       return { kind, id, columns: [column(), column()] };
     case "group":
       return { kind, id, parts: [] };
+    case "piece":
+      return { kind, id, plugin: "", name: "" };
   }
 }
 

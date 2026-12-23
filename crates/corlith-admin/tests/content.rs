@@ -37,7 +37,15 @@ async fn index_lists_filters_and_paginates(db: Db) {
     let page = page(&mut client, "/admin/content/content", "Admin/Content/Index").await;
     assert_props(
         &page,
-        &["entity_type", "subtypes", "items", "filters", "stages"],
+        &[
+            "entity_type",
+            "subtypes",
+            "items",
+            "filters",
+            "stages",
+            "columns",
+            "actions",
+        ],
     );
     assert_eq!(page.props["entity_type"], json!("content"));
     assert_eq!(
@@ -117,6 +125,7 @@ async fn create_form_create_and_validation(db: Db) {
             "entity",
             "entry_form",
             "terms",
+            "panels",
             "text_formats",
             "media",
             "upload",
@@ -245,6 +254,7 @@ async fn edit_update_and_stale_revision(db: Db) {
             "entity",
             "entry_form",
             "terms",
+            "panels",
             "text_formats",
             "media",
             "upload",

@@ -1,12 +1,39 @@
-import { Link } from "@inertiajs/react";
+import { Link, router } from "@inertiajs/react";
+import { Button } from "../../components/Button";
 import { DataTable } from "../../components/DataTable";
 import { Notice, PublishedBadge, Time } from "../../components/display";
+import { PluginCards } from "../../components/PluginParts";
 import { PageHeader } from "../../components/PageHeader";
+import { PluginNews } from "../../components/PluginNews";
+import { useBrowserZone } from "../../components/TimeZoneForm";
 import { useT } from "../../hooks/useMessages";
-import { contentUrl } from "../../lib/routes";
+import { contentUrl, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
 import type { DashboardProps, EntitySummary } from "../../types/contract";
 
-export default function Dashboard({ stats, recent, warnings }: DashboardProps) {
+/** Asks whoever may choose the site's time zone for it: this browser's with one press, or another. */
+function NoTimeZone({ settings }: { settings: string }) {
+  const t = useT();
+  const zone = useBrowserZone();
+  return (
+    <Notice level="info" title={t("admin-dashboard-zone-title")}>
+      <p>{t("admin-dashboard-zone")}</p>
+      <p className="form__actions">
+        {zone !== "" && (
+          <Button
+            onClick={() => {
+              router.put(SCHEDULED_SETTINGS_URL, { time_zone: zone });
+            }}
+          >
+            {t("admin-dashboard-zone-use", { zone })}
+          </Button>
+        )}
+        <Link href={settings}>{t("admin-dashboard-zone-choose")}</Link>
+      </p>
+    </Notice>
+  );
+}
+
+export default function Dashboard({ stats, recent, warnings, cards = [], plugin_news, time_zone_settings }: DashboardProps) {
   const t = useT();
   return (
     <>
@@ -20,6 +47,8 @@ export default function Dashboard({ stats, recent, warnings }: DashboardProps) {
           </ul>
         </Notice>
       )}
+      <PluginNews news={plugin_news} />
+      {time_zone_settings && <NoTimeZone settings={time_zone_settings} />}
       <section aria-labelledby="stats-heading">
         <h2 id="stats-heading" className="visually-hidden">
           {t("admin-dashboard-glance")}
@@ -39,6 +68,7 @@ export default function Dashboard({ stats, recent, warnings }: DashboardProps) {
           </div>
         </dl>
       </section>
+      <PluginCards cards={cards} />
       <section aria-labelledby="recent-heading">
         <h2 id="recent-heading">{t("admin-dashboard-recent")}</h2>
         <DataTable<EntitySummary>

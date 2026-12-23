@@ -173,6 +173,16 @@ pub async fn acting_layer(
     }
 }
 
+/// The account `session` is signed in to, as [`resolve`] would find it.
+pub(crate) async fn account_of(ctx: &AppContext, session: &Session) -> Result<Option<uuid::Uuid>> {
+    let Some(id) = session::current_user_id(session).await? else {
+        return Ok(None);
+    };
+    let epoch = credential_epoch(session).await?;
+    let principal = ctx.access.principal_for_session(Some(id), epoch).await?;
+    Ok(principal.user_id())
+}
+
 /// The principal for this request: the session's user resolved through
 /// `AccessService::principal_for_session` with the credential epoch stored at sign-in,
 /// cached for the rest of the request. A session whose user no longer resolves (blocked,
@@ -203,6 +213,11 @@ pub async fn resolve(ctx: &AppContext, parts: &Parts) -> Result<corlith_auth::Pr
         Some(cache) => cache.0.get_or_try_init(|| lookup).await.cloned()?,
         None => lookup.await?,
     };
+    if principal.is_authenticated()
+        && let Some(pace) = parts.extensions.get::<corlith_http::pace::Pace>()
+    {
+        pace.be_patient();
+    }
     corlith_core::hooks::set_acting_class(crate::access::principal_class(&principal));
     Ok(principal)
 }

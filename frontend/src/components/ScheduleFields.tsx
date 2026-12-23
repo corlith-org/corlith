@@ -11,6 +11,8 @@ interface ScheduleData {
   unpublish_at: string;
   /** The revision this form shows: the server refuses a schedule set on another one. */
   revision_id: string;
+  /** The zone these times are in: the server refuses them when the site has another since. */
+  time_zone: string;
 }
 
 /**
@@ -23,6 +25,7 @@ export function ScheduleFields({ entityType, id, schedule }: { entityType: strin
     publish_at: schedule.publish?.local ?? "",
     unpublish_at: schedule.unpublish?.local ?? "",
     revision_id: schedule.revision_id,
+    time_zone: schedule.time_zone,
   });
   if (!schedule.allowed) {
     return null;

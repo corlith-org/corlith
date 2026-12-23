@@ -47,7 +47,8 @@ pub struct Limits {
     pub max_resources: usize,
     /// Permit plain `http://` for `http-fetch`. Development only.
     pub allow_insecure_http: bool,
-    /// Plugin calls running at once in one site, split into lanes (see
+    /// Running slots of one site, for calls that compute (one that waits for the host may give its
+    /// slot back, see `max_waiting_calls`), split into lanes (see
     /// [`crate::admission`]): one per principal partition for restriction, veto and alter
     /// hooks (each a sixth; they wait, never refuse), one for page decoration and routes
     /// (a sixth, with a sixth of `max_queued_calls` waiting; beyond that `busy`, which
@@ -64,14 +65,31 @@ pub struct Limits {
     /// calls fail at once instead of each costing up to the full timeout.
     pub breaker_threshold: u32,
     pub breaker_cooldown: Duration,
-    /// Wall-clock time one plugin's calls may take in total per `call_budget_interval`
-    /// (concurrent calls add up, calls in flight count), split between the principal
+    /// Wall-clock time one plugin's calls may run in total per `call_budget_interval`, without
+    /// what they wait for the host in a waiting place (concurrent calls add up, calls in flight count), split between the principal
     /// partitions (anonymous 40 %, unattributed, authenticated and privileged 20 % each).
     /// Beyond its share a partition's calls are refused (`budget`) until the interval
     /// ends: a plugin that always answers just under the timeout is still bounded, and
     /// anonymous traffic never uses another partition's share.
     pub call_budget: Duration,
     pub call_budget_interval: Duration,
+    /// Calls that wait for the host (the database, another server) at once in one site, without a
+    /// running slot and without being charged ([`crate::admission`], "Waiting"): a quarter for each
+    /// principal partition, half of that for one plugin. Beyond that a waiting call keeps its slot
+    /// and is charged for it. These calls are in memory beside those that hold a slot: with the
+    /// defaults 124 at most in a site, each with up to `max_memory_bytes`.
+    pub max_waiting_calls: usize,
+    /// Turns at the database: host calls for plugins that may be at work on a connection at once
+    /// in one site; more wait their turn, shared fairly between plugins and principal classes
+    /// (`corlith_plugin::turns`). The kernel sets it to four fifths of its connections. It bounds
+    /// key/value, record, settings, mail and job calls. What else a plugin asks for (entities,
+    /// content, media, other packages) also uses connections, bounded by its running slots.
+    pub max_database_calls: usize,
+    /// Time one plugin's calls in one principal partition may be at work at the database per
+    /// `database_budget_interval`, for each turn the partition may hold: far more than a rush
+    /// takes. Beyond it the plugin's own calls are refused (`budget`), nobody else's.
+    pub database_budget: Duration,
+    pub database_budget_interval: Duration,
     /// Deliveries whose reply cannot change anything (notifications, read-only
     /// deliveries) run off the caller's path, each plugin in a lane of its own of at most
     /// `max_background_calls_per_plugin` (and never more than this) deliveries at once;
@@ -113,6 +131,26 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// The fewest connections with which one turn at the database is the administrators' alone.
+    pub const ENOUGH_CONNECTIONS: u32 = 3;
+
+    /// With as many turns at the database as a site with `connections` can spare: four fifths, so
+    /// that something is left for the site itself, but four where there are four connections, one
+    /// for each class. (The fourth is the administrators': visitors' calls never hold all.) From
+    /// three connections on, one turn is the administrators' alone; with fewer there is a single
+    /// turn, and they are only next in its queue.
+    #[must_use]
+    pub fn sharing_connections(mut self, connections: u32) -> Self {
+        let connections = usize::try_from(connections).unwrap_or(usize::MAX);
+        let spare = (connections.saturating_mul(4) / 5).max(1);
+        self.max_database_calls = if connections >= 4 {
+            spare.max(4)
+        } else {
+            spare
+        };
+        self
+    }
+
     pub fn from_settings(settings: &PluginSettings) -> Self {
         Self {
             fuel: settings.fuel_per_call,
@@ -140,6 +178,10 @@ impl Limits {
             breaker_cooldown: Duration::from_secs(30),
             call_budget: Duration::from_secs(20),
             call_budget_interval: Duration::from_secs(10),
+            max_waiting_calls: 64,
+            max_database_calls: 8,
+            database_budget: Duration::from_secs(45),
+            database_budget_interval: Duration::from_secs(60),
             max_background_calls: 32,
             background_timeout: Duration::from_secs(1),
             max_background_calls_per_plugin: 4,

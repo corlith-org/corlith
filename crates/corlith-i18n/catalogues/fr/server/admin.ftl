@@ -71,7 +71,9 @@ admin-cards-saved = Carte de { $name } enregistrée.
 admin-cards-translation-removed = Traduction de la carte supprimée.
 admin-cards-settings-saved = Réglages des cartes enregistrés.
 admin-menu-permissions = Permissions
+admin-menu-browse-plugins = Parcourir les extensions
 admin-menu-plugins = Extensions
+admin-menu-plugin-pages = De vos extensions
 admin-menu-assistant = Assistant
 admin-menu-config = Configuration
 admin-menu-audit = Journal d’audit
@@ -119,7 +121,12 @@ admin-languages-saved = Langues enregistrées.
 admin-languages-chosen = Votre langue a été enregistrée.
 admin-schedule-unpublish-after-publish = doit être postérieur à l’heure de publication
 admin-schedule-saved = Planification enregistrée.
-admin-schedule-time-zone-saved = Fuseau horaire de publication enregistré.
+admin-schedule-time-zone-saved = Fuseau horaire du site enregistré : { $zone }.
+admin-schedule-time-zone-saved-planned = Fuseau horaire du site enregistré : { $zone }. { $planned ->
+    [one] Une modification planifiée garde son moment, qui s'affiche maintenant à une autre heure. Voyez-la sous Contenu, Planifié.
+   *[other] { $planned } modifications planifiées gardent leur moment, qui s'affiche maintenant à une autre heure. Voyez-les sous Contenu, Planifié.
+}
+admin-schedule-zone-changed = a été saisie dans un autre fuseau : le site utilise maintenant { $zone }. Rechargez la page et vérifiez les heures
 admin-already-in-use = est déjà utilisé
 admin-cannot-be-changed = ne peut pas être modifié
 admin-listings-created = Liste { $label } créée.
@@ -129,6 +136,8 @@ admin-listings-type-not-covered = n’est pas un type couvert par les listes
 admin-mail-suppressed-notice = Plus aucun courrier ne sera envoyé à { $address }.
 admin-mail-allowed = Le courrier vers { $address } est de nouveau autorisé.
 admin-mail-not-suppressed = { $address } n’était pas supprimée.
+admin-mail-sender-asked = Un lien a été envoyé à { $address }. L’adresse pourra servir dès que quelqu’un l’y aura ouvert et aura appuyé sur le bouton.
+admin-mail-sender-removed = Les extensions ne peuvent plus envoyer de messages depuis { $address }. Ceux qui attendent déjà sont encore envoyés.
 admin-media-choose-file-notice = choisissez un fichier à téléverser
 admin-media-visibility-invalid = doit être public ou privé
 admin-media-deleted = « { $name } » a été supprimé.
@@ -156,8 +165,8 @@ admin-plugins-installed = { $name } { $version } installé.
 admin-plugins-active-notice = { $name } { $version } est maintenant actif.
 admin-plugins-unknown-capability = `{ $capability }` n’est pas une capacité
 admin-plugins-update-discarded = Mise à jour de { $id } abandonnée.
-admin-plugins-enabled = { $id } activé.
-admin-plugins-disabled = { $id } désactivé.
+admin-plugins-enabled = { $name } activé.
+admin-plugins-disabled = { $name } désactivé.
 admin-plugins-uninstalled = { $id } désinstallé.
 admin-plugins-confirm-version = Confirmez la version affichée avec les restrictions.
 admin-plugins-key-revoked-notice = Clé { $fingerprint } révoquée. Rien de ce qu’elle a signé ne s’installera ni ne s’exécutera.
@@ -227,3 +236,13 @@ admin-permission-mail-administer = Administrer le courrier sortant
 admin-permission-mail-administer-description = Voir comment le courrier est envoyé et l’état de la file de courrier, et bloquer ou autoriser le courrier vers une adresse (la liste de suppression). Le courrier contient des liens de compte : cela donne accès à toutes les adresses auxquelles le site écrit.
 admin-permission-audit-view = Voir le journal d’audit
 admin-permission-audit-view-description = Lire chaque modification enregistrée des comptes, identifiants, rôles, permissions et de la configuration : qui l’a faite, d’où, et ce qui a changé.
+admin-menu-personal-data = Données personnelles
+admin-personal-erased = Effacé. Enregistrements : { $records }. Messages en attente : { $messages }. Tâches : { $jobs }. Fichiers : { $files }. Autres valeurs : { $values }.
+
+# Browsing for plugins.
+admin-browse-daily-off = Ce site ne cherche plus lui-même les mises à jour.
+admin-browse-daily-on = Ce site cherche désormais les mises à jour une fois par jour.
+admin-browse-installed = { $name } { $version } récupérée. Voyez ce qu’elle demande, puis activez-la.
+admin-browse-looked = Cette liste est la plus récente.
+admin-browse-to-review = { $name } { $version } récupérée. Elle attend votre examen avant de remplacer la version active.
+admin-browse-waits = { $name } { $version } récupérée. Elle s’activera d’elle-même une fois assez ancienne, ou approuvez-la maintenant.

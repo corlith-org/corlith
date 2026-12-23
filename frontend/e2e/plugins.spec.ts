@@ -1,8 +1,10 @@
+import type { Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { violations } from "./fairs";
 import { ADMIN_PASSWORD, confirm, expect, login, openDrawn, submit, test } from "./support";
 
 /**
@@ -10,6 +12,16 @@ import { ADMIN_PASSWORD, confirm, expect, login, openDrawn, submit, test } from 
  * signing key, or run with `plugins.allow_unsigned` in a non-production environment.
  */
 const PACKAGE = process.env.E2E_PLUGIN_PACKAGE ?? "../target/plugins/hello.tar.gz";
+
+/** Uninstall what an earlier run left, and show the list. */
+async function removeLeftover(page: Page, id: string, name: string): Promise<void> {
+  if ((await page.goto(`/admin/plugins/${id}`))?.ok()) {
+    await confirm(page, `Uninstall ${name}`, "Uninstall");
+    await expect(page).toHaveURL(/\/admin\/plugins$/);
+  }
+  await page.goto("/admin/plugins");
+  await expect(page.getByLabel("Plugin package")).toBeVisible();
+}
 
 test.describe("plugins", () => {
   test.skip(!existsSync(PACKAGE), `plugin package not found at ${PACKAGE} (set E2E_PLUGIN_PACKAGE)`);
@@ -19,11 +31,7 @@ test.describe("plugins", () => {
     await openDrawn(page, "/admin/plugins");
 
     // Remove a leftover install from an earlier run.
-    const existing = page.getByRole("article", { name: /^Hello/ });
-    if ((await existing.count()) > 0) {
-      await confirm(page, "Uninstall Hello", "Uninstall");
-      await expect(existing).toHaveCount(0);
-    }
+    await removeLeftover(page, "hello", "Hello");
 
     // The form states the size limit.
     await expect(page.getByLabel("Plugin package")).toHaveAccessibleDescription(/at most [\d.]+ MB\./);
@@ -38,18 +46,25 @@ test.describe("plugins", () => {
     const dialog = page.getByRole("dialog", { name: "Enable Hello?" });
     const enable = dialog.getByRole("button", { name: "Enable plugin" });
     await expect(enable).toBeDisabled();
+    await expect(enable).toHaveAccessibleDescription(/tick the box that is left and enter your password/);
+    // Whose it is and what it asks for stand in sight; the rest is folded, and opens.
+    await expect(dialog.getByText(/^Version .* by /)).toContainText("Signed by");
+    await expect(dialog.getByText("POST /plugins/hello/greet")).toBeHidden();
+    await dialog.getByText(/only for people with a permission/).click();
+    await expect(dialog.getByText("POST /plugins/hello/greet")).toBeVisible();
     // The review: what each hook reveals, the pages it serves and what it declares.
     await expect(dialog.getByRole("region", { name: "Hooks" })).toContainText("page.props");
     await expect(dialog.getByRole("region", { name: "Pages" })).toContainText("POST /plugins/hello/greet");
     await expect(dialog.getByRole("region", { name: "Permissions" })).toContainText("plugin.hello.greet");
-    await dialog.getByRole("checkbox", { name: /^log/ }).check();
-    await expect(enable).toBeDisabled();
-    await dialog.getByRole("checkbox", { name: /^kv/ }).check();
+    await dialog.getByRole("checkbox", { name: /plugin's own$/ }).check();
     // Granting capabilities is an authority change: the password is re-entered first.
     await expect(enable).toBeDisabled();
     await dialog.getByLabel("Your current password").fill(ADMIN_PASSWORD);
     await enable.click();
     await expect(card.getByText("Enabled")).toBeVisible();
+    // And the way on.
+    await expect(card.getByText("Hello is running")).toBeVisible();
+    await expect(card.getByRole("link", { name: "Open Hello" })).toHaveAttribute("href", "/plugins/hello/");
 
     // The enable is on the audit log, with the grant, and the log's chain verifies.
     await page.goto("/admin/audit");
@@ -60,8 +75,17 @@ test.describe("plugins", () => {
     const enabled = page.getByRole("row").filter({ hasText: "plugin.enable" }).first();
     await expect(enabled).toContainText("hello");
     await expect(page.getByRole("row").filter({ hasText: "plugin.install" }).first()).toBeVisible();
-    await openDrawn(page, "/admin/plugins");
+    await openDrawn(page, "/admin/plugins/hello");
     await expect(card).toContainText(/Stored data: \d+ of \d+ keys/);
+
+    // The list has a line for it, by which it is opened and looked into.
+    await page.goto("/admin/plugins");
+    await expect(card.getByText("Greets visitors")).toBeVisible();
+    await expect(card.getByRole("button")).toHaveCount(0);
+    expect(await violations(page)).toEqual([]);
+    await card.getByRole("link", { name: "Details of Hello" }).click();
+    await expect(page).toHaveURL(/\/admin\/plugins\/hello$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Hello" })).toBeVisible();
 
     // The plugin's page renders its declarative document; its form posts back to it.
     await card.getByRole("link", { name: /.+/ }).first().click();
@@ -82,16 +106,50 @@ test.describe("plugins", () => {
     await expect(page.getByRole("heading", { level: 2, name: "Hello, Playwright!" })).toBeVisible();
 
     // Disable: the plugin page is no longer served.
-    await openDrawn(page, "/admin/plugins");
+    await openDrawn(page, "/admin/plugins/hello");
     await card.getByRole("button", { name: "Disable" }).click();
     await expect(card.getByText("Disabled")).toBeVisible();
     const response = await page.goto("/plugins/hello/");
     expect(response?.status()).toBeGreaterThanOrEqual(400);
 
     // Uninstall.
-    await openDrawn(page, "/admin/plugins");
+    await openDrawn(page, "/admin/plugins/hello");
     await confirm(page, "Uninstall Hello", "Uninstall");
     await expect(page.getByRole("article", { name: /^Hello/ })).toHaveCount(0);
+  });
+
+  test("an upload goes on by itself once the account has confirmed itself, and not before", async ({ page }) => {
+    await login(page, undefined, undefined, { stepUp: false });
+    await page.goto("/admin/plugins");
+    const card = page.getByRole("article", { name: /^Hello/ });
+    await expect(page.getByLabel("Plugin package")).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await page.getByLabel("Plugin package").setInputFiles(PACKAGE);
+    await page.getByRole("button", { name: "Upload" }).click();
+    const asked = page.getByRole("dialog", { name: "Confirm it is you" });
+    await expect(asked).toContainText("Then what you began goes on by itself.");
+    // A wrong password installs nothing.
+    await asked.getByLabel(/Your current password/).fill("not my password");
+    await asked.getByRole("button", { name: "Confirm" }).click();
+    await expect(asked.getByText("This is not your current password.")).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await asked.getByLabel(/Your current password/).fill(ADMIN_PASSWORD);
+    await asked.getByRole("button", { name: "Confirm" }).click();
+    await expect(card).toBeVisible();
+
+    // A link to its review opens the question with nothing ticked; by axe and at a telephone's width.
+    await page.goto("/admin/plugins/hello?review");
+    const dialog = page.getByRole("dialog", { name: "Enable Hello?" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("checkbox", { checked: true })).toHaveCount(0);
+    expect(await violations(page)).toEqual([]);
+    await page.setViewportSize({ width: 320, height: 800 });
+    expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(await violations(page)).toEqual([]);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await confirm(page, "Uninstall Hello", "Uninstall");
+    await expect(card).toHaveCount(0);
   });
 
   test("an upgrade asking for more is staged beside the running version: discard, then approve, roll back and back again", async ({ page }) => {
@@ -122,11 +180,9 @@ test.describe("plugins", () => {
     await login(page);
     await openDrawn(page, "/admin/plugins");
     const card = page.getByRole("article", { name: /^Hello/ });
-    if ((await card.count()) > 0) {
-      await confirm(page, "Uninstall Hello", "Uninstall");
-      await expect(card).toHaveCount(0);
-    }
+    await removeLeftover(page, "hello", "Hello");
     const upload = async (file: string) => {
+      await page.goto("/admin/plugins");
       await page.getByLabel("Plugin package").setInputFiles(file);
       await page.getByRole("button", { name: "Upload" }).click();
     };
@@ -134,7 +190,7 @@ test.describe("plugins", () => {
       const dialog = page.getByRole("dialog", { name: "Enable Hello?" });
       await expect(dialog).toBeVisible();
       for (const capability of capabilities) {
-        await dialog.getByRole("checkbox", { name: new RegExp(`^${capability}`) }).check();
+        await dialog.getByRole("checkbox", { name: new RegExp(`${capability}$`) }).check();
       }
       await dialog.getByLabel("Your current password").fill(ADMIN_PASSWORD);
       await dialog.getByRole("button", { name: "Enable plugin" }).click();
@@ -142,20 +198,22 @@ test.describe("plugins", () => {
     };
 
     await upload(PACKAGE);
-    await expect(card).toContainText("interface 0.2");
+    await expect(card).toContainText("interface 0.3");
     await expect(card.getByText("Signed by a trusted key")).toBeVisible();
     await expect(card.getByRole("region", { name: "Installed versions" })).toHaveCount(0);
     await card.getByRole("button", { name: "Enable" }).click();
-    await consent(["log", "kv"]);
+    await consent(["plugin's own"]);
 
     const approve = async (version: string, capabilities: string[]) => {
       const dialog = page.getByRole("dialog", { name: `Update Hello to ${version}?` });
       await expect(dialog).toBeVisible();
       await expect(dialog).toContainText("Why this needs review");
+      // One box stands for the three, each of which is named beside it.
+      await expect(dialog.getByRole("checkbox")).toHaveAccessibleDescription(/ log .* kv .* config:read$/);
       const button = dialog.getByRole("button", { name: "Approve update" });
       for (const capability of capabilities) {
         await expect(button).toBeDisabled();
-        await dialog.getByRole("checkbox", { name: new RegExp(`^${capability}`) }).check();
+        await dialog.getByRole("checkbox", { name: new RegExp(`${capability}$`) }).check();
       }
       await expect(button).toBeDisabled();
       await dialog.getByLabel("Your current password").fill(ADMIN_PASSWORD);
@@ -169,7 +227,7 @@ test.describe("plugins", () => {
       const response = await page.goto("/plugins/hello/");
       expect(response?.status()).toBe(200);
       await expect(page.getByRole("heading", { level: 1, name: "Hello" })).toBeVisible();
-      await openDrawn(page, "/admin/plugins");
+      await openDrawn(page, "/admin/plugins/hello");
     };
 
     // The upgrade asks for more: it is staged beside 0.1.0, which keeps running.
@@ -188,7 +246,7 @@ test.describe("plugins", () => {
     await upload(upgrade);
     await expect(update).toBeVisible();
     await update.getByRole("button", { name: "Review update" }).click();
-    await approve("0.2.0", ["log", "kv", "config:read"]);
+    await approve("0.2.0", ["plugin's own"]);
     await expect(update).toHaveCount(0);
 
     // Roll back: 0.1.0 asked for less, so it runs at once.
@@ -202,7 +260,7 @@ test.describe("plugins", () => {
     // its consent dialog opens; 0.1.0 runs until it is approved.
     await versions.getByRole("button", { name: "Roll back Hello to 0.2.0" }).click();
     await expect(card.getByRole("heading", { level: 2 })).toContainText("0.1.0");
-    await approve("0.2.0", ["log", "kv", "config:read"]);
+    await approve("0.2.0", ["plugin's own"]);
 
     await confirm(page, "Uninstall Hello", "Uninstall");
     await expect(card).toHaveCount(0);
@@ -231,20 +289,17 @@ test.describe("plugins", () => {
     await login(page);
     await openDrawn(page, "/admin/plugins");
     const card = page.getByRole("article", { name: /^Hello/ });
-    if ((await card.count()) > 0) {
-      await confirm(page, "Uninstall Hello", "Uninstall");
-      await expect(card).toHaveCount(0);
-    }
+    await removeLeftover(page, "hello", "Hello");
     await page.getByLabel("Plugin package").setInputFiles(PACKAGE);
     await page.getByRole("button", { name: "Upload" }).click();
     await card.getByRole("button", { name: "Enable" }).click();
     const dialog = page.getByRole("dialog", { name: "Enable Hello?" });
-    await dialog.getByRole("checkbox", { name: /^log/ }).check();
-    await dialog.getByRole("checkbox", { name: /^kv/ }).check();
+    await dialog.getByRole("checkbox", { name: /plugin's own$/ }).check();
     await dialog.getByLabel("Your current password").fill(ADMIN_PASSWORD);
     await dialog.getByRole("button", { name: "Enable plugin" }).click();
     await expect(card.getByText("Enabled", { exact: true })).toBeVisible();
 
+    await page.goto("/admin/plugins");
     await page.getByLabel("Plugin package").setInputFiles(upgrade);
     await page.getByRole("button", { name: "Upload" }).click();
     const update = card.getByRole("region", { name: "Hello 0.1.1 update" });
@@ -312,11 +367,12 @@ test.describe("security-critical plugins and publisher keys", () => {
     };
 
     // Remove a leftover install from an earlier run.
-    if ((await card.count()) > 0) {
+    if ((await page.goto("/admin/plugins/guard"))?.ok()) {
       await confirmItemised("Uninstall Guard fixture", "Uninstall Guard fixture?", "Uninstall");
       await expect(card).toHaveCount(0);
     }
 
+    await page.goto("/admin/plugins");
     await page.getByLabel("Plugin package").setInputFiles(GUARD_PACKAGE);
     await page.getByRole("button", { name: "Upload" }).click();
     await expect(card).toBeVisible();
@@ -344,7 +400,9 @@ test.describe("security-critical plugins and publisher keys", () => {
     // Revoke a random key (never the development key the packages are signed with).
     const key = randomBytes(32).toString("hex");
     const reason = `e2e revocation ${Date.now().toString(36)}`;
+    await page.goto("/admin/plugins");
     const keys = page.getByRole("region", { name: "Publisher keys" });
+    await keys.getByText(/must be revoked$/).click();
     await keys.getByLabel("Key to revoke").fill(key);
     await keys.getByRole("button", { name: "Revoke this key" }).click();
     const dialog = page.getByRole("dialog", { name: "Revoke this publisher key?" });
@@ -369,6 +427,7 @@ test.describe("security-critical plugins and publisher keys", () => {
     await expect(revoked).toContainText(`Revoked: ${reason}`);
     await expect(revoked.getByRole("button", { name: /^Revoke key/ })).toHaveCount(0);
     // The guard was not signed by that key: it still runs.
+    await page.goto("/admin/plugins/guard");
     await expect(card.getByText("Enabled", { exact: true })).toBeVisible();
 
     await confirmItemised("Uninstall Guard fixture", "Uninstall Guard fixture?", "Uninstall");

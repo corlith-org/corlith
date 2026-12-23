@@ -87,7 +87,9 @@ admin-content-scheduled-by = Planifié par
 admin-content-action-publish = Publier
 admin-content-action-unpublish = Dépublier
 admin-content-zone = Fuseau horaire du site
-admin-content-zone-description = Un nom de fuseau IANA, comme Europe/Berlin ou America/New_York.
+admin-content-zone-description = Toutes les pages affichent les heures dans ce fuseau, pour tout le monde, et c'est dans ce fuseau qu'elles sont saisies. Choisissez un nom comme Europe/Berlin ou America/New_York. Les modifications déjà planifiées gardent leur moment ; ce que les extensions font chaque jour ou chaque semaine suit le nouveau fuseau.
+admin-content-zone-none = Aucun n'est encore choisi : les heures sont affichées dans le fuseau de chaque lecteur.
+admin-content-zone-change = Changer le fuseau horaire du site
 admin-content-zone-save = Enregistrer le fuseau horaire
 
 ## La planification d'un élément.

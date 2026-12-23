@@ -350,7 +350,10 @@ async fn uploading_needs_the_permission_and_the_csrf_token(db: Db) {
     // With it: stored, and listed.
     let id = file_id(&upload(&mut ed, "a.png", &png(), None).await);
     let library = page(&mut ed, "/admin/media", "Admin/Media/Index").await;
-    assert_props(&library, &["files", "upload", "all_files"]);
+    assert_props(
+        &library,
+        &["files", "upload", "all_files", "suggested_renditions"],
+    );
     assert_eq!(library.props["files"]["items"][0]["id"], json!(id));
     assert_eq!(library.props["upload"]["allowed"], true);
     assert_eq!(library.props["all_files"], false);
@@ -1034,4 +1037,41 @@ async fn y9_the_usage_list_names_no_holder_its_reader_may_not_see(db: Db) {
         "{}",
         shown.props["usage"]
     );
+}
+
+/// A site that existed before new sites got renditions keeps none, and whoever looks after its
+/// files is told; one that said it wants none is left alone.
+#[corlith_db::test]
+async fn a_site_without_renditions_is_told_of_them(db: Db) {
+    let app = common::app_with(db.clone(), |builder| builder).await;
+    let config = &app.context().config;
+    config
+        .delete("system.module.renditions")
+        .await
+        .expect("as before");
+    drop(app);
+    for (given, suggests) in [(None, true), (Some(json!({ "renditions": [] })), false)] {
+        let app = common::app_with(db.clone(), |builder| {
+            builder.settings(|settings| {
+                if let Some(given) = given {
+                    settings.media = serde_json::from_value(given).expect("media settings");
+                }
+            })
+        })
+        .await;
+        let ctx = app.context();
+        if suggests {
+            role(ctx, "librarian", &["admin.access", MEDIA_ADMINISTER]).await;
+            role(ctx, "uploader", &["admin.access", "media.upload"]).await;
+            user(ctx, "librarian", &["librarian"]).await;
+            user(ctx, "uploader", &["uploader"]).await;
+        }
+        assert!(ctx.media.settings().renditions.is_empty());
+        for (who, told) in [("librarian", suggests), ("uploader", false)] {
+            let mut client = login(&app, who).await;
+            let library = page(&mut client, "/admin/media", "Admin/Media/Index").await;
+            let told_of = library.props["suggested_renditions"].as_str();
+            assert_eq!(told_of.is_some(), told, "{who}");
+        }
+    }
 }

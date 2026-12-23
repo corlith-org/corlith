@@ -7,7 +7,8 @@ import { PageHeader } from "../../../components/PageHeader";
 import { ConsentDialog, PluginStatusBadge, TrustBadge, TrustWarning } from "../../../components/plugins";
 import { pluginAdminUrl, themeAdminUrl } from "../../../lib/routes";
 import type { ActivatePluginPayload, ApprovePluginPayload, EnablePluginPayload, ThemeRow, ThemesIndexProps } from "../../../types/contract";
-import { StagedUpdate, UploadForm, Versions, type UploadText } from "../Plugins/Index";
+import { UploadForm, type UploadText } from "../Plugins/Index";
+import { StagedUpdate, Versions } from "../Plugins/Show";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
 

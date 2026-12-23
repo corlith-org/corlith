@@ -17,15 +17,17 @@ use corlith_entity::ImportSummary;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::config_transfer::{self, ARCHIVE_FILE_NAME, ConfigArchive, Documents, FIELD};
+use corlith_kernel::editorial::{self, PUBLISHING_ADMINISTER};
 use corlith_kernel::governance;
 use corlith_kernel::step_up::{self, StepUp};
 use corlith_kernel::{AppContext, Input, Principal, SiteConfig};
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::permissions::CONFIG_ADMINISTER;
 use crate::support::{admin, done};
 
-const INDEX: &str = "/admin/config";
+pub(crate) const INDEX: &str = "/admin/config";
 /// Multipart field carrying the current password on apply.
 pub const PASSWORD_FIELD: &str = "password";
 /// Multipart field carrying the previewed digest on apply.
@@ -58,14 +60,22 @@ impl ImportPreview {
 async fn render(
     ctx: &AppContext,
     inertia: Inertia,
+    principal: &Principal,
     preview: Option<ImportPreview>,
 ) -> Result<Response, HttpError> {
+    // The zone is set by whoever administers publishing, who alone is shown it here.
+    let time_zone = if principal.can(PUBLISHING_ADMINISTER) {
+        json!({ "chosen": editorial::chosen_zone(ctx).await? })
+    } else {
+        Value::Null
+    };
     inertia
         .render(
             "Admin/Config/Index",
             Props::new()
                 // Not `site`: that shared prop belongs to the kernel (tenth review A17).
                 .value("site_settings", ctx.site().await?)
+                .value("time_zone", time_zone)
                 .value("export_available", true)
                 .value("import_preview", preview)
                 .value(
@@ -82,7 +92,7 @@ pub async fn index(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     admin(&principal, CONFIG_ADMINISTER)?;
-    render(&ctx, inertia, None).await
+    render(&ctx, inertia, &principal, None).await
 }
 
 pub async fn save(
@@ -200,7 +210,13 @@ pub async fn preview(
     let documents = Documents::from_archive(&archive)?;
     let actor = importer(&ctx, &principal, &upload.password).await?;
     let summary = governance::preview_import(&ctx, &actor, documents).await?;
-    render(&ctx, inertia, Some(ImportPreview::new(&archive, summary))).await
+    render(
+        &ctx,
+        inertia,
+        &principal,
+        Some(ImportPreview::new(&archive, summary)),
+    )
+    .await
 }
 
 /// `POST /admin/config/import` (multipart `archive`, `digest`, `password`): apply.

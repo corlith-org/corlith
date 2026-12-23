@@ -552,7 +552,7 @@ async fn a_plugins_page_without_a_posting_form_sets_no_cookie(db: Db) {
     .await;
     let ctx = app.context();
     let manifest = "id = \"reading\"\nname = \"Reading\"\nversion = \"1.0.0\"\n\
-                    api_version = \"0.2\"\n\n\
+                    api_version = \"0.3\"\n\n\
                     [[routes]]\nmethod = \"GET\"\npath = \"ui-reading\"\n\
                     permission = \"plugin.reading.view\"\n\n\
                     [[permissions]]\nid = \"plugin.reading.view\"\ntitle = \"Read\"\n\
@@ -667,7 +667,13 @@ async fn a_plugins_public_form_works_and_its_other_answers_set_nothing(db: Db) {
     assert_inertia_component(&form, "Admin/Plugins/Page");
     assert_starts_a_session(&form, "the form's page");
     let path = "/plugins/hello/greet";
-    let greeting = json!({ "name": "Ada" });
+    let page = form.page();
+    let nodes = page.props["document"]["body"].as_array();
+    let ticket = nodes
+        .into_iter()
+        .flatten()
+        .find_map(|node| node["ticket"].as_str());
+    let greeting = json!({ "name": "Ada", "_ticket": ticket.expect("the form's ticket") });
     let request = testing::inertia(Method::POST, path, client.version())
         .header("content-type", "application/json")
         .body(Body::from(greeting.to_string()))

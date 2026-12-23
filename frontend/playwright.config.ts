@@ -17,5 +17,10 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    // What depends on the engine itself.
+    { name: "webkit", use: { ...devices["Desktop Safari"] }, testMatch: "hydration.spec.ts" },
+    { name: "firefox", use: { ...devices["Desktop Firefox"] }, testMatch: "hydration.spec.ts" },
+  ],
 });

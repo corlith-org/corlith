@@ -3,29 +3,31 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Request, State};
-use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderName, HeaderValue, Method as HttpMethod, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::body::Body;
+use axum::extract::{FromRequest, Multipart, Path, Request, State};
+use axum::http::{HeaderName, HeaderValue};
+use axum::response::Response;
 use corlith_core::{Error, Identifier, Text, msg};
 use corlith_http::session::{self as flash, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::governance;
 use corlith_kernel::governance::plugins::PROBATION_REASON;
 use corlith_kernel::host::{kv_namespace, plugin_principal};
+use corlith_kernel::language::RequestLanguage;
+use corlith_kernel::plugin_public;
 use corlith_kernel::plugins::{
     Integrity, PluginOverview, Recoverable, Removal, RemovalConfirmation, Requirement, TrustState,
     key_fingerprint, parse_version,
 };
 use corlith_kernel::{AppContext, Input, Principal};
-use corlith_plugin::manifest::Method;
+use corlith_plugin::manifest::{Method, Route};
 use corlith_plugin::ui::{FormMethod, UiNode};
 use corlith_plugin::{
-    Capability, InstalledPlugin, PluginRequest, PluginReview, PluginStatus, RecoveryDecision,
+    Audience, Capability, InstalledPlugin, PluginRequest, PluginReview, PluginStatus,
+    RecoveryDecision, Weight, is_notable,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::permissions::PLUGIN_ADMINISTER;
 use crate::support::{admin, done, parse_name};
@@ -35,23 +37,28 @@ const INDEX: &str = "/admin/plugins";
 /// The themes page: where a theme package's lifecycle actions return.
 const THEMES_INDEX: &str = "/admin/themes";
 
-/// Where the actions on a package return: the themes page for a theme, else the plugins page.
-fn index_for(manifest: &corlith_plugin::Manifest) -> &'static str {
+/// The page of the plugin `id`.
+fn page_of(id: &Identifier) -> String {
+    format!("{INDEX}/{id}")
+}
+
+/// Where the actions on a package return: the themes page for a theme, else the plugin's page.
+fn index_for(manifest: &corlith_plugin::Manifest) -> String {
     if manifest.is_theme() {
-        THEMES_INDEX
+        THEMES_INDEX.to_owned()
     } else {
-        INDEX
+        page_of(&manifest.id)
     }
 }
 
-/// [`index_for`] the installed package `id` (the plugins page when it is not installed).
-async fn index_of(ctx: &AppContext, id: &Identifier) -> &'static str {
+/// [`index_for`] the installed package `id` (the list when it is not installed).
+async fn index_of(ctx: &AppContext, id: &Identifier) -> String {
     match ctx.plugins.list().await {
         Ok(list) => list
             .iter()
             .find(|plugin| &plugin.id == id)
-            .map_or(INDEX, |plugin| index_for(&plugin.manifest)),
-        Err(_) => INDEX,
+            .map_or_else(|| INDEX.to_owned(), |plugin| index_for(&plugin.manifest)),
+        Err(_) => INDEX.to_owned(),
     }
 }
 /// Multipart field carrying the package.
@@ -70,7 +77,29 @@ struct CapabilityView {
     description: String,
     /// Reaches data or systems beyond the plugin's own (flagged on the consent screen).
     sensitive: bool,
+    /// Its group on the consent screen: `data`, `reach` or `own`.
+    weight: Weight,
     granted: bool,
+}
+
+/// The kinds of records a package keeps, counted for the sentence that sums them up.
+#[derive(Debug, Serialize)]
+struct RecordsView {
+    kinds: usize,
+    /// All but those the package says are about nobody.
+    personal: usize,
+}
+
+impl RecordsView {
+    fn of(review: &PluginReview) -> Self {
+        let (kinds, personal) = review.records;
+        Self { kinds, personal }
+    }
+}
+
+fn notable(review: &PluginReview) -> Vec<String> {
+    let notable = review.declarations.iter().filter(|text| is_notable(text));
+    notable.map(Text::current).collect()
 }
 
 /// A hook as the consent screen shows it.
@@ -98,7 +127,10 @@ struct DeclaredRouteView {
     method: String,
     /// Under the plugin's mount, e.g. `/plugins/hello/greet`.
     path: String,
+    /// Empty for a public route anyone may call.
     permission: String,
+    /// `admin`, `public` or `webhook`.
+    audience: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,8 +140,10 @@ struct SettingView {
     description: String,
     required: bool,
     set: bool,
-    /// `string`, `integer`, `number` or `boolean`.
+    /// [`corlith_kernel::plugins::setting_kind`].
     kind: &'static str,
+    /// What a `choice` chooses from.
+    options: Vec<String>,
     /// The value the plugin sees (stored, else the default).
     value: Option<serde_json::Value>,
 }
@@ -196,6 +230,11 @@ pub struct PluginInfo {
     hooks: Vec<HookView>,
     permissions: Vec<PermissionView>,
     declared_routes: Vec<DeclaredRouteView>,
+    /// What it keeps, runs, opens and offers, one sentence each.
+    declarations: Vec<String>,
+    /// Those of them the consent screen shows without being asked ([`is_notable`]).
+    notable_declarations: Vec<String>,
+    records: RecordsView,
     settings: Vec<SettingView>,
     publisher_change: Option<PublisherChangeView>,
     /// Components listed by the package's SBOM (`None`: it carries none).
@@ -264,12 +303,19 @@ impl From<&Recoverable> for RecoverableView {
 struct CandidateView {
     id: String,
     name: String,
+    description: String,
+    author: String,
     version: String,
     trust: &'static str,
     capabilities: Vec<CapabilityView>,
     hooks: Vec<HookView>,
     permissions: Vec<PermissionView>,
     declared_routes: Vec<DeclaredRouteView>,
+    /// What it keeps, runs, opens and offers, one sentence each.
+    declarations: Vec<String>,
+    /// Those of them the consent screen shows without being asked ([`is_notable`]).
+    notable_declarations: Vec<String>,
+    records: RecordsView,
     /// Settings are reviewed on the running version; required new ones are named in
     /// `reasons`.
     settings: Vec<SettingView>,
@@ -293,7 +339,7 @@ struct CandidateView {
     rolled_back: Option<String>,
 }
 
-fn rfc3339(seconds: u64) -> Option<String> {
+pub(crate) fn rfc3339(seconds: u64) -> Option<String> {
     i64::try_from(seconds)
         .ok()
         .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
@@ -326,14 +372,49 @@ fn permission_views(review: &PluginReview) -> Vec<PermissionView> {
         .collect()
 }
 
+/// The package's own pages in the administration, by name. A package that names its pages is
+/// linked to those (and to its first page); one that names none is linked to all, named after
+/// their addresses.
+fn page_links(manifest: &corlith_plugin::Manifest) -> Vec<RouteView> {
+    let pages = || manifest.routes.iter().filter(|route| route.is_page());
+    let named = pages().any(|route| route.title.is_some());
+    pages()
+        .filter(|route| !named || route.title.is_some() || route.path.is_empty())
+        .map(|route| RouteView {
+            path: format!("{}{}", manifest.mount(), route.path),
+            label: match &route.title {
+                Some(title) => title.clone(),
+                None if route.path.is_empty() => manifest.name.clone(),
+                None => in_words(route),
+            },
+        })
+        .collect()
+}
+
+/// `export/open-orders` as "Export open orders".
+fn in_words(route: &Route) -> String {
+    let words = route.path.replace(['/', '-', '_'], " ");
+    let mut chars = words.chars();
+    let first = chars.next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(chars).collect()
+}
+
 fn declared_route_views(review: &PluginReview, mount: &str) -> Vec<DeclaredRouteView> {
     review
         .routes
         .iter()
         .map(|route| DeclaredRouteView {
             method: route.method.to_string(),
-            path: format!("{mount}{}", route.path),
+            path: route
+                .mount
+                .clone()
+                .unwrap_or_else(|| format!("{mount}{}", route.path)),
             permission: route.permission.clone(),
+            audience: match route.audience {
+                _ if route.webhook => "webhook",
+                Audience::Admin => "admin",
+                Audience::Public => "public",
+            },
         })
         .collect()
 }
@@ -354,6 +435,8 @@ impl CandidateView {
         Self {
             id: review.id.to_string(),
             name: review.name.clone(),
+            description: review.description.clone(),
+            author: review.author.clone(),
             version: review.version.to_string(),
             // Staged files were verified when they were staged.
             trust: TrustState::of(&review.verification, Integrity::Intact).as_str(),
@@ -364,12 +447,16 @@ impl CandidateView {
                     id: capability.capability.to_string(),
                     description: capability.description.current(),
                     sensitive: capability.sensitive,
+                    weight: capability.weight,
                     granted: plugin.granted.contains(&capability.capability),
                 })
                 .collect(),
             hooks: hook_views(review),
             permissions: permission_views(review),
             declared_routes: declared_route_views(review, &mount),
+            declarations: review.declarations.iter().map(Text::current).collect(),
+            notable_declarations: notable(review),
+            records: RecordsView::of(review),
             settings: Vec::new(),
             publisher_change: publisher_change_view(review),
             sbom_components: None,
@@ -445,22 +532,11 @@ impl PluginInfo {
                         .capabilities
                         .iter()
                         .any(|c| &c.capability == capability && c.sensitive),
+                    weight: capability.weight(),
                     granted: plugin.granted.contains(capability),
                 })
                 .collect(),
-            routes: manifest
-                .routes
-                .iter()
-                .filter(|route| route.method == Method::Get && !route.path.contains('{'))
-                .map(|route| RouteView {
-                    path: format!("{mount}{}", route.path),
-                    label: if route.path.is_empty() {
-                        manifest.name.clone()
-                    } else {
-                        route.path.clone()
-                    },
-                })
-                .collect(),
+            routes: page_links(manifest),
             requires: overview
                 .requires
                 .iter()
@@ -501,6 +577,9 @@ impl PluginInfo {
             hooks: hook_views(review),
             permissions: permission_views(review),
             declared_routes: declared_route_views(review, &mount),
+            declarations: review.declarations.iter().map(Text::current).collect(),
+            notable_declarations: notable(review),
+            records: RecordsView::of(review),
             settings: overview
                 .settings
                 .iter()
@@ -511,6 +590,7 @@ impl PluginInfo {
                     required: setting.required,
                     set: setting.set,
                     kind: setting.kind,
+                    options: setting.options.clone(),
                     value: if setting.set
                         && config.is_secret(&format!("plugin.{}.{}", manifest.id, setting.name))
                     {
@@ -559,6 +639,80 @@ pub(crate) async fn storage(
     }))
 }
 
+/// Why a plugin waits for somebody; the kinds are the page's to put in words.
+#[derive(Debug, Serialize)]
+struct NeedView {
+    kind: &'static str,
+    /// The sentence (`held`), the version (`update`) or a setting's title (`setting`).
+    text: Option<String>,
+}
+
+/// `PluginRow`: one line of the list. Nothing here reads a package's files.
+#[derive(Debug, Serialize)]
+struct RowView {
+    id: String,
+    name: String,
+    version: String,
+    description: String,
+    status: &'static str,
+    trust: &'static str,
+    /// Its own first page, while it runs.
+    home: Option<RouteView>,
+    needs: Vec<NeedView>,
+    /// Its emblem, if the catalogue has one.
+    picture: Option<String>,
+}
+
+impl RowView {
+    async fn new(ctx: &AppContext, plugin: &InstalledPlugin) -> Result<Self, Error> {
+        let need = |kind, text| NeedView { kind, text };
+        let enabled = plugin.status == PluginStatus::Enabled;
+        let mut needs = Vec::new();
+        if let Some(why) = &plugin.held {
+            needs.push(need("held", Some(why.clone())));
+        } else if plugin.status == PluginStatus::NeedsReview {
+            needs.push(need("review", None));
+        }
+        if let Some(candidate) = &plugin.candidate {
+            needs.push(need("update", Some(candidate.version.to_string())));
+        }
+        if enabled {
+            let missing = ctx.plugins.missing_settings(plugin).await?;
+            let needs_setting = !missing.is_empty();
+            needs.extend(
+                missing
+                    .into_iter()
+                    .map(|title| need("setting", Some(title))),
+            );
+            if plugin.suspended {
+                needs.push(need("suspended", None));
+            } else if !plugin.active && plugin.held.is_none() && !needs_setting {
+                needs.push(need("not_running", None));
+            }
+        }
+        let manifest = &plugin.manifest;
+        let running = enabled && plugin.active;
+        Ok(Self {
+            id: plugin.id.to_string(),
+            name: manifest.name.clone(),
+            version: plugin.version.to_string(),
+            description: manifest.description.clone(),
+            status: status(plugin),
+            // Whether the files are still what was signed is told after the page
+            // (`modified`): that reads them all.
+            trust: TrustState::of(&plugin.verification, Integrity::Intact).as_str(),
+            home: running.then(|| page_links(manifest)).and_then(|links| {
+                let own = manifest.mount();
+                let first = links.iter().position(|link| link.path == own).unwrap_or(0);
+                links.into_iter().nth(first)
+            }),
+            needs,
+            picture: None,
+        })
+    }
+}
+
+/// `GET /admin/plugins`: the list, those that wait for somebody first.
 pub async fn index(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -566,32 +720,38 @@ pub async fn index(
 ) -> Result<Response, HttpError> {
     admin(&principal, PLUGIN_ADMINISTER)?;
     let mut plugins = Vec::new();
+    let catalogue = corlith_kernel::browse::shelf(&ctx).await?.catalogue;
     // Theme packages are listed on the themes page (`crate::themes`).
-    for overview in ctx.plugins.overview().await? {
-        if overview.plugin.manifest.is_theme() {
-            continue;
+    for plugin in ctx.plugins.list().await? {
+        if !plugin.manifest.is_theme() {
+            let mut row = RowView::new(&ctx, &plugin).await?;
+            row.picture = catalogue
+                .as_ref()
+                .and_then(|catalogue| catalogue.find(&plugin.id))
+                .and_then(crate::browse::emblem_url);
+            plugins.push(row);
         }
-        let storage = storage(&ctx, &overview.plugin.id).await?;
-        let removal = ctx.plugins.removal(&overview.plugin.id).await?;
-        let recoverable = ctx.plugins.recoverable(&overview.plugin.id).await?;
-        plugins.push(PluginInfo::new(
-            &overview,
-            storage,
-            &ctx.config,
-            removal,
-            &recoverable,
-        ));
     }
+    plugins.sort_by_key(|row| (row.needs.is_empty(), row.name.to_lowercase()));
     let keys = governance::publisher_keys(&ctx).await?;
+    let checked = ctx.clone();
     inertia
         .render(
             "Admin/Plugins/Index",
             Props::new()
                 .value("plugins", plugins)
+                .deferred("modified", "files", move || async move {
+                    checked.plugins.modified().await
+                })
                 .value("allow_unsigned", ctx.settings.plugins.allow_unsigned)
                 .value("max_upload_bytes", max_upload_bytes(&ctx))
                 .value("publisher_keys", keys)
+                .value("plugin_news", crate::browse::news(&ctx, &principal).await?)
+                .value("browse", ctx.settings.plugins.catalogue.enabled)
                 .value("ledger_authenticated", ctx.plugins.ledger_authenticated())
+                // Tampered with, or its key is gone: shown loudly.
+                .value("ledger_problem", ctx.plugins.ledger_problem())
+                .value("ledger_key", crate::browse::ledger_key(&ctx))
                 // A configured key waits for `corlith plugin ledger-adopt` (sixth review W3).
                 .value(
                     "ledger_adoption_pending",
@@ -599,6 +759,46 @@ pub async fn index(
                         .has(corlith_kernel::warnings::LEDGER_ADOPTION_PENDING),
                 ),
         )
+        .await
+}
+
+/// `GET /admin/plugins/{id}`: everything about one plugin, and what can be done with it. A
+/// theme has its place on the themes page.
+pub async fn show(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    admin(&principal, PLUGIN_ADMINISTER)?;
+    let id = parse_name(&id).map_err(|_| Error::not_found("plugin"))?;
+    let overview = ctx
+        .plugins
+        .overview_one(&id)
+        .await?
+        .filter(|overview| !overview.plugin.manifest.is_theme())
+        .ok_or_else(|| Error::not_found("plugin"))?;
+    let granted = &overview.plugin.granted;
+    let mut props = Props::new();
+    let writes = |capability: &Capability| matches!(capability, Capability::EntityWrite(_));
+    if granted.iter().any(writes) {
+        // The format of the text it writes (`null`: the default).
+        let chosen = corlith_kernel::plugin_content::chosen_format(&ctx, &id).await?;
+        props = props
+            .value("chosen_format", chosen)
+            .value("text_formats", ctx.text.choices(&principal).await?);
+    }
+    if granted.contains(&Capability::Connections) {
+        let declared = &overview.plugin.manifest.connections;
+        let shown = corlith_kernel::plugin_outside::connections::shown(&ctx, &id, declared).await?;
+        props = props.value("connections", shown);
+    }
+    let storage = storage(&ctx, &id).await?;
+    let removal = ctx.plugins.removal(&id).await?;
+    let recoverable = ctx.plugins.recoverable(&id).await?;
+    let info = PluginInfo::new(&overview, storage, &ctx.config, removal, &recoverable);
+    inertia
+        .render("Admin/Plugins/Show", props.value("plugin", info))
         .await
 }
 
@@ -666,7 +866,7 @@ pub async fn install(
             )),
         )
         .await?;
-        return Ok(inertia.redirect(index_for(&installed.manifest)));
+        return Ok(inertia.redirect(&index_for(&installed.manifest)));
     }
     done(
         &inertia,
@@ -676,7 +876,7 @@ pub async fn install(
             name = &installed.manifest.name,
             version = installed.version.to_string()
         ),
-        index_for(&installed.manifest),
+        &index_for(&installed.manifest),
     )
     .await
 }
@@ -753,7 +953,7 @@ pub async fn approve(
             name = &plugin.manifest.name,
             version = plugin.version.to_string()
         ),
-        index_for(&plugin.manifest),
+        &index_for(&plugin.manifest),
     )
     .await
 }
@@ -779,7 +979,7 @@ pub async fn reject(
         &inertia,
         &session,
         msg!("admin-plugins-update-discarded", id = id.as_str()),
-        back,
+        &back,
     )
     .await
 }
@@ -814,6 +1014,7 @@ pub async fn enable(
     let input: EnableInput = input.parse()?;
     let id = parse_name(&id)?;
     let back = index_of(&ctx, &id).await;
+    let name = plugin_name(&ctx, &id).await?;
     let granted = granted(&input.capabilities)?;
     governance::plugins::enable(
         &ctx,
@@ -829,8 +1030,8 @@ pub async fn enable(
     done(
         &inertia,
         &session,
-        msg!("admin-plugins-enabled", id = id.as_str()),
-        back,
+        msg!("admin-plugins-enabled", name = name),
+        &back,
     )
     .await
 }
@@ -887,6 +1088,7 @@ pub async fn disable(
     let input: RemovalInput = input.parse_or_default()?;
     let id = parse_name(&id)?;
     let back = index_of(&ctx, &id).await;
+    let name = plugin_name(&ctx, &id).await?;
     let confirmation = input.confirmation()?;
     governance::plugins::disable(
         &ctx,
@@ -900,8 +1102,8 @@ pub async fn disable(
     done(
         &inertia,
         &session,
-        msg!("admin-plugins-disabled", id = id.as_str()),
-        back,
+        msg!("admin-plugins-disabled", name = name),
+        &back,
     )
     .await
 }
@@ -917,7 +1119,11 @@ pub async fn uninstall(
     admin(&principal, PLUGIN_ADMINISTER)?;
     let input: RemovalInput = input.parse_or_default()?;
     let id = parse_name(&id)?;
-    let back = index_of(&ctx, &id).await;
+    // The plugin has no page any more.
+    let back = match index_of(&ctx, &id).await {
+        themes if themes == THEMES_INDEX => themes,
+        _ => INDEX.to_owned(),
+    };
     let confirmation = input.confirmation()?;
     governance::plugins::uninstall(
         &ctx,
@@ -932,7 +1138,7 @@ pub async fn uninstall(
         &inertia,
         &session,
         msg!("admin-plugins-uninstalled", id = id.as_str()),
-        back,
+        &back,
     )
     .await
 }
@@ -1054,7 +1260,7 @@ pub async fn recover(
                 version = record.version.to_string()
             ),
         },
-        INDEX,
+        &index_of(&ctx, &id).await,
     )
     .await
 }
@@ -1096,7 +1302,7 @@ pub async fn save_settings(
         &inertia,
         &session,
         msg!("admin-plugins-settings-saved", id = id.as_str()),
-        INDEX,
+        &index_of(&ctx, &id).await,
     )
     .await
 }
@@ -1199,7 +1405,7 @@ async fn switched(
         ))
     };
     flash::flash(session, message).await?;
-    Ok(inertia.redirect(index_for(&plugin.manifest)))
+    Ok(inertia.redirect(&index_for(&plugin.manifest)))
 }
 
 /// `/plugins/{id}` â `/plugins/{id}/` (the mount itself ends with a slash).
@@ -1211,108 +1417,85 @@ pub async fn mount_redirect(
     Ok(inertia.redirect(&format!("/plugins/{id}/")))
 }
 
-/// Percent-encode for `application/x-www-form-urlencoded`.
-fn form_encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'*' => {
-                char::from(byte).to_string()
-            }
-            b' ' => "+".to_owned(),
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
-
-/// A JSON object body (how the Inertia client submits forms) as the urlencoded form the
-/// plugin SDK's `Request::form()` reads: strings as-is, numbers and booleans as text,
-/// `null` as empty, arrays as repeated keys, nested objects as JSON text.
-pub fn json_to_form(object: &serde_json::Map<String, Value>) -> String {
-    fn text(value: &Value) -> String {
-        match value {
-            Value::String(text) => text.clone(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        }
-    }
-    let mut pairs = Vec::new();
-    for (key, value) in object {
-        match value {
-            Value::Array(items) => pairs.extend(items.iter().map(|item| (key, text(item)))),
-            other => pairs.push((key, text(other))),
-        }
-    }
-    pairs
-        .into_iter()
-        .map(|(key, value)| format!("{}={}", form_encode(key), form_encode(&value)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-/// Largest JSON body of a request to a plugin: read, it takes many times its size in memory.
-const MAX_JSON_BYTES: usize = 512 * 1024;
-
 /// Any method on `/plugins/{id}/{*path}`: permission from the manifest route, then the body
-/// (none for a page that is only asked for, JSON within [`MAX_JSON_BYTES`]), then the sandbox.
-/// A UI document renders `Admin/Plugins/Page`; other content is returned as is (with the plugin
-/// crate's filtered, hardened headers).
+/// ([`plugin_public::bodies`]), then the sandbox. A UI document renders `Admin/Plugins/Page`;
+/// other content is returned as is (with the plugin crate's filtered, hardened headers).
 pub async fn route(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path(params): Path<HashMap<String, String>>,
+    language: RequestLanguage,
     inertia: Inertia,
-    mut request: Request,
+    incoming: Request,
 ) -> Result<Response, HttpError> {
     let id = parse_name(params.get("id").map(String::as_str).unwrap_or_default())?;
     let path = params.get("path").cloned().unwrap_or_default();
+    let mut incoming = incoming.into_body();
     let parts = inertia.parts();
-    let asking = plugin_principal(&ctx.permissions, &principal);
-    ctx.plugins
-        .admits(&id, parts.method.as_str(), &path, &asking)
-        .await?;
-    let mut headers: Vec<(String, String)> = parts
+    let headers: Vec<(String, String)> = parts
         .headers
         .iter()
         .filter_map(|(name, value)| {
             Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
         })
         .collect();
-    let is_json = parts
-        .headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("application/json"));
-    if matches!(parts.method, HttpMethod::GET | HttpMethod::HEAD) {
-        DefaultBodyLimit::max(0).apply(&mut request);
-    } else if is_json {
-        DefaultBodyLimit::max(MAX_JSON_BYTES).apply(&mut request);
-    }
-    let mut body = match Bytes::from_request(request, &()).await {
-        Ok(body) => body.to_vec(),
-        Err(refused) => return Ok(refused.into_response()),
-    };
-    if is_json && let Ok(Value::Object(object)) = serde_json::from_slice::<Value>(&body) {
-        body = json_to_form(&object).into_bytes();
-        headers.retain(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_TYPE.as_str()));
-        headers.push((
-            CONTENT_TYPE.as_str().to_owned(),
-            "application/x-www-form-urlencoded".to_owned(),
-        ));
-    }
-    let request = PluginRequest {
+    let mut request = PluginRequest {
         method: parts.method.as_str().to_owned(),
         path,
         query: parts.uri.query().unwrap_or_default().to_owned(),
         headers,
-        body,
-        principal: asking,
+        body: Vec::new(),
+        principal: plugin_principal(&ctx.permissions, &principal),
+        mount: None,
+        language: language.code.clone(),
+        drawn: None,
     };
+    let shown_in = language.code;
+    let public = plugin_public::respond(&ctx, &id, &request, &inertia, &mut incoming).await?;
+    if let Some(response) = public {
+        return Ok(response);
+    }
+    let _held = match plugin_public::read(&ctx, &id, &mut request, &inertia, incoming).await? {
+        Ok(held) => held,
+        Err(refused) => return Ok(refused),
+    };
+    if let Some(question) = plugin_public::hold(&ctx, &id, &mut request).await? {
+        let name = plugin_name(&ctx, &id).await?;
+        let props = Props::new()
+            .value("plugin", json!({ "id": id, "name": name }))
+            .value("document", question);
+        return inertia.render("Admin/Plugins/Page", props).await;
+    }
     let response = ctx.plugins.handle_request(&id, request).await?;
-    if let Some(document) = response.ui {
-        check_document(
+    if let Some(location) = &response.location {
+        return Ok(inertia.location(location));
+    }
+    if response.ui.is_none()
+        && inertia.is_inertia()
+        && inertia.parts().method == axum::http::Method::GET
+    {
+        return Ok(plugin_public::alone(&inertia));
+    }
+    if let Some(reply) = response.typed {
+        return Ok(plugin_public::write(&ctx, &principal, &id, reply).await?);
+    }
+    if let Some(document) = &response.ui {
+        let mut ready = plugin_public::documents::prepare(
+            &ctx,
             &id,
-            &serde_json::to_value(&document).map_err(Error::internal)?,
-        )?;
+            principal.user_id(),
+            document,
+            plugin_public::documents::Shown::InAdministration,
+        )
+        .await?;
+        let place = corlith_theme::placements::PageContext {
+            path: "/admin/plugins",
+            kind: corlith_theme::PageKind::Item,
+            subtype: None,
+            language: &shown_in,
+            shows: None,
+        };
+        plugin_public::pieces::place(&ctx, &id, &principal, &place, document, &mut ready).await?;
         let name = plugin_name(&ctx, &id).await?;
         let inertia = if posts(&document.body) {
             inertia
@@ -1324,50 +1507,75 @@ pub async fn route(
                 "Admin/Plugins/Page",
                 Props::new()
                     .value("plugin", json!({ "id": id, "name": name }))
-                    .value("document", document),
+                    .value("document", ready),
             )
             .await?;
-        corlith_http::inertia::set_page_status(&mut page, document_status(response.status));
+        corlith_http::inertia::set_page_status(
+            &mut page,
+            plugin_public::document_status(response.status),
+        );
         return Ok(page);
     }
-    let mut raw = Response::new(Body::from(response.body));
-    *raw.status_mut() = StatusCode::from_u16(response.status).unwrap_or(StatusCode::OK);
-    // Hardened by the plugin crate (`corlith_plugin::response`): allow-listed and unique
-    // by name, so each is set (never appended beside another value).
-    for (name, value) in response.headers {
-        if let (Ok(name), Ok(value)) = (HeaderName::try_from(name), HeaderValue::from_str(&value)) {
-            raw.headers_mut().insert(name, value);
-        }
-    }
-    Ok(raw.into_response())
+    Ok(plugin_public::raw(response))
 }
 
-/// Whether a plugin's page holds a form that posts, for which a visitor needs a CSRF token.
+/// Whether a plugin's page holds anything that posts (a form, or an action of a table's rows),
+/// for which a visitor needs a CSRF token. No kind is left to a wildcard: a new one that posts
+/// must be placed here, or its visitors would be refused.
 fn posts(nodes: &[UiNode]) -> bool {
     nodes.iter().any(|node| match node {
         UiNode::Form(form) => form.method != FormMethod::Get,
-        UiNode::Section { children, .. } => posts(children),
+        UiNode::Table { actions, bulk, .. } => {
+            bulk.is_some() || actions.iter().any(|row| !row.is_empty())
+        }
+        UiNode::Section { children, .. }
+        | UiNode::Popup { children, .. }
+        | UiNode::Bar { children, .. }
+        | UiNode::Region { children, .. }
+        | UiNode::Updates { children, .. }
+        | UiNode::Answer { children, .. } => posts(children),
+        UiNode::Floating(floating) => posts(&floating.children),
+        UiNode::Thread(thread) => thread.entries.iter().any(|entry| entry.any(&posts)),
+        UiNode::Slides(slides) => {
+            let mut layers = slides.slides.iter().flat_map(|slide| &slide.layers);
+            layers.any(|layer| posts(&layer.children))
+        }
+        UiNode::Grid(_) => true,
+        UiNode::Schedule(schedule) => schedule.moves.is_some(),
+        UiNode::Columns { columns } => columns.iter().any(|column| posts(column)),
+        UiNode::Tabs { tabs: panels }
+        | UiNode::Accordion { items: panels }
+        | UiNode::Steps { steps: panels } => panels.iter().any(|panel| posts(&panel.children)),
         UiNode::Heading { .. }
         | UiNode::Text { .. }
         | UiNode::KeyValue { .. }
-        | UiNode::Table { .. }
         | UiNode::Notice { .. }
-        | UiNode::Link { .. } => false,
+        | UiNode::Link { .. }
+        | UiNode::Image(_)
+        | UiNode::Quote(_)
+        | UiNode::Gallery { .. }
+        | UiNode::RichText { .. }
+        | UiNode::Button { .. }
+        | UiNode::Badge { .. }
+        | UiNode::Rating { .. }
+        | UiNode::Progress { .. }
+        | UiNode::Chart { .. }
+        | UiNode::List { .. }
+        | UiNode::Calendar { .. }
+        | UiNode::MapLink { .. }
+        | UiNode::Empty { .. }
+        | UiNode::Pagination { .. }
+        | UiNode::Video { .. }
+        | UiNode::Countdown { .. }
+        | UiNode::Copy { .. }
+        | UiNode::Pdf(_)
+        | UiNode::Audio(_)
+        | UiNode::Compare(_)
+        | UiNode::Map(_)
+        | UiNode::Pictures(_)
+        // What the other package shows has a token of its own when the host draws it.
+        | UiNode::Piece { .. } => false,
     })
-}
-
-/// The status of a page rendered from a plugin's UI document: the plugin's own status when
-/// it is a success or an error (a "not found" document is a 404 page), otherwise 200 â a
-/// document is a page, so an informational or redirect status cannot describe it.
-fn document_status(status: u16) -> StatusCode {
-    match StatusCode::from_u16(status) {
-        Ok(status)
-            if status.is_success() || status.is_client_error() || status.is_server_error() =>
-        {
-            status
-        }
-        _ => StatusCode::OK,
-    }
 }
 
 /// `GET /plugin-assets/{id}/{version}/{*path}`: a file from the active version's
@@ -1420,138 +1628,6 @@ pub async fn asset(
     Ok(response)
 }
 
-/// Words that mark a form field as asking for a secret. A plugin page is third-party
-/// content on the site's own origin: it must never be able to phish for credentials.
-pub const SENSITIVE_WORDS: &[&str] = &[
-    "password",
-    "passwd",
-    "passphrase",
-    "pass",
-    "pwd",
-    "secret",
-    "token",
-    "otp",
-    "totp",
-    "mfa",
-    "2fa",
-    "pin",
-    "cvv",
-    "cvc",
-    "ssn",
-    "credential",
-    "credentials",
-    "apikey",
-    "api_key",
-    "private_key",
-    "csrf",
-    "xsrf",
-    "session",
-    "cookie",
-    "card_number",
-    "iban",
-    // The same in other languages a label may use.
-    "passwort",
-    "kennwort",
-    "contraseña",
-    "senha",
-    "wachtwoord",
-    "parola",
-    "hasło",
-    "пароль",
-    "密码",
-    "パスワード",
-    "motdepasse",
-];
-
-/// A field name or label as the check (and the page) sees it: compatibility-normalized
-/// and case-folded (`corlith_auth::fold_identifier`), with invisible formatting
-/// characters (zero-width spaces and joiners, soft hyphens, bidirectional marks) removed,
-/// so `pa\u{200B}ssword` or a fullwidth `ï¼°ï¼¡ï¼³ï¼³ï¼·ï¼¯ï¼²ï¼¤` reads as `password`
-/// (second review L1).
-pub fn normalize_label(text: &str) -> String {
-    let visible: String = text
-        .chars()
-        .filter(|c| {
-            !matches!(
-                *c,
-                '\u{00AD}'
-                    | '\u{034F}'
-                    | '\u{061C}'
-                    | '\u{180E}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2060}'..='\u{2064}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            )
-        })
-        .collect();
-    corlith_auth::fold_identifier(&visible)
-}
-
-/// Whether a field `name` or `label` asks for a secret (see [`SENSITIVE_WORDS`]):
-/// any `_`-separated part of the name, or any word of the label, compared case-insensitively,
-/// plus `api_key`/`private_key`/`card_number` as whole names.
-pub fn is_sensitive_field(name: &str, label: &str) -> bool {
-    let name = normalize_label(name);
-    let label = normalize_label(label);
-    // "mot de passe", "pass word": also compared with the spaces removed.
-    let squeezed: String = label.split_whitespace().collect();
-    if SENSITIVE_WORDS.contains(&squeezed.as_str()) {
-        return true;
-    }
-    let words = name
-        .split('_')
-        .map(str::to_owned)
-        .chain(std::iter::once(name.clone()))
-        .chain(
-            label
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|word| !word.is_empty())
-                .map(str::to_owned),
-        );
-    let label_joined = label.split_whitespace().collect::<Vec<_>>().join("_");
-    words
-        .chain(std::iter::once(label_joined))
-        .any(|word| SENSITIVE_WORDS.contains(&word.as_str()))
-}
-
-/// Refuse a UI document whose forms ask for anything secret (by field name or label).
-fn check_document(id: &Identifier, document: &Value) -> Result<(), Error> {
-    fn walk(node: &Value, found: &mut Vec<String>) {
-        match node {
-            Value::Object(map) => {
-                if map.get("type") == Some(&json!("form"))
-                    && let Some(Value::Array(fields)) = map.get("fields")
-                {
-                    for field in fields {
-                        let text = |key: &str| field.get(key).and_then(Value::as_str).unwrap_or("");
-                        // Hidden fields are not typed by the visitor: they collect nothing.
-                        let hidden = field.pointer("/input/kind") == Some(&json!("hidden"));
-                        if !hidden && is_sensitive_field(text("name"), text("label")) {
-                            found.push(text("name").to_owned());
-                        }
-                    }
-                }
-                map.values().for_each(|value| walk(value, found));
-            }
-            Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
-            _ => {}
-        }
-    }
-    let mut found = Vec::new();
-    walk(document, &mut found);
-    if found.is_empty() {
-        return Ok(());
-    }
-    tracing::warn!(plugin = %id, fields = ?found, "plugin page asks for secrets; refused");
-    Err(Error::plugin(format!(
-        "plugin `{id}` returned a form asking for secrets ({}); plugin pages may not ask for \
-         passwords, tokens or payment details",
-        found.join(", ")
-    )))
-}
-
 async fn plugin_name(ctx: &AppContext, id: &Identifier) -> Result<String, HttpError> {
     Ok(ctx
         .plugins
@@ -1565,7 +1641,51 @@ async fn plugin_name(ctx: &AppContext, id: &Identifier) -> Result<String, HttpEr
 
 #[cfg(test)]
 mod tests {
+    use axum::http::StatusCode;
+    use corlith_kernel::plugin_public::document_status;
+    use corlith_kernel::plugin_public::secrets::{
+        check_document, is_sensitive_field, normalize_label,
+    };
+
     use super::*;
+
+    #[test]
+    fn a_page_that_posts_anywhere_gives_its_visitor_a_token() {
+        let page = |body: serde_json::Value| -> Vec<UiNode> {
+            serde_json::from_value(body).expect("a valid body")
+        };
+        let form =
+            json!({ "type": "form", "action": "save", "fields": [], "submit_label": "Save" });
+        let panel = json!([{ "title": "One", "children": [form.clone()] }]);
+        let act = json!([[{ "label": "Delete", "action": "delete/1" }]]);
+        for body in [
+            json!([form.clone()]),
+            json!([{ "type": "section", "children": [form.clone()] }]),
+            json!([{ "type": "floating", "corner": "top_left", "children": [form.clone()] }]),
+            json!([{ "type": "slides", "label": "x", "slides": [
+                { "layers": [{ "place": "top", "children": [form.clone()] }] }] }]),
+            json!([{ "type": "updates", "region": "x", "children": [form.clone()] }]),
+            json!([{ "type": "thread", "entries": [{ "answers": [{ "actions": [form.clone()] }] }] }]),
+            json!([{ "type": "grid", "action": "save", "submit_label": "Save", "columns": [], "rows": [] }]),
+            json!([{ "type": "schedule", "view": "day", "from": "2027-01-01", "entries": [], "moves": "move" }]),
+            json!([{ "type": "columns", "columns": [[], [form.clone()]] }]),
+            json!([{ "type": "tabs", "tabs": panel.clone() }]),
+            json!([{ "type": "accordion", "items": panel.clone() }]),
+            json!([{ "type": "steps", "steps": panel }]),
+            json!([{ "type": "bar", "id": "b", "children": [form] }]),
+            json!([{ "type": "table", "columns": ["A"], "rows": [["1"]], "actions": act }]),
+            json!([{ "type": "table", "columns": ["A"], "rows": [["1"]],
+                     "bulk": { "field": "id", "ids": ["1"], "actions": [] } }]),
+        ] {
+            assert!(posts(&page(body.clone())), "{body}");
+        }
+        let search = json!({ "type": "form", "action": "", "method": "GET", "fields": [], "submit_label": "Find" });
+        assert!(!posts(&page(json!([
+            search,
+            { "type": "text", "text": "Hello" },
+            { "type": "table", "columns": ["A"], "rows": [["1"]] },
+        ]))));
+    }
 
     #[test]
     fn a_documents_status_is_kept_unless_it_cannot_describe_a_page() {
@@ -1580,7 +1700,7 @@ mod tests {
     /// Only a page with a form that posts, at any depth, starts a session.
     #[test]
     fn a_form_that_posts_is_found_at_any_depth() {
-        let posts_in = |body: Value| {
+        let posts_in = |body: serde_json::Value| {
             let document: corlith_plugin::UiDocument =
                 serde_json::from_value(json!({ "version": 1, "title": "t", "body": body }))
                     .expect("a document");
@@ -1594,7 +1714,8 @@ mod tests {
             }
             form
         };
-        let section = |children: Value| json!({ "type": "section", "children": children });
+        let section =
+            |children: serde_json::Value| json!({ "type": "section", "children": children });
         let text = json!({ "type": "text", "text": "form" });
         assert!(!posts_in(json!([])));
         assert!(!posts_in(json!([text, section(json!([text]))])));
@@ -1679,16 +1800,32 @@ mod tests {
         assert!(check_document(&id, &json!({ "version": 1, "title": "t" })).is_ok());
     }
 
+    /// Interface 0.3's containers and inputs do not hide a field that asks for a secret, and an
+    /// input that conceals what is typed asks for one whatever it is called.
     #[test]
-    fn json_bodies_become_forms() {
-        let Value::Object(object) = json!({
-            "name": "Ada & Bob", "n": 3, "on": true, "none": null, "tags": ["a", "b c"], "o": { "k": 1 }
-        }) else {
-            panic!("object")
-        };
-        assert_eq!(
-            json_to_form(&object),
-            "n=3&name=Ada+%26+Bob&none=&o=%7B%22k%22%3A1%7D&on=true&tags=a&tags=b+c"
-        );
+    fn nested_and_concealed_fields_asking_for_secrets_are_refused() {
+        let id = Identifier::new("hello").expect("id");
+        let form = |field: serde_json::Value| json!({ "type": "form", "action": "x", "submit_label": "Go", "fields": [field] });
+        let harmless = json!({ "name": "city", "label": "City", "input": { "kind": "text" } });
+        let secret = json!({ "name": "x", "label": "Password", "input": { "kind": "text" } });
+        let concealed = json!({ "name": "x", "label": "X", "input": { "kind": "password" } });
+        for (field, allowed) in [(harmless, true), (secret, false), (concealed, false)] {
+            let repeated = json!({ "name": "people", "label": "People", "input":
+                { "kind": "repeat", "max": 3, "fields": [field.clone()] } });
+            for body in [
+                json!([{ "type": "columns", "columns": [[form(field.clone())], []] }]),
+                json!([{ "type": "tabs", "tabs": [{ "title": "T", "children": [form(field.clone())] }] }]),
+                json!([{ "type": "popup", "id": "p", "title": "T", "trigger": { "on": "exit" },
+                    "children": [form(field.clone())] }]),
+                json!([form(repeated)]),
+            ] {
+                let document = json!({ "version": 1, "title": "t", "body": body });
+                assert_eq!(
+                    check_document(&id, &document).is_ok(),
+                    allowed,
+                    "{document}"
+                );
+            }
+        }
     }
 }

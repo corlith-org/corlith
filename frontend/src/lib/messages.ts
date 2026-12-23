@@ -1,3 +1,5 @@
+import { pluralOf, writeDate, writeNumber } from "./written";
+
 /**
  * Interface messages: formats the compiled catalogue the server sends (docs/ARCHITECTURE.md,
  * "Interface translation"; the format is documented in `crates/corlith-i18n/src/compile.rs`).
@@ -58,10 +60,6 @@ const FSI = "⁨";
 const PDI = "⁩";
 
 export class Messages {
-  private readonly numbers = new Map<string, Intl.NumberFormat>();
-  private readonly dates = new Map<string, Intl.DateTimeFormat>();
-  private plurals: Intl.PluralRules | undefined;
-
   constructor(readonly data: CatalogueData) {}
 
   get lang(): string {
@@ -209,17 +207,12 @@ export class Messages {
     } else if (selector.kind === "number") {
       chosen = keys.find(([key]) => key === selector.value)?.[1];
       if (chosen === undefined) {
-        const category = this.pluralRules().select(selector.value);
+        const category = pluralOf(selector.value, this.lang);
         chosen = keys.find(([key]) => key === category)?.[1];
       }
     }
     chosen ??= keys[expr.d]?.[1] ?? keys[0]?.[1] ?? "";
     return this.pattern(chosen, args, budget);
-  }
-
-  private pluralRules(): Intl.PluralRules {
-    this.plurals ??= new Intl.PluralRules(this.lang);
-    return this.plurals;
   }
 
   /**
@@ -238,22 +231,7 @@ export class Messages {
   }
 
   private formatted(value: NumberValue | DateValue): string {
-    if (value.kind === "number") {
-      const key = JSON.stringify(value.options);
-      let format = this.numbers.get(key);
-      if (format === undefined) {
-        format = new Intl.NumberFormat(this.lang, value.options);
-        this.numbers.set(key, format);
-      }
-      return format.format(value.value);
-    }
-    const key = JSON.stringify(value.options);
-    let format = this.dates.get(key);
-    if (format === undefined) {
-      format = new Intl.DateTimeFormat(this.lang, value.options);
-      this.dates.set(key, format);
-    }
-    return format.format(value.value);
+    return value.kind === "number" ? writeNumber(value.value, this.lang, value.options) : writeDate(value.value, this.lang, value.options);
   }
 }
 

@@ -899,6 +899,7 @@ Create an active user account, with roles.
 | `EMAIL` (required) |  |
 | `--password-stdin` | Read the password from the first line of standard input (otherwise `CORLITH_PASSWORD` is used). |
 | `--role` | Roles to assign (each must exist), e.g. `administrator`. |
+| `--time-zone` | Also set the site's time zone, such as `Europe/Berlin`. Without it, and while the site has none, a terminal is asked for it when an administrator is created. |
 
 ## `corlith user unblock`
 

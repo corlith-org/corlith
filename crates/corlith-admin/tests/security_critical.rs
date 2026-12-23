@@ -25,7 +25,7 @@ const GRANT: [&str; 3] = ["kv", "entity:read:content", "entity:write:content"];
 /// A restriction plugin (the `hostile` guest's spy on `entity.content.access`), signed.
 fn guard_package(key: &SigningKey) -> Vec<u8> {
     let manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"1.0.0\"\napi_version = \"0.3\"\n\
          capabilities = [{}]\n\n[[hooks]]\nname = \"entity.content.access\"\n",
         GRANT.map(|c| format!("\"{c}\"")).join(", ")
     );
@@ -85,7 +85,7 @@ fn confirmation(info: &Value, restrictions: Value) -> Value {
 }
 
 async fn guard_info(client: &mut TestClient) -> Value {
-    let listed = page(client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(client).await;
     listed.props["plugins"]
         .as_array()
         .expect("plugins")
@@ -172,7 +172,7 @@ async fn a_security_critical_plugin_is_removed_only_with_every_restriction_confi
         "/admin/plugins",
     )
     .await;
-    assert_done(&response);
+    assert_done(&response, "/admin/plugins/guard");
     assert!(!ctx.plugins.list().await.expect("list")[0].active);
     // And uninstalled the same way.
     let response = send(
@@ -183,7 +183,7 @@ async fn a_security_critical_plugin_is_removed_only_with_every_restriction_confi
         "/admin/plugins",
     )
     .await;
-    assert_done(&response);
+    assert_done(&response, "/admin/plugins");
     assert!(ctx.plugins.list().await.expect("list").is_empty());
 }
 
@@ -209,7 +209,7 @@ async fn an_ordinary_plugin_needs_no_restriction_confirmation(db: Db) {
     .await
     .expect("installed");
     let mut client = login(&app, "root").await;
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(
         listed.props["plugins"][0]["security_critical"],
         json!(false)
@@ -221,7 +221,7 @@ async fn an_ordinary_plugin_needs_no_restriction_confirmation(db: Db) {
             .body(axum::body::Body::empty())
             .expect("request");
     let response = client.send(request).await;
-    assert_done(&response);
+    assert_done(&response, "/admin/plugins");
     assert!(ctx.plugins.list().await.expect("list").is_empty());
 }
 
@@ -241,7 +241,7 @@ async fn administrators_revoke_a_publisher_key_and_its_plugins_keep_denying(db: 
     );
 
     let mut client = login(&app, "root").await;
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     let keys = listed.props["publisher_keys"]
         .as_array()
         .expect("keys")
@@ -302,7 +302,7 @@ async fn administrators_revoke_a_publisher_key_and_its_plugins_keep_denying(db: 
         "/admin/plugins",
     )
     .await;
-    assert_done(&response);
+    assert_done(&response, "/admin/plugins");
     let flash = flash_after(&mut client, &response).await;
     assert!(
         flash.iter().any(|m| m.contains("Stopped: guard")),
@@ -323,7 +323,7 @@ async fn administrators_revoke_a_publisher_key_and_its_plugins_keep_denying(db: 
         StatusCode::NOT_FOUND,
         "a held restriction keeps denying"
     );
-    let listed = page(&mut client, "/admin/plugins", "Admin/Plugins/Index").await;
+    let listed = common::plugins(&mut client).await;
     assert_eq!(
         listed.props["publisher_keys"][0]["revoked"],
         json!("key compromised")
@@ -359,7 +359,7 @@ async fn administrators_revoke_a_publisher_key_and_its_plugins_keep_denying(db: 
         "/admin/plugins",
     )
     .await;
-    assert_done(&response);
+    assert_done(&response, "/admin/plugins/guard");
     assert_eq!(
         visitor(&app).await.inertia_get(&path).await.status,
         StatusCode::OK,
@@ -383,12 +383,13 @@ async fn refused_with(
     client.inertia_get("/admin/plugins").await.page().props["errors"].clone()
 }
 
-fn assert_done(response: &corlith_http::testing::TestResponse) {
+/// The change was made, and the page it leads to is `to`.
+fn assert_done(response: &corlith_http::testing::TestResponse, to: &str) {
     assert!(
         [StatusCode::FOUND, StatusCode::SEE_OTHER].contains(&response.status),
         "not a redirect: {} {}",
         response.status,
         response.text()
     );
-    assert_eq!(response.location(), Some("/admin/plugins"));
+    assert_eq!(response.location(), Some(to));
 }

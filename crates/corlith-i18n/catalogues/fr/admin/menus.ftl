@@ -59,6 +59,10 @@ admin-menus-add-link-button = Ajouter le lien
 ## Les pages des menus.
 admin-menus-form-title = Menu : { $label }
 admin-menus-form-description = Clé { $name }. Les liens sont affichés dans cet ordre, les liens imbriqués sous leur parent.
+admin-menus-unsaved = Ces modifications ne sont pas encore enregistrées. Cliquez sur Enregistrer pour les conserver.
+admin-menus-leave-title = Quitter sans enregistrer ?
+admin-menus-leave = Les modifications de ce menu ne sont pas enregistrées. Elles seront perdues si vous quittez cette page.
+admin-menus-leave-confirm = Quitter sans enregistrer
 admin-menus-name-shown = Nom affiché
 admin-menus-back = Retour aux menus
 admin-menus-add = Ajouter un menu

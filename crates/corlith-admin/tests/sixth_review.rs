@@ -32,7 +32,7 @@ fn guard_package(key: &SigningKey, version: &str, hooks: &[&str]) -> Vec<u8> {
         .map(|hook| format!("\n[[hooks]]\nname = \"{hook}\"\n"))
         .collect();
     let manifest = format!(
-        "id = \"guard\"\nname = \"Guard\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"guard\"\nname = \"Guard\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [\"kv\", \"entity:read:content\", \"entity:write:content\"]\n{hooks}"
     );
     let component = example_guest("hostile").unwrap_or_else(|error| panic!("{error}"));

@@ -56,7 +56,7 @@ a profile start only when you name the profile.
 docker compose --profile app up -d --build
 printf '%s\n' 'a long admin password' | \
   docker compose --profile app exec -T app corlith user create admin admin@example.com \
-    --role administrator --password-stdin
+    --role administrator --password-stdin --time-zone Europe/Berlin
 ```
 
 Then open <http://localhost:8000>. The `app` service sets `CORLITH_APP__ENVIRONMENT` to
@@ -79,13 +79,14 @@ docker run -d --name corlith -p 8080:8080 -v corlith-data:/app/storage \
   corlith
 printf '%s\n' 'a long admin password' | \
   docker exec -i corlith corlith user create admin admin@example.com \
-    --role administrator --password-stdin
+    --role administrator --password-stdin --time-zone Europe/Berlin
 ```
 
 The image runs in production mode, so the start-up checks below apply. The two settings in the
 example are the ones production insists on: the public URL and the proxy decision.
 
-Passwords must be at least 12 characters long.
+Passwords must be at least 12 characters long. `--time-zone` is the clock your site shows times on:
+name your own.
 
 ## Choose a database
 
@@ -158,7 +159,7 @@ The tables below list every setting. "Required in production" is explained in
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
 | `url` | `CORLITH_DATABASE__URL` | `sqlite://storage/corlith.db` | The database. The scheme selects the backend. |
-| `max_connections` | `CORLITH_DATABASE__MAX_CONNECTIONS` | `10` | Size of the connection pool. Must be above zero. |
+| `max_connections` | `CORLITH_DATABASE__MAX_CONNECTIONS` | `10` | Size of the connection pool. Must be above zero; a site with plugins needs at least 3 (see "Few connections" in the plugin authoring guide). |
 | `connect_timeout_secs` | `CORLITH_DATABASE__CONNECT_TIMEOUT_SECS` | `10` | How long opening a connection may take, in seconds. Must be above zero. |
 | `owner_url` | `CORLITH_DATABASE__OWNER_URL` | unset | Postgres, MySQL and MariaDB only. The schema owner's connection. When set, migrations run on it and `url` is the low-privilege runtime role. Must be the same kind of server as `url`. Refused on SQLite. |
 | `runtime_role` | `CORLITH_DATABASE__RUNTIME_ROLE` | unset | The runtime role that `url` signs in as. After every migration run its privileges are granted again. One to 32 lowercase letters, digits or underscores, starting with a letter. |
@@ -170,13 +171,20 @@ The tables below list every setting. "Required in production" is explained in
 | `dir` | `CORLITH_PLUGINS__DIR` | `storage/plugins` | Where installed plugin packages live. The image sets `/app/storage/plugins`. |
 | `trusted_keys` | `CORLITH_PLUGINS__TRUSTED_KEYS` | empty list | Hex ed25519 public keys of publishers you trust. `<hex>@<prefix>` trusts a key only for plugin ids that start with `<prefix>`. A malformed entry stops the plugin manager from opening. |
 | `revoked_keys` | `CORLITH_PLUGINS__REVOKED_KEYS` | empty list | Publisher keys (64 hex digits) that are revoked whatever the database says. A key you revoke while the site runs is also recorded in the plugin directory; add it here too. |
+| `trust_official_publisher` | `CORLITH_PLUGINS__TRUST_OFFICIAL_PUBLISHER` | `true` | Trust the publisher key that comes with Corlith, for every plugin id, as if it stood in `trusted_keys`. `false` leaves only your own keys. A plugin pinned to another publisher stays with it either way. |
 | `allow_unsigned` | `CORLITH_PLUGINS__ALLOW_UNSIGNED` | `false` | Accept packages without a valid signature. Refused in production. |
 | `install_gate` | `CORLITH_PLUGINS__INSTALL_GATE` | `stage_security_critical` | How an upgrade that needs no review is activated. `stage_security_critical` stages upgrades of plugins that restrict access, queries, validation or deletions, and activates the rest. `auto` activates every upgrade. `stage_all` stages every upgrade for approval. |
-| `ledger_key` | `CORLITH_PLUGINS__LEDGER_KEY` | unset | Secret of at least 64 hex digits that authenticates the publisher ledger. Make one with `corlith plugin ledger-key generate`. Production refuses plugins without it. |
+| `ledger_key` | `CORLITH_PLUGINS__LEDGER_KEY` | made by a new site in `.ledger-key` | Secret of at least 64 hex digits that authenticates the publisher ledger. Make one with `corlith plugin ledger-key generate`. Production refuses plugins without it. |
 | `allow_unauthenticated_ledger` | `CORLITH_PLUGINS__ALLOW_UNAUTHENTICATED_LEDGER` | `false` | Unsafe. Lets production run plugins with no `ledger_key`. Every start warns and writes an audit record. |
 | `fuel_per_call` | `CORLITH_PLUGINS__FUEL_PER_CALL` | `500000000` | Computation budget for one call into a plugin. Must be above zero. |
 | `max_memory_bytes` | `CORLITH_PLUGINS__MAX_MEMORY_BYTES` | `67108864` (64 MiB) | Memory ceiling for one plugin instance. Must be above zero. |
-| `call_timeout_ms` | `CORLITH_PLUGINS__CALL_TIMEOUT_MS` | `2000` | Wall-clock limit for one call into a plugin. Must be above zero. |
+| `call_timeout_ms` | `CORLITH_PLUGINS__CALL_TIMEOUT_MS` | `2000` | Wall-clock limit for one call into a plugin. Must be above zero. Until then a plugin that computes without end takes turns of 5 ms with whatever else its processor serves: on a server with one processor each such call adds about that much to every wait for the database or a socket. |
+
+**Slow plugins.** One plugin with slow database queries does not stop another. Two of them at once can: while
+both are at work, some calls of other plugins get no answer in time. Then a piece of a page is missing or a
+form asks to try again, and a plugin that decides who may see something says no. The site's own pages and the
+administration go on. If you see `busy` in the log often, turn off the plugins it names as slow, or give the
+site more connections (`database.max_connections`, where the database allows it).
 
 `[plugins.release_age]` sets the soak period for automatic upgrades:
 
@@ -193,6 +201,23 @@ Example `overrides` in the file:
 [plugins.release_age.overrides]
 my_trusted_plugin = 0
 ```
+
+`[plugins.catalogue]` says where **Plugins > Browse** finds its plugins:
+
+| Key | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `CORLITH_PLUGINS__CATALOGUE__ENABLED` | `true` | `false`: nothing to browse, and no request for it. |
+| `address` | `CORLITH_PLUGINS__CATALOGUE__ADDRESS` | `https://corlith.org/downloads/plugins/index.json` | The list's address, or the absolute path of a folder of this server that holds `index.json`. |
+| `keys` | `CORLITH_PLUGINS__CATALOGUE__KEYS` | empty list | Hex keys that sign the list. Empty: the keys that come with Corlith, for its own list only. Another address needs keys here. |
+| `reserve` | `CORLITH_PLUGINS__CATALOGUE__RESERVE` | empty list | Hex key of that list's reserve, which says which keys sign it when they change. Without it only you can change them, in `keys`. |
+| `daily_look` | `CORLITH_PLUGINS__CATALOGUE__DAILY_LOOK` | `true` | `false`: the site never looks for updates on its own, and does not ask whether it should. |
+
+**What leaves your server.** Nothing, until an administrator opens Browse and presses **Show the
+plugins**. From then on your server fetches the whole list when somebody presses **Look again**, and once
+a day if an administrator said yes to that. The request carries no address, version or list of your
+plugins. Like every request it comes from your server's address, and fetching a plugin or its pictures
+shows which plugin that address wanted. To run a list of your own, see
+[Running a catalogue](running-a-catalogue.md).
 
 ### `[accounts]`
 
@@ -269,6 +294,15 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 | `module_max_pending` | `CORLITH_JOBS__QUOTAS__MODULE_MAX_PENDING` | `100000` | Unfinished jobs one built-in module may have at once. |
 | `package_max_pending` | `CORLITH_JOBS__QUOTAS__PACKAGE_MAX_PENDING` | `1000` | Unfinished jobs one sandboxed plugin may have at once. |
 | `package_max_payload_bytes` | `CORLITH_JOBS__QUOTAS__PACKAGE_MAX_PAYLOAD_BYTES` | `65536` | Largest payload a plugin may enqueue. |
+
+`[plugins.quotas]` limits what each plugin keeps and sends, each held to its own.
+
+| Setting | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `max_records` | `CORLITH_PLUGINS__QUOTAS__MAX_RECORDS` | `100000` | Records in all of its collections. |
+| `max_record_bytes` | `CORLITH_PLUGINS__QUOTAS__MAX_RECORD_BYTES` | `268435456` | Bytes its records take together. |
+| `mail_per_hour` | `CORLITH_PLUGINS__QUOTAS__MAIL_PER_HOUR` | `500` | Messages it may send in any sixty minutes. |
+| `max_media_bytes` | `CORLITH_PLUGINS__QUOTAS__MAX_MEDIA_BYTES` | `1073741824` | Bytes of the files it saved in the media library; as many again for files visitors sent it, in the holding area. |
 
 ### `[cache]`
 
@@ -365,7 +399,7 @@ is `storage.files_dir` (`media.local_root` is refused).
 | `quotas.user_bytes`, `quotas.user_files`, `quotas.site_bytes`, `quotas.site_files` | unlimited | Storage quotas per uploader and for the whole site. |
 | `uploads.total`, `uploads.reserved`, `uploads.per_account`, `uploads.per_client` | `8`, `1`, `2`, `2` | Uploads in progress at once: site-wide, how many of those only administrators may take, per account, and per client address (the address resolved behind `http.trusted_proxies`). |
 | `image_work.*` | see the media crate | Concurrent image decoding and encoding. |
-| `renditions` | none | Image renditions (derivatives), e.g. `[{ name = "thumb", operations = [{ op = "scale", width = 320 }] }]`; generated by a background job after each upload and served only from signed URLs. |
+| `renditions` | `medium` (800 wide) and `large` (1600 wide) on a new site; none on one made before those existed, whose media library suggests them | Image renditions (derivatives); `[]` for none. For example `[{ name = "thumb", operations = [{ op = "scale", width = 320 }] }]`; generated by a background job after each upload and served only from signed URLs. |
 | `serve.public_max_age` | `300` | How long, in seconds, a browser or a shared cache may serve a public file without asking again (`public, max-age=<n>, must-revalidate`, with an `ETag`, so asking again is a cheap `304` while the file exists). It is also how long a deleted or erased public file may still be shown from those caches: keep it short (see "Erasing files" below). Private files are always `private, no-store`. |
 | `gc_grace_secs` | `21600` (6 h) | How long an uploaded file nothing uses is kept before the hourly `media.collect_garbage` job deletes it. At least `3600` (1 h): a shorter value stops the start. |
 | `signed_url_max_secs` | `604800` (7 days) | Longest a signed URL (private files, image renditions) may be valid. |
@@ -614,7 +648,7 @@ again. Nothing has been changed when a check refuses.
 | `http.trusted_proxies: ... is an internal range wider than a /16` (or `/56`) | Every host in the range could choose its own client address: on a shared network, other tenants and pods. | Name your proxy's own addresses or its narrow network. If every host in the range is yours, set `http.trust_wide_internal_proxy_ranges = true`. |
 | `plugins.allow_unsigned is not permitted in production` | Unsigned plugins would run unchecked. | Remove the setting and sign your packages. |
 | `assets.dev_server_url is not permitted in production` | It points the site at a development server. | Remove it. |
-| `plugins.ledger_key is not set: in production the publisher ledger must be authenticated` | A plugin is installed (in any state) and there is no ledger key. Anyone who can write to the database could plant a trusted publisher. The same message refuses installing the first plugin. | Run `corlith plugin ledger-key generate` and set the result as `plugins.ledger_key`. Only if you accept the risk, set `plugins.allow_unauthenticated_ledger = true`. |
+| `plugins.ledger_key is not set: in production the publisher ledger must be authenticated` | A plugin is installed (in any state) and there is no ledger key. Anyone who can write to the database could plant a trusted publisher. The same message refuses installing the first plugin. A new site makes its own key; this one had plugins before, or its plugin directory cannot be written or lost the file `.ledger-key`. | Restore that file if there was one. Otherwise run `corlith plugin ledger-key generate` and set the result as `plugins.ledger_key`. Only if you accept the risk, set `plugins.allow_unauthenticated_ledger = true`. |
 | `plugins.ledger_key must be at least 64 hexadecimal digits` | The key is too short or not hexadecimal. | Generate one with `corlith plugin ledger-key generate`. |
 | `plugins.ledger_key is a throwaway key published for the end-to-end test stacks` | That key is public. | Generate a real one. |
 | `mail.tls = "none" sends mail unencrypted` | Production refuses unencrypted mail. | Use `start_tls` or `implicit`, or set `mail.allow_plaintext = true` for a trusted private network. |
@@ -687,6 +721,11 @@ The container health check runs `corlith healthcheck`, which asks `GET /healthz`
 answer is `ok` when the database responds, followed by optional lines for the render service,
 pending cache invalidations, password-reset requests waiting more than five minutes (`mail:`;
 check that a worker process serves the `mail_resets` queue) and warnings. It is `503` with `database unavailable` otherwise.
+
+Files visitors send with a package's form share 16 MiB of memory at a time, at most half of it for one
+network. A few patient senders from several networks can keep that share busy, and other visitors' forms
+with files are then told to come back; ordinary forms, accounts and the administration have room of
+their own. To stop them, limit slow requests or those addresses in the reverse proxy.
 
 ## Set up mail
 
@@ -770,6 +809,25 @@ revoked, and when a release was first seen. Without a key it is only as trustwor
 database. Anyone who can write to the database could add a pin for their own key. So in
 production, with any plugin installed, you need a ledger key.
 
+A new site makes one at its first start when `plugins.ledger_key` is not set, and keeps it in the
+plugin directory as `.ledger-key`, readable by the server's account only. It does so only where that
+directory plainly lasts as long as the site: the SQLite database lies in a folder above it, or uploaded
+files are stored locally in the folder it is in. With another database and files in a bucket, or with
+several servers that share no folder, set a key yourself, the same on every server; Browse says so too. Back that file up apart
+from the database. The site never makes one once plugins or ledger entries exist, and never
+replaces the file.
+
+**If the file is lost or damaged,** the site starts and holds all plugins (their restrictions keep
+denying); nothing is recorded meanwhile. Put the file back and restart: everything runs as before. Without
+a copy, move a damaged file away, run `corlith plugin ledger-key generate --file`, restart, and decide on each
+entry with `corlith plugin ledger-adopt` (below): a new key vouches for nothing the old one had vouched for.
+**When you move a site,** take the whole plugin directory with the database.
+ A key in the settings goes before the
+file. To keep the key further away from the site's data, copy the file's content into
+`CORLITH_PLUGINS__LEDGER_KEY` and remove the file: the key must stay the same.
+
+For a site from before that, make a key yourself:
+
 ```sh
 corlith plugin ledger-key generate
 ```
@@ -783,7 +841,7 @@ writes an audit record (`plugin.ledger_key.adopt`). From then on every entry car
 signature, and an entry written straight into the database is not trusted.
 
 The ledger is adopted on its own only when it is exactly the head last exported to the file
-`.ledger-head` in the plugin directory. If there are entries beyond that head, the key is not
+`.ledger-head` in the plugin directory, and was never signed with another key. If there are entries beyond that head, the key is not
 adopted. The site still starts and shows a warning. The plugins whose publisher facts depend
 on the ledger are held, and their restrictions keep denying. To resolve it:
 
@@ -796,7 +854,9 @@ If the ledger is reported as tampered with while a key is set, plugins are held.
 wrote to the database (the audit log and `.ledger-head` help), restore the ledger from a backup
 if you can, and review each held plugin in the admin: disable it, uninstall it, or recover it.
 
-Rotating the key is not supported. Losing the key leaves the ledger unauthenticated, so keep a
+A key put in the place of another is never adopted on its own: `corlith plugin ledger-adopt` then
+asks about every entry, and what was rejected before stays rejected. So put the old key back if
+you have it. Keep a
 copy with your backups, apart from the database backups.
 
 ## Harden the database role
@@ -936,8 +996,9 @@ an operator should know:
   naming the key, so nothing is lost silently. Restore the key from a backup, or replace it with
   `corlith db site-key-reset --key two-step --yes` (every authenticator, recovery code and
   enrolment code is removed; members of roles that require two-step sign-in enrol again), `--key
-  api-token` (every API token is revoked) or `--key listing-continuation` (links to later
-  listing pages stop working). Each is audited.
+  api-token` (every API token is revoked), `--key listing-continuation` (links to later
+  listing pages stop working) or `--key plugin-secrets` (every secret setting of every plugin is
+  removed and must be entered again). Each is audited.
 - **Proxies.** Wrong codes are limited per client address and network like passwords, so set
   `http.trusted_proxies` correctly (see `[http]`).
 
@@ -948,9 +1009,9 @@ Corlith has no backup tool yet. Back up these things yourself:
 | What | Where | Why |
 |---|---|---|
 | The database | `database.url` | Everything: content, accounts, configuration, audit log, jobs, plugin state, the publisher ledger. For SQLite, copy the database file together with its `-wal` and `-shm` companions, or use SQLite's own backup method, while the site is stopped or quiet. For other databases, use the server's dump or snapshot tools. |
-| The plugin directory | `plugins.dir` (`storage/plugins`; `/app/storage/plugins` in the image) | The installed package files. Plugin state is in the database, but package files are on disk. A server without the files logs the failure and leaves the plugin inactive. It also holds `.ledger-head` and `.revoked-keys`. |
+| The plugin directory | `plugins.dir` (`storage/plugins`; `/app/storage/plugins` in the image) | The installed package files. Plugin state is in the database, but package files are on disk. A server without the files logs the failure and leaves the plugin inactive. It also holds `.ledger-head`, `.revoked-keys` and, unless the key is in the settings, `.ledger-key`: a backup without that file cannot be restored to a site that runs its plugins. |
 | The ledger head | `.ledger-head` in the plugin directory | The anchor outside the database that lets the ledger key be adopted without surplus entries. Back it up at the same time as the database. |
-| The ledger key | `plugins.ledger_key` | Without it the ledger is unauthenticated. Keep a copy apart from the database backups. |
+| The ledger key | `plugins.ledger_key`, or `.ledger-key` in the plugin directory | Without it all plugins are held. Keep a copy apart from the database backups. |
 | The settings file and secrets | `corlith.toml` and your environment | Database passwords, `mail.password`, `ai.api_key`, trusted publisher keys. |
 | The uploaded files | `storage.files_dir` (and the bucket of `[media.s3]`, if you use one) | Every uploaded file and generated image rendition. The database holds only their records: restore the files directory (or bucket) together with the database from the same moment, or records point at missing files. |
 | The audit head | printed by `corlith audit verify` | Lets you detect a rewrite of the whole audit log. |

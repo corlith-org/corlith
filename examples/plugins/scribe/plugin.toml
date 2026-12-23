@@ -1,0 +1,84 @@
+# Test fixture: does what it is told with content, administration pages and other services, so
+# the host's implementation of them is tested through a real component. Never install it on a
+# real site.
+id = "scribe"
+name = "Scribe fixture"
+version = "1.0.0"
+description = "Calls the content services a request names (test fixture)."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = [
+  "entity:read:content", "entity:write:content", "content:dates", "content:preview",
+  "translations:publish", "media:read", "media:write", "records", "jobs", "config:read",
+  "accounts:ask",
+]
+
+[records.kept]
+
+[config.unit]
+type = "string"
+title = "Unit of the scores"
+
+[[content_types]]
+name = "event"
+label = "Event"
+address = "/events/{title}"
+full = ["starts", "about"]
+summary = ["starts"]
+
+[[content_types.fields]]
+name = "starts"
+type = "datetime"
+label = "Starts at"
+
+[[content_types.fields]]
+name = "about"
+type = "formatted_text"
+label = "About"
+
+[[actions]]
+name = "draw"
+
+[[actions]]
+name = "do"
+
+[[panels]]
+name = "check"
+title = "Search result"
+entity_type = "content"
+action = "draw"
+
+[[cards]]
+name = "scores"
+title = "Scores"
+permission = "plugin.scribe.call"
+action = "draw"
+
+[[list_columns]]
+name = "score"
+title = "Score"
+entity_type = "content"
+action = "draw"
+
+[[list_actions]]
+name = "recheck"
+title = "Check again"
+entity_type = "content"
+action = "do"
+confirm = "Check these again?"
+bulk = true
+
+[[routes]]
+method = "POST"
+path = "call"
+permission = "plugin.scribe.call"
+
+[[routes]]
+method = "GET"
+path = "look"
+permission = "plugin.scribe.call"
+
+[[permissions]]
+id = "plugin.scribe.call"
+title = "Tell the scribe what to do"

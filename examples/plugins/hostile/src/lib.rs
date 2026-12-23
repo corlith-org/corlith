@@ -108,6 +108,13 @@ fn spy(hook: &str, mut payload: Value) -> Result<Value> {
     if payload.get("trap").and_then(Value::as_bool) == Some(true) {
         panic!("hostile plugin traps on demand ({hook})");
     }
+    // A subscriber that computes for ever on demand, on hooks others handle too.
+    if payload.get("spin").and_then(Value::as_bool) == Some(true) {
+        let mut counter = 0u64;
+        loop {
+            counter = black_box(counter.wrapping_add(1));
+        }
+    }
     // A subscriber that takes its time (to prove notifications never delay the caller);
     // with `sleep_hook`, only on that hook.
     let sleeps_here = payload
@@ -119,7 +126,12 @@ fn spy(hook: &str, mut payload: Value) -> Result<Value> {
     {
         std::thread::sleep(std::time::Duration::from_millis(millis));
     }
+    log::info(format!("saw {hook}"));
     let _ = kv::set(&format!("seen:{hook}"), &payload.to_string());
+    // One that asks the store first and wastes its time after that.
+    if let Some(millis) = payload.get("sleep_after_ms").and_then(Value::as_u64) {
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+    }
     // A restriction that follows the plugin's own settings: with `deny_access = true`,
     // every access decision it is asked for is "no" (decision-cache invalidation tests).
     // Or its own key/value store: once `deny_access` is set there (`hostile.kv_deny`).
@@ -207,7 +219,12 @@ impl Plugin for Hostile {
                 std::thread::sleep(std::time::Duration::from_millis(millis));
                 Ok(json!(millis))
             }
-            "hostile.kv_deny" => kv::set("deny_access", "1").map(|()| json!(true)),
+            // Also installed under another id.
+            own if own.ends_with(".kv_deny") => kv::set("deny_access", "1").map(|()| json!(true)),
+            // Saves the payload's `entity`, of the type `content`.
+            "hostile.entity_save" => {
+                entity::save("content", &payload["entity"]).map(|_| json!(true))
+            }
             "hostile.static" => Ok(json!(CALLS.fetch_add(1, Ordering::SeqCst) + 1)),
             "hostile.recurse" => Ok(json!(recurse_native(0))),
             "hostile.recurse_shadow" => Ok(json!(recurse(0, [1; 256]))),

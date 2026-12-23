@@ -71,6 +71,10 @@ pub struct SendMail {
     /// Whose budgets it is sent from.
     #[serde(default)]
     pub class: MailClass,
+    /// It was in the name of a sender whose data have been erased since. So it is its readers'
+    /// message, whomever it speaks of.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sender_erased: bool,
 }
 
 impl fmt::Debug for SendMail {
@@ -282,6 +286,7 @@ impl Mailer {
         let job = SendMail {
             email,
             class: MailClass::Notice,
+            sender_erased: false,
         };
         let mut job = NewJob::new(&self.producer, &job)?
             .max_attempts(self.delivery.config.max_attempts)
@@ -541,6 +546,32 @@ impl Mailer {
     pub async fn is_suppressed(&self, address: &str) -> Result<bool> {
         let address = Mailbox::parse(address)?.canonical();
         Ok(!self.delivery.suppressed(&[address]).await?.is_empty())
+    }
+
+    /// Why and since when mail to `address` is stopped, if it is.
+    pub async fn suppression(&self, address: &str) -> Result<Option<Suppression>> {
+        let address = Mailbox::parse(address)?.canonical();
+        let row: Option<(String, Timestamp)> = self
+            .delivery
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .columns(["reason", "created_at"])
+                    .from(SUPPRESSIONS)
+                    .and_where(Expr::col("address").eq(address.as_str()))
+                    .to_owned(),
+            )
+            .await?;
+        row.map(|(reason, created_at)| {
+            Ok(Suppression {
+                address,
+                reason: SuppressionReason::parse(&reason).ok_or_else(|| {
+                    Error::storage(format!("unknown suppression reason `{reason}`"))
+                })?,
+                created_at: created_at.as_datetime(),
+            })
+        })
+        .transpose()
     }
 
     /// Suppressed addresses, newest first.

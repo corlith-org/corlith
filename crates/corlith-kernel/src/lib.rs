@@ -18,6 +18,7 @@
 //! * [`subtype_rename`]: renaming a subtype with its permissions and role grants.
 //! * [`KernelHost`]: plugins' bridge to entities, config, key/value and HTTP.
 //! * [`Plugins`]: the plugin manager, rebuilt when another process changes plugin state.
+//! * [`browse`]: the catalogue of plugins an administrator can browse, fetched, checked and kept.
 //! * [`governance`]: user, role and grant changes under a site-wide lock, with the
 //!   last-administrator, self-lockout and restricted-permission rules.
 //! * [`config_transfer`]: configuration export/import archives.
@@ -59,6 +60,8 @@ pub mod api;
 mod app;
 pub mod assistant;
 pub mod body_limit;
+pub(crate) mod boxed;
+pub mod browse;
 pub mod cards;
 pub mod client;
 pub mod composition;
@@ -85,6 +88,23 @@ pub mod menu;
 mod module;
 pub mod pages;
 pub mod paths;
+pub mod plugin_admin;
+pub mod plugin_content;
+mod plugin_data;
+mod plugin_mail;
+pub mod plugin_mail_jobs;
+mod plugin_media;
+mod plugin_meta;
+pub mod plugin_outside;
+pub mod plugin_packages;
+pub mod plugin_personal;
+pub mod plugin_public;
+pub mod plugin_records;
+mod plugin_records_read;
+mod plugin_secrets;
+pub mod plugin_services;
+pub mod plugin_visitors;
+pub mod plugin_visits;
 pub mod plugins;
 pub mod presented;
 mod principal;

@@ -1,6 +1,8 @@
 //! `Admin/Mail/Index`: how mail is sent (transport status, never credentials), the mail
 //! queue's counts with a link to the jobs page, and the suppression list with add and
-//! remove, which are audited (`mail.suppress`, `mail.unsuppress`). Gated by the restricted
+//! remove, which are audited (`mail.suppress`, `mail.unsuppress`), and the addresses packages may
+//! send from beside the site's own (`mail.sender.add`, `mail.sender.remove`; the link in the
+//! message to such an address confirms it, [`corlith_kernel::plugin_outside::senders`]). Gated by the restricted
 //! `mail.administer`.
 
 use axum::extract::{Query, State};
@@ -8,8 +10,11 @@ use axum::response::Response;
 use corlith_core::msg;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
-use corlith_kernel::governance::{self, MAIL_SUPPRESS, MAIL_UNSUPPRESS};
+use corlith_kernel::governance::{
+    self, MAIL_SENDER_ADD, MAIL_SENDER_REMOVE, MAIL_SUPPRESS, MAIL_UNSUPPRESS,
+};
 use corlith_kernel::jobs::{JobFilter, JobState};
+use corlith_kernel::plugin_outside::senders;
 use corlith_kernel::{AppContext, Input, Principal};
 use corlith_mail::SuppressionReason;
 use serde::Deserialize;
@@ -82,6 +87,7 @@ pub async fn index(
                         "dead": queued(&ctx, JobState::Dead).await?,
                     }),
                 )
+                .value("senders", senders::list(&ctx).await?)
                 .value("suppressions", suppressions)
                 .value(
                     "paging",
@@ -160,4 +166,73 @@ pub async fn unsuppress(
         msg!("admin-mail-not-suppressed", address = address)
     };
     done(&inertia, &session, message, INDEX).await
+}
+
+/// `{ sender }`.
+#[derive(Debug, Deserialize)]
+pub struct SenderInput {
+    #[serde(default)]
+    sender: String,
+}
+
+/// The address of `input` as it is listed and audited.
+fn sender(input: &SenderInput) -> corlith_core::Result<String> {
+    senders::listed(&input.sender).map(|mailbox| mailbox.address().to_owned())
+}
+
+pub async fn add_sender(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    admin(&principal, MAIL_ADMINISTER)?;
+    // A malformed address is a form error, not an audited operation.
+    let address = sender(&input.parse()?)?;
+    governance::run_mail_action(
+        &ctx,
+        &principal.actor(),
+        MAIL_SENDER_ADD,
+        &address,
+        json!({}),
+        || senders::add(&ctx, &address),
+        |()| json!({}),
+    )
+    .await?;
+    done(
+        &inertia,
+        &session,
+        msg!("admin-mail-sender-asked", address = address),
+        INDEX,
+    )
+    .await
+}
+
+pub async fn remove_sender(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    admin(&principal, MAIL_ADMINISTER)?;
+    let address = sender(&input.parse()?)?;
+    governance::run_mail_action(
+        &ctx,
+        &principal.actor(),
+        MAIL_SENDER_REMOVE,
+        &address,
+        json!({}),
+        || senders::remove(&ctx, &address),
+        |removed| json!({ "was_listed": removed }),
+    )
+    .await?;
+    done(
+        &inertia,
+        &session,
+        msg!("admin-mail-sender-removed", address = address),
+        INDEX,
+    )
+    .await
 }

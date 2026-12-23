@@ -228,6 +228,7 @@ impl Drop for App {
 /// Configures and builds an [`App`].
 pub struct AppBuilder {
     settings: Settings,
+    keep_ledger_key: bool,
     modules: Vec<Arc<dyn Module>>,
     db: Option<Db>,
     memory_sessions: bool,
@@ -246,6 +247,7 @@ pub struct AppBuilder {
     plugin_limits: Option<corlith_plugin::Limits>,
     plugin_clock: Option<Arc<dyn corlith_plugin::Clock>>,
     clock: Option<Arc<dyn corlith_cache::Clock>>,
+    outbound: Option<Arc<dyn crate::plugin_outside::Outbound>>,
     plugin_host: Option<HostWrapper>,
     jobs_workers: bool,
     /// Start this process's runner of address and gate follow-ups (tests of the runner and of
@@ -282,6 +284,7 @@ impl AppBuilder {
             db: None,
             memory_sessions: false,
             cheap_hashing: false,
+            keep_ledger_key: false,
             temporary_plugin_dir: false,
             temporary_files_dir: false,
             throttle: ThrottleConfig::default(),
@@ -294,6 +297,7 @@ impl AppBuilder {
             plugin_limits: None,
             plugin_clock: None,
             clock: None,
+            outbound: None,
             plugin_host: None,
             jobs_workers: true,
             follow_up_runner: true,
@@ -336,6 +340,13 @@ impl AppBuilder {
 
     pub fn module(mut self, module: impl Module) -> Self {
         self.modules.push(Arc::new(module));
+        self
+    }
+
+    /// Without a `plugins.ledger_key`, use the one kept in the plugin directory; a new site
+    /// makes it. What a server and the command line do; off by default.
+    pub fn keep_ledger_key(mut self) -> Self {
+        self.keep_ledger_key = true;
         self
     }
 
@@ -413,6 +424,15 @@ impl AppBuilder {
     ) -> Self {
         self.plugin_limits = Some(limits);
         self.plugin_clock = Some(clock);
+        self
+    }
+
+    /// Requests to other servers under test control: `outbound` in place of the network. The
+    /// rules on addresses are checked before it is asked, as always.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn outbound(mut self, outbound: Arc<dyn crate::plugin_outside::Outbound>) -> Self {
+        self.outbound = Some(outbound);
         self
     }
 
@@ -524,6 +544,15 @@ impl AppBuilder {
                     crate::paths::fallback(ctx, direct.clone(), request)
                 },
             )
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                crate::plugin_data::observe,
+            ))
+            // Inside the session: what plugins may ask about the visitor of this request.
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                crate::plugin_visitors::receive,
+            ))
             // Inside the session: a request that changes something acts as its principal's actor
             // for every service that records without being handed one (thirty-ninth review AF5).
             .layer(axum::middleware::from_fn_with_state(
@@ -602,6 +631,12 @@ impl AppBuilder {
             crate::themes::serve::router(ctx.clone()),
             security.clone(),
         );
+        // Where mail programs unsubscribe a reader, and a new sender is confirmed: outside the session and the CSRF check.
+        let unsubscribe = corlith_http::security::apply(
+            crate::plugin_mail::router(ctx.clone())
+                .merge(crate::plugin_outside::senders::router(ctx.clone())),
+            security.clone(),
+        );
         let health = corlith_http::security::apply(
             Router::new()
                 .route(HEALTH_PATH, get(health))
@@ -619,17 +654,24 @@ impl AppBuilder {
         // the static assets are merged afterwards so they bypass sessions and CSRF.
         let router = router
             .layer(axum::middleware::from_fn(principal::cache_layer))
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                crate::plugin_public::webhooks,
+            ))
             .merge(api)
             .nest_service(ASSET_PATH, assets)
             .merge(theme_files)
             .merge(catalogues)
+            .merge(unsubscribe)
             .merge(health)
             // Outermost: an oversized body is discarded before the limit would reset the
             // connection, and answered with a readable 413 (see `body_limit`).
             .layer(axum::middleware::from_fn_with_state(
                 BodyLimits::new(ctx.body_limit),
                 body_limit::drain,
-            ));
+            ))
+            // Around everything that reads a body, also before anybody knows whether it may be.
+            .layer(axum::middleware::from_fn(corlith_http::pace::keep_pace));
         // The request's language is resolved before routing (a `/fr/…` prefix is removed so the
         // routes see `/…`): the router is wrapped as a service, since a router's own layers run
         // after its routing.
@@ -672,8 +714,6 @@ impl AppBuilder {
 
     /// Everything but the HTTP stack.
     async fn prepare(self) -> Result<Prepared> {
-        // Only the `testing` feature redirects the plugin directory.
-        #[cfg_attr(not(feature = "testing"), allow(unused_mut))]
         let mut settings = self.settings;
         #[cfg(feature = "testing")]
         let plugin_dir = if self.temporary_plugin_dir || self.temporary_files_dir {
@@ -701,7 +741,7 @@ impl AppBuilder {
         mail::plan(&settings, self.mail_transport.is_some())?;
         crate::text::plan(&settings)?;
         // `[media]`, and no files directory inside the served static root.
-        let media_settings = crate::media::plan(&settings)?;
+        let mut media_settings = crate::media::plan(&settings)?;
         // `[api] cors_origins` are origins (never `*`).
         crate::api::plan(&settings)?;
         for setting in settings.ignored() {
@@ -757,6 +797,7 @@ impl AppBuilder {
             ))),
             Arc::new(crate::events::EventsModule),
             Arc::new(crate::cards::CardsModule),
+            Arc::new(crate::plugin_services::PluginServicesModule),
         ];
         crate::module::reject_reserved(&self.modules)?;
         modules.extend(self.modules);
@@ -839,6 +880,7 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::stages::StageSetSchema));
         config.register_schema(Arc::new(crate::search::SettingsSchema));
         config.register_schema(Arc::new(crate::cards::SettingsSchema));
+        crate::media::start_renditions(&config, &settings, &mut media_settings).await?;
         let kv = KvStore::new(db.clone());
         let subtypes = SubtypeStore::new(
             config.clone(),
@@ -925,12 +967,13 @@ impl AppBuilder {
         governance.attach_cache(cache.clone());
 
         let plugin_kv = KvStore::with_limits(db.clone(), self.plugin_kv_limits);
-        let host: Arc<dyn corlith_plugin::Host> = KernelHost::with_access(
+        let kernel_host = KernelHost::with_access(
             entities.clone(),
             config.clone(),
             plugin_kv.clone(),
             Some(entity_access.clone()),
         );
+        let host: Arc<dyn corlith_plugin::Host> = kernel_host.clone();
         let host = match self.plugin_host {
             Some(wrap) => wrap(host),
             None => host,
@@ -938,6 +981,11 @@ impl AppBuilder {
         // The entity types with public pages, as their modules declare them (a closed type, or
         // one declared twice, fails the build).
         let routed = crate::paths::RoutedTypes::from_modules(&modules)?;
+        if self.keep_ledger_key {
+            crate::plugins::keep_ledger_key(&mut settings, &db).await?;
+            // The same rules as for a key in the settings.
+            settings.validate()?;
+        }
         // A ledger written before `plugins.ledger_key` was configured is adopted first, once, through
         // the gate (audited); only then is the manager opened with the key.
         let adoption = crate::governance::plugins::adopt_ledger_key_at_startup(
@@ -946,13 +994,24 @@ impl AppBuilder {
             &settings.plugins,
         )
         .await?;
+        if settings.database.max_connections < corlith_plugin::Limits::ENOUGH_CONNECTIONS {
+            tracing::warn!(
+                connections = settings.database.max_connections,
+                enough = corlith_plugin::Limits::ENOUGH_CONNECTIONS,
+                "database.max_connections is too low to keep a turn at the database for what \
+                 administrators ask of plugins: they queue with visitors, though first"
+            );
+        }
         let plugins = Plugins::open(PluginWiring {
             settings: settings.plugins.clone(),
             db: db.clone(),
             // Compiled code is cached on disk, verified against the plugin state.
             runtime: crate::plugins::cached_runtime(&settings.plugins.dir)?,
             host,
-            limits: self.plugin_limits,
+            limits: Some(self.plugin_limits.unwrap_or_else(|| {
+                corlith_plugin::Limits::from_settings(&settings.plugins)
+                    .sharing_connections(settings.database.max_connections)
+            })),
             clock: self.plugin_clock,
             kv_limits: self.plugin_kv_limits,
             hooks: Arc::clone(&hooks),
@@ -961,6 +1020,8 @@ impl AppBuilder {
                 modules.iter().map(|module| module.name()),
                 &routed,
             ),
+            needs_its_ledger_key: self.keep_ledger_key
+                && !settings.plugins.allow_unauthenticated_ledger,
             // Opened under the gate's lock: what an open appends to the ledger is serialized.
             gate: Some(governance.clone()),
         })
@@ -968,10 +1029,13 @@ impl AppBuilder {
         let ledger_adopted = adoption == crate::governance::plugins::StartupAdoption::Adopted;
         // Production without a ledger key and with plugins installed does not start (sixth
         // review W10), unless the operator accepted that explicitly.
+        // With a ledger whose key is lost it does start, and the plugins are held: the way out is
+        // told in the administration, where an owner looks.
+        let key_missing = plugins.ledger_key_missing();
         crate::governance::plugins::check_ledger_key_at_startup(
             &governance,
             &settings,
-            plugins.any_package_installed(),
+            plugins.any_package_installed() && !key_missing,
         )
         .await?;
 
@@ -998,7 +1062,6 @@ impl AppBuilder {
             &settings.cache,
             guarded.clone(),
             Arc::clone(&hooks),
-            Arc::clone(&plugins),
             settling,
         )?;
         // Themes: compiled lazily from the running theme packages (a broken one never stops
@@ -1079,6 +1142,7 @@ impl AppBuilder {
                 access: entity_access.clone(),
                 entities: entities.clone(),
                 subtypes: subtypes.clone(),
+                site: kernel_host.site(),
             },
         );
         // Aliases, redirects and menus: the reserved prefixes are every module's routes.
@@ -1140,18 +1204,15 @@ impl AppBuilder {
             governance.clone(),
             entities.clone(),
         );
-        // The kernel's own periodic work, declared like any module's.
-        declared_jobs.insert(
-            0,
-            (
-                KERNEL_PRODUCER,
-                jobs::kernel_declarations(jobs::KernelJobWiring {
-                    sessions: (!self.memory_sessions).then(|| (db.clone(), owner.clone())),
-                    cache_database: pages::uses_database(&settings.cache).then(|| guarded.clone()),
-                    settings: settings.clone(),
-                })?,
-            ),
-        );
+        // The kernel's own periodic work, declared like any module's, and what carries out
+        // plugins' jobs.
+        let mut kernel_jobs = jobs::kernel_declarations(jobs::KernelJobWiring {
+            sessions: (!self.memory_sessions).then(|| (db.clone(), owner.clone())),
+            cache_database: pages::uses_database(&settings.cache).then(|| guarded.clone()),
+            settings: settings.clone(),
+        })?;
+        crate::plugin_mail_jobs::declare(&mut kernel_jobs);
+        declared_jobs.insert(0, (KERNEL_PRODUCER, kernel_jobs));
         let job_system = JobSystem::build(
             &settings.jobs,
             guarded.clone(),
@@ -1210,8 +1271,20 @@ impl AppBuilder {
                 crate::governance::plugins::LEDGER_ADOPTION_PENDING,
             );
         }
+        if key_missing {
+            warnings.note(
+                crate::warnings::LEDGER_KEY_MISSING,
+                crate::warnings::LEDGER_KEY_MISSING_TEXT,
+            );
+        }
         let ctx = AppContext::new(
             Services {
+                visits: crate::plugin_visits::VisitLog::default(),
+                browse: crate::browse::Memory::default(),
+                visitors: crate::plugin_visitors::Visiting::default(),
+                outbound: self
+                    .outbound
+                    .unwrap_or_else(|| Arc::new(crate::plugin_outside::Network)),
                 settings,
                 // Modules get a handle that cannot write the authority tables.
                 db: guarded,
@@ -1234,6 +1307,7 @@ impl AppBuilder {
                 governance,
                 body_limit: self.body_limit,
                 warnings,
+                plugin_public: crate::plugin_public::PluginPublic::default(),
                 text,
                 media,
                 paths,
@@ -1257,6 +1331,8 @@ impl AppBuilder {
             hook_owner,
         );
 
+        kernel_host.attach(ctx.downgrade());
+        crate::plugins::mark_secret_settings(&ctx).await?;
         // The handlers capture the application weakly: the jobs system lives inside it.
         ctx.jobs.register(&ctx.downgrade(), declared_jobs)?;
         crate::plugins::invalidate_decisions_on_changes(&ctx);
@@ -1289,6 +1365,8 @@ impl AppBuilder {
         // The paths the stored listings answer, claimed (listings saved before claims existed
         // included; fifteenth review F7).
         crate::listings::adopt_claims(&ctx).await?;
+        // The addresses of plugins' public pages, claimed like the listings'.
+        crate::plugin_public::addresses::follow(&ctx).await;
         // Terms' addresses stored before they recorded the titles they name answer like an
         // unknown path until regenerated (twenty-second review N5): queued now.
         if let Err(error) = crate::paths::follow_unknown_sources(&ctx).await {

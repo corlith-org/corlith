@@ -90,6 +90,25 @@ const USER_ROLES: Table = Table::new("user_roles")
             .on_delete(OnDelete::Cascade),
     ]);
 
+/// Roles given until a moment, by whoever `given_by` names (`plugin:<id>`), beside those of
+/// `user_roles` and never mixed with them. A row whose `ends_at` has passed gives nothing, whether
+/// or not it was deleted yet, and neither does one of an administrator role
+/// ([`crate::AccessService`]).
+const ROLE_LOANS: Table = Table::new(crate::loan::TABLE)
+    .columns(&[
+        Column::new("user_id", Type::Uuid),
+        Column::new("role", ROLE),
+        Column::new("given_by", text(80)),
+        Column::new("ends_at", Type::Timestamp),
+    ])
+    .primary_key(&["user_id", "role", "given_by"])
+    .foreign_keys(&[
+        ForeignKey::new("role_loans_user_id_fkey", &["user_id"], "users", &["id"])
+            .on_delete(OnDelete::Cascade),
+        ForeignKey::new("role_loans_role_fkey", &["role"], "roles", &["name"])
+            .on_delete(OnDelete::Cascade),
+    ]);
+
 const ROLE_PERMISSIONS: Table = Table::new("role_permissions")
     .columns(&[
         Column::new("role", ROLE),
@@ -219,7 +238,22 @@ const TWO_STEP_ENROLMENT_CODES: Table = Table::new(crate::two_step::ENROLMENT_TA
     .on_delete(OnDelete::Cascade)]);
 
 /// The auth schema, for [`corlith_db::Db::migrate`].
-pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP, ENROLMENT_CODES];
+pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP, ENROLMENT_CODES, LOANS];
+
+/// Roles with an end.
+const LOANS: Migration = Migration::new(
+    PROVIDER,
+    "0004_role_loans",
+    &[
+        Step::CreateTable(ROLE_LOANS),
+        Step::CreateIndex(Index::new("role_loans_role", crate::loan::TABLE, &["role"])),
+        Step::CreateIndex(Index::new(
+            "role_loans_given_by",
+            crate::loan::TABLE,
+            &["given_by"],
+        )),
+    ],
+);
 
 /// Enrolment codes: the proof beyond the password before a first authenticator is set up at
 /// sign-in (fifteenth review F2).

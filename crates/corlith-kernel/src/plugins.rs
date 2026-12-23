@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use corlith_core::hooks::HookHandler;
-use corlith_core::settings::{InstallGateSetting, PluginSettings};
+use corlith_core::settings::{InstallGateSetting, PluginSettings, SecretText};
 use corlith_core::{Error, HookBus, Identifier, Message, PermissionRegistry, Result, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
@@ -30,13 +30,13 @@ use corlith_db::{Db, Timestamp};
 use corlith_entity::KvLimits;
 use corlith_plugin::hook_policy::{Effect, HookPolicy};
 use corlith_plugin::host::Host;
-use corlith_plugin::manifest::provider_for;
+use corlith_plugin::manifest::{ConfigType, provider_for};
 use corlith_plugin::{
     Clock, DisableConfirmation, InstallDecision, InstallGate, InstallGateRef, InstallPolicy,
     InstallReview, InstalledPlugin, InstalledVersion, LedgerEntry, Limits, ManagerOptions, Package,
-    PluginAsset, PluginManager, PluginPrincipal, PluginRequest, PluginResponse, PluginReview,
-    PluginServices, PluginState, PluginStateStore, PluginStatus, ReleaseAgePolicy, Runtime, Sbom,
-    TrustAnchors, UndatedRelease, Verification,
+    PluginAsset, PluginManager, PluginRequest, PluginResponse, PluginReview, PluginServices,
+    PluginState, PluginStateStore, PluginStatus, ReleaseAgePolicy, Runtime, Sbom, TrustAnchors,
+    UndatedRelease, Verification,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -387,6 +387,9 @@ pub struct PluginWiring {
     /// saves is serialized with every other plugin change (`None`: opened without it; the
     /// application always sets it).
     pub gate: Option<crate::governance::Governance>,
+    /// Hold the plugins while the key their ledger was written with is missing
+    /// ([`ManagerOptions::needs_its_ledger_key`]).
+    pub needs_its_ledger_key: bool,
 }
 
 impl std::fmt::Debug for PluginWiring {
@@ -628,6 +631,7 @@ impl Plugins {
             ),
             hook_policy: Some(Arc::clone(&wiring.hook_policy)),
             clock: wiring.clock.clone(),
+            needs_its_ledger_key: wiring.needs_its_ledger_key,
         };
         let (anchors, key) = (anchors(&wiring.settings)?, ledger_key(&wiring.settings)?);
         let manager = if without_writes {
@@ -652,6 +656,17 @@ impl Plugins {
     /// ledger entries (a pin, an exemption): the admin page and `corlith plugin list` say so.
     pub fn ledger_authenticated(&self) -> bool {
         self.manager().ledger_authenticated()
+    }
+
+    /// What was wrong with the publisher ledger at the start ([`PluginManager::ledger_problem`]).
+    pub fn ledger_problem(&self) -> Option<String> {
+        self.manager().ledger_problem().map(str::to_owned)
+    }
+
+    /// Whether the key the ledger was written with is missing
+    /// ([`PluginManager::ledger_key_missing`]).
+    pub fn ledger_key_missing(&self) -> bool {
+        self.manager().ledger_key_missing()
     }
 
     /// The current manager (for calls this wrapper does not forward).
@@ -973,6 +988,11 @@ impl Plugins {
     ) -> Result<PluginAsset> {
         self.refresh_if_due().await;
         self.manager().asset(id, version, path).await
+    }
+
+    /// The installed plugins, running or not.
+    pub(crate) fn ids(&self) -> BTreeSet<Identifier> {
+        self.current().store.ids()
     }
 
     /// Take the gate's lock with this process's plugin manager holding the stored plugin state
@@ -1363,10 +1383,21 @@ impl Plugins {
 
     /// What administrators see of every installed plugin, ordered by id.
     pub async fn overview(&self) -> Result<Vec<PluginOverview>> {
+        self.overview_of(None).await
+    }
+
+    /// The overview of the plugin `id` alone: only its files are read and checked.
+    pub async fn overview_one(&self, id: &Identifier) -> Result<Option<PluginOverview>> {
+        Ok(self.overview_of(Some(id)).await?.pop())
+    }
+
+    async fn overview_of(&self, only: Option<&Identifier>) -> Result<Vec<PluginOverview>> {
+        let wanted = |id: &Identifier| only.is_none_or(|only| only == id);
         let plugins = self.list().await?;
         let manager = self.manager();
         // A separate store: loading it must not move the revision this process tracks.
-        let state = PluginStateTable::new(self.wiring.db.clone()).peek().await?;
+        let mut state = PluginStateTable::new(self.wiring.db.clone()).peek().await?;
+        state.plugins.retain(|id, _| wanted(id));
         let dir = self.wiring.settings.dir.clone();
         let integrity = tokio::task::spawn_blocking(move || check_files(&dir, &state))
             .await
@@ -1381,7 +1412,7 @@ impl Plugins {
             })
             .collect();
         let mut overview = Vec::with_capacity(plugins.len());
-        for plugin in &plugins {
+        for plugin in plugins.iter().filter(|plugin| wanted(&plugin.id)) {
             let integrity_of = |version: &semver::Version| {
                 integrity
                     .get(&(plugin.id.clone(), version.clone()))
@@ -1434,7 +1465,13 @@ impl Plugins {
                     required: field.required,
                     set: values.get(name).is_some_and(Option::is_some),
                     kind: setting_kind(&field.kind),
-                    value: values.get(name).cloned().flatten(),
+                    options: field.options.clone(),
+                    value: match values.get(name).cloned().flatten() {
+                        Some(_) if field.kind == ConfigType::Secret => {
+                            Some(Value::String(corlith_entity::REDACTED.to_owned()))
+                        }
+                        value => value,
+                    },
                 })
                 .collect();
             overview.push(PluginOverview {
@@ -1465,20 +1502,51 @@ impl Plugins {
         Ok(overview)
     }
 
+    /// The plugins whose running files are not what was installed. Reads and digests every file:
+    /// slow with many plugins.
+    pub async fn modified(&self) -> Result<Vec<Identifier>> {
+        let mut state = PluginStateTable::new(self.wiring.db.clone()).peek().await?;
+        state
+            .plugins
+            .values_mut()
+            .for_each(|record| record.retained.clear());
+        let dir = self.wiring.settings.dir.clone();
+        let checked = tokio::task::spawn_blocking(move || check_files(&dir, &state))
+            .await
+            .map_err(Error::internal)?;
+        let changed = checked
+            .into_iter()
+            .filter(|(_, integrity)| *integrity != Integrity::Intact);
+        Ok(changed.map(|((id, _), _)| id).collect())
+    }
+
+    /// The titles of the settings `plugin` needs and has not: it does not start without them.
+    pub async fn missing_settings(&self, plugin: &InstalledPlugin) -> Result<Vec<String>> {
+        if !plugin.manifest.config.values().any(|field| field.required) {
+            return Ok(Vec::new());
+        }
+        let values = self.manager().config(&plugin.id).await?;
+        let missing = plugin.manifest.config.iter().filter(|(name, field)| {
+            field.required && values.get(*name).is_none_or(Option::is_none)
+        });
+        Ok(missing.map(|(_, field)| field.title.clone()).collect())
+    }
+
     pub async fn call_hook(&self, id: &Identifier, hook: &str, payload: Value) -> Result<Value> {
         self.manager().call_hook(id, hook, payload).await
     }
 
-    /// Whether [`Self::handle_request`] would pass a request on: asked before its body is read.
-    pub async fn admits(
-        &self,
-        id: &Identifier,
-        method: &str,
-        path: &str,
-        principal: &PluginPrincipal,
-    ) -> Result<()> {
+    /// Whether a route of the plugin's administration answers `request` and whoever asks may use
+    /// it: known before its body is read.
+    pub async fn admits(&self, id: &Identifier, request: &PluginRequest) -> Result<()> {
         self.refresh_if_due().await;
-        self.manager().admits(id, method, path, principal)
+        self.manager().admits(id, request)
+    }
+
+    /// [`admits`](Self::admits) for the plugin's public routes.
+    pub async fn admits_public(&self, id: &Identifier, request: &PluginRequest) -> Result<()> {
+        self.refresh_if_due().await;
+        self.manager().admits_public(id, request)
     }
 
     /// Route a request to a plugin, after picking up any change made elsewhere.
@@ -1488,7 +1556,50 @@ impl Plugins {
         request: PluginRequest,
     ) -> Result<PluginResponse> {
         self.refresh_if_due().await;
-        self.manager().handle_request(id, request).await
+        let manager = self.manager();
+        match crate::plugin_visitors::current() {
+            Some(handle) => {
+                let admin = corlith_plugin::Audience::Admin;
+                manager.handle_request_as(id, request, admin, handle).await
+            }
+            None => manager.handle_request(id, request).await,
+        }
+    }
+
+    /// [`handle_request`](Self::handle_request) for the plugin's public routes
+    /// ([`corlith_plugin::PluginManager::handle_public_request`]).
+    pub async fn handle_public_request(
+        &self,
+        id: &Identifier,
+        request: PluginRequest,
+    ) -> Result<PluginResponse> {
+        self.refresh_if_due().await;
+        let manager = self.manager();
+        crate::plugin_visitors::challenge::require(&manager, id, &request)?;
+        match crate::plugin_visitors::current() {
+            Some(handle) => {
+                let public = corlith_plugin::Audience::Public;
+                manager.handle_request_as(id, request, public, handle).await
+            }
+            None => manager.handle_public_request(id, request).await,
+        }
+    }
+
+    /// Hand a call of another service to the plugin's webhook route
+    /// ([`corlith_plugin::PluginManager::handle_webhook`]).
+    pub async fn handle_webhook(
+        &self,
+        id: &Identifier,
+        request: PluginRequest,
+    ) -> Result<corlith_plugin::WebhookReply> {
+        self.refresh_if_due().await;
+        self.manager().handle_webhook(id, request).await
+    }
+
+    /// Run job `name` of the plugin ([`corlith_plugin::PluginManager::run_job`]).
+    pub async fn run_job(&self, id: &Identifier, name: &str, payload: &Value) -> Result<()> {
+        self.refresh_if_due().await;
+        self.manager().run_job(id, name, payload).await
     }
 }
 
@@ -1565,6 +1676,161 @@ pub(crate) fn mirror_revocation(dir: &Path, key: &str, reason: &str) -> Result<(
 /// ([`PluginManager::ledger_head`]), outside the database: the ledger must still begin
 /// with exactly those entries at the next start, or it counts as tampered with.
 pub const LEDGER_HEAD_FILE: &str = ".ledger-head";
+
+/// The file in the plugin directory with the ledger key a new site made for itself
+/// ([`keep_ledger_key`]): hex digits, readable by the server's account only. It is outside the
+/// database, which is all the key is for.
+pub const LEDGER_KEY_FILE: &str = ".ledger-key";
+
+/// The ledger key the plugin directory `dir` keeps, if it does. What is there but is no key
+/// is an error ([`keep_ledger_key`] goes on without one) and never replaced: entries may depend on
+/// what it was.
+fn kept_ledger_key(dir: &Path) -> Result<Option<SecretText>> {
+    let text = match std::fs::read_to_string(dir.join(LEDGER_KEY_FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Error::storage(format!("{LEDGER_KEY_FILE}: {error}"))),
+    };
+    let text = text.trim();
+    corlith_plugin::LedgerKey::from_hex(text).map_err(|_| {
+        Error::config(format!(
+            "{} holds no ledger key: restore it from a backup",
+            dir.join(LEDGER_KEY_FILE).display()
+        ))
+    })?;
+    Ok(Some(SecretText::new(text)))
+}
+
+/// Write a new ledger key to `dir`, whole or not at all, and never over another: of servers
+/// that start at once with one directory, all use the key of the first.
+fn make_ledger_key(dir: &Path) -> Result<Option<SecretText>> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(Error::storage)?;
+    let mut secret = [0u8; 32];
+    rand::fill(&mut secret);
+    // Made with mode 0600.
+    let mut file = tempfile::Builder::new()
+        .prefix(".ledger-key-")
+        .tempfile_in(dir)
+        .map_err(Error::storage)?;
+    writeln!(file, "{}", hex::encode(secret))
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(Error::storage)?;
+    match file.persist_noclobber(dir.join(LEDGER_KEY_FILE)) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(Error::storage(error.error)),
+    }
+    kept_ledger_key(dir)
+}
+
+/// Make a new ledger key in `dir`, for whoever has lost the one before
+/// (`corlith plugin ledger-key generate --file`). Refused while anything is there under its name.
+/// The next start adopts it, or asks for a decision, as it does for a key in the settings.
+pub fn replace_lost_ledger_key(dir: &Path) -> Result<PathBuf> {
+    let file = dir.join(LEDGER_KEY_FILE);
+    if std::fs::symlink_metadata(&file).is_ok() {
+        return Err(Error::conflict(format!(
+            "{} is there already. If it is damaged and you have no copy, move it away first",
+            file.display()
+        )));
+    }
+    make_ledger_key(dir)?;
+    Ok(file)
+}
+
+/// `path` from the root, without `.` and `..`, whether it exists or not.
+fn from_the_root(path: &Path) -> Option<PathBuf> {
+    let mut whole = PathBuf::new();
+    for part in std::path::absolute(path).ok()?.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                whole.pop();
+            }
+            part => whole.push(part),
+        }
+    }
+    Some(whole)
+}
+
+/// Whether the plugin directory plainly lasts as long as what the site keeps: the SQLite
+/// database lies in a folder above it, or all uploaded files are kept in the folder it is in. A
+/// site whose database and files are both elsewhere may well run where local files are lost, or
+/// on several servers that share none: a key made there would be gone, or another on each.
+pub(crate) fn plugin_directory_lasts(settings: &corlith_core::Settings) -> bool {
+    let Some(plugins) = from_the_root(&settings.plugins.dir) else {
+        return false;
+    };
+    // The root of the disk is no site's own folder.
+    let own = |folder: &Path| folder.parent().is_some() && plugins.starts_with(folder);
+    if let Some(rest) = settings.database.url.trim().strip_prefix("sqlite:") {
+        let rest = rest.strip_prefix("//").unwrap_or(rest);
+        let (file, _) = rest.split_once('?').unwrap_or((rest, ""));
+        let database = from_the_root(Path::new(file));
+        return !settings.database.is_memory_sqlite()
+            && database.as_deref().and_then(Path::parent).is_some_and(own);
+    }
+    let local = |name: &str| {
+        let backend = settings.media.get(name);
+        backend.is_none_or(|backend| backend.as_str() == Some("local"))
+    };
+    let files = from_the_root(&settings.storage.files_dir);
+    local("public_backend")
+        && local("private_backend")
+        && files.as_deref().and_then(Path::parent).is_some_and(own)
+}
+
+/// Without a `plugins.ledger_key` in the settings, use the one the plugin directory keeps; a
+/// **new** site makes it first, where that directory plainly lasts ([`plugin_directory_lasts`]).
+/// A damaged file is logged, stays, and counts as a lost one. New is a site without a ledger entry, a plugin record or an
+/// exported ledger head: whatever was written before there was a key stays an operator's
+/// decision, and production keeps refusing it (sixth review W10).
+pub(crate) async fn keep_ledger_key(site: &mut corlith_core::Settings, db: &Db) -> Result<()> {
+    let lasts = plugin_directory_lasts(site);
+    let settings = &mut site.plugins;
+    if settings.ledger_key.is_some() {
+        return Ok(());
+    }
+    match kept_ledger_key(&settings.dir) {
+        Ok(None) => {}
+        Ok(key) => {
+            settings.ledger_key = key;
+            return Ok(());
+        }
+        Err(error) => {
+            tracing::error!(%error, "the ledger key cannot be read; it is not replaced");
+            return Ok(());
+        }
+    }
+    if !lasts {
+        return Ok(());
+    }
+    let store = PluginStateTable::new(db.clone());
+    let written = store
+        .ledger()
+        .await?
+        .is_some_and(|ledger| !ledger.is_empty())
+        || !store.peek().await?.plugins.is_empty()
+        || settings.dir.join(LEDGER_HEAD_FILE).exists();
+    if written {
+        return Ok(());
+    }
+    match make_ledger_key(&settings.dir) {
+        Ok(key) => {
+            tracing::info!(
+                file = %settings.dir.join(LEDGER_KEY_FILE).display(),
+                "made the key that protects the record of trusted plugin publishers; back it up"
+            );
+            settings.ledger_key = key;
+            Ok(())
+        }
+        // A directory that cannot be written: as before there were kept keys.
+        Err(error) => {
+            tracing::warn!(%error, "could not keep a ledger key in the plugin directory");
+            Ok(())
+        }
+    }
+}
 
 /// What the plugin manager is opened with from outside the database: every revocation
 /// the settings and the revocation file record, and the exported ledger head.
@@ -1803,20 +2069,41 @@ pub struct Setting {
     pub required: bool,
     /// Has a value (stored or default).
     pub set: bool,
-    /// The declared type: `string`, `integer`, `number` or `boolean`.
+    /// The declared type ([`setting_kind`]).
     pub kind: &'static str,
-    /// The value the plugin sees (stored, else the default).
+    /// What a `choice` chooses from; empty for every other type.
+    pub options: Vec<String>,
+    /// The value the plugin sees (stored, else the default);
+    /// [`REDACTED`](corlith_entity::REDACTED) for a secret.
     pub value: Option<Value>,
 }
 
-/// The name of a setting type, as forms and the admin contract spell it.
-pub fn setting_kind(kind: &corlith_plugin::manifest::ConfigType) -> &'static str {
-    use corlith_plugin::manifest::ConfigType;
+/// Have exports and pages redact the secret settings of every installed plugin.
+pub(crate) async fn mark_secret_settings(ctx: &crate::AppContext) -> Result<()> {
+    let installed = ctx.plugins.manager().list().await?;
+    crate::plugin_secrets::mark(&ctx.config, installed.iter().map(|plugin| &plugin.manifest));
+    Ok(())
+}
+
+/// The name of a setting type, as manifests, forms and the admin contract spell it.
+pub fn setting_kind(kind: &ConfigType) -> &'static str {
     match kind {
         ConfigType::String => "string",
         ConfigType::Integer => "integer",
         ConfigType::Number => "number",
         ConfigType::Boolean => "boolean",
+        ConfigType::Secret => "secret",
+        ConfigType::Choice => "choice",
+        ConfigType::Text => "text",
+        ConfigType::List => "list",
+        ConfigType::Colour => "colour",
+        ConfigType::Size => "size",
+        ConfigType::Position => "position",
+        ConfigType::Icon => "icon",
+        ConfigType::RichText => "rich_text",
+        ConfigType::Account => "account",
+        ConfigType::Host => "host",
+        ConfigType::Look => "look",
     }
 }
 
@@ -2122,6 +2409,95 @@ impl InstallGate for StagingGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Servers that start at once with one plugin directory, and one that was stopped while it
+    /// wrote, end with one key: made exclusively, and what is there is read.
+    #[test]
+    fn servers_that_start_at_once_keep_one_ledger_key() {
+        let dir = tempfile::tempdir().expect("dir");
+        // Left by a server that was stopped before its key was whole.
+        std::fs::write(dir.path().join(".ledger-key-stopped"), "0707").expect("written");
+        let ready = std::sync::Barrier::new(16);
+        let keys: BTreeSet<String> = std::thread::scope(|scope| {
+            let servers: Vec<_> = (0..16)
+                .map(|_| {
+                    scope.spawn(|| {
+                        ready.wait();
+                        let key = make_ledger_key(dir.path()).expect("made").expect("there");
+                        key.expose().to_owned()
+                    })
+                })
+                .collect();
+            servers
+                .into_iter()
+                .map(|server| server.join().expect("ends"))
+                .collect()
+        });
+        assert_eq!(keys.len(), 1, "every server uses the same key");
+        let kept = kept_ledger_key(dir.path()).expect("reads").expect("there");
+        assert!(keys.contains(kept.expose()));
+    }
+
+    #[test]
+    fn a_key_is_made_only_where_the_plugin_directory_plainly_lasts() {
+        let postgres = "postgres://db/corlith";
+        for (database, plugins, files, expected) in [
+            (
+                "sqlite://storage/corlith.db",
+                "storage/plugins",
+                "x/y",
+                true,
+            ),
+            (
+                "sqlite:///srv/a/c.db?mode=rwc",
+                "/srv/a/plugins",
+                "/x/y",
+                true,
+            ),
+            ("sqlite:///srv/a/c.db", "/tmp/plugins", "/x/y", false),
+            ("sqlite:///srv/a/c.db", "/srv/a/../b/plugins", "/x/y", false),
+            ("sqlite:///c.db", "/tmp/plugins", "/x/y", false),
+            ("sqlite::memory:", "storage/plugins", "storage/files", false),
+            (postgres, "/app/storage/plugins", "/app/storage/files", true),
+            (postgres, "/tmp/plugins", "/app/storage/files", false),
+            (postgres, "/plugins", "/files", false),
+        ] {
+            let mut settings = corlith_core::Settings::default();
+            settings.database.url = database.into();
+            settings.plugins.dir = plugins.into();
+            settings.storage.files_dir = files.into();
+            let lasts = plugin_directory_lasts(&settings);
+            assert_eq!(lasts, expected, "{database} {plugins} {files}");
+            // Files in a bucket say nothing about this folder.
+            let bucket = serde_json::json!({ "public_backend": "s3" });
+            settings.media = serde_json::from_value(bucket).expect("a section");
+            let sqlite = database.starts_with("sqlite");
+            assert_eq!(plugin_directory_lasts(&settings), expected && sqlite);
+        }
+    }
+
+    #[test]
+    fn a_lost_key_is_replaced_by_hand_and_nothing_is_overwritten() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = replace_lost_ledger_key(dir.path()).expect("made");
+        let made = std::fs::read_to_string(&file).expect("reads");
+        assert!(replace_lost_ledger_key(dir.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&file).expect("reads"), made);
+        std::fs::write(&file, "half").expect("written");
+        assert!(replace_lost_ledger_key(dir.path()).is_err());
+        assert_eq!(std::fs::read_to_string(&file).expect("reads"), "half");
+    }
+
+    /// What a damaged file holds may be most of a key: it is not repeated.
+    #[test]
+    fn a_damaged_ledger_key_is_not_told() {
+        let dir = tempfile::tempdir().expect("dir");
+        let most = "07".repeat(31);
+        std::fs::write(dir.path().join(LEDGER_KEY_FILE), &most).expect("written");
+        let error = kept_ledger_key(dir.path()).expect_err("no key").to_string();
+        assert!(!error.contains("0707"), "{error}");
+        assert!(error.contains("restore it from a backup"), "{error}");
+    }
 
     #[test]
     fn trust_state_combines_signature_and_integrity() {

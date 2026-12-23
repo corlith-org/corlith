@@ -17,12 +17,24 @@ use std::time::Instant;
 use corlith_core::{Error, Identifier, Result};
 use serde_json::Value;
 
+use crate::admission::{Seat, SharedSeat};
 use crate::bindings::corlith::plugin::{host, types};
 use crate::capability::{Capability, HostName};
+use crate::declared::{Declared, GRANTABLE_ROLES};
 use crate::host::{Host, LogLevel, OutboundRequest};
+use crate::host_services::HostServices;
 use crate::limits::Limits;
+use crate::manifest::Method;
 use crate::net;
-use crate::runtime::{CallState, SandboxTrap};
+use crate::records::{
+    Aggregate, Change, Collection, Increment, Query, check_batch, check_record_id,
+};
+use crate::runtime::{CallContext, CallState, SandboxTrap};
+use crate::scope::{Origin, RequestScope};
+use crate::services::{
+    AccountLink, JobOptions, Mail, MediaPatch, MediaQuery, MetaPatch, NewMedia, ServiceError,
+    check_grant, check_job,
+};
 
 /// Error codes the guest can observe (also listed in `wit/plugin.wit`).
 pub mod codes {
@@ -31,6 +43,10 @@ pub mod codes {
     pub const TOO_LARGE: &str = "too_large";
     pub const NOT_FOUND: &str = "not_found";
     pub const UNAVAILABLE: &str = "unavailable";
+    /// Something changed meanwhile, or is taken (imports since 0.3).
+    pub const CONFLICT: &str = "conflict";
+    /// A quota is used up (imports since 0.3).
+    pub const LIMIT: &str = "limit";
 
     /// What every import that reaches a host service can return.
     const SERVICE: &[&str] = &[
@@ -39,6 +55,17 @@ pub mod codes {
         TOO_LARGE,
         NOT_FOUND,
         UNAVAILABLE,
+    ];
+
+    /// What the imports interface 0.3 added can return.
+    const SERVICE_0_3: &[&str] = &[
+        CAPABILITY_DENIED,
+        INVALID,
+        TOO_LARGE,
+        NOT_FOUND,
+        UNAVAILABLE,
+        CONFLICT,
+        LIMIT,
     ];
 
     /// The codes each host import may return, as documented on that function in
@@ -56,6 +83,73 @@ pub mod codes {
         ("entity-delete", SERVICE),
         ("config-get", SERVICE),
         ("http-fetch", SERVICE),
+        ("records-put", SERVICE_0_3),
+        ("records-get", SERVICE_0_3),
+        ("records-delete", SERVICE_0_3),
+        ("records-query", SERVICE_0_3),
+        ("records-aggregate", SERVICE_0_3),
+        ("records-increment", SERVICE_0_3),
+        ("records-batch", SERVICE_0_3),
+        ("package-call", SERVICE_0_3),
+        ("filter-handlers", SERVICE_0_3),
+        ("filter-call", SERVICE_0_3),
+        ("site-info", SERVICE_0_3),
+        ("content-get", SERVICE_0_3),
+        ("content-query", SERVICE_0_3),
+        ("content-save", SERVICE_0_3),
+        ("content-delete", SERVICE_0_3),
+        ("translation-save", SERVICE_0_3),
+        ("order-set", SERVICE_0_3),
+        ("preview-link", SERVICE_0_3),
+        ("preview-withdraw", SERVICE_0_3),
+        ("can-view", SERVICE_0_3),
+        ("account-sees", SERVICE_0_3),
+        ("visitor-media-save", SERVICE_0_3),
+        ("page-snapshot", SERVICE_0_3),
+        ("upload-info", SERVICE_0_3),
+        ("upload-read", SERVICE_0_3),
+        ("upload-keep", SERVICE_0_3),
+        ("upload-delete", SERVICE_0_3),
+        ("upload-promote", SERVICE_0_3),
+        ("client-signals", SERVICE_0_3),
+        ("client-listed", SERVICE_0_3),
+        ("client-address", SERVICE_0_3),
+        ("visitor-contact", SERVICE_0_3),
+        ("account-name", SERVICE_0_3),
+        ("guest-id", SERVICE_0_3),
+        ("remember", SERVICE_0_3),
+        ("remembered", SERVICE_0_3),
+        ("file-grant", SERVICE_0_3),
+        ("file-revoke", SERVICE_0_3),
+        ("consent-get", SERVICE_0_3),
+        ("consent-set", SERVICE_0_3),
+        ("gate-set", SERVICE_0_3),
+        ("redirect-rules-set", SERVICE_0_3),
+        ("short-link-set", SERVICE_0_3),
+        ("short-link-remove", SERVICE_0_3),
+        ("site-file-set", SERVICE_0_3),
+        ("cards-visible", SERVICE_0_3),
+        ("mail-deliver", SERVICE_0_3),
+        ("mail-senders", SERVICE_0_3),
+        ("connection-state", SERVICE_0_3),
+        ("connection-fetch", SERVICE_0_3),
+        ("configured-fetch", SERVICE_0_3),
+        ("media-import", SERVICE_0_3),
+        ("media-read", SERVICE_0_3),
+        ("links-query", SERVICE_0_3),
+        ("links-recheck", SERVICE_0_3),
+        ("mail-send", SERVICE_0_3),
+        ("job-enqueue", SERVICE_0_3),
+        ("job-cancel", SERVICE_0_3),
+        ("media-get", SERVICE_0_3),
+        ("media-query", SERVICE_0_3),
+        ("media-save", SERVICE_0_3),
+        ("media-update", SERVICE_0_3),
+        ("meta-get", SERVICE_0_3),
+        ("meta-set", SERVICE_0_3),
+        ("account-link", SERVICE_0_3),
+        ("account-grant", SERVICE_0_3),
+        ("account-revoke", SERVICE_0_3),
     ];
 
     /// The codes `import` may return (empty for an unknown import).
@@ -98,12 +192,29 @@ fn from_host_error(error: &Error) -> types::PluginError {
     guest_error(code, error.public_message())
 }
 
+/// A service's failure as the guest may see it: the message of an `unavailable` one may name
+/// the host's insides, so it stays in the log.
+fn from_service_error(plugin: &Identifier, error: ServiceError) -> types::PluginError {
+    if error.code == codes::UNAVAILABLE {
+        tracing::warn!(plugin = %plugin, error = %error.message, "plugin host service failed");
+        return guest_error(codes::UNAVAILABLE, "the host service is unavailable");
+    }
+    guest_error(error.code, error.message)
+}
+
 /// Per-call broker state, owned by the store of one plugin call.
 pub(crate) struct Broker {
     plugin: Identifier,
     granted: Arc<BTreeSet<Capability>>,
     host: Arc<dyn Host>,
     limits: Limits,
+    declared: Arc<Declared>,
+    /// Whose request the call answers, and through which packages it came.
+    origin: Origin,
+    /// What the call is charged to, unless it is a start probe.
+    seat: Option<SharedSeat>,
+    /// Whether the plugin is answering a visitor's request (not a hook or a job).
+    is_request: bool,
     deadline: Instant,
     host_calls: u32,
     /// Log bytes written in this call (see [`Limits::max_log_bytes_per_call`]).
@@ -121,18 +232,16 @@ impl std::fmt::Debug for Broker {
 }
 
 impl Broker {
-    pub(crate) fn new(
-        plugin: Identifier,
-        granted: Arc<BTreeSet<Capability>>,
-        host: Arc<dyn Host>,
-        limits: Limits,
-        deadline: Instant,
-    ) -> Self {
+    pub(crate) fn new(context: CallContext, deadline: Instant, is_request: bool) -> Self {
         Self {
-            plugin,
-            granted,
-            host,
-            limits,
+            plugin: context.plugin,
+            granted: context.granted,
+            host: context.host,
+            limits: context.limits,
+            declared: context.declared,
+            origin: context.origin,
+            seat: context.seat,
+            is_request,
             deadline,
             host_calls: 0,
             log_bytes: 0,
@@ -152,17 +261,19 @@ impl Broker {
         true
     }
 
-    /// The single capability gate. Returns `Err` (a trap) only when the call budget is
+    /// The single capability gate (`None`: what the import gives is every plugin's; the budget
+    /// still counts). Returns `Err` (a trap) only when the call budget is
     /// exhausted; otherwise the guest gets `Ok(Err(..))` for denials and failures.
     async fn call<T, F, Fut>(
         &mut self,
         import: &'static str,
-        required: Capability,
+        required: impl Into<Option<Capability>>,
         operation: F,
     ) -> wasmtime::Result<GuestResult<T>>
     where
         F: FnOnce(Arc<dyn Host>, Identifier, Limits, Instant) -> Fut,
-        Fut: Future<Output = GuestResult<T>>,
+        Fut: Future<Output = GuestResult<T>> + Send + 'static,
+        T: Send + 'static,
     {
         self.host_calls = self.host_calls.saturating_add(1);
         if self.host_calls > self.limits.max_host_calls {
@@ -170,7 +281,9 @@ impl Broker {
                 self.limits.max_host_calls,
             )));
         }
-        if !self.granted.contains(&required) {
+        if let Some(required) = required.into()
+            && !self.granted.contains(&required)
+        {
             tracing::warn!(
                 plugin = %self.plugin,
                 capability = %required,
@@ -185,14 +298,264 @@ impl Broker {
                 ),
             )));
         }
-        Ok(operation(
-            self.host.clone(),
-            self.plugin.clone(),
-            self.limits,
+        // Whatever it does at the database ends with the call, also what takes no turn: its
+        // connection is the site's (forty-ninth review AP8, AP11). Boxed: some of these are large,
+        // and each wrapper would hold its own copy on the stack.
+        let operation = corlith_core::deadline::within(
             self.deadline,
+            Box::pin(operation(
+                self.host.clone(),
+                self.plugin.clone(),
+                self.limits,
+                self.deadline,
+            )),
+        );
+        let answer = match (&self.seat, waits_for(import)) {
+            (Some(seat), Waits::Database) => Seat::at_the_database(seat, operation)
+                .await
+                .map_err(wasmtime::Error::new)?,
+            (Some(seat), Waits::Network) => Seat::away(seat, operation).await,
+            _ => operation.await,
+        };
+        Ok(answer.map_err(|error| documented(import, error)))
+    }
+}
+
+/// What a host call waits for, as far as admission control is concerned.
+enum Waits {
+    /// The host's database, and nothing that runs other plugins' code.
+    Database,
+    /// Another server.
+    Network,
+    /// Anything else: charged like the guest's own time.
+    Charged,
+}
+
+/// What the import `import` waits for ([`crate::admission`], "Waiting"). Only what the host does
+/// itself: an import that may run hooks or handlers of other plugins is not in the list, since
+/// those would wait for a turn at the database their caller holds.
+fn waits_for(import: &str) -> Waits {
+    match import {
+        "kv-get" | "kv-set" | "kv-delete" | "kv-list" | "config-get" | "records-put"
+        | "records-get" | "records-delete" | "records-query" | "records-batch"
+        | "records-aggregate" | "records-increment" | "mail-send" | "job-enqueue"
+        | "job-cancel" => Waits::Database,
+        "http-fetch" | "configured-fetch" => Waits::Network,
+        _ => Waits::Charged,
+    }
+}
+
+/// What a service import works with, once the gate is passed.
+struct Service {
+    services: HostServices,
+    host: Arc<dyn Host>,
+    plugin: Identifier,
+    declared: Arc<Declared>,
+    granted: Arc<BTreeSet<Capability>>,
+    is_request: bool,
+    origin: Origin,
+    deadline: Instant,
+    limits: Limits,
+    max: usize,
+}
+
+impl Service {
+    /// JSON the guest wrote, as a type of the interface.
+    fn read<T: serde::de::DeserializeOwned>(&self, what: &str, json: &str) -> ServiceCheck<T> {
+        if json.len() > self.max {
+            return Err(ServiceError::too_large(format!(
+                "{what} exceeds {} bytes",
+                self.max
+            )));
+        }
+        serde_json::from_str(json)
+            .map_err(|error| ServiceError::invalid(format!("{what} is malformed: {error}")))
+    }
+
+    fn write<T: serde::Serialize>(&self, value: &T) -> ServiceCheck<String> {
+        let json = serde_json::to_string(value)
+            .map_err(|error| ServiceError::unavailable(error.to_string()))?;
+        if json.len() > self.max {
+            return Err(ServiceError::too_large(format!(
+                "the result exceeds {} bytes: ask for less",
+                self.max
+            )));
+        }
+        Ok(json)
+    }
+
+    /// The declaration of `name`: a collection the manifest does not declare does not exist.
+    fn collection(&self, name: &str) -> ServiceCheck<&Collection> {
+        self.declared.collections.get(name).ok_or_else(|| {
+            ServiceError::invalid("the manifest declares no such `[records.<collection>]`")
+        })
+    }
+
+    /// Mail to many names how to stop it: a public `POST` route of the plugin.
+    fn check_unsubscribe(&self, mail: &Mail) -> ServiceCheck<()> {
+        match &mail.unsubscribe {
+            Some(route) if !self.declared.has_public_route(Method::Post, route) => {
+                Err(ServiceError::invalid(
+                    "`unsubscribe` must be a public POST route the manifest declares",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Signing in starts and ends with a visitor's request, through a provider the plugin
+    /// may send them to, with a secret and a callback of its own.
+    fn check_link(&self, step: &AccountLink) -> ServiceCheck<()> {
+        if !self.is_request {
+            return Err(ServiceError::denied(
+                "signing in happens only while answering a visitor's request",
+            ));
+        }
+        step.check()?;
+        let AccountLink::Begin {
+            issuer,
+            secret_setting,
+            callback,
+            ..
+        } = step
+        else {
+            return Ok(());
+        };
+        let provider = HostName::new(issuer)
+            .map_err(|why| ServiceError::invalid(format!("the issuer: {why}")))?;
+        if !self.granted.contains(&Capability::Redirect(provider)) {
+            return Err(ServiceError::denied(format!(
+                "requires the `redirect:{issuer}` capability"
+            )));
+        }
+        if !self.declared.secrets.contains(secret_setting) {
+            return Err(ServiceError::invalid(
+                "`secret_setting` must be a setting of type `secret`",
+            ));
+        }
+        if callback.contains('?') || !self.declared.has_public_route(Method::Get, callback) {
+            return Err(ServiceError::invalid(
+                "`callback` must be a public GET route the manifest declares",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The visitor whose request this is, or whose page a piece is drawn on.
+    fn visitor(&self) -> ServiceCheck<&Arc<RequestScope>> {
+        self.origin.scope.as_ref().ok_or_else(|| {
+            ServiceError::denied("only while answering a visitor: a hook or a job has none")
+        })
+    }
+
+    /// [`visitor`](Self::visitor), for a request that may change something: anything written in
+    /// a visitor's name, or kept in their browser, must not follow from a link they opened.
+    fn changing_visitor(&self) -> ServiceCheck<&Arc<RequestScope>> {
+        let scope = self.visitor()?;
+        if scope.changes {
+            Ok(scope)
+        } else {
+            Err(ServiceError::denied(
+                "only while answering a request that changes something, never a GET",
+            ))
+        }
+    }
+
+    /// For what changes the site for every visitor: an administrator's request, or the
+    /// plugin's own background work. No visitor's request ever causes it directly.
+    fn administering(&self) -> ServiceCheck<()> {
+        let scope = self.origin.scope.as_ref();
+        if self.origin.job || scope.is_some_and(|scope| scope.admin && scope.changes) {
+            Ok(())
+        } else {
+            Err(ServiceError::denied(
+                "only from an administration route that changes something, or a job",
+            ))
+        }
+    }
+
+    /// For what an administrator has to ask for each time.
+    fn administrator(&self) -> ServiceCheck<()> {
+        match &self.origin.scope {
+            Some(scope) if scope.admin && scope.changes => Ok(()),
+            _ => Err(ServiceError::denied(
+                "only from an administration route that changes something",
+            )),
+        }
+    }
+
+    /// Whether an administrator listed `role` in the plugin's settings. Asked for each
+    /// call, so taking it off the list works at once.
+    async fn check_role(&self, role: &str) -> ServiceCheck<()> {
+        let listed = self.host.config_get(&self.plugin, GRANTABLE_ROLES).await?;
+        let listed = listed
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_some_and(|roles| roles.iter().any(|listed| listed.as_str() == Some(role)));
+        if listed {
+            Ok(())
+        } else {
+            Err(ServiceError::denied(format!(
+                "no administrator listed the role in `{GRANTABLE_ROLES}`"
+            )))
+        }
+    }
+}
+
+type ServiceCheck<T> = std::result::Result<T, ServiceError>;
+
+fn service_type(name: &str) -> ServiceCheck<Identifier> {
+    let name =
+        Identifier::new(name).map_err(|_| ServiceError::invalid("entity type must be a key"))?;
+    if corlith_core::is_closed_entity_type(name.as_str()) {
+        return Err(ServiceError::denied(format!(
+            "`{name}` is not available to plugins"
+        )));
+    }
+    Ok(name)
+}
+
+fn check_item_id(id: &str) -> ServiceCheck<()> {
+    crate::services::check_key("the id", id)
+}
+
+impl Broker {
+    /// [`call`](Self::call) for the services of interface 0.3.
+    async fn service<T, F, Fut>(
+        &mut self,
+        import: &'static str,
+        required: impl Into<Option<Capability>>,
+        operation: F,
+    ) -> wasmtime::Result<GuestResult<T>>
+    where
+        F: FnOnce(Service) -> Fut + Send + 'static,
+        Fut: Future<Output = ServiceCheck<T>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (declared, granted) = (self.declared.clone(), self.granted.clone());
+        let (origin, is_request) = (self.origin.clone(), self.is_request);
+        self.call(
+            import,
+            required,
+            move |host, plugin, limits, deadline| async move {
+                let service = Service {
+                    services: host.services(),
+                    host,
+                    plugin: plugin.clone(),
+                    declared,
+                    granted,
+                    is_request,
+                    origin,
+                    deadline,
+                    limits,
+                    max: limits.max_payload_bytes,
+                };
+                operation(service)
+                    .await
+                    .map_err(|error| from_service_error(&plugin, error))
+            },
         )
         .await
-        .map_err(|error| documented(import, error)))
     }
 }
 
@@ -304,20 +667,24 @@ impl host::Host for CallState {
         // best-effort), so one call cannot flood the log.
         let admitted = self.broker.admit_log(message.len());
         self.broker
-            .call("log", Capability::Log, |host, plugin, _, _| async move {
-                if !admitted {
-                    return Ok(());
-                }
-                let level = match level {
-                    types::LogLevel::Trace => LogLevel::Trace,
-                    types::LogLevel::Debug => LogLevel::Debug,
-                    types::LogLevel::Info => LogLevel::Info,
-                    types::LogLevel::Warn => LogLevel::Warn,
-                    types::LogLevel::Error => LogLevel::Error,
-                };
-                host.log(&plugin, level, &message).await;
-                Ok(())
-            })
+            .call(
+                "log",
+                Capability::Log,
+                move |host, plugin, _, _| async move {
+                    if !admitted {
+                        return Ok(());
+                    }
+                    let level = match level {
+                        types::LogLevel::Trace => LogLevel::Trace,
+                        types::LogLevel::Debug => LogLevel::Debug,
+                        types::LogLevel::Info => LogLevel::Info,
+                        types::LogLevel::Warn => LogLevel::Warn,
+                        types::LogLevel::Error => LogLevel::Error,
+                    };
+                    host.log(&plugin, level, &message).await;
+                    Ok(())
+                },
+            )
             .await
     }
 
@@ -326,7 +693,7 @@ impl host::Host for CallState {
             .call(
                 "kv-get",
                 Capability::Kv,
-                |host, plugin, limits, _| async move {
+                move |host, plugin, limits, _| async move {
                     check_key("key", &key, limits.max_kv_key_bytes)?;
                     host.kv_get(&plugin, &key)
                         .await
@@ -341,7 +708,7 @@ impl host::Host for CallState {
             .call(
                 "kv-set",
                 Capability::Kv,
-                |host, plugin, limits, _| async move {
+                move |host, plugin, limits, _| async move {
                     check_key("key", &key, limits.max_kv_key_bytes)?;
                     check_stored_len("value", &value, limits.max_kv_value_bytes)?;
                     host.kv_set(&plugin, &key, &value)
@@ -357,7 +724,7 @@ impl host::Host for CallState {
             .call(
                 "kv-delete",
                 Capability::Kv,
-                |host, plugin, limits, _| async move {
+                move |host, plugin, limits, _| async move {
                     check_key("key", &key, limits.max_kv_key_bytes)?;
                     host.kv_delete(&plugin, &key)
                         .await
@@ -372,7 +739,7 @@ impl host::Host for CallState {
             .call(
                 "kv-list",
                 Capability::Kv,
-                |host, plugin, limits, _| async move {
+                move |host, plugin, limits, _| async move {
                     check_len("prefix", &prefix, limits.max_kv_key_bytes)?;
                     host.kv_list(&plugin, &prefix, limits.max_kv_list)
                         .await
@@ -392,7 +759,7 @@ impl host::Host for CallState {
                 .call(
                     "entity-get",
                     capability,
-                    |host, plugin, limits, _| async move {
+                    move |host, plugin, limits, _| async move {
                         let entity_type = self::entity_type(&entity_type)?;
                         check_key("id", &id, limits.max_kv_key_bytes)?;
                         let entity = host
@@ -418,7 +785,7 @@ impl host::Host for CallState {
                 .call(
                     "entity-query",
                     capability,
-                    |host, plugin, limits, _| async move {
+                    move |host, plugin, limits, _| async move {
                         let entity_type = self::entity_type(&entity_type)?;
                         let query = parse_json("query", &query, limits.max_payload_bytes)?;
                         let result = host
@@ -442,7 +809,7 @@ impl host::Host for CallState {
                 .call(
                     "entity-save",
                     capability,
-                    |host, plugin, limits, _| async move {
+                    move |host, plugin, limits, _| async move {
                         let entity_type = self::entity_type(&entity_type)?;
                         let entity = parse_json("entity", &entity, limits.max_payload_bytes)?;
                         let saved = host
@@ -466,7 +833,7 @@ impl host::Host for CallState {
                 .call(
                     "entity-delete",
                     capability,
-                    |host, plugin, limits, _| async move {
+                    move |host, plugin, limits, _| async move {
                         let entity_type = self::entity_type(&entity_type)?;
                         check_key("id", &id, limits.max_kv_key_bytes)?;
                         host.entity_delete(&plugin, &entity_type, &id)
@@ -483,7 +850,7 @@ impl host::Host for CallState {
             .call(
                 "config-get",
                 Capability::ConfigRead,
-                |host, plugin, limits, _| async move {
+                move |host, plugin, limits, _| async move {
                     check_key("key", &key, limits.max_kv_key_bytes)?;
                     let value = host
                         .config_get(&plugin, &key)
@@ -520,8 +887,440 @@ impl host::Host for CallState {
             .call(
                 "http-fetch",
                 Capability::HttpFetch(host_name),
-                |host, plugin, limits, deadline| async move {
-                    fetch(host, plugin, limits, deadline, &granted_hosts, request).await
+                move |host, plugin, limits, deadline| async move {
+                    fetch(
+                        host,
+                        plugin,
+                        limits,
+                        deadline,
+                        &granted_hosts,
+                        request,
+                        None,
+                    )
+                    .await
+                },
+            )
+            .await
+    }
+
+    async fn records_put(
+        &mut self,
+        collection_name: String,
+        id: String,
+        value: String,
+        expected: Option<u64>,
+    ) -> wasmtime::Result<GuestResult<u64>> {
+        self.broker
+            .service(
+                "records-put",
+                Capability::Records,
+                move |service| async move {
+                    let collection = service.collection(&collection_name)?;
+                    check_record_id(&id)?;
+                    let value: Value = service.read("the record", &value)?;
+                    collection.check_record(&value)?;
+                    service
+                        .services
+                        .records
+                        .put(
+                            &service.plugin,
+                            &collection_name,
+                            collection,
+                            &id,
+                            value,
+                            expected,
+                        )
+                        .await
+                },
+            )
+            .await
+    }
+
+    async fn records_get(
+        &mut self,
+        collection_name: String,
+        id: String,
+    ) -> wasmtime::Result<GuestResult<Option<String>>> {
+        self.broker
+            .service(
+                "records-get",
+                Capability::Records,
+                move |service| async move {
+                    service.collection(&collection_name)?;
+                    check_record_id(&id)?;
+                    let stored = service
+                        .services
+                        .records
+                        .get(&service.plugin, &collection_name, &id)
+                        .await?;
+                    stored.map(|stored| service.write(&stored)).transpose()
+                },
+            )
+            .await
+    }
+
+    async fn records_delete(
+        &mut self,
+        collection_name: String,
+        id: String,
+        expected: Option<u64>,
+    ) -> wasmtime::Result<GuestResult<bool>> {
+        self.broker
+            .service(
+                "records-delete",
+                Capability::Records,
+                move |service| async move {
+                    service.collection(&collection_name)?;
+                    check_record_id(&id)?;
+                    service
+                        .services
+                        .records
+                        .delete(&service.plugin, &collection_name, &id, expected)
+                        .await
+                },
+            )
+            .await
+    }
+
+    async fn records_query(
+        &mut self,
+        collection_name: String,
+        query: String,
+    ) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "records-query",
+                Capability::Records,
+                move |service| async move {
+                    let collection = service.collection(&collection_name)?;
+                    let query: Query = service.read("the query", &query)?;
+                    query.check(collection)?;
+                    let records = &service.services.records;
+                    let page = if query.matches.is_some() {
+                        records
+                            .search(&service.plugin, &collection_name, collection, query)
+                            .await?
+                    } else {
+                        records
+                            .query(&service.plugin, &collection_name, collection, query)
+                            .await?
+                    };
+                    service.write(&page)
+                },
+            )
+            .await
+    }
+
+    async fn records_batch(&mut self, changes: String) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "records-batch",
+                Capability::Records,
+                move |service| async move {
+                    let changes: Vec<Change> = service.read("the batch", &changes)?;
+                    let declared = &service.declared.collections;
+                    check_batch(&changes, declared)?;
+                    let records = &service.services.records;
+                    let done = records.batch(&service.plugin, declared, changes).await?;
+                    service.write(&done)
+                },
+            )
+            .await
+    }
+
+    async fn records_aggregate(
+        &mut self,
+        collection_name: String,
+        aggregate: String,
+    ) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "records-aggregate",
+                Capability::Records,
+                move |service| async move {
+                    let collection = service.collection(&collection_name)?;
+                    let aggregate: Aggregate = service.read("the aggregate", &aggregate)?;
+                    aggregate.check(collection)?;
+                    let groups = service
+                        .services
+                        .records
+                        .aggregate(&service.plugin, &collection_name, collection, aggregate)
+                        .await?;
+                    service.write(&groups)
+                },
+            )
+            .await
+    }
+
+    async fn records_increment(
+        &mut self,
+        collection_name: String,
+        id: String,
+        change: String,
+    ) -> wasmtime::Result<GuestResult<i64>> {
+        self.broker
+            .service(
+                "records-increment",
+                Capability::Records,
+                move |service| async move {
+                    let collection = service.collection(&collection_name)?;
+                    check_record_id(&id)?;
+                    let change: Increment = service.read("the change", &change)?;
+                    change.check(collection)?;
+                    service
+                        .services
+                        .records
+                        .increment(&service.plugin, &collection_name, collection, &id, change)
+                        .await
+                },
+            )
+            .await
+    }
+
+    async fn mail_send(&mut self, mail: String) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "mail-send",
+                Capability::MailSend,
+                move |service| async move {
+                    let mail: Mail = service.read("the message", &mail)?;
+                    mail.check()?;
+                    service.check_unsubscribe(&mail)?;
+                    service.services.mail_jobs.send(&service.plugin, mail).await
+                },
+            )
+            .await
+    }
+
+    async fn job_enqueue(
+        &mut self,
+        name: String,
+        payload: String,
+        options: String,
+    ) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service("job-enqueue", Capability::Jobs, move |service| async move {
+                let payload: Value = service.read("the payload", &payload)?;
+                let options: JobOptions = service.read("the options", &options)?;
+                check_job(&name, &payload, &options)?;
+                service
+                    .services
+                    .mail_jobs
+                    .enqueue(&service.plugin, &name, payload, options)
+                    .await
+            })
+            .await
+    }
+
+    async fn job_cancel(&mut self, key: String) -> wasmtime::Result<GuestResult<bool>> {
+        self.broker
+            .service("job-cancel", Capability::Jobs, move |service| async move {
+                crate::services::check_key("the job key", &key)?;
+                service
+                    .services
+                    .mail_jobs
+                    .cancel(&service.plugin, &key)
+                    .await
+            })
+            .await
+    }
+
+    async fn media_get(&mut self, id: String) -> wasmtime::Result<GuestResult<Option<String>>> {
+        self.broker
+            .service(
+                "media-get",
+                Capability::MediaRead,
+                move |service| async move {
+                    check_item_id(&id)?;
+                    let item = service
+                        .services
+                        .data
+                        .media_get(&service.plugin, &id)
+                        .await?;
+                    item.map(|item| service.write(&item)).transpose()
+                },
+            )
+            .await
+    }
+
+    async fn media_query(&mut self, query: String) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "media-query",
+                Capability::MediaRead,
+                move |service| async move {
+                    let query: MediaQuery = service.read("the query", &query)?;
+                    query.check()?;
+                    service.write(
+                        &service
+                            .services
+                            .data
+                            .media_query(&service.plugin, query)
+                            .await?,
+                    )
+                },
+            )
+            .await
+    }
+
+    async fn media_save(
+        &mut self,
+        file: String,
+        bytes: Vec<u8>,
+    ) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "media-save",
+                Capability::MediaWrite,
+                move |service| async move {
+                    let file: NewMedia = service.read("the file", &file)?;
+                    file.check(&bytes)?;
+                    service.write(
+                        &service
+                            .services
+                            .data
+                            .media_save(&service.plugin, file, bytes)
+                            .await?,
+                    )
+                },
+            )
+            .await
+    }
+
+    async fn media_update(
+        &mut self,
+        id: String,
+        patch: String,
+    ) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "media-update",
+                Capability::MediaWrite,
+                move |service| async move {
+                    check_item_id(&id)?;
+                    let patch: MediaPatch = service.read("the change", &patch)?;
+                    patch.check()?;
+                    service.write(
+                        &service
+                            .services
+                            .data
+                            .media_update(&service.plugin, &id, patch)
+                            .await?,
+                    )
+                },
+            )
+            .await
+    }
+
+    async fn meta_get(
+        &mut self,
+        entity_type: String,
+        id: String,
+    ) -> wasmtime::Result<GuestResult<Option<String>>> {
+        self.broker
+            .service(
+                "meta-get",
+                Capability::ContentMeta,
+                move |service| async move {
+                    let entity_type = service_type(&entity_type)?;
+                    check_item_id(&id)?;
+                    let meta = service
+                        .services
+                        .data
+                        .meta_get(&service.plugin, &entity_type, &id)
+                        .await?;
+                    meta.map(|meta| service.write(&meta)).transpose()
+                },
+            )
+            .await
+    }
+
+    async fn meta_set(
+        &mut self,
+        entity_type: String,
+        id: String,
+        patch: String,
+    ) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "meta-set",
+                Capability::ContentMeta,
+                move |service| async move {
+                    let entity_type = service_type(&entity_type)?;
+                    check_item_id(&id)?;
+                    let patch: MetaPatch = service.read("the change", &patch)?;
+                    patch.check()?;
+                    service.write(
+                        &service
+                            .services
+                            .data
+                            .meta_set(&service.plugin, &entity_type, &id, patch)
+                            .await?,
+                    )
+                },
+            )
+            .await
+    }
+
+    async fn account_link(&mut self, step: String) -> wasmtime::Result<GuestResult<String>> {
+        self.broker
+            .service(
+                "account-link",
+                Capability::AccountsSignIn,
+                move |service| async move {
+                    let step: AccountLink = service.read("the step", &step)?;
+                    service.check_link(&step)?;
+                    service.write(
+                        &service
+                            .services
+                            .data
+                            .account_link(&service.plugin, step)
+                            .await?,
+                    )
+                },
+            )
+            .await
+    }
+
+    async fn account_grant(
+        &mut self,
+        account: String,
+        role: String,
+        until: String,
+    ) -> wasmtime::Result<GuestResult<()>> {
+        self.broker
+            .service(
+                "account-grant",
+                Capability::AccountsRoles,
+                move |service| async move {
+                    check_grant(&account, &role, Some(&until))?;
+                    service.check_role(&role).await?;
+                    service
+                        .services
+                        .data
+                        .account_grant(&service.plugin, &account, &role, &until)
+                        .await
+                },
+            )
+            .await
+    }
+
+    async fn account_revoke(
+        &mut self,
+        account: String,
+        role: String,
+    ) -> wasmtime::Result<GuestResult<bool>> {
+        self.broker
+            .service(
+                "account-revoke",
+                Capability::AccountsRoles,
+                move |service| async move {
+                    check_grant(&account, &role, None)?;
+                    service
+                        .services
+                        .data
+                        .account_revoke(&service.plugin, &account, &role)
+                        .await
                 },
             )
             .await
@@ -566,6 +1365,8 @@ async fn fetch(
     deadline: Instant,
     granted_hosts: &BTreeSet<HostName>,
     request: types::HttpRequest,
+    // Added by the host after the guest's own headers are checked.
+    token: Option<&str>,
 ) -> GuestResult<types::HttpResponse> {
     let denied = |why: net::Denied| {
         tracing::warn!(plugin = %plugin, reason = %why, "plugin http-fetch refused");
@@ -595,6 +1396,9 @@ async fn fetch(
             continue;
         }
         headers.push((name, value));
+    }
+    if let Some(token) = token {
+        headers.push(("authorization".to_owned(), format!("Bearer {token}")));
     }
     let ips = host
         .resolve(&destination.host)
@@ -642,6 +1446,19 @@ pub(crate) fn hook_result(json: &str, limits: &Limits) -> Result<Value> {
         .map_err(|error| Error::plugin(format!("hook result is not valid JSON: {error}")))
 }
 
+#[path = "broker_content.rs"]
+mod content;
+#[path = "broker_outside.rs"]
+mod outside;
+#[path = "broker_packages.rs"]
+mod packages;
+#[path = "broker_visitors.rs"]
+mod visitors;
+
+#[cfg(test)]
+#[path = "broker_services_tests.rs"]
+mod services_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,6 +1489,8 @@ mod tests {
             codes::TOO_LARGE,
             codes::NOT_FOUND,
             codes::UNAVAILABLE,
+            codes::CONFLICT,
+            codes::LIMIT,
         ] {
             assert!(
                 documented.contains(&format!("`{code}`")),
@@ -681,8 +1500,9 @@ mod tests {
     }
 
     #[test]
-    fn every_import_documents_its_codes_in_both_interface_versions() {
+    fn every_import_documents_its_codes_in_every_interface_version() {
         let current = include_str!("../../../wit/plugin.wit");
+        let previous = include_str!("../../../wit/frozen/plugin@0.2.0.wit");
         let frozen = include_str!("../../../wit/frozen/plugin@0.1.0.wit");
         let every_code = [
             codes::CAPABILITY_DENIED,
@@ -691,15 +1511,19 @@ mod tests {
             codes::NOT_FOUND,
             codes::UNAVAILABLE,
         ];
-        // Every code any import can return is in the type-level list of both versions
+        // Every code any import can return is in the type-level list of every version
         // (0.1 documents codes only there; it is frozen).
-        for wit in [current, frozen] {
+        for (wit, new) in [
+            (current, &[codes::CONFLICT, codes::LIMIT][..]),
+            (previous, &[]),
+            (frozen, &[]),
+        ] {
             let listed = wit
                 .lines()
                 .skip_while(|line| !line.contains("stable machine-readable identifier"))
                 .take(2)
                 .collect::<String>();
-            for code in every_code {
+            for code in every_code.iter().chain(new) {
                 assert!(listed.contains(&format!("`{code}`")), "{code} not listed");
             }
         }
@@ -725,9 +1549,19 @@ mod tests {
             let documented: BTreeSet<&str> = errors_line.split('`').skip(1).step_by(2).collect();
             let returned: BTreeSet<&str> = codes.iter().copied().collect();
             assert_eq!(documented, returned, "{import}");
-            // And the import exists, with the same name, in the previous version.
-            assert!(frozen.contains(&declaration), "{import} missing from 0.1");
+            // An import the older versions have is in both, and returns there only the codes
+            // they list; the new codes belong to new imports.
+            let old = frozen.contains(&declaration);
+            assert_eq!(previous.contains(&declaration), old, "{import}");
+            assert_eq!(!returned.contains(codes::CONFLICT), old, "{import}");
         }
+        // No import of the current version is missing from the table.
+        let imports = current
+            .lines()
+            .filter(|line| line.starts_with("    ") && line.contains(": func("))
+            .filter(|line| !line.contains("export"))
+            .count();
+        assert_eq!(imports, codes::IMPORT_ERRORS.len());
         assert!(codes::for_import("nope").is_empty());
         // An undocumented code never reaches the guest.
         let mapped = documented("log", guest_error(codes::NOT_FOUND, "x"));
@@ -750,14 +1584,20 @@ mod tests {
             "{long}"
         );
         let mut broker = Broker::new(
-            Identifier::new("p").expect("id"),
-            Arc::new(BTreeSet::new()),
-            Arc::new(crate::testing::MemoryHost::new()),
-            Limits {
-                max_log_bytes_per_call: 10,
-                ..Limits::default()
+            CallContext {
+                seat: None,
+                plugin: Identifier::new("p").expect("id"),
+                granted: Arc::default(),
+                host: Arc::new(crate::testing::MemoryHost::new()),
+                limits: Limits {
+                    max_log_bytes_per_call: 10,
+                    ..Limits::default()
+                },
+                declared: Arc::default(),
+                origin: Origin::default(),
             },
             Instant::now(),
+            false,
         );
         assert!(broker.admit_log(6));
         assert!(

@@ -199,7 +199,14 @@ async fn the_jobs_page_lists_counts_schedules_and_summaries_never_payloads(db: D
     }
     assert_keys(
         &schedules[0],
-        &["name", "spec", "next_at", "last_fired_at", "registered"],
+        &[
+            "name",
+            "spec",
+            "next_at",
+            "last_fired_at",
+            "registered",
+            "package",
+        ],
     );
 }
 

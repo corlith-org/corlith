@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { cx } from "../lib/cx";
+import { AS, FOLDS_FROM } from "../lib/table";
 
 export interface Column<T> {
   key: string;
@@ -8,6 +10,9 @@ export interface Column<T> {
   rowHeader?: boolean;
   className?: string;
 }
+
+/** The heading a cell carries when its row is folded (see `.table--folds`): plain text only. */
+const labelOf = (header: ReactNode): string | undefined => (typeof header === "string" && header !== "" ? header : undefined);
 
 export interface DataTableProps<T> {
   /** Accessible name of the table (visually hidden). */
@@ -25,27 +30,27 @@ export function DataTable<T>({ caption, columns, rows, rowKey, empty }: DataTabl
   }
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className={columns.length >= FOLDS_FROM ? "table table--folds" : "table"} {...AS.table}>
         <caption className="visually-hidden">{caption}</caption>
-        <thead>
-          <tr>
+        <thead {...AS.group}>
+          <tr {...AS.row}>
             {columns.map((column) => (
-              <th key={column.key} scope="col" className={column.className}>
+              <th key={column.key} scope="col" {...AS.heading} className={column.className}>
                 {column.header}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody {...AS.group}>
           {rows.map((row) => (
-            <tr key={rowKey(row)}>
+            <tr key={rowKey(row)} {...AS.row}>
               {columns.map((column) =>
                 column.rowHeader ? (
-                  <th key={column.key} scope="row" className={column.className}>
+                  <th key={column.key} scope="row" {...AS.name} className={cx("table__name", column.className)}>
                     {column.render(row)}
                   </th>
                 ) : (
-                  <td key={column.key} className={column.className}>
+                  <td key={column.key} {...AS.cell} data-label={labelOf(column.header)} className={column.className}>
                     {column.render(row)}
                   </td>
                 ),

@@ -1521,6 +1521,7 @@ fn fields_presentation(
         components,
         hidden,
         sections: Vec::new(),
+        byline: true,
     })
 }
 

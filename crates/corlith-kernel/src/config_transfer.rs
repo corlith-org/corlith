@@ -345,6 +345,7 @@ pub async fn export_documents_within(
     authority: &Authority,
     reveal: bool,
 ) -> Result<BTreeMap<String, Value>> {
+    crate::plugins::mark_secret_settings(ctx).await?;
     let stored = ctx.config.list("").await?;
     // Overlays are held to their originals as stored (every original, also one the actor
     // does not export), so what an export holds imports again.
@@ -666,9 +667,11 @@ pub(crate) fn on_archive(error: Error) -> Error {
 /// Plugin settings (`plugin.<id>.<key>`) must belong to an installed plugin and suit its
 /// manifest's declaration ([`corlith_plugin::Manifest::check_config_value`]), exactly as
 /// the settings form requires. A setting of a plugin not installed here cannot be checked,
-/// so it is refused.
-pub(crate) fn check_plugin_settings(
+/// so it is refused. A secret setting arrives redacted or as this site sealed it (an
+/// operator's own backup): never in the clear, and never sealed for anything else.
+pub(crate) async fn check_plugin_settings(
     ctx: &AppContext,
+    db: &corlith_db::Db,
     documents: &Documents,
     installed: &[corlith_plugin::InstalledPlugin],
 ) -> Result<()> {
@@ -703,6 +706,22 @@ pub(crate) fn check_plugin_settings(
                 id = id
             )));
             continue;
+        };
+        let opened;
+        let value = if crate::plugin_secrets::is_secret(&plugin.manifest, key) {
+            let kv = ctx.kv.on(db.clone());
+            let Some(secret) = crate::plugin_secrets::open(&kv, name, value).await? else {
+                problems.push(said(msg!(
+                    "kernel-config-plugin-secret",
+                    name = name,
+                    redacted = REDACTED
+                )));
+                continue;
+            };
+            opened = secret;
+            &opened
+        } else {
+            value
         };
         if let Err(error) = plugin.manifest.check_config_value(key, value) {
             let message = match error {

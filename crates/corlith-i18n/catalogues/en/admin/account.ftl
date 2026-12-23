@@ -33,6 +33,7 @@ admin-account-remove-confirm-message = Signing in will need only your password, 
 admin-step-up-title = Confirm it is you
 admin-step-up-confirm = Confirm
 admin-step-up-then = { $message } Then make the change again.
+admin-step-up-goes-on = { $message } Then what you began goes on by itself.
 admin-step-up-code = Code from your authenticator app
 admin-step-up-code-description = Only if you use two-step sign-in: a current code, or one of your recovery codes.
 

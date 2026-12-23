@@ -21,9 +21,7 @@ use async_trait::async_trait;
 use corlith_core::{Error, HookBus, HookHandler, Identifier, Result};
 use serde_json::Value;
 
-use crate::admission::{
-    DecisionCache, Lane, Partition, PluginGuard, PrincipalClass, SiteAdmission,
-};
+use crate::admission::{DecisionCache, Lane, PluginGuard, PrincipalClass, Seat, SiteAdmission};
 use crate::bindings::corlith::plugin::types as wit;
 use crate::capability::{Capability, HostName};
 use crate::guard::is_fault;
@@ -32,8 +30,13 @@ use crate::hook_policy::{
     RestrictionHook, payload_entity_types,
 };
 use crate::host::{Host, LogLevel, OutboundRequest, OutboundResponse};
+use crate::host_services::{HostServices, RecordsService, ServiceResult};
 use crate::manifest::Manifest;
+use crate::records::{
+    Aggregate, Change, Changed, Collection, Groups, Increment, Page, Query, Stored,
+};
 use crate::runtime::{CallContext, CompiledPlugin, Runtime};
+use crate::scope::{NestedCall, RequestScope};
 
 /// The host a call that is not itself a cached decision goes through: a write to the
 /// plugin's own key/value store forgets every decision cached for the plugin (they may
@@ -41,6 +44,16 @@ use crate::runtime::{CallContext, CompiledPlugin, Runtime};
 struct ForgetsDecisionsOnWrite {
     inner: Arc<dyn Host>,
     guard: Arc<PluginGuard>,
+}
+
+/// Forgets the decisions when dropped: after a write, and also when its call gave up while it was
+/// being committed (forty-ninth review AP9).
+struct Forgets<'a>(&'a PluginGuard);
+
+impl Drop for Forgets<'_> {
+    fn drop(&mut self) {
+        self.0.decisions.clear(None);
+    }
 }
 
 #[async_trait]
@@ -54,15 +67,13 @@ impl Host for ForgetsDecisionsOnWrite {
     }
 
     async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()> {
-        let written = self.inner.kv_set(plugin, key, value).await;
-        self.guard.decisions.clear(None);
-        written
+        let _forgets = Forgets(&self.guard);
+        self.inner.kv_set(plugin, key, value).await
     }
 
     async fn kv_delete(&self, plugin: &Identifier, key: &str) -> Result<()> {
-        let written = self.inner.kv_delete(plugin, key).await;
-        self.guard.decisions.clear(None);
-        written
+        let _forgets = Forgets(&self.guard);
+        self.inner.kv_delete(plugin, key).await
     }
 
     async fn kv_list(
@@ -114,6 +125,17 @@ impl Host for ForgetsDecisionsOnWrite {
         self.inner.config_get(plugin, key).await
     }
 
+    fn services(&self) -> HostServices {
+        let inner = self.inner.services();
+        HostServices {
+            records: Arc::new(ForgetsDecisionsOnRecords {
+                inner: inner.records,
+                guard: self.guard.clone(),
+            }),
+            ..inner
+        }
+    }
+
     async fn resolve(&self, host: &HostName) -> Result<Vec<IpAddr>> {
         self.inner.resolve(host).await
     }
@@ -124,6 +146,112 @@ impl Host for ForgetsDecisionsOnWrite {
         request: OutboundRequest,
     ) -> Result<OutboundResponse> {
         self.inner.http_fetch(plugin, request).await
+    }
+}
+
+/// [`ForgetsDecisionsOnWrite`] for the plugin's records.
+struct ForgetsDecisionsOnRecords {
+    inner: Arc<dyn RecordsService>,
+    guard: Arc<PluginGuard>,
+}
+
+#[async_trait]
+impl RecordsService for ForgetsDecisionsOnRecords {
+    async fn put(
+        &self,
+        plugin: &Identifier,
+        name: &str,
+        collection: &Collection,
+        id: &str,
+        value: Value,
+        expected: Option<u64>,
+    ) -> ServiceResult<u64> {
+        let written = self
+            .inner
+            .put(plugin, name, collection, id, value, expected)
+            .await;
+        self.guard.decisions.clear(None);
+        written
+    }
+
+    async fn get(
+        &self,
+        plugin: &Identifier,
+        name: &str,
+        id: &str,
+    ) -> ServiceResult<Option<Stored>> {
+        self.inner.get(plugin, name, id).await
+    }
+
+    async fn delete(
+        &self,
+        plugin: &Identifier,
+        name: &str,
+        id: &str,
+        expected: Option<u64>,
+    ) -> ServiceResult<bool> {
+        let deleted = self.inner.delete(plugin, name, id, expected).await;
+        self.guard.decisions.clear(None);
+        deleted
+    }
+
+    async fn query(
+        &self,
+        plugin: &Identifier,
+        name: &str,
+        collection: &Collection,
+        query: Query,
+    ) -> ServiceResult<Page> {
+        self.inner.query(plugin, name, collection, query).await
+    }
+
+    async fn aggregate(
+        &self,
+        plugin: &Identifier,
+        name: &str,
+        collection: &Collection,
+        aggregate: Aggregate,
+    ) -> ServiceResult<Groups> {
+        self.inner
+            .aggregate(plugin, name, collection, aggregate)
+            .await
+    }
+
+    async fn increment(
+        &self,
+        plugin: &Identifier,
+        name: &str,
+        collection: &Collection,
+        id: &str,
+        increment: Increment,
+    ) -> ServiceResult<i64> {
+        let changed = self
+            .inner
+            .increment(plugin, name, collection, id, increment)
+            .await;
+        self.guard.decisions.clear(None);
+        changed
+    }
+
+    async fn batch(
+        &self,
+        plugin: &Identifier,
+        declared: &BTreeMap<String, Collection>,
+        changes: Vec<Change>,
+    ) -> ServiceResult<Vec<Changed>> {
+        let changed = self.inner.batch(plugin, declared, changes).await;
+        self.guard.decisions.clear(None);
+        changed
+    }
+
+    async fn search(
+        &self,
+        plugin: &Identifier,
+        name: &str,
+        collection: &Collection,
+        query: Query,
+    ) -> ServiceResult<Page> {
+        self.inner.search(plugin, name, collection, query).await
     }
 }
 
@@ -145,14 +273,22 @@ impl ActivePlugin {
     }
 }
 
+/// A call that ran out of time is its plugin's own fault unless it waited behind other plugins
+/// for one part in so many of its limit. With less than half, one that never ends could excuse
+/// itself with a moment in the queue.
+const OWN_FAULT: u32 = 2;
+
 /// Where a call runs and who pays for it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallKind {
     lane: Lane,
-    partition: Partition,
+    class: PrincipalClass,
     /// A restriction decision this call makes is cached: its own key/value writes do not
     /// forget the plugin's cached decisions (every other call's do).
     decision: bool,
+    /// Asked for by another package's call, which holds its lane: taking a second one could
+    /// leave every lane waiting for another.
+    nested: bool,
 }
 
 /// Every call into one loaded plugin version goes through here.
@@ -217,7 +353,7 @@ impl Invoker {
         direct: bool,
     ) -> Result<Value> {
         let plugin = &self.context.plugin;
-        let partition = PrincipalClass::of_payload(&payload).partition();
+        let caller = PrincipalClass::of_payload(&payload);
         match self.policy.delivery(plugin, hook, self.granted(), &payload) {
             Delivery::Skip(why) => {
                 tracing::debug!(plugin = %plugin, hook, %why, "hook not delivered");
@@ -233,22 +369,23 @@ impl Invoker {
                 if direct {
                     let kind = CallKind {
                         lane: Lane::Decoration,
-                        partition,
+                        class: caller,
                         decision: false,
+                        nested: false,
                     };
                     if let Err(error) = self.run_hook(hook, &delivered, None, kind).await {
                         tracing::warn!(plugin = %plugin, hook, %error, "read-only hook handler failed");
                     }
                 } else {
-                    self.in_background(hook, delivered, partition);
+                    self.in_background(hook, delivered, caller);
                 }
                 Ok(payload)
             }
             Delivery::Full(class) if class.effect == Effect::Notify && !direct => {
-                self.in_background(hook, class.prepare_for(&payload, self.granted()), partition);
+                self.in_background(hook, class.prepare_for(&payload, self.granted()), caller);
                 Ok(payload)
             }
-            Delivery::Full(class) => self.deliver(hook, payload, direct, class, partition).await,
+            Delivery::Full(class) => self.deliver(hook, payload, direct, class, caller).await,
         }
     }
 
@@ -259,13 +396,13 @@ impl Invoker {
         payload: Value,
         direct: bool,
         class: HookClass,
-        partition: Partition,
+        caller: PrincipalClass,
     ) -> Result<Value> {
         let plugin = &self.context.plugin;
         let delivered = class.prepare_for(&payload, self.granted());
         let lane = match class.effect {
-            Effect::Collect | Effect::Veto | Effect::Alter => Lane::Critical(partition),
-            Effect::Extend | Effect::Notify => Lane::Decoration,
+            Effect::Collect | Effect::Veto | Effect::Alter => Lane::Critical(caller.partition()),
+            Effect::Extend | Effect::Describe | Effect::Notify => Lane::Decoration,
         };
         // Restriction-class decisions are cached per version, hook and delivered payload
         // (bus deliveries), tagged with the shared epoch the call starts in.
@@ -309,8 +446,9 @@ impl Invoker {
                 None,
                 CallKind {
                     lane,
-                    partition,
+                    class: caller,
                     decision: cache.is_some(),
+                    nested: false,
                 },
             )
             .await
@@ -406,7 +544,7 @@ impl Invoker {
     /// Run a delivery whose reply cannot change anything off the caller's path, in this
     /// plugin's own bounded background lane with its short deadline. Dropped (logged and
     /// counted for this plugin) when its lane or queue is full.
-    fn in_background(self: &Arc<Self>, hook: &str, delivered: Value, partition: Partition) {
+    fn in_background(self: &Arc<Self>, hook: &str, delivered: Value, caller: PrincipalClass) {
         let plugin = self.context.plugin.clone();
         let Ok(permit) = self.guard.background.clone().try_acquire_owned() else {
             self.guard
@@ -426,8 +564,9 @@ impl Invoker {
             let _permit = permit;
             let kind = CallKind {
                 lane: Lane::Background,
-                partition,
+                class: caller,
                 decision: false,
+                nested: false,
             };
             if let Err(error) = invoker
                 .run_hook(&hook, &delivered, Some(deadline), kind)
@@ -456,7 +595,7 @@ impl Invoker {
         Fut: std::future::Future<Output = Result<T>>,
     {
         let plugin = self.context.plugin.as_str();
-        let clock = &*self.site.clock;
+        let clock = &self.site.clock;
         if let Some(probation) = self.probation.get()
             && probation.tripped.load(Ordering::SeqCst)
         {
@@ -467,7 +606,7 @@ impl Invoker {
                 probation.version
             )));
         }
-        let partition = self.guard.partition(kind.partition);
+        let partition = self.guard.partition(kind.class.partition());
         if let Err(error) = partition.breaker.check(plugin, clock.now()) {
             self.guard.refused_suspended.fetch_add(1, Ordering::Relaxed);
             return Err(error);
@@ -479,9 +618,30 @@ impl Invoker {
         let mut ticket = partition.budget.reserve(plugin, clock).inspect_err(|_| {
             self.guard.refused_budget.fetch_add(1, Ordering::Relaxed);
         })?;
-        let _lane = self.site.enter(kind.lane).await?;
-        ticket.restart();
+        partition
+            .database
+            .has_left(plugin, clock.now())
+            .inspect_err(|_| {
+                self.guard.refused_budget.fetch_add(1, Ordering::Relaxed);
+            })?;
+        // Waiting for the shared lane is not charged.
+        ticket.stop();
+        let lane = (!kind.nested).then_some(kind.lane);
+        let slot = match lane {
+            Some(lane) => Some(self.site.enter(lane).await?),
+            None => None,
+        };
+        let seat = Seat::new(
+            Arc::clone(&self.site),
+            Arc::clone(&self.guard),
+            (self.context.plugin.clone(), kind.class),
+            (lane, slot),
+            ticket,
+        );
         let mut context = self.context.clone();
+        context.seat = Some(Arc::clone(&seat));
+        context.origin.deciding = kind.decision;
+        context.origin.class = Some(kind.class);
         if !kind.decision {
             // A plugin's decisions may depend on its own key/value store: a write from any
             // call that is not itself a cached decision forgets them (and keeps decisions
@@ -494,8 +654,23 @@ impl Invoker {
         if let Some(deadline) = deadline {
             context.limits.timeout = context.limits.timeout.min(deadline);
         }
-        let result = call(context).await;
-        drop(ticket);
+        let limit = context.limits.timeout;
+        // Asked for within another plugin's call, it keeps its own time: a statement cut off by
+        // the end of that one's would look like its own fault.
+        let result = corlith_core::deadline::apart(Box::pin(call(context))).await;
+        let behind_others = Seat::leave(&seat);
+        if let Err(error) = &result
+            && matches!(Failure::of(error), Some(Failure::Timeout))
+            && behind_others >= limit / OWN_FAULT
+        {
+            // No fault of this plugin, and no success either: the breaker learns nothing.
+            return Err(Error::plugin(format!(
+                "busy: the call ran out of its {} ms after waiting {} ms behind other plugins for \
+                 a turn at the database",
+                limit.as_millis(),
+                behind_others.as_millis()
+            )));
+        }
         partition.breaker.record_fault(
             plugin,
             result.as_ref().err().is_some_and(is_fault),
@@ -633,7 +808,12 @@ impl Invoker {
         kind: CallKind,
     ) -> Result<Value> {
         let compiled = self.code()?;
-        self.admitted(kind, deadline, |context| {
+        let on_entities = self
+            .classes
+            .get(hook)
+            .is_some_and(|class| matches!(class.data, Data::Entity(_)));
+        self.admitted(kind, deadline, |mut context| {
+            context.origin.entity_hook = on_entities;
             self.runtime.call_hook(compiled, context, hook, payload)
         })
         .await
@@ -644,15 +824,90 @@ impl Invoker {
         &self,
         request: wit::Request,
         class: PrincipalClass,
+        scope: Option<Arc<RequestScope>>,
     ) -> Result<wit::Response> {
         let kind = CallKind {
             lane: Lane::Decoration,
-            partition: class.partition(),
+            class,
             decision: false,
+            nested: false,
         };
         let compiled = self.code()?;
-        self.admitted(kind, None, |context| {
+        self.admitted(kind, None, |mut context| {
+            context.origin.scope = scope;
             self.runtime.call_request(compiled, context, request)
+        })
+        .await
+    }
+
+    /// One of the plugin's pieces, for the visitor of `scope` (`None`: for nobody in
+    /// particular).
+    pub(crate) async fn piece(
+        &self,
+        hook: &str,
+        input: &Value,
+        scope: Option<Arc<RequestScope>>,
+    ) -> Result<Value> {
+        let class = match &scope {
+            Some(scope) if scope.account.is_some() => PrincipalClass::Authenticated,
+            _ => PrincipalClass::Anonymous,
+        };
+        let kind = CallKind {
+            lane: Lane::Decoration,
+            class,
+            decision: false,
+            nested: false,
+        };
+        let compiled = self.code()?;
+        self.admitted(kind, None, |mut context| {
+            context.origin.scope = scope;
+            self.runtime.call_hook(compiled, context, hook, input)
+        })
+        .await
+    }
+
+    /// One of the plugin's actions or filter handlers, asked for by another package (`call`
+    /// says which and for whom) within what is left of that package's time, or by the host.
+    pub(crate) async fn action(&self, call: NestedCall) -> Result<Value> {
+        let kind = CallKind {
+            lane: Lane::Decoration,
+            class: call.charged_to(),
+            decision: false,
+            nested: !call.chain.is_empty(),
+        };
+        let left = call.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::plugin(
+                "deadline exceeded: the caller has no time left",
+            ));
+        }
+        let compiled = self.code()?;
+        self.admitted(kind, Some(left), |mut context| {
+            context.origin.scope = call.scope;
+            context.origin.chain = call.chain;
+            context.origin.entity_hook = call.entity_hook;
+            async move {
+                self.runtime
+                    .call_action(compiled, context, &call.name, &call.call)
+                    .await
+            }
+        })
+        .await
+    }
+
+    /// A job the plugin queued, or a schedule of its manifest: background work, paid for by
+    /// the system's partition so it never holds up a visitor.
+    pub(crate) async fn job(&self, name: &str, payload: &Value) -> Result<()> {
+        let kind = CallKind {
+            lane: Lane::Background,
+            class: PrincipalClass::System,
+            decision: false,
+            nested: false,
+        };
+        let compiled = self.code()?;
+        self.admitted(kind, None, |mut context| {
+            context.origin.job = true;
+            self.runtime.call_job(compiled, context, name, payload)
         })
         .await
     }
@@ -830,5 +1085,40 @@ mod tests {
         host.kv_delete(&plugin, "k").await.expect("deletes");
         assert_eq!(guard.decisions.generation(), generation + 2);
         assert_eq!(inner.kv_get(&plugin, "k").await.expect("reads"), None);
+
+        // The plugin's records are such a store too.
+        let records = host.services().records;
+        let collection: Collection =
+            serde_json::from_value(json!({ "indexes": { "n": "integer" } })).expect("declaration");
+        let generation = guard.decisions.generation();
+        records
+            .put(&plugin, "c", &collection, "1", json!({"n": 1}), None)
+            .await
+            .expect("writes");
+        assert_eq!(guard.decisions.generation(), generation + 1);
+        records.get(&plugin, "c", "1").await.expect("reads");
+        records
+            .query(&plugin, "c", &collection, Query::default())
+            .await
+            .expect("reads");
+        records
+            .aggregate(&plugin, "c", &collection, Aggregate::count())
+            .await
+            .expect("reads");
+        assert_eq!(
+            guard.decisions.generation(),
+            generation + 1,
+            "reads forget nothing"
+        );
+        let more = Increment::new("n", 1);
+        records
+            .increment(&plugin, "c", &collection, "1", more)
+            .await
+            .expect("writes");
+        records
+            .delete(&plugin, "c", "1", None)
+            .await
+            .expect("deletes");
+        assert_eq!(guard.decisions.generation(), generation + 3);
     }
 }

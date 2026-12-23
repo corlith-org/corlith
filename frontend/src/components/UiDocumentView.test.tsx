@@ -9,10 +9,19 @@ import { FORM_ERROR_FIELD, MAX_DEPTH, UiDocumentView } from "./UiDocumentView";
 /** Build a document from possibly hostile nodes (bypassing the static type on purpose). */
 const doc = (body: unknown[]): UiDocument => ({ version: 1, title: "T", body } as unknown as UiDocument);
 
+describe("UiDocumentView with a password", () => {
+  it("shows no form", () => {
+    const body = [{ type: "form", action: "x", submit_label: "Go", fields: [{ name: "a", label: "A", input: { kind: "password" } }] }];
+    renderWithPage(<UiDocumentView pluginId="hello" document={doc(body)} />);
+    expect(screen.queryByRole("button", { name: "Go" })).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Form blocked");
+  });
+});
+
 describe("UiDocumentView with the reference plugin's documents", () => {
   it("renders the hello page and posts its form to the plugin route", async () => {
     const visits = spyVisits();
-    renderWithPage(<UiDocumentView pluginId="hello" document={HELLO_PAGE} />);
+    renderWithPage(<UiDocumentView pluginId="hello" document={HELLO_PAGE} admin />);
     expect(screen.getByRole("heading", { level: 2, name: "Hello, world!" })).toBeInTheDocument();
     expect(screen.getByText("Visits").nextSibling).toHaveTextContent("3");
     const input = screen.getByRole("textbox", { name: "Who should we greet?" });
@@ -87,7 +96,7 @@ describe("UiDocumentView", () => {
     expect(screen.getByText("Plain").closest(".notice")).toHaveClass("notice--info");
   });
 
-  it("follows only links inside the plugin's mount", () => {
+  it("follows only links of this site or, over https, to another", () => {
     render(
       <UiDocumentView
         pluginId="hello"
@@ -97,13 +106,20 @@ describe("UiDocumentView", () => {
           { type: "link", text: "Evil", href: "javascript:alert(1)" },
           { type: "link", text: "Away", href: "https://evil.example/" },
           { type: "link", text: "Sideways", href: "../../admin" },
-          { type: "link", text: "Other", href: "/plugins/other/" },
+          { type: "link", text: "Other", href: "/events/1" },
+          { type: "link", text: "Plain", href: "http://plain.example/" },
+          { type: "link", text: "Scheme-relative", href: "//evil.example/" },
+          { type: "link", text: "Backslash", href: "/\\\\evil.example" },
         ])}
       />,
     );
     expect(screen.getByRole("link", { name: "Relative" })).toHaveAttribute("href", "/plugins/hello/items/42?page=2");
     expect(screen.getByRole("link", { name: "Absolute" })).toHaveAttribute("href", "/plugins/hello/report");
-    expect(screen.getAllByRole("link")).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "Other" })).toHaveAttribute("href", "/events/1");
+    const away = screen.getByRole("link", { name: "Away" });
+    expect(away).toHaveAttribute("href", "https://evil.example/");
+    expect(away).toHaveAttribute("rel", "noopener noreferrer nofollow");
+    expect(screen.getAllByRole("link")).toHaveLength(4);
     expect(screen.getByText("Evil")).toBeInTheDocument();
   });
 
@@ -144,6 +160,7 @@ describe("UiDocumentView", () => {
             ],
           },
         ])}
+        admin
       />,
       { errors: { greeting: "Too friendly." } },
     );
@@ -174,9 +191,9 @@ describe("UiDocumentView", () => {
     expect(sent.data).toMatchObject({
       greeting: "Hi",
       notes: "N",
-      count: 5,
-      bad_number: null,
-      enabled: false,
+      count: "5",
+      bad_number: "",
+      enabled: "false",
       colour: "red",
       size: "s",
       email: "",
@@ -187,7 +204,7 @@ describe("UiDocumentView", () => {
 
   it("submits GET forms and defaults the label", async () => {
     const visits = spyVisits();
-    renderWithPage(<UiDocumentView pluginId="hello" document={doc([{ type: "form", action: "?", method: "GET", fields: "nope" }])} />);
+    renderWithPage(<UiDocumentView pluginId="hello" document={doc([{ type: "form", action: "?", method: "GET", fields: "nope" }])} admin />);
     await userEvent.click(screen.getByRole("button", { name: "Submit" }));
     expect(visit(visits)).toMatchObject({ url: "/plugins/hello/?", method: "get" });
   });
@@ -262,4 +279,11 @@ describe("UiDocumentView refuses forms asking for secrets", () => {
       expect(screen.queryByRole("button", { name: "Go" })).not.toBeInTheDocument();
     });
   }
+
+  it("draws a quiet form's button plain", () => {
+    const body = [true, false].map((quiet) => ({ type: "form", action: "x", submit_label: quiet ? "Take back" : "Approve", quiet, fields: [] }));
+    renderWithPage(<UiDocumentView pluginId="hello" document={doc(body)} admin />);
+    expect(screen.getByRole("button", { name: "Take back" }).className).not.toContain("primary");
+    expect(screen.getByRole("button", { name: "Approve" }).className).toContain("primary");
+  });
 });

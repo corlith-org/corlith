@@ -10,7 +10,7 @@ use corlith_core::Error;
 use super::middleware::SsrOptIn;
 use super::{InertiaConfig, PageOptions, Props, is_inertia, render, snapshot};
 use crate::error::HttpError;
-use crate::headers::X_INERTIA_LOCATION;
+use crate::headers::{X_INERTIA_LOCATION, is_refresh};
 use crate::session::{self, Session};
 
 /// Marker inserted by the middleware so the extractor can find the configuration.
@@ -141,6 +141,7 @@ impl Inertia {
         // After the page is made: making it can end the session (an account since blocked),
         // and the form needs the token of the one that follows.
         if !self.options.without_forms
+            && !is_refresh(&self.parts.method, &self.parts.headers)
             && let Some(session) = self.session()
         {
             crate::csrf::ensure(session).await?;

@@ -1,51 +1,44 @@
 import type { Translate } from "../hooks/useMessages";
-
-const FORMATS = new Map<string, Intl.DateTimeFormat>();
-
-/** A date formatter for `locale` (the browser's when `undefined`) and `options`, kept for reuse. */
-function dateFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${locale ?? ""}|${JSON.stringify(options)}`;
-  let format = FORMATS.get(key);
-  if (format === undefined) {
-    format = new Intl.DateTimeFormat(locale, options);
-    FORMATS.set(key, format);
-  }
-  return format;
-}
+import { writeDate } from "./written";
 
 function formatWith(iso: string, locale: string | undefined, options: Intl.DateTimeFormatOptions): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : dateFormat(locale, options).format(date);
+  return Number.isNaN(date.getTime()) ? iso : writeDate(date, locale, options);
+}
+
+export const UTC = "UTC";
+
+const known = new Map<string, boolean>();
+
+/** `zone` where this browser knows it, else UTC. */
+export function knownZone(zone: string): string {
+  let is = known.get(zone);
+  if (is === undefined) {
+    try {
+      writeDate(new Date(0), "en", { timeZone: zone });
+      is = true;
+    } catch {
+      is = false;
+    }
+    known.set(zone, is);
+  }
+  return is ? zone : UTC;
 }
 
 /**
- * A human-readable local date and time for an RFC 3339 timestamp (the input if unparsable), in
- * `locale` (the page's language; the browser's when omitted) and the browser's time zone.
+ * A human-readable date and time for an RFC 3339 timestamp (the input if unparsable) on the clock
+ * of `zone` (UTC is said beside it), or on the reader's own when that is `undefined`. `locale` is
+ * the page's language (the browser's when omitted). On a page, `zone` is what `useClock` returns.
  */
-export function formatDateTime(iso: string, locale?: string): string {
-  return formatWith(iso, locale, { dateStyle: "medium", timeStyle: "short" });
+export function formatDateTime(iso: string, locale?: string, zone?: string): string {
+  const timeZone = zone === undefined ? undefined : knownZone(zone);
+  const shown = formatWith(iso, locale, { dateStyle: "medium", timeStyle: "short", timeZone });
+  return timeZone === UTC && shown !== iso ? `${shown} UTC` : shown;
 }
 
-/**
- * The same timestamp in UTC: what a server-rendered page shows until the browser takes over
- * (the server cannot know the visitor's time zone, and hydration needs identical markup on
- * both sides), in `locale` (the page's language; English when omitted).
- */
-export function formatDateTimeUtc(iso: string, locale = "en"): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? iso
-    : `${dateFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(date)} UTC`;
-}
-
-/** A human-readable local date for an RFC 3339 timestamp (the input if unparsable). */
-export function formatDate(iso: string, locale?: string): string {
-  return formatWith(iso, locale, { dateStyle: "medium" });
-}
-
-/** The date in UTC (server-rendered markup; see {@link formatDateTimeUtc}). */
-export function formatDateUtc(iso: string, locale = "en"): string {
-  return formatWith(iso, locale, { dateStyle: "medium", timeZone: "UTC" });
+/** The date alone, on the same clock as {@link formatDateTime}. */
+export function formatDate(iso: string, locale?: string, zone?: string): string {
+  return formatWith(iso, locale, { dateStyle: "medium", timeZone: zone === undefined ? undefined : knownZone(zone) });
 }
 
 const RELATIVE = new Map<string, Intl.RelativeTimeFormat>();
@@ -79,6 +72,12 @@ export function formatRelative(iso: string, now: Date = new Date(), locale?: str
   return iso;
 }
 
+/** Whether `iso` is less than a minute before `now`; clocks may differ by some seconds. */
+export function isJustNow(iso: string, now: Date = new Date()): boolean {
+  const seconds = (now.getTime() - new Date(iso).getTime()) / 1000;
+  return seconds > -5 && seconds < 60;
+}
+
 /** `menu_link` → `Menu link`. */
 export function humanize(key: string): string {
   const words = key.replace(/[_-]+/g, " ").trim();
@@ -98,23 +97,49 @@ export function toKey(label: string): string {
 /** Pattern for keys (lowercase letter first, then letters, digits, underscores). */
 export const KEY_PATTERN = "[a-z][a-z0-9_]{0,63}";
 
-const pad = (value: number): string => String(value).padStart(2, "0");
-
-/** RFC 3339 → the local `YYYY-MM-DDTHH:mm` a `datetime-local` input expects ("" if invalid). */
-export function toLocalInput(iso: string): string {
-  const date = new Date(iso);
-  if (iso === "" || Number.isNaN(date.getTime())) {
-    return "";
+/** What the clock of `zone` (the reader's own when `undefined`) shows at `date`, as if it were UTC. */
+function wallClock(date: Date, zone: string | undefined): number {
+  if (zone === undefined) {
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes());
   }
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`;
+  const shown = writeDate(date, "en-US", {
+    timeZone: knownZone(zone),
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const [month = NaN, day = NaN, year = NaN, hour = NaN, minute = NaN] = (shown.match(/\d+/g) ?? []).map(Number);
+  return Date.UTC(year, month - 1, day, hour, minute);
 }
 
-/** A `datetime-local` value → RFC 3339 in UTC ("" when empty or invalid). */
-export function fromLocalInput(local: string): string {
-  const date = new Date(local);
-  return local === "" || Number.isNaN(date.getTime()) ? "" : date.toISOString();
+/** RFC 3339 → the `YYYY-MM-DDTHH:mm` a `datetime-local` input expects, on the clock of `zone` ("" if invalid). */
+export function toLocalInput(iso: string, zone?: string): string {
+  const date = new Date(iso);
+  return iso === "" || Number.isNaN(date.getTime()) ? "" : new Date(wallClock(date, zone)).toISOString().slice(0, 16);
+}
+
+/**
+ * A `datetime-local` value on the clock of `zone` (the reader's own when `undefined`) → RFC 3339
+ * in UTC ("" when empty or invalid). A time that a clock change repeats is the earlier one; one
+ * that it skips is an hour later.
+ */
+export function fromLocalInput(local: string, zone?: string): string {
+  const wall = Date.parse(`${local}Z`);
+  if (local === "" || Number.isNaN(wall)) {
+    return "";
+  }
+  if (zone === undefined) {
+    return new Date(local).toISOString();
+  }
+  const offsetAt = (time: number): number => wallClock(new Date(time), zone) - Math.floor(time / 60_000) * 60_000;
+  // The offsets in force a day before and a day after: one of them is that of the time meant.
+  const before = wall - offsetAt(wall - 86_400_000);
+  const after = wall - offsetAt(wall + 86_400_000);
+  const found = [before, after].filter((time) => time + offsetAt(time) === wall);
+  return new Date(found.length === 0 ? before : Math.min(...found)).toISOString();
 }
 
 /** `8 MB`, `512 KB`, `100 bytes` (powers of 1024, as browsers report file sizes), in the page's language (`t`). */

@@ -4,6 +4,10 @@
 ## Dashboard.
 admin-dashboard-title = Dashboard
 admin-dashboard-warning = Configuration warning
+admin-dashboard-zone-title = Your site has no time zone yet
+admin-dashboard-zone = Times are shown in each reader's own.
+admin-dashboard-zone-use = Use { $zone }
+admin-dashboard-zone-choose = Choose another
 admin-dashboard-glance = At a glance
 admin-dashboard-content = Content items
 admin-dashboard-users = Users
@@ -149,6 +153,20 @@ admin-mail-allow = Allow again
 admin-mail-allow-label = Allow mail to { $address } again
 admin-mail-allow-title = Send mail to { $address } again?
 admin-mail-allow-message = Mail to this address is no longer skipped.
+admin-mail-senders = Other senders
+admin-mail-senders-description = Addresses that packages may send mail from, beside the one above. An address counts once whoever reads its mail has opened the link sent there and pressed its button.
+admin-mail-senders-records-title = The domain has to allow it
+admin-mail-senders-records = The mail records of the address's domain (SPF and DKIM) must allow this site's mail server to send for it. Corlith cannot check it, nor whether a message arrives: without them, messages may be refused or taken for spam, and nobody is told.
+admin-mail-senders-none = Packages send from the site's own address only.
+admin-mail-sender-add = Add a sender
+admin-mail-sender-new = New sender address
+admin-mail-sender-ask = Send the link
+admin-mail-sender-confirmed = Confirmed
+admin-mail-sender-waiting = Waiting: the link in the message works for three days
+admin-mail-sender-remove = Remove
+admin-mail-sender-remove-label = Remove { $address }
+admin-mail-sender-remove-title = Stop sending from { $address }?
+admin-mail-sender-remove-message = Packages can no longer send from this address. Messages already waiting are still sent.
 
 ## Events.
 admin-events-severity-info = info
@@ -238,3 +256,41 @@ admin-languages-resolution = How a visitor's language is chosen
 admin-languages-resolution-description = The address prefix always decides first.
 admin-languages-by-host = By host name
 admin-languages-by-browser = By the browser's preferred languages
+admin-jobs-package = Plugin: { $package }
+
+## What packages draw or fill in the administration.
+admin-parts-from = From the package { $name }
+admin-parts-failed = The package gave no usable answer.
+admin-parts-cards-failed = These packages have a card here but gave no usable answer:
+admin-parts-panels = Panels of packages
+admin-parts-proposals = Proposed values
+admin-parts-take = Use this
+admin-parts-take-aria = Use this: { $label }
+admin-parts-choose-column = Choose
+admin-parts-choose = Choose “{ $title }”
+admin-parts-chosen = { $count ->
+    [one] { $count } item chosen
+   *[other] { $count } items chosen
+}
+admin-parts-colour-none = No colour chosen
+admin-parts-colour-clear = Use no colour
+admin-parts-account-none = No account chosen
+admin-parts-account-search = Search by user name or email
+admin-parts-account-clear = Choose nobody
+admin-parts-format = Format of its own text
+admin-parts-format-aria = Text format of { $name }
+admin-parts-format-help = What the package writes in its own name is kept in this format, whatever it asks for.
+admin-parts-format-default = The default (Basic)
+admin-parts-format-password-help = Your password, to confirm the change.
+admin-parts-format-save = Save the format
+admin-parts-connections = Accounts at other services
+admin-parts-connections-aria = Accounts at other services of { $name }
+admin-parts-connection-none = Nobody signed in there yet.
+admin-parts-connection-connected = Signed in. The package uses the access without seeing it.
+admin-parts-connection-ended = The service took the access back. Sign in again.
+admin-parts-connection-hosts = The access is sent only to: { $hosts }
+admin-parts-connection-answers = Redirect address to register with the service:
+admin-parts-connection-connect = Sign in there
+admin-parts-connection-end = End the access
+admin-parts-connection-end-message = The site forgets the access, and the package has none until somebody signs in again.
+admin-parts-connection-failed = Signing in at the service failed. Start it again.

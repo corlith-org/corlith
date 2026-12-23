@@ -239,6 +239,10 @@ pub enum ShownPart {
         header: bool,
         rows: Vec<Vec<Vec<Run>>>,
     },
+    /// A plugin's piece: what it shows is in the page's layout (`parts`), under this key.
+    Piece {
+        key: String,
+    },
 }
 
 impl ShownPart {

@@ -32,7 +32,7 @@ fn spy(id: &str, version: &str, capabilities: &[&str], hooks: &[&str]) -> String
         .collect::<Vec<_>>()
         .join(", ");
     let mut text = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.2\"\n\
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi_version = \"0.3\"\n\
          capabilities = [{list}]\n"
     );
     for hook in hooks {
@@ -81,6 +81,7 @@ async fn open(
             limits: Some(test_limits()),
             hook_policy: Some(access_policy()),
             clock: None,
+            ..ManagerOptions::default()
         },
         TrustAnchors {
             ledger_head: head.cloned(),
@@ -565,4 +566,108 @@ on_both_runtimes! {
         manager.approve(&id("u"), &candidate.version, caps(&WRITE), &candidate.consent_sha256).await.expect("approves");
         assert!(manager.structure_notes(&id("u")).await.expect("notes").is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Release review of the page Plugins, LK1: a ledger key exchanged for another.
+// ---------------------------------------------------------------------------------------
+
+/// Somebody who can write to the database plants a publisher; the operator rejects the entry when
+/// the first key is adopted. Later the key is exchanged (its file is lost, say) and the start
+/// adopts the new one without asking, as the exported head fits. What was rejected stays so.
+#[tokio::test]
+async fn lk1_an_exchanged_key_does_not_trust_what_was_rejected() {
+    let mut fixture = Fixture::new();
+    let (head, forged) = pending_adoption(&mut fixture).await;
+    let decision = AdoptionDecision {
+        accept: Vec::new(),
+        reject: vec![forged],
+    };
+    let store = store(&fixture);
+    corlith_plugin::adopt_ledger_key_decided(&store, &ledger_key(), Some(&head), &decision)
+        .await
+        .expect("adopted");
+    fixture.restart();
+    let manager = open(&fixture, Some(ledger_key()), None)
+        .await
+        .expect("opens");
+    let head = manager.ledger_head().await.expect("head").expect("kept");
+    drop(manager);
+
+    let other = LedgerKey::new([9u8; 32]).expect("key");
+    // What the kernel does at the start; to refuse it, and so ask, is as good.
+    if corlith_plugin::adopt_ledger_key(&store, &other, Some(&head))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    fixture.restart();
+    let manager = open(&fixture, Some(other), None).await.expect("opens");
+    let planted = package(
+        &spy("t", "1.1.0", &WRITE, &[RESTRICT, ACCESS]),
+        wasm("hostile"),
+        Some(&fixture.other),
+    );
+    let upgrade = manager
+        .install(&planted, &fixture.policy())
+        .await
+        .expect("installs or waits");
+    assert!(
+        upgrade.staged,
+        "an upgrade by the planted publisher runs at once: {upgrade:?}"
+    );
+}
+
+/// The operator is asked about every entry when the key is exchanged, and cannot accept by
+/// mistake what was rejected under the first key.
+#[tokio::test]
+async fn an_exchanged_key_asks_about_every_entry_and_keeps_rejections() {
+    let mut fixture = Fixture::new();
+    let (head, forged) = pending_adoption(&mut fixture).await;
+    let decision = AdoptionDecision {
+        accept: Vec::new(),
+        reject: vec![forged.clone()],
+    };
+    let store = store(&fixture);
+    corlith_plugin::adopt_ledger_key_decided(&store, &ledger_key(), Some(&head), &decision)
+        .await
+        .expect("adopted");
+    fixture.restart();
+    let manager = open(&fixture, Some(ledger_key()), None)
+        .await
+        .expect("opens");
+    let head = manager.ledger_head().await.expect("head").expect("kept");
+    drop(manager);
+
+    let other = LedgerKey::new([9u8; 32]).expect("key");
+    let surplus = corlith_plugin::ledger_adoption_surplus(&store, Some(&head))
+        .await
+        .expect("lists");
+    assert_eq!(
+        surplus.len() as u64,
+        head.entries,
+        "every entry is asked about"
+    );
+    let all = || surplus.iter().map(|entry| entry.entry_sha256.clone());
+    let every = AdoptionDecision {
+        accept: all().collect(),
+        reject: Vec::new(),
+    };
+    let refused =
+        corlith_plugin::adopt_ledger_key_decided(&store, &other, Some(&head), &every).await;
+    let error = refused.expect_err("one was rejected").to_string();
+    assert!(error.contains("stays rejected"), "{error}");
+    let decided = AdoptionDecision {
+        accept: all().filter(|hash| *hash != forged).collect(),
+        reject: vec![forged.clone()],
+    };
+    let adopted = corlith_plugin::adopt_ledger_key_decided(&store, &other, Some(&head), &decided)
+        .await
+        .expect("decided");
+    assert_eq!(adopted.rejected, [forged]);
+    fixture.restart();
+    let manager = open(&fixture, Some(other), None).await.expect("opens");
+    assert!(!manager.ledger_adoption_pending());
+    assert_eq!(manager.ledger_problem(), None);
 }

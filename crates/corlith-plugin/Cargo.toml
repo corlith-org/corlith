@@ -21,6 +21,10 @@ corlith-i18n.workspace = true
 # Only the declarative `[theme]` section of a theme package's manifest (pure, no I/O).
 corlith-theme.workspace = true
 async-trait.workspace = true
+# Emblems inside a catalogue.
+base64.workspace = true
+# Only to check the cron expressions of `[[schedules]]`.
+croner.workspace = true
 ed25519-dalek.workspace = true
 flate2.workspace = true
 hex.workspace = true
@@ -63,3 +67,6 @@ proptest.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
+# Components of each interface version without a guest toolchain (tests/worlds.rs).
+wit-component.workspace = true
+wit-parser.workspace = true

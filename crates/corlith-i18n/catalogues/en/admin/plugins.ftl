@@ -2,12 +2,31 @@
 ### the documents plugins supply (a plugin's own text is shown as given, never translated here).
 
 admin-plugins-title = Plugins
-admin-plugins-description = Sandboxed extensions. A plugin reaches site data only through the capabilities you grant, receives only the hooks its grant covers, and serves pages only under { $path } to holders of its permissions.
+admin-plugins-description = Plugins add to your site what it cannot do by itself, and each may do only what you allow it.
 admin-plugins-empty = No plugins are installed.
+admin-plugins-all = All plugins
+admin-plugins-version = Version { $version }
+admin-plugins-open-short = Open
+admin-plugins-details = Details
+admin-plugins-details-aria = Details of { $name }
+admin-plugins-search = Find a plugin
+admin-plugins-found = { $count ->
+    [0] No plugin fits
+    [one] { $count } plugin
+   *[other] { $count } plugins
+}
+admin-plugins-waiting = Waiting for you
+admin-plugins-installed-list = Installed
+admin-plugins-need-held = Held: { $why }
+admin-plugins-need-review = It changed what it asks for, and stays off until you review it.
+admin-plugins-need-update = Update { $version } waits for your review.
+admin-plugins-need-setting = It needs “{ $title }” in its settings.
+admin-plugins-need-suspended = It failed repeatedly and is paused for a while.
+admin-plugins-need-not-running = It is enabled but could not be started. The site log has the reason.
 admin-plugins-failed = That did not work
 
 ## The upload form.
-admin-plugins-install-heading = Install a plugin
+admin-plugins-install-heading = Install a plugin from a file
 admin-plugins-package-label = Plugin package
 admin-plugins-package-help = A .tar.gz package containing plugin.toml, plugin.wasm and its signature, at most { $limit }.
 admin-plugins-upload = Upload
@@ -16,10 +35,11 @@ admin-plugins-upload = Upload
 admin-plugins-ledger-pending-title = The publisher ledger key waits for your decision
 admin-plugins-ledger-pending-1 = The ledger has entries beyond the head last exported outside the database, so the new
 admin-plugins-ledger-pending-2 = was not adopted and the plugins that depend on the ledger are held. An operator reviews those entries and decides on each with
-admin-plugins-ledger-open-title = The publisher ledger is not authenticated
-admin-plugins-ledger-open-1 = Nothing outside the database vouches for the record of which publisher keys are trusted for which plugins, so whoever can write to the database can inject a pin or an exemption. Set
-admin-plugins-ledger-open-2 = in the settings (
-admin-plugins-ledger-open-3 = makes one). If it is set and this still shows, the ledger was tampered with: affected plugins are held until an administrator reviews them.
+admin-plugins-ledger-problem-title = The record of trusted publishers cannot be trusted
+admin-plugins-ledger-problem-body = Somebody may have changed it in the database, so plugins that depend on it are held. Find out who could write to the database, and restore the database and the key from a backup if you can.
+admin-plugins-ledger-open-title = Protect the record of trusted publishers
+admin-plugins-ledger-open-why = The site remembers which publisher it trusts for each plugin; today, somebody who can write to its database could change that without being noticed.
+admin-plugins-ledger-open-do = To prevent it, run “{ $command }” on the server and put what it prints into the settings as “{ $setting }”.
 admin-plugins-unsigned-title = Unsigned packages are allowed
 admin-plugins-unsigned-body = This site accepts unsigned and untrusted plugin packages. Use this only for development.
 
@@ -75,6 +95,16 @@ admin-plugins-not-running-title = Not running
 admin-plugins-not-running-body = This plugin is enabled but could not be started on this server. The site log has the reason.
 admin-plugins-deprecated = Deprecated
 admin-plugins-capabilities = Capabilities
+admin-plugins-capabilities-fold = { $count ->
+    [one] May do { $count } thing{ $sensitive ->
+        [0] {""}
+       *[other] , which is sensitive
+    }
+   *[other] May do { $count } things, { $sensitive ->
+        [0] none
+       *[other] { $sensitive }
+    } of them sensitive
+}
 admin-plugins-granted = (granted)
 admin-plugins-not-granted = (not granted)
 admin-plugins-requires = Requires
@@ -82,7 +112,13 @@ admin-plugins-storage = Stored data: { NUMBER($keys, useGrouping: "false") } of 
 admin-plugins-required-by = Required by enabled plugins:
 admin-plugins-pages-aria = { $name } pages
 admin-plugins-locked = Only administrators can disable, uninstall or change the settings of a plugin that restricts access.
+admin-plugins-open = Open { $label }
+admin-plugins-started-title = { $name } is running
+admin-plugins-started-page = Go on with “Open { $label }”: that is where you set it up and use it.
+admin-plugins-started-settings = It has no page of its own. What you can set stands below.
+admin-plugins-started-nothing = It has no page of its own and nothing to set: it works from now on.
 admin-plugins-disable = Disable
+admin-plugins-enable-aria = Enable { $name }
 admin-plugins-enable = Enable
 admin-plugins-review-enable = Review and enable
 admin-plugins-uninstall = Uninstall
@@ -123,14 +159,14 @@ admin-plugins-removed-title = This change removes security restrictions
 admin-plugins-removed-label = This change removes these restrictions:
 admin-plugins-removed-note = The plugin that enforced them will no longer apply them once this goes ahead.
 admin-plugins-review-hooks = Hooks
-admin-plugins-review-hooks-heading = Hooks it receives
 admin-plugins-review-read-only = (read only)
 admin-plugins-review-refused = Refused: { $problem }
 admin-plugins-review-pages = Pages
-admin-plugins-review-pages-heading = Pages it serves
 admin-plugins-review-holders = for holders of
+admin-plugins-review-anyone = for anyone
+admin-plugins-review-webhook = for other services (a webhook)
+admin-plugins-review-declarations = What it keeps, runs and offers
 admin-plugins-review-permissions = Permissions
-admin-plugins-review-permissions-heading = Permissions it declares
 admin-plugins-review-restricted = (restricted)
 admin-plugins-review-settings = Required settings
 admin-plugins-review-setting-set = (set)
@@ -151,7 +187,54 @@ admin-plugins-acknowledge-legend = Restrictions this change removes:
 admin-plugins-acknowledge-help = Tick each one to acknowledge it. All are required.
 admin-plugins-no-capabilities = This plugin requests no capabilities: it can only respond to the hooks and routes it declares.
 admin-plugins-asks-legend = This plugin asks to:
-admin-plugins-asks-help = Tick each capability to grant it. All are required to enable the plugin.
+admin-plugins-asks-help = Tick each box to allow it. All are needed to enable the plugin.
+admin-plugins-consent-subject = Version { $version } · by { $author } ·
+admin-plugins-weight-data = The site's content, and people
+admin-plugins-weight-reach = Outside the site, and in its name
+admin-plugins-weight-own = Its own work
+admin-plugins-own-work = { $count ->
+    [one] Allow this, which works only with what is the plugin's own
+   *[other] Allow these { $count }, which work only with what is the plugin's own
+}
+admin-plugins-missing = To go on, { $what }.
+admin-plugins-missing-and = and
+admin-plugins-missing-ticks = { $count ->
+    [one] tick the box that is left
+   *[other] tick the { $count } boxes that are left
+}
+admin-plugins-missing-password = enter your password
+admin-plugins-review-notable = Know this too
+admin-plugins-review-needs-setting = It does not start until “{ $title }” is filled in, in its settings.
+admin-plugins-review-all = Everything it declares
+admin-plugins-review-all-help = Folded, because the boxes and notes above already say what it may reach. Your consent covers all of it, and a later version that declares more waits for your review.
+admin-plugins-review-pages-open = { $open ->
+    [one] { $open } address open to everyone, under { $places }; { $inside } more only for people with a permission
+   *[other] { $open } addresses open to everyone, under { $places }; { $inside } more only for people with a permission
+}
+admin-plugins-review-pages-inside = { $inside ->
+    [one] { $inside } address, only for people with a permission; none is open to everyone
+   *[other] { $inside } addresses, only for people with a permission; none is open to everyone
+}
+admin-plugins-review-keeps = { $kinds ->
+    [one] Keeps { $kinds } kind of records of its own, { $personal } that may be about people; and what it runs and offers
+   *[other] Keeps { $kinds } kinds of records of its own, { $personal } that may be about people; and what it runs and offers
+}
+admin-plugins-review-keeps-nothing = { $count ->
+    [one] Keeps no records; { $count } note on what it runs and offers
+   *[other] Keeps no records; { $count } notes on what it runs and offers
+}
+admin-plugins-review-hooks-sum = { $count ->
+    [one] Is told of { $count } kind of event; if it can change the site by that, it says so above
+   *[other] Is told of { $count } kinds of events; where it can change the site by that, it says so above
+}
+admin-plugins-review-permissions-sum = { $count ->
+    [one] Brings { $count } permission, which only administrators have until you give it to a role
+   *[other] Brings { $count } permissions, which only administrators have until you give them to a role
+}
+admin-plugins-review-settings-sum = { $count ->
+    [one] Needs { $count } setting; if it is still empty, it is named above
+   *[other] Needs { $count } settings; those still empty are named above
+}
 admin-plugins-sensitive = Sensitive
 admin-plugins-consent-password-help = Granting capabilities gives this plugin authority on the site; confirm it is you.
 
@@ -173,6 +256,11 @@ admin-plugins-recover-password-help = Recovering a version changes what runs on 
 ## Publisher keys.
 admin-plugins-keys-heading = Publisher keys
 admin-plugins-keys-description = Packages signed by a trusted key install as trusted. A revoked key is refused for good: nothing it signed installs or runs.
+admin-plugins-keys-fold = { $count ->
+    [0] No key yet. For the rare case that a key must be revoked
+    [one] { $count } key. For the rare case that a key must be revoked
+   *[other] { $count } keys. For the rare case that a key must be revoked
+}
 admin-plugins-keys-empty = No publisher keys are trusted or revoked.
 admin-plugins-key-revoked = Revoked
 admin-plugins-key-trusted = Trusted
@@ -202,6 +290,11 @@ admin-plugins-settings-aria = { $name } settings
 admin-plugins-settings-locked = Only administrators can change the settings of a plugin that restricts access.
 admin-plugins-settings-password-help = This plugin restricts access; its settings can lift that, so saving them needs your password.
 admin-plugins-settings-save = Save settings
+admin-plugins-settings-fold = Settings ({ $count }): they can wait until it is enabled
+admin-plugins-settings-more = { $count ->
+    [one] { $count } more setting
+   *[other] { $count } more settings
+}
 
 ## A page a plugin supplies.
 admin-plugins-page-description = Provided by the { $name } plugin.

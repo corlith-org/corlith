@@ -40,7 +40,21 @@ function props(overrides: Partial<PlacementsIndexProps> = {}): PlacementsIndexPr
       { name: "en", label: "English" },
       { name: "fr", label: "Français" },
     ],
-    plugin_pieces: ["events"],
+    plugin_pieces: [
+      { plugin: "events", plugin_name: "Events", name: null, title: "Events", description: "", settings: {} },
+      {
+        plugin: "shop",
+        plugin_name: "Shop",
+        name: "offers",
+        title: "Offers",
+        description: "What is on offer.",
+        settings: {
+          count: { type: "integer", title: "How many", description: "", default: 3 },
+          order: { type: "choice", title: "Order", description: "", options: ["price", "name"] },
+          pictures: { type: "boolean", title: "Pictures", description: "" },
+        },
+      },
+    ],
     listings: [{ name: "news", label: "News" }],
     page_kinds: ["home", "item", "term", "listing", "error", "account"],
     limits: { max_placements: 100, max_conditions: 20, max_listing_items: 50 },
@@ -129,8 +143,8 @@ describe("Admin/Placements/Index", () => {
     fireEvent.change(feature.getByRole("spinbutton", { name: "How many terms" }), { target: { value: "5" } });
     fireEvent.change(feature.getByRole("combobox", { name: "Listing" }), { target: { value: "news" } });
     fireEvent.change(feature.getByRole("spinbutton", { name: "How many results" }), { target: { value: "3" } });
-    fireEvent.change(feature.getByRole("combobox", { name: "Plugin" }), { target: { value: "events" } });
-    fireEvent.change(feature.getByRole("textbox", { name: "The plugin's piece" }), { target: { value: "upcoming" } });
+    fireEvent.change(feature.getByRole("combobox", { name: "Piece" }), { target: { value: "events/" } });
+    fireEvent.change(feature.getByRole("textbox", { name: /Name of the piece/ }), { target: { value: "upcoming" } });
     expect(feature.getByText(/A search box that sends visitors to the search page/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save the pieces" }));
     const saved = (visit(visits).data as { placements: PlacementInput[] }).placements;
@@ -141,7 +155,7 @@ describe("Admin/Placements/Index", () => {
     expect(nth(saved, 2).piece).toEqual({ kind: "listing", listing: "news", limit: 3 });
     expect(nth(saved, 3).piece).toEqual({ kind: "content", item: "b2" });
     expect(nth(saved, 4).piece).toEqual({ kind: "terms", set: "topics", limit: 5 });
-    expect(nth(saved, 5).piece).toEqual({ kind: "plugin", plugin: "events", name: "upcoming" });
+    expect(nth(saved, 5).piece).toEqual({ kind: "plugin", plugin: "events", name: "upcoming", settings: {} });
   }, 20_000);
 
   it("reorders with the keyboard editor, moves between zones and removes", { timeout: 20_000 }, async () => {

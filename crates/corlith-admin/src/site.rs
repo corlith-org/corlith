@@ -290,6 +290,7 @@ pub async fn entity(
                     json(&public_entity_view(&ctx, &presented.entity).await?)?,
                 ),
                 ("display", json(&presented.tree)?),
+                ("byline", Value::Bool(presented.byline)),
                 ("media", Value::Object(presented.media.files)),
             ]);
             Ok((props, metadata))

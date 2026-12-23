@@ -11,10 +11,11 @@
 //! * **The [`ProducerMint`](corlith_jobs::ProducerMint) never leaves the kernel.** It is
 //!   used once, while the application is assembled, to mint one producer per module that
 //!   declared job types — granted exactly those types and their queues — and the kernel's
-//!   own; then it is dropped. Each module is handed its own producer while the application is
+//!   own; afterwards it only mints the producers of plugins
+//!   ([`JobSystem::package_producer`]). Each module is handed its own producer while the application is
 //!   assembled ([`Module::job_producer`](crate::Module::job_producer)); nothing on the shared
 //!   context looks one up by name, so no holder of the context reaches the kernel's or another
-//!   module's. Plugins and the admin get none (plugins cannot enqueue jobs yet).
+//!   module's. Plugins and the admin are handed none: the host enqueues a plugin's jobs for it.
 //! * **Modules declare** job types with handlers and recurring schedules through the
 //!   [`Registrar`](crate::Registrar); the kernel registers them when the application is
 //!   built. A handler receives the job, its [`JobContext`] (which says when to stop:
@@ -243,6 +244,34 @@ impl JobDeclarations {
         });
     }
 
+    /// Declare job type `J`, which sandboxed packages may enqueue too (through a producer of
+    /// their own: [`JobSystem::package_producer`]), with its handler.
+    pub(crate) fn package_job<J, H, Fut>(&mut self, handler: H)
+    where
+        J: Job,
+        H: Fn(J, JobContext, AppContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<(), JobError>> + Send + 'static,
+    {
+        let register = move |jobs: &Jobs, weak: WeakContext| {
+            let handler = Arc::new(handler);
+            jobs.register_package_type::<J, _>(move |job: J, context: JobContext| {
+                let handler = Arc::clone(&handler);
+                let weak = weak.clone();
+                async move {
+                    let Some(app) = weak.upgrade() else {
+                        return Err(JobError::retry("the application is shutting down"));
+                    };
+                    handler(job, context, app).await
+                }
+            })
+        };
+        self.types.push(TypeDeclaration {
+            job_type: J::TYPE,
+            grant: grant::<J>,
+            register: Box::new(register),
+        });
+    }
+
     /// Declare a schedule firing `job` (of a type this module declared) on `every`. `name`
     /// is dot-separated lower-case `snake_case`, unique within the module.
     pub fn schedule<J: Job + 'static>(&mut self, name: &str, every: Every, job: J) {
@@ -282,12 +311,15 @@ pub struct ScheduleStatus {
 pub struct JobSystem {
     jobs: Jobs,
     producers: Arc<BTreeMap<String, Producer>>,
+    /// Kept for the producers of plugins, which come and go while the site runs
+    /// ([`package_producer`](Self::package_producer)); nothing hands it out.
+    mint: Arc<ProducerMint>,
     settings: JobsSettings,
 }
 
 impl JobSystem {
     /// The system on `db`, with a producer minted for each of `declared` (granted exactly
-    /// what that module declared) and for the kernel. The mint is dropped here.
+    /// what that module declared) and for the kernel.
     pub(crate) fn build(
         settings: &JobsSettings,
         db: Db,
@@ -315,6 +347,7 @@ impl JobSystem {
         Ok(Self {
             jobs,
             producers: Arc::new(producers),
+            mint: Arc::new(mint),
             settings: settings.clone(),
         })
     }
@@ -349,6 +382,29 @@ impl JobSystem {
     /// The mail module's producer (kernel-internal: the mailer is built from it, once).
     pub(crate) fn mail_producer(&self) -> Result<Producer> {
         self.minted(crate::mail::MAIL_MODULE)
+    }
+
+    /// The producer of plugin `id`: granted the one job type of plugins, on the packages' queue,
+    /// and held to `[jobs.quotas]`. Kernel-internal: `id` is always the host's.
+    pub(crate) fn package_producer(&self, id: &corlith_core::Identifier) -> Result<Producer> {
+        let grants = Grants::new().job::<crate::plugin_mail_jobs::PluginJob>();
+        let producer = self.mint.package(id.as_str(), grants)?;
+        let quotas = &self.settings.quotas;
+        self.jobs.set_quota(
+            &producer,
+            Quota {
+                max_pending: quotas.package_max_pending,
+                // The limit is the plugin's payload's; the job adds whose it is and its name.
+                max_payload_bytes: quotas.package_max_payload_bytes.saturating_add(1024),
+                min_schedule_interval: Duration::from_secs(60),
+                max_schedules: usize::MAX,
+                max_priority: 0,
+                max_delay: Duration::from_secs(
+                    corlith_plugin::services::MAX_JOB_DELAY_SECS.saturating_add(60),
+                ),
+            },
+        );
+        Ok(producer)
     }
 
     /// The producer of `module`, if it has one: for the kernel to hand to that module only.

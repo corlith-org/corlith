@@ -162,9 +162,16 @@ fn listing_work_never_leaves_its_task() {
             "a deferred cache invalidation and the retry loop; never a render",
         ),
         (
+            "corlith-kernel/src/plugin_outside/links.rs",
+            1,
+            "asking other sites whether a link works; the items are read before, on the job's own \
+             task",
+        ),
+        (
             "corlith-kernel/src/plugins.rs",
-            3,
-            "compiling and checking packages",
+            5,
+            "compiling and checking packages, and looking whether their files are as installed; a \
+             unit test's servers that start at once",
         ),
         (
             "corlith-kernel/src/ssr.rs",
@@ -180,6 +187,26 @@ fn listing_work_never_leaves_its_task() {
             "corlith-kernel/src/governance/plugins.rs",
             2,
             "the plugin watch",
+        ),
+        (
+            "corlith-kernel/src/plugin_visitors/grants.rs",
+            1,
+            "telling a plugin that its file was handed over, after the last byte",
+        ),
+        (
+            "corlith-kernel/src/plugin_visits.rs",
+            1,
+            "handing counted visits to plugins, a moment after the page was sent",
+        ),
+        (
+            "corlith-kernel/src/plugin_personal.rs",
+            1,
+            "asking each plugin's personal hooks, all at once and each for a bounded time",
+        ),
+        (
+            "corlith-kernel/src/plugin_records.rs",
+            1,
+            "storing how a plugin declares its records, and their index, which reads no listing",
         ),
         (
             "corlith-kernel/src/paths/follow_ups.rs",

@@ -1300,8 +1300,39 @@ async fn adoptable(
     Ok(entries)
 }
 
-fn surplus_of(entries: &[LedgerEntry], anchor: Option<&LedgerHead>) -> Vec<SurplusEntry> {
+/// How many entries `anchor` vouches for when a key is adopted. It says that they are the ones
+/// this site last had, not that they were trusted: once a key was in use, some may have been
+/// rejected under it, and a key put in its place cannot tell. Then it vouches for none
+/// (release review LK1).
+fn vouched_by(entries: &[LedgerEntry], anchor: Option<&LedgerHead>) -> u64 {
     let covered = anchor.map_or(0, |anchor| anchor.entries);
+    let known = entries
+        .iter()
+        .take(usize::try_from(covered).unwrap_or(usize::MAX));
+    if known.into_iter().any(|entry| entry.mac().is_some()) {
+        0
+    } else {
+        covered
+    }
+}
+
+/// Every entry an adoption recorded in `entries` rejected, under whatever key. Nobody but an
+/// earlier decision can be meant to trust one, so it stays rejected; a forged record can only
+/// deny.
+fn rejected_before(entries: &[LedgerEntry]) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            LedgerEntry::Adopted { rejected, .. } => Some(rejected),
+            _ => None,
+        })
+        .flatten()
+        .map(|hash| hash.to_ascii_lowercase())
+        .collect()
+}
+
+fn surplus_of(entries: &[LedgerEntry], anchor: Option<&LedgerHead>) -> Vec<SurplusEntry> {
+    let covered = vouched_by(entries, anchor);
     entries
         .iter()
         .enumerate()
@@ -1332,11 +1363,13 @@ pub async fn adopt_ledger_key(
 ///
 /// The adoption authenticates exactly what the anchor covers: `anchor` is the head last
 /// exported ([`crate::PluginManager::ledger_head`]), kept outside the database. Every entry
-/// beyond it (all of them when there is no anchor) is *surplus* — possibly appended by
+/// beyond it (all of them when there is no anchor, or when an entry it covers was written under
+/// another key) is *surplus* — possibly appended by
 /// whoever can write to the database — and is listed ([`ledger_adoption_surplus`]) for an
 /// explicit decision: `decision` must name each surplus entry's hash exactly once, as
 /// accepted or rejected, or nothing is adopted (conflict, listing them). Rejected entries
-/// stay in the ledger (it is append-only) but are never replayed.
+/// stay in the ledger (it is append-only) but are never replayed; what was rejected under an
+/// earlier key cannot be accepted.
 ///
 /// Appends one authenticated [`LedgerEntry::Adopted`] checkpoint. Refused (conflict) when
 /// the chain does not verify, when the ledger already has an entry authenticated under
@@ -1387,14 +1420,20 @@ pub async fn adopt_ledger_key_decided(
             items.join("; ")
         )));
     }
+    let before = rejected_before(&entries);
+    if let Some(hash) = accept.iter().find(|hash| before.contains(*hash)) {
+        return Err(Error::conflict(format!(
+            "entry {hash} was rejected when an earlier key was adopted; it stays rejected"
+        )));
+    }
     let head = LedgerHead {
         entries: entries.len() as u64,
         digest: head_of(&entries),
     };
-    let rejected: Vec<String> = surplus
+    let rejected: Vec<String> = entries
         .iter()
-        .map(|entry| entry.entry_sha256.clone())
-        .filter(|hash| reject.contains(hash))
+        .map(entry_hash)
+        .filter(|hash| reject.contains(hash) || before.contains(hash))
         .collect();
     let accepted: Vec<String> = surplus
         .iter()

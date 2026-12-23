@@ -96,6 +96,9 @@ pub enum PieceSpec {
     Plugin {
         plugin: Identifier,
         name: Identifier,
+        /// The settings the piece declares, as filled in here.
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        settings: serde_json::Map<String, serde_json::Value>,
     },
 }
 
@@ -157,6 +160,16 @@ pub struct PageContext<'a> {
     /// The content type of the item an item page shows.
     pub subtype: Option<&'a str>,
     pub language: &'a str,
+    /// The item or term whose own page this is, once the visitor was found to see it.
+    pub shows: Option<Shows<'a>>,
+}
+
+/// An item or a term, by its type, its id and its content type or set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shows<'a> {
+    pub entity_type: &'a str,
+    pub id: &'a str,
+    pub subtype: &'a str,
 }
 
 /// Whether `pattern` is a plain path pattern: `/`, or `/`-separated segments of
@@ -378,7 +391,7 @@ pub const MAX_PLUGIN_ITEMS: usize = 20;
 pub const MAX_PLUGIN_TEXT: usize = 200;
 
 /// One item of a plugin-provided piece, as checked.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginItem {
     pub text: String,
     pub href: Option<String>,
@@ -470,6 +483,7 @@ mod tests {
             kind,
             subtype,
             language: "en",
+            shows: None,
         }
     }
 

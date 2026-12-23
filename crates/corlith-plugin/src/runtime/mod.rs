@@ -40,13 +40,15 @@ pub use self::cache::{CachedArtifact, CompileCacheStats};
 pub use self::clock::GUEST_CLOCK_RESOLUTION;
 use crate::admission::{Clock, SiteAdmission, SystemClock};
 use crate::bindings::corlith::plugin::types as wit;
-use crate::bindings::{current, v0_1};
+use crate::bindings::{current, v0_1, v0_2};
 use crate::broker::Broker;
 use crate::capability::Capability;
 use crate::compat;
+use crate::declared::Declared;
 use crate::host::Host;
 use crate::interface::InterfaceVersion;
 use crate::limits::Limits;
+use crate::scope::Origin;
 
 /// How often the epoch advances. Wasm yields to the executor at this granularity and the
 /// deadline is enforced with this precision.
@@ -56,6 +58,15 @@ const EPOCH_TICK: Duration = Duration::from_millis(5);
 pub const PROBE_HOOK: &str = "plugin.probe";
 /// Native stack available to wasm frames; recursion beyond it traps.
 const MAX_WASM_STACK: usize = 512 * 1024;
+
+/// The stack a guest and the host's own work for it run on. Saving content as a person is as
+/// deep as the save of a request, whose thread has [`MAX_WASM_STACK`] more to itself; without
+/// optimisation it is several times that. Pages never touched cost no memory.
+const ASYNC_STACK: usize = if cfg!(debug_assertions) {
+    32 * 1024 * 1024
+} else {
+    4 * 1024 * 1024
+};
 
 /// A failure raised by the host to abort a plugin call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +224,7 @@ impl ResourceLimiter for Limiter {
 #[derive(Clone)]
 enum WorldPre {
     Current(current::PluginPre<CallState>),
+    V0_2(v0_2::PluginPre<CallState>),
     V0_1(v0_1::PluginPre<CallState>),
 }
 
@@ -220,6 +232,7 @@ impl WorldPre {
     fn interface(&self) -> InterfaceVersion {
         match self {
             Self::Current(_) => InterfaceVersion::CURRENT,
+            Self::V0_2(_) => InterfaceVersion::V0_2,
             Self::V0_1(_) => InterfaceVersion::V0_1,
         }
     }
@@ -238,7 +251,30 @@ impl WorldPre {
                         .call_handle_request(&mut *store, &request)
                         .await
                         .map(|result| result.map(Reply::Request)),
+                    Call::Job { name, payload } => instance
+                        .call_handle_job(&mut *store, &name, &payload)
+                        .await
+                        .map(|result| result.map(|()| Reply::Job)),
+                    Call::Action { name, call } => instance
+                        .call_handle_action(&mut *store, &name, &call)
+                        .await
+                        .map(|result| result.map(Reply::Action)),
                 }
+            }
+            Self::V0_2(pre) => {
+                let instance = pre.instantiate_async(&mut *store).await?;
+                let result = match call {
+                    Call::Hook { hook, payload } => instance
+                        .call_handle_hook(&mut *store, &hook, &payload)
+                        .await?
+                        .map(Reply::Hook),
+                    Call::Request(request) => instance
+                        .call_handle_request(&mut *store, &compat::v0_2::request_to(request))
+                        .await?
+                        .map(|response| Reply::Request(compat::v0_2::response_from(response))),
+                    Call::Job { .. } | Call::Action { .. } => return Ok(Err(not_exported())),
+                };
+                Ok(result.map_err(compat::v0_2::error_from))
             }
             Self::V0_1(pre) => {
                 let instance = pre.instantiate_async(&mut *store).await?;
@@ -248,13 +284,22 @@ impl WorldPre {
                         .await?
                         .map(Reply::Hook),
                     Call::Request(request) => instance
-                        .call_handle_request(&mut *store, &compat::request_to_v0_1(request))
+                        .call_handle_request(&mut *store, &compat::v0_1::request_to(request))
                         .await?
-                        .map(|response| Reply::Request(compat::response_from_v0_1(response))),
+                        .map(|response| Reply::Request(compat::v0_1::response_from(response))),
+                    Call::Job { .. } | Call::Action { .. } => return Ok(Err(not_exported())),
                 };
-                Ok(result.map_err(compat::error_from_v0_1))
+                Ok(result.map_err(compat::v0_1::error_from))
             }
         }
+    }
+}
+
+/// Interface versions before 0.3 have no `handle-job` and no `handle-action`.
+fn not_exported() -> wit::PluginError {
+    wit::PluginError {
+        code: crate::broker::codes::UNAVAILABLE.to_owned(),
+        message: "the plugin's interface version has no jobs or actions".to_owned(),
     }
 }
 
@@ -295,6 +340,12 @@ pub struct CallContext {
     pub granted: Arc<BTreeSet<Capability>>,
     pub host: Arc<dyn Host>,
     pub limits: Limits,
+    /// What the plugin's manifest declares, for the imports that name it.
+    pub declared: Arc<Declared>,
+    /// Whose request it answers, and through which packages it came.
+    pub origin: Origin,
+    /// What the call is charged to; `None` for one that was not admitted (a start probe).
+    pub(crate) seat: Option<crate::admission::SharedSeat>,
 }
 
 impl std::fmt::Debug for CallContext {
@@ -310,11 +361,15 @@ impl std::fmt::Debug for CallContext {
 enum Call {
     Hook { hook: String, payload: String },
     Request(wit::Request),
+    Job { name: String, payload: String },
+    Action { name: String, call: String },
 }
 
 enum Reply {
     Hook(String),
     Request(wit::Response),
+    Job,
+    Action(String),
 }
 
 /// Compiled components by wasm digest, with the cache entry vouched for (if any) and when
@@ -375,7 +430,8 @@ impl Runtime {
             .wasm_component_model(true)
             .consume_fuel(true)
             .epoch_interruption(true)
-            .max_wasm_stack(MAX_WASM_STACK);
+            .max_wasm_stack(MAX_WASM_STACK)
+            .async_stack_size(ASYNC_STACK);
         configure(&mut config);
         let disk = match cache_dir {
             Some(dir) => {
@@ -390,6 +446,8 @@ impl Runtime {
         let mut linker = Linker::new(&engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(Error::internal)?;
         current::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut CallState| state)
+            .map_err(Error::internal)?;
+        v0_2::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut CallState| state)
             .map_err(Error::internal)?;
         v0_1::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut CallState| state)
             .map_err(Error::internal)?;
@@ -501,10 +559,13 @@ impl Runtime {
         limits: Limits,
     ) -> Result<()> {
         let context = CallContext {
+            seat: None,
             plugin: id.clone(),
             granted: Arc::new(BTreeSet::new()),
             host,
             limits,
+            declared: Arc::default(),
+            origin: Origin::default(),
         };
         match self
             .call_hook(plugin, context, PROBE_HOOK, &serde_json::json!({}))
@@ -556,16 +617,19 @@ impl Runtime {
     ) -> Result<WorldPre> {
         let world = match current::PluginPre::new(instance_pre.clone()) {
             Ok(pre) => WorldPre::Current(pre),
-            Err(current_error) => match v0_1::PluginPre::new(instance_pre) {
-                Ok(pre) => WorldPre::V0_1(pre),
-                Err(_) => {
+            Err(current_error) => {
+                if let Ok(pre) = v0_2::PluginPre::new(instance_pre.clone()) {
+                    WorldPre::V0_2(pre)
+                } else if let Ok(pre) = v0_1::PluginPre::new(instance_pre) {
+                    WorldPre::V0_1(pre)
+                } else {
                     return Err(Error::plugin(format!(
                         "component does not export a supported plugin world (supported \
                          interface versions: {}): {current_error}",
                         InterfaceVersion::supported_list()
                     )));
                 }
-            },
+            }
         };
         let interface = world.interface();
         let foreign: Vec<String> = component
@@ -616,7 +680,7 @@ impl Runtime {
         };
         match self.run(plugin, context, call).await? {
             Reply::Hook(json) => crate::broker::hook_result(&json, &limits),
-            Reply::Request(_) => Err(Error::internal("mismatched plugin reply")),
+            _ => Err(Error::internal("mismatched plugin reply")),
         }
     }
 
@@ -643,7 +707,54 @@ impl Runtime {
                 )))
             }
             Reply::Request(response) => Ok(response),
-            Reply::Hook(_) => Err(Error::internal("mismatched plugin reply")),
+            _ => Err(Error::internal("mismatched plugin reply")),
+        }
+    }
+
+    /// Invoke `handle-job`. An error means "try again later".
+    pub(crate) async fn call_job(
+        &self,
+        plugin: &CompiledPlugin,
+        context: CallContext,
+        name: &str,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
+        let payload = payload.to_string();
+        if payload.len() > context.limits.max_payload_bytes {
+            return Err(Error::plugin("payload too large: job payload"));
+        }
+        let call = Call::Job {
+            name: name.to_owned(),
+            payload,
+        };
+        match self.run(plugin, context, call).await? {
+            Reply::Job => Ok(()),
+            _ => Err(Error::internal("mismatched plugin reply")),
+        }
+    }
+
+    /// Invoke `handle-action`. The answer is bounded JSON; the broker of whoever asked holds
+    /// it to the declared shape. The callee's own `invalid`, `not_found` and `conflict` stay
+    /// what they are.
+    pub(crate) async fn call_action(
+        &self,
+        plugin: &CompiledPlugin,
+        context: CallContext,
+        name: &str,
+        call: &crate::packages::ActionCall,
+    ) -> Result<serde_json::Value> {
+        let limits = context.limits;
+        let call = serde_json::to_string(call).map_err(Error::internal)?;
+        if call.len() > limits.max_payload_bytes {
+            return Err(Error::plugin("payload too large: action payload"));
+        }
+        let call = Call::Action {
+            name: name.to_owned(),
+            call,
+        };
+        match self.run(plugin, context, call).await? {
+            Reply::Action(json) => crate::broker::hook_result(&json, &limits),
+            _ => Err(Error::internal("mismatched plugin reply")),
         }
     }
 
@@ -661,8 +772,9 @@ impl Runtime {
             .checked_add(limits.timeout)
             .or_else(|| started.checked_add(Duration::from_secs(24 * 60 * 60)))
             .unwrap_or(started);
-        let mut store = self.new_store(context, deadline)?;
         let is_request = matches!(call, Call::Request(_));
+        let is_action = matches!(call, Call::Action { .. });
+        let mut store = self.new_store(context, deadline, is_request)?;
 
         let invocation = plugin.pre.call(&mut store, call);
         let outcome = tokio::time::timeout_at(deadline.into(), invocation).await;
@@ -670,6 +782,7 @@ impl Runtime {
         let result = match outcome {
             Err(_elapsed) => Err(deadline_error(limits.timeout)),
             Ok(Err(error)) => Err(map_call_error(&error, &store, &limits)),
+            Ok(Ok(Err(guest_error))) if is_action => Err(action_error(guest_error)),
             Ok(Ok(Err(guest_error))) => Err(request_error(is_request, guest_error)),
             Ok(Ok(Ok(reply))) => Ok(reply),
         };
@@ -684,7 +797,12 @@ impl Runtime {
         result
     }
 
-    fn new_store(&self, context: CallContext, deadline: Instant) -> Result<Store<CallState>> {
+    pub(crate) fn new_store(
+        &self,
+        context: CallContext,
+        deadline: Instant,
+        is_request: bool,
+    ) -> Result<Store<CallState>> {
         let limits = context.limits;
         // Secret per call: where the coarse clocks step (see `clock`).
         let clock_key: u64 = rand::random();
@@ -696,13 +814,7 @@ impl Runtime {
             .wall_clock(clock::CoarseWall::new(clock_key.rotate_left(32)))
             .build();
         let limiter = Limiter::new(&limits);
-        let broker = Broker::new(
-            context.plugin,
-            context.granted,
-            context.host,
-            limits,
-            deadline,
-        );
+        let broker = Broker::new(context, deadline, is_request);
         let mut table = ResourceTable::new();
         table.set_max_capacity(limits.max_resources);
         let mut store = Store::new(
@@ -722,7 +834,14 @@ impl Runtime {
             if Instant::now() >= deadline {
                 Ok(UpdateDeadline::Interrupt)
             } else {
-                Ok(UpdateDeadline::Yield(1))
+                // Tokio's own yield, not `UpdateDeadline::Yield`: that one wakes the guest at
+                // once, and an executor with a ready task looks for finished I/O and timers only
+                // every 61 turns. A thread with one endless guest then served everything that
+                // waits for the database or a socket about every 0.4 s.
+                Ok(UpdateDeadline::YieldCustom(
+                    1,
+                    Box::pin(tokio::task::yield_now()),
+                ))
             }
         });
         Ok(store)
@@ -755,6 +874,18 @@ fn request_error(is_request: bool, guest_error: wit::PluginError) -> Error {
             "plugin returned an error: {}: {}",
             guest_error.code, guest_error.message
         )),
+    }
+}
+
+/// A guest's own error in answer to another package: what is wrong with the question goes
+/// back to who asked; everything else is the plugin's fault and stays in the log.
+fn action_error(guest_error: wit::PluginError) -> Error {
+    let message: String = guest_error.message.chars().take(300).collect();
+    match guest_error.code.as_str() {
+        crate::broker::codes::INVALID => Error::invalid("payload", message),
+        crate::broker::codes::NOT_FOUND => Error::not_found(message),
+        crate::broker::codes::CONFLICT => Error::conflict(message),
+        _ => request_error(false, guest_error),
     }
 }
 
@@ -822,10 +953,10 @@ mod tests {
         example_guest(name).expect("example guest")
     }
 
-    /// Call hello's `page.props` hook through `compiled`: proves the loaded code is hello's.
-    async fn hello_answers(runtime: &Runtime, compiled: &CompiledPlugin) -> bool {
-        let context = CallContext {
-            plugin: Identifier::new("hello").expect("id"),
+    fn context_for(id: &str) -> CallContext {
+        CallContext {
+            seat: None,
+            plugin: Identifier::new(id).expect("id"),
             granted: Arc::new(
                 ["log", "kv"]
                     .into_iter()
@@ -834,7 +965,14 @@ mod tests {
             ),
             host: Arc::new(MemoryHost::new()),
             limits: Limits::default(),
-        };
+            declared: Arc::default(),
+            origin: Origin::default(),
+        }
+    }
+
+    /// Call hello's `page.props` hook through `compiled`: proves the loaded code is hello's.
+    async fn hello_answers(runtime: &Runtime, compiled: &CompiledPlugin) -> bool {
+        let context = context_for("hello");
         runtime
             .call_hook(compiled, context, "page.props", &serde_json::json!({}))
             .await
@@ -995,7 +1133,8 @@ mod tests {
     fn components_must_use_one_interface_version() {
         let runtime = Runtime::new().expect("runtime");
         for (name, interface) in [
-            ("hello", InterfaceVersion::V0_2),
+            ("hello", InterfaceVersion::V0_3),
+            ("previous", InterfaceVersion::V0_2),
             ("legacy", InterfaceVersion::V0_1),
         ] {
             let compiled = runtime.compile(&wasm(name)).expect("compiles");
@@ -1073,6 +1212,74 @@ mod tests {
                 request_error(false, guest(code, "x")),
                 Error::Plugin(_)
             ));
+        }
+    }
+
+    /// Hold a single-threaded executor with `endless` guests that never wait for anything; how
+    /// long twenty timers of 1 ms took one after another meanwhile, and ten calls of another
+    /// guest.
+    async fn beside_endless_guests(endless: usize) -> (Duration, Duration) {
+        let runtime = Arc::new(Runtime::new().expect("runtime"));
+        let compiled = |name: &str| Arc::new(runtime.compile(&wasm(name)).expect("compiles"));
+        let (hostile, hello) = (compiled("hostile"), compiled("hello"));
+        let limit = Duration::from_secs(8);
+        let context = move |id: &str| {
+            let mut context = context_for(id);
+            context.limits.fuel = u64::MAX;
+            context.limits.timeout = limit;
+            context
+        };
+        let mut running = tokio::task::JoinSet::new();
+        for _ in 0..endless {
+            let (runtime, hostile) = (Arc::clone(&runtime), Arc::clone(&hostile));
+            running.spawn(async move {
+                let started = Instant::now();
+                let payload = serde_json::json!({});
+                let answer = runtime
+                    .call_hook(&hostile, context("hostile"), "hostile.loop", &payload)
+                    .await;
+                (
+                    answer.expect_err("never answers").to_string(),
+                    started.elapsed(),
+                )
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let started = Instant::now();
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let timers = started.elapsed();
+        let started = Instant::now();
+        for _ in 0..10 {
+            assert!(hello_answers(&runtime, &hello).await);
+        }
+        let calls = started.elapsed();
+        eprintln!("{endless} endless: 20 timers {timers:?}, 10 calls {calls:?}");
+        assert_eq!(running.len(), endless);
+        assert!(running.try_join_next().is_none(), "one ended early");
+        // They end by their own limit all the same.
+        while let Some(ended) = running.join_next().await {
+            let (error, took) = ended.expect("no panic");
+            assert!(error.contains("deadline exceeded"), "{error}");
+            assert!(took >= limit && took < limit * 2, "{took:?}");
+        }
+        (timers, calls)
+    }
+
+    /// Measured on a loaded machine in a debug build: one endless guest made each timer wait
+    /// 478 ms while the guest was woken at once after a tick (61 turns of the executor);
+    /// yielding through tokio, 7 ms, and 28 ms beside three endless guests: one tick each.
+    #[tokio::test(flavor = "current_thread")]
+    async fn endless_guests_leave_the_executor_to_others() {
+        for endless in [1, 3] {
+            let (timers, calls) = beside_endless_guests(endless).await;
+            eprintln!("{endless} endless: 20 timers {timers:?}, 10 calls {calls:?}");
+            assert!(
+                timers < Duration::from_secs(2),
+                "{endless}: timers {timers:?}"
+            );
+            assert!(calls < Duration::from_secs(2), "{endless}: calls {calls:?}");
         }
     }
 }

@@ -1,0 +1,47 @@
+# Test fixture, with `tickets`: two packages that call each other, so the host's way of doing it
+# is tested through real components. Never install it on a real site.
+id = "events"
+name = "Events fixture"
+version = "1.0.0"
+description = "Events whose tickets another package sells (test fixture)."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = ["records", "package:call:tickets"]
+optional_dependencies = { tickets = "^1.0" }
+
+[records.events]
+indexes = { title = "text", place = "text", seats = "integer" }
+searchable = ["title", "place"]
+
+[records.sales]
+indexes = { event = "text" }
+
+[[actions]]
+name = "describe"
+callers = ["tickets"]
+input = { event = "text" }
+output = { title = "text", seats = "integer" }
+
+[[actions]]
+name = "secret"
+callers = ["cashier"]
+output = { word = "text" }
+
+[[filters]]
+name = "price"
+input = { event = "text", cents = "integer" }
+output = { cents = "integer" }
+
+[[slots]]
+package = "tickets"
+piece = "buy"
+
+[[routes]]
+method = "POST"
+path = "call"
+permission = "plugin.events.call"
+
+[[permissions]]
+id = "plugin.events.call"
+title = "Tell the events what to do"

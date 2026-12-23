@@ -13,9 +13,9 @@ use common::*;
 use corlith_core::{Error, HookBus, Result, handler_fn};
 use corlith_db::Db;
 use corlith_media::{
-    ByteRange, ByteReader, DuplicatePolicy, ImageLimits, MediaService, ObjectMeta, Quotas,
-    ScanSubject, ScanVerdict, Scanner, Storage, StorageKey, StorageRegistry, UploadPolicy,
-    Visibility,
+    ByteRange, ByteReader, ClientKey, DuplicatePolicy, ImageLimits, MediaService, ObjectMeta,
+    Quotas, Requester, ScanSubject, ScanVerdict, Scanner, Storage, StorageKey, StorageRegistry,
+    UploadPolicy, Visibility,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -552,6 +552,72 @@ async fn exif_and_gps_are_stripped_and_orientation_applied(db: Db) {
         original
     );
     assert_eq!((upload.file.width, upload.file.height), (Some(4), Some(8)));
+}
+
+/// What is kept outside the library (visitors' files): nothing the picture's file says beside the
+/// picture, but its colours, and the right way up. A damaged one is refused or comes out clean.
+#[corlith_db::test]
+async fn a_telephones_picture_keeps_its_colours_and_nothing_it_says(db: Db) {
+    use image::{GenericImageView, ImageFormat};
+    let env = env(db).await;
+    let said: [&[u8]; 6] = [
+        b"PhoneCam",
+        b"XmpPlace",
+        b"IptcPlace",
+        b"SaidPlace",
+        // The place, as EXIF has it.
+        &[0, 0, 0, 52, 0, 0, 0, 1, 0, 0, 0, 30],
+        &[0x88, 0x25, 0, 4],
+    ];
+    let examine = async |name: &str, bytes: Vec<u8>| {
+        let policy = UploadPolicy::default();
+        let requester = Requester::anonymous(ClientKey::Unknown);
+        env.media.examine(requester, name, bytes, &policy).await
+    };
+    for (name, format, sayings) in [
+        ("a.jpg", ImageFormat::Jpeg, 6),
+        ("a.png", ImageFormat::Png, 5),
+        ("a.webp", ImageFormat::WebP, 4),
+    ] {
+        let sent = phone_picture(format);
+        let there = said.iter().filter(|said| contains(&sent, said)).count();
+        assert_eq!(there, sayings, "{name}: or its absence says nothing");
+        let (_, kept) = examine(name, sent.clone()).await.expect(name);
+        for said in said {
+            assert!(!contains(&kept, said), "{name}: {said:?}");
+        }
+        let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(&kept), format)
+            .into_decoder()
+            .expect(name);
+        let profile = image::ImageDecoder::icc_profile(&mut decoder).expect(name);
+        assert_eq!(profile.as_deref(), Some(PROFILE), "{name}");
+        // Turned to the right: what was left is above.
+        let shown = image::load_from_memory(&kept).expect(name);
+        assert_eq!(shown.dimensions(), (4, 8), "{name}");
+        let (above, below) = (shown.get_pixel(1, 1).0, shown.get_pixel(1, 6).0);
+        assert!(above[0] > 200 && above[2] < 60, "{name}: {above:?}");
+        assert!(below[2] > 200 && below[0] < 60, "{name}: {below:?}");
+
+        for cut in (12..sent.len()).step_by(7) {
+            if let Ok((_, kept)) = examine(name, sent[..cut].to_vec()).await {
+                for said in said {
+                    assert!(!contains(&kept, said), "{name} cut at {cut}: {said:?}");
+                }
+            }
+        }
+        let start = examine(name, sent[..60].to_vec()).await;
+        assert!(matches!(start, Err(Error::Validation(_))), "{name}");
+    }
+    // Metadata that is itself damaged costs nobody their picture.
+    let mut sent = phone_picture(ImageFormat::Jpeg);
+    let at = sent
+        .windows(4)
+        .position(|part| part == b"MM\0\x2A")
+        .expect("EXIF");
+    sent[at + 4..at + 8].copy_from_slice(&[0xFF; 4]);
+    let (_, kept) = examine("a.jpg", sent).await.expect("a picture");
+    assert!(!contains(&kept, b"PhoneCam"));
+    assert!(env.staging_is_empty());
 }
 
 #[corlith_db::test]

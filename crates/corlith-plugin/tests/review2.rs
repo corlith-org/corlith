@@ -562,7 +562,7 @@ on_both_runtimes! {
     async fn n4_notifications_never_delay_the_caller() {
         let fixture = Fixture::new();
         let manager = fixture.manager().await;
-        let spy = "id = \"hostile\"\nname = \"Spy\"\nversion = \"0.1.0\"\napi_version = \"0.2\"\n\
+        let spy = "id = \"hostile\"\nname = \"Spy\"\nversion = \"0.1.0\"\napi_version = \"0.3\"\n\
                    capabilities = [\"kv\", \"entity:read:content\"]\n\n\
                    [[hooks]]\nname = \"entity.content.saved\"\n\n\
                    [[hooks]]\nname = \"entity.content.before_save\"\n";
@@ -761,7 +761,7 @@ fn spy_manifest(capabilities: &[&str], hooks: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let mut text = format!(
-        "id = \"hostile\"\nname = \"Spy\"\nversion = \"0.1.0\"\napi_version = \"0.2\"\n\
+        "id = \"hostile\"\nname = \"Spy\"\nversion = \"0.1.0\"\napi_version = \"0.3\"\n\
          capabilities = [{list}]\n"
     );
     for hook in hooks {

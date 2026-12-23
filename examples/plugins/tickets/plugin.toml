@@ -1,0 +1,84 @@
+# Test fixture, with `events`: two packages that call each other, so the host's way of doing it
+# is tested through real components. Never install it on a real site.
+id = "tickets"
+name = "Tickets fixture"
+version = "1.0.0"
+description = "Sells tickets for the events of another package (test fixture)."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = ["records", "package:call:events", "page:pieces", "visitor:read"]
+optional_dependencies = { events = "^1.0" }
+
+[records.seats]
+indexes = { left = "integer" }
+not_personal = "Counts the seats left for each event."
+
+[records.tickets]
+indexes = { event = "text", number = "text" }
+unique = ["number"]
+not_personal = "Ticket numbers, without who bought them."
+
+# Takes the seats and writes the ticket, or does neither.
+[[actions]]
+name = "sell"
+callers = ["events"]
+input = { event = "text", seats = "integer", number = "text" }
+output = { left = "integer" }
+
+# What the callee hears of its caller.
+[[actions]]
+name = "who"
+callers = "any"
+input = { claim = "json" }
+output = { from = "json" }
+
+# Asks the events in turn, in a circle when they are the ones who asked.
+[[actions]]
+name = "relay"
+callers = "any"
+input = { of = "text", action = "text", payload = "json" }
+output = { answer = "json" }
+
+# Goes wrong as the payload says.
+[[actions]]
+name = "misbehave"
+callers = "any"
+input = { how = "text" }
+output = { fine = "boolean" }
+
+[[filter_handlers]]
+package = "events"
+filter = "price"
+
+[[pieces]]
+name = "buy"
+title = "Buy tickets"
+cache = "page"
+
+[pieces.settings.event]
+type = "string"
+title = "Event"
+required = true
+
+[pieces.settings.label]
+type = "string"
+title = "Button"
+default = "Buy"
+
+[[pieces]]
+name = "mine"
+title = "My tickets"
+cache = "none"
+
+[[hooks]]
+name = "tickets.piece"
+
+[[routes]]
+method = "POST"
+path = "call"
+permission = "plugin.tickets.call"
+
+[[permissions]]
+id = "plugin.tickets.call"
+title = "Tell the tickets what to do"

@@ -19,11 +19,12 @@ import {
 import { useT, type Translate } from "../hooks/useMessages";
 import { messageId } from "../lib/messages";
 import { locateNode, removeNode, updateNode } from "../lib/tree";
-import type { CompositionRules, CompositionValue, FieldDefinition, FileView, OfferedKind, Part, PartKindName, Run, UploadRules } from "../types/contract";
+import type { CompositionRules, CompositionValue, FieldDefinition, FileView, OfferedKind, Part, PartKindName, PluginPieceChoice, Run, UploadRules } from "../types/contract";
 import type { JsonValue } from "../types/json";
 import { Button } from "./Button";
 import { FileInput, asMediaValue } from "./FileInput";
 import { Checkbox, Select, TextArea, TextInput } from "./inputs";
+import { PluginPieceFields } from "./PluginPieceFields";
 import { ReferencePicker } from "./ReferencePicker";
 import { RunEditor } from "./RunEditor";
 
@@ -252,6 +253,20 @@ export function Composer({ id, label, value, onChange, rules: given, media, uplo
     const control = `${id}-${part.id}`;
     const settings = kindOf(part.kind)?.settings ?? null;
     switch (part.kind) {
+      case "piece":
+        return (
+          <div className="composer__fields">
+            <PluginPieceFields
+              id={control}
+              choices={Array.isArray(settings?.pieces) ? (settings.pieces as PluginPieceChoice[]) : []}
+              value={{ plugin: part.plugin, name: part.name, settings: part.settings ?? {} }}
+              errors={() => []}
+              onChange={(piece) => {
+                update(part.id, () => ({ ...part, ...piece }));
+              }}
+            />
+          </div>
+        );
       case "paragraph": {
         const at = locateNode(nodes, part.id);
         return (

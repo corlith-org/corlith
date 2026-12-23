@@ -38,7 +38,7 @@ use tower_sessions::{SessionManagerLayer, SessionStore};
 
 use crate::cookie::{self, CookieSpec};
 use crate::error::HttpError;
-use crate::headers::{SEC_FETCH_SITE, SESSION_COOKIE, X_XSRF_TOKEN, XSRF_COOKIE};
+use crate::headers::{SEC_FETCH_SITE, SESSION_COOKIE, X_XSRF_TOKEN, XSRF_COOKIE, is_refresh};
 use crate::session::{self, CSRF_TOKEN, Session};
 use crate::url::{BaseUrl, Origin};
 
@@ -228,6 +228,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// In a request's extensions, put there by the application itself (never read from the request):
+/// what answers it holds unsafe requests to a proof of its own, carried in the form. Such a
+/// request needs no `X-XSRF-TOKEN` when the browser says that it comes from this site; one the
+/// browser says nothing about, or something else, passes the usual check or is refused.
+///
+/// It is what lets a visitor without cookies or scripts send a form.
+#[derive(Debug, Clone, Copy)]
+pub struct HandlerChecks;
+
+/// Whether the browser states that a request comes from a page of this site: silence is not
+/// enough.
+fn from_this_site(config: &CsrfConfig, headers: &HeaderMap) -> bool {
+    let site = headers.get(SEC_FETCH_SITE).map(|value| value.as_bytes());
+    if headers.contains_key(ORIGIN) {
+        !foreign(config, headers)
+    } else {
+        site == Some(b"same-origin")
+    }
+}
+
 /// The CSRF middleware. Install with
 /// `axum::middleware::from_fn_with_state(Arc::new(config), csrf::middleware)`.
 pub async fn middleware(
@@ -243,7 +263,9 @@ pub async fn middleware(
     };
     let sent = cookie::get(request.headers(), XSRF_COOKIE);
 
-    if !is_safe(request.method()) {
+    let checked_later = request.extensions().get::<HandlerChecks>().is_some()
+        && from_this_site(&config, request.headers());
+    if !is_safe(request.method()) && !checked_later {
         match verify(&config, &session, request.headers()).await {
             Ok(true) => {}
             Ok(false) => {
@@ -258,8 +280,11 @@ pub async fn middleware(
         }
     }
 
+    let refresh = is_refresh(request.method(), request.headers());
     let response = next.run(request).await;
-    repeat(&session, sent.as_deref(), kept(&session).await);
+    if !refresh {
+        repeat(&session, sent.as_deref(), kept(&session).await);
+    }
     response
 }
 
@@ -318,6 +343,35 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"ab"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn only_the_browsers_own_word_makes_a_request_this_sites() {
+        let config = CsrfConfig {
+            base_url: BaseUrl::parse("https://example.org").expect("a base URL"),
+        };
+        let from = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, HeaderValue::from_static(value));
+            }
+            from_this_site(&config, &headers)
+        };
+        assert!(from(&[("origin", "https://example.org")]));
+        assert!(from(&[("sec-fetch-site", "same-origin")]));
+        assert!(!from(&[]), "silence is not enough");
+        assert!(!from(&[("origin", "null")]));
+        assert!(!from(&[("origin", "https://evil.example")]));
+        assert!(!from(&[("sec-fetch-site", "same-site")]));
+        assert!(!from(&[("sec-fetch-site", "none")]));
+        assert!(!from(&[
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "same-origin")
+        ]));
+        assert!(!from(&[
+            ("origin", "https://example.org"),
+            ("sec-fetch-site", "cross-site")
+        ]));
     }
 
     #[test]

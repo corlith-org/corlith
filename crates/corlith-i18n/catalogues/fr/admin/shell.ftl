@@ -3,6 +3,11 @@
 
 admin-shell-skip = Aller au contenu principal
 admin-shell-menu = Menu
+admin-shell-plugins-more = { $count ->
+    [one] Afficher { $count } autre
+   *[other] Afficher les { $count } autres
+}
+admin-shell-plugins-fewer = Réduire la liste
 admin-shell-signed-in-as = Connecté en tant que
 admin-shell-language = Langue de l’administration
 admin-shell-log-out = Se déconnecter

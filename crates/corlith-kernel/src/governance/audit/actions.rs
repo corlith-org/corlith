@@ -82,6 +82,10 @@ audit_actions! {
     USER_STATUS = "user.status", Auditors;
     USER_PASSWORD = "user.password", Auditors;
     USER_DELETE = "user.delete", Auditors;
+    /// A plugin gave an account a role until a moment, or took it back; or the site did because
+    /// the plugin may not give it any more.
+    USER_ROLE_LEND = "user.role.lend", Auditors;
+    USER_ROLE_END = "user.role.end", Auditors;
     USER_VERIFY_EMAIL = "user.verify_email", Auditors;
     USER_PASSWORD_RESET = "user.password_reset", Auditors;
     USER_VERIFICATION_LINK = "user.verification_link", Auditors;
@@ -149,6 +153,7 @@ audit_actions! {
     STAGE_SET_DELETE = "stage_set.delete", Auditors;
     CONTENT_STAGE_MOVE = "content.stage.move", Auditors;
     CONTENT_SCHEDULE_SET = "content.schedule.set", Auditors;
+    CONTENT_PREVIEW_LINK = "content.preview_link", Auditors;
     CONTENT_SCHEDULE_CANCEL = "content.schedule.cancel", Auditors;
     CONTENT_SCHEDULE_RUN = "content.schedule.run", Auditors;
     CONTENT_SCHEDULE_SKIP = "content.schedule.skip", Auditors;
@@ -189,6 +194,7 @@ audit_actions! {
     PLUGIN_INSTALL = "plugin.install", Auditors;
     PLUGIN_STAGE = "plugin.stage", Auditors;
     PLUGIN_INSTALL_REFUSED = "plugin.install_refused", PLUGIN_READERS;
+    PLUGIN_CATALOGUE = "plugin.catalogue", Auditors;
     PLUGIN_ENABLE = "plugin.enable", Auditors;
     PLUGIN_APPROVE = "plugin.approve", Auditors;
     PLUGIN_REJECT = "plugin.reject", Auditors;
@@ -211,12 +217,18 @@ audit_actions! {
     MAIL_SUPPRESS = "mail.suppress", Auditors;
     MAIL_UNSUPPRESS = "mail.unsuppress", Auditors;
     MAIL_TEST = "mail.test", Auditors;
+    MAIL_SENDER_ADD = "mail.sender.add", Auditors;
+    MAIL_SENDER_CONFIRM = "mail.sender.confirm", Auditors;
+    MAIL_SENDER_REMOVE = "mail.sender.remove", Auditors;
     MEDIA_UPLOAD = "media.upload", FILE_READERS;
     /// What a failed operation's error said (truncated), beside the operation's own record,
     /// which names the error's kind only: for an investigation with full authority
     /// (thirtieth review W6).
     FAILURE_DETAIL = "audit.failure_detail", Readers::Administrators;
     MEDIA_DELETE = "media.delete", FILE_READERS;
+    /// What plugins keep about one person, read or deleted (never whose).
+    PERSONAL_EXPORT = "personal.export", Readers::Administrators;
+    PERSONAL_ERASE = "personal.erase", Readers::Administrators;
     /// An administrator's erasure of a file whatever names it (thirty-second review Y1).
     MEDIA_PURGE = "media.purge", FILE_READERS;
     // Addresses, redirects and menus.
@@ -349,6 +361,14 @@ mod tests {
         ("user.update", "the same, before and after"),
         ("user.status", "the account's status"),
         ("user.password", "only that the password changed"),
+        (
+            "user.role.end",
+            "an account, its role, the plugin that gave it and until when",
+        ),
+        (
+            "user.role.lend",
+            "an account, its role, the plugin that gave it and until when",
+        ),
         ("user.delete", "the deleted account, as user.create"),
         ("user.verify_email", "the account's status"),
         ("user.password_reset", "only that the password changed"),
@@ -470,6 +490,11 @@ mod tests {
         ),
         ("content.schedule.cancel", "the same, or why and how many"),
         (
+            "content.preview_link",
+            "an item's id, a preview link's id and whether it was made or withdrawn; never its \
+             address, which shows the item",
+        ),
+        (
             "content.schedule.run",
             "the same and the schedule's id and state, with one of the module's fixed outcome \
              texts, never an error's text",
@@ -510,6 +535,10 @@ mod tests {
         ("plugin.install", "a plugin's id, version and signer"),
         ("plugin.stage", "the same"),
         (
+            "plugin.catalogue",
+            "the address plugins are looked up at (a site setting), and whether that is done daily",
+        ),
+        (
             "plugin.enable",
             "a plugin's grants, consent digest and the hooks it may no longer use",
         ),
@@ -534,6 +563,9 @@ mod tests {
             "an email address (owner decision); a failure's kind",
         ),
         ("mail.unsuppress", "the same"),
+        ("mail.sender.add", "the same"),
+        ("mail.sender.confirm", "the same address"),
+        ("mail.sender.remove", "the same"),
         (
             "mail.test",
             "an email address (owner decision), the transport and a failure's kind, never the \

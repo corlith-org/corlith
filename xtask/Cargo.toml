@@ -16,3 +16,5 @@ clap.workspace = true
 rand.workspace = true
 # `cargo xtask perf` reads the measurement report.
 serde_json.workspace = true
+# `cargo xtask package` says which sources its results are of.
+sha2.workspace = true

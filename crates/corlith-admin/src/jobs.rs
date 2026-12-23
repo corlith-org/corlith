@@ -13,7 +13,7 @@ use corlith_kernel::governance::{self, JOB_CANCEL, JOB_PURGE, JOB_RETRY};
 use corlith_kernel::jobs::{CancelOutcome, JobFilter, JobState, Purge};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::permissions::JOBS_ADMINISTER;
 use crate::support::{Params, admin, done, offset, parse_id, text};
@@ -24,6 +24,33 @@ const INDEX: &str = "/admin/jobs";
 pub const PAGE_SIZE: u32 = 50;
 /// The longest age a purge may ask for, in hours (ten years).
 const MAX_PURGE_HOURS: u64 = 24 * 365 * 10;
+
+/// The schedules, each with the package it belongs to (`null`: the site's own). A package's is
+/// registered while the package runs and may have jobs: nothing else registers it.
+async fn schedules(ctx: &AppContext) -> corlith_core::Result<Vec<Value>> {
+    let mut running = corlith_kernel::plugin_mail_jobs::running_schedules(ctx).await?;
+    let mut rows = Vec::new();
+    for status in ctx.jobs.schedules().await? {
+        let package = status
+            .name
+            .strip_prefix("package:")
+            .and_then(|name| name.split_once('/'))
+            .map(|(package, _)| package.to_owned());
+        let registered = running.remove(&status.name).is_some() || status.registered;
+        let mut row = json!(status);
+        row["registered"] = registered.into();
+        row["package"] = package.into();
+        rows.push(row);
+    }
+    // Declared, and not looked at yet.
+    for (name, package) in running {
+        rows.push(json!({
+            "name": name, "spec": "", "next_at": null, "last_fired_at": null,
+            "registered": true, "package": package,
+        }));
+    }
+    Ok(rows)
+}
 
 /// The state named in a filter; anything else is no filter.
 fn state_filter(value: &str) -> Option<JobState> {
@@ -73,7 +100,7 @@ pub async fn index(
                     "filters",
                     json!({ "state": state, "queue": queue, "type": job_type }),
                 )
-                .value("schedules", system.schedules().await?)
+                .value("schedules", schedules(&ctx).await?)
                 .value(
                     "metrics",
                     json!({

@@ -559,7 +559,8 @@ impl UserService {
                                     .from("user_roles")
                                     .and_where(Expr::col("user_id").eq(id))
                                     .to_owned(),
-                            )),
+                            ))
+                            .or(Expr::col("role").in_subquery(crate::loan::in_force(id))),
                     )
                     .to_owned(),
             )
@@ -901,14 +902,17 @@ impl UserService {
                 ),
             );
         if role != AUTHENTICATED_ROLE {
+            let holders = |table: &'static str| {
+                Query::select()
+                    .column("user_id")
+                    .from(table)
+                    .and_where(Expr::col("role").eq(role))
+                    .to_owned()
+            };
             statement.and_where(
-                Expr::col("id").in_subquery(
-                    Query::select()
-                        .column("user_id")
-                        .from("user_roles")
-                        .and_where(Expr::col("role").eq(role))
-                        .to_owned(),
-                ),
+                Expr::col("id")
+                    .in_subquery(holders("user_roles"))
+                    .or(Expr::col("id").in_subquery(holders(crate::loan::TABLE))),
             );
         }
         self.db.execute(&statement).await

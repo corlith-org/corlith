@@ -132,7 +132,7 @@ pub fn ledger_adopt_admin_only() -> Message {
 /// | `log`, `kv` | nothing: they reach only the plugin's own log lines and data |
 /// | `entity:read:<type>` | `<type>.view_published` and `<type>.view_unpublished` |
 /// | `entity:write:<type>` | `<type>.<subtype>.create`, `.edit_any` and `.delete_any` of every subtype of the type (a type without subtypes: administrators only) |
-/// | `config:read`, `http:fetch:<host>`, `visitor:read` | administrators only |
+/// | `config:read`, `http:fetch:<host>`, `visitor:read`, everything interface 0.3 added | administrators only |
 pub fn capability_permissions(
     capability: &Capability,
     subtypes: Option<&[Identifier]>,
@@ -159,7 +159,9 @@ pub fn capability_permissions(
                     .collect(),
             )
         }
-        Capability::ConfigRead | Capability::HttpFetch(_) | Capability::VisitorRead => None,
+        // Nobody but an administrator holds in effect what any other confers: a kind added later
+        // starts there too.
+        _ => None,
     }
 }
 
@@ -202,7 +204,7 @@ pub(crate) async fn lock_with_current_plugins(ctx: &AppContext) -> Result<Govern
 }
 
 /// The authority of `actor` over plugins, read under the lock.
-async fn plugin_authority(g: &GovernanceLock, actor: &Actor) -> Result<Authority> {
+pub(super) async fn plugin_authority(g: &GovernanceLock, actor: &Actor) -> Result<Authority> {
     if actor.is_powerless() {
         return Err(Error::access_denied(said(no_authority())));
     }
@@ -219,7 +221,7 @@ async fn plugin_authority(g: &GovernanceLock, actor: &Actor) -> Result<Authority
 
 /// Whether `actor` could administer plugins now (read without the lock, to decide whether
 /// work worth doing before it is: the lock re-checks).
-async fn is_plugin_administrator(ctx: &AppContext, actor: &Actor) -> bool {
+pub(super) async fn is_plugin_administrator(ctx: &AppContext, actor: &Actor) -> bool {
     !actor.is_powerless()
         && super::authority_now(ctx, actor)
             .await
@@ -337,6 +339,7 @@ async fn settle<T>(
                     if let Err(error) = crate::plugins::export_ledger_head(&ctx.plugins).await {
                         tracing::error!(%error, "could not export the publisher ledger head");
                     }
+                    crate::plugin_public::addresses::follow(ctx).await;
                     Ok(value)
                 }
                 Err(error) => {
@@ -361,7 +364,7 @@ async fn reload(ctx: &AppContext) {
 
 /// The install policy with every revocation known applied: the settings', the revocation
 /// file's and the publisher ledger's.
-async fn install_policy(ctx: &AppContext) -> Result<InstallPolicy> {
+pub(crate) async fn install_policy(ctx: &AppContext) -> Result<InstallPolicy> {
     let mut policy = ctx.install_policy.clone();
     policy
         .revoked_keys
@@ -372,6 +375,16 @@ async fn install_policy(ctx: &AppContext) -> Result<InstallPolicy> {
 /// Install a package (or stage it beside the running version): `plugin.install` or
 /// `plugin.stage`.
 pub async fn install(ctx: &AppContext, actor: &Actor, package: &[u8]) -> Result<InstalledPlugin> {
+    install_from(ctx, actor, package, None).await
+}
+
+/// [`install`], with the catalogue the package came from for the record.
+pub(super) async fn install_from(
+    ctx: &AppContext,
+    actor: &Actor,
+    package: &[u8],
+    catalogue: Option<Value>,
+) -> Result<InstalledPlugin> {
     // New code can run at once (a same-key upgrade asking for nothing new): not on a session
     // alone (seventeenth review H3).
     super::require_step_up(actor)?;
@@ -438,6 +451,7 @@ pub async fn install(ctx: &AppContext, actor: &Actor, package: &[u8]) -> Result<
                 "status": format!("{:?}", installed.status).to_lowercase(),
                 "signer": installed.verification.key().map(key_fingerprint),
                 "unauthenticated_ledger": unauthenticated,
+                "catalogue": catalogue,
             }),
         )
         .await?;
@@ -493,6 +507,7 @@ pub async fn enable(
     let authority = authority_to_run(&lock, actor, &removed).await?;
     check_grant(ctx, &lock, &authority, &granted).await?;
     check_acknowledged(&removed, acknowledged)?;
+    crate::plugin_content::types::check(ctx, &lock, actor, id, false).await?;
     let recorded = names(&granted);
     let outcome = async {
         let ((), held) = ctx
@@ -515,7 +530,9 @@ pub async fn enable(
         Ok(((), held))
     }
     .await;
-    settle(ctx, lock, outcome).await
+    settle(ctx, lock, outcome).await?;
+    // Outside the lock, which each change of the structure takes itself.
+    crate::plugin_content::types::make(ctx, actor, id).await
 }
 
 /// Approve the candidate `version` staged beside `id`'s running version, granting
@@ -546,6 +563,7 @@ pub async fn approve(
     let authority = authority_to_run(&lock, actor, &removed).await?;
     check_grant(ctx, &lock, &authority, &granted).await?;
     check_acknowledged(&removed, acknowledged)?;
+    crate::plugin_content::types::check(ctx, &lock, actor, id, true).await?;
     let recorded = names(&granted);
     let outcome = async {
         let (plugin, held) = ctx
@@ -569,7 +587,9 @@ pub async fn approve(
         Ok((plugin, held))
     }
     .await;
-    settle(ctx, lock, outcome).await
+    let running = settle(ctx, lock, outcome).await?;
+    crate::plugin_content::types::make(ctx, actor, id).await?;
+    Ok(running)
 }
 
 /// Discard the candidate staged beside `id`'s running version: `plugin.reject`.
@@ -733,6 +753,8 @@ pub async fn uninstall(
         if let Ok(namespace) = kv_namespace(id) {
             kv_keys = ctx.kv.on(lock.db()).delete_namespace(&namespace).await?;
         }
+        let roles_ended = super::loans::forget(&lock, actor, id).await?;
+        let service_rows = crate::plugin_services::forget(ctx, &lock.db(), id).await?;
         let config = ctx.config.on(lock.db());
         let prefix = config_prefix(id);
         config.delete(&prefix).await?;
@@ -775,6 +797,8 @@ pub async fn uninstall(
                 "confirmed": confirmation,
                 "settings_deleted": settings.len(),
                 "kv_keys_deleted": kv_keys,
+                "service_rows_deleted": service_rows,
+                "roles_ended": roles_ended,
                 "site_theme_cleared": site_theme_cleared,
             }),
         )
@@ -905,7 +929,9 @@ pub async fn activate(
         Ok((plugin, held))
     }
     .await;
-    settle(ctx, lock, outcome).await
+    let running = settle(ctx, lock, outcome).await?;
+    crate::plugin_content::types::make(ctx, actor, id).await?;
+    Ok(running)
 }
 
 /// Return to the version that was active before the current one: `plugin.rollback`. A
@@ -962,6 +988,18 @@ pub async fn save_settings(
     values: &BTreeMap<String, Value>,
 ) -> Result<()> {
     let stepped_up = removal_authority(ctx, actor, password, id).await?;
+    // The key of secrets is made before the lock is taken (making it takes the lock).
+    let installed = ctx.plugins.list().await?;
+    let sealing = if installed.iter().any(|plugin| {
+        &plugin.id == id
+            && values
+                .keys()
+                .any(|key| crate::plugin_secrets::is_secret(&plugin.manifest, key))
+    }) {
+        Some(crate::plugin_secrets::key(ctx).await?)
+    } else {
+        None
+    };
     let lock = lock_with_current_plugins(ctx).await?;
     plugin_authority(&lock, actor).await?;
     removal_recheck(ctx, &lock, actor, id, stepped_up).await?;
@@ -976,6 +1014,7 @@ pub async fn save_settings(
         .ok_or_else(|| Error::not_found(format!("plugin `{id}`")))?;
     let prefix = config_prefix(id);
     // A secret shown as `REDACTED` and sent back unchanged keeps the stored value.
+    crate::plugin_secrets::mark(&ctx.config, [&manifest]);
     let secret = |key: &str| ctx.config.is_secret(&format!("{prefix}.{key}"));
     let kept =
         |key: &str, value: &Value| value.as_str() == Some(corlith_entity::REDACTED) && secret(key);
@@ -1019,7 +1058,16 @@ pub async fn save_settings(
             config.delete(&name).await?;
             cleared.push(key.clone());
         } else {
-            config.set(&name, value).await?;
+            if crate::plugin_secrets::is_secret(&manifest, key) {
+                // The manifest changed since the key was asked for.
+                let sealing = sealing
+                    .as_ref()
+                    .ok_or_else(|| Error::conflict(format!("plugin `{id}` has just changed")))?;
+                let sealed = crate::plugin_secrets::seal(sealing, &name, value)?;
+                config.set(&name, &sealed).await?;
+            } else {
+                config.set(&name, value).await?;
+            }
             set.insert(
                 key.clone(),
                 if secret(key) {
@@ -1031,6 +1079,8 @@ pub async fn save_settings(
         }
     }
     drop(config);
+    // A role taken off the plugin's list is not held through it any more.
+    super::loans::recheck(ctx, &lock, actor, id).await?;
     lock.record(
         actor,
         actions::PLUGIN_SETTINGS,
@@ -1063,8 +1113,61 @@ pub struct PublisherKey {
     pub scope: Option<String>,
     /// Trusted by the site's settings.
     pub trusted: bool,
+    /// It came with Corlith; `plugins.trust_official_publisher = false` leaves it out.
+    pub official: bool,
     /// Why it was revoked (`None`: not revoked).
     pub revoked: Option<String>,
+}
+
+/// Refuse `principal` unless they administer plugins now: for what is theirs to do beside a
+/// plugin's lifecycle, as signing in at a service for it.
+pub(crate) async fn may_administer(ctx: &AppContext, principal: &crate::Principal) -> Result<()> {
+    principal.require(crate::items::ADMIN_ACCESS)?;
+    if is_plugin_administrator(ctx, &principal.actor()).await {
+        return Ok(());
+    }
+    Err(Error::access_denied(said(not_a_plugin_administrator())))
+}
+
+/// Choose the text format of what plugin `id` writes itself (`None`: back to the default):
+/// `plugin.settings`, with the password re-entered. A format that keeps more than basic HTML is
+/// given to a package as it is to a role: by whoever holds all authority.
+pub async fn save_text_format(
+    ctx: &AppContext,
+    actor: &Actor,
+    password: Option<&str>,
+    id: &Identifier,
+    format: Option<&str>,
+) -> Result<()> {
+    let actor = &step_up(ctx, actor, password).await?;
+    let wide = match format {
+        Some(name) => match ctx.text.format(name).await {
+            Ok(format) => !format.format().policy.within_basic(),
+            Err(Error::NotFound(_)) => {
+                return Err(Error::invalid("format", msg!("kernel-text-not-a-format")));
+            }
+            Err(error) => return Err(error),
+        },
+        None => false,
+    };
+    let lock = lock_with_current_plugins(ctx).await?;
+    let authority = plugin_authority(&lock, actor).await?;
+    if wide && !matches!(authority, Authority::Full) {
+        return Err(Error::access_denied(crate::text::loosen_by_admins()));
+    }
+    let installed = ctx.plugins.manager().list().await?;
+    if !installed.iter().any(|plugin| &plugin.id == id) {
+        return Err(Error::not_found(format!("plugin `{id}`")));
+    }
+    crate::plugin_content::store_format(&lock.db(), id, format).await?;
+    lock.record(
+        actor,
+        actions::PLUGIN_SETTINGS,
+        Target::plugin(id.as_str()),
+        json!({ "text_format": format }),
+    )
+    .await?;
+    lock.release().await
 }
 
 /// The site's publisher keys: every trusted one (from `plugins.trusted_keys`) and every
@@ -1073,7 +1176,12 @@ pub struct PublisherKey {
 pub async fn publisher_keys(ctx: &AppContext) -> Result<Vec<PublisherKey>> {
     let revoked = ctx.plugins.revoked_keys().await?;
     let mut keys: BTreeMap<String, PublisherKey> = BTreeMap::new();
-    for entry in &ctx.settings.plugins.trusted_keys {
+    let settings = &ctx.settings.plugins;
+    let official = |key: &str| {
+        let mut own = settings.trusted_keys.iter();
+        settings.official.publisher_keys.iter().any(|k| k == key) && !own.any(|k| k == key)
+    };
+    for entry in &settings.all_trusted_keys() {
         let (key, scope) = match entry.split_once('@') {
             Some((key, scope)) => (key, Some(scope.to_owned())),
             None => (entry.as_str(), None),
@@ -1084,6 +1192,7 @@ pub async fn publisher_keys(ctx: &AppContext) -> Result<Vec<PublisherKey>> {
             PublisherKey {
                 fingerprint: key_fingerprint(&key),
                 revoked: revoked.get(&key).cloned(),
+                official: official(&key),
                 key,
                 scope,
                 trusted: true,
@@ -1096,6 +1205,7 @@ pub async fn publisher_keys(ctx: &AppContext) -> Result<Vec<PublisherKey>> {
             key,
             scope: None,
             trusted: false,
+            official: false,
             revoked: Some(reason),
         });
     }
@@ -1443,6 +1553,13 @@ pub const LEDGER_KEY_REQUIRED: &str = "plugins.ledger_key is not set: in product
 fn unauthenticated_ledger(settings: &corlith_core::Settings) -> Option<bool> {
     (settings.app.environment.is_production() && settings.plugins.ledger_key.is_none())
         .then_some(settings.plugins.allow_unauthenticated_ledger)
+}
+
+/// Whether the first plugin would be refused here until somebody sets a ledger key: in
+/// production, where no key is set and none could be kept
+/// ([`crate::plugins::keep_ledger_key`]).
+pub fn wants_a_ledger_key(ctx: &AppContext) -> bool {
+    unauthenticated_ledger(&ctx.settings) == Some(false) && !ctx.plugins.ledger_key_missing()
 }
 
 /// Refuse installing a plugin in production with no ledger key (unless allowed); returns

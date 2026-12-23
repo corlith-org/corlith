@@ -14,6 +14,7 @@ use corlith_core::{Error, Identifier, Result};
 use serde_json::Value;
 
 use crate::capability::HostName;
+use crate::host_services::HostServices;
 
 /// Severity of a plugin log message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +107,12 @@ pub trait Host: Send + Sync + 'static {
 
     /// `key` within `plugin`'s own configuration subtree.
     async fn config_get(&self, plugin: &Identifier, key: &str) -> Result<Option<Value>>;
+
+    /// Records, mail, jobs, media, metadata and accounts (interface 0.3). The default has
+    /// none: every call is `unavailable`. A host that wraps another must pass this on.
+    fn services(&self) -> HostServices {
+        HostServices::default()
+    }
 
     /// Resolve `host` for an outbound request. The default uses the system resolver.
     async fn resolve(&self, host: &HostName) -> Result<Vec<IpAddr>> {

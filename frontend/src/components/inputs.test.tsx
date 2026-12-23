@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { renderWithPage } from "../test/harness";
 import { Checkbox, DateTimeInput, JsonInput, NumberInput, Select, TextArea, TextInput } from "./inputs";
 
 describe("inputs", () => {
@@ -67,6 +68,15 @@ describe("inputs", () => {
     fireEvent.change(input, { target: { value: "" } });
     expect(onChange).toHaveBeenLastCalledWith("");
   });
+});
+
+it("DateTimeInput reads and writes on the site's clock once it has a zone", () => {
+  const onChange = vi.fn();
+  renderWithPage(<DateTimeInput aria-label="When" value="2026-05-06T07:08:00Z" onValueChange={onChange} />, { site: { name: "S", time_zone: "Europe/Berlin" } });
+  const input = screen.getByLabelText("When");
+  expect(input).toHaveValue("2026-05-06T09:08");
+  fireEvent.change(input, { target: { value: "2026-12-07T09:10" } });
+  expect(onChange).toHaveBeenLastCalledWith("2026-12-07T08:10:00.000Z");
 });
 
 describe("JsonInput", () => {

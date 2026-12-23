@@ -663,7 +663,7 @@ async fn concurrent_calls_on_a_multi_thread_runtime() {
 #[test]
 fn guests_import_only_the_plugin_world_and_wasi() {
     let runtime = Runtime::shared().expect("runtime");
-    for guest in ["hello", "hostile", "legacy"] {
+    for guest in ["hello", "hostile", "legacy", "previous"] {
         let imports = runtime.component_imports(&wasm(guest)).expect("imports");
         eprintln!("{guest} imports: {imports:?}");
         assert!(

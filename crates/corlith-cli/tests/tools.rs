@@ -43,6 +43,8 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery staple";
 
+const CATALOGUE: &str = "works on a folder of whoever runs a catalogue; no site";
+
 /// The command-line commands that are not tools yet, each with the reason (the parity
 /// tripwire fails for a command that is neither a tool nor listed here, and for a listed one
 /// that is a tool or gone).
@@ -57,6 +59,8 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
         "runs before the site exists; not yet a tool (Phase 3)",
     ),
     ("user password", "not yet a tool (Phase 3)"),
+    ("personal export", PERSONAL_DATA),
+    ("personal erase", PERSONAL_DATA),
     ("user two-step-reset", "not yet a tool (Phase 3)"),
     ("user two-step-enrolment-code", "not yet a tool (Phase 3)"),
     (
@@ -64,6 +68,22 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
         "makes a key on this machine; no site",
     ),
     ("plugin ledger-adopt", "not yet a tool (Phase 3)"),
+    ("plugin catalogue build", CATALOGUE),
+    ("plugin catalogue renew", CATALOGUE),
+    ("plugin catalogue check", CATALOGUE),
+    ("plugin catalogue appoint", CATALOGUE),
+    (
+        "plugin search",
+        "may ask another server (`--look`), which is the operator's or an administrator's to decide",
+    ),
+    (
+        "plugin outdated",
+        "may ask another server (`--look`), which is the operator's or an administrator's to decide",
+    ),
+    (
+        "plugin update",
+        "installs code from another server, like `plugin install`",
+    ),
     ("plugin keygen", "makes a key pair on this machine; no site"),
     ("plugin pack", "packs files on this machine; no site"),
     ("plugin verify", "not yet a tool (Phase 3)"),
@@ -167,6 +187,13 @@ const API_NOT_TOOLS: &[(&str, &str)] = &[
     ("search", CONTENT_API),
 ];
 
+/// Why a person's data is not exported or erased by a tool.
+const PERSONAL_DATA: &str = "gathers or irreversibly erases everything kept about one person; \
+                             a person decides that, never an assistant";
+const PACKAGE_PARTS: &str = "a package's part of the administration, asked by the page of the person who looks at it: \
+                             the package answers them, with their own rights";
+const CONNECTION: &str = "signing in at another service takes a person and their browser, and \
+                          lends the site's account there to a package";
 /// Why the visitor's own sign-in and account flows are not tools.
 const SELF_SERVICE: &str = "a visitor's own sign-in or account flow; not an operation an \
                             administrator runs on the site";
@@ -197,6 +224,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("DELETE /admin/people/{id}", ADMIN_FORMS),
     ("DELETE /admin/people/{id}/card", ADMIN_FORMS),
     ("DELETE /admin/plugins/{id}", ADMIN_FORMS),
+    ("DELETE /admin/plugins/{id}/connections/{name}", CONNECTION),
     ("DELETE /admin/redirects/{id}", ADMIN_FORMS),
     ("DELETE /admin/stages/{name}", ADMIN_FORMS),
     ("DELETE /admin/structure/{type}/{subtype}", ADMIN_FORMS),
@@ -257,6 +285,8 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/jobs/{id}/retry", ADMIN_FORMS),
     ("POST /admin/listings", ADMIN_FORMS),
     ("POST /admin/listings/preview", PREVIEWS),
+    ("POST /admin/mail/senders", ADMIN_FORMS),
+    ("POST /admin/mail/senders/remove", ADMIN_FORMS),
     ("POST /admin/mail/suppress", ADMIN_FORMS),
     ("POST /admin/mail/unsuppress", ADMIN_FORMS),
     ("POST /admin/media", ADMIN_FORMS),
@@ -271,12 +301,27 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
         "POST /admin/people/roles",
         "the admin's form of the tool `role.create`: it calls the same gate operation directly, with its own handler checks",
     ),
+    ("POST /admin/people/personal-data/erase", PERSONAL_DATA),
+    ("POST /admin/people/personal-data/export", PERSONAL_DATA),
     ("POST /admin/people/{id}/resend-verification", ADMIN_FORMS),
     ("POST /admin/people/{id}/two-step/reset", ADMIN_FORMS),
+    (
+        "POST /admin/plugin-parts/{id}/actions/{name}",
+        PACKAGE_PARTS,
+    ),
+    (
+        "POST /admin/plugin-parts/{id}/columns/{name}",
+        PACKAGE_PARTS,
+    ),
+    ("POST /admin/plugin-parts/{id}/panels/{name}", PACKAGE_PARTS),
+    ("POST /admin/browse-plugins/once-a-day", ADMIN_FORMS),
+    ("POST /admin/browse-plugins/look-again", ADMIN_FORMS),
+    ("POST /admin/browse-plugins/{id}/install", ADMIN_FORMS),
     ("POST /admin/plugins", ADMIN_FORMS),
     ("POST /admin/plugins/keys/revoke", ADMIN_FORMS),
     ("POST /admin/plugins/{id}/activate", ADMIN_FORMS),
     ("POST /admin/plugins/{id}/approve", ADMIN_FORMS),
+    ("POST /admin/plugins/{id}/connections/{name}", CONNECTION),
     ("POST /admin/plugins/{id}/disable", ADMIN_FORMS),
     ("POST /admin/plugins/{id}/enable", ADMIN_FORMS),
     ("POST /admin/plugins/{id}/recover", ADMIN_FORMS),
@@ -314,6 +359,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
         "PUT /admin/paths/patterns/{entity_type}/{subtype}",
         ADMIN_FORMS,
     ),
+    ("PUT /admin/paths/plugins/{id}", ADMIN_FORMS),
     ("PUT /admin/paths/settings", ADMIN_FORMS),
     ("PUT /admin/paths/{id}", ADMIN_FORMS),
     ("PUT /admin/people/cards", ADMIN_FORMS),
@@ -323,6 +369,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("PUT /admin/people/{id}/card", ADMIN_FORMS),
     ("PUT /admin/placements", ADMIN_FORMS),
     ("PUT /admin/plugins/{id}/settings", ADMIN_FORMS),
+    ("PUT /admin/plugins/{id}/text-format", ADMIN_FORMS),
     ("PUT /admin/redirects/{id}", ADMIN_FORMS),
     ("PUT /admin/scheduled/settings", ADMIN_FORMS),
     ("PUT /admin/search", ADMIN_FORMS),
@@ -3335,6 +3382,12 @@ fn the_fronts_read_one_schema() {
             assert!(covered.contains(&flag), "{}", definition.name);
             covered.retain(|id| *id != flag);
             covered.push(secret.to_owned());
+        }
+        if definition.name == "user.create" {
+            // The site's time zone, which a first administrator is asked for at a terminal, is
+            // the command line's own and no part of the account.
+            assert!(covered.iter().any(|id| id == "time-zone"));
+            covered.retain(|id| id != "time-zone");
         }
         covered.sort();
         let properties = described.input["properties"]

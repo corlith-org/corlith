@@ -114,7 +114,12 @@ pub async fn index(
                     Paginated::new(rows, total, LIBRARY_PAGE_SIZE, start),
                 )
                 .value("upload", upload_rules(&ctx, &principal))
-                .value("all_files", principal.can(MEDIA_ADMINISTER)),
+                .value("all_files", principal.can(MEDIA_ADMINISTER))
+                .value(
+                    "suggested_renditions",
+                    corlith_kernel::media::suggested_renditions(&ctx)
+                        .filter(|_| principal.can(MEDIA_ADMINISTER)),
+                ),
         )
         .await
 }

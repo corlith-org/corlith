@@ -150,7 +150,7 @@ pub async fn states(db: &Db, original: Uuid) -> Result<Vec<TranslationState>> {
 }
 
 /// Record `translation`'s state after a translator saved it.
-async fn record(
+pub(crate) async fn record(
     db: &Db,
     translation: &Entity,
     source_language: &str,

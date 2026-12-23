@@ -1,3 +1,4 @@
+import { PageBoundary } from "../components/PageFailed";
 import type { ReactNode } from "react";
 import { SiteShell } from "../components/SiteShell";
 
@@ -9,7 +10,9 @@ import { SiteShell } from "../components/SiteShell";
 export function AuthLayout({ children }: { children: ReactNode }) {
   return (
     <SiteShell kind="account">
-      <div className="auth__card">{children}</div>
+      <div className="auth__card">
+        <PageBoundary>{children}</PageBoundary>
+      </div>
     </SiteShell>
   );
 }

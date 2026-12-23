@@ -54,6 +54,42 @@ mod tests {
             Capability::EntityWrite("content".parse().expect("name")),
             Capability::HttpFetch(HostName::new("api.example.com").expect("host")),
             Capability::VisitorRead,
+            Capability::Records,
+            Capability::MailSend,
+            Capability::Jobs,
+            Capability::VisitsRead,
+            Capability::PageHead,
+            Capability::PagePieces,
+            Capability::MediaRead,
+            Capability::MediaWrite,
+            Capability::ContentMeta,
+            Capability::Redirect(HostName::new("pay.example.com").expect("host")),
+            Capability::AccountsSignIn,
+            Capability::AccountsRoles,
+            Capability::ContentDates,
+            Capability::ContentVisible,
+            Capability::TranslationsPublish,
+            Capability::ContentPreview,
+            Capability::PageInspect,
+            Capability::Uploads,
+            Capability::ClientSignals,
+            Capability::ClientAddress,
+            Capability::VisitorContact,
+            Capability::VisitorGuest,
+            Capability::VisitorReturning,
+            Capability::FilesGrant,
+            Capability::Consent,
+            Capability::SiteGate,
+            Capability::RedirectsRules,
+            Capability::LinksShort,
+            Capability::SiteFiles,
+            Capability::CardsVisible,
+            Capability::AccountsObserve,
+            Capability::AccountsAsk,
+            Capability::HttpFetchConfigured,
+            Capability::Connections,
+            Capability::LinksResults,
+            Capability::PackageCall("tickets".parse().expect("name")),
         ];
         examples
             .iter()
@@ -64,7 +100,43 @@ mod tests {
                 Capability::EntityRead(_) => "entity:read:<type>".to_owned(),
                 Capability::EntityWrite(_) => "entity:write:<type>".to_owned(),
                 Capability::HttpFetch(_) => "http:fetch:<host>".to_owned(),
-                Capability::VisitorRead => "visitor:read".to_owned(),
+                Capability::Redirect(_) => "redirect:<host>".to_owned(),
+                Capability::PackageCall(_) => "package:call:<id>".to_owned(),
+                Capability::VisitorRead
+                | Capability::Records
+                | Capability::MailSend
+                | Capability::Jobs
+                | Capability::VisitsRead
+                | Capability::PageHead
+                | Capability::PagePieces
+                | Capability::MediaRead
+                | Capability::MediaWrite
+                | Capability::ContentMeta
+                | Capability::AccountsSignIn
+                | Capability::ContentDates
+                | Capability::ContentVisible
+                | Capability::TranslationsPublish
+                | Capability::ContentPreview
+                | Capability::PageInspect
+                | Capability::Uploads
+                | Capability::ClientSignals
+                | Capability::ClientAddress
+                | Capability::VisitorContact
+                | Capability::VisitorGuest
+                | Capability::VisitorReturning
+                | Capability::FilesGrant
+                | Capability::Consent
+                | Capability::SiteGate
+                | Capability::RedirectsRules
+                | Capability::LinksShort
+                | Capability::SiteFiles
+                | Capability::CardsVisible
+                | Capability::AccountsObserve
+                | Capability::AccountsAsk
+                | Capability::HttpFetchConfigured
+                | Capability::Connections
+                | Capability::LinksResults
+                | Capability::AccountsRoles => capability.to_string(),
             })
             .collect()
     }
@@ -90,6 +162,33 @@ mod tests {
         names.extend(accepted(&manifest_with(
             "[config.greeting]\ntype = \"probe\"\ntitle = \"Greeting\"\n",
         )));
+        for section in [
+            "[records.orders]\nprobe_key = 1\n",
+            "[records.orders]\nindexes = { total = \"probe\" }\n",
+            "[[schedules]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[pieces]]\nname = \"x\"\ntitle = \"X\"\ncache = \"page\"\nprobe_key = 1\n",
+            "[[pieces]]\nname = \"x\"\ntitle = \"X\"\ncache = \"probe\"\n",
+            "[[routes]]\nmethod = \"GET\"\npath = \"\"\naudience = \"probe\"\n",
+            "[[actions]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[filters]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[filter_handlers]]\npackage = \"x\"\nprobe_key = 1\n",
+            "[[connections]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[panels]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[cards]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[list_columns]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[list_actions]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[account_pages]]\ntitle = \"X\"\nprobe_key = 1\n",
+            "[[measures]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[measures]]\nname = \"x\"\nwhat = \"probe\"\n",
+            "[[redirect_rules]]\npattern = \"/x\"\nprobe_key = 1\n",
+            "[[redirect_rules]]\npattern = \"/x\"\nkind = \"probe\"\n",
+            "[[content_types]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[content_types]]\nname = \"x\"\nlabel = \"X\"\n[[content_types.fields]]\nname = \"x\"\nprobe_key = 1\n",
+            "[[content_types]]\nname = \"x\"\nlabel = \"X\"\n[[content_types.fields]]\nname = \"x\"\ntype = \"probe\"\n",
+            "[[slots]]\npackage = \"x\"\nprobe_key = 1\n",
+        ] {
+            names.extend(accepted(&manifest_with(section)));
+        }
         names.extend(capability_forms());
         names.sort();
         names.dedup();
@@ -130,6 +229,7 @@ mod tests {
         for form in capability_forms() {
             let example = form
                 .replace("<type>", "content")
+                .replace("<id>", "tickets")
                 .replace("<host>", "api.example.com");
             example.parse::<Capability>().expect(&example);
         }

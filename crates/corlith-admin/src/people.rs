@@ -152,6 +152,7 @@ pub async fn edit_form(
     let roles = ctx.users.roles_of(user.id).await?;
     let mut row = UserRow::new(&user, roles, false);
     row.two_step_enrolled = Some(ctx.users.two_step_status(user.id).await?.enrolled());
+    row.lent_roles = Some(ctx.users.loans_of(user.id).await?);
     form(&ctx, &principal, inertia, Some(row)).await
 }
 

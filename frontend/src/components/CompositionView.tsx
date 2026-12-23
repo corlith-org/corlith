@@ -1,8 +1,10 @@
 import { Link } from "@inertiajs/react";
 import type { ReactNode } from "react";
+import { useLayout } from "../hooks/useLayout";
 import { useT } from "../hooks/useMessages";
 import { linkProblem } from "../lib/composition";
 import { safeExternalUrl } from "../lib/url";
+import { PluginDocument } from "./PluginDocument";
 import type { Mark, RenderContext, RenderNode, Run, ShownPart } from "../types/contract";
 
 /** Any address the server lets a run carry: checked again here before it becomes a link. */
@@ -130,6 +132,8 @@ function PartView({ part, context, leaf }: { part: ShownPart; context: RenderCon
           <Parts parts={part.parts} context={context} leaf={leaf} />
         </section>
       );
+    case "piece":
+      return <PluginPart pieceKey={part.key} />;
     case "table": {
       const [head, ...body] = part.header ? part.rows : [undefined, ...part.rows];
       return (
@@ -164,6 +168,17 @@ function PartView({ part, context, leaf }: { part: ShownPart; context: RenderCon
       );
     }
   }
+}
+
+/** A plugin's piece inside content: what it says comes with the page's layout. */
+function PluginPart({ pieceKey }: { pieceKey: string }) {
+  const parts = useLayout()?.parts;
+  const piece = parts !== undefined && Object.hasOwn(parts, pieceKey) ? parts[pieceKey] : undefined;
+  return piece?.document === undefined ? null : (
+    <div className="composition__piece">
+      <PluginDocument pluginId={piece.plugin} document={piece.document} />
+    </div>
+  );
 }
 
 function Parts({ parts, context, leaf }: { parts: readonly ShownPart[]; context: RenderContext; leaf: (node: RenderNode) => ReactNode }) {

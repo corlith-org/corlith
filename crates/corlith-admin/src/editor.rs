@@ -33,12 +33,14 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::permissions::ADMIN_ACCESS;
+use crate::permissions::{ADMIN_ACCESS, CONFIG_ADMINISTER};
 use crate::support::{Params, done, entity_type, parse_id, text};
 use crate::view::{SubtypeView, entity_view};
 
 /// The page listing scheduled changes.
 pub const SCHEDULED_URL: &str = "/admin/scheduled";
+/// Where the site's time zone is set, among the site settings.
+pub const TIME_ZONE_SETTINGS: &str = "/admin/config#time-zone";
 
 /// An autosave: the content form's values and what they were based on.
 #[derive(Debug, Deserialize)]
@@ -269,6 +271,7 @@ async fn render_preview(
                 .value("subtype", SubtypeView::from(&subtype))
                 .value("entity", entity)
                 .value("display", &presented.tree)
+                .value("byline", presented.byline)
                 .value("media", Value::Object(media))
                 .value("markup", markup)
                 .value("urls", urls)
@@ -427,6 +430,9 @@ struct ScheduleInput {
     unpublish_at: Option<String>,
     #[serde(default)]
     revision_id: Option<String>,
+    /// The zone the form showed its times in; refused when the site has another since.
+    #[serde(default)]
+    time_zone: Option<String>,
 }
 
 pub async fn save_schedule(
@@ -444,6 +450,14 @@ pub async fn save_schedule(
     let input: ScheduleInput = input.parse()?;
     let settings = editorial::settings(&ctx).await?;
     let mut errors = corlith_core::ValidationErrors::new();
+    if (input.time_zone.as_ref()).is_some_and(|zone| *zone != settings.time_zone) {
+        let zone = settings.time_zone;
+        return Err(Error::invalid(
+            "publish_at",
+            msg!("admin-schedule-zone-changed", zone = zone),
+        )
+        .into());
+    }
     let mut wanted = Vec::new();
     for (action, field, text) in [
         (Action::Publish, "publish_at", &input.publish_at),
@@ -554,7 +568,13 @@ pub async fn scheduled(
             Props::new()
                 .value("items", items)
                 .value("time_zone", &settings.time_zone)
-                .value("can_administer", principal.can(PUBLISHING_ADMINISTER)),
+                .value("can_administer", principal.can(PUBLISHING_ADMINISTER))
+                .value(
+                    "settings_url",
+                    principal
+                        .can(CONFIG_ADMINISTER)
+                        .then_some(TIME_ZONE_SETTINGS),
+                ),
         )
         .await
 }
@@ -574,7 +594,8 @@ pub async fn save_settings(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let input: SettingsInput = input.parse()?;
-    editorial::save_settings(
+    let before = editorial::settings(&ctx).await?.time_zone;
+    let saved = editorial::save_settings(
         &ctx,
         &principal.actor(),
         editorial::Settings {
@@ -582,11 +603,26 @@ pub async fn save_settings(
         },
     )
     .await?;
-    done(
-        &inertia,
-        &session,
-        msg!("admin-schedule-time-zone-saved"),
-        SCHEDULED_URL,
-    )
-    .await
+    // What is planned keeps its moment, which the new clock shows as another time of day.
+    let planned = if saved.time_zone == before {
+        0
+    } else {
+        schedule::pending_count(&ctx).await?
+    };
+    let zone = saved.time_zone;
+    let said = if planned == 0 {
+        msg!("admin-schedule-time-zone-saved", zone = zone)
+    } else {
+        msg!(
+            "admin-schedule-time-zone-saved-planned",
+            zone = zone,
+            planned = planned
+        )
+    };
+    let back = if principal.can(CONFIG_ADMINISTER) {
+        crate::config::INDEX
+    } else {
+        SCHEDULED_URL
+    };
+    done(&inertia, &session, said, back).await
 }

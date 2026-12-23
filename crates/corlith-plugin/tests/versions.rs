@@ -425,6 +425,42 @@ on_both_runtimes! {
             })
         );
 
+        // A 0.2 guest runs beside both: its hooks, its imports, and the route and
+        // parameters 0.2 added to the request.
+        let previous = id("previous");
+        fixture
+            .install_enabled(&manager, &manifest("previous"), wasm("previous"), &["log", "kv"])
+            .await;
+        assert_eq!(
+            manager.call_hook(&previous, "previous.echo", json!({ "n": 1 })).await.expect("0.2 hook"),
+            json!({ "previous": true, "payload": { "n": 1 } })
+        );
+        assert_eq!(
+            manager.call_hook(&previous, "previous.denied", json!(null)).await.expect("reports"),
+            json!("capability_denied")
+        );
+        let failed = manager.call_hook(&previous, "previous.fail", json!(null)).await;
+        assert!(
+            matches!(&failed, Err(Error::Plugin(m)) if m.contains("previous failure on purpose")),
+            "{failed:?}"
+        );
+        let answer = manager
+            .handle_request(
+                &previous,
+                PluginRequest {
+                    method: "GET".into(),
+                    path: "items/7".into(),
+                    principal: PluginPrincipal {
+                        user_id: Some("1".into()),
+                        permissions: ["plugin.previous.view".to_owned()].into(),
+                    },
+                    ..PluginRequest::default()
+                },
+            )
+            .await
+            .expect("0.2 route");
+        assert_eq!(answer.body, b"items/{id} id=7");
+
         // And the current guests are unaffected.
         let props = fixture.hooks.filter("page.props", json!({})).await;
         assert_eq!(props["hello"], "Hello, world!");
@@ -434,8 +470,9 @@ on_both_runtimes! {
         let fixture = Fixture::new();
         let manager = fixture.manager().await;
         let cases = [
-            (manifest("hello").replace("api_version = \"0.2\"", "api_version = \"0.1\""), "hello", "built against corlith:plugin@0.2.0"),
+            (manifest("hello").replace("api_version = \"0.3\"", "api_version = \"0.1\""), "hello", "built against corlith:plugin@0.3.0"),
             (manifest("legacy").replace("api_version = \"0.1\"", "api_version = \"0.2\""), "legacy", "built against corlith:plugin@0.1.0"),
+            (manifest("previous").replace("api_version = \"0.2\"", "api_version = \"0.3\""), "previous", "built against corlith:plugin@0.2.0"),
         ];
         for (manifest, guest, needle) in cases {
             let bytes = package(&manifest, wasm(guest), Some(&fixture.key));
@@ -449,8 +486,8 @@ on_both_runtimes! {
             }
         }
         // Versions this host does not run are refused when the manifest is read.
-        for (version, needle) in [("0.3", "newer than this host"), ("0.0", "no longer supported")] {
-            let manifest = manifest("hello").replace("api_version = \"0.2\"", &format!("api_version = \"{version}\""));
+        for (version, needle) in [("0.4", "newer than this host"), ("0.0", "no longer supported")] {
+            let manifest = manifest("hello").replace("api_version = \"0.3\"", &format!("api_version = \"{version}\""));
             let package = corlith_plugin::Package::new(manifest.into_bytes(), wasm("hello"));
             let error = package.expect_err(version).to_string();
             assert!(error.contains(needle), "{error}");

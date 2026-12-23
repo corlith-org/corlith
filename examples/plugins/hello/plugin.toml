@@ -6,7 +6,7 @@ version = "0.1.0"
 description = "Greets visitors, counts page views and adds a greeting to every page."
 author = "Corlith contributors"
 license = "Apache-2.0"
-api_version = "0.2"
+api_version = "0.3"
 
 # Deny by default: only what is listed here can be granted.
 capabilities = ["log", "kv"]

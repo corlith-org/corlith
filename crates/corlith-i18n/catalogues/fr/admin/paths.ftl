@@ -106,3 +106,13 @@ admin-redirects-delete = Supprimer la redirection depuis { $source }
 admin-redirects-delete-title = Supprimer la redirection depuis { $source } ?
 admin-redirects-delete-message = Les visiteurs qui utilisent l'ancienne adresse obtiendront une page introuvable.
 admin-redirects-clean-up = Nettoyage
+
+## The pages of plugins.
+admin-paths-nav-plugins = Pages des extensions
+admin-paths-plugins-title = Adresses des pages d’extensions
+admin-paths-plugins-description = L’endroit du site où répondent les pages publiques des extensions. Les liens et les moteurs de recherche suivent un changement aussitôt.
+admin-paths-plugins-empty = Aucune extension active n’a de pages publiques.
+admin-paths-plugins-page = Adresse de { $address }
+admin-paths-plugins-proposed = L’extension propose { $address }. Gardez les parties entre accolades. Vide : seulement à sa propre adresse.
+admin-paths-plugins-taken = Inutilisée : une autre page a cette adresse
+admin-paths-plugins-saved = Les adresses ont été enregistrées.

@@ -65,10 +65,11 @@ docker run -d --name corlith -p 8080:8080 -v corlith-data:/app/storage \
 
 printf '%s\n' 'choose a long password' | \
   docker exec -i corlith corlith user create admin admin@example.com \
-    --role administrator --password-stdin
+    --role administrator --password-stdin --time-zone Europe/Berlin
 ```
 
-Open <http://localhost:8080> and sign in as `admin`.
+Open <http://localhost:8080> and sign in as `admin`. `--time-zone` is the clock
+your site shows times on: name your own.
 
 The two `BASE_URL` lines allow plain `http` for a local trial only. A real site needs an
 `https://` address; the [self-hosting guide](docs/guide/self-hosting.md) explains why and how.

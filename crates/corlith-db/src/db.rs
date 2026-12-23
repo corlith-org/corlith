@@ -7,13 +7,14 @@ use corlith_core::{Error, Result};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, Postgres};
 use sqlx::sqlite::{
-    Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
+    Sqlite, SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool,
+    SqlitePoolOptions,
 };
 use sqlx::{Connection, Executor, Transaction};
 
 use crate::DbResultExt;
 use crate::backend::{self, Backend, Dialect, MySqlFlavor, Scheme};
-use crate::exec::Conn;
+use crate::exec::{Conn, trusted};
 use crate::progress::{MySqlConn, Progress};
 use crate::scope::{Nested, Shared};
 
@@ -88,7 +89,14 @@ impl DbWatch {
 pub struct Tx {
     pub(crate) inner: TxInner,
     pub(crate) guard: Option<Arc<crate::guard::Guard>>,
+    /// A statement failed after the time of the work was over ([`corlith_core::deadline`]).
+    /// SQLite has then rolled everything back, and what came after it would stand alone: nothing
+    /// more runs here, and nothing is committed.
+    pub(crate) cut_off: bool,
 }
+
+/// What a transaction that was cut off answers.
+const CUT_OFF: &str = "the time was over: the transaction is rolled back";
 
 #[derive(Debug)]
 pub(crate) enum TxInner {
@@ -105,19 +113,16 @@ pub(crate) enum BaseTx {
     Sqlite(Transaction<'static, Sqlite>, Progress),
 }
 
-/// Sets a MySQL/MariaDB session's lock wait back to the server's default: run on every
-/// connection as the pool hands it out ([`Db::connect`]), so a bound set by
-/// [`Tx::bound_lock_waits`] never outlives the use it was set for, however that use ended —
-/// committed, rolled back, or dropped half way by a cancelled task (twenty-seventh review T3).
+/// Sets a MySQL/MariaDB session's lock wait back to the server's default ([`mysql_time`]).
 const MYSQL_LOCK_WAIT_DEFAULT: &str = "SET SESSION innodb_lock_wait_timeout = DEFAULT";
 
-/// Run on every MySQL/MariaDB connection as the pool hands it out: [`MYSQL_LOCK_WAIT_DEFAULT`],
-/// after ending a transaction its last user left open. This crate's own transactions never leave
-/// one ([`MySqlConn`]); a library's on the raw pool ([`Db::sqlx_pool`]) can: sqlx (0.9.1) sends no
+/// Ends a transaction the last user of a MySQL/MariaDB connection left open, sent as the pool
+/// hands it out, before [`mysql_time`]. This crate's own transactions never leave one
+/// ([`MySqlConn`]); a library's on the raw pool ([`Db::sqlx_pool`]) can: sqlx (0.9.1) sends no
 /// `ROLLBACK` for a transaction cut off while its `BEGIN` was under way, and without this the next
 /// user's statements would run inside it, succeed, and never be committed. Outside a transaction
-/// `ROLLBACK` does nothing. PostgreSQL and SQLite are rolled back by their drivers.
-const MYSQL_HAND_OUT: &str = "ROLLBACK; SET SESSION innodb_lock_wait_timeout = DEFAULT";
+/// it does nothing. PostgreSQL and SQLite are rolled back by their drivers.
+const MYSQL_END_TRANSACTION: &str = "ROLLBACK";
 
 /// How long a MySQL/MariaDB connection given back to the pool may take to answer (and to roll back
 /// a transaction that was dropped) before it is closed and its place in the pool freed.
@@ -135,6 +140,60 @@ pub(crate) const MYSQL_RETURN_LIMIT: Duration = Duration::from_secs(5);
 /// covers `NAMES utf8mb4 COLLATE utf8mb4_bin` and `time_zone='+00:00'` (set explicitly in
 /// [`mysql_options`]); the isolation level matches Postgres' default.
 const MYSQL_SESSION: &str = "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED";
+
+// How long the server may work for whoever takes a connection: what [`corlith_core::deadline`]
+// says, else the server's own defaults. Set on every connection as the pool hands it out, so that
+// no limit, nor a bound of [`Tx::bound_lock_waits`], outlives the use it was set for, however that
+// ended: committed, rolled back, or dropped half way by a cancelled task (twenty-seventh review
+// T3). The one statement is also the check that the connection is alive (a failure discards it and
+// another is taken), in place of the pool's own ping. Past the limit the statement fails with an
+// ordinary error: a call that gave up leaves nothing at work for long (forty-ninth review AP8).
+
+/// Milliseconds left, one at least: zero would mean no limit.
+fn millis_left() -> Option<u128> {
+    corlith_core::deadline::time_left().map(|left| left.as_millis().max(1))
+}
+
+/// Postgres: every statement, and within it every wait for a lock.
+fn postgres_time() -> String {
+    let limit = millis_left().map_or("DEFAULT".to_owned(), |millis| format!("'{millis}ms'"));
+    format!("SET statement_timeout = {limit}; SET lock_timeout = {limit}")
+}
+
+/// MySQL and MariaDB: waits for a lock, in whole seconds, and beside that MariaDB every
+/// statement, MySQL every `SELECT` (it has no limit for others). Each reads its own comment.
+fn mysql_time() -> String {
+    let Some(millis) = millis_left() else {
+        return format!(
+            "{MYSQL_LOCK_WAIT_DEFAULT} /*M! , max_statement_time = DEFAULT */ \
+             /*!80000 , max_execution_time = DEFAULT */"
+        );
+    };
+    format!(
+        "SET SESSION innodb_lock_wait_timeout = {} /*M! , max_statement_time = {}.{:03} */ \
+         /*!80000 , max_execution_time = {millis} */",
+        millis.div_ceil(1000),
+        millis / 1000,
+        millis % 1000,
+    )
+}
+
+/// SQLite: the wait for the write lock, and every statement, which is asked now and then whether
+/// it may go on.
+async fn sqlite_time(conn: &mut SqliteConnection) -> std::result::Result<(), sqlx::Error> {
+    /// Steps of SQLite's machine between two questions: some microseconds.
+    const STEPS: i32 = 1000;
+    let left = corlith_core::deadline::time_left();
+    let wait = left.map_or(SQLITE_BUSY_TIMEOUT, |left| left.min(SQLITE_BUSY_TIMEOUT));
+    let wait = format!("PRAGMA busy_timeout = {}", wait.as_millis().max(1));
+    conn.execute(trusted(wait)).await?;
+    let mut handle = conn.lock_handle().await?;
+    match left.map(|left| Instant::now() + left) {
+        Some(deadline) => handle.set_progress_handler(STEPS, move || Instant::now() < deadline),
+        None => handle.remove_progress_handler(),
+    }
+    Ok(())
+}
 
 impl Db {
     fn new(kind: Kind) -> Self {
@@ -190,6 +249,19 @@ impl Db {
         let pool = PgPoolOptions::new()
             .max_connections(pool.max)
             .acquire_timeout(pool.timeout)
+            .test_before_acquire(false)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    let set = sqlx::raw_sql(trusted(postgres_time())).execute(conn).await;
+                    set.map(drop)
+                })
+            })
+            .before_acquire(|conn, _| {
+                Box::pin(async move {
+                    let set = sqlx::raw_sql(trusted(postgres_time())).execute(conn).await;
+                    set.map(|_| true)
+                })
+            })
             .connect_with(options)
             .await
             .storage()?;
@@ -209,7 +281,10 @@ impl Db {
             .max_connections(pool.max)
             .acquire_timeout(pool.timeout)
             .after_connect(|conn, _| {
-                Box::pin(async move { conn.execute(MYSQL_SESSION).await.map(drop) })
+                Box::pin(async move {
+                    conn.execute(MYSQL_SESSION).await?;
+                    conn.execute(trusted(mysql_time())).await.map(drop)
+                })
             })
             .after_release(|conn, _| Box::pin(answers(conn)))
             // What the last user may have left, undone as each connection is handed out. This
@@ -217,7 +292,11 @@ impl Db {
             // is taken), in place of the pool's own ping.
             .test_before_acquire(false)
             .before_acquire(|conn, _| {
-                Box::pin(async move { conn.execute(MYSQL_HAND_OUT).await.map(|_| true) })
+                Box::pin(async move {
+                    // Both in one round trip.
+                    let undo = format!("{MYSQL_END_TRANSACTION}; {}", mysql_time());
+                    conn.execute(trusted(undo)).await.map(|_| true)
+                })
             })
             .connect_with(mysql_options(options))
             .await
@@ -241,6 +320,11 @@ impl Db {
         let pool = SqlitePoolOptions::new()
             .max_connections(pool.max)
             .acquire_timeout(pool.timeout)
+            .test_before_acquire(false)
+            .after_connect(|conn, _| Box::pin(sqlite_time(conn)))
+            .before_acquire(|conn, _| {
+                Box::pin(async move { sqlite_time(conn).await.map(|()| true) })
+            })
             .connect_with(sqlite_options(options))
             .await
             .storage()?;
@@ -341,6 +425,7 @@ impl Db {
         Ok(Tx {
             inner,
             guard: self.guard.clone(),
+            cut_off: false,
         })
     }
 
@@ -355,6 +440,7 @@ impl Db {
                     Progress::default(),
                 )),
                 guard: self.guard.clone(),
+                cut_off: false,
             }),
             _ => self.begin().await,
         }
@@ -373,13 +459,15 @@ impl Db {
         let Kind::Sqlite(pool) = &self.kind else {
             return self.begin().await;
         };
-        let deadline = Instant::now() + limit;
+        let left = corlith_core::deadline::time_left();
+        let deadline = Instant::now() + left.map_or(limit, |left| left.min(limit));
         loop {
             match pool.begin_with("BEGIN IMMEDIATE").await {
                 Ok(tx) => {
                     return Ok(Tx {
                         inner: TxInner::Base(BaseTx::Sqlite(tx, Progress::default())),
                         guard: self.guard.clone(),
+                        cut_off: false,
                     });
                 }
                 Err(error) if is_busy(&error) && Instant::now() < deadline => {
@@ -525,7 +613,23 @@ impl Tx {
         self.backend().dialect()
     }
 
+    /// Whether anything may still run here.
+    pub(crate) fn check_time(&self) -> Result<()> {
+        if self.cut_off {
+            return Err(Error::storage(CUT_OFF));
+        }
+        Ok(())
+    }
+
+    /// Note how a statement ended.
+    pub(crate) fn note<T>(&mut self, outcome: &Result<T>) {
+        let over = || corlith_core::deadline::time_left().is_some_and(|left| left.is_zero());
+        self.cut_off |= outcome.is_err() && over();
+    }
+
     pub async fn commit(self) -> Result<()> {
+        // Dropped, and so rolled back, if it was cut off.
+        self.check_time()?;
         match self.inner {
             TxInner::Base(base) => base.commit().await,
             TxInner::Nested(nested) => nested.release().await,
@@ -566,6 +670,7 @@ impl Tx {
     /// Wrap this transaction in a [`Scope`], so services written against [`Db`] can run in
     /// it. `db` is the pool it was begun on.
     pub fn into_scope(self, db: &Db) -> Result<crate::Scope> {
+        self.check_time()?;
         match self.inner {
             TxInner::Base(base) => Ok(crate::Scope::new(db, base)),
             TxInner::Nested(_) => Err(Error::internal(

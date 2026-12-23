@@ -2,6 +2,7 @@ import { Link, router } from "@inertiajs/react";
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { FlashMessages } from "../components/FlashMessages";
+import { PageBoundary } from "../components/PageFailed";
 import { StepUpDialog } from "../components/StepUpDialog";
 import { useT } from "../hooks/useMessages";
 import { useCan, useCurrentUrl, useShared } from "../hooks/useShared";
@@ -10,41 +11,90 @@ import { useDocumentLanguage } from "../lib/language";
 import { ACCOUNT_LANGUAGE_URL } from "../lib/routes";
 import { useLogout } from "../lib/session";
 import { pathOf } from "../lib/url";
-import type { MenuItem } from "../types/contract";
+import type { MenuItem, PluginPagesMenu } from "../types/contract";
 
-function hrefs(items: readonly MenuItem[]): string[] {
-  return items.flatMap((item) => [item.href, ...hrefs(item.children ?? [])]);
+type Entry = MenuItem | PluginPagesMenu;
+
+function hrefs(items: readonly Entry[]): string[] {
+  return items.flatMap((item) => [...(item.href === undefined ? [] : [item.href]), ...hrefs(item.children ?? [])]);
+}
+
+/** Whatever page of a plugin is open, the plugin's entry stands for it: `/plugins/<id>/`. */
+function covered(href: string): string {
+  const path = pathOf(href);
+  return /^\/plugins\/[^/]+\//.exec(path)?.[0] ?? path;
 }
 
 /** The menu href that best matches `url`: exact, else the longest prefix ending at a `/`. */
-export function activeHref(items: readonly MenuItem[], url: string): string | null {
+export function activeHref(items: readonly Entry[], url: string): string | null {
   const path = pathOf(url);
   let best: string | null = null;
   for (const href of hrefs(items)) {
-    const target = pathOf(href);
+    const target = covered(href);
     const matches = path === target || path.startsWith(target.endsWith("/") ? target : `${target}/`);
-    if (matches && (best === null || target.length > pathOf(best).length)) {
+    if (matches && (best === null || target.length > covered(best).length)) {
       best = href;
     }
   }
   return best;
 }
 
-function MenuList({ items, active }: { items: readonly MenuItem[]; active: string | null }) {
+/** Plugins' pages in sight before the rest is folded. One more is no reason to fold. */
+export const PLUGINS_IN_SIGHT = 8;
+
+function PluginPages({ group, active }: { group: PluginPagesMenu; active: string | null }) {
+  const t = useT();
+  const [all, setAll] = useState(false);
+  const folds = group.children.length > PLUGINS_IN_SIGHT + 1;
+  const shown = !folds || all ? group.children : group.children.filter((item, at) => at < PLUGINS_IN_SIGHT || item.href === active);
+  return (
+    <li className="menu__item menu__group">
+      <h2 id="menu-plugins" className="menu__heading">
+        {group.label}
+      </h2>
+      <ul id="menu-plugin-pages" className="menu" aria-labelledby="menu-plugins">
+        {shown.map((item) => (
+          <MenuEntry key={item.href} item={item} active={active} />
+        ))}
+      </ul>
+      {folds && (
+        <button
+          type="button"
+          className="menu__link menu__more"
+          aria-expanded={all}
+          aria-controls="menu-plugin-pages"
+          onClick={() => {
+            setAll(!all);
+          }}
+        >
+          {all ? t("admin-shell-plugins-fewer") : t("admin-shell-plugins-more", { count: group.children.length - shown.length })}
+        </button>
+      )}
+    </li>
+  );
+}
+
+function MenuEntry({ item, active }: { item: MenuItem; active: string | null }) {
+  return (
+    <li className="menu__item">
+      <Link href={item.href} className="menu__link" aria-current={item.href === active ? "page" : undefined}>
+        {item.label}
+      </Link>
+      {item.children && item.children.length > 0 && <MenuList items={item.children} active={active} />}
+    </li>
+  );
+}
+
+function MenuList({ items, active }: { items: readonly Entry[]; active: string | null }) {
   return (
     <ul className="menu">
-      {items.map((item) => (
-        <li key={`${item.href}-${item.label}`} className="menu__item">
-          <Link
-            href={item.href}
-            className="menu__link"
-            aria-current={item.href === active ? "page" : undefined}
-          >
-            {item.label}
-          </Link>
-          {item.children && item.children.length > 0 && <MenuList items={item.children} active={active} />}
-        </li>
-      ))}
+      {items.map((item) =>
+        item.href === undefined ? (
+          <PluginPages key="plugins" group={item} active={active} />
+        ) : (
+          <MenuEntry key={`${item.href}-${item.label}`} item={item} active={active} />
+        ),
+      )}
     </ul>
   );
 }
@@ -118,7 +168,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
         <main id="main" className="admin__main" tabIndex={-1}>
           <FlashMessages />
           <StepUpDialog />
-          {children}
+          <PageBoundary>{children}</PageBoundary>
         </main>
       </div>
     </div>

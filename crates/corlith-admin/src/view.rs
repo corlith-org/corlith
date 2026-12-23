@@ -361,6 +361,9 @@ pub struct UserRow {
     /// Whether the account has an authenticator (the people form only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub two_step_enrolled: Option<bool>,
+    /// The roles plugins gave the account until a moment (the people form only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lent_roles: Option<Vec<corlith_auth::RoleLoan>>,
 }
 
 impl UserRow {
@@ -373,6 +376,7 @@ impl UserRow {
             roles,
             last_login_at: with_last_login.then_some(user.last_login_at),
             two_step_enrolled: None,
+            lent_roles: None,
         }
     }
 }

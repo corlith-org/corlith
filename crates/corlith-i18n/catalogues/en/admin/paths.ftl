@@ -105,3 +105,13 @@ admin-redirects-delete = Delete the redirect from { $source }
 admin-redirects-delete-title = Delete the redirect from { $source }?
 admin-redirects-delete-message = Visitors who use the old address will get a not found page.
 admin-redirects-clean-up = Clean up
+
+## The pages of plugins.
+admin-paths-nav-plugins = Plugins’ pages
+admin-paths-plugins-title = Addresses of plugins’ pages
+admin-paths-plugins-description = Where the public pages of plugins answer on the site. Links and search engines follow a change at once.
+admin-paths-plugins-empty = No running plugin has public pages.
+admin-paths-plugins-page = Address of { $address }
+admin-paths-plugins-proposed = The plugin proposes { $address }. Keep the parts in braces. Empty: only at its own address.
+admin-paths-plugins-taken = Not in use: another page has this address
+admin-paths-plugins-saved = The addresses were saved.

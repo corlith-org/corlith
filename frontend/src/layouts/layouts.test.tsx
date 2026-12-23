@@ -59,6 +59,42 @@ describe("AdminLayout", () => {
     expect(visit(visits)).toMatchObject({ url: "/logout", method: "post" });
   });
 
+  const plugins = (count: number) => ({
+    label: "From your plugins",
+    children: Array.from({ length: count }, (_, at) => ({ label: `Plugin ${String(at + 1)}`, href: `/plugins/p${String(at + 1)}/` })),
+  });
+  const pluginPages = () => within(screen.getByRole("list", { name: "From your plugins" }));
+
+  it("lists the plugins' pages under a heading of their own", () => {
+    renderWithPage(<AdminLayout>x</AdminLayout>, { menu: [...MENU, plugins(9)] }, { url: "/plugins/p2/entries/7?page=2" });
+    expect(screen.getByRole("heading", { name: "From your plugins" })).toBeInTheDocument();
+    expect(pluginPages().getAllByRole("link")).toHaveLength(9);
+    expect(pluginPages().getByRole("link", { name: "Plugin 2" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("button", { name: /more/ })).not.toBeInTheDocument();
+  });
+
+  it("folds many plugins, but never the open one, and opens them by keyboard", async () => {
+    renderWithPage(<AdminLayout>x</AdminLayout>, { menu: [...MENU, plugins(34)] }, { url: "/plugins/p20/new" });
+    expect(pluginPages().getAllByRole("link")).toHaveLength(9);
+    expect(pluginPages().getByRole("link", { name: "Plugin 20" })).toHaveAttribute("aria-current", "page");
+    const more = screen.getByRole("button", { name: "Show 25 more" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    more.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(pluginPages().getAllByRole("link")).toHaveLength(34);
+    const fewer = screen.getByRole("button", { name: "Show fewer" });
+    expect(fewer).toHaveFocus();
+    expect(fewer).toHaveAttribute("aria-expanded", "true");
+    await userEvent.keyboard(" ");
+    expect(pluginPages().getAllByRole("link")).toHaveLength(9);
+  });
+
+  it("marks the plugin whose main page is not its first address", () => {
+    const menu = [{ label: "Orders", href: "/plugins/shop/orders" }];
+    expect(activeHref(menu, "/plugins/shop/settings")).toBe("/plugins/shop/orders");
+    expect(activeHref(menu, "/plugins/shopping/")).toBeNull();
+  });
+
   it("omits the user area when signed out", () => {
     renderWithPage(<AdminLayout>x</AdminLayout>, { auth: ANONYMOUS });
     expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();

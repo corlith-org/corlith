@@ -85,6 +85,10 @@ pub struct Email {
     /// The body holds a secret (an account link): its stored copy is erased once sent.
     #[serde(default)]
     pub sensitive: bool,
+    /// The address that stops messages like this one (`List-Unsubscribe`): a `POST` to it is
+    /// enough (RFC 8058).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_unsubscribe: Option<String>,
 }
 
 impl fmt::Debug for Email {
@@ -123,6 +127,7 @@ impl Email {
                 headers: Vec::new(),
                 message_id,
                 sensitive: false,
+                list_unsubscribe: None,
             },
         }
     }
@@ -214,6 +219,11 @@ impl Email {
                 errors.add("headers", msg!("mail-header-value"));
             }
         }
+        if let Some(address) = &self.list_unsubscribe
+            && !valid_unsubscribe(address)
+        {
+            errors.add("list_unsubscribe", msg!("mail-header-value"));
+        }
         if !valid_message_id(&self.message_id) {
             errors.add(
                 "message_id",
@@ -255,6 +265,19 @@ impl Email {
                 .map_err(|_| Error::invalid("headers", "invalid header name"))?;
             builder = builder.raw_header(HeaderValue::new(name, value.clone()));
         }
+        if let Some(address) = &self.list_unsubscribe {
+            for (name, value) in [
+                ("List-Unsubscribe", format!("<{address}>")),
+                (
+                    "List-Unsubscribe-Post",
+                    "List-Unsubscribe=One-Click".to_owned(),
+                ),
+            ] {
+                let name = HeaderName::new_from_ascii(name.to_owned())
+                    .map_err(|_| Error::invalid("headers", "invalid header name"))?;
+                builder = builder.raw_header(HeaderValue::new(name, value));
+            }
+        }
         let body = match (&self.text, &self.html) {
             (Some(text), Some(html)) => {
                 MultiPart::alternative_plain_html(text.clone(), html.clone())
@@ -289,6 +312,15 @@ fn valid_header_name(name: &str) -> bool {
     !rest.is_empty()
         && name.len() <= 64
         && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// A web address of printable ASCII that cannot end the `<…>` it is written in, or the line.
+fn valid_unsubscribe(address: &str) -> bool {
+    (address.starts_with("https://") || address.starts_with("http://"))
+        && address.len() <= MAX_HEADER_VALUE_BYTES - 2
+        && address
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>' | b',' | b'"'))
 }
 
 /// `<left@right>` made of `atext` characters and dots.
@@ -357,6 +389,12 @@ impl EmailBuilder {
     /// Replace the generated message id (`<unique@domain>`).
     pub fn message_id(mut self, id: impl Into<String>) -> Self {
         self.email.message_id = id.into();
+        self
+    }
+
+    /// See [`Email::list_unsubscribe`].
+    pub fn list_unsubscribe(mut self, address: impl Into<String>) -> Self {
+        self.email.list_unsubscribe = Some(address.into());
         self
     }
 
@@ -442,6 +480,30 @@ mod tests {
             .expect("valid");
         assert!(html_only.sensitive);
         html_only.to_message().expect("renders");
+    }
+
+    #[test]
+    fn an_unsubscribe_address_is_announced_for_one_click() {
+        let email = base()
+            .list_unsubscribe("https://example.com/stop/abc?x=1")
+            .build()
+            .expect("valid");
+        let sent =
+            String::from_utf8(email.to_message().expect("renders").formatted()).expect("utf-8");
+        assert!(sent.contains("List-Unsubscribe: <https://example.com/stop/abc?x=1>\r\n"));
+        assert!(sent.contains("List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"));
+        for address in [
+            "https://example.com/>\r\nBcc: x@evil.test",
+            "https://example.com/>, <https://evil.test/",
+            "https://example.com/a b",
+            "mailto:a@example.com",
+            "",
+        ] {
+            assert!(
+                base().list_unsubscribe(address).build().is_err(),
+                "{address}"
+            );
+        }
     }
 
     #[test]

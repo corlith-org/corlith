@@ -1,0 +1,51 @@
+# Test fixture: does what it is told with the services of interface 0.3, so the host's
+# implementation of them is tested through a real component. Never install it on a real site.
+id = "clerk"
+name = "Clerk fixture"
+version = "1.0.0"
+description = "Calls the services a request names (test fixture)."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = [
+  "records", "mail:send", "jobs", "media:read", "media:write", "content:meta", "visits:read",
+]
+
+[records.orders]
+indexes = { email = "text", number = "text", total = "integer", weight = "number", paid = "boolean", placed = "time" }
+unique = ["number"]
+retain_days = 90
+personal = "email"
+
+[records.seats]
+indexes = { free = "integer" }
+not_personal = "Counts free seats, never who sits on them."
+
+[records.runs]
+indexes = { runs = "integer", running = "integer" }
+not_personal = "Counts how often each job ran."
+
+[records.seen]
+indexes = { at = "time" }
+not_personal = "Page views, which come without who viewed them."
+
+[[schedules]]
+name = "nightly"
+cron = "30 3 * * *"
+
+[[hooks]]
+name = "page.viewed"
+
+[[routes]]
+method = "POST"
+path = "call"
+permission = "plugin.clerk.call"
+
+[[routes]]
+method = "POST"
+path = "leave/{who}"
+audience = "public"
+
+[[permissions]]
+id = "plugin.clerk.call"
+title = "Tell the clerk what to do"

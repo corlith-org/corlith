@@ -1,12 +1,14 @@
 import { Link } from "@inertiajs/react";
 import type { SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
+import { ConfirmDialog } from "../../../components/Dialog";
 import { FieldErrors, Field } from "../../../components/Field";
 import { TextInput } from "../../../components/inputs";
 import { MenuTreeEditor } from "../../../components/MenuTreeEditor";
 import { PageHeader } from "../../../components/PageHeader";
 import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
+import { useLeaveGuard } from "../../../hooks/useLeaveGuard";
 import { useT } from "../../../hooks/useMessages";
 import { withPositions } from "../../../lib/menu-tree";
 import { MENUS_URL, menuUrl } from "../../../lib/routes";
@@ -22,6 +24,7 @@ export default function MenusForm({ menu_definition: menu, limits, items }: Menu
   const t = useT();
   const form = useAppForm<MenuFormData>({ label: menu.label, links: menu.links });
   form.transform((data): MenuFormData => ({ label: data.label, links: withPositions(data.links) }));
+  const guard = useLeaveGuard(form.isDirty);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("put", menuUrl(menu.name));
@@ -57,6 +60,9 @@ export default function MenusForm({ menu_definition: menu, limits, items }: Menu
             form.set("links", links);
           }}
         />
+        <p role="status" className="menu-editor__unsaved">
+          {form.isDirty ? t("admin-menus-unsaved") : ""}
+        </p>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
             {t("common-save")}
@@ -64,6 +70,14 @@ export default function MenusForm({ menu_definition: menu, limits, items }: Menu
           <Link href={MENUS_URL}>{t("admin-menus-back")}</Link>
         </div>
       </form>
+      <ConfirmDialog
+        open={guard.asking}
+        title={t("admin-menus-leave-title")}
+        message={t("admin-menus-leave")}
+        confirmLabel={t("admin-menus-leave-confirm")}
+        onConfirm={guard.leave}
+        onCancel={guard.stay}
+      />
     </>
   );
 }

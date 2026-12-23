@@ -355,3 +355,69 @@ async fn zoned_datetimes_compare_as_the_same_instant(db: Db) {
         assert_eq!(found, [("x".to_owned(),)], "{value:?}");
     }
 }
+
+/// MySQL's `TIMESTAMP` ends on 19 January 2038, the columns' `DATETIME` in the year 9999: a
+/// bound of the first type compares wrongly on MariaDB from that day on.
+#[corlith_db::test]
+async fn instants_after_2038_are_stored_and_compared(db: Db) {
+    db.migrate(&[SCHEMA]).await.expect("migrates");
+    let on = |year: i32| {
+        let at = Utc.with_ymd_and_hms(year, 2, 1, 12, 30, 15).single();
+        Timestamp::from_datetime(at.expect("valid") + chrono::Duration::microseconds(123_456))
+            .expect("in range")
+    };
+    let years = [1000, 1969, 2026, 2037, 2039, 2140, 9999];
+    for year in years {
+        db.execute(
+            &Query::insert()
+                .into_table("items")
+                .columns(["id", "label", "at"])
+                .values_panic([
+                    Uuid::now_v7().into(),
+                    year.to_string().into(),
+                    on(year).into(),
+                ])
+                .to_owned(),
+        )
+        .await
+        .expect("inserts");
+    }
+    let mut stored: Vec<(String, Timestamp)> = db
+        .fetch_all(
+            &Query::select()
+                .columns(["label", "at"])
+                .from("items")
+                .to_owned(),
+        )
+        .await
+        .expect("rows");
+    stored.sort_by_key(|(_, at)| at.as_datetime());
+    let all: Vec<(String, Timestamp)> = years.map(|y| (y.to_string(), on(y))).into();
+    assert_eq!(stored, all);
+
+    for bound in years {
+        for value in [
+            Value::from(on(bound)),
+            Value::ChronoDateTimeWithTimeZone(Some(on(bound).as_datetime().fixed_offset())),
+        ] {
+            let before: Vec<(String,)> = db
+                .fetch_all(
+                    &Query::select()
+                        .column("label")
+                        .from("items")
+                        .and_where(Expr::col("at").lt(value))
+                        .order_by("at", Order::Asc)
+                        .to_owned(),
+                )
+                .await
+                .expect("compares");
+            let before: Vec<String> = before.into_iter().map(|(label,)| label).collect();
+            let expected: Vec<String> = years
+                .iter()
+                .filter(|year| **year < bound)
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(before, expected, "before {bound}");
+        }
+    }
+}

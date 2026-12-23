@@ -9,7 +9,7 @@ version = "1.0.0"
 description = "Restricts access to content (test fixture)."
 author = "Corlith contributors"
 license = "Apache-2.0"
-api_version = "0.2"
+api_version = "0.3"
 capabilities = ["kv", "config:read", "entity:read:content", "entity:write:content"]
 
 [[hooks]]

@@ -72,7 +72,7 @@ corlith migrate
 
 | Command | Purpose |
 |---|---|
-| `user create <USERNAME> <EMAIL> [--role <ROLE>]... [--password-stdin]` | Create an active account. `--role` is repeatable. |
+| `user create <USERNAME> <EMAIL> [--role <ROLE>]... [--password-stdin] [--time-zone <ZONE>]` | Create an active account. `--role` is repeatable. `--time-zone` also sets the site's time zone. |
 | `user password <USERNAME> [--password-stdin]` | Set a user's password. |
 | `user block <USERNAME>` | Block an account. It can no longer log in. |
 | `user unblock <USERNAME>` | Unblock an account. |
@@ -84,8 +84,14 @@ Passwords must be at least 12 characters. Without `--password-stdin`, the passwo
 
 ```sh
 printf '%s\n' 'a long admin password' | \
-  corlith user create admin admin@example.com --role administrator --password-stdin
+  corlith user create admin admin@example.com --role administrator --password-stdin \
+    --time-zone Europe/Berlin
 ```
+
+The [time zone](site-builders.md#dates-and-times) is the site's: every page shows times on that
+clock. Leave the option out and a terminal asks for it, suggesting this machine's, when you create
+an administrator and the site has none yet. A password that is piped in leaves nobody to ask: the
+command then says that the site has no time zone, and the dashboard asks the administrator.
 
 ### `corlith role`
 
@@ -193,6 +199,20 @@ corlith mail suppressions --limit 20
 
 Changes are audited as the operator.
 
+### `corlith personal`
+
+| Command | Purpose |
+|---|---|
+| `personal export <ADDRESS>` | Print as JSON what plugins keep about the person with that e-mail address: records about them, queued messages and jobs, files they sent or that were made for them, links to private files, forms sent within the day, and what plugins tell of their own values. Includes plugins that are turned off. `unreached` lists where there may be more. |
+| `personal erase <ADDRESS> [--yes]` | Delete that for good. Without `--yes` it only says how much there is. Fails, after saying what is left (also in the words of the plugin that had to leave it), unless everything went. |
+
+Both are audited as the operator, without the address. They do not touch the person's own account.
+
+One thing is kept: an address in the list of those that get no mail (`mail suppressions`) stays
+there, or the site would write again to somebody who complained. The export shows it; remove it with
+`mail unsuppress`. What a browser is remembered for is a cookie in that browser and nowhere on the
+site. Backups are not changed.
+
 ### `corlith api token`
 
 Tokens of the [web API](web-api.md). Each acts as its account, narrowed to its scope, until it
@@ -222,7 +242,7 @@ Changes are audited as the operator.
 | `db check-paths` | List every path that names more than one item across the site-wide alias slot and a language's (or an alias and a manually managed redirect), stored before such writes were refused. Fails while there is one. Also lists every alias or redirect a listing's page answers instead (listings resolve first: an alias created at a listing's path, its feed or, when it takes an address parameter, one segment below it). Nothing is changed: give each item its own alias on the Paths page, delete the redirect, or move the listing's page. Run it after upgrading a site that had translations. Since listings claim their paths (an alias or redirect can no longer be created there, nor a listing saved over one), only what was stored before is listed. It also lists, and fails on, every follow-up of an address write or authority change that has waited more than ten minutes to be carried out (an eviction's audit record among them reaches the audit log only then); the log says why carrying it out fails. |
 | `db check-file-uses` | Say whether unused files are collected, and if not, why: the record of which stored files are in use is not this version's, the text formats changed since the items were read, saves come faster than they are read, or a stored place cannot be read (the first 20 are listed). Fails when a place cannot be read, when newer code recorded the site, or when storage keeps refusing to remove copies of deleted files. |
 | `db record-file-uses [--as-this-version --yes]` | Read everything stored for the files it names, from the start and without a time limit, instead of waiting for the hourly collection runs. Adds only, so it is safe at any time. Needed after a server on an older version ran beside this one. With `--as-this-version --yes`, after a rollback, the record newer code made is marked as this version's, so that it collects again; files only the newer version knew to be in use may then be deleted (this step is audited). |
-| `db site-key-reset --key <two-step\|api-token\|listing-continuation> --yes` | Replace a site key that is stored but can no longer be read (the site refuses to replace one by itself: what it protects would stop working silently). `two-step` removes every authenticator, recovery code and enrolment code; `api-token` revokes every API token; `listing-continuation` only voids links to later listing pages. Without `--yes` nothing happens. Audited. |
+| `db site-key-reset --key <two-step\|api-token\|listing-continuation\|plugin-secrets> --yes` | Replace a site key that is stored but can no longer be read (the site refuses to replace one by itself: what it protects would stop working silently). `two-step` removes every authenticator, recovery code and enrolment code; `api-token` revokes every API token; `listing-continuation` only voids links to later listing pages; `plugin-secrets` removes every secret setting of every plugin (enter them again). Without `--yes` nothing happens. Audited. |
 
 ```sh
 printf '%s\n' 'the role password' | corlith db harden --role corlith_app --password-stdin
@@ -253,8 +273,11 @@ definitions. This table gives only the purpose of each command and its options.
 |---|---|---|
 | `plugin keygen` | `--out <DIR>`, `--keep-existing` | Generate an ed25519 signing key pair into a directory. |
 | `plugin pack <SRC>` | `--out <FILE>`, `--key <FILE>`, `--component <FILE>`, `--sbom <FILE>`, `--rotation <PREVIOUS_KEY_FILE>`, `--published-at <RFC3339>` | Pack a plugin directory into a signed `.tar.gz` package. |
-| `plugin verify <FILE>` | `--trust <PUBLIC_KEY or @file>` (repeatable) | Check a package and whether this site's trust policy accepts it. |
-| `plugin install <FILE>` | none | Install a package. A new plugin starts disabled. An upgrade that needs review is staged beside the running version. |
+| `plugin verify <FILE>` | `--trust <PUBLIC_KEY or @file>` (repeatable) | Check a package, whether it says whom its records are about, and whether this site's trust policy accepts it. |
+| `plugin search [WORDS]` | `--look` | Search the plugins this site can browse. `--look` fetches the list first and is needed the first time: it says whom your server asks. |
+| `plugin install <ID or FILE>` | none | Install a plugin from that list by its id (`forms`), or a package file (`forms-1.0.0.tar.gz`, `./forms`). A new plugin starts disabled. An upgrade that needs review is staged beside the running version. |
+| `plugin outdated` | `--look` | List installed plugins with a newer version, and those whose version was withdrawn. |
+| `plugin update <ID>` | none | Fetch the newest version of an installed plugin. Your upgrade settings decide what happens next, as for a file. |
 | `plugin review <ID>` | `--candidate` | Show what a plugin (or, with `--candidate`, its staged update) asks for, and the consent digest to enable it with. |
 | `plugin enable <ID>` | `--grant <CAPABILITY>` (repeatable) or `--grant-all-requested`; `--reviewed <SHA256>`; `--accept-removed <HOOK>` (repeatable) | Grant capabilities and enable an installed plugin. `--reviewed` is required. |
 | `plugin approve <ID> <VERSION>` | `--grant` or `--grant-all-requested`; `--reviewed <SHA256>`; `--accept-removed <HOOK>` | Approve the update staged for review. |
@@ -268,7 +291,11 @@ definitions. This table gives only the purpose of each command and its options.
 | `plugin versions <ID>` | none | List the installed versions of a plugin. |
 | `plugin activate <ID> <VERSION>` | none | Make an installed version the active one. |
 | `plugin rollback <ID>` | none | Return to the version that was active before. |
-| `plugin ledger-key generate` | none | Print a new ledger key (64 hex digits) for `plugins.ledger_key`. Shown once and stored nowhere. |
+| `plugin catalogue build <PAGES>` | `--packages <DIR>`, `--out <DIR>`, `--key <FILE>` (repeatable), `--trust <PUBLIC_KEY>` | Make the signed list of plugins and its files, for a web server to serve. See [Running a catalogue](running-a-catalogue.md). |
+| `plugin catalogue renew <DIR>` | `--key <FILE>` (repeatable), `--trust <PUBLIC_KEY>` | Sign the same list again with today's date. |
+| `plugin catalogue check <DIR>` | `--trust <PUBLIC_KEY>` (repeatable), `--reserve <PUBLIC_KEY>` | Read a catalogue as a site would, and say how many days are left before sites call it old. |
+| `plugin catalogue appoint <DIR>` | `--reserve <FILE>`, `--key <FILE>` (repeatable), `--also <PUBLIC_KEY>` (repeatable), `--trust <PUBLIC_KEY>` | With the reserve: say which keys sign the list from now on, and sign it with them. Every other key ends. For a change of keys and after a theft. |
+| `plugin ledger-key generate` | `--file` | Print a new ledger key (64 hex digits) for `plugins.ledger_key`. Shown once and stored nowhere. With `--file` it is written to `.ledger-key` in the plugin directory, in place of a lost one. |
 | `plugin ledger-adopt` | `--accept <ENTRY_HASH>` (repeatable), `--reject <ENTRY_HASH>` (repeatable) | List the ledger entries beyond the exported head, or decide on each of them so the ledger key can be adopted. |
 
 For `plugin enable` and `plugin approve`, one of `--grant` or `--grant-all-requested` is
@@ -277,6 +304,8 @@ required, and they cannot be used together.
 Examples:
 
 ```sh
+corlith plugin search forms --look
+corlith plugin install forms
 corlith plugin list
 corlith plugin review reading_list
 corlith plugin enable reading_list --grant-all-requested --reviewed <SHA256 from review>

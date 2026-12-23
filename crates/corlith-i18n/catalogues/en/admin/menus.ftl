@@ -58,6 +58,10 @@ admin-menus-add-link-button = Add link
 ## The menu pages.
 admin-menus-form-title = Menu: { $label }
 admin-menus-form-description = Key { $name }. Links are shown in this order, nested links below their parent.
+admin-menus-unsaved = These changes are not saved yet. Press Save to keep them.
+admin-menus-leave-title = Leave without saving?
+admin-menus-leave = The changes to this menu are not saved. They are lost when you leave this page.
+admin-menus-leave-confirm = Leave without saving
 admin-menus-name-shown = Name shown
 admin-menus-back = Back to the menus
 admin-menus-add = Add a menu

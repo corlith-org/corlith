@@ -17,6 +17,7 @@ kernel-display-no-content-type = décrit un type de contenu qui n’existe pas
 ## Compositions
 
 kernel-composition-author = une composition ne peut être écrite que par un auteur connecté ou par le site lui-même
+kernel-composition-piece = L’élément « { $name } » de l’extension « { $plugin } » n’existe pas, ou l’un de ses réglages n’est pas rempli correctement.
 kernel-text-no-format = le format de texte `{ $format }` n’existe pas
 kernel-text-format-not-allowed = vous ne pouvez pas utiliser le format de texte « { $label } »
 
@@ -133,7 +134,7 @@ kernel-editorial-throttled = Trop de requêtes en peu de temps ; patientez un in
 kernel-editorial-permission-schedule = Planifier la publication
 kernel-editorial-permission-schedule-description = Définir quand les éléments que l’on peut modifier sont publiés ou dépubliés. Le changement est effectué avec les droits propres du compte qui a planifié, à l’échéance : un compte qui les a perdus entre-temps n’obtient rien.
 kernel-editorial-permission-administer = Administrer la publication
-kernel-editorial-permission-administer-description = Définir le fuseau horaire du site pour les planifications.
+kernel-editorial-permission-administer-description = Définir le fuseau horaire du site.
 kernel-editorial-bad-time-zone = n’est pas un nom de fuseau horaire (comme `Europe/Berlin`)
 kernel-editorial-bad-local-time = n’est pas une date et une heure (AAAA-MM-JJTHH:MM)
 kernel-editorial-skipped-local-time = n’existe pas dans le fuseau horaire du site (un changement d’heure la saute)

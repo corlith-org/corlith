@@ -46,6 +46,9 @@ pub async fn serve(
         environment = ?app.context().settings.app.environment,
         "listening"
     );
+    if corlith_kernel::browse::lacks_keys(&app.context().settings.plugins) {
+        tracing::warn!("{}", corlith_kernel::browse::NO_KEYS);
+    }
     // Warnings and errors this process logs go to the events page.
     let drain = tokio::spawn(corlith_kernel::events::drain_loop(
         app.context().downgrade(),
