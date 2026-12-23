@@ -360,21 +360,36 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
     `SharedProps::signed_in`, at any address, and whatever the handler or the page cache said. So
     Back to such a document asks the server. Browsers differ on what `no-store` means for the
     back/forward cache, which keeps a page with its scripts and state, so the client does not rely
-    on it (`frontend/src/lib/history-key.ts`, `held-page.ts`). A page of an account is hidden as it
-    is left (`pagehide`). When it comes back, the mark in `localStorage` is compared with the one
-    its own document last acted on, which froze with it. If it is the same, the page is there again
-    at once, with what was typed. If it is another one, or storage cannot be read, the page stays
-    hidden while the server is asked; what was typed is kept in case the same page comes back. A
-    document loaded by Back or Forward, from whatever cache, is drawn only if its entry in the
+    on it (`frontend/src/lib/history-key.ts`, `held-page.ts`). A page of an account is left with its
+    message channel open, and Chromium throws a kept page out when a message for it comes: so after
+    a sign-out or a sign-in there is none to come back, and Back loads the document (sixtieth
+    review BA1). One that was told while it was on the screen, and is left after that, gets its
+    message from the next document of the tab, on a channel of its own whose name waits in
+    `sessionStorage`. For a browser that keeps it all the same the page is hidden as it is left
+    (`pagehide`). When it comes back, the mark in `localStorage` is compared with the one its own
+    document last acted on, which froze with it. If it is the same, the page is there again at
+    once, with what was typed. If it is another one, or `localStorage` cannot be read, the page
+    stays hidden while the server is asked. What was typed is kept only if the answer is for the
+    account the page was made for; for anybody else, nobody included, the document is loaded again,
+    since the frame around a page outlives it and holds a search box and the question for a
+    password (BA2). If somebody signs in or out while the server is asked, it is asked once more.
+    Where the tab's own storage (`sessionStorage`) cannot be written the document is loaded again
+    at once: the client library cannot keep a key there, and never finishes a visit to an encrypted
+    page (BA4). A document loaded by Back or Forward, from whatever cache, is drawn only if its entry in the
     history opens with the tab's key and is the same account's; otherwise it is loaded again from
     the server. In the place of a page held back a notice says after a moment that the server is
     being asked, and offers to try again, so nothing stays blank without a connection. The cost: Back
     within the administration is one document and as quick as before, but across the boundary to
     the site the document is asked for again, and what was typed in it is gone, where a browser
     does not keep a `no-store` page whole. Chromium does not once a cookie changed, and the
-    session's is renewed with nearly every answer. Public pages
+    session's is renewed with nearly every answer. So with the server's own headers no page of
+    an account has been seen to come back whole; what is said here of pages that do was proven in
+    Chromium through a proxy that rewrites `no-store` (`frontend/e2e/line.ts`), and with message
+    channels taken away for a browser that does not throw a page out. Public pages
     are not rendered on the server for a signed-in account, since the browser would draw that
-    markup before any script could look.
+    markup before any script could look. A document that is not rendered on the server says in a
+    `<noscript>` text, in the request's language, that it needs JavaScript (BA7); where scripts run
+    but fail to load, it stays blank.
   - *It is replaced*, in the tab concerned, by the first page shown after a sign-in, a sign-out
     or a session found ended because the account was blocked or its password changed
     (`clearHistory`, `corlith_http::session::clear_history`), and by the site's sign-out buttons
@@ -404,14 +419,22 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
     `Error` page takes the old one's place with the props of its frame alone, and the tab goes on
     forgetting until the next page. Those props include the account's name, e-mail address and
     menu, which the frame shows; a page that is held back is not replaced by it.
-  - *Not covered:* a page on the screen stays there, in every tab; a session that merely expires
+  - *Not covered:* a browser that keeps a `no-store` page whole across a sign-out and does not
+    throw it out for a message shows it, when it comes back, as it was last drawn, until it draws
+    it anew, hidden: one frame, longer on a slow device (BA1; no browser is known to). So would
+    Chromium, if it kept such a page, for one that was on the screen during the sign-out and is
+    left for another site. Hiding it when the navigation away begins would close that, but nothing
+    tells a page that the navigation did not happen after all (a download, an answer without
+    content, a `mailto:` link): the page would stay hidden, or blink at each of them. A page on the screen stays there, in every tab; a session that merely expires
     clears nothing and tells nobody, until a page finds it ended through a blocked account or a
     changed password; a session ended from elsewhere (another browser, the command line) tells no
     tab of this one until the server orders one to clear its history. A document
     that was being loaded while another tab signed out may still be kept, and restored in that tab.
     Where the browser refuses storage, a tab that did not hear the message does not notice while its
     page is on the screen, and one that did no longer knows it once it goes to another document (a
-    page either of them left is asked for again). The preview some browsers show while Back is a
+    page either of them left is asked for again); visits within the administration do not end
+    there, only whole documents load. The title and the address of a page held back stay: a title
+    can name an unpublished item, as the browser's own list of visited pages does. The preview some browsers show while Back is a
     gesture is a picture they took themselves. A mark can repeat, a few times
     in a hundred at worst, if the shared storage alone was cleared while a tab slept. Private windows
     and other profiles have storage and channels of their own: they are not told, nor need to be,

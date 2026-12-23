@@ -2302,7 +2302,9 @@ mod tests {
     /// The lines of a `job` in which cargo prints where the runner obeys: cargo stands anywhere in
     /// them, by whatever path, and neither runs through `.github/fenced.sh`, nor inside a fence the
     /// step made itself, nor is `cargo xtask` once that is built (fifty-fifth review AV8). It may
-    /// be called `cargo.exe`, or be what a variable falls back to (fifty-eighth review AY7). A
+    /// be called `cargo.exe`, or be what a variable falls back to (fifty-eighth review AY7), and in
+    /// any case, since some runners' file systems do not tell `Cargo` from `cargo`; the fence is run
+    /// by `bash` itself, not by a program whose name ends like that (sixtieth review BA7). A
     /// program that runs cargo itself is not seen, nor one that a variable alone names.
     fn unfenced_cargo(job: &str) -> Vec<String> {
         const FENCED: &str = "bash .github/fenced.sh ";
@@ -2322,8 +2324,10 @@ mod tests {
             } else if line == "printf '\\n::%s::\\n' \"$stop\"" {
                 inside = false;
             }
-            for (at, _) in line.match_indices("cargo") {
-                let (before, after) = (&line[..at], &line[at + "cargo".len()..]);
+            // In ASCII, so every place in it is the same one in the line.
+            let small = line.to_ascii_lowercase();
+            for (at, _) in small.match_indices("cargo") {
+                let (before, after) = (&line[..at], &small[at + "cargo".len()..]);
                 let after = after.strip_prefix(".exe").unwrap_or(after);
                 let start = before.rfind(|c| !of_word(c)).map_or(0, |at| at + 1);
                 // `${CARGO:-cargo}`, `${CARGO-cargo}`, and the same with `=`.
@@ -2331,9 +2335,15 @@ mod tests {
                     let name = before[at + 2..].trim_end_matches(['-', '=', ':']);
                     !before.ends_with(name) && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                 });
-                let program = (before[start..].is_empty() || before.ends_with('/') || fallback)
+                // The name of a variable, not a program: `$CARGO`, `${CARGO:-cargo}`, `CARGO=cargo`.
+                let variable =
+                    before.ends_with(['$', '{']) && before.contains('$') || after.starts_with('=');
+                let program = !variable
+                    && (before[start..].is_empty() || before.ends_with('/') || fallback)
                     && !after.starts_with(of_word);
-                let fenced = before.ends_with(FENCED)
+                let fenced = before
+                    .strip_suffix(FENCED)
+                    .is_some_and(|ahead| !ahead.ends_with(of_word))
                     || (built && before[start..].is_empty() && after.starts_with(" xtask "));
                 if program && !fenced && !inside {
                     found.push(line.to_owned());
@@ -2367,6 +2377,12 @@ mod tests {
             "cargo.exe test",
             "/c/Users/runner/.cargo/bin/cargo.exe test",
             "${CARGO:-~/.cargo/bin/cargo.exe} test",
+            "Cargo test",
+            "cargo.EXE test",
+            "/c/Users/runner/.cargo/bin/CARGO.exe test",
+            "notbash .github/fenced.sh cargo test",
+            "./bash .github/fenced.sh cargo test",
+            "my-bash .github/fenced.sh cargo test",
         ] {
             for step in [
                 format!("{BUILT}      - run: {command}\n"),
@@ -2382,6 +2398,7 @@ mod tests {
             "cd x && bash .github/fenced.sh cargo test",
             "ls ~/.cargo ~/.cargo/bin cargo-deny Cargo.toml",
             "ls ${DIR:-x}-cargo cargo.executable",
+            "echo ${CARGO} \"$CARGO\" ${CARGO:-x}",
         ] {
             let step = format!("{BUILT}      - run: {command}\n");
             assert_eq!(unfenced_cargo(&step), Vec::<String>::new());

@@ -110,4 +110,9 @@ describe("a page held back (fifty-eighth review AY1)", () => {
     expect(rule?.[1]).toContain("visibility: hidden !important");
     expect(rule?.[1]).toContain("transition: none !important");
   });
+
+  it("has its notice on the screen whether that is open or not: Escape closes it (sixtieth review BA3)", () => {
+    const notice = /\n\s*\.held-page\s*\{([^}]*)\}/.exec(protectLayers(css).join("\n"))?.[1];
+    expect(notice).toContain("display: block !important");
+  });
 });

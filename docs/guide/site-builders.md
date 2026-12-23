@@ -129,9 +129,13 @@ codes, RFC 6238) after the password. Without the code the password alone signs n
   show a key or recovery codes at sign-in, are kept encrypted in the browser's history, whose key is
   replaced when you sign in or out: after signing out, going back asks the server before it shows
   any of them, in that tab or in any other tab of the same browser (this needs a secure page,
-  `https:` or `localhost`). Without a connection you see a message instead of the page.
+  `https:` or `localhost`). Without a connection you see a message instead of the page. In a
+  page you left, what you typed and did not send is not shown to the next person who signs in. A browser that
+  keeps such pages against the site's instruction may show the old one for an instant first; none
+  is known to.
   A private window or another browser profile is signed in, and out, on its own. In a browser set to
-  refuse storage to the site, a tab that was asleep when you signed out may miss it. A page that was
+  refuse storage to the site, a tab that was asleep when you signed out may miss it, and links within
+  the administration do not work: load each page by its address. A page that was
   just being opened in another tab when you signed out may be shown again there.
   A page that is on the screen in another tab stays there, with what you typed, and when your
   session only runs out nothing is forgotten: on a shared computer, sign out and close every tab.

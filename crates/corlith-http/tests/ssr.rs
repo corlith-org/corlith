@@ -134,7 +134,11 @@ fn client(renderer: Arc<dyn SsrRenderer>) -> TestClient {
 }
 
 fn assert_client_rendered(html: &str) {
-    assert!(html.contains("</script>\n<div id=\"app\"></div>"), "{html}");
+    assert!(html.contains("</script>\n<noscript>"), "{html}");
+    assert!(
+        html.contains("</noscript>\n<div id=\"app\"></div>"),
+        "{html}"
+    );
     assert!(!html.contains("data-server-rendered"));
     assert!(page_from_html(html).is_some());
 }

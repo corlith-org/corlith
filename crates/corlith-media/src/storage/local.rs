@@ -26,6 +26,8 @@
 //!   the root outside any directory a web server serves.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -42,6 +44,8 @@ const TEMP_DIR: &str = ".tmp";
 #[derive(Debug, Clone)]
 pub struct LocalStorage {
     root: PathBuf,
+    /// Whether this store has said that it cannot set the mode of its temporary directory.
+    warned: Arc<AtomicBool>,
 }
 
 fn outside() -> std::io::Error {
@@ -68,11 +72,20 @@ impl LocalStorage {
             return Err(io(error));
         }
         let root = root.canonicalize().map_err(io)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            warned: Arc::default(),
+        })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Whether the warning about the mode of the temporary directory is still to be given: once
+    /// for the store, since every write would find the same (sixtieth review BA5).
+    fn first_warning(&self) -> bool {
+        !self.warned.swap(true, Ordering::Relaxed)
     }
 
     fn path(&self, key: &StorageKey) -> PathBuf {
@@ -180,8 +193,9 @@ async fn ensure_dir(path: PathBuf) -> Result<()> {
     }
 }
 
-/// Give `path` this mode. One that has it is left alone: only its owner may set it, and a process
-/// that may write to it need not be that (fifty-eighth review AY4).
+/// Give `path` this mode. One that has it is left alone (fifty-eighth review AY4). Only its owner
+/// may set it, and `0750` lets only the owner write: so a process that may write to a directory of
+/// another user always fails here (sixtieth review BA5). The server must own the store.
 #[cfg(unix)]
 async fn restrict(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -215,7 +229,10 @@ impl Storage for LocalStorage {
         // One an earlier version made has the mode of its process (fifty-fifth review AV4).
         // Refused where this process does not own it, which is no reason to refuse the write: the
         // file in it is closed to others from the start (fifty-eighth review AY4).
-        if let Err(error) = restrict(&temp, 0o750).await {
+        // One warning says it for all writes.
+        if let Err(error) = restrict(&temp, 0o750).await
+            && self.first_warning()
+        {
             tracing::warn!(%error, directory = %temp.display(), "the mode of the directory of temporary files is not 0750 and could not be set: the server should own the files directory");
         }
         let temp = temp.join(format!("{}.part", uuid::Uuid::new_v4().simple()));
@@ -349,6 +366,23 @@ impl Storage for LocalStorage {
             }
         }
         Ok(swept)
+    }
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+
+    /// Sixtieth review BA5: once for a store, whichever handle of it writes.
+    #[test]
+    fn a_store_warns_once_about_its_temporary_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = LocalStorage::new(dir.path()).expect("a store");
+        assert!(store.first_warning());
+        assert!(!store.clone().first_warning());
+        assert!(!store.first_warning());
+        let other = LocalStorage::new(dir.path()).expect("a store");
+        assert!(other.first_warning());
     }
 }
 

@@ -176,3 +176,46 @@ For comparison: of 24 client guards removed one at a time, 23 failed a unit test
 - BA1 in a headed browser. The frames are those the headless browser hands to a recording.
 
 Findings by reading only: BA5, BA6, and in BA7 the points on pages without scripts and on the workflow check.
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means written and tested by the author, awaiting independent verification.
+
+| Finding | Status | What was done | Tests |
+| --- | --- | --- | --- |
+| BA1 | Fix written, awaiting independent verification; a limit written down for browsers that do not throw a page out | A page of an account is left with its message channel open. Chromium throws a kept page out when a message for it comes, so a sign-out or sign-in anywhere in the browser leaves none to come back, and Back loads the document. A page that was on the screen during the sign-out and is left later had its message too early, and came back with its picture; the next document of the tab now sends it another one. Hiding when the navigation begins was tried and not taken: see below | `history-key.test.ts`; `e2e/history.spec.ts` records the frames presented |
+| BA2 | Fix written, awaiting independent verification | A held page keeps its state only if the answer is for the account it was made for. For anybody else, nobody included, the document is loaded again as well: the frame around the page outlives a page of the client library, and holds a search box and the question for a password. The same for a page out of the history. Found beside it: an answer overtaken by a sign-in or sign-out left the page held with nothing on its way; it is now asked for once more | `history-key.test.ts`; `e2e/history.spec.ts` (two accounts; account, then visitor; the same account again) |
+| BA3 | Fix written, awaiting independent verification | A test for each guard named | `corlith-http` unit tests (`inertia/mod.rs`: both markers, the visitor on an encrypted page, server rendering; `inertia/middleware.rs`: the policy); `protections.test.ts` (the notice); `e2e/history-stored.spec.ts` (no back/forward cache, the document from the HTTP cache); `lock_order.rs` (its check of a plan is a function with tests of its own) |
+| BA4 | Fix written, awaiting independent verification | Where the tab's own storage cannot be written, a held page is loaded again as a document. Documents say that visits inside the administration need that storage | `history-key.test.ts`, `e2e/history.spec.ts` (both storages refused, signed in and signed out: asked once, no loop) |
+| BA5 | Fix written, awaiting independent verification | One warning for a store, not one for each write. The status of AY4 in the fifty-eighth review, and the comment in the code, say that only `.tmp` is spared and that the server must own the store | `local.rs` (that it is given once); a directory of another user still has no test (ROADMAP) |
+| BA6 | Corrected | ARCHITECTURE, site-builders guide, ROADMAP (AQ8), and the fifty-eighth review's status table; what was proven only through a proxy that rewrites headers is said to be | read |
+| BA7 | Decided point by point, awaiting independent verification | **Without scripts:** a document that is not rendered on the server says in a `<noscript>` text, in the request's language, that it needs JavaScript. A script that fails to load still leaves a blank page (ARCHITECTURE). **Title and address** of a held page stay, written down. **Stacks:** the threads that serve have 16 MiB only in unoptimised builds, as optimised ones had none before `9fb8917`; the thread commands run on keeps them. **Workflow check:** cargo is seen in any case, and the fence only behind `bash` itself | `corlith-http` unit test; `corlith-cli` unit test (unoptimised); `xtask` unit test |
+
+How BA1 was measured: Chromium 1259 (`channel: "chromium"`, back/forward cache on), an unoptimised
+server from this tree in production mode on SQLite, the "kept whole" line, answers late, a patch of
+one colour on the People page, and every frame of the browser's screencast after Back searched for
+it. Half of the recordings of each row have the sign-out in the same tab and half in another,
+but for the rows with the page on the screen (another tab).
+
+| Client | The page came back whole | Recordings with a frame of it |
+| --- | --- | --- |
+| as reviewed | yes | 6 of 6 (the first frame, at 5 to 8 ms) |
+| as reviewed, page on the screen during the sign-out and left after it | yes | 5 of 5 (at 5 to 6 ms) |
+| as reviewed, but hidden at `beforeunload` | yes | 0 of 6 |
+| changed | no | 0 of 8 |
+| changed, page on the screen during the sign-out and left after it | no | 0 of 10 |
+| changed, message channels taken away (a browser that does not throw a page out) | yes | 2 of 4 (at 6 to 7 ms) |
+| as reviewed, and changed, with the server's own headers | no | 0 of 4, 0 of 4 |
+
+While still signed in, the page came back whole with what was typed in 6 of 6 recordings of the
+changed client, as before. With the server's own headers it was loaded anew in 4 of 4.
+
+Hiding at `beforeunload` was not taken because nothing tells a page that the navigation did not
+happen. After an answer 204, a download and a `mailto:` link the page saw `navigate` and
+`beforeunload` and then nothing, and stayed hidden; only a stopped load was reported
+(`navigateerror`). Shown again after a fixed time it blinks at each of these, and on a slow line it
+is back on the screen before it is left.
+
+Guards removed one at a time: 21 in the client's code and its style rule, and 13 in the server,
+the media store and the checks of plans and workflow steps, each failed at least one unit test.
+Five of the client's were also removed in the browser, and each failed at least one browser test.

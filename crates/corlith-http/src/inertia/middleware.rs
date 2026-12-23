@@ -412,3 +412,74 @@ fn adjust_redirect(
     }
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::Router;
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::url::BaseUrl;
+    use crate::vite::Vite;
+
+    /// What the browser is told to keep of an answer with the policies `said`, `marked` or not.
+    async fn kept(said: &'static [&'static str], marked: bool) -> Vec<String> {
+        let base = BaseUrl::parse("https://site.example").expect("an address");
+        let vite = Arc::new(Vite::dev("http://localhost:5173"));
+        let config = Arc::new(InertiaConfig::new(base, vite, "src/main.tsx"));
+        let answer = move || async move {
+            let mut response = axum::response::Html("a page").into_response();
+            for policy in said {
+                response
+                    .headers_mut()
+                    .append(CACHE_CONTROL, HeaderValue::from_static(policy));
+            }
+            if marked {
+                response.extensions_mut().insert(PrivatePage);
+            }
+            response
+        };
+        let app = Router::new()
+            .route("/", get(answer))
+            .layer(axum::middleware::from_fn_with_state(config, middleware));
+        let response = app
+            .oneshot(Request::new(Body::empty()))
+            .await
+            .expect("an answer");
+        response
+            .headers()
+            .get_all(CACHE_CONTROL)
+            .iter()
+            .map(|value| value.to_str().expect("text").to_owned())
+            .collect()
+    }
+
+    /// Sixtieth review BA3: no cache stores a page marked as private, whatever the handler said,
+    /// and one that said so itself keeps its own words. Any other page keeps its policy.
+    #[tokio::test]
+    async fn a_marked_page_is_never_stored() {
+        for said in [
+            &[][..],
+            &["public, max-age=600"],
+            &["private, no-cache"],
+            &["private", "max-age=60"],
+            // Not the directive, only like it.
+            &["private, no-store-please"],
+        ] {
+            assert_eq!(kept(said, true).await, ["private, no-store"], "{said:?}");
+        }
+        for said in [
+            &["no-store"][..],
+            &["No-Store, private"],
+            &["private", "no-store"],
+        ] {
+            assert_eq!(kept(said, true).await, said, "{said:?}");
+        }
+        assert_eq!(kept(&[], false).await, ["private, no-cache"]);
+        assert_eq!(
+            kept(&["private, max-age=60"], false).await,
+            ["private, max-age=60"]
+        );
+    }
+}

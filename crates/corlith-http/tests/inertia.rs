@@ -33,7 +33,9 @@ async fn full_visit_renders_the_html_shell_with_vite_tags() {
     );
     assert!(html.contains(r#"<link rel="modulepreload" href="/build/assets/vendor-0c9e8f21.js">"#));
     assert!(html.contains(r#"<script data-page="app" type="application/json">{"#));
-    assert!(html.contains("</script>\n<div id=\"app\"></div>"));
+    // Between the two, what a browser without scripts says (sixtieth review BA7).
+    assert!(html.contains("</script>\n<noscript><p>This page needs JavaScript."));
+    assert!(html.contains("</noscript>\n<div id=\"app\"></div>"));
 
     let page = assert_inertia_component(&response, "Home");
     assert_eq!(page.url, "/?tab=1");

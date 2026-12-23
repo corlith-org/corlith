@@ -28,9 +28,9 @@ const holdsKey = () => window.sessionStorage.getItem(KEY) !== null;
 /** The visit that began last and has not ended, as the client library has them. */
 let running: string | null = null;
 
-function fire(name: "start" | "finish", id: string, only: string[] = []): void {
+function fire(name: "start" | "finish", id: string, only: string[] = [], completed = true): void {
   running = name === "start" ? id : null;
-  document.dispatchEvent(new CustomEvent(`inertia:${name}`, { detail: { visit: { id, only, except: [] } } }));
+  document.dispatchEvent(new CustomEvent(`inertia:${name}`, { detail: { visit: { id, only, except: [], completed } } }));
 }
 
 /** The props of the one page there is: the library shows the very ones that arrived. */
@@ -357,7 +357,7 @@ describe("a tab that did not hear the message", () => {
     expect(holdsKey()).toBe(false);
   });
 
-  it("has no channel open while it is in the back/forward cache, and one again afterwards", async () => {
+  it("has no channel open while a visitor's page is in the back/forward cache, and one again afterwards", async () => {
     await start();
     window.dispatchEvent(new Event("pagehide"));
     expect(FakeChannel.open.size).toBe(0);
@@ -552,6 +552,28 @@ describe("a page the browser kept whole (fifty-eighth review AY1)", () => {
     window.dispatchEvent(event);
   };
 
+  const reload = vi.fn();
+
+  beforeEach(() => {
+    reload.mockReset();
+    vi.stubGlobal("location", { href: "http://localhost/admin", reload });
+  });
+
+  /** The server's whole page, asked for afterwards, is `shown`. */
+  function answeredWith(shown: Page): void {
+    fire("start", "asked");
+    document.dispatchEvent(new CustomEvent("inertia:beforeUpdate", { detail: { page: shown } }));
+    committed("asked", "success", shown);
+    fire("finish", "asked");
+  }
+
+  /** Left, a sign-out elsewhere, and back. */
+  function leftOverASignOut(): void {
+    freeze();
+    markFromAnotherTab();
+    thaw();
+  }
+
   /** A document whose page is `arrived`, on the screen. */
   async function showing(arrived: Page): Promise<typeof HistoryKey> {
     const module = await start();
@@ -599,7 +621,7 @@ describe("a page the browser kept whole (fifty-eighth review AY1)", () => {
     expect(held()).toBe(true);
     expect(library).not.toHaveBeenCalled();
     expect(visits).toHaveBeenCalledTimes(1);
-    expect(visit(visits).options).toMatchObject({ preserveState: true, preserveScroll: true, replace: true });
+    expect(visit(visits).options).toMatchObject({ preserveScroll: true, replace: true });
     // A part of the old page is no answer, nor is one that was not put on the screen.
     fire("start", "part", ["entity"]);
     arrives();
@@ -609,9 +631,11 @@ describe("a page the browser kept whole (fifty-eighth review AY1)", () => {
     answered();
     committed("asked", "success", signedIn());
     expect(held()).toBe(true);
-    answered();
-    committed("asked");
+    const again = signedIn();
+    document.dispatchEvent(new CustomEvent("inertia:beforeUpdate", { detail: { page: again } }));
+    committed("asked", "success", again);
     expect(held()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
     window.removeEventListener("pageshow", library);
   });
 
@@ -623,10 +647,7 @@ describe("a page the browser kept whole (fifty-eighth review AY1)", () => {
     thaw();
     expect(held()).toBe(true);
     expect(visits).toHaveBeenCalledTimes(1);
-    fire("start", "asked");
-    document.dispatchEvent(new CustomEvent("inertia:beforeUpdate", { detail: { page: page(false, true) } }));
-    committed("asked", "success", page(false, true));
-    fire("finish", "asked");
+    answeredWith(signedIn());
     expect(held()).toBe(false);
     freeze();
     vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
@@ -637,7 +658,174 @@ describe("a page the browser kept whole (fifty-eighth review AY1)", () => {
     expect(visits).toHaveBeenCalledTimes(2);
   });
 
-  it("gives way to a visitor's page out of the history, and another private one is asked for", async () => {
+  it("keeps what was typed for the account it was made for, and is loaded again for anybody else (BA2)", async () => {
+    const visits = spyVisits();
+    const keeps = (answer: Page, call = 0) => {
+      const { preserveState } = visit(visits, call).options;
+      return typeof preserveState === "function" ? preserveState(answer) : preserveState;
+    };
+    await showing(signedIn("1"));
+    leftOverASignOut();
+    expect([keeps(signedIn("1")), keeps(signedIn("2")), keeps(page())]).toEqual([true, false, false]);
+    // The page of another account is in the document of the first: never shown there.
+    answeredWith(signedIn("2"));
+    expect(held()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    // Left and shown again before it was loaded: it is still the first account's.
+    leftOverASignOut();
+    expect([keeps(signedIn("1"), 1), keeps(signedIn("2"), 1)]).toEqual([true, false]);
+    answeredWith(page());
+    expect(held()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(2);
+    // Signed in again meanwhile, as the same.
+    leftOverASignOut();
+    answeredWith(signedIn("1"));
+    expect(held()).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("is asked for once more when somebody signs in or out while it is asked for", async () => {
+    const visits = spyVisits();
+    await showing(signedIn());
+    leftOverASignOut();
+    fire("start", "overtaken");
+    fire("start", "part", ["entity"]);
+    anotherTabSignsOut();
+    const early = signedIn();
+    document.dispatchEvent(new CustomEvent("inertia:beforeUpdate", { detail: { page: early } }));
+    committed("overtaken", "success", early);
+    // A part of the page is no answer to wait for, nor is a visit that another one ended.
+    fire("finish", "part", ["entity"]);
+    expect(visits).toHaveBeenCalledTimes(1);
+    fire("finish", "overtaken");
+    expect(held()).toBe(true);
+    expect(visits).toHaveBeenCalledTimes(2);
+    fire("start", "cancelled");
+    anotherTabSignsOut();
+    fire("finish", "cancelled", [], false);
+    expect(visits).toHaveBeenCalledTimes(2);
+    answeredWith(signedIn());
+    expect(held()).toBe(false);
+    expect(visits).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for nothing when a visit was overtaken and no page is held back", async () => {
+    const visits = spyVisits();
+    await showing(signedIn());
+    fire("start", "overtaken");
+    anotherTabSignsOut();
+    fire("finish", "overtaken");
+    expect(visits).not.toHaveBeenCalled();
+  });
+
+  it("is loaded again for the account that signed in when it was kept encrypted for nobody (BA2)", async () => {
+    spyVisits();
+    await showing(page(false, true));
+    leftOverASignOut();
+    answeredWith(signedIn());
+    expect(held()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    leftOverASignOut();
+    answeredWith(page(false, true));
+    expect(held()).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("is kept for the account that is on the screen, not for the one before it", async () => {
+    const visits = spyVisits();
+    await showing(page());
+    answeredWith(signedIn("2"));
+    expect(reload).not.toHaveBeenCalled();
+    leftOverASignOut();
+    expect(visits).toHaveBeenCalledTimes(1);
+    answeredWith(signedIn("2"));
+    expect(held()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("is left with its channel open, so that a message can throw it out, and hears nothing late (BA1)", async () => {
+    spyVisits();
+    await showing(signedIn());
+    const [kept] = FakeChannel.open;
+    freeze();
+    expect(FakeChannel.open).toContain(kept);
+    markFromAnotherTab();
+    thaw();
+    expect(FakeChannel.open.size).toBe(1);
+    // In a browser that kept it, the message of that sign-out would come now.
+    expect(FakeChannel.open).not.toContain(kept);
+    answeredWith(signedIn());
+    expect(held()).toBe(false);
+  });
+
+  it("is thrown out by the next document of its tab when it was told before it was left (BA1)", async () => {
+    const LEFT = "corlith.history.left";
+    spyVisits();
+    await showing(signedIn());
+    // Nobody was told: it is to stay, and nothing says otherwise.
+    freeze();
+    expect(window.sessionStorage.getItem(LEFT)).toBeNull();
+    thaw();
+    messageFromAnotherTab();
+    freeze();
+    const name = window.sessionStorage.getItem(LEFT) ?? "";
+    const exits = () => [...FakeChannel.open].filter((channel) => channel.name === name);
+    expect(exits()).toHaveLength(1);
+    const thrownOut = vi.fn();
+    for (const exit of exits()) {
+      exit.onmessage = thrownOut;
+    }
+    // The next document of this tab, and the one after it.
+    const sent = FakeChannel.sent.length;
+    await start();
+    expect(FakeChannel.sent.slice(sent)).toEqual([""]);
+    expect(window.sessionStorage.getItem(LEFT)).toBeNull();
+    await start();
+    expect(FakeChannel.sent).toHaveLength(sent + 1);
+    expect(exits()).toHaveLength(1);
+  });
+
+  it("leaves nothing behind when it comes back all the same", async () => {
+    spyVisits();
+    await showing(signedIn());
+    messageFromAnotherTab();
+    freeze();
+    expect(FakeChannel.open.size).toBe(2);
+    expect(window.sessionStorage).toHaveLength(1);
+    thaw();
+    expect(FakeChannel.open.size).toBe(1);
+    expect(window.sessionStorage).toHaveLength(0);
+  });
+
+  it.each(["getItem", "setItem"] as const)("is loaded again where the tab's own storage refuses %s (BA4)", async (method) => {
+    const visits = spyVisits();
+    await showing(signedIn());
+    freeze();
+    markFromAnotherTab();
+    if (method === "setItem") {
+      // Full.
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Full.", "QuotaExceededError");
+      });
+    } else {
+      vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+        throw new DOMException("The operation is insecure.", "SecurityError");
+      });
+    }
+    thaw();
+    expect(held()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(visits).not.toHaveBeenCalled();
+  });
+
+  it("leaves nothing of what it tries in the tab's own storage", async () => {
+    spyVisits();
+    await showing(signedIn());
+    leftOverASignOut();
+    expect(Object.keys(window.sessionStorage)).toEqual([]);
+  });
+
+  it("gives way to a visitor's page out of the history, loaded again, and another private one is asked for", async () => {
     const visits = spyVisits();
     await showing(signedIn());
     freeze();
@@ -648,18 +836,26 @@ describe("a page the browser kept whole (fifty-eighth review AY1)", () => {
     goesBackTo({ ...signedIn(), encryptHistory: false });
     expect(held()).toBe(true);
     expect(visits).toHaveBeenCalledTimes(2);
+    // Not in the document of the account: what was typed around the page would stay (BA2).
     goesBackTo(page());
+    expect(held()).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a visitor's page out of the history when it was a visitor's itself", async () => {
+    spyVisits();
+    await showing(page(false, true));
+    leftOverASignOut();
+    document.dispatchEvent(new CustomEvent("inertia:navigate", { detail: { page: page(), type: "history" } }));
     expect(held()).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   describe("loaded by Back or Forward", () => {
-    const reload = vi.fn();
     const draw = vi.fn();
 
     beforeEach(() => {
-      reload.mockReset();
       draw.mockReset();
-      vi.stubGlobal("location", { href: "http://localhost/admin", reload });
       loadedBy("back_forward");
     });
 

@@ -36,7 +36,6 @@ pub use self::props::{Merge, OnceProp, Props, SCROLL_DATA, ScrollMeta};
 use self::props::{Partial, Selection, list};
 pub use self::ssr::{HttpSsrRenderer, SsrOutput, SsrRenderer};
 
-/// The version of a page with `catalogue`: the assets' version, and the catalogue's hash.
 /// Give a rendered page `status` (a plugin's page answering 404, a throttled search's 429).
 /// What [`Inertia::render`] answered instead of a page — a version conflict (`409` and
 /// `X-Inertia-Location`: new assets or another catalogue, so the browser loads the page in
@@ -48,6 +47,7 @@ pub fn set_page_status(response: &mut axum::response::Response, status: axum::ht
     }
 }
 
+/// The version of a page with `catalogue`: the assets' version, and the catalogue's hash.
 pub(crate) fn page_version(assets: &str, catalogue: Option<&PageCatalogue>) -> String {
     match catalogue {
         Some(catalogue) => format!("{assets}{CATALOGUE_VERSION_SEPARATOR}{}", catalogue.hash),
@@ -639,7 +639,11 @@ fn document(
             "<div data-server-rendered=\"true\" id=\"app\">{}</div>",
             output.html
         ),
-        None => "<div id=\"app\"></div>".to_owned(),
+        // Drawn by the scripts alone: without them the page would be blank and say nothing.
+        None => format!(
+            "<noscript><p>{}</p></noscript>\n<div id=\"app\"></div>",
+            html::escape(&corlith_i18n::Text::from(corlith_i18n::msg!("app-no-script")).current())
+        ),
     };
     format!(
         concat!(
@@ -819,7 +823,8 @@ mod tests {
         assert!(html.contains("<html lang=\"en&quot;\">"));
         assert!(html.contains("<title>&lt;b&gt;T&lt;/b&gt;</title>"));
         assert!(html.contains("<meta name=\"x\">\n<tags>"));
-        assert!(html.contains("<script data-page=\"app\" type=\"application/json\">{}</script>\n<div id=\"app\"></div>"));
+        assert!(html.contains("<script data-page=\"app\" type=\"application/json\">{}</script>\n"));
+        assert!(html.contains("\n<div id=\"app\"></div>\n"));
 
         let rendered = SsrOutput {
             head: vec!["<title>SSR</title>".into(), "<meta name=\"d\">".into()],
@@ -848,6 +853,98 @@ mod tests {
         assert!(!html.contains("dir="));
         let language = DocumentLanguage::new("ar", true);
         assert_eq!((language.lang(), language.rtl()), ("ar", true));
+    }
+
+    /// Sixtieth review BA7: a page that only scripts draw says so to a browser that runs none, in
+    /// the language of the request; one that is there without them does not.
+    #[tokio::test]
+    async fn a_page_drawn_in_the_browser_says_that_it_needs_scripts() {
+        let template = RootTemplate::default();
+        let drawn = || document(&template, "", "{}", None, false);
+        assert!(
+            drawn().contains("<noscript><p>This page needs JavaScript. "),
+            "{}",
+            drawn()
+        );
+        let french = corlith_i18n::messages("fr", false, &corlith_i18n::Additions::default());
+        let html = corlith_i18n::within(french, async { drawn() }).await;
+        assert!(html.contains("<noscript><p>Cette page a besoin"), "{html}");
+        let rendered = SsrOutput {
+            head: Vec::new(),
+            html: "<h1>Hi</h1>".into(),
+        };
+        let html = document(&template, "", "{}", Some(&rendered), false);
+        assert!(!html.contains("<noscript>"), "{html}");
+    }
+
+    /// Counts the pages it is asked to render.
+    #[derive(Default)]
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    #[async_trait]
+    impl SsrRenderer for Counting {
+        async fn render(
+            &self,
+            _page: &Page,
+            _catalogue: Option<&PageCatalogue>,
+        ) -> Result<SsrOutput> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(SsrOutput {
+                head: Vec::new(),
+                html: "<h1>Rendered</h1>".into(),
+            })
+        }
+    }
+
+    /// Sixtieth review BA3: a page for an account, and one kept encrypted for whoever is shown it,
+    /// is marked for the middleware as a document and as a page object, and never rendered on the
+    /// server; any other page is neither.
+    #[tokio::test]
+    async fn a_private_page_is_marked_and_not_rendered_on_the_server() {
+        let vite = Arc::new(Vite::dev("http://localhost:5173"));
+        let base = BaseUrl::parse("https://site.example").expect("an address");
+        for (encrypts, signed_in, component, private) in [
+            (Some("Admin/"), true, "Site/Home", true),
+            (Some("Admin/"), true, "Admin/Dashboard", true),
+            (Some("Admin/"), false, "Admin/Plugins/Page", true),
+            (Some("Admin/"), false, "Site/Home", false),
+            // Where nothing is kept encrypted, an account's pages are private all the same.
+            (None, true, "Site/Home", true),
+            (None, false, "Site/Home", false),
+        ] {
+            for page_object in [true, false] {
+                let renderer = Arc::new(Counting::default());
+                let mut config =
+                    InertiaConfig::new(base.clone(), Arc::clone(&vite), "src/main.tsx")
+                        .with_shared(Arc::new(Asked { signed_in }))
+                        .with_ssr(Arc::clone(&renderer) as Arc<dyn SsrRenderer>);
+                config.encrypt_history = encrypts;
+                let (mut parts, ()) = Request::new(()).into_parts();
+                if page_object {
+                    parts
+                        .headers
+                        .insert(X_INERTIA, HeaderValue::from_static("true"));
+                }
+                let options = PageOptions {
+                    server_render: true,
+                    ..PageOptions::default()
+                };
+                let status = StatusCode::OK;
+                let response = render(&config, &parts, component, Props::new(), status, options)
+                    .await
+                    .expect("a page");
+                let case = format!(
+                    "{component}, signed in: {signed_in}, encrypts: {encrypts:?}, as a page object: {page_object}"
+                );
+                assert_eq!(
+                    response.extensions().get::<PrivatePage>().is_some(),
+                    private,
+                    "{case}"
+                );
+                let renders = renderer.0.load(std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(renders, usize::from(!private && !page_object), "{case}");
+            }
+        }
     }
 
     #[test]

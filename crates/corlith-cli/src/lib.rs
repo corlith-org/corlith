@@ -840,18 +840,21 @@ pub async fn migrate(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Stack of the thread commands run on and of the runtime's own: clap's parser and the futures of
-/// commands and pages (some 100 KiB for the front page) are deep in unoptimised builds, where each
-/// is copied on its way to the next frame. That is more than the main thread has on Windows
-/// (1 MiB), and more than the runtime's threads have by default (2 MiB). Reserved, not used.
+/// Stack of the thread commands run on, and in unoptimised builds of the runtime's own: clap's
+/// parser and the futures of commands and pages (some 100 KiB for the front page) are deep there,
+/// where each is copied on its way to the next frame. That is more than the main thread has on
+/// Windows (1 MiB), and more than the runtime's threads have by default (2 MiB). Reserved, not used.
 const STACK_BYTES: usize = 16 * 1024 * 1024;
 
-/// The runtime commands and the server run on.
+/// The runtime commands and the server run on. An optimised build serves from the default stacks:
+/// room it does not need would only hide a recursion that grows (sixtieth review BA7).
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_stack_size(STACK_BYTES)
-        .build()
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.enable_all();
+    if cfg!(debug_assertions) {
+        builder.thread_stack_size(STACK_BYTES);
+    }
+    builder.build()
 }
 
 /// Entry point of the binary: parse, set up logging, run, report errors.
@@ -924,6 +927,7 @@ mod tests {
     use super::*;
 
     /// Without the setting this ends the test process, as it ended the server at its first page.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_threads_that_serve_have_room_for_an_unoptimised_page() {
         /// `depth` times 64 KiB of stack, and up to three times that where nothing is optimised.

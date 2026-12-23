@@ -24,11 +24,18 @@
  * The browser itself keeps pages too, whole documents of them: in its back/forward cache, scripts
  * and state included, and, where it does not heed `no-store`, on disk. A private page that comes
  * from either is not drawn before it is known that nobody signed out since (fifty-eighth review
- * AY1). For one from the back/forward cache the mark tells that, against the one its own document
- * last acted on, which froze with it: so it is hidden when it is left, and is there again at once,
- * as it was, or asked of the server. For a document loaded by Back or Forward its entry in the
- * history tells it: drawn if the tab's key opens that and it is of the same account, else loaded
- * again from the server.
+ * AY1). A private page goes into the back/forward cache with its channel open: Chromium throws a
+ * page out when a message for it comes, so after a sign-out there is none to come back (sixtieth
+ * review BA1). Elsewhere the mark tells, against the one its own document last acted on, which
+ * froze with it: so it is hidden when it is left, and is there again at once, as it was, or asked
+ * of the server. That cannot take back the last picture drawn before it was left, which a browser
+ * may show for a frame. For a document loaded by Back or Forward its entry in the history tells
+ * it: drawn if the tab's key opens that and it is of the same account, else loaded again from the
+ * server.
+ *
+ * A page held back keeps what was typed there only for the account it was made for. For anybody
+ * else, nobody included, the document is loaded again (sixtieth review BA2): the frame around the
+ * page outlives it, and holds a search box and the question for a password.
  */
 import type { Page } from "@inertiajs/core";
 import { router } from "@inertiajs/react";
@@ -37,10 +44,15 @@ import { hold, isHeld, release, wait } from "./held-page";
 /** The channel's name, and that of the mark in either storage. */
 export const HISTORY_MARK = "corlith.history";
 
+/** Where a page that was told before it was left says by which channel it can be thrown out. */
+const LEFT = `${HISTORY_MARK}.left`;
+
 /** How far one mark may be from the one before. */
 const MARK_STEP = 100;
 
 let channel: BroadcastChannel | null = null;
+/** The channel of its own by which this document can be thrown out of the back/forward cache. */
+let exit: BroadcastChannel | null = null;
 /** The mark this tab last acted on; empty for none. */
 let acted = "";
 /** Stale: told since the server made the page on the screen. */
@@ -53,6 +65,10 @@ const late = new Set<string>();
 let arrived: Page | null = null;
 /** The page on the screen is a private one (`isPrivate`). */
 let secret = false;
+/** Whom the page on the screen was made for (`account`). */
+let owner: unknown;
+/** Whom the page that is held back was made for. */
+let holder: unknown;
 /** This document's page is not drawn: it is being found out whether it may be. */
 let undrawn = false;
 
@@ -65,6 +81,42 @@ function account(page: Page): unknown {
 /** Whether `page` was made for an account, or is kept encrypted: not for whoever comes after. */
 function isPrivate(page: Page): boolean {
   return page.encryptHistory === true || account(page) !== undefined;
+}
+
+/** `page` is the one on the screen. */
+function onScreen(page: Page | undefined): void {
+  secret = page !== undefined && isPrivate(page);
+  owner = page && account(page);
+}
+
+/**
+ * `page` is on the screen in the place of the one held back, if any is: show it to whom that was
+ * made for, and load the document again for anybody else.
+ */
+function unveil(page: Page): void {
+  if (!isHeld()) {
+    return;
+  }
+  if (account(page) === holder) {
+    release();
+  } else {
+    window.location.reload();
+  }
+}
+
+/**
+ * Whether this tab can keep the key of a page: without one the client library never finishes the
+ * visit to an encrypted page.
+ */
+function canKeepKey(): boolean {
+  const probe = `${HISTORY_MARK}.probe`;
+  try {
+    window.sessionStorage.setItem(probe, "1");
+    window.sessionStorage.removeItem(probe);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether this tab can compare marks at all. */
@@ -152,13 +204,13 @@ function settle(): void {
  */
 function shown(page: Page, visitId = ""): void {
   check();
-  secret = isPrivate(page);
+  onScreen(page);
   const applied = arrived?.props === page.props;
   arrived = null;
   if (!applied || !underway.has(visitId) || late.has(visitId)) {
     return;
   }
-  release();
+  unveil(page);
   if (!told || late.size > 0) {
     return;
   }
@@ -199,7 +251,7 @@ function obey(page: Page | undefined): void {
 /** `page`, loaded with its document, is about to be shown: no older page is on this screen. */
 export function pageArrives(page: Page | undefined): void {
   check();
-  secret = page !== undefined && isPrivate(page);
+  onScreen(page);
   const overtaken = told;
   obey(page);
   if (!overtaken) {
@@ -207,13 +259,18 @@ export function pageArrives(page: Page | undefined): void {
   }
 }
 
-/** Ask the server for the page that is held back. What was typed there stays if it is shown again. */
+/**
+ * Ask the server for the page that is held back. What was typed there stays if it is shown again to
+ * the same account. Where the browser refuses storage the document is loaded again (sixtieth review
+ * BA4).
+ */
 function ask(): void {
   wait(ask);
-  if (undrawn) {
+  if (undrawn || !canKeepKey()) {
     window.location.reload();
   } else {
-    router.get(window.location.href, {}, { preserveState: true, preserveScroll: true, replace: true });
+    const preserveState = (page: Page) => account(page) === holder;
+    router.get(window.location.href, {}, { preserveState, preserveScroll: true, replace: true });
   }
 }
 
@@ -270,6 +327,11 @@ function thaw(event: PageTransitionEvent): void {
   }
 }
 
+function closeChannel(): void {
+  channel?.close();
+  channel = null;
+}
+
 function openChannel(): void {
   if (channel !== null) {
     return;
@@ -283,6 +345,48 @@ function openChannel(): void {
 }
 
 /**
+ * This document was told while its page was on the screen, and is left: the message that would
+ * throw it out of the back/forward cache came too early. So the next document of this tab sends it
+ * one of its own (`throwOutTheOneLeft`).
+ */
+function awaitExit(): void {
+  try {
+    const name = `${LEFT}.${String(Math.random())}`;
+    exit = new BroadcastChannel(name);
+    exit.onmessage = () => undefined;
+    window.sessionStorage.setItem(LEFT, name);
+  } catch {
+    // No channels or no storage: it is asked for again when it comes back.
+  }
+}
+
+/** This document came back after all. */
+function stay(): void {
+  exit?.close();
+  exit = null;
+  try {
+    window.sessionStorage.removeItem(LEFT);
+  } catch {
+    // Then nothing was left there.
+  }
+}
+
+/** The document this tab showed before, if it was told before it was left, is not to come back. */
+function throwOutTheOneLeft(): void {
+  try {
+    const name = window.sessionStorage.getItem(LEFT);
+    if (name !== null) {
+      window.sessionStorage.removeItem(LEFT);
+      const to = new BroadcastChannel(name);
+      to.postMessage("");
+      to.close();
+    }
+  } catch {
+    // As above.
+  }
+}
+
+/**
  * Keep this tab's key in step with the others'. Call before the client library starts: it reads
  * the key as it does, and its own `popstate` and `pageshow` listeners must come after these.
  */
@@ -291,16 +395,30 @@ export function watchHistoryKey(): void {
   check();
   settle();
   openChannel();
-  // A page with an open channel may be kept out of the back/forward cache, or thrown out by a message.
+  throwOutTheOneLeft();
   window.addEventListener("pagehide", () => {
-    // Before it freezes: when it is shown again, the browser may draw it before any script runs.
     if (secret) {
+      // Before it freezes: when it is shown again, the browser may draw it before any script runs.
+      if (!isHeld()) {
+        holder = owner;
+      }
       hold();
+      // Its channel stays open: a message is to throw it out of the back/forward cache.
+      if (told) {
+        awaitExit();
+      }
+    } else {
+      // Nothing to hide, so nothing is to cost a visitor what was typed.
+      closeChannel();
     }
-    channel?.close();
-    channel = null;
   });
   window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      // What came meanwhile is not to be heard late, as if the page asked for now were older still:
+      // the mark tells it.
+      closeChannel();
+      stay();
+    }
     openChannel();
     check();
     if (event.persisted) {
@@ -320,21 +438,26 @@ export function watchHistoryKey(): void {
   });
   router.on("finish", ({ detail: { visit } }) => {
     underway.delete(visit.id);
-    late.delete(visit.id);
+    const overtaken = late.delete(visit.id) && visit.only.length + visit.except.length === 0;
+    // Somebody signed in or out while the page held back was asked for, so that answer did not
+    // count: asked once more, or the page would stay hidden with nothing on its way.
+    if (overtaken && visit.completed && isHeld()) {
+      ask();
+    }
   });
   router.on("beforeUpdate", ({ detail: { page } }) => {
     arrived = page;
     obey(page);
   });
   router.on("navigate", ({ detail: { page, type } }) => {
-    secret = isPrivate(page);
+    onScreen(page);
     // Back or Forward while a page is held: what the history could still show, told as this tab is,
     // is a visitor's page, or one that was never encrypted.
     if (type === "history" && isHeld()) {
       if (secret) {
         ask();
       } else {
-        release();
+        unveil(page);
       }
     }
   });

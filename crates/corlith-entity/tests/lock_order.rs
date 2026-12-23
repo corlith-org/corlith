@@ -350,17 +350,51 @@ async fn the_locking_statements_read_through_the_primary_key(db: Db) {
             let plan = corlith_db::testing::explain(&db, &statement)
                 .await
                 .expect("a plan");
-            assert_eq!(plan.len(), 1, "one table, read once: {plan:?}");
-            // One that cannot be read says nothing, least of all that nothing is sorted
-            // (fifty-eighth review AY6).
-            let read = |column: &str| {
-                let text = plan[0].get(column);
-                text.unwrap_or_else(|| panic!("no `{column}` in {plan:?}"))
-            };
-            assert_eq!(read("key"), "PRIMARY", "{plan:?}");
-            assert!(!read("extra").contains("filesort"), "{plan:?}");
+            reads_through_the_primary_key(&plan);
         }
     }
+}
+
+/// That `plan` reads one table by its primary key and sorts nothing. A column that cannot be read
+/// says nothing, least of all that nothing is sorted (fifty-eighth review AY6).
+fn reads_through_the_primary_key(plan: &[BTreeMap<String, String>]) {
+    assert_eq!(plan.len(), 1, "one table, read once: {plan:?}");
+    let read = |column: &str| {
+        let text = plan[0].get(column);
+        text.unwrap_or_else(|| panic!("no `{column}` in {plan:?}"))
+    };
+    assert_eq!(read("key"), "PRIMARY", "{plan:?}");
+    assert!(!read("extra").contains("filesort"), "{plan:?}");
+}
+
+/// A plan of one row with these columns.
+fn plan_of(columns: &[(&str, &str)]) -> Vec<BTreeMap<String, String>> {
+    let named = |(name, text): &(&str, &str)| ((*name).to_owned(), (*text).to_owned());
+    vec![columns.iter().map(named).collect()]
+}
+
+/// Sixtieth review BA3: a plan without the column that would say so is no proof.
+#[test]
+#[should_panic(expected = "no `extra` in")]
+fn a_plan_that_does_not_say_whether_it_sorts_fails() {
+    reads_through_the_primary_key(&plan_of(&[("key", "PRIMARY")]));
+}
+
+#[test]
+#[should_panic(expected = "no `key` in")]
+fn a_plan_that_does_not_name_its_index_fails() {
+    reads_through_the_primary_key(&plan_of(&[("extra", "")]));
+}
+
+#[test]
+#[should_panic(expected = "filesort")]
+fn a_plan_that_sorts_fails() {
+    reads_through_the_primary_key(&plan_of(&[("key", "PRIMARY"), ("extra", "Using filesort")]));
+}
+
+#[test]
+fn a_plan_by_the_primary_key_that_sorts_nothing_passes() {
+    reads_through_the_primary_key(&plan_of(&[("key", "PRIMARY"), ("extra", "Using where")]));
 }
 
 /// How long a transaction started here is given to reach the lock it waits for.
