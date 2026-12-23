@@ -51,7 +51,7 @@ services:
       retries: 60
 
   mariadb:
-    image: mariadb:11.4@sha256:a106fece95d9c406df814614fb6c7922df0687a04b38810c794223e12758eca0
+    image: mariadb:13.1@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     environment:
       MARIADB_ROOT_PASSWORD: corlith
       MARIADB_DATABASE: corlith
