@@ -821,7 +821,8 @@ async fn private_files_are_served_only_to_whom_may_see_them(db: Db) {
     served(ctx, &anonymous, &private, Some(&query))
         .await
         .expect("signed");
-    let tampered = format!("{}x", &query[..query.len() - 1]);
+    let other = if query.ends_with('x') { 'y' } else { 'x' };
+    let tampered = format!("{}{other}", &query[..query.len() - 1]);
     assert!(
         served(ctx, &anonymous, &private, Some(&tampered))
             .await

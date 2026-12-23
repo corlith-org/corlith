@@ -340,7 +340,8 @@ async fn forged_forms_are_refused(db: Db) {
     let others = signed_in.get("/events/spring-fair").await;
     let others = ticket(&assert_inertia_component(&others, "Site/Plugin").props["document"]);
     site.wait(5);
-    let tampered = format!("{}x", &sealed[..sealed.len() - 1]);
+    let other = if sealed.ends_with('x') { 'y' } else { 'x' };
+    let tampered = format!("{}{other}", &sealed[..sealed.len() - 1]);
     for (what, path, ticket) in [
         ("none", BOOK, ""),
         ("made up", BOOK, "abc"),
