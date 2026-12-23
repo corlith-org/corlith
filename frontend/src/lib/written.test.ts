@@ -55,7 +55,7 @@ describe("dates and numbers of a page", () => {
   it("are written nowhere else", () => {
     const root = path.resolve(import.meta.dirname, "..");
     const found = sources(root).filter((file) => /new Intl\.(?!Collator)|\.toLocale(Date|Time)?String\(/.test(readFileSync(file, "utf8")));
-    expect(found.map((file) => path.relative(root, file)).sort()).toEqual([
+    expect(found.map((file) => path.relative(root, file).replaceAll(path.sep, "/")).sort()).toEqual([
       // How many digits a currency has.
       "components/document/answers.ts",
       // "3 days ago": only once the page is hydrated.

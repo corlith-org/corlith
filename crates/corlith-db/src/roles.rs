@@ -155,9 +155,10 @@ impl Db {
     }
 
     async fn mysql_statements(&self, role: &RuntimeRole<'_>) -> Result<Vec<(String, String)>> {
-        let Kind::MySql { pool, .. } = &self.kind else {
+        let Kind::MySql { places, .. } = &self.kind else {
             return Err(Error::internal("not a MySQL pool"));
         };
+        let pool = &places.pool;
         let (database,): (Option<String>,) = sqlx::query_as("SELECT DATABASE()")
             .fetch_one(pool)
             .await
@@ -206,8 +207,8 @@ impl Db {
                 .await
                 .map(drop)
                 .storage(),
-            Kind::MySql { pool, .. } => sqlx::raw_sql(trusted(sql))
-                .execute(pool)
+            Kind::MySql { places, .. } => sqlx::raw_sql(trusted(sql))
+                .execute(&places.pool)
                 .await
                 .map(drop)
                 .storage(),

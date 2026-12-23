@@ -50,6 +50,8 @@ export const test = base.extend<Fixtures>({
       }
       const { url: path, method } = incoming;
       line.asked.push(`${method ?? ""} ${path ?? ""}`);
+      // As the line is now, not when the answer comes.
+      const late = line.state === "slow" ? LATE_MS : 0;
       const passedOn = request(target, { path, method, headers }, (answer) => {
         const back = { ...answer.headers };
         for (const name of ["location", "x-inertia-location"]) {
@@ -61,13 +63,10 @@ export const test = base.extend<Fixtures>({
         if (line.keepsWhole && back["cache-control"]?.includes("no-store")) {
           back["cache-control"] = "private, no-cache";
         }
-        setTimeout(
-          () => {
-            outgoing.writeHead(answer.statusCode ?? 502, back);
-            answer.pipe(outgoing);
-          },
-          line.state === "slow" ? LATE_MS : 0,
-        );
+        setTimeout(() => {
+          outgoing.writeHead(answer.statusCode ?? 502, back);
+          answer.pipe(outgoing);
+        }, late);
       });
       passedOn.on("error", () => outgoing.destroy());
       incoming.pipe(passedOn);
@@ -88,16 +87,44 @@ export const test = base.extend<Fixtures>({
  * it was last drawn, whatever was hidden since (sixtieth review BA1).
  */
 export interface Recording {
-  /** Put a patch on the page, so that its frames can be told from others: it is hidden as the page is. */
-  mark(): Promise<void>;
+  /** Wait until the marked page, which is there, has been presented. */
+  presented(): Promise<void>;
   /** Judge the frames from here on. */
   restart(): void;
   /** For each frame presented since, whether the marked page was in it. */
   marked(): Promise<boolean[]>;
 }
 
-export async function recording(page: Page): Promise<Recording> {
+/**
+ * Record `page`. Marked is what it shows of an account at `path`: a patch, by which its frames can
+ * be told from others, is there for as long as the frame around the page offers to log out, in each
+ * document at that address (sixty-third review BD2), and is hidden as the page is. An account whose
+ * name is `next` is not meant.
+ */
+export async function recording(page: Page, path: string, next = ""): Promise<Recording> {
   const context = page.context();
+  await page.addInitScript(
+    ([path, next]) => {
+      let patch: HTMLElement | null = null;
+      new MutationObserver(() => {
+        const [header] = document.getElementsByTagName("header");
+        const account = [...(header?.querySelectorAll("button") ?? [])].some(({ textContent }) => textContent === "Log out");
+        const marked = location.pathname === path && account && (next === "" || !header?.textContent.includes(next));
+        if (!marked) {
+          patch?.remove();
+          patch = null;
+        } else if (patch === null) {
+          patch = document.createElement("div");
+          Object.assign(patch.style, { position: "fixed", inset: "0 0 auto 0", height: "100px", background: "rgb(255, 0, 255)", zIndex: "9999" });
+          patch.className = "test-patch";
+          // The page can still be used.
+          patch.style.pointerEvents = "none";
+          document.body.append(patch);
+        }
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    },
+    [path, next] as const,
+  );
   const session = await context.newCDPSession(page);
   let frames: string[] = [];
   session.on("Page.screencastFrame", ({ data, sessionId }) => {
@@ -109,14 +136,10 @@ export async function recording(page: Page): Promise<Recording> {
   // Reads the pictures, away from the site's content policy.
   const reader = await context.newPage();
   return {
-    mark: () =>
-      page.evaluate(async () => {
-        const patch = document.createElement("div");
-        Object.assign(patch.style, { position: "fixed", inset: "0 0 auto 0", height: "100px", background: "rgb(255, 0, 255)", zIndex: "9999" });
-        document.body.append(patch);
-        // Until it has been presented.
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }),
+    presented: async () => {
+      await page.locator(".test-patch").waitFor();
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    },
     restart: () => {
       frames = [];
     },

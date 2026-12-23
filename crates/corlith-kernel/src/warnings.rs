@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use corlith_core::Result;
 use corlith_core::settings::Settings;
 
 /// The warning of requests that come through a proxy nobody configured.
@@ -40,6 +42,62 @@ pub async fn standing(ctx: &crate::AppContext) -> Vec<String> {
         }
     }
     warnings
+}
+
+/// How long [`StoredWarnings`] waits for the database before it answers with what it knows.
+const STORED_WAIT: Duration = Duration::from_secs(1);
+/// How long one question for them may take in all.
+const STORED_LIMIT: Duration = Duration::from_secs(30);
+
+/// The warnings from stored state for `/healthz`, which anyone may ask for as often as they like
+/// (sixty-second review BC7): one call at a time asks the database for them, and none waits longer
+/// than [`STORED_WAIT`]. The others, and one that waited in vain, get the last answer there was.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StoredWarnings {
+    asking: Arc<tokio::sync::Mutex<()>>,
+    last: Arc<Mutex<Vec<String>>>,
+}
+
+impl StoredWarnings {
+    /// [`standing`], within these bounds.
+    pub(crate) async fn standing(&self, ctx: &crate::AppContext) -> Vec<String> {
+        let mut warnings = ctx.warnings.list();
+        let asked = ctx.clone();
+        let ask = async move { crate::file_uses::standing_warnings(&asked).await };
+        warnings.extend(self.ask(ask).await);
+        warnings
+    }
+
+    async fn ask(
+        &self,
+        ask: impl Future<Output = Result<Vec<String>>> + Send + 'static,
+    ) -> Vec<String> {
+        if let Ok(turn) = Arc::clone(&self.asking).try_lock_owned() {
+            let last = Arc::clone(&self.last);
+            // A task of its own: a question given up on would cost the pool its connection.
+            let asked = tokio::spawn(async move {
+                let _turn = turn;
+                match tokio::time::timeout(STORED_LIMIT, ask).await {
+                    Ok(Ok(found)) => *last.lock().unwrap_or_else(PoisonError::into_inner) = found,
+                    Ok(Err(error)) => tracing::warn!(
+                        %error,
+                        "health check: the warnings about the record of file uses could not be read"
+                    ),
+                    Err(_) => tracing::warn!(
+                        "health check: the warnings about the record of file uses took too long to \
+                         read"
+                    ),
+                }
+            });
+            if tokio::time::timeout(STORED_WAIT, asked).await.is_err() {
+                tracing::warn!("health check: the database is slow to give the stored warnings");
+            }
+        }
+        self.last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// What this process has noticed (shared by every clone).
@@ -100,5 +158,43 @@ impl ConfigWarnings {
             .values()
             .cloned()
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// BC7: a question the database is slow to answer holds up no call for longer than the limit,
+    /// and is not asked again by others meanwhile; what is known is shown, and the answer once it is
+    /// there.
+    #[tokio::test(start_paused = true)]
+    async fn stored_warnings_are_asked_for_once_at_a_time_and_not_waited_for_long() {
+        let stored = StoredWarnings::default();
+        let known = || async { Ok(vec!["known".to_owned()]) };
+        assert_eq!(stored.ask(known()).await, ["known"]);
+        let asked = Arc::new(AtomicU32::new(0));
+        let slow = || {
+            let asked = Arc::clone(&asked);
+            async move {
+                asked.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(vec!["new".to_owned()])
+            }
+        };
+        let start = tokio::time::Instant::now();
+        for _ in 0..50 {
+            assert_eq!(stored.ask(slow()).await, ["known"]);
+        }
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        // Each call that finds none under way asks again: nothing is shown longer than it stands.
+        assert_eq!(stored.ask(async { Ok(Vec::new()) }).await, [""; 0]);
+        // One that never answers does not keep the later ones from asking.
+        assert_eq!(stored.ask(std::future::pending()).await, [""; 0]);
+        tokio::time::sleep(STORED_LIMIT).await;
+        assert_eq!(stored.ask(known()).await, ["known"]);
     }
 }

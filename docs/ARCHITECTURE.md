@@ -368,16 +368,22 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
     on it (`frontend/src/lib/history-key.ts`, `held-page.ts`). A page of an account is left with its
     message channel open, and Chromium throws a kept page out when a message for it comes: so after
     a sign-out or a sign-in there is none to come back, and Back loads the document (sixtieth
-    review BA1). One that was told while it was on the screen, and is left after that, gets its
-    message from the next document of the tab, on a channel of its own whose name waits in
-    `sessionStorage`. For a browser that keeps it all the same the page is hidden as it is left
-    (`pagehide`). When it comes back, the mark in `localStorage` is compared with the one its own
+    review BA1). One that was told while it was on the screen had that message too early. So it
+    opens a channel of its own as soon as it is told, whose name waits in `sessionStorage`, and
+    gives it up once it is up to date again. The document this tab shows next, a new one or one out
+    of the back/forward cache, sends a message there at once and once more after a tenth of a second,
+    since the page may not be in that cache yet (sixty-third review BD1). For a browser that keeps
+    it all the same the page is hidden as it is left (`pagehide`). When it comes back, the mark in `localStorage` is compared with the one its own
     document last acted on, which froze with it. If it is the same, the page is there again at
     once, with what was typed. If it is another one, or `localStorage` cannot be read, the page
     stays hidden while the server is asked. What was typed is kept only if the answer is for the
     account the page was made for; for anybody else, nobody included, the document is loaded again,
     since the frame around a page outlives it and holds a search box and the question for a
-    password (BA2). If somebody signs in or out while the server is asked, it is asked once more.
+    password (BA2). If somebody signs in or out while the server is asked, that answer does not
+    count, neither as a page nor when it leads to another document (from the administration to the
+    sign-in page), and the page is asked for once more, at its own address (BD4). An answer that
+    counted is followed: if the document it leads to is being loaded while somebody signs in, the tab
+    ends there, on the sign-in page.
     Where the tab's own storage (`sessionStorage`) cannot be written the document is loaded again
     at once: the client library cannot keep a key there, and never finishes a visit to an encrypted
     page (BA4). A document loaded by Back or Forward, from whatever cache, is drawn only if its entry in the
@@ -393,7 +399,8 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
     channels taken away for a browser that does not throw a page out. Public pages
     are not rendered on the server for a signed-in account, since the browser would draw that
     markup before any script could look. A document that is not rendered on the server says in a
-    `<noscript>` text, in the request's language, that it needs JavaScript (BA7); where scripts run
+    `<noscript>` text that it needs JavaScript (BA7), in the request's language, or in English and
+    marked as English where that language's catalogue does not have it (BD7); where scripts run
     but fail to load, it stays blank.
   - *It is replaced*, in the tab concerned, by the first page shown after a sign-in, a sign-out
     or a session found ended because the account was blocked or its password changed
@@ -428,7 +435,8 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
     throw it out for a message shows it, when it comes back, as it was last drawn, until it draws
     it anew, hidden: one frame, longer on a slow device (BA1; no browser is known to). So would
     Chromium, if it kept such a page, for one that was on the screen during the sign-out and is
-    left for another site. Hiding it when the navigation away begins would close that, but nothing
+    left for another site, or, on a slow device, returned to before the message of the document
+    after it has come (BD1). Hiding it when the navigation away begins would close that, but nothing
     tells a page that the navigation did not happen after all (a download, an answer without
     content, a `mailto:` link): the page would stay hidden, or blink at each of them. A page on the screen stays there, in every tab; a session that merely expires
     clears nothing and tells nobody, until a page finds it ended through a blocked account or a
@@ -721,21 +729,38 @@ REST layer for the UI.
   afterwards, whatever requests that read the session before still do: a store's `save` changes a
   row that exists and never makes one (`corlith_http::session`, on every database and in memory).
   Such a late request is answered as it would have been, and its answer neither sets nor removes
-  a cookie, since the browser may hold a newer session by then (`csrf::with_sessions`). Two
-  kinds of late request are not answered so. A sign-in under way goes on, whatever ended the
+  a cookie, since the browser may hold a newer session by then (`csrf::with_sessions`).
+
+  The same holds for a request that comes only after the change but left the browser before its
+  answer, and so names the old id. Without more, the server would find no session and start an empty
+  one, or remove the cookies, and that answer would take the new session away again: somebody who had
+  just signed in was signed out without a word (sixty-third review BD3). So a session that gets a
+  new id because somebody signed in, reached the second step or changed their security settings
+  (`session::change_id`) is remembered as replaced for ten seconds (`REPLACED_FOR`): in the session
+  table, so for every server, as a row of its own with nothing in it. It neither says what came
+  instead nor can be used as a session. The old id names nobody, a request that needs a token is
+  refused, and no answer to it says anything about a cookie. After a sign-out nothing is remembered:
+  whoever still names that session is to drop it. The price: a browser that never got the answer to
+  its sign-in (the connection broke) cannot start another session before the ten seconds are over.
+  Not covered is an answer made *before* the sign-in that arrives after the sign-in's and renews the
+  old session's cookies, nor a request that names a session signed out of when a sign-in follows
+  before its answer has come.
+
+  Two kinds of late request are not answered so. A sign-in under way goes on, whatever ended the
   session it began with: it sets both cookies, for a session of its own. And a sign-out that finds
   its session ended by another request (a sign-in in another tab, a second click) is refused with
   the code `csrf`, as it would be a moment later, and sets no cookie (`session::sign_out`,
   fiftieth review AQ6). The site's own client sends it once more with the cookies the browser has
   by then, which ends the session they name. If the other answer has still not arrived, the
-  second attempt names a session that is gone. It is refused too, but that refusal sets the cookies
-  of a new session, and the client sends the sign-out a third and last time
-  (`frontend/src/lib/csrf.ts`, fifty-second review AS2). An accepted sign-out has ended whatever
-  session the browser named, so the page after it never says "signed out" to somebody who was
-  still signed in at that moment; refused a third time, the visitor sees the error. What remains
-  is a sign-in of another tab whose answer arrives after all of that: it signs the browser in, as
-  after any sign-out. The sign-out buttons are disabled while their sign-out runs, so a second
-  click makes no second one.
+  second attempt names a session that is gone. It is refused too, but after another sign-out that
+  refusal sets the cookies of a new session, and the client sends the sign-out a third and last time
+  (`frontend/src/lib/csrf.ts`, fifty-second review AS2). After a sign-in it sets none (BD3), so the
+  third attempt succeeds only if the sign-in's answer has come by then. An accepted sign-out has
+  ended whatever session the browser named, so the page after it never says "signed out" to somebody who was
+  still signed in at that moment; refused a third time, the visitor sees the error, and is signed in
+  by the other tab's answer when it comes. What remains is a sign-in of another tab that is still
+  under way when the sign-out is accepted: it signs the browser in, as after any sign-out. The
+  sign-out buttons are disabled while their sign-out runs, so a second click makes no second one.
 
   The stored session is deleted before anything else changes. When the store fails at that, the
   answer is an error, the visitor is still signed in and can try again. When it fails later, as
@@ -1086,10 +1111,19 @@ REST layer for the UI.
   an index of its own) since an hour before the last such reading began. A run stopped in that goes on
   where it was, and a reading that took several runs compares the revisions it saw with those there
   are before it counts, so that one that committed behind its place is read, too (fifty-ninth review
-  AZ1, AZ8). The first recording of a site ends with the late saves and goes on after a stop in the
-  same way (AZ3). A transaction of a pass holds at most 512 KiB of stored values, or one larger
-  value, and an item's revisions are read in as many as they take; on SQLite each is followed by a
-  pause of its own length (0.12 s at most), or a waiting save would not get the write lock (AZ4).
+  AZ1, AZ8). It compares them in at most 128 parts and reads again only the parts that differ,
+  each once, so revisions removed meanwhile do not send it back to its start (sixty-second review
+  BC1). Each run first looks whether the database's clock is behind the moment the last run began;
+  if so, the items are read from the start (BC2). Plugins' records are read again in the
+  same runs, first and last: a plugin's writes are numbered, and what has a higher number than the last
+  one read with these formats (`plugin_record_stores.names_read`) is new, so no clock decides it.
+  The first recording of a site ends with the late
+  saves and goes on after a stop in the same way (AZ3). A transaction of a pass holds at most 512
+  KiB of stored values, or one larger value, and an item's revisions are read in as many as they
+  take; on SQLite each, also one that recorded nothing, is followed by a pause of its own length
+  (0.12 s at most), or a waiting save would not get the write lock (AZ4, BC4). Late saves with
+  nothing to record take no write lock at all. How far a run got is stored after its first ten
+  batches each and then once a second (BC5).
   A file only a text names whose format does not show the address is not in use: if it is collected,
   a format changed later shows a missing file (ROADMAP).
   Before each collection every place but entities is read again, **adding only**, from rows read
@@ -1247,11 +1281,13 @@ REST layer for the UI.
     (`file_uses::unreadable`, `corlith db check-file-uses`, a warning on `/healthz` and the
     dashboard); nothing is collected while one fails, and the site is not marked recorded. The
     reading of the items stays before the first that fails, and goes on past it only to list others:
-    until 20 failed, or for 500 transactions (fifty-ninth review AZ2).
+    until 20 failed, or for 500 transactions after the one that failed (fifty-ninth review AZ2).
   - *Warnings about the record* (fifty-ninth review AZ7) are made from the stored state when they are
     asked for (`warnings::standing`), so every instance shows and drops them, whichever ran the job:
     places that fail, items being read again, a first recording under way, and late saves that have
-    not been read in full for a day.
+    not been read in full for a day, with the reason. For `/healthz` one call at a time on each
+    instance asks the database for them, and none waits longer than a second: the others get the last
+    answer (sixty-second review BC7). The status is that of the database's ping alone.
   - *Lock conflicts* (Z5). An entity save that loses a deadlock or serialization failure runs
     its write transaction again, up to `corlith_db::TRANSIENT_ATTEMPTS` times
     (`corlith_db::retry_transient`; the checks and hooks before it are not repeated; not inside
@@ -3739,8 +3775,9 @@ per-database findings: [design/multi-database.md](design/multi-database.md).
   Slow work (argon2, compiling a trusted package, checking tokens) happens before the lock.
 
 - **Work cut off.** A job out of time, an instance stopping or a visitor going away drops a
-  future at an await, in the middle of a statement or a `BEGIN`. Every statement of
-  `corlith-db` marks its connection before it is sent and takes the mark back when it has ended
+  future at an await, in the middle of a statement or a `BEGIN`. Every statement in a
+  transaction, on every database, and every statement on the pool of MySQL and MariaDB marks its
+  connection before it is sent and takes the mark back when it has ended
   (`crates/corlith-db/src/progress.rs`), so a connection that still has the mark was cut off.
   - *Transactions, on every database.* A `Tx` or `Scope` in which a statement was cut off
     (savepoints and nested transactions included) is given up: every later statement and the
@@ -3749,18 +3786,45 @@ per-database findings: [design/multi-database.md](design/multi-database.md).
     is using cuts nothing off.
   - *MySQL and MariaDB.* The driver (sqlx 0.9.1) loses its place in what the server sends when it
     is cut off while it prepares a statement or between a packet's header and its content (any
-    large row), and then takes content for protocol. No question put to such a connection has
-    an answer to be trusted, so it is closed at once and its place in the pool is free; each
-    closure is logged at level `info` ("closing a database connection instead of giving it
-    back"). The next use opens a new connection. A statement that was running goes on at the
-    server until it ends there, outside the pool's count.
+    large row), and then takes content for protocol. So a caller that goes away does not cut the
+    driver off: each statement runs in a task of its own that owns the connection, and the caller
+    only waits for it. The statement runs to its end, then its transaction is rolled back and the
+    connection goes back to the pool. Until then it keeps its place, so the server has no more
+    sessions of a pool than `database.max_connections`, also when many statements are given up
+    while they wait for a lock.
+  - *Its limit.* A statement nobody waits for may go on for ten seconds longer than the server
+    lets one wait for a row lock (`innodb_lock_wait_timeout`, read at the start), for a minute at
+    least and ten at most; where its work was allowed longer waits, by the time it said it may take
+    (`corlith_core::deadline`) or by `bound_lock_waits`, ten seconds longer than those. The
+    `ROLLBACK` of a dropped transaction has the same limit. While the
+    pool closes it is five seconds. Past it the connection is closed under the statement and the
+    place is free, so none is lost to a server that stopped answering. Only such a statement goes
+    on at the server outside the pool's count.
+  - *A statement the server ends* by the time of its work has run to its end, as one that failed:
+    its connection has no mark and stays. The transaction is given up all the same (`Tx::note`).
+    That limit does not replace the one above: most work names no time, and MySQL has none for a
+    statement that writes, but for its lock waits.
+  - *A connection with the mark is never used again.* What still leaves one is that limit, a
+    runtime that ends, and a connection that failed. It is closed, logged as a warning ("closing a
+    database connection instead of giving it back") and counted on `/healthz`.
   - *PostgreSQL and SQLite.* The drivers keep their place, and finish or roll back what was
     under way.
-  - *Second line, for a statement on the raw pool* (creating the session table, `db
-    harden`, the test helpers), which nothing marks: a MySQL connection given back that does
-    not answer within five seconds is closed, with a warning in the log, and each one is handed
-    out after a `ROLLBACK`, because the driver leaves a transaction open whose `BEGIN` was cut
-    off (`Db::connect_mysql`).
+
+  These statements carry no mark, each for its own reason. Whoever adds one beside them must
+  know which holds for it:
+  - statements on the pools of PostgreSQL and SQLite, and `BEGIN`, `COMMIT` and `ROLLBACK` there:
+    the driver recovers, and no later statement depends on one on the pool;
+  - the migration lock on PostgreSQL: it belongs to the transaction, which is dropped with it. (On
+    MySQL and MariaDB the migrator's statements are marked, and its connection, which holds the
+    lock, is closed after its use, however that ends);
+  - the question for the server's version and lock wait at connect: the pool is dropped with it;
+  - the pool's own statements, as it opens a connection, hands it out and takes it back: sqlx drops
+    the connection when they are cut off. They end in a moment, and so does the session;
+  - statements on the raw pool: creating the session table at a start, `db harden` from the command
+    line, and the test helpers. For these there is a second line: a MySQL connection given back
+    that does not answer within five seconds is closed, with a warning in the log, and each one is
+    handed out after a `ROLLBACK`, because the driver leaves a transaction open whose `BEGIN` was
+    cut off (`Db::connect_mysql`).
 
   `crates/corlith-db/tests/cut_off.rs` cuts work off at every await, on every database.
 

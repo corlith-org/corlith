@@ -9,16 +9,16 @@
 
 use sea_query::{MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder, Value};
 use sea_query_sqlx::{SqlxBinder, SqlxValues};
-use sqlx::mysql::{MySqlConnection, MySqlRow};
-use sqlx::postgres::{PgConnection, PgRow};
-use sqlx::sqlite::{SqliteConnection, SqliteRow};
+use sqlx::mysql::MySqlRow;
+use sqlx::postgres::{PgConnection, PgPool, PgRow};
+use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 use sqlx::{FromRow, SqlSafeStr, SqlStr};
 
 use corlith_core::{Error, Result};
 
 use crate::backend::Dialect;
-use crate::db::{Kind, SqlxPool, TxInner};
-use crate::progress::{MySqlConn, Progress};
+use crate::db::{Kind, TxInner};
+use crate::progress::{MySqlConn, MySqlPlaces, Progress};
 use crate::timestamp::Timestamp;
 use crate::{Db, DbResultExt, Tx};
 
@@ -36,6 +36,7 @@ pub trait FromAnyRow:
     + for<'r> FromRow<'r, SqliteRow>
     + Send
     + Unpin
+    + 'static
 {
 }
 
@@ -45,6 +46,7 @@ impl<T> FromAnyRow for T where
         + for<'r> FromRow<'r, SqliteRow>
         + Send
         + Unpin
+        + 'static
 {
 }
 
@@ -115,30 +117,27 @@ fn bind_values(values: SqlxValues, dialect: Dialect) -> Result<SqlxValues> {
 /// on it.
 pub(crate) enum Conn<'c> {
     Postgres(&'c mut PgConnection, &'c mut Progress),
-    MySql(&'c mut MySqlConnection, &'c mut Progress),
+    MySql(&'c mut MySqlConn),
     Sqlite(&'c mut SqliteConnection, &'c mut Progress),
 }
 
 /// Run one body per backend with `$exec` bound to that backend's executor: `&Pool` for a
 /// pool, `&mut Connection` for a connection or transaction. The body runs to its end or leaves
 /// its mark ([`Progress`]), on everything but the pools of PostgreSQL and SQLite, whose drivers
-/// recover on their own and where no later statement depends on this one.
+/// recover on their own and where no later statement depends on this one. On MySQL and MariaDB it
+/// runs in a task of its own ([`MySqlConn::run`]), so it owns what it uses.
 macro_rules! per_backend {
     ($target:expr, $exec:ident => $body:expr) => {
         match $target {
-            Target::Pool(SqlxPool::Postgres(pool)) => {
+            Target::Postgres(pool) => {
                 let $exec = pool;
                 $body.storage()
             }
-            Target::Pool(SqlxPool::MySql(pool)) => {
-                let mut held = MySqlConn::acquire(pool).await?;
-                let (conn, progress) = held.parts()?;
-                progress.begins()?;
-                let $exec = conn;
-                let outcome = $body;
-                progress.ended(outcome)
+            Target::MySql(places) => {
+                let mut conn = MySqlConn::acquire(places).await?;
+                conn.run(move |$exec| Box::pin(async move { $body })).await
             }
-            Target::Pool(SqlxPool::Sqlite(pool)) => {
+            Target::Sqlite(pool) => {
                 let $exec = pool;
                 $body.storage()
             }
@@ -148,11 +147,8 @@ macro_rules! per_backend {
                 let outcome = $body;
                 progress.ended(outcome)
             }
-            Target::Conn(Conn::MySql(conn, progress)) => {
-                progress.begins()?;
-                let $exec = &mut **conn;
-                let outcome = $body;
-                progress.ended(outcome)
+            Target::Conn(Conn::MySql(conn)) => {
+                conn.run(move |$exec| Box::pin(async move { $body })).await
             }
             Target::Conn(Conn::Sqlite(conn, progress)) => {
                 progress.begins()?;
@@ -196,16 +192,28 @@ pub(crate) async fn counted<F: std::future::Future>(work: F) -> (F::Output, u64)
 
 /// Where a statement runs.
 enum Target<'a, 'c> {
-    Pool(SqlxPool<'a>),
+    Postgres(&'a PgPool),
+    MySql(&'a MySqlPlaces),
+    Sqlite(&'a SqlitePool),
     Conn(&'a mut Conn<'c>),
 }
 
-impl Target<'_, '_> {
+impl<'a> Target<'a, '_> {
+    /// The pool of `kind`; a scope has none.
+    fn pool(kind: &'a Kind) -> Result<Self> {
+        match kind {
+            Kind::Postgres(pool) => Ok(Self::Postgres(pool)),
+            Kind::MySql { places, .. } => Ok(Self::MySql(places)),
+            Kind::Sqlite(pool) => Ok(Self::Sqlite(pool)),
+            Kind::Scoped(_) => Err(Error::internal("a database handle without a pool")),
+        }
+    }
+
     fn dialect(&self) -> Dialect {
         match self {
-            Self::Pool(SqlxPool::Postgres(_)) | Self::Conn(Conn::Postgres(..)) => Dialect::Postgres,
-            Self::Pool(SqlxPool::MySql(_)) | Self::Conn(Conn::MySql(..)) => Dialect::MySql,
-            Self::Pool(SqlxPool::Sqlite(_)) | Self::Conn(Conn::Sqlite(..)) => Dialect::Sqlite,
+            Self::Postgres(_) | Self::Conn(Conn::Postgres(..)) => Dialect::Postgres,
+            Self::MySql(_) | Self::Conn(Conn::MySql(..)) => Dialect::MySql,
+            Self::Sqlite(_) | Self::Conn(Conn::Sqlite(..)) => Dialect::Sqlite,
         }
     }
 
@@ -249,6 +257,7 @@ impl Target<'_, '_> {
             }
             Dialect::Sqlite => "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
         };
+        let name = name.to_owned();
         let found: Option<(i32,)> = per_backend!(self, exec => sqlx::query_as(sql)
             .bind(name)
             .fetch_optional(exec)
@@ -274,13 +283,10 @@ macro_rules! on_db {
                 guard.settle(mark, outcome.is_ok()).await?;
                 outcome
             }
-            _ => match $db.pool() {
-                Some(pool) => {
-                    let $target = Target::Pool(pool);
-                    $call
-                }
-                None => Err(Error::internal("a database handle without a pool")),
-            },
+            kind => {
+                let $target = Target::pool(kind)?;
+                $call
+            }
         }
     };
 }

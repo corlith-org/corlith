@@ -115,7 +115,7 @@ const LONGEST: i64 = 400;
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// How long the pool gives a connection to answer as it comes back. A cut that costs this long
-/// was found out by asking the connection, not by knowing that a statement was cut off.
+/// was found out by asking the connection: the driver had lost its place in what the server sends.
 const ASKED: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -225,8 +225,7 @@ async fn work(db: &Db, shape: Shape, name: &str) {
 }
 
 /// The server's number for the pool's one connection, once that has come back and rests: work
-/// begun then waits for nothing but its own statements. `None` where nothing is closed after a
-/// cut.
+/// begun then waits for nothing but its own statements. `None` on PostgreSQL and SQLite.
 async fn resting(db: &Db) -> Option<i64> {
     let id = if db.dialect() == Dialect::MySql {
         let id = select(db, "CAST(CONNECTION_ID() AS SIGNED)");
@@ -252,12 +251,25 @@ async fn resting(db: &Db) -> Option<i64> {
 }
 
 /// Whatever await work is cut off at, the pool's one place serves the next statement with that
-/// statement's own answer, and the pool closes. On MySQL and MariaDB the connection a statement
-/// was cut off on is closed, at once and without asking it anything (sixty-first review BB1, BB2).
+/// statement's own answer, and the pool closes. On MySQL and MariaDB no connection is closed for
+/// it (sixty-fourth review BE1), because the cut does not reach the driver, which would lose its
+/// place (sixty-first review BB1, BB2): the statement runs to its end in a task of its own.
+///
+/// What it relies on there (sixty-fourth review BE5): the first waits of each piece of work are
+/// the pool's, as it hands the connection out; one cut off then is dropped by the pool, and the
+/// next has another number. After them each statement is one wait, `BEGIN`, `COMMIT` and
+/// savepoints included, and a cut at any of these must close nothing. No wait here tells whether
+/// a cut `BEGIN` left its transaction open: the next hand-out ends it, and until then it holds no
+/// lock. That what follows one is committed is shown by
+/// `what_follows_a_transaction_cut_off_as_it_begins_is_committed`, on the raw pool too, where the
+/// hand-out alone does it.
 #[tokio::test]
 async fn work_cut_off_at_any_await_gives_its_connection_back() {
     let database = one_connection().await;
     let db = database.db();
+    // Cuts that left the connection in place. Over all shapes: how many waits the pool takes to
+    // hand it out differs from run to run, so one short piece of work may have none.
+    let mut kept = 0;
     for shape in [
         Shape::Pool,
         Shape::Prepared,
@@ -299,9 +311,11 @@ async fn work_cut_off_at_any_await_gives_its_connection_back() {
                     "{shape:?} cut off at wait {waits} held its place for {took:?}"
                 );
                 let after = resting(&db).await;
+                kept += usize::from(!done && before == after);
+                assert!(!done || before == after, "{shape:?}: another connection");
                 assert_eq!(
-                    before == after,
-                    done || before.is_none(),
+                    db.closed_connections(),
+                    0,
                     "{shape:?} cut off at wait {waits}: {before:?}, then {after:?}"
                 );
             }
@@ -311,6 +325,10 @@ async fn work_cut_off_at_any_await_gives_its_connection_back() {
             }
         }
     }
+    assert!(
+        kept > 0 || db.dialect() != Dialect::MySql,
+        "every cut cost a connection"
+    );
     tokio::time::timeout(PATIENCE, database.drop_database())
         .await
         .expect("the pool closes")
@@ -698,5 +716,256 @@ async fn a_transaction_left_open_lets_go_of_its_locks() {
             .expect("written");
     }
     other.close().await;
+    database.drop_database().await.expect("dropped");
+}
+
+/// How many sessions the server has on the database, those of `other` left out.
+async fn sessions(other: &Db) -> i64 {
+    let (all,): (i64,) = other
+        .fetch_one(&select(
+            other,
+            "(SELECT COUNT(*) FROM information_schema.processlist WHERE db = DATABASE())",
+        ))
+        .await
+        .expect("sessions");
+    let Some(SqlxPool::MySql(pool)) = other.sqlx_pool() else {
+        panic!("a MySQL pool");
+    };
+    all - i64::from(pool.size())
+}
+
+/// Sixty-fourth review BE1: statements given up while they wait for a lock go on at the server,
+/// on the pool and in transactions alike. Each keeps its place in the pool until it has ended, so
+/// the server never has more sessions than the pool has places. Once the lock is free the same
+/// connections serve again.
+#[tokio::test]
+async fn statements_given_up_while_they_wait_stay_within_the_pool() {
+    let url = test_database_url().expect("a test database URL");
+    for places in [1, 2] {
+        let database = TestDatabase::create_sized(&url, places)
+            .await
+            .expect("database");
+        let db = database.db();
+        if db.dialect() != Dialect::MySql {
+            corlith_db::testing::skipped(
+                "statements_given_up_while_they_wait_stay_within_the_pool",
+                "the driver itself keeps the place of a statement that was cut off",
+            );
+            database.drop_database().await.expect("dropped");
+            return;
+        }
+        execute_raw(&db, "CREATE TABLE numbers (n BIGINT PRIMARY KEY)")
+            .await
+            .expect("table");
+        let other = database.reconnect().await.expect("a second pool");
+        let mut holder = other.begin().await.expect("transaction");
+        holder.execute(&insert(1)).await.expect("written");
+        for round in 0..5 {
+            let work = async {
+                if round % 2 == 0 {
+                    db.execute(&insert(1)).await.map(drop)
+                } else {
+                    let mut tx = db.begin().await?;
+                    tx.execute(&insert(1)).await?;
+                    tx.commit().await
+                }
+            };
+            let cut = tokio::time::timeout(Duration::from_millis(300), work).await;
+            assert!(cut.is_err(), "round {round} did not wait: {cut:?}");
+            let now = sessions(&other).await;
+            assert!(
+                now <= i64::from(places),
+                "round {round}: {now} sessions of a pool of {places}"
+            );
+        }
+        holder.rollback().await.expect("let go");
+        tokio::time::timeout(PATIENCE, db.execute(&insert(2)))
+            .await
+            .expect("a place is free again")
+            .expect("written");
+        assert_eq!(db.closed_connections(), 0);
+        assert!(sessions(&other).await <= i64::from(places));
+        other.close().await;
+        database.drop_database().await.expect("dropped");
+    }
+}
+
+/// A pool that closes does not wait for a lock that a statement given up is waiting for.
+#[tokio::test]
+async fn a_pool_closes_while_a_statement_given_up_waits() {
+    let database = one_connection().await;
+    let db = database.db();
+    if db.dialect() == Dialect::MySql {
+        let other = database.reconnect().await.expect("a second pool");
+        let mut holder = other.begin().await.expect("transaction");
+        holder.execute(&insert(LONGEST)).await.expect("written");
+        tokio::time::timeout(Duration::from_millis(500), db.execute(&insert(LONGEST)))
+            .await
+            .expect_err("it waits for the lock");
+        tokio::time::timeout(PATIENCE, db.close())
+            .await
+            .expect("the pool closes");
+        assert_eq!(db.closed_connections(), 1);
+        holder.rollback().await.expect("let go");
+        other.close().await;
+    }
+    database.drop_database().await.expect("dropped");
+}
+
+/// A migration cut off anywhere leaves nobody waiting for the migration lock, which belongs to
+/// the session: its connection is never given back.
+#[tokio::test]
+async fn a_migration_cut_off_leaves_no_lock() {
+    use corlith_db::schema::{Column, Migration, Step, Table, Type};
+    const MIGRATION: Migration = Migration::new(
+        "test",
+        "0001_cut",
+        &[Step::CreateTable(
+            Table::new("cut")
+                .columns(&[Column::new("id", Type::Int)])
+                .primary_key(&["id"]),
+        )],
+    );
+    let database = one_connection().await;
+    let db = database.db();
+    let other = database.reconnect().await.expect("a second pool");
+    for waits in 0.. {
+        assert!(waits < LONGEST, "the migration never ends");
+        resting(&db).await;
+        let done = cut_after(waits, db.migrate(&[MIGRATION])).await.is_some();
+        tokio::time::timeout(PATIENCE, other.migrate(&[MIGRATION]))
+            .await
+            .unwrap_or_else(|_| panic!("cut off at wait {waits}: the lock is held"))
+            .expect("migrates");
+        if done {
+            break;
+        }
+    }
+    other.close().await;
+    database.drop_database().await.expect("dropped");
+}
+
+/// Sixty-fourth review BE2: a transaction dropped as the last act of a runtime, or a statement
+/// given up there while it waits, has nobody left to roll it back or to wait for it. Its
+/// connection is closed: its locks are free at once and its place is not lost.
+#[test]
+fn a_transaction_that_ends_with_its_runtime_is_closed() {
+    let lasting = tokio::runtime::Runtime::new().expect("a runtime");
+    let database = lasting.block_on(one_connection());
+    let db = database.db();
+    let other = lasting.block_on(database.reconnect()).expect("a pool");
+    let size = || match db.sqlx_pool().expect("a pool") {
+        SqlxPool::Postgres(pool) => pool.size(),
+        SqlxPool::MySql(pool) => pool.size(),
+        SqlxPool::Sqlite(pool) => pool.size(),
+    };
+    let mut free = LONGEST;
+    for threads in [0, 2] {
+        for waiting in [false, true] {
+            if waiting && db.dialect() != Dialect::MySql {
+                continue;
+            }
+            let [key, held] = [free, free + 1];
+            free += 2;
+            let at = format!("{threads} threads, waiting: {waiting}");
+            let _ = lasting.block_on(resting(&db));
+            let mut holder = None;
+            if waiting {
+                holder = Some(lasting.block_on(async {
+                    let mut tx = other.begin().await.expect("transaction");
+                    tx.execute(&insert(held)).await.expect("written");
+                    tx
+                }));
+            }
+            let ending = if threads == 0 {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+            } else {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(threads)
+                    .enable_all()
+                    .build()
+            }
+            .expect("a runtime");
+            ending.block_on(async {
+                let mut tx = db.begin_write().await.expect("transaction");
+                tx.execute(&insert(key)).await.expect("written");
+                if waiting {
+                    tokio::time::timeout(Duration::from_millis(300), tx.execute(&insert(held)))
+                        .await
+                        .expect_err("it waits for the lock");
+                }
+                drop(tx);
+            });
+            drop(ending);
+            lasting.block_on(async {
+                if let Some(holder) = holder {
+                    holder.rollback().await.expect("let go");
+                }
+                // The same key: it waits for whoever wrote it and has not ended.
+                tokio::time::timeout(PATIENCE, other.execute(&insert(key)))
+                    .await
+                    .unwrap_or_else(|_| panic!("{at}: still locked"))
+                    .expect("written");
+                // On two threads the rollback may have run before the runtime ended.
+                if threads == 0 {
+                    assert_eq!(size(), 0, "{at}: the connection was given back");
+                }
+                tokio::time::timeout(PATIENCE, db.ping())
+                    .await
+                    .unwrap_or_else(|_| panic!("{at}: the place is lost"))
+                    .expect("answers");
+            });
+        }
+    }
+    lasting.block_on(async {
+        other.close().await;
+        database.drop_database().await.expect("dropped");
+    });
+}
+
+/// A statement the server ends by the time of its work ([`corlith_core::deadline`]) has run to its
+/// end like any other that failed: its connection is good and stays. The transaction is given up
+/// either way, whether its caller was told by the server or went away before.
+#[tokio::test]
+async fn a_statement_ended_by_the_server_costs_no_connection() {
+    let database = one_connection().await;
+    let db = database.db();
+    if db.dialect() == Dialect::MySql {
+        let other = database.reconnect().await.expect("a second pool");
+        let mut holder = other.begin().await.expect("transaction");
+        holder.execute(&insert(LONGEST)).await.expect("written");
+        let before = resting(&db).await;
+        for goes_away in [false, true] {
+            let deadline = Instant::now() + Duration::from_millis(900);
+            corlith_core::deadline::within(deadline, async {
+                let mut tx = db.begin().await.expect("transaction");
+                tx.execute(&insert(LONGEST + 1)).await.expect("written");
+                let waiting = insert(LONGEST);
+                let waits = tx.execute(&waiting);
+                if goes_away {
+                    tokio::time::timeout(Duration::from_millis(200), waits)
+                        .await
+                        .expect_err("it waits for the lock");
+                } else {
+                    waits.await.expect_err("the server ends it");
+                }
+                let later = tx.execute(&insert(LONGEST + 2)).await;
+                later.expect_err("nothing more runs in it");
+                tx.commit().await.expect_err("nor is it committed");
+            })
+            .await;
+            let after = tokio::time::timeout(PATIENCE, resting(&db))
+                .await
+                .expect("the connection came back");
+            assert_eq!(after, before, "goes away: {goes_away}");
+            assert_eq!(db.closed_connections(), 0, "goes away: {goes_away}");
+            let kept = present(&other, [LONGEST + 1, LONGEST + 2]).await;
+            assert!(kept.is_empty(), "{kept:?}");
+        }
+        holder.rollback().await.expect("let go");
+        other.close().await;
+    }
     database.drop_database().await.expect("dropped");
 }

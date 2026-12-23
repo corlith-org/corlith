@@ -55,9 +55,18 @@ impl SessionConfig {
     }
 }
 
+/// How long an answer to a request that names a session replaced by another one leaves the
+/// browser's cookies alone ([`change_id`]): longer than an answer is under way, and short, since a
+/// browser that never got the new session's cookies cannot start another one before it is over.
+pub const REPLACED_FOR: Duration = Duration::from_secs(10);
+
 tokio::task_local! {
     /// Whether the last write of the running request found no session to write to.
     static GONE: Cell<bool>;
+    /// Whether the running request names a session that was replaced a moment ago.
+    static REPLACED: Cell<bool>;
+    /// Set around a delete that gives the session another id: the store is to remember it.
+    static REPLACING: ();
 }
 
 /// Said by a store after each write: whether the session's row is there (`create`, `save`) or was
@@ -70,7 +79,7 @@ fn note(there: bool) {
 
 /// Run `work`; whether its last write to the session store found the session gone: ended by
 /// another request since this one read it.
-pub(crate) async fn watch<T>(work: impl Future<Output = T>) -> (T, bool) {
+async fn watch<T>(work: impl Future<Output = T>) -> (T, bool) {
     GONE.scope(Cell::new(false), async {
         let done = work.await;
         (done, GONE.with(Cell::get))
@@ -78,8 +87,43 @@ pub(crate) async fn watch<T>(work: impl Future<Output = T>) -> (T, bool) {
     .await
 }
 
+/// Run `request`; whether its answer is to leave the browser's session cookies as they are, since
+/// another request's answer decides what the browser holds: the session was ended while this one
+/// ran ([`watch`]), or replaced a moment before it came (sixty-third review BD3).
+pub(crate) async fn overtaken<T>(request: impl Future<Output = T>) -> (T, bool) {
+    let ((done, gone), replaced) = REPLACED
+        .scope(Cell::new(false), async {
+            let watched = watch(request).await;
+            (watched, REPLACED.with(Cell::get))
+        })
+        .await;
+    (done, gone || replaced)
+}
+
+/// Whether the running request names a session replaced a moment ago; nobody asks outside one.
+fn note_replaced(replaced: bool) {
+    let _ = REPLACED.try_with(|cell| cell.set(replaced));
+}
+
+/// Whether the session being deleted is to be remembered as replaced.
+fn is_replacing() -> bool {
+    REPLACING.try_with(|()| ()).is_ok()
+}
+
+/// What a store remembers of the replaced session stored under `key`: that there was one. It is a
+/// record of its own, under another key and with nothing in it, so the session itself is gone for
+/// whoever still loads or saves it; it neither says what came instead nor can be used as a session.
+fn replaced(key: &Id) -> Record {
+    Record {
+        id: digest(b"corlith-replaced-session:", key),
+        data: HashMap::new(),
+        expiry_date: time::OffsetDateTime::now_utc() + REPLACED_FOR,
+    }
+}
+
 /// Sessions in this process's memory, for tests and the testing builder: gone when it stops.
-/// Like [`DbSessionStore`], `save` never brings back a session that was deleted.
+/// Like [`DbSessionStore`], `save` never brings back a session that was deleted, and one that was
+/// replaced is remembered for [`REPLACED_FOR`].
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStore(Arc<Mutex<HashMap<Id, Record>>>);
 
@@ -108,11 +152,20 @@ impl SessionStore for MemoryStore {
     async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
         let records = self.0.lock().await;
         let live = |record: &&Record| record.expiry_date > time::OffsetDateTime::now_utc();
-        Ok(records.get(id).filter(live).cloned())
+        let found = records.get(id).filter(live).cloned();
+        if found.is_none() {
+            note_replaced(records.get(&replaced(id).id).filter(live).is_some());
+        }
+        Ok(found)
     }
 
     async fn delete(&self, id: &Id) -> session_store::Result<()> {
-        note(self.0.lock().await.remove(id).is_some());
+        let mut records = self.0.lock().await;
+        if is_replacing() {
+            let replaced = replaced(id);
+            records.insert(replaced.id, replaced);
+        }
+        note(records.remove(id).is_some());
         Ok(())
     }
 }
@@ -220,9 +273,14 @@ async fn create_table(pool: SqlxPool<'_>) -> Result<()> {
 /// it (third review T11); the session id itself is 128 random bits, so the digest needs no
 /// salt to resist guessing.
 pub fn stored_id(id: &Id) -> Id {
+    digest(b"corlith-session-id:", id)
+}
+
+/// SHA-256 of `purpose` and `id`, truncated to an id's 128 bits.
+fn digest(purpose: &[u8], id: &Id) -> Id {
     use sha2::{Digest, Sha256};
     let digest = Sha256::new()
-        .chain_update(b"corlith-session-id:")
+        .chain_update(purpose)
         .chain_update(id.0.to_le_bytes())
         .finalize();
     let mut bytes = [0u8; 16];
@@ -264,6 +322,44 @@ fn backend_error(error: Error) -> session_store::Error {
 }
 
 impl DbSessionStore {
+    /// Write the row `stored`, unless there is one under its key: whether it was written.
+    async fn insert(&self, stored: &Record) -> session_store::Result<bool> {
+        let Self(db) = self;
+        let statement = Query::insert()
+            .into_table(table(db))
+            .columns(["id", "data", "expiry_date"])
+            .values([
+                stored.id.to_string().into(),
+                encoded(stored)?.into(),
+                expiry_value(stored.expiry_date)?.into(),
+            ])
+            .map_err(|error| session_store::Error::Backend(error.to_string()))?
+            .to_owned();
+        match db.execute(&statement).await {
+            Ok(_) => Ok(true),
+            // The key, the table's only constraint, is taken.
+            Err(Error::Conflict(_)) => Ok(false),
+            Err(error) => Err(backend_error(error)),
+        }
+    }
+
+    /// What is stored under `key` and has not ended.
+    async fn load_stored(&self, key: &Id) -> session_store::Result<Option<Record>> {
+        let Self(db) = self;
+        let statement = Query::select()
+            .column("data")
+            .from(table(db))
+            .and_where(Expr::col("id").eq(key.to_string()))
+            .and_where(Expr::col("expiry_date").gt(expiry_value(time::OffsetDateTime::now_utc())?))
+            .to_owned();
+        let row: Option<(Vec<u8>,)> = db.fetch_optional(&statement).await.map_err(backend_error)?;
+        row.map(|(data,)| {
+            rmp_serde::from_slice(&data)
+                .map_err(|error| session_store::Error::Decode(error.to_string()))
+        })
+        .transpose()
+    }
+
     /// Delete the row under `key`; whether there was one.
     async fn delete_stored(&self, key: &Id) -> session_store::Result<bool> {
         let Self(db) = self;
@@ -282,29 +378,12 @@ impl DbSessionStore {
 #[async_trait]
 impl SessionStore for DbSessionStore {
     async fn create(&self, record: &mut Record) -> session_store::Result<()> {
-        let Self(db) = self;
-        loop {
-            let stored = at_rest(record);
-            let statement = Query::insert()
-                .into_table(table(db))
-                .columns(["id", "data", "expiry_date"])
-                .values([
-                    stored.id.to_string().into(),
-                    encoded(&stored)?.into(),
-                    expiry_value(stored.expiry_date)?.into(),
-                ])
-                .map_err(|error| session_store::Error::Backend(error.to_string()))?
-                .to_owned();
-            match db.execute(&statement).await {
-                Ok(_) => {
-                    note(true);
-                    return Ok(());
-                }
-                // The key, the table's only constraint, is taken: another session has this id.
-                Err(Error::Conflict(_)) => record.id = Id::default(),
-                Err(error) => return Err(backend_error(error)),
-            }
+        // Another session may have this id.
+        while !self.insert(&at_rest(record)).await? {
+            record.id = Id::default();
         }
+        note(true);
+        Ok(())
     }
 
     async fn save(&self, record: &Record) -> session_store::Result<()> {
@@ -324,24 +403,22 @@ impl SessionStore for DbSessionStore {
     }
 
     async fn load(&self, id: &Id) -> session_store::Result<Option<Record>> {
-        let Self(db) = self;
-        let statement = Query::select()
-            .column("data")
-            .from(table(db))
-            .and_where(Expr::col("id").eq(stored_id(id).to_string()))
-            .and_where(Expr::col("expiry_date").gt(expiry_value(time::OffsetDateTime::now_utc())?))
-            .to_owned();
-        let row: Option<(Vec<u8>,)> = db.fetch_optional(&statement).await.map_err(backend_error)?;
-        row.map(|(data,)| {
-            let stored: Record = rmp_serde::from_slice(&data)
-                .map_err(|error| session_store::Error::Decode(error.to_string()))?;
-            Ok(Record { id: *id, ..stored })
-        })
-        .transpose()
+        let key = stored_id(id);
+        if let Some(stored) = self.load_stored(&key).await? {
+            return Ok(Some(Record { id: *id, ..stored }));
+        }
+        note_replaced(self.load_stored(&replaced(&key).id).await?.is_some());
+        Ok(None)
     }
 
     async fn delete(&self, id: &Id) -> session_store::Result<()> {
-        let was_there = self.delete_stored(&stored_id(id)).await?;
+        let key = stored_id(id);
+        if is_replacing() {
+            // First, so that there is no moment at which the session is neither there nor
+            // remembered. One there already is another sign-in's, made at the same time.
+            self.insert(&replaced(&key)).await?;
+        }
+        let was_there = self.delete_stored(&key).await?;
         note(was_there);
         Ok(())
     }
@@ -409,9 +486,13 @@ pub async fn end(session: &Session) -> Result<bool> {
 }
 
 /// Give the session a new id, under which the answer stores what it holds; the old one names
-/// nothing afterwards.
+/// nothing afterwards. For a moment ([`REPLACED_FOR`]) the store remembers that it was replaced: a
+/// request of the browser that left before the new cookie came still names it, and its answer must
+/// not put a new, empty session in the place of this one (sixty-third review BD3).
 pub async fn change_id(session: &Session) -> Result<()> {
-    end(session).await?;
+    REPLACING.scope((), end(session)).await?;
+    // Whatever this request named, what it gives the browser is this session.
+    note_replaced(false);
     new_id(session).await
 }
 
@@ -803,6 +884,117 @@ mod tests {
         store.save(&record).await.expect("saves");
         store.delete_expired().await.expect("sweeps");
         assert!(watch(store.save(&record)).await.1, "swept");
+    }
+
+    /// Sixty-third review BD3: a session replaced by a sign-in is gone, and for a moment the store
+    /// says of it that it was replaced. `ends` ends that moment.
+    async fn a_replaced_session_is_remembered<S, F>(store: S, ends: impl Fn(Id) -> F)
+    where
+        S: SessionStore + Clone,
+        F: Future<Output = ()>,
+    {
+        let named = |id: Id| Session::new(Some(id), Arc::new(store.clone()), None);
+        let read = |id: Id| {
+            let session = named(id);
+            async move { overtaken(current_user_id(&session)).await }
+        };
+        let first = Session::new(None, Arc::new(store.clone()), None);
+        flash(&first, Flash::success("kept")).await.expect("flash");
+        first.save().await.expect("save");
+        let old = first.id().expect("an id");
+        assert!(!read(old).await.1, "it is there");
+        let signed_in = named(old);
+        let (done, left_alone) = overtaken(async {
+            login(&signed_in, Uuid::now_v7()).await?;
+            signed_in.save().await.map_err(session_error)
+        })
+        .await;
+        done.expect("signs in");
+        assert!(!left_alone, "a sign-in gives its own session");
+        let new = signed_in.id().expect("an id");
+
+        let (user, left_alone) = read(old).await;
+        assert_eq!(user.expect("reads"), None, "it names nobody");
+        assert!(left_alone, "replaced a moment ago");
+        assert!(store.load(&old).await.expect("loads").is_none());
+        // Whoever had read it before cannot bring it back.
+        assert!(watch(first.save()).await.1, "nothing to save to");
+        assert!(read(old).await.1, "still remembered");
+        assert!(!read(new).await.1, "the new one is there");
+        assert!(!read(Id::default()).await.1, "one that never was");
+
+        // Signing in with it once more, where no token is asked for, is a sign-in all the same.
+        let again = named(old);
+        let (done, left_alone) = overtaken(login(&again, Uuid::now_v7())).await;
+        done.expect("signs in");
+        assert!(!left_alone, "its answer sets its cookies");
+
+        ends(old).await;
+        assert!(!read(old).await.1, "dead like any other");
+        // One that is signed out of is not remembered: the browser is to drop it.
+        logout(&signed_in).await.expect("logout");
+        assert!(!read(new).await.1, "signed out");
+    }
+
+    #[tokio::test]
+    async fn a_session_replaced_in_memory_is_remembered() {
+        let store = MemoryStore::default();
+        a_replaced_session_is_remembered(store.clone(), |old| {
+            let store = store.clone();
+            async move {
+                let mut records = store.0.lock().await;
+                let record = records.get_mut(&replaced(&old).id).expect("remembered");
+                record.expiry_date -= time::Duration::HOUR;
+            }
+        })
+        .await;
+    }
+
+    #[corlith_db::test]
+    async fn a_session_replaced_in_the_database_is_remembered(db: Db) {
+        let store = store_for(&db).await.expect("store");
+        a_replaced_session_is_remembered(store.clone(), |old| {
+            let store = store.clone();
+            async move {
+                let mut record = replaced(&stored_id(&old));
+                assert!(record.data.is_empty());
+                assert!(store.delete_stored(&record.id).await.expect("deletes"));
+                record.expiry_date -= time::Duration::HOUR;
+                assert!(store.insert(&record).await.expect("inserts"));
+            }
+        })
+        .await;
+
+        // Whenever the request that signs in is cut off, the session is there or remembered.
+        for waits in 0.. {
+            assert!(waits < 100, "it never ends");
+            let mut record = Record {
+                id: Id::default(),
+                data: HashMap::new(),
+                expiry_date: time::OffsetDateTime::now_utc() + time::Duration::HOUR,
+            };
+            store.create(&mut record).await.expect("creates");
+            let ended = {
+                let mut work = std::pin::pin!(REPLACING.scope((), store.delete(&record.id)));
+                let mut waited = 0;
+                std::future::poll_fn(|context| match work.as_mut().poll(context) {
+                    std::task::Poll::Pending if waited < waits => {
+                        waited += 1;
+                        std::task::Poll::Pending
+                    }
+                    polled => std::task::Poll::Ready(polled.is_ready()),
+                })
+                .await
+            };
+            let (found, remembered) = overtaken(store.load(&record.id)).await;
+            assert!(
+                found.expect("loads").is_some() || remembered,
+                "cut off at wait {waits}: neither"
+            );
+            if ended {
+                break;
+            }
+        }
     }
 
     #[tokio::test]

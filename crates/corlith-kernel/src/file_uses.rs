@@ -15,7 +15,7 @@
 //! | Each revision (a pending version included) | the same recorder: the revision holds what it names; a trimmed or deleted revision holds nothing (its rows go with the entity's delete, or before the next collection) |
 //! | Configuration documents (theme settings and their logo, site settings, placements and pieces, menus, listings, mail texts, overlays of configuration translation, imports) | [`ConfigStore::watch`](corlith_entity::ConfigStore::watch): every set, import, rename and removal, in its transaction. Subtype documents are written past the store (open item (b)): read again before each collection |
 //! | Key/value entries (plugins' data and settings) | [`KvStore::watch`](corlith_entity::KvStore::watch): every set and removal, in its transaction |
-//! | Plugins' records | [`crate::plugin_records`]: every write, deletion and expiry, in its transaction. Read again with the items, since formatted text in them depends on its format too |
+//! | Plugins' records | [`crate::plugin_records`]: every write, deletion and expiry, in its transaction. Those written since are read again before each collection, and all of them once a format changed ([`read_plugin_records`]) |
 //! | Files plugins saved | [`crate::plugin_media`]: with the file's note and its removal, in their transaction |
 //! | Working copies | [`crate::editorial::working::save`], in its transaction (kept only); copies removed are forgotten before each collection |
 //! | Redirects | [`crate::paths::changes::save_redirect`] and `delete_redirect`, in their transaction; removed ones forgotten before each collection |
@@ -37,14 +37,27 @@
 //! lands while it runs. So each collection first reads again, with the formats stored now, the
 //! revisions the database recorded since an hour before the last such reading began
 //! ([`read_late_saves`], [`LATE_SAVES_MS`]). They are found by `entity_revisions.recorded_at`, the
-//! database's clock (fifty-ninth review AZ8): no instance's clock decides whether a save is seen.
+//! database's clock (fifty-ninth review AZ8): no instance's clock decides whether a save is seen, but
+//! for revisions without that time, which a release from before it was stored writes: those are found
+//! by the time in their id.
 //!
 //! That reading has a place of its own ([`LateSaves`]), so a run that is stopped goes on where it
 //! was (fifty-ninth review AZ1). A save commits after the moment it is recorded at, so one may
 //! appear behind that place. Two things catch it. `since` moves only when a reading reached the end,
 //! and then to where that reading *began*: the next one starts an hour before. And a reading that
 //! took more than one run compares, before it counts as done, the revisions it read with those
-//! that are there now ([`Seen`]); if they differ, it reads them once more.
+//! that are there now ([`Seen`]), whenever they were recorded. It does so part by part
+//! ([`LatePart`]) and reads again only the parts that differ, each once: a revision that was removed
+//! makes one part differ, too, but does not send the reading back to its start (sixty-second review
+//! BC1).
+//!
+//! **Plugins' records** are late saves, too. They need no time: each plugin's writes are numbered,
+//! one after another, and what has a higher number than the last one read is new
+//! ([`read_plugin_records`]).
+//!
+//! **A clock that was set back** records what is saved now before what was saved then. Each run of
+//! the job looks at it first ([`look_at_the_clock`]); if it is behind the moment the last run began,
+//! the items are read from the start (sixty-second review BC2).
 //!
 //! **A place that fails** holds collection, and is listed the moment it fails (fifty-ninth review
 //! AZ2). How far the items were read stays before it, so it is read again at each run until it
@@ -61,7 +74,10 @@
 //!   collected. A later change of the format shows a missing file;
 //! - a save with outdated formats that commits once the last reading has passed its place, until
 //!   the deletions of the same run are over; and one whose transaction stays open for more than an
-//!   hour after its revision was recorded.
+//!   hour after its revision was recorded, by the database's clock: also for a moment only, if that
+//!   clock is set forward meanwhile;
+//! - such a save after the database's clock was set back by more than an hour, if no run of the job
+//!   began within about an hour after that.
 //!
 //! **Existing sites.** [`record_existing`] records what was stored before this rule existed
 //! (values of every entity and every revision, plugins' records and the files they saved,
@@ -74,12 +90,14 @@
 //! **Bounded batches** (fifty-ninth review AZ4). A pass reads and records in transactions that each
 //! hold at most [`PassLimits::bytes`] of stored values, or one value that is larger, and a number of
 //! rows. An item's revisions are read in as many of them as they take, and the item counts as read
-//! only with the last ([`ItemPlace`]). On SQLite, a pause after each lets a waiting save have the
-//! write lock.
+//! only with the last ([`ItemPlace`]). On SQLite, a pause before each lets a waiting save have the
+//! write lock ([`Pass::begin`]). How far a run got is stored now and then, not after each
+//! ([`KEEP_EVERY`]).
 //!
 //! **Passes that are not the writer only add** (thirty-second review Y2). The backfill and the
 //! reading again before each collection read each batch inside a write transaction with the
-//! rows locked (so they see what was last committed, never an earlier snapshot) and add what
+//! rows locked (so they see what was last committed, never an earlier snapshot; the late saves,
+//! whose revisions nobody changes, are read right before it) and add what
 //! they find; they never remove or replace a row a writer recorded. Removal is the writers'
 //! (and the statements that forget a holder whose row is gone, which check it is gone).
 //!
@@ -113,11 +131,13 @@ use crate::text::FormatsNow;
 /// AU2, AU9; no release had recorded version 3 before that). 4: addresses with a NUL character, or
 /// that go on in the next line of a Markdown quote or list item, in text and plain values alike;
 /// and the formats the items were read with are part of the record (fifty-seventh review AX1, AX6).
+/// 5: plugins' records and the files plugins saved: code that marked version 4 without them took a
+/// changed format for read once the items were, and collected what only a plugin's record shows.
 ///
 /// Instances on older code must be stopped before the first one on a raised version starts
 /// (`docs/guide/self-hosting.md`, "Upgrade"): until the new version is marked they collect on the
 /// old record, and what they save afterwards is recorded as they read it.
-pub const USES_VERSION: i64 = 4;
+pub const USES_VERSION: i64 = 5;
 /// Where the recorded version is kept (the media module's key/value namespace).
 pub(crate) const RECORDED_NAMESPACE: &str = "media";
 pub(crate) const RECORDED_KEY: &str = "file_uses_recorded";
@@ -139,6 +159,14 @@ const BEHIND_MS: u64 = 24 * LATE_SAVES_MS;
 const TURN: Duration = Duration::from_millis(120);
 /// Rows of ids read at a time by [`seen_between`].
 const IDS_BATCH: u64 = 1_000;
+/// The most parts a reading of the late saves is kept in ([`LateSaves::parts`]). Stored as JSON they
+/// take about 150 bytes each, and a key/value entry holds 64 KiB.
+const LATE_PARTS: usize = 128;
+/// How often at most a pass stores how far it got, once it has done so [`KEPT_AT_FIRST`] times: a
+/// run that is stopped reads what it read since again.
+const KEEP_EVERY: Duration = Duration::from_secs(1);
+/// How many times a run stores how far it got before [`KEEP_EVERY`] counts.
+const KEPT_AT_FIRST: u32 = 10;
 
 /// How much a pass reads at once, and how far it goes on once it cannot succeed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,6 +379,10 @@ pub enum PassPoint {
     Configuration,
     /// Before a batch of items is read again, after a change of a text format or a save.
     Items,
+    /// Between two transactions, where the first gave way to other writers.
+    GaveWay,
+    /// Before the stored state is asked for warnings ([`standing_warnings`]).
+    Warnings,
 }
 
 /// A test's hold on the passes: called at each [`PassPoint`].
@@ -575,6 +607,8 @@ async fn remember_unreadable(ctx: &AppContext, found: &Unreadable) -> Result<()>
 /// What an administrator should know about the record of file uses, from what is stored: the same
 /// on every instance, whichever ran the collection job (fifty-ninth review AZ7).
 pub async fn standing_warnings(ctx: &AppContext) -> Result<Vec<String>> {
+    #[cfg(any(test, feature = "testing"))]
+    ctx.media.uses().pause(PassPoint::Warnings).await;
     let mut found = Vec::new();
     let unreadable = unreadable(ctx).await?;
     if unreadable.total > 0 {
@@ -601,17 +635,24 @@ pub async fn standing_warnings(ctx: &AppContext) -> Result<Vec<String>> {
         match read {
             Some(read) if read.is_whole_with(&ctx.text.formats_now()) => {
                 if let Some(since) = read.behind(ctx).await? {
+                    let why = if unreadable.total > 0 {
+                        "a stored place cannot be read, which holds it"
+                    } else {
+                        "the hourly collection runs go on with it, but none got to its end in its \
+                         time"
+                    };
                     found.push(format!(
                         "What was saved since {since} has not been read in full for the files it \
-                         names: no file is collected until it has, which each hourly collection \
-                         run goes on with (see `corlith db check-file-uses`)"
+                         names: {why}. No file is collected until it has (see `corlith db \
+                         check-file-uses`)"
                     ));
                 }
             }
             _ => found.push(
-                "The text formats have changed since the items were read for the files they name: \
-                 no file is collected until they have been read again, which each hourly \
-                 collection run goes on with (see `corlith db check-file-uses`)"
+                "The text formats have changed since the items were read for the files they name, \
+                 or the database's clock was set back: no file is collected until they have been \
+                 read again, which each hourly collection run goes on with (see `corlith db \
+                 check-file-uses`)"
                     .to_owned(),
             ),
         }
@@ -619,8 +660,9 @@ pub async fn standing_warnings(ctx: &AppContext) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// Since when what was saved has not been read in full, when that is a day or more: collection
-/// waits for it, and it takes more than the job's runs give it (fifty-ninth review AZ1).
+/// Since when what was saved has not been read in full, when that is a day or more and a run began
+/// to: collection waits for it (fifty-ninth review AZ1). Either a place fails ([`unreadable`]), or no
+/// run gets to the end in its time.
 pub async fn late_saves_behind(ctx: &AppContext) -> Result<Option<Timestamp>> {
     match items_read(&ctx.kv).await? {
         Some(read) => read.behind(ctx).await,
@@ -642,16 +684,52 @@ enum Stored {
         marker: &'static str,
     },
     /// A plugin's record, whose row says whether it holds anything: its removal goes by that.
-    PluginRecord { at: RecordPlace, named: Vec<Uuid> },
+    PluginRecord {
+        at: RecordPlace,
+        version: i64,
+        named: Vec<Uuid>,
+    },
 }
 
-/// A plugin's record: the plugin, the collection and the id, the order they are read in.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// A plugin's record: the plugin, the collection and the id.
+#[derive(Debug, Clone)]
 struct RecordPlace(String, String, String);
 
 impl RecordPlace {
     fn holder(&self) -> String {
         crate::plugin_records::holder(&self.0, &self.1, &self.2)
+    }
+
+    /// The version of the record, if there is one, which nobody changes until `tx` ends: what writes
+    /// for a plugin takes its row first.
+    async fn version_in(&self, tx: &mut Tx) -> Result<Option<i64>> {
+        let Self(plugin, collection, id) = self;
+        let store: Option<(i64,)> = tx
+            .fetch_optional(
+                &Query::select()
+                    .column("writes")
+                    .from(crate::plugin_services::RECORD_STORES)
+                    .and_where(Expr::col("plugin").eq(plugin.as_str()))
+                    .lock_exclusive()
+                    .to_owned(),
+            )
+            .await?;
+        if store.is_none() {
+            return Ok(None);
+        }
+        let found: Option<(i64,)> = tx
+            .fetch_optional(
+                &Query::select()
+                    .column("version")
+                    .from(crate::plugin_services::RECORDS)
+                    .and_where(Expr::col("plugin").eq(plugin.as_str()))
+                    .and_where(Expr::col("collection").eq(collection.as_str()))
+                    .and_where(Expr::col("id").eq(id.as_str()))
+                    .lock_shared()
+                    .to_owned(),
+            )
+            .await?;
+        Ok(found.map(|(version,)| version))
     }
 }
 
@@ -688,8 +766,13 @@ impl Stored {
                 named,
                 marker,
             } => files.keep_held_in(tx, holder, named, marker).await,
-            Self::PluginRecord { at, named } => {
+            Self::PluginRecord { at, version, named } => {
                 if named.is_empty() {
+                    return Ok(());
+                }
+                // Not of a record written again or deleted since it was read, where this
+                // transaction is not the one that read it: nothing would take it back.
+                if at.version_in(tx).await? != Some(*version) {
                     return Ok(());
                 }
                 tx.execute(
@@ -717,8 +800,13 @@ struct Pass<'a> {
     /// Run by the collection job, which has a time limit, and not on demand.
     by_job: bool,
     failed: Unreadable,
-    /// When the transaction running now began, or a little before.
+    /// When the last transaction got the write lock.
     turn: Instant,
+    /// Whether plugins' records are to be read from the start, whatever was read of them: on demand,
+    /// the first time ([`read_plugin_records`]).
+    records_from_start: bool,
+    /// The plugins' records read.
+    plugins: u64,
 }
 
 impl<'a> Pass<'a> {
@@ -730,16 +818,30 @@ impl<'a> Pass<'a> {
             by_job,
             failed: Unreadable::default(),
             turn: Instant::now(),
+            records_from_start: !by_job,
+            plugins: 0,
         }
     }
 
+    /// The next transaction of the pass, once the last one gave way.
+    async fn begin(&mut self) -> Result<Tx> {
+        self.give_way().await;
+        let tx = self.ctx.db.begin_write().await?;
+        // The wait for the lock is no reason to leave it alone for longer.
+        self.turn = Instant::now();
+        Ok(tx)
+    }
+
     /// Leave the write lock of SQLite alone for as long as the last transaction held it, up to
-    /// [`TURN`]. A save waits by asking again and again, so one transaction right behind the other
-    /// would keep it out until it gives up, however short each is (fifty-ninth review AZ4).
+    /// [`TURN`], whether it recorded anything or was dropped (sixty-second review BC4). A save waits
+    /// by asking again and again, so one transaction right behind the other would keep it out until
+    /// it gives up, however short each is (fifty-ninth review AZ4).
     async fn give_way(&mut self) {
         if self.ctx.db.dialect() == Dialect::Sqlite {
             tokio::time::sleep(self.turn.elapsed().min(TURN)).await;
         }
+        #[cfg(any(test, feature = "testing"))]
+        self.ctx.media.uses().pause(PassPoint::GaveWay).await;
         self.turn = Instant::now();
     }
 
@@ -749,7 +851,9 @@ impl<'a> Pass<'a> {
     /// cannot be recorded never stops the others, and is counted in `failed` (thirty-third review
     /// Z4). What failed is stored at once: the run may be stopped before it ends (fifty-ninth
     /// review AZ2).
-    async fn record(&mut self, tx: Tx, places: &[Stored]) -> Result<()> {
+    ///
+    /// Whether `tx` was committed, with all that was done in it.
+    async fn record(&mut self, tx: Tx, places: &[Stored]) -> Result<bool> {
         let ctx = self.ctx;
         let mut tx = tx;
         let mut whole = Ok(());
@@ -761,12 +865,12 @@ impl<'a> Pass<'a> {
         }
         if whole.is_ok() {
             tx.commit().await?;
-            self.give_way().await;
-            return Ok(());
+            return Ok(true);
         }
         drop(tx);
         let failures = self.failed.total;
         for place in places {
+            self.give_way().await;
             // Recording only adds, from what was read: a place that loses a lock conflict is
             // recorded again (thirty-fifth review AB4).
             let recorded = ctx
@@ -784,8 +888,7 @@ impl<'a> Pass<'a> {
         if self.failed.total > failures {
             remember_unreadable(ctx, &self.failed).await?;
         }
-        self.give_way().await;
-        Ok(())
+        Ok(false)
     }
 
     /// Whether a part that had `failures` before it and has a place that failed now is to end:
@@ -855,12 +958,8 @@ struct ItemsRead {
     recording: bool,
     /// The formats they were read with ([`FormatsNow::state`]; fifty-seventh review AX1).
     formats: String,
-    /// How far they were read; none once every one has been. Plugins' records are read before
-    /// them, so then those have been, too.
+    /// How far they were read; none once every one has been.
     after: Option<ItemPlace>,
-    /// How far plugins' records were read; none once every one has been.
-    #[serde(default = "first_record")]
-    records: Option<RecordPlace>,
     /// What was recorded before this (the database's clock, in milliseconds) has been read, but for
     /// saves that took their time to commit: what was recorded from [`LATE_SAVES_MS`] before it on
     /// is read again before each collection. When the reading of the items began, then when the last
@@ -868,15 +967,10 @@ struct ItemsRead {
     since: u64,
     /// The reading of the late saves that has not reached the end, if a run was stopped in one.
     late: Option<LateSaves>,
-}
-
-/// Where the reading of plugins' records begins, also for one stored by code that read none.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the default of a field that is an option"
-)]
-fn first_record() -> Option<RecordPlace> {
-    Some(RecordPlace::default())
+    /// The database's clock when a run of the job last began, in milliseconds
+    /// ([`look_at_the_clock`]); 0 where an earlier build stored this.
+    #[serde(default)]
+    clock: u64,
 }
 
 /// How far the items were read, in the order of their ids: all before `item`, and of `item` its
@@ -899,7 +993,7 @@ impl ItemPlace {
 }
 
 /// A reading of the late saves under way (fifty-ninth review AZ1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct LateSaves {
     /// When it began (the database's clock, in milliseconds): what [`ItemsRead::since`] becomes.
     began: u64,
@@ -907,6 +1001,92 @@ struct LateSaves {
     after: LatePlace,
     /// The revisions read.
     seen: Seen,
+    /// The same, in parts that lie one behind the other: where revisions appeared or went since,
+    /// only their part is read again (sixty-second review BC1). What is not in one of these yet is
+    /// the last part, up to `after` ([`part`](Self::part)).
+    #[serde(default)]
+    parts: Vec<LatePart>,
+    /// How many revisions a part holds at least before the next begins, where that is more than
+    /// [`ITEMS_BATCH`].
+    #[serde(default)]
+    each: u64,
+}
+
+/// The revisions a reading of the late saves read behind the part before this, up to `last`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LatePart {
+    last: LatePlace,
+    seen: Seen,
+}
+
+impl LateSaves {
+    /// A reading that begins at `began` with what was recorded from `from` on.
+    fn begin(began: u64, from: u64) -> Self {
+        Self {
+            began,
+            after: LatePlace::before(from),
+            seen: Seen::default(),
+            parts: Vec::new(),
+            each: 0,
+        }
+    }
+
+    /// These, in their order, were read next. Parts are joined two by two once there are
+    /// [`LATE_PARTS`]: one holds a few batches, or about a sixty-fourth of what was read.
+    fn read(&mut self, places: &[LatePlace]) {
+        for place in places {
+            self.seen.add(place.id);
+            self.after = *place;
+        }
+        let each = std::cmp::Ord::max(self.each, ITEMS_BATCH);
+        let Some(open) = self.part(self.parts.len()) else {
+            return;
+        };
+        if open.seen.count < each {
+            return;
+        }
+        self.parts.push(open);
+        if self.parts.len() >= LATE_PARTS {
+            self.parts = self
+                .parts
+                .chunks(2)
+                .filter_map(|joined| {
+                    let mut part = *joined.last()?;
+                    if let [first, _] = joined {
+                        part.seen = part.seen.with(first.seen);
+                    }
+                    Some(part)
+                })
+                .collect();
+            self.each = each.saturating_mul(2);
+        }
+    }
+
+    /// The part at `index`; behind the stored ones the one not stored yet, and then none.
+    fn part(&self, index: usize) -> Option<LatePart> {
+        if index == self.parts.len() {
+            let stored = self
+                .parts
+                .iter()
+                .fold(Seen::default(), |all, part| all.with(part.seen));
+            return Some(LatePart {
+                last: self.after,
+                seen: self.seen.without(stored),
+            });
+        }
+        self.parts.get(index).copied()
+    }
+
+    /// The part at `index` was read again, and `seen` is what there is now.
+    fn read_again(&mut self, index: usize, seen: Seen) {
+        let Some(part) = self.part(index) else {
+            return;
+        };
+        self.seen = self.seen.without(part.seen).with(seen);
+        if let Some(part) = self.parts.get_mut(index) {
+            part.seen = seen;
+        }
+    }
 }
 
 /// A place in the order the database recorded the revisions in: by time (microseconds), then id.
@@ -944,6 +1124,23 @@ impl LatePlace {
             id: Uuid::nil(),
         }
     }
+
+    /// The time of a place that has one.
+    fn recorded(self) -> Option<Timestamp> {
+        self.at.map(|at| {
+            Timestamp::saturating(
+                chrono::DateTime::from_timestamp_micros(at).unwrap_or(chrono::DateTime::UNIX_EPOCH),
+            )
+        })
+    }
+}
+
+/// Where a reading of the late saves ends, so that saves made meanwhile do not keep it from ending:
+/// the last revision without a time (nil for none), and the latest time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LateEnd {
+    untimed: Uuid,
+    recorded: Option<Timestamp>,
 }
 
 /// Which revisions a reading saw: how many, and their ids combined so that order does not matter.
@@ -960,19 +1157,36 @@ impl Seen {
         self.count += 1;
         self.ids = Uuid::from_u128(self.ids.as_u128() ^ id.as_u128());
     }
+
+    /// These and `other`, which has none of them.
+    fn with(self, other: Self) -> Self {
+        Self {
+            count: self.count.saturating_add(other.count),
+            ids: Uuid::from_u128(self.ids.as_u128() ^ other.ids.as_u128()),
+        }
+    }
+
+    /// These but for `some` of them.
+    fn without(self, some: Self) -> Self {
+        Self {
+            count: self.count.saturating_sub(some.count),
+            ids: Uuid::from_u128(self.ids.as_u128() ^ some.ids.as_u128()),
+        }
+    }
 }
 
 impl ItemsRead {
     /// A reading of the items with `formats` that begins now.
     async fn begin(ctx: &AppContext, formats: &FormatsNow, recording: bool) -> Result<Self> {
+        let now = database_now(ctx).await?;
         Ok(Self {
             version: USES_VERSION,
             recording,
             formats: formats.state(),
             after: Some(ItemPlace::behind(Uuid::nil())),
-            records: first_record(),
-            since: database_now(ctx).await?,
+            since: now,
             late: None,
+            clock: now,
         })
     }
 
@@ -1001,12 +1215,49 @@ impl ItemsRead {
 struct Progress {
     read: ItemsRead,
     stored: bool,
+    kept: Kept,
+}
+
+/// How often this run stored how far it got, and when last.
+#[derive(Debug, Default)]
+struct Kept {
+    times: u32,
+    last: Option<Instant>,
+}
+
+impl Kept {
+    /// Whether it is to be stored again at `now`: each time takes a transaction of its own, which
+    /// can take longer than the batch before it (sixty-second review BC5).
+    fn is_due(&self, now: Instant) -> bool {
+        self.times < KEPT_AT_FIRST
+            || self
+                .last
+                .is_none_or(|last| now.saturating_duration_since(last) >= KEEP_EVERY)
+    }
 }
 
 impl Progress {
-    async fn keep(&self, ctx: &AppContext) -> Result<()> {
+    fn new(read: ItemsRead, stored: bool) -> Self {
+        Self {
+            read,
+            stored,
+            kept: Kept::default(),
+        }
+    }
+
+    async fn keep(&mut self, ctx: &AppContext) -> Result<()> {
         if self.stored {
             remember_items_read(ctx, &self.read).await?;
+            self.kept.times = self.kept.times.saturating_add(1);
+            self.kept.last = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// [`keep`](Self::keep) after a batch, unless that was done a moment ago.
+    async fn keep_when_due(&mut self, ctx: &AppContext) -> Result<()> {
+        if self.kept.is_due(Instant::now()) {
+            self.keep(ctx).await?;
         }
         Ok(())
     }
@@ -1039,6 +1290,33 @@ async fn remember_items_read(ctx: &AppContext, read: &ItemsRead) -> Result<()> {
         .await
 }
 
+/// Before a run of the job: notice that the database's clock was set back since the last one began.
+/// What was saved since may be recorded at any earlier time, also one the readings are done with
+/// (sixty-second review BC2), and nothing stored says since when. So the items are read from the
+/// start once more, in as many runs as that takes; nothing is collected before.
+///
+/// Looked at before anything else: a run stopped in its first part counts as well.
+async fn look_at_the_clock(ctx: &AppContext) -> Result<()> {
+    let Some(mut read) = items_read(&ctx.kv).await? else {
+        return Ok(());
+    };
+    if read.version != USES_VERSION {
+        return Ok(());
+    }
+    let now = database_now(ctx).await?;
+    if now < std::cmp::Ord::max(read.since, read.clock) {
+        tracing::warn!(
+            "the database's clock was set back: reading the items again for the files they name \
+             before any file is collected"
+        );
+        read.after = Some(ItemPlace::behind(Uuid::nil()));
+        read.since = now;
+        read.late = None;
+    }
+    read.clock = now;
+    remember_items_read(ctx, &read).await
+}
+
 /// Whether every item was read with `formats`.
 pub(crate) async fn items_read_with(kv: &KvStore, formats: &FormatsNow) -> Result<bool> {
     Ok(items_read(kv)
@@ -1052,9 +1330,9 @@ pub async fn formats_recorded(ctx: &AppContext) -> Result<bool> {
     items_read_with(&ctx.kv, &ctx.text.stored().await?).await
 }
 
-/// Read again, with `formats` (those of `pass`), what formatted text in items and in plugins'
-/// records names: every one unless they were read with these formats already, then what was saved since. Adds only. Whether
-/// the end was reached and every place could be read.
+/// Read again, with `formats` (those of `pass`), what formatted text in items names: every item
+/// unless they were read with these formats already, then what was saved since, plugins' records
+/// included. Adds only. Whether the end was reached and every place could be read.
 async fn read_items(pass: &mut Pass<'_>, formats: &FormatsNow) -> Result<bool> {
     let ctx = pass.ctx;
     let read = match items_read(&ctx.kv).await? {
@@ -1064,102 +1342,199 @@ async fn read_items(pass: &mut Pass<'_>, formats: &FormatsNow) -> Result<bool> {
         },
         _ => ItemsRead::begin(ctx, formats, false).await?,
     };
-    let mut progress = Progress { read, stored: true };
+    let mut progress = Progress::new(read, true);
     if progress.read.after.is_some() {
         tracing::warn!(
-            "the text formats have changed since the items were read for the files they name: \
-             reading them again before any file is collected"
+            "the items are to be read again for the files they name (the text formats have changed, \
+             or the database's clock was set back): doing so before any file is collected"
         );
         // Stored before the first batch: whatever stops this run, the next goes on with it.
         progress.keep(ctx).await?;
     }
     let mut recorded = Recorded::default();
-    Ok(
-        read_every_record(pass, &mut progress, ReadWhat::Formatted, &mut recorded).await?
-            && read_every_item(pass, &mut progress, ReadWhat::Formatted, &mut recorded).await?
-            && read_late_saves(pass, &mut progress, ReadWhat::Formatted).await?,
-    )
+    // Before the items, which may take several runs: a record that fails is listed at once.
+    let records =
+        progress.read.after.is_none() || read_plugin_records(pass, &progress.read).await?;
+    let items = read_every_item(pass, &mut progress, ReadWhat::Formatted, &mut recorded).await?;
+    Ok(records && items && read_late_saves(pass, &mut progress, ReadWhat::Formatted).await?)
 }
 
-/// Read the plugins' records `progress` has not, `what` of them, as [`read_every_item`] the items,
-/// and before those. Whether every one has been read.
-async fn read_every_record(
-    pass: &mut Pass<'_>,
-    progress: &mut Progress,
-    what: ReadWhat,
-    recorded: &mut Recorded,
-) -> Result<bool> {
-    if progress.read.after.is_none() {
-        return Ok(true);
-    }
-    let Some(mut after) = progress.read.records.clone() else {
-        return Ok(true);
-    };
-    let ctx = pass.ctx;
+/// What a reading of one plugin's records finds in its row.
+type RecordsRow = (i64, Option<i64>, Option<String>);
+
+/// Read the plugins' records that were written since they were last read with these formats, or all
+/// of them where that was with others. Whether every one could be read.
+///
+/// A plugin's writes run one after another and each has a number of its own, the record's version
+/// ([`crate::plugin_records`]). So what is new needs no clock: it is what has a higher number than the
+/// last one read (`plugin_record_stores.names_read`, stored with what is read, in its transaction,
+/// up to the first place that fails), whichever instance wrote it and with whatever formats. Each
+/// plugin is read up to the last write there was as its turn began: one that writes all the time does
+/// not keep this from ending.
+async fn read_plugin_records(pass: &mut Pass<'_>, read: &ItemsRead) -> Result<bool> {
+    let with = format!("{}:{}", read.version, read.formats);
+    let from_start = std::mem::take(&mut pass.records_from_start);
     let failures = pass.failed.total;
     let mut went_on = 0;
-    loop {
-        let mut tx = ctx.db.begin_write().await?;
-        let next = |limit: u64| {
-            let RecordPlace(plugin, collection, id) = &after;
-            let behind =
-                |column: &'static str, value: &String| Expr::col(column).gt(value.as_str());
-            let at = |column: &'static str, value: &String| Expr::col(column).eq(value.as_str());
-            Query::select()
-                .from(crate::plugin_services::RECORDS)
-                .cond_where(
-                    Cond::any()
-                        .add(behind("plugin", plugin))
-                        .add(at("plugin", plugin).and(behind("collection", collection)))
-                        .add(
-                            at("plugin", plugin)
-                                .and(at("collection", collection))
-                                .and(behind("id", id)),
-                        ),
-                )
-                .order_by("plugin", Order::Asc)
-                .order_by("collection", Order::Asc)
-                .order_by("id", Order::Asc)
-                .limit(limit)
-                .lock_shared()
-                .to_owned()
-        };
-        let fit = next_fitting(pass, &mut tx, next(BATCH), "value").await?;
-        let batch: Vec<(String, String, String, String)> = if fit == 0 {
-            Vec::new()
-        } else {
-            tx.fetch_all(next(fit).columns(["plugin", "collection", "id", "value"]))
-                .await?
-        };
-        let Some((plugin, collection, id, _)) = batch.last() else {
-            break;
-        };
-        after = RecordPlace(plugin.clone(), collection.clone(), id.clone());
-        recorded.plugins += u64::try_from(batch.len()).unwrap_or(u64::MAX);
-        let mut places = Vec::new();
-        for (plugin, collection, id, text) in batch {
-            let value: Value = serde_json::from_str(&text).map_err(Error::internal)?;
-            if what.wants(&value) {
-                places.push(Stored::PluginRecord {
-                    at: RecordPlace(plugin, collection, id),
-                    named: pass.namer.named(&value),
-                });
+    for plugin in plugins_with_records_to_read(pass.ctx, &with, from_start).await? {
+        let mut place = None;
+        while let Some(next) =
+            keep_plugin_records(pass, &plugin, &with, from_start, place, failures).await?
+        {
+            place = Some(next);
+            if pass.failed.total > failures && pass.has_seen_enough(failures, &mut went_on) {
+                return Ok(false);
             }
         }
-        pass.record(tx, &places).await?;
-        if pass.failed.total == failures {
-            progress.read.records = Some(after.clone());
-            progress.keep(ctx).await?;
-        } else if pass.has_seen_enough(failures, &mut went_on) {
-            return Ok(false);
+    }
+    Ok(pass.failed.total == failures)
+}
+
+/// The plugins of which something was written since their records were read `with` what decides what
+/// is found in them, or whose records were read with something else; all of them `from_start`.
+async fn plugins_with_records_to_read(
+    ctx: &AppContext,
+    with: &str,
+    from_start: bool,
+) -> Result<Vec<String>> {
+    let mut select = Query::select();
+    select
+        .column("plugin")
+        .from(crate::plugin_services::RECORD_STORES)
+        .order_by("plugin", Order::Asc);
+    if !from_start {
+        select.cond_where(
+            Cond::any()
+                .add(Expr::col("names_read").is_null())
+                .add(Expr::col("names_read_with").is_null())
+                .add(Expr::col("names_read_with").ne(with))
+                .add(Expr::col("writes").gt(Expr::col("names_read"))),
+        );
+    }
+    let found: Vec<(String,)> = ctx.db.fetch_all(&select).await?;
+    Ok(found.into_iter().map(|(plugin,)| plugin).collect())
+}
+
+/// How far the reading of one plugin's records got.
+#[derive(Debug, Clone, Copy)]
+struct RecordsPlace {
+    /// The last write read.
+    after: i64,
+    /// The last write to read.
+    until: i64,
+    /// Whether that is stored, too: not where nothing was read yet, or a place failed.
+    stored: bool,
+}
+
+/// The next records of `plugin` behind `place`, recorded as [`keep_configuration`] does documents.
+/// The place behind them; none when there are no more.
+async fn keep_plugin_records(
+    pass: &mut Pass<'_>,
+    plugin: &str,
+    with: &str,
+    from_start: bool,
+    place: Option<RecordsPlace>,
+    failures: u64,
+) -> Result<Option<RecordsPlace>> {
+    let mut tx = pass.begin().await?;
+    // First, as whatever writes for the plugin does: nothing of it changes until this ends.
+    let row: Option<RecordsRow> = tx
+        .fetch_optional(
+            &Query::select()
+                .columns(["writes", "names_read", "names_read_with"])
+                .from(crate::plugin_services::RECORD_STORES)
+                .and_where(Expr::col("plugin").eq(plugin))
+                .lock_exclusive()
+                .to_owned(),
+        )
+        .await?;
+    // None: the plugin was removed, and all it had.
+    let Some((writes, names_read, names_read_with)) = row else {
+        return Ok(None);
+    };
+    let is_ours = names_read_with.as_deref() == Some(with);
+    let RecordsPlace {
+        after,
+        until,
+        stored,
+    } = place.unwrap_or(RecordsPlace {
+        after: if is_ours && !from_start {
+            names_read.unwrap_or(0)
+        } else {
+            0
+        },
+        until: writes,
+        stored: false,
+    });
+    if stored && !is_ours {
+        // Its numbers may count something else by now.
+        return Err(Error::conflict(format!(
+            "the records of the plugin {plugin} are being read for the files they name with other \
+             text formats, or it was removed meanwhile: run this again"
+        )));
+    }
+    if after >= until {
+        return Ok(None);
+    }
+    let next = |limit: u64| {
+        Query::select()
+            .from(crate::plugin_services::RECORDS)
+            .and_where(Expr::col("plugin").eq(plugin))
+            .and_where(Expr::col("version").gt(after))
+            .and_where(Expr::col("version").lte(until))
+            .order_by("version", Order::Asc)
+            .limit(limit)
+            .lock_shared()
+            .to_owned()
+    };
+    let fit = next_fitting(pass, &mut tx, next(BATCH), "value").await?;
+    let batch: Vec<(String, String, i64, String)> = if fit == 0 {
+        Vec::new()
+    } else {
+        tx.fetch_all(next(fit).columns(["collection", "id", "version", "value"]))
+            .await?
+    };
+    // Behind the last there are only numbers of records written again or deleted since.
+    let last = batch.last().map_or(until, |(_, _, version, _)| *version);
+    let mut unread = false;
+    let mut places = Vec::new();
+    for (collection, id, version, text) in batch {
+        pass.plugins += 1;
+        let at = RecordPlace(plugin.to_owned(), collection, id);
+        match serde_json::from_str::<Value>(&text) {
+            Ok(value) => places.push(Stored::PluginRecord {
+                named: pass.namer.named(&value),
+                at,
+                version,
+            }),
+            Err(error) => {
+                pass.failed.add(at.holder(), &Error::internal(error));
+                unread = true;
+            }
         }
     }
-    if pass.failed.total > failures {
-        return Ok(false);
+    if pass.failed.total == failures {
+        tx.execute(
+            &Query::update()
+                .table(crate::plugin_services::RECORD_STORES)
+                .value("names_read", last)
+                .value("names_read_with", with)
+                .and_where(Expr::col("plugin").eq(plugin))
+                .to_owned(),
+        )
+        .await?;
     }
-    progress.read.records = None;
-    progress.keep(ctx).await?;
-    Ok(true)
+    let before = pass.failed.total;
+    let whole = pass.record(tx, &places).await?;
+    if unread {
+        // Once the transaction is over: this takes one of its own.
+        remember_unreadable(pass.ctx, &pass.failed).await?;
+    }
+    Ok(Some(RecordsPlace {
+        after: last,
+        until,
+        stored: stored || (whole && before == failures),
+    }))
 }
 
 /// Read the items `progress` has not, `what` of them. How far it got is kept after each batch, up
@@ -1187,7 +1562,7 @@ async fn read_every_item(
         recorded.revisions += batch.revisions;
         if pass.failed.total == failures {
             progress.read.after = Some(after);
-            progress.keep(ctx).await?;
+            progress.keep_when_due(ctx).await?;
         } else if pass.has_seen_enough(failures, &mut went_on) {
             return Ok(false);
         }
@@ -1213,29 +1588,40 @@ async fn read_late_saves(
 ) -> Result<bool> {
     let ctx = pass.ctx;
     let now = database_now(ctx).await?;
-    // A database clock that was set back records what is saved now before `since`.
+    // Where the clock was set back since this run began, what is saved now is recorded before
+    // `since`; what was set back before that, `look_at_the_clock` noticed.
     let from = std::cmp::Ord::min(progress.read.since, now).saturating_sub(LATE_SAVES_MS);
-    let mut stopped = progress.read.late;
-    loop {
-        let mut late = stopped.unwrap_or(LateSaves {
-            began: now,
-            after: LatePlace::before(from),
-            seen: Seen::default(),
-        });
-        if !read_to_the_end(pass, progress, what, from, &mut late).await? {
-            return Ok(false);
-        }
-        progress.read.late = None;
-        // Of a reading that began in an earlier run: what appeared behind its place since would be
-        // read by the next reading only, after this run's deletions.
-        if stopped.take().is_some() && seen_between(ctx, from, late.after).await? != late.seen {
-            progress.keep(ctx).await?;
-            continue;
-        }
-        progress.read.since = late.began;
+    let stopped = progress.read.late.clone();
+    let went_on = stopped.is_some();
+    let mut late = stopped.unwrap_or_else(|| LateSaves::begin(now, from));
+    let with = format!("{}:{}", progress.read.version, progress.read.formats);
+    if !plugins_with_records_to_read(ctx, &with, false)
+        .await?
+        .is_empty()
+    {
+        // Stored first: if no run gets to the end of the records, the warning says so.
+        progress.read.late = Some(late.clone());
         progress.keep(ctx).await?;
-        return Ok(true);
     }
+    if !read_plugin_records(pass, &progress.read).await? {
+        return Ok(false);
+    }
+    if !read_to_the_end(pass, progress, what, from, &mut late).await? {
+        return Ok(false);
+    }
+    // Of a reading that began in an earlier run: what appeared behind its place since would be read
+    // by the next reading only, after this run's deletions.
+    if went_on && !read_what_changed(pass, progress, what, from, &mut late).await? {
+        return Ok(false);
+    }
+    // What plugins wrote while the revisions were read.
+    if !read_plugin_records(pass, &progress.read).await? {
+        return Ok(false);
+    }
+    progress.read.late = None;
+    progress.read.since = late.began;
+    progress.keep(ctx).await?;
+    Ok(true)
 }
 
 /// The part of [`read_late_saves`] that reads, from `late` on.
@@ -1249,37 +1635,102 @@ async fn read_to_the_end(
     let ctx = pass.ctx;
     let failures = pass.failed.total;
     let mut went_on = 0;
-    let mut until = last_recorded(ctx).await?;
+    let mut until = last_late_saves(ctx).await?;
     let mut looked_again = false;
     loop {
         #[cfg(any(test, feature = "testing"))]
         ctx.media.uses().pause(PassPoint::Items).await;
         let read = keep_late_saves(pass, late.after, until, what).await?;
-        if let Some(last) = read.last().copied() {
-            late.after = last;
-            for place in &read {
-                late.seen.add(place.id);
-            }
+        if !read.is_empty() {
+            late.read(&read);
             if pass.failed.total == failures {
-                progress.read.late = Some(*late);
-                progress.keep(ctx).await?;
+                progress.read.late = Some(late.clone());
+                progress.keep_when_due(ctx).await?;
             } else if pass.has_seen_enough(failures, &mut went_on) {
                 return Ok(false);
             }
         } else if late.after.at.is_none() {
-            late.after = LatePlace::before_recorded(from);
+            // Those without a time, too, are looked for once more, and then no longer.
+            let untimed = until.untimed;
+            until = last_late_saves(ctx).await?;
+            if looked_again || until.untimed == untimed {
+                looked_again = false;
+                late.after = LatePlace::before_recorded(from);
+            } else {
+                looked_again = true;
+            }
         } else if !looked_again {
             looked_again = true;
-            until = last_recorded(ctx).await?;
+            until = last_late_saves(ctx).await?;
         } else {
             return Ok(pass.failed.total == failures);
         }
     }
 }
 
-/// The latest time the database recorded a revision at.
-async fn last_recorded(ctx: &AppContext) -> Result<Option<Timestamp>> {
-    let (last,): (Option<Timestamp>,) = ctx
+/// Read again the parts of `late` in which the revisions are not those that were read: one appeared
+/// or went. Each part is looked at once, so this ends whatever is saved or removed meanwhile, and
+/// what it did is kept: a run that is stopped here leaves less to the next (sixty-second review
+/// BC1). Whether every one could be read.
+async fn read_what_changed(
+    pass: &mut Pass<'_>,
+    progress: &mut Progress,
+    what: ReadWhat,
+    from: u64,
+    late: &mut LateSaves,
+) -> Result<bool> {
+    let ctx = pass.ctx;
+    let failures = pass.failed.total;
+    let last_untimed = last_late_saves(ctx).await?.untimed;
+    let mut start = LatePlace::before(from);
+    if last_untimed <= start.id && late.after.at.is_some() {
+        // There are none without a time to look at.
+        start = LatePlace::before_recorded(from);
+    }
+    let mut index = 0;
+    while let Some(part) = late.part(index) {
+        let until = LateEnd {
+            untimed: if part.last.at.is_none() {
+                part.last.id
+            } else {
+                last_untimed
+            },
+            recorded: part.last.recorded(),
+        };
+        if seen_between(ctx, from, start, part.last, until).await? != part.seen {
+            let mut seen = Seen::default();
+            let mut after = start;
+            while after < part.last {
+                #[cfg(any(test, feature = "testing"))]
+                ctx.media.uses().pause(PassPoint::Items).await;
+                let read = keep_late_saves(pass, after, until, what).await?;
+                if pass.failed.total > failures {
+                    return Ok(false);
+                }
+                if let Some(last) = read.last() {
+                    after = *last;
+                    for place in read.iter().filter(|place| **place <= part.last) {
+                        seen.add(place.id);
+                    }
+                } else if after.at.is_none() && part.last.at.is_some() {
+                    after = LatePlace::before_recorded(from);
+                } else {
+                    break;
+                }
+            }
+            late.read_again(index, seen);
+            progress.read.late = Some(late.clone());
+            progress.keep_when_due(ctx).await?;
+        }
+        start = part.last;
+        index += 1;
+    }
+    Ok(true)
+}
+
+/// The last revisions there are now, in the order of [`LatePlace`].
+async fn last_late_saves(ctx: &AppContext) -> Result<LateEnd> {
+    let (recorded,): (Option<Timestamp>,) = ctx
         .db
         .fetch_one(
             &Query::select()
@@ -1288,36 +1739,49 @@ async fn last_recorded(ctx: &AppContext) -> Result<Option<Timestamp>> {
                 .to_owned(),
         )
         .await?;
-    Ok(last)
+    // Ordered as the index is, so that its end is looked at and no more.
+    let untimed: Option<(Uuid,)> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .column("id")
+                .from("entity_revisions")
+                .and_where(Expr::col("recorded_at").is_null())
+                .order_by("recorded_at", Order::Desc)
+                .order_by("id", Order::Desc)
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(LateEnd {
+        untimed: untimed.map_or(Uuid::nil(), |(id,)| id),
+        recorded,
+    })
 }
 
-/// The next `limit` revisions after `after`, up to those recorded at `until`, in the order of
-/// [`LatePlace`]: a range of the index `entity_revisions_recorded`. The caller names the columns.
-fn late_saves_after(after: LatePlace, until: Option<Timestamp>, limit: u64) -> SelectStatement {
+/// The next `limit` revisions after `after`, up to `until`, in the order of [`LatePlace`]: a range of
+/// the index `entity_revisions_recorded`. The caller names the columns.
+fn late_saves_after(after: LatePlace, until: LateEnd, limit: u64) -> SelectStatement {
     let mut select = Query::select();
     select
         .from("entity_revisions")
         .order_by("recorded_at", Order::Asc)
         .order_by("id", Order::Asc)
         .limit(limit);
-    match after.at {
+    match after.recorded() {
         None => select
             .and_where(Expr::col("recorded_at").is_null())
-            .and_where(Expr::col("id").gt(after.id)),
-        Some(at) => {
-            let at = Timestamp::saturating(
-                chrono::DateTime::from_timestamp_micros(at).unwrap_or(chrono::DateTime::UNIX_EPOCH),
-            );
-            // The first condition is what the index can be entered at.
-            select
-                .and_where(Expr::col("recorded_at").gte(at))
-                .cond_where(
-                    Cond::any()
-                        .add(Expr::col("recorded_at").gt(at))
-                        .add(Expr::col("id").gt(after.id)),
-                )
-                .and_where(Expr::col("recorded_at").lte(until.unwrap_or(at)))
-        }
+            .and_where(Expr::col("id").gt(after.id))
+            .and_where(Expr::col("id").lte(until.untimed)),
+        // The first condition is what the index can be entered at.
+        Some(at) => select
+            .and_where(Expr::col("recorded_at").gte(at))
+            .cond_where(
+                Cond::any()
+                    .add(Expr::col("recorded_at").gt(at))
+                    .add(Expr::col("id").gt(after.id)),
+            )
+            .and_where(Expr::col("recorded_at").lte(until.recorded.unwrap_or(at))),
     };
     select
 }
@@ -1327,18 +1791,27 @@ fn late_saves_after(after: LatePlace, until: Option<Timestamp>, limit: u64) -> S
 pub fn late_saves_statement(since: Timestamp) -> SelectStatement {
     late_saves_after(
         LatePlace::of(Some(since), Uuid::nil()),
-        Some(Timestamp::now()),
+        LateEnd {
+            untimed: Uuid::nil(),
+            recorded: Some(Timestamp::now()),
+        },
         ITEMS_BATCH,
     )
     .columns(["id", "entity_id", "fields"])
     .to_owned()
 }
 
-/// The revisions that are there now from `from` up to `last`, by their ids alone.
-async fn seen_between(ctx: &AppContext, from: u64, last: LatePlace) -> Result<Seen> {
-    let until = last_recorded(ctx).await?;
+/// The revisions that are there now behind `start` up to `last`, which `until` does not end before,
+/// by their ids alone.
+async fn seen_between(
+    ctx: &AppContext,
+    from: u64,
+    start: LatePlace,
+    last: LatePlace,
+    until: LateEnd,
+) -> Result<Seen> {
     let mut seen = Seen::default();
-    let mut after = LatePlace::before(from);
+    let mut after = start;
     loop {
         let found: Vec<(Uuid, Option<Timestamp>)> = ctx
             .db
@@ -1349,7 +1822,7 @@ async fn seen_between(ctx: &AppContext, from: u64, last: LatePlace) -> Result<Se
             )
             .await?;
         if found.is_empty() {
-            if after.at.is_some() {
+            if after.at.is_some() || last.at.is_none() {
                 return Ok(seen);
             }
             after = LatePlace::before_recorded(from);
@@ -1387,19 +1860,20 @@ async fn record(ctx: &AppContext, by_job: bool) -> Result<Recorded> {
     } else {
         None
     };
-    let mut progress = Progress {
-        read: match begun {
+    let mut progress = Progress::new(
+        match begun {
             Some(read) if read.recording && read.is_with(&formats) => read,
             _ => ItemsRead::begin(ctx, &formats, true).await?,
         },
-        stored: recorded_version(ctx).await? < USES_VERSION,
-    };
+        recorded_version(ctx).await? < USES_VERSION,
+    );
     progress.keep(ctx).await?;
     let mut recorded = Recorded::default();
     let everything = ReadWhat::Everything;
-    let read = read_every_record(&mut pass, &mut progress, everything, &mut recorded).await?
-        && read_every_item(&mut pass, &mut progress, everything, &mut recorded).await?;
-    recorded.plugins += keep_plugin_media(&mut pass).await?;
+    let records = read_plugin_records(&mut pass, &progress.read).await?;
+    let items = read_every_item(&mut pass, &mut progress, everything, &mut recorded).await?;
+    let read = records && items;
+    let media = keep_plugin_media(&mut pass).await?;
     recorded.documents = keep_configuration(&mut pass).await?;
     recorded.entries = keep_entries(&mut pass).await?;
     recorded.working_copies = keep_working_copies(&mut pass).await?;
@@ -1409,6 +1883,7 @@ async fn record(ctx: &AppContext, by_job: bool) -> Result<Recorded> {
     if read && pass.failed.total == 0 {
         read_late_saves(&mut pass, &mut progress, everything).await?;
     }
+    recorded.plugins = pass.plugins + media;
     recorded.failed = pass.failed.total;
     remember_unreadable(ctx, &pass.failed).await?;
     // A working copy's files were in use under the first record; they are kept only now.
@@ -1526,7 +2001,7 @@ async fn keep_items(
 ) -> Result<Option<ItemBatch>> {
     let ctx = pass.ctx;
     let size = size_of(ctx.db.dialect(), "fields")?;
-    let mut tx = ctx.db.begin_write().await?;
+    let mut tx = pass.begin().await?;
     // The items this may reach, with what their own values take; nothing where those were read with
     // the item's first revisions.
     let mut items: Vec<(Uuid, String, Option<i64>)> = if after.revision.is_some() {
@@ -1705,18 +2180,22 @@ fn within(
     (items.len(), last)
 }
 
-/// The next revisions after `after`, up to those recorded at `until`, and the items they belong to,
-/// as [`keep_items`]. The places of those read; none when there are no more.
+/// The next revisions after `after`, up to `until`, and the items they belong to, recorded as
+/// [`keep_items`] does. The places of those read; none when there are no more.
+///
+/// The revisions are read before the transaction: none is ever changed, and what this adds for one
+/// removed meanwhile goes before the collection. So those with nothing to record take no write lock
+/// (sixty-second review BC4, BC5).
 async fn keep_late_saves(
     pass: &mut Pass<'_>,
     after: LatePlace,
-    until: Option<Timestamp>,
+    until: LateEnd,
     what: ReadWhat,
 ) -> Result<Vec<LatePlace>> {
     let ctx = pass.ctx;
     let mut room = pass.limits.bytes;
-    let mut tx = ctx.db.begin_write().await?;
-    let sizes: Vec<(i64,)> = tx
+    let sizes: Vec<(i64,)> = ctx
+        .db
         .fetch_all(
             late_saves_after(after, until, ITEMS_BATCH).expr(size_of(ctx.db.dialect(), "fields")?),
         )
@@ -1725,7 +2204,8 @@ async fn keep_late_saves(
     if fit == 0 {
         return Ok(Vec::new());
     }
-    let found: Vec<(Uuid, Uuid, Json<Value>, Option<Timestamp>)> = tx
+    let found: Vec<(Uuid, Uuid, Json<Value>, Option<Timestamp>)> = ctx
+        .db
         .fetch_all(late_saves_after(after, until, fit).columns([
             "id",
             "entity_id",
@@ -1746,6 +2226,7 @@ async fn keep_late_saves(
         return Ok(read);
     }
     let of: BTreeSet<Uuid> = stored.iter().map(|(_, item, _)| *item).collect();
+    let mut tx = pass.begin().await?;
     let items: Vec<ItemRow> = tx
         .fetch_all::<(Uuid, String, Uuid)>(
             &Query::select()
@@ -1810,13 +2291,12 @@ fn item_places(
 /// read locked in the transaction that records it, within [`PassLimits::bytes`]). How many
 /// documents were read.
 async fn keep_configuration(pass: &mut Pass<'_>) -> Result<u64> {
-    let ctx = pass.ctx;
     let mut read = 0_u64;
     let mut after = String::new();
     loop {
         #[cfg(any(test, feature = "testing"))]
-        ctx.media.uses().pause(PassPoint::Configuration).await;
-        let mut tx = ctx.db.begin_write().await?;
+        pass.ctx.media.uses().pause(PassPoint::Configuration).await;
+        let mut tx = pass.begin().await?;
         let next = |limit: u64| {
             Query::select()
                 .from("config")
@@ -1870,11 +2350,10 @@ async fn next_fitting(
 
 /// Key/value entries, as [`keep_configuration`] reads documents.
 async fn keep_entries(pass: &mut Pass<'_>) -> Result<u64> {
-    let ctx = pass.ctx;
     let mut read = 0_u64;
     let mut after = (String::new(), String::new());
     loop {
-        let mut tx = ctx.db.begin_write().await?;
+        let mut tx = pass.begin().await?;
         let next = |limit: u64| {
             Query::select()
                 .from("kv")
@@ -1920,11 +2399,10 @@ async fn keep_entries(pass: &mut Pass<'_>) -> Result<u64> {
 
 /// The files plugins saved, as [`keep_configuration`] reads documents.
 async fn keep_plugin_media(pass: &mut Pass<'_>) -> Result<u64> {
-    let ctx = pass.ctx;
     let mut read = 0_u64;
     let mut after = (String::new(), Uuid::nil());
     loop {
-        let mut tx = ctx.db.begin_write().await?;
+        let mut tx = pass.begin().await?;
         let batch: Vec<(String, Uuid)> = tx
             .fetch_all(
                 &Query::select()
@@ -2000,11 +2478,10 @@ async fn keep_rows(
     holder: fn(Uuid) -> String,
     marker: &'static str,
 ) -> Result<u64> {
-    let ctx = pass.ctx;
     let mut read = 0_u64;
     let mut after = Uuid::nil();
     loop {
-        let mut tx = ctx.db.begin_write().await?;
+        let mut tx = pass.begin().await?;
         let next = |limit: u64| {
             Query::select()
                 .from(table)
@@ -2057,6 +2534,10 @@ async fn keep_rows(
 /// [`unreadable`] and on the status page.
 async fn before_collection(ctx: &AppContext) -> Result<bool> {
     let version = recorded_version(ctx).await?;
+    // Newer code keeps its own.
+    if version <= USES_VERSION {
+        look_at_the_clock(ctx).await?;
+    }
     let complete = if version < USES_VERSION {
         record(ctx, true).await?.failed == 0
     } else {
@@ -2137,7 +2618,7 @@ const REVISIONS: &str = "the media recorder, in each write's own transaction: wh
 const CONFIGURATION: &str =
     "ConfigStore::watch, with every write in its transaction; read again before each collection";
 const PLUGIN_RECORDS: &str = "plugin_records, with every write, deletion and expiry of a record in its transaction; read \
-     again when a text format changed";
+     again before each collection where written since, and all of them once a text format changed";
 const PLUGIN_MEDIA: &str =
     "plugin_media, with every file a plugin saves and with its removal, in their transaction";
 const KEY_VALUE: &str = "KvStore::watch, with every write in its transaction";
@@ -2531,6 +3012,11 @@ pub const PLACES: &[(&str, &str, Place)] = &[
     ("plugin_record_index", "id", Place::NotAUse(IDENTIFIER)),
     ("plugin_record_index", "plugin", Place::NotAUse(IDENTIFIER)),
     ("plugin_record_index", "sort_key", Place::NotAUse(DERIVED)),
+    (
+        "plugin_record_stores",
+        "names_read_with",
+        Place::NotAUse(DERIVED),
+    ),
     ("plugin_record_stores", "plugin", Place::NotAUse(IDENTIFIER)),
     (
         "plugin_record_words",
@@ -2744,6 +3230,86 @@ pub fn changes_columns(sql: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BC1: a reading of any length is kept in few parts, which hold together what was read, none of
+    /// them much; and what is stored of it stays far below what a key/value entry may take, since a
+    /// place that cannot be stored would end every run.
+    #[test]
+    fn a_reading_of_late_saves_is_kept_in_few_parts() {
+        let mut late = LateSaves::begin(0, 0);
+        let mut read = 0_i64;
+        for size in [20_i64, 7, 1].into_iter().cycle().take(20_000) {
+            let places: Vec<LatePlace> = (0..size)
+                .map(|n| LatePlace {
+                    at: Some(1_800_000_000_000_000 + read + n),
+                    id: Uuid::now_v7(),
+                })
+                .collect();
+            read += size;
+            late.read(&places);
+            assert!(late.parts.len() < LATE_PARTS);
+        }
+        let all = u64::try_from(read).expect("a count");
+        assert_eq!(late.seen.count, all);
+        let parts: Vec<LatePart> = (0..).map_while(|index| late.part(index)).collect();
+        assert_eq!(parts.len(), late.parts.len() + 1);
+        assert!(parts.is_sorted_by(|a, b| a.last <= b.last));
+        let together = parts
+            .iter()
+            .fold(Seen::default(), |all, part| all.with(part.seen));
+        assert_eq!(together, late.seen);
+        let most = parts.iter().map(|part| part.seen.count).max();
+        assert!(most.expect("a part") <= all / 32, "{most:?} of {all}");
+        let stored = serde_json::to_vec(&late).expect("stored").len();
+        assert!(stored < 32 * 1024, "{stored} bytes");
+        // One part changes, stored or not: only that one, and all together.
+        let mut expected: Vec<Seen> = parts.iter().map(|part| part.seen).collect();
+        for index in [3, parts.len() - 1] {
+            expected[index] = Seen {
+                count: 1,
+                ids: Uuid::now_v7(),
+            };
+            late.read_again(index, expected[index]);
+            let now: Vec<Seen> = (0..)
+                .map_while(|index| late.part(index))
+                .map(|part| part.seen)
+                .collect();
+            assert_eq!(now, expected);
+        }
+    }
+
+    /// BC1: a place stored by a build that kept no parts is one part.
+    #[test]
+    fn a_reading_stored_without_parts_goes_on() {
+        let stored = serde_json::json!({
+            "began": 5,
+            "after": { "at": 7, "id": Uuid::from_u128(9) },
+            "seen": { "count": 2, "ids": Uuid::from_u128(3) },
+        });
+        let late: LateSaves = serde_json::from_value(stored).expect("read");
+        let part = late.part(0).expect("a part");
+        assert_eq!((part.last, part.seen), (late.after, late.seen));
+        assert_eq!(late.part(1), None);
+    }
+
+    /// BC5: how far a run got is stored at once while it is short, and then once a second.
+    #[test]
+    fn how_far_a_run_got_is_stored_now_and_then() {
+        let start = Instant::now();
+        let mut kept = Kept::default();
+        let mut stored = 0;
+        // Ten seconds, a batch every five milliseconds.
+        for batch in 0..2_000 {
+            let now = start + Duration::from_millis(5) * batch;
+            if kept.is_due(now) {
+                kept.times += 1;
+                kept.last = Some(now);
+                stored += 1;
+                assert!(stored <= KEPT_AT_FIRST || batch >= 200);
+            }
+        }
+        assert_eq!(stored, KEPT_AT_FIRST + 9);
+    }
 
     /// AZ4: values are taken in order while they fit, and one is read however large it is.
     #[test]

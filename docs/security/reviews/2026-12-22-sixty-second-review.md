@@ -144,4 +144,97 @@ One run of `collect` over late saves that all hold the same value, so rendering 
 - Sites with records of version 1, and a released build running beside this one.
 - BC4 and BC5 are one run each on a shared machine.
 
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means awaiting independent verification. Each guard was removed once, on SQLite, and the
+tests named in the second table failed without it. Tests are in
+`crates/corlith-kernel/tests/file_uses.rs` unless said otherwise.
+
+| Finding | Status |
+|---|---|
+| BC1 | Fix written, by a form of the second suggestion. A stopped reading keeps what it saw in at most 128 parts that lie one behind the other (how many revisions, and their ids combined), and reads again only the parts that differ, each once. A removed revision costs one part, which holds a few batches or about a sixty-fourth of what was read. The first suggestion (start again an hour before the reading began) rests on no save staying open for more than an hour. That is the documented residue, but the comparison as it was also found a save open for longer that appeared behind the place of a stopped reading; starting an hour before would have given that up, and would still have started over with each removal. All ids by themselves would not fit in a key/value entry (64 KiB). A place stored by the build before is taken over as one part. The warning and `corlith db check-file-uses` now say that a place cannot be read, where that is the reason, and otherwise that no run got to the end in its time |
+| BC2, set back | Fix written, with a residue in the ROADMAP. Each run of the job first compares the database's clock with the moment the last run began, also one that was stopped early, and with `since`. If it is behind, the items are read from the start, once, over as many runs as that takes: nothing stored says since when saves carry earlier times. Not noticed: a clock set back with no run beginning within about an hour after it. A latest `recorded_at` ahead of the clock is no sign to act on: one revision with a wrong time would have every run read everything until that time came |
+| BC2, set forward | Open, in the ROADMAP and in the module documentation. Nothing stored tells the jump from an hour without a run. Always reading from an hour before the last reading but one would cover most of it, but costs a site under steady load up to twice the reading, and so brings nearer the state in which nothing is collected. It cannot happen on SQLite |
+| BC3 | Tests written for both guards. `ax1_no_save_is_passed_over` asserts the stored place right after the run in which the save failed, and fails again when progress is kept past it |
+| BC4 | Fix written. The pause is made before each transaction of a pass begins, whatever the last one did, so no path can leave it out. The wait for the lock no longer counts as time it was held. Late saves with nothing to record take no write lock any more: they are read before the transaction, which is sound because no revision is ever changed |
+| BC5 | Fix written. How far a run got is stored after each of its first ten batches and then once a second. No index: 20,000 revisions on one item or spread over 200 took the same within the noise of a shared machine (table below), and every save would pay for it. The guide states the cost |
+| BC6 | Nothing built. I read it as the review does: a state that cannot be taken over makes the items be read once more, and nothing is collected before |
+| BC7 | Fix written. On each instance one call of `/healthz` at a time asks for the stored warnings, and none waits longer than a second; the others, and one that waited in vain, show the last answer. The question itself ends after 30 seconds. The status is that of the ping, as before. The count of waiting password resets, older than this, is still made for each call |
+| BC8 | Corrected: the module documentation on whose clock decides, and "500 transactions after the one that failed". Revisions without a time are read up to the last there is, looked for twice, as those with one are. The sort on MySQL stays: they are few. That a run of 500 slow transactions can come near the job's time limit stays: what fails is stored at once. The ROADMAP item on configuration and key/value entries says that no agreement of the owner is recorded |
+
+| Guard removed | Tests that failed |
+|---|---|
+| The comparison after a stopped reading | `az1_a_save_that_appears_behind_a_stopped_reading_is_read`, `bc1_a_save_that_appears_among_removed_ones_is_read`, `ax1_no_save_is_passed_over` |
+| Only the parts that differ are read again (instead: from the start) | `bc1_revisions_removed_between_runs_do_not_keep_a_reading_from_ending` |
+| A part read again is kept as read | `bc1_a_save_that_appears_among_removed_ones_is_read` |
+| Parts are joined | unit test `a_reading_of_late_saves_is_kept_in_few_parts` |
+| The warning names a place that fails | `bc1_the_warning_gives_the_cause` |
+| The clock is compared at all | `bc2_a_save_long_after_the_clock_was_set_back_is_read`, `bc2_a_run_stopped_early_still_shows_that_the_clock_was_set_back` |
+| The moment the last run began counts | `bc2_a_run_stopped_early_still_shows_that_the_clock_was_set_back` |
+| A clock set back is noticed once | `bc2_after_the_clock_was_set_back_the_reading_goes_on_from_run_to_run` |
+| `min(since, now)` for a clock set back during a run | `bc2_a_clock_set_back_during_a_run_hides_no_save` |
+| The first late save of a transaction is read however large | `bc3_late_saves_larger_than_a_transaction_are_read` |
+| A stopped first recording goes on only with the same formats | `bc3_a_first_recording_is_whole_only_with_one_set_of_formats` |
+| No place kept past a late save that fails | `ax1_no_save_is_passed_over`, `az2_a_late_save_that_fails_holds_the_reading` |
+| The pause after a transaction that recorded nothing | `bc4_a_transaction_that_records_nothing_gives_way` |
+| The pause itself | `az4_a_save_beside_a_reading_gets_its_turn` |
+| No lock where there is nothing to record | `bc4_late_saves_with_nothing_to_record_take_no_lock` |
+| The place is stored now and then | unit test `how_far_a_run_got_is_stored_now_and_then` |
+| One question at a time for `/healthz`; no long wait for it | `bc7_the_health_check_does_not_wait_for_the_stored_warnings`, unit test `stored_warnings_are_asked_for_once_at_a_time_and_not_waited_for_long` (in `warnings.rs`) for each |
+| The question ends after 30 seconds | the same unit test |
+| An upper end for revisions without a time | `bc8_saves_without_a_time_do_not_keep_a_reading_from_ending` |
+| `corlith db check-file-uses` names a place that fails | `the_file_uses_record_is_checked_against_this_code` (`crates/corlith-cli/tests/cli.rs`) |
+
+**Plugins' records**, which became holders of file uses while these fixes were written, were read again
+only when a text format changed. A record that a server wrote with formats that were out of date, once
+that reading was over, was never read again, and a file it shows was collected
+(`a_plugins_record_saved_with_outdated_formats_is_read_again` failed on that state). They are now read
+like late saves, by the number each write of a plugin has, without a clock
+(`file_uses::read_plugin_records`; migration `0015_names_read`). The version of the record is raised to
+5, so that a server on code that does not know plugins' records stops collecting. Also part of the fix,
+and also awaiting verification:
+
+| Guard removed | Tests that failed |
+|---|---|
+| What was written since is read | `a_plugins_record_saved_with_outdated_formats_is_read_again`, `a_save_while_plugins_records_are_read_is_read_too` |
+| Read with other formats counts as not read | `a_format_change_has_plugins_records_read_again` |
+| No number kept past a record that fails | `a_plugins_record_that_fails_is_not_passed_over` |
+| Read up to the last write there was at the start | `a_plugin_that_writes_all_the_time_does_not_hold_collection`, `a_plugins_record_saved_with_outdated_formats_is_read_again` |
+| Nothing recorded for a record written again or deleted since | `a_plugins_record_deleted_while_it_is_read_holds_nothing` |
+| A run whose numbers are no longer its own ends | `a_plugin_installed_again_while_its_records_are_read_is_read_again` |
+| On demand, from the start | `plugins_records_are_read_once` |
+| Read before the items' late saves, and once more after them | `a_save_while_plugins_records_are_read_is_read_too` for each |
+| The warning after a day covers them | `plugins_records_never_read_in_full_are_warned_of` |
+| A value that is not JSON is listed and does not end the run | `a_plugins_record_that_is_not_json_is_listed` |
+| The raised version | `what_plugins_keep_is_part_of_the_record_of_a_site` |
+
+**Measured (BC4, BC5)**, before (`5febdb8`) and after, in an unoptimised build on a shared machine
+under changing load. One run of `collect`, late saves that all hold the same value on 200 items; two runs
+each, but one after on MySQL.
+
+| Database | 4,000 with formatted text, before → after | 20,000 without, before → after |
+|---|---|---|
+| SQLite | 7.0–12.1 s → 4.9–7.8 s | 7.9–8.0 s → 4.5–4.6 s |
+| PostgreSQL | 11–26 s → 27–37 s | 16–75 s → 10–12 s |
+| MariaDB | 20–59 s → 23–68 s | 19–50 s → 6.9–14 s |
+| MySQL | 18–19 s → 21 s | 22–27 s → 11 s |
+
+With formatted text the server databases gained nothing that could be told from the load: recording is
+what takes the time there. Six more runs of each on PostgreSQL, taken in turn, gave 19–24 s before and
+13–27 s after.
+
+On SQLite beside a writer that stores one small value after another without a pause; no write was
+refused:
+
+| Late saves | | Run took | Writes beside it | Longest write |
+|---|---|---|---|---|
+| 4,000 with formatted text | before | 30–54 s | 5,500–10,700 | 0.39–0.73 s |
+| | after | 28–32 s | 11,400–12,100 | 0.11–0.15 s |
+| 20,000 without | before | 9.1–24 s | 940–1,150 | 2.4–2.6 s |
+| | after | 6.3–7.1 s | 1,500–2,900 | 0.04–0.09 s |
+
+`record_existing` over 20,000 revisions without formatted text (one run each, the build that differed
+only in BC4): on one item 5.0 s on SQLite, 23 s on PostgreSQL, 23 s on MariaDB, 15 s on MySQL; on 200 items
+5.2 s, 22 s, 25 s and 19 s. Before the change: 8.3, 22, 30 and 23 s on one, and 5.1, 21, 20 and 10 s on 200.
+
 **This is an agent review; human review of the security-critical change it covers remains outstanding.**

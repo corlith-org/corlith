@@ -644,6 +644,7 @@ impl AppBuilder {
                     db: ctx.db.clone(),
                     cache: ctx.cache.clone(),
                     ctx: ctx.clone(),
+                    stored_warnings: crate::warnings::StoredWarnings::default(),
                     rendering,
                     image_work: ctx.media.media().service.image_work().clone(),
                     jobs: ctx.jobs.jobs().clone(),
@@ -1442,6 +1443,7 @@ struct HealthState {
     cache: corlith_cache::Cache,
     /// For the warnings that stand ([`crate::warnings::standing`]).
     ctx: AppContext,
+    stored_warnings: crate::warnings::StoredWarnings,
     rendering: Option<ServerRendering>,
     /// Image work that outran its deadline is reported (never fails the check).
     image_work: corlith_media::ImageWork,
@@ -1474,6 +1476,15 @@ async fn health(State(state): State<HealthState>) -> (StatusCode, String) {
             ssr_line.push_str(&format!("\ncache: {pending} pending invalidation(s)"));
         }
     }
+    // Connections closed under a statement: a few say that a server went away, a growing number
+    // that statements given up run for minutes, and may have more sessions at the server than the
+    // pool has places (sixty-fourth review BE1). Reported, never failing the check.
+    let closed = state.db.closed_connections();
+    if closed > 0 {
+        ssr_line.push_str(&format!(
+            "\ndatabase: {closed} connection(s) closed under an unfinished statement since the start"
+        ));
+    }
     // An image job past its deadline still holds its slot: the cost model under-estimated
     // it (the media crate's `throughput_percent`); reported, never failing the check.
     let abandoned = state.image_work.abandoned();
@@ -1505,9 +1516,10 @@ async fn health(State(state): State<HealthState>) -> (StatusCode, String) {
         Err(error) => tracing::warn!(%error, "health check: could not count waiting resets"),
     }
     // Configuration warnings never fail the check either (sixth review W6): one line each.
-    // Those from stored state are not asked for while the database does not answer.
+    // Those from stored state are not asked for while the database does not answer, nor waited for
+    // long where it is slow.
     let warnings = if database.is_ok() {
-        crate::warnings::standing(&state.ctx).await
+        state.stored_warnings.standing(&state.ctx).await
     } else {
         state.ctx.warnings.list()
     };

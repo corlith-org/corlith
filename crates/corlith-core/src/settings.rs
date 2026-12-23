@@ -1656,7 +1656,12 @@ mod tests {
         let official = Settings::default().plugins.catalogue;
         assert!(official.is_official() && official.place() == "corlith.org");
         official.validate().expect("the default");
-        for good in ["https://example.org/plugins/index.json", "/srv/catalogue"] {
+        let folder = if cfg!(windows) {
+            "C:/srv/catalogue"
+        } else {
+            "/srv/catalogue"
+        };
+        for good in ["https://example.org/plugins/index.json", folder] {
             settings(good, &quoted).expect(good);
             let error = settings(good, "").expect_err("no key").to_string();
             assert!(error.contains("keys must name"), "{error}");

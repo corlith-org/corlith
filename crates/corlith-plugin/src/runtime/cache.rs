@@ -153,6 +153,21 @@ enum Unstaged {
     Refused(String),
 }
 
+/// Rename the directory `from`. Windows refuses that while a file in it is open, as wasmtime's own
+/// thread has one for a moment; it is asked again for up to a second.
+fn move_aside(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut left = if cfg!(windows) { 200 } else { 0 };
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error) if left > 0 && error.kind() == std::io::ErrorKind::PermissionDenied => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 impl DiskCache {
     /// Open (creating) the cache under `dir`, returning it and the wasmtime cache that
     /// must be installed in the engine configuration.
@@ -252,7 +267,7 @@ impl DiskCache {
         std::fs::create_dir_all(&discarded).map_err(|error| storage("clear work dir", error))?;
         let suffix: u64 = rand::random();
         let aside = discarded.join(format!("{suffix:016x}"));
-        match std::fs::rename(self.work.join(MODULES_DIR), aside) {
+        match move_aside(&self.work.join(MODULES_DIR), &aside) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             // Fail closed: an entry that cannot be removed could be loaded unchecked.
@@ -422,6 +437,10 @@ mod tests {
                         }
                         // As wasmtime does: into the directory if it is there.
                         let _ = std::fs::write(entries.join(format!("{writer}-{n}.stats")), "x");
+                        // Without a moment in which none is open Windows never lets go.
+                        if cfg!(windows) {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
                     }
                 });
             }

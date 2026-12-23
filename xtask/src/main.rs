@@ -2498,8 +2498,9 @@ mod tests {
                     !before.ends_with(name) && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                 });
                 // The name of a variable, not a program: `$CARGO`, `${CARGO:-cargo}`, `CARGO=cargo`.
+                // In `{cargo,} test` it is a program, whatever variable stands before it.
                 let variable =
-                    before.ends_with(['$', '{']) && before.contains('$') || after.starts_with('=');
+                    before.ends_with('$') || before.ends_with("${") || after.starts_with('=');
                 let program = !variable
                     && (before[start..].is_empty() || before.ends_with('/') || fallback)
                     && !after.starts_with(of_word);
@@ -2545,6 +2546,8 @@ mod tests {
             "notbash .github/fenced.sh cargo test",
             "./bash .github/fenced.sh cargo test",
             "my-bash .github/fenced.sh cargo test",
+            "{cargo,} test",
+            "cd $HOME && {cargo,} test",
         ] {
             for step in [
                 format!("{BUILT}      - run: {command}\n"),

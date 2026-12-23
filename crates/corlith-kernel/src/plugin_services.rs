@@ -143,6 +143,28 @@ const WORDS_MIGRATION: Migration = Migration::new(
     ],
 );
 
+/// How far each plugin's records were read for the files they name ([`crate::file_uses`]): the last
+/// write read, and what it was read with. Gone with the plugin's row, as its count of writes is.
+const NAMES_READ_MIGRATION: Migration = Migration::new(
+    PLUGIN_SERVICES_MODULE,
+    "0015_names_read",
+    &[
+        Step::AddColumn {
+            table: RECORD_STORES,
+            column: Column::new("names_read", Type::BigInt).nullable(),
+        },
+        Step::AddColumn {
+            table: RECORD_STORES,
+            column: Column::new("names_read_with", text(80)).nullable(),
+        },
+        Step::CreateIndex(Index::new(
+            "plugin_records_version_idx",
+            RECORDS,
+            &["plugin", "version"],
+        )),
+    ],
+);
+
 /// The module's schema.
 pub const MIGRATIONS: &[Migration] = &[
     RECORDS_MIGRATION,
@@ -157,6 +179,7 @@ pub const MIGRATIONS: &[Migration] = &[
     crate::plugin_outside::MIGRATION,
     crate::plugin_outside::senders::MIGRATION,
     crate::browse::MIGRATION,
+    NAMES_READ_MIGRATION,
 ];
 
 /// Delete plugins' records past their collection's `retain_days`, and the messages whose keys

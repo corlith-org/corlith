@@ -99,7 +99,8 @@ struct Held(Arc<OnceLock<Session>>);
 /// for the same time, whoever wrote to the session and however late (an error page, a redirect
 /// to sign in, the web API); one that keeps no session removes a token cookie the browser sent.
 /// An answer whose session another request ended meanwhile says nothing about either cookie
-/// (forty-eighth review AO1). One with a server error saves nothing and renews neither.
+/// (forty-eighth review AO1), nor does one to a request that names a session replaced a moment
+/// before, by a sign-in say (sixty-third review BD3). One with a server error saves nothing and renews neither.
 pub fn with_sessions<S, Store>(
     router: Router<S>,
     sessions: SessionManagerLayer<Store>,
@@ -146,10 +147,10 @@ async fn pair_cookies(
     let sent = cookie::get(request.headers(), XSRF_COOKIE).is_some();
     let held = Held::default();
     request.extensions_mut().insert(held.clone());
-    let (mut response, gone) = session::watch(next.run(request)).await;
-    if gone {
-        // Another request ended the session while this one ran, and its answer gave the browser
-        // what it holds now: neither set the ended session's cookies again nor remove any.
+    let (mut response, overtaken) = session::overtaken(next.run(request)).await;
+    if overtaken {
+        // Another request ended or replaced the session, and its answer gives the browser what it
+        // is to hold: neither set cookies in their place nor remove any.
         forget_cookies(response.headers_mut());
         return response;
     }

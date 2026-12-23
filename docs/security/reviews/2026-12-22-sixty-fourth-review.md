@@ -229,3 +229,76 @@ None of them is a defect (answer 2).
 - PostgreSQL after a cut statement that waits for a lock: its return to the pool has no limit and holds the place until the statement ends. Older than this change, and not tried.
 - The delegated search for answer 4: I read its report and the two functions behind BE6, not each of its sites. It names a few it classified from the matching line only.
 - The upstream issue and pull request numbers in the ROADMAP: not looked up again.
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means written and tested by the author, awaiting independent verification
+(`docs/AGENTS.md` rule 11). Each finding was checked first; none is refuted.
+
+| Finding | Status | What was done | Tests |
+| --- | --- | --- | --- |
+| BE1 | Fix written | On MySQL and MariaDB each statement of `corlith-db`, on the pool, in a transaction and in the migrator, runs to its end in a task of its own that owns the connection. A caller that goes away cuts nothing off, and the place in the pool is held until the statement has ended. The operator guide says what to allow for and which log line to watch; `/healthz` counts the closures | `cut_off.rs` `statements_given_up_while_they_wait_stay_within_the_pool`, `a_statement_ended_by_the_server_costs_no_connection`, `work_cut_off_at_any_await_gives_its_connection_back`, `a_pool_closes_while_a_statement_given_up_waits`, `a_migration_cut_off_leaves_no_lock`; `progress.rs` `a_statement_given_up_holds_its_place_no_longer_than_its_limit`, `a_statement_given_up_outlasts_the_longest_wait_it_was_allowed`; `connection.rs` `a_bounded_transaction_cancelled_mid_statement_leaves_no_bound`; `corlith-http` `sessions.rs` `a_session_statement_cut_off_gives_its_place_back_at_once`; `corlith-kernel` `the_health_check_counts_connections_closed_under_a_statement` |
+| BE2 | Fix written | The placeholder mark is gone, since sqlx alone does what it was credited with, and the comment says so. The behaviour has its test, on a current-thread and a multi-thread runtime, also for a statement that still waits as its runtime ends | `cut_off.rs` `a_transaction_that_ends_with_its_runtime_is_closed` |
+| BE3 | Fix written | The `ROLLBACK` has the limit of any statement nobody waits for. The test puts a forwarder before the server that stops forwarding with both ends open | `progress.rs` `a_dropped_transaction_gives_up_on_a_server_that_does_not_answer` |
+| BE4 | Fix written | ARCHITECTURE and the ROADMAP say which statements are marked, and name those that are not, each with the reason it is safe. The migrator's on MySQL and MariaDB now are | none (documents) |
+| BE5 | Fix written | The test says which waits it relies on, and that none shows a cut `BEGIN` | comment on `work_cut_off_at_any_await_gives_its_connection_back` |
+| BE6 | Open | In plugin code that is being worked on elsewhere: a sub-item in the ROADMAP with the suggested fix | none |
+
+**The bound of BE1.** The server has at most `database.max_connections` sessions of a pool, for each
+process, however many statements are given up while they wait. A statement nobody waits for may go on
+for `innodb_lock_wait_timeout` plus ten seconds, a minute at least (which it is with the default of
+fifty seconds) and ten at most; ten seconds longer than any longer wait its work was allowed, by the
+time it said it may take or by a bound on its transaction. Past that its connection is closed and the place is free, so that no
+place is lost to a server that does not answer. Only a statement that outlives the limit can add a
+session beyond the pool: one for each place and each further limit it runs. A caller that goes away
+in the moment in which the pool hands a connection out still costs that connection; its session ends
+with the hand-out statement.
+
+**Why this way of the three:**
+- `KILL QUERY` needs a further connection at the moment connections are short, says nothing when it
+  does not arrive, and does not tell when the statement has ended.
+- Keeping the place while a cut statement may still run needs to know when it has ended, which the
+  driver that lost its place cannot say. It would take a second connection that asks, or a guess.
+- In a task of its own the driver is never cut off, so the end of the statement is known, the
+  connection stays good and no new one is opened. No statement is ended from outside, so none can be
+  hit by mistake, and the account needs no further rights.
+
+The price: a place is held for as long as a visitor who stays would hold it, where for a short time
+it was free at once. Many who leave while their statements wait for a lock can fill the pool.
+
+**Tests that changed with the rule.** `work_cut_off_at_any_await…` and
+`a_session_statement_cut_off…` asked for another connection after a cut. They now ask that no
+connection is closed under a statement. `a_bounded_transaction_cancelled…` asks for the same session
+on every database, as it did before the sixty-first review. That a connection whose driver was cut
+off is not used again is shown by the two tests in `progress.rs`.
+
+Guards removed one at a time on MariaDB, and what failed:
+
+| Removed | Failed |
+| --- | --- |
+| the task of its own (the statement runs in its caller's again) | `statements_given_up_while_they_wait…`, `work_cut_off_at_any_await…`, `a_bounded_transaction_cancelled…`, `a_statement_given_up_holds…`; `a_session_statement_cut_off…` |
+| the limit of a statement given up | `a_statement_given_up_holds…`, `a_dropped_transaction_gives_up…` |
+| the limit of the `ROLLBACK` alone (BE3) | `a_dropped_transaction_gives_up…` |
+| the shorter limit while the pool closes | `a_pool_closes_while…` |
+| closing a marked connection | `a_statement_given_up_holds…`, `a_dropped_transaction_gives_up…`, `a_pool_closes_while…` |
+| closing the migrator's connection after its use | `a_migration_cut_off_leaves_no_lock` |
+| the `ROLLBACK` of a dropped transaction | `a_transaction_left_open_lets_go_of_its_locks`, `a_dropped_transaction_gives_up…` |
+| refusing what follows a cut | `a_transaction_with_a_statement_cut_off…`, `a_scope_whose_savepoint…`, `a_transaction_left_open…` |
+| the ten seconds beyond the lock wait | `a_statement_given_up_may_outlast_a_lock_wait` |
+| following a longer time of the work; following a longer bound of a transaction | `a_statement_given_up_outlasts_the_longest_wait_it_was_allowed`, for each |
+| counting a closure | `a_statement_given_up_holds…`, `a_dropped_transaction_gives_up…`, `a_pool_closes_while…` |
+| the line on `/healthz` | `the_health_check_counts_connections_closed_under_a_statement` |
+| noting the transaction before its `BEGIN`, not after | nothing: a cut `BEGIN` holds no lock, and the hand-out `ROLLBACK` ends it (BE5) |
+| giving the connection back when a runtime ends (BE2) | no guard of ours to remove. With the connection leaked there instead, `a_transaction_that_ends_with_its_runtime_is_closed` fails |
+
+**The ordinary statement**, before and after, one after another on the local test servers, in an
+optimised build, best of six runs of seven rounds of 1,000 (the machine was busy, and medians of the
+same build differed by a factor of two):
+
+| | On the pool | In a transaction |
+| --- | --- | --- |
+| MySQL | 724 and 754 µs | 320 and 341 µs |
+| MariaDB | 873 and 897 µs | 419 and 401 µs |
+
+So a statement costs some 20 to 30 µs more, which is a few per cent on a local server, less over a
+network, and below what these runs vary by.

@@ -185,3 +185,55 @@ For comparison: of 19 client guards removed one at a time, 18 failed a unit test
 - One test of `cards.spec.ts` failed in my run, after `interface.spec.ts` had changed the languages. It is outside the subject and I did not examine it.
 
 Findings by reading only: in BD7 the workflow check and the status table. BD3 was seen at the proxy, not traced in the session code.
+
+## Status after the fix (added by its author; to be verified independently)
+
+| Finding | Status | What was done | Tests |
+| --- | --- | --- | --- |
+| BD1 | Fix written, awaiting independent verification; the limit that is left written down | The suggestion works. A page that is told opens its channel and writes the channel's name at once, not when it is left; up to date again, it takes both back, so that it stays kept. The document that follows, new or out of the back/forward cache, sends there at once and once more after 100 ms. With the name there early, the first message was enough in every run; the second is a margin for a slow device, held by the unit tests alone | `history-key.test.ts` (six tests); `e2e/history.spec.ts` "Forward shows no picture …" in each of the three rows |
+| BD2 | Fix written, awaiting independent verification | Each `pageshow` is recorded with its address and `persisted` in the tab's storage, where later documents do not wipe it out, and the tests ask that the page never came back whole (or once, where channels are missing). The patch is put into every document at the address for as long as it shows the account. Without channels the picture may last three frames, not any number | see the runs below |
+| BD3 | Fix written, awaiting independent verification; a residue in the ROADMAP | The source: the sign-in deletes the old session's row, and the later request, which names it, is then like one with a dead cookie: it starts an empty session or removes the cookies. A session replaced by a sign-in, the second step or a change of security settings is now remembered for ten seconds, in the session table as an empty row of its own. An answer to a request that names it sets and removes no cookie. The old id still names nobody (fixation), a request that needs a token is refused, a sign-out is not remembered, so its cookies are dropped as before, and a sign-in always sets its own. Not covered: an answer made before the sign-in and arriving after it | `session.rs` (memory and database, also cut off at each wait), `tests/sessions.rs`; `e2e/history.spec.ts` "a request under way in another tab …" |
+| BD4 | Fix written, awaiting independent verification | Two causes. The question was for the tab's address, and is now for the page's own (held by unit tests: with the pages of the site as installed, the browser goes the second way). And the answer that leads from the administration to the sign-in page is one that loads another document: it was followed although it did not count. It is now refused while a page is held back and somebody signed in or out meanwhile. In the browser what was typed is kept too | `history-key.test.ts` (two tests); `e2e/history.spec.ts` "a page held back is asked for once more …" |
+| BD5 | Fix written, awaiting independent verification | A test for the escaping, for the single warning and for the stacks of an optimised build (each asks the function that decides; no optimised build is made by the tests). `exit.onmessage` is removed: Chromium throws the page out without a listener in every run below. The second question now has a browser test; that the state is kept for the same account only is still held by unit tests, and the sixtieth review's table says so | `inertia/mod.rs`, `local.rs`, `corlith-cli` `lib.rs`; `e2e/history.spec.ts` |
+| BD6 | Nothing to build | The cost is as described and in ARCHITECTURE. BD1's fix does not add to it: a page that is up to date again gives its channel up | — |
+| BD7 | Corrected | ARCHITECTURE, ROADMAP and the sixtieth review's table. The `<noscript>` text has `lang="en" dir="ltr"` where the document's language does not have it. The workflow check sees `{cargo,} test` after a variable | `inertia/mod.rs`, `bundle.rs`, `xtask` |
+| `cards.spec.ts` | Corrected | A fault of the test: it looked for the only "(not translated)" of the page, and after `interface.spec.ts` the site has Arabic too, so there are two. It now asks in the row of the language it translates into | run after `interface.spec.ts` |
+
+Browser runs: Chromium 1259 with its back/forward cache on, an unoptimised server from this tree in
+production mode on SQLite, the "kept whole" line, other work running on the machine. One guard of
+`history-key.ts` removed at a time, the client built anew for each:
+
+| Removed | "Back shows no picture …", page on the screen | "Forward shows no picture …" (BD1) |
+| --- | --- | --- |
+| nothing | 10 of 10 pass | 10 of 10 pass |
+| the message to the document that was left (BD2's proof) | 10 of 10 fail | 10 of 10 fail |
+| the message from a document out of the back/forward cache | 10 of 10 pass | 10 of 10 fail |
+| the name written when told (written when left, as before) | 10 of 10 pass | 10 of 10 fail |
+| the second message | 10 of 10 pass | 10 of 10 pass |
+| the first message | 10 of 10 fail | 10 of 10 pass |
+
+The BD4 test passed 10 of 10, and failed 3 of 3 when an answer that does not count is followed to
+another document. The BD3 test passed 10 of 10, and failed 10 of 10 against a server
+that does not remember a replaced session: the person signed in is shown the sign-in page. Its first
+two versions passed there too, once because the requests came in another order than meant, once
+because any page with a heading satisfied it; both are now asserted.
+
+Guards removed one at a time, and the tests that failed:
+
+| Removed | Failed |
+| --- | --- |
+| `history-key.ts`: each of 22 changes to what BD1 and BD4 added (the five above, and: up to date again, a private page that came later, shown again, while asked, for a visitor, one channel only, the name left in storage, the address from Back or Forward, an answer in time, a part of a page, the mark read first) | at least one test of `history-key.test.ts` each |
+| `session.rs`: remembering a replaced session | `a_request_that_a_sign_in_overtook…`, both `a_session_replaced_in…`, `sessions_persist_in_the_database` |
+| leaving the cookies alone | `a_request_that_a_sign_in_overtook…`, both `a_session_replaced_in…` |
+| a sign-in with a replaced id sets its own cookies | both `a_session_replaced_in…` |
+| remembering before deleting | `a_session_replaced_in_the_database…` |
+| not remembering a sign-out | `signing_out_ends_the_session_id`, both `an_overlapping_sign_out…`, and three more |
+| the end of the ten seconds (memory) | `a_session_replaced_in_memory…` |
+| `inertia/mod.rs`: escaping, `lang`, only where it differs, `dir` | `a_page_drawn_in_the_browser_says_that_it_needs_scripts`, each |
+| `local.rs`: one warning | `a_store_warns_once_about_its_temporary_directory` |
+| `corlith-cli`: small stacks when optimised | `an_optimised_build_serves_from_small_stacks` (4 MiB since; the runtime's own 2 MiB when written) |
+| `xtask`: a brace is not a variable | `an_unfenced_cargo_is_seen_anywhere_in_a_command` |
+
+Not proven: a real device slow enough for the second message, other browser engines, a headed
+browser, and an optimised server. In the full browser run the test that stops the render service was
+left out, and two tests of plugin upgrades skipped themselves for want of a built component.

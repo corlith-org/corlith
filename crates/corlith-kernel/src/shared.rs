@@ -186,7 +186,8 @@ impl KernelSharedProps {
             .get::<crate::plugin_public::PublicPage>()
             .is_some();
         if public_page || crate::themes::themed_path(&path) {
-            let mut theme = crate::themes::prop(&self.ctx, parts, &principal).await;
+            // Both boxed: every page waits for this, and they are deep (the compiler's depth limit).
+            let mut theme = Box::pin(crate::themes::prop(&self.ctx, parts, &principal)).await;
             // Sign-in and error pages have no `layout`: their zones' pieces come with the theme.
             if let Some(kind) = component
                 .and_then(corlith_theme::PageKind::of_component)
@@ -208,7 +209,10 @@ impl KernelSharedProps {
                     crate::themes::placements::page_context(&path, kind, None, &language.code);
                 theme.insert(
                     "pieces".to_owned(),
-                    crate::themes::placements::pieces(&self.ctx, &principal, &page).await,
+                    Box::pin(crate::themes::placements::pieces(
+                        &self.ctx, &principal, &page,
+                    ))
+                    .await,
                 );
             }
             props.insert("theme".to_owned(), theme);

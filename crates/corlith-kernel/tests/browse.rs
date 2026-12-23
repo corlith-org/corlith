@@ -756,7 +756,6 @@ async fn a_picture_comes_through_the_host_once_and_only_as_listed(db: Db) {
 #[corlith_db::test]
 async fn a_folder_works_and_nothing_outside_it_is_read(db: Db) {
     let folder = tempfile::tempdir().expect("folder");
-    let outside = tempfile::tempdir().expect("folder");
     let address = folder.path().to_str().expect("text").to_owned();
     let site = site_with(db, move |builder, _| {
         builder.settings(move |settings| settings.plugins.catalogue.address = address)
@@ -773,6 +772,7 @@ async fn a_folder_works_and_nothing_outside_it_is_read(db: Db) {
     let listed = files.join("fair-1.0.0.tar.gz");
     #[cfg(unix)]
     {
+        let outside = tempfile::tempdir().expect("folder");
         let secret = outside.path().join("secret");
         std::fs::write(&secret, &package).expect("writes");
         std::os::unix::fs::symlink(&secret, &listed).expect("links");

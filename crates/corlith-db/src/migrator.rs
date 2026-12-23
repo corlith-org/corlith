@@ -22,13 +22,12 @@ use std::time::Duration;
 
 use corlith_core::{Error, Result};
 use sea_query::{Expr, ExprTrait, Func, Order, Query};
-use sqlx::Connection;
 
 use crate::backend::{Backend, Dialect};
 use crate::db::Kind;
 use crate::error::register_unique;
 use crate::exec::Conn;
-use crate::progress::Progress;
+use crate::progress::{MySqlConn, Progress};
 use crate::schema::{self, Column, Migration, Plan, Planned, Step, Table, Type};
 use crate::timestamp::Timestamp;
 use crate::{Db, DbResultExt};
@@ -112,27 +111,28 @@ impl Db {
                 tx.commit().await?;
                 Ok(applied)
             }
-            Kind::MySql { pool, .. } => {
-                // Detached from the pool: if this future is dropped half way, the connection
-                // closes, which releases the lock, instead of going back to the pool holding it.
-                let mut conn = pool.acquire().await.storage()?.detach();
-                let (locked,): (Option<i64>,) = sqlx::query_as(MYSQL_LOCK)
-                    .bind(LOCK_WAIT.as_secs())
-                    .fetch_one(&mut conn)
-                    .await
-                    .storage()?;
+            Kind::MySql { places, .. } => {
+                // If this future is dropped half way, the connection closes, which releases the
+                // lock, instead of going back to the pool holding it.
+                let mut conn = MySqlConn::dedicated(places).await?;
+                let (locked,): (Option<i64>,) = conn
+                    .run(|conn| {
+                        Box::pin(
+                            sqlx::query_as(MYSQL_LOCK)
+                                .bind(LOCK_WAIT.as_secs())
+                                .fetch_one(conn),
+                        )
+                    })
+                    .await?;
                 if locked != Some(1) {
                     return Err(Error::storage("timed out waiting for the migration lock"));
                 }
-                let outcome = run(
-                    &mut Conn::MySql(&mut conn, &mut Progress::default()),
-                    backend,
-                    &plan,
-                )
-                .await;
+                let outcome = run(&mut Conn::MySql(&mut conn), backend, &plan).await;
                 // Closing the session also releases the lock; releasing first is explicit.
-                let _ = sqlx::query(MYSQL_UNLOCK).execute(&mut conn).await;
-                let _ = conn.close().await;
+                let _ = conn
+                    .run(|conn| Box::pin(sqlx::query(MYSQL_UNLOCK).execute(conn)))
+                    .await;
+                conn.close().await;
                 outcome
             }
             Kind::Scoped(_) => Err(Error::internal(

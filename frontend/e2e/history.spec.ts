@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from "@playwright/test";
 import { recording, test, type Recording } from "./line";
-import { ADMIN_PASSWORD, expect, login, logout, openDrawn, submit, unique } from "./support";
+import { ADMIN_PASSWORD, ADMIN_USER, expect, login, logout, openDrawn, submit, unique } from "./support";
 
 /**
  * What Back shows after a sign-out, of the pages the browser itself keeps (fifty-eighth review
@@ -44,6 +44,13 @@ async function watched(context: BrowserContext, { throwsOut }: Pick<Browser, "th
     window.addEventListener("pageshow", (event) => {
       state.restored = event.persisted;
       state.drawn = 0;
+      try {
+        // Where the documents that follow do not wipe it out: one that came back whole is soon gone.
+        const before = JSON.parse(sessionStorage.getItem("test.shown") ?? "[]") as unknown[];
+        sessionStorage.setItem("test.shown", JSON.stringify([...before, { path: location.pathname, whole: event.persisted }]));
+      } catch {
+        // The tests where storage is refused do not ask.
+      }
     });
     // Looked at just before each frame is drawn. Both shells have the button only for an account.
     const look = () => {
@@ -86,6 +93,14 @@ async function shown(page: Page): Promise<Shown | null> {
   return look.catch(() => null);
 }
 
+/** How often the document at `path` came whole out of the back/forward cache in this tab. */
+async function cameBackWhole(page: Page, path: string): Promise<number> {
+  const shown = await page.evaluate(() => JSON.parse(sessionStorage.getItem("test.shown") ?? "[]") as { path: string; whole: boolean }[]);
+  // Otherwise nothing is recorded, and nothing would be noticed.
+  expect(shown.length).toBeGreaterThan(1);
+  return shown.filter((document) => document.path === path && document.whole).length;
+}
+
 /** The page that was kept whole is there, and nothing of it is seen but the notice. */
 async function expectHeldBack(page: Page): Promise<void> {
   await expect.poll(() => shown(page)).toMatchObject({ drawn: 0, restored: true, notice: true });
@@ -95,7 +110,7 @@ async function expectHeldBack(page: Page): Promise<void> {
 async function siteAfterPeople(page: Page, frames?: Recording): Promise<void> {
   await page.goto(PEOPLE);
   await page.getByLabel("Username or email").fill("typed, not sent");
-  await frames?.mark();
+  await frames?.presented();
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Log out" })).toBeVisible();
 }
@@ -110,6 +125,9 @@ async function back(page: Page): Promise<void> {
 /** What is in the field of the People page. */
 const typed = (page: Page) => page.evaluate(() => document.querySelector<HTMLInputElement>("main input")?.value);
 
+/** The frames that the picture of a page kept whole may last: it is there for some 20 ms. */
+const LAST_PICTURE = 3;
+
 /**
  * No frame that was presented since showed the page that was left. A browser that keeps it and
  * does not throw it out may show it as it was last drawn until it draws it anew, hidden: this is
@@ -120,7 +138,7 @@ async function expectNeverPresented(frames: Recording, { throwsOut }: Browser): 
   await expect.poll(async () => (await frames.marked()).at(-1)).toBe(false);
   const marked = await frames.marked();
   const inOrder = marked.map((seen) => (seen ? "page" : "-")).join(" ");
-  expect(inOrder).toMatch(throwsOut ? /^-( -)*$/ : /^(- )*(page )*-( -)*$/);
+  expect(inOrder).toMatch(throwsOut ? /^-( -)*$/ : new RegExp(`^(- )*(page ){0,${String(LAST_PICTURE)}}-( -)*$`));
 }
 
 for (const browser of BROWSERS) {
@@ -132,7 +150,7 @@ for (const browser of BROWSERS) {
       test(`Back draws nothing of it over a slow line after a sign-out in ${where}`, async ({ page, context, line }) => {
         await login(page);
         const tab = await watched(context, browser);
-        const frames = await recording(tab);
+        const frames = await recording(tab, PEOPLE);
         await siteAfterPeople(tab, frames);
         await logout(where === "the same tab" ? tab : page);
         line.state = "slow";
@@ -144,6 +162,7 @@ for (const browser of BROWSERS) {
         await expect(tab.getByLabel("Password", { exact: true })).toBeVisible({ timeout: 30_000 });
         await expect.poll(() => shown(tab)).toMatchObject({ drawn: 0, notice: false, restored: false });
         await expect(tab.getByRole("button", { name: "Log out" })).toHaveCount(0);
+        expect(await cameBackWhole(tab, PEOPLE)).toBe(kept ? 1 : 0);
         await expectNeverPresented(frames, browser);
       });
 
@@ -154,7 +173,7 @@ for (const browser of BROWSERS) {
       }) => {
         await login(page);
         const tab = await watched(context, browser);
-        const frames = await recording(tab);
+        const frames = await recording(tab, PEOPLE);
         await siteAfterPeople(tab, frames);
         await logout(where === "the same tab" ? tab : page);
         line.state = "down";
@@ -180,10 +199,10 @@ for (const browser of BROWSERS) {
     test("Back shows no picture of a page that was on the screen during the sign-out and left after it", async ({ page, context, line }) => {
       await login(page);
       const tab = await watched(context, browser);
-      const frames = await recording(tab);
+      const frames = await recording(tab, PEOPLE);
       await tab.goto(PEOPLE);
       await expect(tab.getByLabel("Username or email")).toBeVisible();
-      await frames.mark();
+      await frames.presented();
       await logout(page);
       await tab.goto("/");
       await expect(tab.getByRole("link", { name: "Log in" })).toBeVisible();
@@ -195,6 +214,38 @@ for (const browser of BROWSERS) {
       }
       await expect(tab.getByLabel("Password", { exact: true })).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => shown(tab)).toMatchObject({ drawn: 0, notice: false, restored: false });
+      expect(await cameBackWhole(tab, PEOPLE)).toBe(kept ? 1 : 0);
+      await expectNeverPresented(frames, browser);
+    });
+
+    test("Forward shows no picture of a page left after the sign-out for one kept whole (sixty-third review BD1)", async ({
+      page,
+      context,
+      line,
+    }) => {
+      const tab = await watched(context, browser);
+      const frames = await recording(tab, PEOPLE);
+      // A visitor's page, which the browser may keep.
+      await openDrawn(tab, "/");
+      await login(page);
+      await tab.goto(PEOPLE);
+      await expect(tab.getByLabel("Username or email")).toBeVisible();
+      await frames.presented();
+      await logout(page);
+      await back(tab);
+      // Out of the back/forward cache where the browser keeps pages whole.
+      await expect.poll(() => shown(tab)).toMatchObject({ restored: browser.keepsWhole });
+      await expect(tab.getByRole("link", { name: "Log in" })).toBeVisible();
+      // Whoever goes on at once is quicker than the message: that is the limit.
+      await tab.waitForTimeout(500);
+      line.state = "slow";
+      frames.restart();
+      await tab.evaluate(() => {
+        window.history.forward();
+      });
+      await expect(tab.getByLabel("Password", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => shown(tab)).toMatchObject({ drawn: 0, notice: false, restored: false });
+      expect(await cameBackWhole(tab, PEOPLE)).toBe(kept ? 1 : 0);
       await expectNeverPresented(frames, browser);
     });
 
@@ -209,7 +260,7 @@ for (const browser of BROWSERS) {
       await page.getByLabel("Password", { exact: false }).fill(password);
       await submit(page, () => page.getByRole("button", { name: "Save" }).click());
       const tab = await watched(context, browser);
-      const frames = await recording(tab);
+      const frames = await recording(tab, PEOPLE, next);
       await siteAfterPeople(tab, frames);
       await logout(page);
       await login(page, next, password);
@@ -218,22 +269,24 @@ for (const browser of BROWSERS) {
       await expect(tab.getByRole("banner")).toContainText(`Signed in as ${next}`);
       await expect.poll(() => shown(tab)).toMatchObject({ restored: false, notice: false });
       expect(await typed(tab)).toBe("");
+      expect(await cameBackWhole(tab, PEOPLE)).toBe(kept ? 1 : 0);
       await expectNeverPresented(frames, browser);
     });
 
     test("a page of the site is loaded anew for the visitor after a sign-out", async ({ page, context }) => {
       await login(page);
       const tab = await watched(context, browser);
-      const frames = await recording(tab);
+      const frames = await recording(tab, "/");
       await openDrawn(tab, "/");
       await expect(tab.getByRole("button", { name: "Log out" })).toBeVisible();
-      await frames.mark();
+      await frames.presented();
       await tab.goto(PEOPLE);
       await logout(page);
       frames.restart();
       await back(tab);
       await expect(tab.getByRole("link", { name: "Log in" })).toBeVisible();
       await expect.poll(() => shown(tab)).toMatchObject({ restored: false, notice: false, drawn: 0 });
+      expect(await cameBackWhole(tab, "/")).toBe(kept ? 1 : 0);
       await expectNeverPresented(frames, browser);
     });
   });
@@ -246,7 +299,7 @@ test.describe("while the account is signed in", () => {
     test(`${name} is there at once, with what was typed`, async ({ page, context, line }) => {
       await login(page);
       const tab = await watched(context, { throwsOut });
-      const frames = await recording(tab);
+      const frames = await recording(tab, PEOPLE);
       await siteAfterPeople(tab, frames);
       // Nothing is asked of the server.
       line.state = "down";
@@ -255,10 +308,78 @@ test.describe("while the account is signed in", () => {
       await expect.poll(() => shown(tab)).toMatchObject({ restored: true, notice: false });
       expect(await typed(tab)).toBe("typed, not sent");
       await expect.poll(async () => (await shown(tab))?.drawn).toBeGreaterThan(0);
-      // So the recording does see a page that comes back.
+      // So the record and the recording do see a page that comes back.
+      expect(await cameBackWhole(tab, PEOPLE)).toBe(1);
       await expect.poll(async () => (await frames.marked()).includes(true)).toBe(true);
     });
   }
+
+  test("a page held back is asked for once more, not the sign-in page, when somebody signs in meanwhile (sixty-third review BD4)", async ({
+    page,
+    context,
+    line,
+  }) => {
+    await login(page);
+    const tab = await watched(context, { throwsOut: false });
+    await siteAfterPeople(tab);
+    await logout(page);
+    // Starts the session that the form is sent with.
+    await page.goto("/login");
+    const token = (await context.cookies()).find(({ name }) => name === "XSRF-TOKEN");
+    line.asked.length = 0;
+    line.state = "slow";
+    await back(tab);
+    // The answer that sends the tab to the sign-in page is under way while somebody signs in.
+    await expect.poll(() => line.asked, { timeout: 10_000, intervals: [50] }).toContain("GET /login");
+    line.state = "fast";
+    // Not from the form: the browser's cache lets it wait for the other request to that address.
+    const signedIn = await page.request.post("/login", {
+      data: { identifier: ADMIN_USER, password: ADMIN_PASSWORD },
+      headers: { "X-XSRF-TOKEN": decodeURIComponent(token?.value ?? "") },
+      maxRedirects: 0,
+    });
+    expect(signedIn.status()).toBe(302);
+    // The first page of the new session has the order that tells the other tabs.
+    await openDrawn(page, "/admin");
+    await expect(tab.getByRole("button", { name: "Log out" })).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => shown(tab)).toMatchObject({ notice: false });
+    expect(new URL(tab.url()).pathname).toBe(PEOPLE);
+    // It is the same account's, and that answer did not take its place.
+    expect(await typed(tab)).toBe("typed, not sent");
+  });
+
+  test("a request under way in another tab does not end a sign-in (sixty-third review BD3)", async ({ page, context, line }) => {
+    await login(page);
+    const tab = await watched(context, { throwsOut: false });
+    await openDrawn(tab, "/");
+    await expect(tab.getByRole("button", { name: "Log out" })).toBeVisible();
+    await tab.goto(PEOPLE);
+    await logout(page);
+    await page.goto("/login");
+    const token = (await context.cookies()).find(({ name }) => name === "XSRF-TOKEN");
+    line.asked.length = 0;
+    line.state = "slow";
+    await back(tab);
+    const asked = () => line.asked.filter((request) => request === "GET /").length;
+    await expect.poll(asked, { intervals: [50] }).toBe(1);
+    // Not from the form: a click in a tab behind another one can wait for a second, and the order
+    // is what matters. The tab's next request leaves after the server has signed the person in, and
+    // before the browser knows.
+    const signingIn = page.request.post("/login", {
+      data: { identifier: ADMIN_USER, password: ADMIN_PASSWORD },
+      headers: { "X-XSRF-TOKEN": decodeURIComponent(token?.value ?? "") },
+      maxRedirects: 0,
+    });
+    await expect.poll(asked, { intervals: [50] }).toBe(2);
+    expect(line.asked).toEqual(["GET /", "POST /login", "GET /"]);
+    expect((await signingIn).status()).toBe(302);
+    await expect(tab.getByRole("link", { name: "Log in" })).toBeVisible({ timeout: 15_000 });
+    line.state = "fast";
+    // Still signed in: the page asked for, not the sign-in page.
+    await openDrawn(page, PEOPLE);
+    await expect(page).toHaveURL(new RegExp(`${PEOPLE}$`));
+    await expect(page.getByRole("button", { name: "Log out" })).toBeVisible();
+  });
 
   test("the same account signed in again finds what it typed, where the page was kept", async ({ page, context }) => {
     await login(page);

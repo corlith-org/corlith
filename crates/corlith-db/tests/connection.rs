@@ -522,12 +522,9 @@ async fn a_bound_on_lock_waits_ends_with_its_transaction() {
 
 /// Twenty-eighth review, missing test 6: a bounded transaction whose task is aborted while its
 /// statement waits for a row lock another connection holds (cancelled mid-statement) leaves no
-/// bound for the next use of the pool. On MySQL and MariaDB the session it was set in is closed
-/// and another takes its place (sixty-first review BB1; that the pool's reset ends the bound of a
-/// session it does hand out again is shown by `a_bound_on_lock_waits_ends_with_its_transaction`).
-/// On PostgreSQL it is the same server session, checked, and the abandoned transaction's rollback
-/// undoes `SET LOCAL` and a plain `SET` alike, so there the test shows the outcome, not which of
-/// the two the code uses.
+/// bound for the next use of the pool. It is the same server session, checked. On PostgreSQL the
+/// abandoned transaction's rollback undoes `SET LOCAL` and a plain `SET` alike, so there the test
+/// shows the outcome, not which of the two the code uses.
 #[tokio::test]
 async fn a_bounded_transaction_cancelled_mid_statement_leaves_no_bound() {
     let url = corlith_db::testing::test_database_url().expect("a test database URL");
@@ -591,9 +588,10 @@ async fn a_bounded_transaction_cancelled_mid_statement_leaves_no_bound() {
     waiting.abort();
     assert!(waiting.await.is_err_and(|error| error.is_cancelled()));
     holder.rollback().await.expect("let go");
-    // On PostgreSQL the pool's one connection is handed out again — the same server session, not a
-    // new one (thirtieth review: so what is checked below is the rollback of the abandoned
-    // transaction). On MySQL and MariaDB it must not be.
+    // The pool's one connection is handed out again — the same server session, not a new one
+    // (thirtieth review: so what is checked below is the end of the abandoned transaction and, on
+    // MySQL and MariaDB, the pool's reset). There the statement ran to its end first, in a task of
+    // its own (sixty-fourth review BE1).
     let (after,): (i64,) = tokio::time::timeout(
         Duration::from_secs(20),
         db.fetch_one(&session_id(db.dialect())),
@@ -601,11 +599,7 @@ async fn a_bounded_transaction_cancelled_mid_statement_leaves_no_bound() {
     .await
     .expect("the pool's connection came back")
     .expect("id");
-    assert_eq!(
-        after == bounded_on,
-        db.dialect() == Dialect::Postgres,
-        "the cancelled session was {bounded_on}, the next is {after}"
-    );
+    assert_eq!(after, bounded_on, "another session than the cancelled one");
     let next = tokio::time::timeout(Duration::from_secs(20), lock_wait_setting(&db))
         .await
         .expect("the pool's connection came back");
@@ -823,8 +817,8 @@ async fn a_scope_cut_off_in_a_transaction_within_leaves_nothing(db: Db) {
 }
 
 async fn cut_off_in_a_scope(db: Db, within: bool) {
-    if db.dialect() == Dialect::MySql {
-        return; // No limit for writes there.
+    if db.backend() == corlith_db::Backend::MySql {
+        return; // No limit for writes there; MariaDB has one.
     }
     db.migrate(&[NOTES]).await.expect("migrates");
     let deadline = Instant::now() + Duration::from_millis(700);
@@ -864,6 +858,36 @@ async fn cut_off_in_a_scope(db: Db, within: bool) {
         committed.expect_err("nor is it committed");
     });
     work.await;
+    let (left,): (i64,) = db
+        .fetch_one(
+            &Query::select()
+                .expr(Expr::col("id").count())
+                .from("notes")
+                .to_owned(),
+        )
+        .await
+        .expect("counts");
+    assert_eq!(left, 0, "something of it was kept");
+}
+
+/// The same for a transaction begun on a scope's handle: a savepoint in it. Whoever began it may
+/// have heeded the failure; the scope around it is given up all the same.
+#[corlith_db::test]
+async fn a_scope_is_given_up_with_a_transaction_in_it_that_was_cut_off(db: Db) {
+    db.migrate(&[NOTES]).await.expect("migrates");
+    let scope = corlith_db::Scope::begin(&db).await.expect("scope");
+    scope.db().execute(&insert(1)).await.expect("inserted");
+    // Its time is over as it begins: any statement that fails counts as cut off.
+    let over = Instant::now();
+    corlith_core::deadline::within(over, async {
+        let mut tx = scope.db().begin().await.expect("savepoint");
+        tx.execute(&insert(1)).await.expect_err("there is one");
+        tx.rollback().await.expect_err("the scope is given up");
+    })
+    .await;
+    let after = scope.db().execute(&insert(2)).await;
+    after.expect_err("nothing runs in it any more");
+    scope.commit().await.expect_err("nor is it committed");
     let (left,): (i64,) = db
         .fetch_one(
             &Query::select()

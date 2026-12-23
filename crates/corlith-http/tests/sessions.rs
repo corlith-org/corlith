@@ -44,6 +44,63 @@ async fn rows(db: &Db) -> i64 {
     count
 }
 
+/// Whether there is a row for session `id`, ended or not.
+async fn stored(db: &Db, id: &Id) -> bool {
+    let key = session::stored_id(id).to_string();
+    db.fetch_optional::<(String,)>(
+        &Query::select()
+            .column("id")
+            .from(table(db))
+            .and_where(corlith_db::sea_query::ExprTrait::eq(Expr::col("id"), key))
+            .to_owned(),
+    )
+    .await
+    .expect("looks")
+    .is_some()
+}
+
+/// Sixty-third review BD3: a request that left the browser before the answer to a sign-in came
+/// names the session from before it. Whatever it asks for, its answer says nothing about the
+/// cookies the sign-in has given: the browser stays signed in, and its forms are accepted.
+#[corlith_db::test]
+async fn a_request_that_a_sign_in_overtook_leaves_the_new_session_alone(db: Db) {
+    let store = session::store_for(&db).await.expect("store");
+    let (router, _) = app_with_store(Options::default(), store.clone());
+    let mut browser = TestClient::new(router);
+    browser.get("/items/new").await;
+    let under_way = browser.clone();
+    browser.post_form("/login", &[]).await;
+    let session = browser.cookie(SESSION_COOKIE).expect("session").to_owned();
+    // A page without forms, one that starts a session for its form, one that asks who it is.
+    for path in ["/plain", "/items/new", "/me", "/missing"] {
+        let answer = under_way.clone().get(path).await;
+        assert_eq!(
+            answer.header_all("set-cookie"),
+            Vec::<&str>::new(),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        under_way.clone().get("/me").await.json(),
+        json!({ "user": null }),
+        "the session from before names nobody"
+    );
+    // The sign-in sent twice: the second one has no token any more, and its refusal starts nothing.
+    let twice = under_way.clone().post_form("/login", &[]).await;
+    assert_eq!(twice.status, StatusCode::FORBIDDEN);
+    assert_eq!(twice.header_all("set-cookie"), Vec::<&str>::new());
+    assert_eq!(browser.cookie(SESSION_COOKIE), Some(session.as_str()));
+    assert!(browser.get("/me").await.json()["user"].is_string());
+    assert_eq!(browser.post_form("/echo", &[]).await.status, StatusCode::OK);
+
+    // Signed out of, a session is dropped by whoever still names it, as before.
+    let mut left_over = browser.clone();
+    browser.post_form("/logout", &[]).await;
+    left_over.get("/plain").await;
+    assert_eq!(left_over.cookie(SESSION_COOKIE), None);
+    assert_eq!(left_over.cookie(XSRF_COOKIE), None);
+}
+
 #[corlith_db::test]
 async fn sessions_persist_in_the_database(db: Db) {
     let store = session::store_for(&db).await.expect("store");
@@ -72,11 +129,13 @@ async fn sessions_persist_in_the_database(db: Db) {
     let user = client.get("/me").await.json()["user"].clone();
     assert!(user.is_string());
     assert_ne!(client.cookie(SESSION_COOKIE), Some(anonymous.as_str()));
-    assert_eq!(
-        rows(&db).await,
-        1,
+    let before: Id = anonymous.parse().expect("a session id");
+    assert!(
+        !stored(&db, &before).await,
         "the pre-login session was deleted when the id cycled"
     );
+    // What is left of it says that it was replaced (sixty-third review BD3).
+    assert_eq!(rows(&db).await, 2);
 
     // A second app over the same database sees the same session.
     let (router, _) = app_with_store(Options::default(), store.clone());
@@ -94,10 +153,11 @@ async fn sessions_persist_in_the_database(db: Db) {
         expiry_date: OffsetDateTime::now_utc() - TimeDuration::minutes(5),
     };
     store.create(&mut expired).await.expect("creates");
-    assert_eq!(rows(&db).await, 2);
+    assert_eq!(rows(&db).await, 3);
     assert!(store.load(&expired.id).await.expect("loads").is_none());
     store.delete_expired().await.expect("sweeps");
-    assert_eq!(rows(&db).await, 1);
+    assert_eq!(rows(&db).await, 2);
+    assert!(!stored(&db, &expired.id).await, "swept");
     store
         .delete(&expired.id)
         .await
@@ -129,8 +189,9 @@ async fn a_new_session_leaves_one_with_its_id_alone(db: Db) {
 }
 
 /// Sixty-first review BB1: a visitor who goes away while the session is read, made or written
-/// costs nobody a wait. On MySQL and MariaDB the connection is closed, which only the database
-/// layer can know to do: a statement on the raw pool would leave it to be asked.
+/// costs nobody a wait. On MySQL and MariaDB the statement runs to its end in a task of its own,
+/// which only the database layer does: on the raw pool the cut would reach the driver, and the
+/// connection would be asked, for up to five seconds, and closed (sixty-fourth review BE1).
 #[tokio::test]
 async fn a_session_statement_cut_off_gives_its_place_back_at_once() {
     let url = corlith_db::testing::test_database_url().expect("a test database URL");
@@ -157,6 +218,8 @@ async fn a_session_statement_cut_off_gives_its_place_back_at_once() {
         expiry_date: OffsetDateTime::now_utc() + TimeDuration::minutes(5),
     };
     store.create(&mut record).await.expect("creates");
+    // Cuts that left the connection in place: all but those while the pool hands it out.
+    let mut kept = 0;
     for what in ["load", "save", "create", "delete", "delete_expired"] {
         for waits in 0.. {
             assert!(waits < 100, "{what} never ends");
@@ -192,17 +255,20 @@ async fn a_session_statement_cut_off_gives_its_place_back_at_once() {
             let after = tokio::time::timeout(Duration::from_secs(4), connection())
                 .await
                 .unwrap_or_else(|_| panic!("{what}, cut off at wait {waits}: its place is held"));
+            kept += usize::from(done.is_none() && before == after);
             assert_eq!(
-                before == after,
-                done.is_some() || !mysql,
+                db.closed_connections(),
+                0,
                 "{what}, cut off at wait {waits}: {before}, then {after}"
             );
             if let Some(outcome) = done {
+                assert_eq!(before, after, "{what}: another connection");
                 outcome.unwrap_or_else(|error| panic!("{what}: {error}"));
                 break;
             }
         }
     }
+    assert!(kept > 0 || !mysql, "every cut cost a connection");
     let loaded = store.load(&record.id).await.expect("loads").expect("there");
     assert_eq!(loaded.data, record.data);
     database.drop_database().await.expect("dropped");

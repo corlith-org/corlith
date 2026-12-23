@@ -15,7 +15,7 @@ use sqlx::{Connection, Executor, Transaction};
 use crate::DbResultExt;
 use crate::backend::{self, Backend, Dialect, MySqlFlavor, Scheme};
 use crate::exec::{Conn, trusted};
-use crate::progress::{MySqlConn, Progress};
+use crate::progress::{MySqlConn, MySqlPlaces, Progress};
 use crate::scope::{Nested, Shared};
 
 /// How long a SQLite connection waits for the write lock before failing with `SQLITE_BUSY`.
@@ -50,7 +50,7 @@ pub struct Db {
 pub(crate) enum Kind {
     Postgres(PgPool),
     MySql {
-        pool: MySqlPool,
+        places: MySqlPlaces,
         flavor: MySqlFlavor,
     },
     Sqlite(SqlitePool),
@@ -60,7 +60,7 @@ pub(crate) enum Kind {
 
 /// The underlying sqlx pool, for third-party libraries built on sqlx (creating the session
 /// table). Application code never runs SQL through it: statements go through [`Db`], which on
-/// MySQL and MariaDB alone knows when one was cut off.
+/// MySQL and MariaDB alone lets one run to its end when its caller goes away.
 #[derive(Debug, Clone, Copy)]
 pub enum SqlxPool<'a> {
     Postgres(&'a PgPool),
@@ -129,17 +129,30 @@ const MYSQL_LOCK_WAIT_DEFAULT: &str = "SET SESSION innodb_lock_wait_timeout = DE
 /// it does nothing. PostgreSQL and SQLite are rolled back by their drivers.
 const MYSQL_END_TRANSACTION: &str = "ROLLBACK";
 
-/// How long a MySQL/MariaDB connection given back to the pool may take to answer (and to roll back
-/// a transaction that was dropped) before it is closed and its place in the pool freed.
+/// How long a MySQL/MariaDB connection given back to the pool may take to answer before it is
+/// closed and its place in the pool freed. Also how long a pool that is being closed waits for a
+/// statement whose caller has gone.
 ///
-/// This is the second line. A connection on which a statement of this crate was cut off is closed
-/// at once, without being asked ([`MySqlConn`]). What is left for this limit is a statement cut
-/// off on the raw pool ([`Db::sqlx_pool`]), which nothing here sees, and a server that stopped
-/// answering: sqlx (0.9.1) sets no limit of its own, so the place would be lost until the server
+/// This is the second line. A statement of this crate runs to its end before its connection is
+/// given back, and one that does not has its connection closed without being asked
+/// ([`MySqlConn`]). What is left for this limit is a statement cut off on the raw pool
+/// ([`Db::sqlx_pool`]), which nothing here sees, and a server that stopped answering: sqlx (0.9.1)
+/// sets no limit of its own, so the place would be lost until the server
 /// closes the connection (`wait_timeout`, eight hours by default). It is not a proof: after a cut
 /// in the middle of a row the driver takes content for protocol, and the check relies on that
 /// failing (sixty-first review BB2).
 pub(crate) const MYSQL_RETURN_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long a MySQL/MariaDB statement whose caller has gone may go on before its connection is
+/// closed and its place in the pool freed ([`MySqlConn`]), given how long the server lets a
+/// statement wait for a row lock (`lock_wait`): ten seconds more than that, so that the wait ends
+/// first and the place is counted for as long as the server has the session; a minute at least, ten
+/// at most.
+pub(crate) fn given_up_limit(lock_wait: Duration) -> Duration {
+    lock_wait
+        .saturating_add(Duration::from_secs(10))
+        .clamp(Duration::from_secs(60), Duration::from_secs(600))
+}
 
 /// Run once on every new MySQL/MariaDB connection. sqlx's own connect-time `SET` already
 /// covers `NAMES utf8mb4 COLLATE utf8mb4_bin` and `time_zone='+00:00'` (set explicitly in
@@ -306,12 +319,15 @@ impl Db {
             .connect_with(mysql_options(options))
             .await
             .storage()?;
-        let (version,): (String,) = sqlx::query_as("SELECT VERSION()")
-            .fetch_one(&pool)
-            .await
-            .storage()?;
+        let (version, lock_wait): (String, i64) =
+            sqlx::query_as("SELECT VERSION(), CAST(@@GLOBAL.innodb_lock_wait_timeout AS SIGNED)")
+                .fetch_one(&pool)
+                .await
+                .storage()?;
         let flavor = backend::mysql_flavor(&version)?;
-        Ok(Self::new(Kind::MySql { pool, flavor }))
+        let limit = given_up_limit(Duration::from_secs(lock_wait.unsigned_abs()));
+        let places = MySqlPlaces::new(pool, limit);
+        Ok(Self::new(Kind::MySql { places, flavor }))
     }
 
     pub(crate) async fn connect_sqlite(
@@ -370,7 +386,7 @@ impl Db {
     pub(crate) fn pool(&self) -> Option<SqlxPool<'_>> {
         match &self.kind {
             Kind::Postgres(pool) => Some(SqlxPool::Postgres(pool)),
-            Kind::MySql { pool, .. } => Some(SqlxPool::MySql(pool)),
+            Kind::MySql { places, .. } => Some(SqlxPool::MySql(&places.pool)),
             Kind::Sqlite(pool) => Some(SqlxPool::Sqlite(pool)),
             Kind::Scoped(_) => None,
         }
@@ -417,8 +433,8 @@ impl Db {
                 pool.begin().await.storage()?,
                 Progress::default(),
             )),
-            Kind::MySql { pool, flavor } => TxInner::Base(BaseTx::MySql {
-                tx: MySqlConn::begin(pool).await?,
+            Kind::MySql { places, flavor } => TxInner::Base(BaseTx::MySql {
+                tx: MySqlConn::begin(places).await?,
                 flavor: *flavor,
             }),
             Kind::Sqlite(pool) => TxInner::Base(BaseTx::Sqlite(
@@ -496,12 +512,22 @@ impl Db {
         retry_transient(!self.is_scoped(), transaction).await
     }
 
+    /// How many connections of this pool were closed because a statement on them did not run to
+    /// its end: it went on for too long after its caller had gone, or the connection failed under
+    /// it. Always 0 on PostgreSQL and SQLite, whose drivers see to it, and on a scoped handle.
+    pub fn closed_connections(&self) -> u64 {
+        match &self.kind {
+            Kind::MySql { places, .. } => places.closed(),
+            Kind::Postgres(_) | Kind::Sqlite(_) | Kind::Scoped(_) => 0,
+        }
+    }
+
     /// Close every connection, waiting for checked-out ones to come back. Does nothing on
     /// a scoped handle.
     pub async fn close(&self) {
         match &self.kind {
             Kind::Postgres(pool) => pool.close().await,
-            Kind::MySql { pool, .. } => pool.close().await,
+            Kind::MySql { places, .. } => places.pool.close().await,
             Kind::Sqlite(pool) => pool.close().await,
             Kind::Scoped(_) => {}
         }
@@ -543,10 +569,9 @@ impl BaseTx {
     /// Fails once a statement in this transaction did not run to its end: nothing more runs in it.
     fn check(&self) -> Result<()> {
         match self {
-            Self::Postgres(_, progress) | Self::Sqlite(_, progress) => progress,
-            Self::MySql { tx, .. } => tx.progress(),
+            Self::Postgres(_, progress) | Self::Sqlite(_, progress) => progress.check(),
+            Self::MySql { tx, .. } => tx.check(),
         }
-        .check()
     }
 
     /// Commit; a transaction with a statement that did not run to its end is dropped instead,
@@ -576,6 +601,9 @@ impl BaseTx {
     /// Bound every later lock wait of this transaction by `limit`, or (`None`) set it back to
     /// the server's default (see [`Tx::bound_lock_waits`]).
     pub(crate) async fn bound(&mut self, limit: Option<Duration>) -> Result<()> {
+        if let (Self::MySql { tx, .. }, Some(limit)) = (&mut *self, limit) {
+            tx.may_wait(limit);
+        }
         let sql = match (&*self, limit) {
             // Transaction-local: it ends with the transaction.
             (Self::Postgres(..), Some(limit)) => {
@@ -597,10 +625,7 @@ impl BaseTx {
     pub(crate) fn conn(&mut self) -> Result<Conn<'_>> {
         Ok(match self {
             Self::Postgres(tx, progress) => Conn::Postgres(tx, progress),
-            Self::MySql { tx, .. } => {
-                let (conn, progress) = tx.parts()?;
-                Conn::MySql(conn, progress)
-            }
+            Self::MySql { tx, .. } => Conn::MySql(tx),
             Self::Sqlite(tx, progress) => Conn::Sqlite(tx, progress),
         })
     }
@@ -799,5 +824,13 @@ mod tests {
     #[test]
     fn only_sqlite_busy_and_locked_are_busy() {
         assert!(!is_busy(&sqlx::Error::RowNotFound));
+    }
+
+    /// Longer than a lock wait, so that this ends first, but never without an end.
+    #[test]
+    fn a_statement_given_up_may_outlast_a_lock_wait() {
+        let limits = [1, 50, 120, 1_073_741_824, u64::MAX]
+            .map(|wait| given_up_limit(Duration::from_secs(wait)));
+        assert_eq!(limits, [60, 60, 130, 600, 600].map(Duration::from_secs));
     }
 }

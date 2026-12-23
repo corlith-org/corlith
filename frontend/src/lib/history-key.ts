@@ -26,12 +26,13 @@
  * from either is not drawn before it is known that nobody signed out since (fifty-eighth review
  * AY1). A private page goes into the back/forward cache with its channel open: Chromium throws a
  * page out when a message for it comes, so after a sign-out there is none to come back (sixtieth
- * review BA1). Elsewhere the mark tells, against the one its own document last acted on, which
- * froze with it: so it is hidden when it is left, and is there again at once, as it was, or asked
- * of the server. That cannot take back the last picture drawn before it was left, which a browser
- * may show for a frame. For a document loaded by Back or Forward its entry in the history tells
- * it: drawn if the tab's key opens that and it is of the same account, else loaded again from the
- * server.
+ * review BA1). One that was on the screen then gets its message from the document that follows it
+ * in the tab (`readyExit`). Elsewhere the mark tells, against the one its own document last acted
+ * on, which froze with it: so it is hidden when it is left, and is there again at once, as it was,
+ * or asked of the server. That cannot take back the last picture drawn before it was left, which a
+ * browser may show for a frame. For a document loaded by Back or Forward its entry in the history
+ * tells it: drawn if the tab's key opens that and it is of the same account, else loaded again from
+ * the server.
  *
  * A page held back keeps what was typed there only for the account it was made for. For anybody
  * else, nobody included, the document is loaded again (sixtieth review BA2): the frame around the
@@ -44,8 +45,11 @@ import { hold, isHeld, release, wait } from "./held-page";
 /** The channel's name, and that of the mark in either storage. */
 export const HISTORY_MARK = "corlith.history";
 
-/** Where a page that was told before it was left says by which channel it can be thrown out. */
+/** Where a page that was told while it was on the screen says by which channel it can be thrown out. */
 const LEFT = `${HISTORY_MARK}.left`;
+
+/** When the page that was left is sent its message once more, in milliseconds. */
+export const ONCE_MORE = 100;
 
 /** How far one mark may be from the one before. */
 const MARK_STEP = 100;
@@ -57,8 +61,8 @@ let exit: BroadcastChannel | null = null;
 let acted = "";
 /** Stale: told since the server made the page on the screen. */
 let told = false;
-/** The visits that have begun and not ended. */
-const underway = new Set<string>();
+/** The visits that have begun and not ended, and whether each asks for a whole page. */
+const underway = new Map<string, boolean>();
 /** Those of them whose answer may hold what was shown before this tab was told. */
 const late = new Set<string>();
 /** The page that came last with a visit's answer, until that visit reports that it is shown. */
@@ -69,6 +73,10 @@ let secret = false;
 let owner: unknown;
 /** Whom the page that is held back was made for. */
 let holder: unknown;
+/** Its address: an answer that did not count may have taken the tab to another one. */
+let address = "";
+/** It is still hidden, and the server is being asked for it. */
+let asked = false;
 /** This document's page is not drawn: it is being found out whether it may be. */
 let undrawn = false;
 
@@ -87,6 +95,7 @@ function isPrivate(page: Page): boolean {
 function onScreen(page: Page | undefined): void {
   secret = page !== undefined && isPrivate(page);
   owner = page && account(page);
+  readyExit();
 }
 
 /**
@@ -99,6 +108,8 @@ function unveil(page: Page): void {
   }
   if (account(page) === holder) {
     release();
+    asked = false;
+    readyExit();
   } else {
     window.location.reload();
   }
@@ -170,13 +181,14 @@ function forget(): void {
     // No storage, so no key: only the pages fetched ahead are left to drop.
     router.flushAll();
   }
+  readyExit();
 }
 
 /** Somebody signed out, here or in another tab. Whatever a message holds, this is all it does. */
 function hear(): void {
   told = true;
   acted = mark("localStorage");
-  for (const id of underway) {
+  for (const id of underway.keys()) {
     late.add(id);
   }
   forget();
@@ -195,6 +207,7 @@ function check(): void {
 function settle(): void {
   told = false;
   setMark("sessionStorage", acted);
+  readyExit();
 }
 
 /**
@@ -260,17 +273,20 @@ export function pageArrives(page: Page | undefined): void {
 }
 
 /**
- * Ask the server for the page that is held back. What was typed there stays if it is shown again to
- * the same account. Where the browser refuses storage the document is loaded again (sixtieth review
- * BA4).
+ * Ask the server for the page that is held back, at its own address: the tab may be at the sign-in
+ * page by now, under the cover (sixty-third review BD4). What was typed there stays if it is shown
+ * again to the same account. Where the browser refuses storage the document is loaded again
+ * (sixtieth review BA4).
  */
 function ask(): void {
   wait(ask);
+  asked = true;
+  readyExit();
   if (undrawn || !canKeepKey()) {
     window.location.reload();
   } else {
     const preserveState = (page: Page) => account(page) === holder;
-    router.get(window.location.href, {}, { preserveState, preserveScroll: true, replace: true });
+    router.get(address, {}, { preserveState, preserveScroll: true, replace: true });
   }
 }
 
@@ -345,41 +361,50 @@ function openChannel(): void {
 }
 
 /**
- * This document was told while its page was on the screen, and is left: the message that would
- * throw it out of the back/forward cache came too early. So the next document of this tab sends it
- * one of its own (`throwOutTheOneLeft`).
+ * A private page that was told while it was on the screen had the message that would throw it out
+ * of the back/forward cache too early. So it opens a channel of its own, and the document this tab
+ * shows after it sends a message there (`throwOutTheOneLeft`). Nobody needs to listen: that a
+ * message comes is enough. It is ready as soon as the page is told, not when it is left: a document
+ * out of the back/forward cache is there before this one learns that it is left (sixty-third review
+ * BD1). Up to date again, the page is to stay; hidden while the server is asked, it has nothing to
+ * show.
  */
-function awaitExit(): void {
+function readyExit(): void {
   try {
-    const name = `${LEFT}.${String(Math.random())}`;
-    exit = new BroadcastChannel(name);
-    exit.onmessage = () => undefined;
-    window.sessionStorage.setItem(LEFT, name);
+    if (told && secret && !asked) {
+      exit ??= new BroadcastChannel(`${LEFT}.${String(Math.random())}`);
+      window.sessionStorage.setItem(LEFT, exit.name);
+    } else if (exit !== null) {
+      exit.close();
+      exit = null;
+      window.sessionStorage.removeItem(LEFT);
+    }
   } catch {
     // No channels or no storage: it is asked for again when it comes back.
   }
 }
 
-/** This document came back after all. */
-function stay(): void {
-  exit?.close();
-  exit = null;
+function sendTo(name: string): void {
   try {
-    window.sessionStorage.removeItem(LEFT);
+    const to = new BroadcastChannel(name);
+    to.postMessage("");
+    to.close();
   } catch {
-    // Then nothing was left there.
+    // As above.
   }
 }
 
-/** The document this tab showed before, if it was told before it was left, is not to come back. */
+/**
+ * The document this tab showed before, if it was told before it was left, is not to come back. It
+ * is sent its message at once, and once more: it may not be in the back/forward cache yet.
+ */
 function throwOutTheOneLeft(): void {
   try {
     const name = window.sessionStorage.getItem(LEFT);
     if (name !== null) {
       window.sessionStorage.removeItem(LEFT);
-      const to = new BroadcastChannel(name);
-      to.postMessage("");
-      to.close();
+      sendTo(name);
+      window.setTimeout(sendTo, ONCE_MORE, name);
     }
   } catch {
     // As above.
@@ -401,12 +426,10 @@ export function watchHistoryKey(): void {
       // Before it freezes: when it is shown again, the browser may draw it before any script runs.
       if (!isHeld()) {
         holder = owner;
+        address = window.location.href;
       }
-      hold();
       // Its channel stays open: a message is to throw it out of the back/forward cache.
-      if (told) {
-        awaitExit();
-      }
+      hold();
     } else {
       // Nothing to hide, so nothing is to cost a visitor what was typed.
       closeChannel();
@@ -417,7 +440,7 @@ export function watchHistoryKey(): void {
       // What came meanwhile is not to be heard late, as if the page asked for now were older still:
       // the mark tells it.
       closeChannel();
-      stay();
+      throwOutTheOneLeft();
     }
     openChannel();
     check();
@@ -430,15 +453,22 @@ export function watchHistoryKey(): void {
   router.on("start", ({ detail: { visit } }) => {
     // Told before it began, if only by the mark, its answer is made afterwards.
     check();
-    underway.add(visit.id);
+    const whole = visit.only.length + visit.except.length === 0;
+    underway.set(visit.id, whole);
     // Part of a page is put into the one on the screen, which stays an older one.
-    if (visit.only.length + visit.except.length > 0) {
+    if (!whole) {
       late.add(visit.id);
     }
   });
+  router.on("location", () => {
+    check();
+    // The answer asks for another document, the sign-in page's after a page of the administration.
+    // Overtaken, it counts no more than one that is a page: asked once more below (BD4).
+    return !(isHeld() && [...late].some((id) => underway.get(id)));
+  });
   router.on("finish", ({ detail: { visit } }) => {
+    const overtaken = late.delete(visit.id) && underway.get(visit.id) === true;
     underway.delete(visit.id);
-    const overtaken = late.delete(visit.id) && visit.only.length + visit.except.length === 0;
     // Somebody signed in or out while the page held back was asked for, so that answer did not
     // count: asked once more, or the page would stay hidden with nothing on its way.
     if (overtaken && visit.completed && isHeld()) {
@@ -455,6 +485,7 @@ export function watchHistoryKey(): void {
     // is a visitor's page, or one that was never encrypted.
     if (type === "history" && isHeld()) {
       if (secret) {
+        address = window.location.href;
         ask();
       } else {
         unveil(page);

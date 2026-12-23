@@ -832,6 +832,42 @@ async fn health_check_reflects_the_database(db: Db) {
     assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// Sixty-fourth review BE1: connections closed under a statement are counted where an operator
+/// looks (MySQL and MariaDB; the drivers of the others see to it themselves).
+#[corlith_db::test]
+async fn the_health_check_counts_connections_closed_under_a_statement(db: Db) {
+    if db.dialect() != corlith_db::Dialect::MySql {
+        return;
+    }
+    let app = AppBuilder::testing(db.clone())
+        .build()
+        .await
+        .expect("builds");
+    let mut client = TestClient::new(app.router());
+    let ok = client.get(corlith_kernel::HEALTH_PATH).await;
+    assert_eq!(ok.text(), "ok");
+    // A transaction whose session ends under it: the test's own, ended by its number.
+    let none = std::iter::empty::<corlith_db::sea_query::Value>();
+    let id = corlith_db::frag(db.dialect(), "CAST(CONNECTION_ID() AS SIGNED)", none).expect("sql");
+    let id = corlith_db::sea_query::Query::select().expr(id).to_owned();
+    let mut tx = db.begin().await.expect("transaction");
+    let (session,): (i64,) = tx.fetch_one(&id).await.expect("its number");
+    corlith_db::testing::execute_raw(&db, &format!("KILL CONNECTION {session}"))
+        .await
+        .expect("ended");
+    // The server may say so once, as an ordinary error, before the connection is gone.
+    for _ in 0..2 {
+        tx.fetch_one::<(i64,)>(&id).await.expect_err("ended");
+    }
+    drop(tx);
+    let report = client.get(corlith_kernel::HEALTH_PATH).await;
+    assert_eq!(report.status, StatusCode::OK, "the check does not fail");
+    assert_eq!(
+        report.text(),
+        "ok\ndatabase: 1 connection(s) closed under an unfinished statement since the start"
+    );
+}
+
 #[corlith_db::test]
 async fn serve_stops_gracefully_when_asked(db: Db) {
     let app = AppBuilder::testing(db).build().await.expect("builds");

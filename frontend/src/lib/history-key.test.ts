@@ -785,6 +785,133 @@ describe("a page the browser kept whole (fifty-eighth review AY1)", () => {
     expect(exits()).toHaveLength(1);
   });
 
+  describe("told while it is on the screen (sixty-third review BD1)", () => {
+    const LEFT = "corlith.history.left";
+    const name = () => window.sessionStorage.getItem(LEFT);
+    const exits = () => [...FakeChannel.open].filter((channel) => channel.name.startsWith(LEFT));
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("says at once where it can be thrown out, before it is left, and once only", async () => {
+      await showing(signedIn());
+      messageFromAnotherTab();
+      expect(exits().map((channel) => channel.name)).toEqual([name()]);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      messageFromAnotherTab();
+      expect(exits()).toHaveLength(1);
+    });
+
+    it("is to stay once it is up to date again", async () => {
+      await showing(signedIn());
+      messageFromAnotherTab();
+      answeredWith(signedIn());
+      expect(exits()).toEqual([]);
+      expect(name()).toBeNull();
+      freeze();
+      expect(name()).toBeNull();
+    });
+
+    it("says so also when the private page came after it was told", async () => {
+      await showing(page());
+      fire("start", "early");
+      messageFromAnotherTab();
+      expect(name()).toBeNull();
+      const early = signedIn();
+      document.dispatchEvent(new CustomEvent("inertia:beforeUpdate", { detail: { page: early } }));
+      committed("early", "success", early);
+      fire("finish", "early");
+      expect(exits()).toHaveLength(1);
+      expect(name()).not.toBeNull();
+    });
+
+    it("says so again once it is shown while an older answer may still come", async () => {
+      spyVisits();
+      await showing(signedIn());
+      fire("start", "early");
+      messageFromAnotherTab();
+      freeze();
+      thaw();
+      expect(exits()).toEqual([]);
+      const again = signedIn();
+      fire("start", "asked");
+      document.dispatchEvent(new CustomEvent("inertia:beforeUpdate", { detail: { page: again } }));
+      committed("asked", "success", again);
+      expect(held()).toBe(false);
+      expect(exits()).toHaveLength(1);
+    });
+
+    it.each([true, false])("is sent its message at once and once more by the document that follows (restored: %s)", async (restored) => {
+      const { ONCE_MORE } = await showing(page());
+      vi.useFakeTimers();
+      window.sessionStorage.setItem(LEFT, "the-one-left");
+      const sent = vi.spyOn(FakeChannel.prototype, "postMessage");
+      if (restored) {
+        thaw();
+      } else {
+        const { watchHistoryKey } = await import("./history-key");
+        watchHistoryKey();
+      }
+      const to = () => sent.mock.contexts.map((channel) => (channel as FakeChannel).name);
+      expect(to()).toEqual(["the-one-left"]);
+      expect(name()).toBeNull();
+      vi.advanceTimersByTime(ONCE_MORE);
+      expect(to()).toEqual(["the-one-left", "the-one-left"]);
+      vi.runAllTimers();
+      expect(sent).toHaveBeenCalledTimes(2);
+      expect([...FakeChannel.open].some((channel) => channel.name === "the-one-left")).toBe(false);
+    });
+  });
+
+  it("is asked for at its own address, wherever an answer that did not count led (sixty-third review BD4)", async () => {
+    const visits = spyVisits();
+    const at = (href: string) => {
+      vi.stubGlobal("location", { href, reload });
+    };
+    const address = (call: number) => visit(visits, call).url;
+    await showing(signedIn());
+    leftOverASignOut();
+    fire("start", "overtaken");
+    anotherTabSignsOut();
+    at("http://localhost/login");
+    fire("finish", "overtaken");
+    expect([address(0), address(1)]).toEqual(["http://localhost/admin", "http://localhost/admin"]);
+    // Left and shown again meanwhile: it is still that page.
+    freeze();
+    thaw();
+    expect(address(2)).toBe("http://localhost/admin");
+    // Back or Forward to another one: that is asked for from here on.
+    at("http://localhost/admin/people");
+    document.dispatchEvent(new CustomEvent("inertia:navigate", { detail: { page: signedIn(), type: "history" } }));
+    expect(address(3)).toBe("http://localhost/admin/people");
+  });
+
+  it("does not follow an answer that did not count to another document (sixty-third review BD4)", async () => {
+    const visits = spyVisits();
+    const follows = () => document.dispatchEvent(new CustomEvent("inertia:location", { cancelable: true, detail: {} }));
+    await showing(signedIn());
+    fire("start", "elsewhere");
+    markFromAnotherTab();
+    expect(follows()).toBe(true);
+    fire("finish", "elsewhere");
+    leftOverASignOut();
+    // The answer to the question itself.
+    fire("start", "asked");
+    expect(follows()).toBe(true);
+    fire("finish", "asked");
+    expect(visits).toHaveBeenCalledTimes(1);
+    // The same while a part of the page is under way, which would never be asked for again.
+    fire("start", "part", ["entity"]);
+    fire("start", "asked");
+    expect(follows()).toBe(true);
+    // Somebody signed in meanwhile, which only the mark says.
+    markFromAnotherTab();
+    expect(follows()).toBe(false);
+    fire("finish", "asked");
+    expect(visits).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves nothing behind when it comes back all the same", async () => {
     spyVisits();
     await showing(signedIn());

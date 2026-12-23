@@ -63,7 +63,8 @@ document and as a page object, partial answers and the `Error` page included.
 A document that was not rendered on the server (every page of the administration, every page for a
 signed-in account, and any page when the render service is off or fails) has an empty
 `<div id="app">`, and before it a `<noscript>` text in the page's language: `app-no-script` of the
-public catalogue.
+public catalogue. Where that language's catalogue does not have it the text is English, in an element
+with `lang="en" dir="ltr"`.
 
 ## Shared shapes
 

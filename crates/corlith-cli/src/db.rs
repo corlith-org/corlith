@@ -282,6 +282,7 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     let known = corlith_kernel::file_uses::USES_VERSION;
     let formats = corlith_kernel::file_uses::formats_recorded(setup.context()).await?;
     let behind = corlith_kernel::file_uses::late_saves_behind(setup.context()).await?;
+    let unreadable = corlith_kernel::file_uses::unreadable(setup.context()).await?;
     io.line(match recorded.cmp(&known) {
         std::cmp::Ordering::Less => format!(
             "Which stored files are named is not recorded for this code (recorded: {recorded}, \
@@ -291,16 +292,24 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
         std::cmp::Ordering::Equal if !formats => format!(
             "Which stored files are named is recorded for this code (version {known}), but the \
              text formats have changed since the items were read (their rules, a format added or \
-             removed, or an upgrade that renders text differently), or they are being read again. \
+             removed, or an upgrade that renders text differently), or the database's clock was set \
+             back, or they are being read again for one of these. \
              Nothing is collected until the next collection runs, or `corlith db \
              record-file-uses`, have read them."
         ),
         std::cmp::Ordering::Equal => match behind {
+            Some(since) if unreadable.total > 0 => format!(
+                "Which stored files are named is recorded for this code (version {known}), but \
+                 what was saved since {since} has not been read in full, because a stored place \
+                 cannot be read (listed below). Nothing is collected until it can."
+            ),
             Some(since) => format!(
                 "Which stored files are named is recorded for this code (version {known}), but \
-                 what was saved since {since} has not been read in full: more is saved than the \
-                 collection runs read in their time (`jobs.timeout_secs`). Nothing is collected \
-                 until they have, or `corlith db record-file-uses` has read everything."
+                 what was saved since {since} has not been read in full: the hourly collection \
+                 runs go on with it, but none got to its end in its time (`jobs.timeout_secs`). \
+                 Either more is saved, or removed meanwhile, than they read in that time, or they \
+                 do not run often enough. Nothing is collected until one has, or `corlith db \
+                 record-file-uses` has read everything."
             ),
             None => format!(
                 "Which stored files are named is recorded for this code (version {known}): garbage \
@@ -327,7 +336,6 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
         );
     }
     // Places a pass could not read (thirty-third review Z4): nothing is collected meanwhile.
-    let unreadable = corlith_kernel::file_uses::unreadable(setup.context()).await?;
     for place in &unreadable.listed {
         io.line(format!("could not be read for the files it names: {place}"))?;
     }

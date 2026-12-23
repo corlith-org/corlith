@@ -106,8 +106,24 @@ Notes:
 
 - Production refuses an in-memory SQLite database, because its data would vanish when the
   server stops. That includes `sqlite::memory:`, an empty path, `mode=memory` and `vfs=memdb`.
-- `database.max_connections` (default 10) sets the size of the connection pool. Keep it below
-  your server's own connection limit, multiplied by the number of Corlith processes you run.
+- `database.max_connections` (default 10) sets the size of the connection pool. Multiplied by the
+  number of Corlith processes you run, it must stay below your server's own connection limit
+  (151 by default on MySQL and MariaDB, shared with everything else that uses the server). Leave
+  room for a few more: with `database.owner_url` set, up to two for each process,
+  and those of the command line.
+- On MySQL and MariaDB a statement goes on when the visitor who caused it leaves, and keeps its
+  connection until it has ended. So people who leave do not add connections beyond the pool, but
+  many who leave while their statements wait for a lock can fill it, as they would by staying.
+  - A statement that nobody waits for any more is given ten seconds more than the server's
+    `innodb_lock_wait_timeout` as it was when Corlith started, and never less than one minute or
+    more than ten. With the server's default of 50 seconds that is one minute.
+  - After that its connection is closed, although the server may still be busy with the statement.
+    Only then can the server hold more connections than the pool: one more for each place and each
+    further minute (or whatever the limit is) that such a statement runs.
+  - Each such closure is a warning in the log, `closing a database connection instead of giving it
+    back`, and `/healthz` counts them. A few come from a server that was restarted. If the number
+    grows, look for statements that run for minutes, and restart Corlith after you raise
+    `innodb_lock_wait_timeout`.
 - On Postgres, MySQL and MariaDB you can run the site as a low-privilege role. See
   [Harden the database role](#harden-the-database-role).
 - Several Corlith servers can share one Postgres, MySQL or MariaDB database. They share the job
@@ -159,7 +175,7 @@ The tables below list every setting. "Required in production" is explained in
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
 | `url` | `CORLITH_DATABASE__URL` | `sqlite://storage/corlith.db` | The database. The scheme selects the backend. |
-| `max_connections` | `CORLITH_DATABASE__MAX_CONNECTIONS` | `10` | Size of the connection pool. Must be above zero; a site with plugins needs at least 3 (see "Few connections" in the plugin authoring guide). |
+| `max_connections` | `CORLITH_DATABASE__MAX_CONNECTIONS` | `10` | Size of the connection pool of one process. Must be above zero; a site with plugins needs at least 3 (see "Few connections" in the plugin authoring guide). See the notes under [Choose a database](#choose-a-database) before you raise it. |
 | `connect_timeout_secs` | `CORLITH_DATABASE__CONNECT_TIMEOUT_SECS` | `10` | How long opening a connection may take, in seconds. Must be above zero. |
 | `owner_url` | `CORLITH_DATABASE__OWNER_URL` | unset | Postgres, MySQL and MariaDB only. The schema owner's connection. When set, migrations run on it and `url` is the low-privilege runtime role. Must be the same kind of server as `url`. Refused on SQLite. |
 | `runtime_role` | `CORLITH_DATABASE__RUNTIME_ROLE` | unset | The runtime role that `url` signs in as. After every migration run its privileges are granted again. One to 32 lowercase letters, digits or underscores, starting with a letter. |
@@ -669,8 +685,9 @@ start, as a `warning:` line on `/healthz`, and on the admin dashboard:
 - `plugins.allow_unauthenticated_ledger` is set without a ledger key.
 - A ledger key is waiting to be adopted. See [Authenticate the plugin ledger](#authenticate-the-plugin-ledger).
 - No unused file is collected for now: a stored place cannot be read for the files it names, the text
-  formats changed and the items are being read again, or saves come faster than they are read. Every
-  server shows this one, whichever ran the job. Run `corlith db check-file-uses`.
+  formats changed or the database's clock was set back and the items are being read again, or what was
+  saved has not been read in full for a day. Every server shows this one, whichever ran the job. If
+  the database is slow, `/healthz` shows the last answer it had. Run `corlith db check-file-uses`.
 
 ## Run behind a reverse proxy
 
@@ -719,7 +736,9 @@ proxies.
 The container health check runs `corlith healthcheck`, which asks `GET /healthz` on
 `http.bind` (a wildcard address means this machine) and succeeds only on a 200 answer. The
 answer is `ok` when the database responds, followed by optional lines for the render service,
-pending cache invalidations, password-reset requests waiting more than five minutes (`mail:`;
+pending cache invalidations, connections to MySQL or MariaDB that this process closed under an
+unfinished statement since it started (`database:`; see [Choose a database](#choose-a-database)),
+password-reset requests waiting more than five minutes (`mail:`;
 check that a worker process serves the `mail_resets` queue) and warnings. It is `503` with `database unavailable` otherwise.
 
 Files visitors send with a package's form share 16 MiB of memory at a time, at most half of it for one
@@ -1084,10 +1103,12 @@ Notes:
   large site it goes on at its next run where it was stopped, and nothing is collected until it is
   done; to have it done at once, run `corlith db record-file-uses`, which has no limit (and reads
   everything from the start). A development build from before version 4 that marked its site 3 is
-  covered as well: its items are read again.
+  covered as well: its items are read again. Version 5 adds what plugins keep: their records and
+  the files they saved.
 - **An upgrade to the release that finds late saves by the database's clock** adds an index to the
   table of revisions (`entity_revisions_recorded`). On a site with very many revisions this takes a
-  while, and on PostgreSQL saves wait for it.
+  while, and on PostgreSQL saves wait for it. The release in which plugins keep records does the
+  same for the table of those (`plugin_records_version_idx`).
 - **After a change of the text formats** the next collection run first reads every item with
   formatted text again, because the format decides which addresses a text shows. That is a change of
   a format's rules (not of its label), a format added or removed, also one no item uses, and an
@@ -1099,9 +1120,21 @@ Notes:
   while the format shows it: its file is collected after the grace period (`media.gc_grace_secs`),
   and does not come back when the format is widened later.
 - **Every collection run reads the saves of about the last two hours again**, in short transactions,
-  also when nothing changed. After a large import or a bulk edit that can take several runs; each
-  goes on where the last was stopped. If more is saved, day after day, than the runs can read, no
-  file is collected, and a warning says so once that has lasted a day: raise `jobs.timeout_secs`.
+  also when nothing changed, and what plugins wrote to their records since the last run. After a large import or a bulk edit that can take several runs; each
+  goes on where the last was stopped. If no run gets to the end of it, no file is collected, and a
+  warning says so once that has lasted a day. If a stored place cannot be read, it says that:
+  repair it first. Otherwise more is saved than the runs read in their time: raise
+  `jobs.timeout_secs`.
+- **What the readings cost.** They are made of short transactions, so that a save never waits long,
+  and that takes longer than one large one would: on SQLite each transaction is followed by a pause
+  as long as itself. A first recording, and the reading after a change of the text formats, therefore
+  take longer than in earlier releases. The hourly run costs little unless much was saved: in a build
+  without optimisation, 20,000 saved versions without formatted text took it 5 to 15 seconds, and
+  4,000 with a line of formatted text 5 seconds to a minute, depending on the database.
+- **If the database's clock is set back** to before the last collection run began, the next run reads
+  every item with formatted text again, as after a change of the text formats. Keep the clock of the
+  database server right: after a jump of more than an hour, in either direction, a save made around
+  it can in rare cases be missed.
 - **A place that cannot be read** for the files it names stops the collection of files until it can.
   `corlith db check-file-uses` lists the first 20, and the log says why each failed. A run lists what
   it finds at once and ends soon after the first, so on a large site more may appear once those are

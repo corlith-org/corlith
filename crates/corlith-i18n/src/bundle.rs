@@ -23,7 +23,8 @@ pub struct Messages {
 struct Inner {
     code: String,
     rtl: bool,
-    bundles: Vec<Bundle>,
+    /// Each with the code of its language.
+    bundles: Vec<(String, Bundle)>,
 }
 
 impl fmt::Debug for Messages {
@@ -61,7 +62,10 @@ impl Messages {
     pub fn new(code: &str, rtl: bool, layers: &[(&str, Vec<Arc<FluentResource>>)]) -> Self {
         let bundles = layers
             .iter()
-            .map(|(language, resources)| bundle(language, rtl && *language == code, resources))
+            .map(|(language, resources)| {
+                let bundle = bundle(language, rtl && *language == code, resources);
+                ((*language).to_owned(), bundle)
+            })
             .collect();
         Self {
             inner: Arc::new(Inner {
@@ -84,15 +88,23 @@ impl Messages {
 
     /// Whether some bundle has `id` (`id.attribute` for an attribute).
     pub fn has(&self, id: &str) -> bool {
+        self.language_of(id).is_some()
+    }
+
+    /// The code of the language [`Messages::format`] takes `id` from (`id.attribute` for an
+    /// attribute): another one than [`Messages::language`] where that has no such message.
+    pub fn language_of(&self, id: &str) -> Option<&str> {
         let (id, attribute) = split(id);
-        self.inner.bundles.iter().any(|bundle| {
+        let has = |(_, bundle): &&(String, Bundle)| {
             bundle
                 .get_message(id)
                 .is_some_and(|message| match attribute {
                     Some(attribute) => message.get_attribute(attribute).is_some(),
                     None => message.value().is_some(),
                 })
-        })
+        };
+        let (language, _) = self.inner.bundles.iter().find(has)?;
+        Some(language)
     }
 
     /// `message` in this language (its id when no bundle has it).
@@ -102,7 +114,7 @@ impl Messages {
         for (name, value) in &message.args {
             args.set(name.clone(), value_of(value));
         }
-        for bundle in &self.inner.bundles {
+        for (_, bundle) in &self.inner.bundles {
             let Some(found) = bundle.get_message(id) else {
                 continue;
             };
@@ -168,6 +180,15 @@ mod tests {
             false,
             &[("fr", vec![french, override_]), ("en", vec![english])],
         )
+    }
+
+    #[test]
+    fn says_which_language_a_message_is_in() {
+        let messages = messages();
+        assert_eq!(messages.language_of("hello"), Some("fr"));
+        assert_eq!(messages.language_of("only-english"), Some("en"));
+        assert_eq!(messages.language_of("hello.title"), Some("en"));
+        assert_eq!(messages.language_of("nowhere"), None);
     }
 
     #[test]

@@ -224,6 +224,12 @@ fn listing_work_never_leaves_its_task() {
             1,
             "checking a theme package's files",
         ),
+        (
+            "corlith-kernel/src/warnings.rs",
+            1,
+            "asking for the stored warnings of the health check, which reads no listing \
+             (sixty-second review BC7)",
+        ),
         ("corlith-cache/src/cache.rs", 2, "the cache's own tests"),
         (
             "corlith-cache/src/lifetime.rs",

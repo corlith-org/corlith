@@ -26,7 +26,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use corlith_core::{Error, Result, Text, ValidationErrors, msg};
+use corlith_core::{Error, Result, ValidationErrors};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -656,6 +656,35 @@ pub(crate) async fn render(
     Ok(response)
 }
 
+/// A text of a page nothing has drawn, escaped, and the attributes of the element it stands in. In a
+/// language whose catalogue does not have the text it is English, and says so: the document is
+/// marked as in that language, and perhaps as written from right to left (sixty-third review BD7).
+fn undrawn(message: corlith_i18n::Message) -> (String, String) {
+    let messages = corlith_i18n::current();
+    let other = messages
+        .language_of(&message.id)
+        .filter(|language| *language != messages.language())
+        .map(|language| format!(" lang=\"{}\" dir=\"ltr\"", html::escape(language)))
+        .unwrap_or_default();
+    let text = corlith_i18n::Text::from(message).localized(&messages);
+    (other, html::escape(&text).to_string())
+}
+
+/// What a browser that runs no scripts shows.
+fn without_scripts() -> String {
+    let (other, text) = undrawn(corlith_i18n::msg!("app-no-script"));
+    format!("<noscript><p{other}>{text}</p></noscript>")
+}
+
+/// What is shown when the scripts do not come.
+fn not_loaded() -> String {
+    let (other, waiting) = undrawn(corlith_i18n::msg!("core-page-waiting"));
+    let (_, reload) = undrawn(corlith_i18n::msg!("core-page-reload"));
+    format!(
+        "<p class=\"page-waiting\" data-nosnippet{other}>{waiting} <a href=\"\">{reload}</a></p>"
+    )
+}
+
 fn document(
     template: &RootTemplate,
     tags: &str,
@@ -695,11 +724,9 @@ fn document(
         // Should they not arrive, or draw nothing, the stylesheet lets the last line be seen after
         // some seconds; without a stylesheet it is seen at once.
         None => format!(
-            "<noscript><p>{}</p></noscript>\n<div id=\"app\"></div>\n\
-             <p class=\"page-waiting\" data-nosnippet>{} <a href=\"\">{}</a></p>",
-            html::escape(&Text::from(msg!("app-no-script")).current()),
-            html::escape(&Text::from(msg!("core-page-waiting")).current()),
-            html::escape(&Text::from(msg!("core-page-reload")).current()),
+            "{}\n<div id=\"app\"></div>\n{}",
+            without_scripts(),
+            not_loaded()
         ),
     };
     format!(
@@ -945,6 +972,31 @@ mod tests {
         let french = corlith_i18n::messages("fr", false, &corlith_i18n::Additions::default());
         let html = corlith_i18n::within(french, async { drawn() }).await;
         assert!(html.contains("<noscript><p>Cette page a besoin"), "{html}");
+        // Sixty-third review BD7: English where the language has no such text, marked as English.
+        let arabic = corlith_i18n::messages("ar", true, &corlith_i18n::Additions::default());
+        let html = corlith_i18n::within(arabic, async { drawn() }).await;
+        assert!(
+            html.contains("<noscript><p lang=\"en\" dir=\"ltr\">This page needs"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-nosnippet lang=\"en\" dir=\"ltr\">This page has not loaded"),
+            "{html}"
+        );
+        // Sixty-third review BD5: whatever wording a site gives it is text.
+        let known = corlith_i18n::overridable(&[]);
+        let wording = corlith_i18n::check_override("app-no-script", "Scripts & \"styles\"", &known)
+            .expect("an override");
+        let additions = corlith_i18n::Additions {
+            overrides: vec![("fr".to_owned(), wording)],
+            ..corlith_i18n::Additions::default()
+        };
+        let french = corlith_i18n::messages("fr", false, &additions);
+        let html = corlith_i18n::within(french, async { drawn() }).await;
+        assert!(
+            html.contains("<noscript><p>Scripts &amp; &quot;styles&quot;</p></noscript>"),
+            "{html}"
+        );
         let rendered = SsrOutput {
             head: Vec::new(),
             html: "<h1>Hi</h1>".into(),

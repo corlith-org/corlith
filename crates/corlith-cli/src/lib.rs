@@ -1001,15 +1001,20 @@ const STACK_BYTES: usize = 16 * 1024 * 1024;
 /// would only hide a recursion that grows (sixtieth review BA7).
 const SERVING_STACK_BYTES: usize = 4 * 1024 * 1024;
 
+/// The stacks of the runtime's threads, in a build with or without optimisation.
+const fn serving_stack(optimised: bool) -> usize {
+    if optimised {
+        SERVING_STACK_BYTES
+    } else {
+        STACK_BYTES
+    }
+}
+
 /// The runtime commands and the server run on.
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_stack_size(if cfg!(debug_assertions) {
-            STACK_BYTES
-        } else {
-            SERVING_STACK_BYTES
-        })
+        .thread_stack_size(serving_stack(!cfg!(debug_assertions)))
         .build()
 }
 
@@ -1097,6 +1102,13 @@ mod tests {
         let runtime = runtime().expect("runtime");
         let task = runtime.spawn(async { descend(48) });
         assert_eq!(runtime.block_on(task).expect("the task"), 48);
+    }
+
+    /// Sixty-third review BD5: asked of the choice itself, since tests run unoptimised.
+    #[test]
+    fn an_optimised_build_serves_from_small_stacks() {
+        assert_eq!(serving_stack(true), 4 * 1024 * 1024);
+        assert_eq!(serving_stack(false), STACK_BYTES);
     }
 
     #[test]

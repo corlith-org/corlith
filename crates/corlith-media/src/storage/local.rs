@@ -82,10 +82,12 @@ impl LocalStorage {
         &self.root
     }
 
-    /// Whether the warning about the mode of the temporary directory is still to be given: once
-    /// for the store, since every write would find the same (sixtieth review BA5).
-    fn first_warning(&self) -> bool {
-        !self.warned.swap(true, Ordering::Relaxed)
+    /// Say that the mode of `temp`, the temporary directory, could not be set: once for the store,
+    /// since every write would find the same (sixtieth review BA5).
+    fn warn_of_mode(&self, temp: &Path, error: &Error) {
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(%error, directory = %temp.display(), "the mode of the directory of temporary files is not 0750 and could not be set: the server should own the files directory");
+        }
     }
 
     fn path(&self, key: &StorageKey) -> PathBuf {
@@ -229,11 +231,8 @@ impl Storage for LocalStorage {
         // One an earlier version made has the mode of its process (fifty-fifth review AV4).
         // Refused where this process does not own it, which is no reason to refuse the write: the
         // file in it is closed to others from the start (fifty-eighth review AY4).
-        // One warning says it for all writes.
-        if let Err(error) = restrict(&temp, 0o750).await
-            && self.first_warning()
-        {
-            tracing::warn!(%error, directory = %temp.display(), "the mode of the directory of temporary files is not 0750 and could not be set: the server should own the files directory");
+        if let Err(error) = restrict(&temp, 0o750).await {
+            self.warn_of_mode(&temp, &error);
         }
         let temp = temp.join(format!("{}.part", uuid::Uuid::new_v4().simple()));
         let written = async {
@@ -373,16 +372,48 @@ impl Storage for LocalStorage {
 mod warning_tests {
     use super::*;
 
-    /// Sixtieth review BA5: once for a store, whichever handle of it writes.
+    /// What is logged, as text.
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("not poisoned").extend(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Sixtieth review BA5, sixty-third BD5: once for a store, whichever handle of it writes.
     #[test]
     fn a_store_warns_once_about_its_temporary_directory() {
+        let log = Log::default();
+        let written = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || written.clone())
+            .finish();
+        let warnings = || {
+            let bytes = log.0.lock().expect("not poisoned").clone();
+            let text = String::from_utf8(bytes).expect("text");
+            text.matches("the server should own the files directory")
+                .count()
+        };
         let dir = tempfile::tempdir().expect("tempdir");
         let store = LocalStorage::new(dir.path()).expect("a store");
-        assert!(store.first_warning());
-        assert!(!store.clone().first_warning());
-        assert!(!store.first_warning());
-        let other = LocalStorage::new(dir.path()).expect("a store");
-        assert!(other.first_warning());
+        let error = Error::storage("refused");
+        tracing::subscriber::with_default(subscriber, || {
+            store.warn_of_mode(dir.path(), &error);
+            assert_eq!(warnings(), 1);
+            store.clone().warn_of_mode(dir.path(), &error);
+            store.warn_of_mode(dir.path(), &error);
+            assert_eq!(warnings(), 1);
+            let other = LocalStorage::new(dir.path()).expect("a store");
+            other.warn_of_mode(dir.path(), &error);
+            assert_eq!(warnings(), 2);
+        });
     }
 }
 

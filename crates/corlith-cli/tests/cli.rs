@@ -3498,6 +3498,22 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
     result.expect("checked");
     assert!(out.contains("has not been read in full"), "{out}");
     assert!(!out.contains("garbage collection runs"), "{out}");
+    assert!(out.contains("none got to its end in its time"), "{out}");
+    // Sixty-second review BC1: where a place cannot be read, that is the reason, and no other.
+    media
+        .set(
+            "file_uses_unreadable",
+            &serde_json::json!({ "total": 1, "listed": ["item 1"] }),
+        )
+        .await
+        .expect("one fails");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    result.expect_err("a place cannot be read");
+    assert!(
+        out.contains("because a stored place cannot be read"),
+        "{out}"
+    );
+    assert!(!out.contains("jobs.timeout_secs"), "{out}");
     exec(&env, &["db", "record-file-uses"], "")
         .await
         .0
