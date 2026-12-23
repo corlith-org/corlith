@@ -1,12 +1,13 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { BUILT_IN_THEME } from "../lib/theme";
 import { listingDescription } from "../test/fixtures";
 import { ANONYMOUS, renderWithPage, spyVisits, visit } from "../test/harness";
 import type { Layout, NavLink, Piece, ThemeProp } from "../types/contract";
 import { menuLinks, PieceView } from "./Pieces";
+import { loadDocumentView } from "./PluginDocument";
 import { SiteShell } from "./SiteShell";
 
 function nav(id: string, title: string): NavLink {
@@ -37,6 +38,9 @@ function theme(overrides: Partial<ThemeProp> = {}): ThemeProp {
 function styles(): (string | null)[] {
   return Array.from(document.head.querySelectorAll("link[data-theme-style]")).map((link) => link.getAttribute("href"));
 }
+
+// As the page does before it shows a plugin's piece; else a test can end while it still loads.
+beforeAll(loadDocumentView);
 
 afterEach(() => {
   document.head.querySelectorAll("link").forEach((link) => {

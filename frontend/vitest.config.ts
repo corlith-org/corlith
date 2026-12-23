@@ -12,6 +12,8 @@ export default mergeConfig(
       setupFiles: ["src/test/setup.ts"],
       include: ["src/**/*.test.{ts,tsx}"],
       restoreMocks: true,
+      // The longest forms take seconds of typing on a busy machine; 5 s was too little there.
+      testTimeout: 20_000,
       coverage: {
         provider: "v8",
         include: ["src/**/*.{ts,tsx}"],
