@@ -14,6 +14,8 @@ interface Line {
   state: "fast" | "slow" | "down";
   /** What the server was asked for, in order: method and path. */
   asked: string[];
+  /** Keep the answer to the next such request (method and path) on the line until it is let go. */
+  hold: (request: string) => HeldAnswer;
   /**
    * The browser may keep pages whole, as one does that sees nothing against it in `no-store`.
    * With the server's own headers Chromium keeps none of these pages: a cookie changed since, which
@@ -23,17 +25,51 @@ interface Line {
   keepsWhole: boolean;
 }
 
+/** An answer whose place in the order of things a test decides, whatever the speed of the machine. */
+export interface HeldAnswer {
+  /** The server has given it; the browser does not know. */
+  given: Promise<void>;
+  /** The browser is to have it now. */
+  letGo: () => void;
+}
+
+interface Waiting {
+  request: string;
+  give: () => void;
+  goes: Promise<void>;
+}
+
 interface Fixtures {
+  /** The answers to keep, in the order in which they were asked for. */
+  waiting: Waiting[];
   keepsWhole: boolean;
   line: Line;
 }
 
+/** A promise with what fulfils it. */
+function signal(): { done: Promise<void>; say: () => void } {
+  let say: () => void = () => undefined;
+  const done = new Promise<void>((resolve) => {
+    say = resolve;
+  });
+  return { done, say };
+}
+
 export const test = base.extend<Fixtures>({
   keepsWhole: [false, { option: true }],
-  line: async ({ keepsWhole }, provide) => {
-    await provide({ state: "fast", asked: [], keepsWhole });
+  // eslint-disable-next-line no-empty-pattern
+  waiting: async ({}, provide) => {
+    await provide([]);
   },
-  baseURL: async ({ baseURL, line }, provide) => {
+  line: async ({ keepsWhole, waiting }, provide) => {
+    const hold = (request: string): HeldAnswer => {
+      const [given, goes] = [signal(), signal()];
+      waiting.push({ request, give: given.say, goes: goes.done });
+      return { given: given.done, letGo: goes.say };
+    };
+    await provide({ state: "fast", asked: [], hold, keepsWhole });
+  },
+  baseURL: async ({ baseURL, line, waiting }, provide) => {
     const target = new URL(baseURL ?? "http://127.0.0.1:8080");
     let own = "";
     const proxy = createServer((incoming, outgoing) => {
@@ -49,7 +85,10 @@ export const test = base.extend<Fixtures>({
         }
       }
       const { url: path, method } = incoming;
-      line.asked.push(`${method ?? ""} ${path ?? ""}`);
+      const asked = `${method ?? ""} ${path ?? ""}`;
+      line.asked.push(asked);
+      const at = waiting.findIndex(({ request }) => request === asked);
+      const [held] = at < 0 ? [] : waiting.splice(at, 1);
       // As the line is now, not when the answer comes.
       const late = line.state === "slow" ? LATE_MS : 0;
       const passedOn = request(target, { path, method, headers }, (answer) => {
@@ -63,10 +102,16 @@ export const test = base.extend<Fixtures>({
         if (line.keepsWhole && back["cache-control"]?.includes("no-store")) {
           back["cache-control"] = "private, no-cache";
         }
-        setTimeout(() => {
+        const deliver = () => {
           outgoing.writeHead(answer.statusCode ?? 502, back);
           answer.pipe(outgoing);
-        }, late);
+        };
+        if (held === undefined) {
+          setTimeout(deliver, late);
+        } else {
+          held.give();
+          void held.goes.then(deliver);
+        }
       });
       passedOn.on("error", () => outgoing.destroy());
       incoming.pipe(passedOn);
