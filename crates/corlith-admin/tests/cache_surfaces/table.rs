@@ -906,6 +906,11 @@ pub(crate) const SURFACES: &[Surface] = &[
                 expect: Expect::Kept,
             },
             Input {
+                name: "the work done on a schedule, with nothing to do",
+                change: |env, _| Box::pin(env.nothing_due()),
+                expect: Expect::Kept,
+            },
+            Input {
                 name: "a setting of the package saved",
                 change: |env, round| Box::pin(scribe_unit(env.two(), format!("units {round}"))),
                 expect: Expect::Changed {

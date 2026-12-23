@@ -1498,6 +1498,8 @@ SQLite or several instances against one server behave the same.
     process's plugin manager and enforcing the probation of a version *this* process
     activated; a failed probation wakes it at once, ninth review Z3) and the retry of
     pending cache invalidations.
+    A run of plugin maintenance, or of the prune of sign-ups, that finds nothing to do commits
+    nothing: a commit under the authority gate forgets every cached page of the site.
   - *Operations.* The admin's jobs page and `corlith jobs list|retry|cancel|prune` show
     counts, a filterable list (summaries, never payloads) and the schedules, and retry,
     cancel and purge; each change is an audit record (`job.retry`, `job.cancel`,

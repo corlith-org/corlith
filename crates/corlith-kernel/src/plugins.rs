@@ -892,6 +892,8 @@ impl Plugins {
         Fut: Future<Output = Result<T>>,
     {
         let lifecycle = self.lifecycle.lock().await;
+        // What was written before is no part of this change ([`InGate::wrote`]).
+        self.current().store.take_wrote();
         self.refresh_locked(Some(db.clone())).await?;
         let current = self.current();
         current.store.join(Some(db));
@@ -1615,6 +1617,14 @@ enum Open {
 pub(crate) struct InGate<'a> {
     _lifecycle: tokio::sync::MutexGuard<'a, ()>,
     store: Arc<PluginStateTable>,
+}
+
+impl InGate<'_> {
+    /// Whether anything was written to the plugin state or the publisher ledger since
+    /// [`Plugins::in_gate`] began.
+    pub(crate) fn wrote(&self) -> bool {
+        self.store.take_wrote()
+    }
 }
 
 impl Drop for InGate<'_> {

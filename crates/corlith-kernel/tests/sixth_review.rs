@@ -750,3 +750,38 @@ async fn the_ledger_append_counter_sees_an_append_outside_the_gate(db: Db) {
         .expect("revoked");
     assert!(app.context().plugins.ledger_appends_outside_gate() > 0);
 }
+
+/// The watch over newly activated versions looks for as long as a probation lasts after a change,
+/// and no longer. A look that found nothing was committed as a change like any other: the watch
+/// began anew each time and never ended, and each look forgot every cached page of the site.
+#[corlith_db::test]
+async fn the_watch_after_a_change_of_plugins_ends(db: Db) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (key, public) = corlith_plugin::generate_keypair();
+    let limits = corlith_plugin::Limits {
+        probation: std::time::Duration::from_millis(100),
+        ..corlith_plugin::Limits::default()
+    };
+    let app = AppBuilder::testing(db)
+        .plugins_dir(dir.path())
+        .plugin_admission(limits, std::sync::Arc::new(corlith_plugin::SystemClock))
+        .settings(move |settings| settings.plugins.trusted_keys = vec![public])
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    let archive = plugin_package(&key, "watched", "1.0.0", &["entity.content.saved"]);
+    governance::plugins::install(ctx, &Actor::testing_operator(), &archive)
+        .await
+        .expect("installed");
+    let mut looks = 0;
+    while ctx.plugins.maintenance_due(0).await.expect("read") {
+        assert!(looks < 200, "the watch never ends");
+        looks += 1;
+        let done = governance::plugins::maintain(ctx, None).await;
+        let done = done.expect("maintained");
+        assert!(done.probation.is_empty() && done.promoted.is_empty());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(looks > 0, "the change began a watch");
+}

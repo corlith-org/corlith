@@ -4338,6 +4338,11 @@ pub async fn prune_sign_ups(ctx: &AppContext) -> Result<u64> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
+    if pruned == 0 && uncounted.is_none() {
+        // Nothing to commit: a commit would forget every cached page of the site.
+        drop(lock);
+        return Ok(0);
+    }
     if let Some(uncounted) = uncounted {
         record_uncounted(&lock, uncounted).await?;
     }
