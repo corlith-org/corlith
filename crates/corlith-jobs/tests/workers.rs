@@ -331,7 +331,9 @@ async fn a_released_job_is_handed_back_only_once_its_handler_has_stopped(db: Db)
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
         let report = shutdown.await.expect("shut down");
-        threads.shutdown_background();
+        // Kept to the end of the process: the pool holds connections opened on this runtime, which
+        // are dead once it is gone, and the next round may be handed one.
+        std::mem::forget(threads);
         assert!(had_stopped, "handed back while its handler still ran");
         let expected = if finishes {
             (JobState::Succeeded, 1, 0)

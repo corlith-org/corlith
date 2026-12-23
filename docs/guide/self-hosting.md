@@ -634,6 +634,9 @@ start, as a `warning:` line on `/healthz`, and on the admin dashboard:
   while `http.trusted_proxies` is empty. Name the proxy.
 - `plugins.allow_unauthenticated_ledger` is set without a ledger key.
 - A ledger key is waiting to be adopted. See [Authenticate the plugin ledger](#authenticate-the-plugin-ledger).
+- No unused file is collected for now: a stored place cannot be read for the files it names, the text
+  formats changed and the items are being read again, or saves come faster than they are read. Every
+  server shows this one, whichever ran the job. Run `corlith db check-file-uses`.
 
 ## Run behind a reverse proxy
 
@@ -1016,18 +1019,32 @@ Notes:
   could not be read (nothing is collected until they can) and stored copies of deleted files
   storage keeps refusing to remove.
 - **After an upgrade that raises the record's version, the first collection run reads everything
-  stored once.** The job has the time limit of every job (`jobs.timeout_secs`, five minutes) and
-  starts over if it runs out, so on a large site run `corlith db record-file-uses` yourself: the
-  command has no limit. A development build from before version 4 that marked its site 3 is
+  stored once.** The job has the time limit of every job (`jobs.timeout_secs`, five minutes). On a
+  large site it goes on at its next run where it was stopped, and nothing is collected until it is
+  done; to have it done at once, run `corlith db record-file-uses`, which has no limit (and reads
+  everything from the start). A development build from before version 4 that marked its site 3 is
   covered as well: its items are read again.
-- **After a change of a text format** (its rules, not its label) the next collection run first
-  reads every item with formatted text again, because the format decides which addresses a text
-  shows. Nothing is collected until that is done. The dashboard and `/healthz` show a warning
+- **An upgrade to the release that finds late saves by the database's clock** adds an index to the
+  table of revisions (`entity_revisions_recorded`). On a site with very many revisions this takes a
+  while, and on PostgreSQL saves wait for it.
+- **After a change of the text formats** the next collection run first reads every item with
+  formatted text again, because the format decides which addresses a text shows. That is a change of
+  a format's rules (not of its label), a format added or removed, also one no item uses, and an
+  upgrade that changes how text is rendered. Nothing is collected until the reading is done. The
+  dashboard and `/healthz` of every server show a warning
   meanwhile, and `corlith db check-file-uses` says so. A reading that takes longer than the job may
   goes on at the next hourly run; `corlith db record-file-uses` does it at once. An address that
   only the format puts together (say, one with a stray `</b>` in the middle) keeps its file only
   while the format shows it: its file is collected after the grace period (`media.gc_grace_secs`),
   and does not come back when the format is widened later.
+- **Every collection run reads the saves of about the last two hours again**, in short transactions,
+  also when nothing changed. After a large import or a bulk edit that can take several runs; each
+  goes on where the last was stopped. If more is saved, day after day, than the runs can read, no
+  file is collected, and a warning says so once that has lasted a day: raise `jobs.timeout_secs`.
+- **A place that cannot be read** for the files it names stops the collection of files until it can.
+  `corlith db check-file-uses` lists the first 20, and the log says why each failed. A run lists what
+  it finds at once and ends soon after the first, so on a large site more may appear once those are
+  repaired; `corlith db record-file-uses` looks at every place in one go.
 - **Before rolling back to an earlier release, or running one beside this one,** wait until
   `corlith db check-file-uses` prints `outstanding: 0 hold(s) of writes, 0 removal(s) not
   settled, 0 upload(s) not stored`. Stop new uploads first (for example, stop every server but

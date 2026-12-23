@@ -322,6 +322,18 @@ pub const SCHEMA: &[Migration] = &[
             .unique(),
         )],
     ),
+    // The revisions in the order the database recorded them (`0008_revision_time`; fifty-ninth
+    // review AZ8): the kernel reads again what was saved since its last look
+    // (`corlith_kernel::file_uses`), whatever the clock of the instance that gave a revision its id.
+    Migration::new(
+        PROVIDER,
+        "0008_revision_time",
+        &[Step::CreateIndex(Index::new(
+            "entity_revisions_recorded",
+            "entity_revisions",
+            &["recorded_at", "id"],
+        ))],
+    ),
 ];
 
 /// A stage label: an identifier.
@@ -339,7 +351,7 @@ mod tests {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
             // The GIN index exists on Postgres only.
-            let expected = if dialect == Dialect::Postgres { 35 } else { 34 };
+            let expected = if dialect == Dialect::Postgres { 36 } else { 35 };
             assert_eq!(statements.len(), expected, "{dialect:?}");
         }
     }

@@ -13,14 +13,6 @@ pub const UNCONFIGURED_PROXY: &str = "unconfigured_proxy";
 /// The warning of an adoption of the ledger key that waits for an operator.
 pub const LEDGER_ADOPTION_PENDING: &str = "ledger_adoption_pending";
 
-/// The warning of stored places whose file uses could not be recorded: nothing is collected
-/// meanwhile (thirty-third review Z4).
-pub const FILE_USES_UNREADABLE: &str = "file_uses_unreadable";
-
-/// The warning of text formats that changed since the items were last read for the files they
-/// name: nothing is collected until they have been read again (fifty-seventh review AX1).
-pub const FILE_USES_FORMATS: &str = "file_uses_formats";
-
 /// The warning of stored objects of deleted files that storage has not confirmed removed for
 /// a long time (thirty-third review Z2).
 pub const FILE_REMOVALS_STUCK: &str = "file_removals_stuck";
@@ -28,6 +20,20 @@ pub const FILE_REMOVALS_STUCK: &str = "file_removals_stuck";
 /// The warning of originals found missing after a deletion of their key stopped while it ran
 /// (thirty-ninth review AF8): files whose bytes a late deletion may have removed.
 pub const FILE_ORIGINALS_LOST: &str = "file_originals_lost";
+
+/// Every warning that stands: what this process noticed, and what the site's stored state says,
+/// which is the same on every instance ([`crate::file_uses::standing_warnings`]; fifty-ninth review
+/// AZ7).
+pub async fn standing(ctx: &crate::AppContext) -> Vec<String> {
+    let mut warnings = ctx.warnings.list();
+    match crate::file_uses::standing_warnings(ctx).await {
+        Ok(stored) => warnings.extend(stored),
+        Err(error) => {
+            tracing::warn!(%error, "the warnings about the record of file uses could not be read");
+        }
+    }
+    warnings
+}
 
 /// What this process has noticed (shared by every clone).
 #[derive(Debug, Clone, Default)]

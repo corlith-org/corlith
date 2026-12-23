@@ -608,7 +608,7 @@ impl AppBuilder {
                 .with_state(HealthState {
                     db: ctx.db.clone(),
                     cache: ctx.cache.clone(),
-                    warnings: ctx.warnings.clone(),
+                    ctx: ctx.clone(),
                     rendering,
                     image_work: ctx.media.media().service.image_work().clone(),
                     jobs: ctx.jobs.jobs().clone(),
@@ -1362,7 +1362,8 @@ async fn not_found() -> HttpError {
 struct HealthState {
     db: Db,
     cache: corlith_cache::Cache,
-    warnings: crate::warnings::ConfigWarnings,
+    /// For the warnings that stand ([`crate::warnings::standing`]).
+    ctx: AppContext,
     rendering: Option<ServerRendering>,
     /// Image work that outran its deadline is reported (never fails the check).
     image_work: corlith_media::ImageWork,
@@ -1426,7 +1427,13 @@ async fn health(State(state): State<HealthState>) -> (StatusCode, String) {
         Err(error) => tracing::warn!(%error, "health check: could not count waiting resets"),
     }
     // Configuration warnings never fail the check either (sixth review W6): one line each.
-    for warning in state.warnings.list() {
+    // Those from stored state are not asked for while the database does not answer.
+    let warnings = if database.is_ok() {
+        crate::warnings::standing(&state.ctx).await
+    } else {
+        state.ctx.warnings.list()
+    };
+    for warning in warnings {
         ssr_line.push_str(&format!("\nwarning: {warning}"));
     }
     match database {

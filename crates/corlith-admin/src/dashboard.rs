@@ -56,8 +56,9 @@ pub async fn index(
                     json!({ "content": total, "users": users, "plugins": plugins }),
                 )
                 .value("recent", entity_summaries(&ctx, &recent).await?)
-                // Configuration the running site found unsafe (sixth review W6).
-                .value("warnings", ctx.warnings.list()),
+                // Configuration the running site found unsafe (sixth review W6), and what holds the
+                // collection of unused files.
+                .value("warnings", corlith_kernel::warnings::standing(&ctx).await),
         )
         .await
 }

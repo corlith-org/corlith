@@ -306,8 +306,8 @@ impl Site {
         self.ctx().media.collect_garbage().await.expect("collected");
     }
 
-    /// `file` was collected. (The site's own collection schedule may run beside the test's
-    /// collections, so what one run collected is not counted.)
+    /// `file` was collected. (Only the test's own calls collect: a testing application starts no
+    /// workers.)
     async fn assert_collected(&self, file: &FileRecord, what: &str) {
         assert!(
             self.ctx()
@@ -1318,12 +1318,10 @@ async fn z4_a_place_that_cannot_be_recorded_holds_collection_and_is_listed(db: D
     assert_eq!(listed.total, 1);
     assert_eq!(listed.listed, vec!["config:example.broken".to_owned()]);
     assert!(
-        ctx.warnings
-            .list()
+        corlith_kernel::warnings::standing(ctx)
+            .await
             .iter()
-            .any(|warning| warning.contains("could not be read")),
-        "{:?}",
-        ctx.warnings.list()
+            .any(|warning| warning.contains("could not be read"))
     );
     site.assert_kept(&named, "a file a document after the broken one names")
         .await;
@@ -1339,8 +1337,8 @@ async fn z4_a_place_that_cannot_be_recorded_holds_collection_and_is_listed(db: D
         0
     );
     assert!(
-        !ctx.warnings
-            .list()
+        !corlith_kernel::warnings::standing(ctx)
+            .await
             .iter()
             .any(|warning| warning.contains("could not be read"))
     );
@@ -2480,16 +2478,36 @@ fn rich(links: bool) -> corlith_text::TextFormat {
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
 
-/// A note whose revision got its id `ago` milliseconds ago: one from more than an hour before the
-/// items were read is not read again as a late save.
+/// A note saved `ago` milliseconds ago, by its revision's id and by the database's clock: one from
+/// more than an hour before the items were read is not read again as a late save.
 async fn note_from(site: &Site, ago: u64, fields: Value) -> corlith_entity::Entity {
     let id = uuid::Uuid::now_v7().as_u128() - (u128::from(ago) << 80);
-    corlith_entity::with_next_revision_id(uuid::Uuid::from_u128(id), site.note(fields)).await
+    let note =
+        corlith_entity::with_next_revision_id(uuid::Uuid::from_u128(id), site.note(fields)).await;
+    recorded_at(site, note.revision_id, -i64::try_from(ago).expect("a time")).await;
+    note
 }
 
-fn formats_warning(ctx: &AppContext) -> bool {
-    ctx.warnings
-        .list()
+/// The database recorded `revision` `from_now` milliseconds from now.
+async fn recorded_at(site: &Site, revision: uuid::Uuid, from_now: i64) {
+    use corlith_db::sea_query::{Expr, Query};
+    let at = chrono::Utc::now() + chrono::TimeDelta::milliseconds(from_now);
+    site.ctx()
+        .db
+        .execute(
+            &Query::update()
+                .table("entity_revisions")
+                .value("recorded_at", corlith_db::Timestamp::saturating(at))
+                .and_where(Expr::col("id").eq(revision))
+                .to_owned(),
+        )
+        .await
+        .expect("recorded then");
+}
+
+async fn formats_warning(ctx: &AppContext) -> bool {
+    corlith_kernel::warnings::standing(ctx)
+        .await
         .iter()
         .any(|warning| warning.contains("text formats have changed"))
 }
@@ -2605,7 +2623,7 @@ async fn ax1_a_save_with_outdated_formats_is_read_again(db: Db) {
     let (late, now) = (site.upload().await, site.upload().await);
     for (app, (file, ago)) in behind.iter().zip([(&late, HOUR / 2), (&now, 0)]) {
         let id = uuid::Uuid::now_v7().as_u128() - (u128::from(ago) << 80);
-        corlith_entity::with_next_revision_id(
+        let saved = corlith_entity::with_next_revision_id(
             uuid::Uuid::from_u128(id),
             app.context().entity_access.create(
                 &site.writer,
@@ -2616,6 +2634,12 @@ async fn ax1_a_save_with_outdated_formats_is_read_again(db: Db) {
         )
         .await
         .expect("saved");
+        recorded_at(
+            &site,
+            saved.revision_id,
+            -i64::try_from(ago).expect("a time"),
+        )
+        .await;
         assert!(
             ctx.media
                 .files()
@@ -2657,7 +2681,7 @@ async fn ax1_a_format_changed_while_the_items_are_read_holds_collection(db: Db) 
             };
             Box::pin(async move {
                 if let Some((format, warned)) = change {
-                    assert_eq!(formats_warning(&ctx), warned, "{:?}", ctx.warnings.list());
+                    assert_eq!(formats_warning(&ctx).await, warned);
                     corlith_kernel::text::save_format(&ctx, &Actor::testing_operator(), format)
                         .await
                         .expect("changed");
@@ -2668,7 +2692,7 @@ async fn ax1_a_format_changed_while_the_items_are_read_holds_collection(db: Db) 
     site.collect().await;
     site.assert_kept(&garbage, "a format changed meanwhile")
         .await;
-    assert!(formats_warning(ctx), "{:?}", ctx.warnings.list());
+    assert!(formats_warning(ctx).await);
     assert!(
         !corlith_kernel::file_uses::formats_recorded(ctx)
             .await
@@ -2676,7 +2700,7 @@ async fn ax1_a_format_changed_while_the_items_are_read_holds_collection(db: Db) 
     );
     site.collect().await;
     site.assert_collected(&garbage, "the next run").await;
-    assert!(!formats_warning(ctx), "{:?}", ctx.warnings.list());
+    assert!(!formats_warning(ctx).await);
     // The same in a run that began with nothing to read again but the last saves.
     let garbage = site.upload().await;
     *change.lock().expect("not poisoned") = Some((rich(false), false));
@@ -2684,10 +2708,10 @@ async fn ax1_a_format_changed_while_the_items_are_read_holds_collection(db: Db) 
     assert!(change.lock().expect("not poisoned").is_none(), "changed");
     site.assert_kept(&garbage, "a format changed during the last saves")
         .await;
-    assert!(formats_warning(ctx), "{:?}", ctx.warnings.list());
+    assert!(formats_warning(ctx).await);
     site.collect().await;
     site.assert_collected(&garbage, "the run after that").await;
-    assert!(!formats_warning(ctx), "{:?}", ctx.warnings.list());
+    assert!(!formats_warning(ctx).await);
 }
 
 /// Fifty-seventh review AX1: a reading of the items that is stopped (the job's time limit on a
@@ -2810,9 +2834,15 @@ async fn ax1_no_save_is_passed_over(db: Db) {
     ctx.media.uses().fail_recording_of(None);
     // A revision of tomorrow, and a run stopped behind it.
     let id = uuid::Uuid::now_v7().as_u128() + (u128::from(DAY) << 80);
-    corlith_entity::with_next_revision_id(
+    let tomorrow = corlith_entity::with_next_revision_id(
         uuid::Uuid::from_u128(id),
         site.note(json!({ "body": text("rich", "<p>Tomorrow.</p>") })),
+    )
+    .await;
+    recorded_at(
+        &site,
+        tomorrow.revision_id,
+        i64::try_from(DAY).expect("a time"),
     )
     .await;
     let held = Arc::new(tokio::sync::Notify::new());
@@ -2822,7 +2852,7 @@ async fn ax1_no_save_is_passed_over(db: Db) {
         ctx.media.uses().pause_passes_at(Arc::new(move |point| {
             let held = Arc::clone(&held);
             let hold = point == corlith_kernel::file_uses::PassPoint::Items
-                && batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1;
+                && batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2;
             Box::pin(async move {
                 if hold {
                     held.notify_one();
@@ -2838,11 +2868,21 @@ async fn ax1_no_save_is_passed_over(db: Db) {
     reached(&held).await;
     stopped.abort();
     let _ = stopped.await;
-    let since = items_read(&site).await["since"].as_u64().expect("a time");
-    assert!(since > now() - HOUR, "the run got as far as the last save");
-    assert!(since <= now(), "saves until tomorrow would be passed over");
+    let stopped_at = items_read(&site).await;
+    assert_eq!(stopped_at["since"], read["since"], "not read to the end");
+    let place = stopped_at["late"]["after"]["at"].as_u64().expect("a time") / 1_000;
+    assert!(place > now() - HOUR, "the run got as far as the last save");
+    // Saved with the place of the reading beyond it.
+    assert!(place > now() + HOUR, "the run got as far as tomorrow");
+    let after = site.upload().await;
+    site.note(json!({ "body": split_by_a_tag(&after) })).await;
+    forget_uses(&site).await;
     site.collect().await;
+    let since = items_read(&site).await["since"].as_u64().expect("a time");
+    assert!(since <= now(), "saves until tomorrow would be passed over");
     site.assert_kept(&file, "a save that failed to be read at first")
+        .await;
+    site.assert_kept(&after, "a save before one of tomorrow")
         .await;
 }
 
@@ -3380,4 +3420,1006 @@ async fn af8_a_lost_original_is_reported_on_the_health_endpoint(db: Db) {
     assert_eq!(files.lost_originals(10).await.expect("listed").1, 0);
     let text = health(site.app.router()).await;
     assert!(!text.contains("missing their stored bytes"), "{text}");
+}
+
+/// Stops runs of the collection job where they are about to read their next batch of items or late
+/// saves, as the job's time limit or a restart stops them.
+struct Stops {
+    held: Arc<tokio::sync::Notify>,
+    /// How many batches are let through before the run is held; none for no hold.
+    after: Arc<std::sync::Mutex<Option<u32>>>,
+}
+
+impl Stops {
+    fn of(ctx: &AppContext) -> Self {
+        let stops = Self {
+            held: Arc::new(tokio::sync::Notify::new()),
+            after: Arc::default(),
+        };
+        let (held, after) = (Arc::clone(&stops.held), Arc::clone(&stops.after));
+        ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+            let held = Arc::clone(&held);
+            let hold = point == corlith_kernel::file_uses::PassPoint::Items && {
+                let mut after = after.lock().expect("not poisoned");
+                match *after {
+                    Some(0) => {
+                        *after = None;
+                        true
+                    }
+                    Some(left) => {
+                        *after = Some(left - 1);
+                        false
+                    }
+                    None => false,
+                }
+            };
+            Box::pin(async move {
+                if hold {
+                    held.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            })
+        }));
+        stops
+    }
+
+    /// One run, stopped after `batches` batches if it gets that far. Whether it was stopped.
+    async fn collect(&self, ctx: &AppContext, batches: u32) -> bool {
+        *self.after.lock().expect("not poisoned") = Some(batches);
+        let mut run = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { corlith_kernel::file_uses::collect(&ctx).await })
+        };
+        let ended = tokio::select! {
+            () = reached(&self.held) => None,
+            ended = &mut run => Some(ended),
+        };
+        *self.after.lock().expect("not poisoned") = None;
+        match ended {
+            Some(ended) => {
+                ended.expect("joined").expect("the run ended");
+                false
+            }
+            None => {
+                run.abort();
+                let _ = run.await;
+                true
+            }
+        }
+    }
+}
+
+/// As if nothing had recorded what is stored: a save read with outdated formats, for each of them.
+async fn forget_uses(site: &Site) {
+    use corlith_db::sea_query::Query;
+    let db = &site.ctx().db;
+    db.execute(&Query::delete().from_table("file_references").to_owned())
+        .await
+        .expect("forgotten");
+    db.execute(
+        &Query::update()
+            .table("files")
+            .value("status", "temporary")
+            .to_owned(),
+    )
+    .await
+    .expect("temporary");
+}
+
+async fn is_stored(site: &Site, file: &FileRecord) -> bool {
+    !site
+        .ctx()
+        .media
+        .files()
+        .find(&[file.id])
+        .await
+        .expect("read")
+        .is_empty()
+}
+
+fn formatted(markup: &str) -> Value {
+    json!({ "body": text("rich", markup) })
+}
+
+/// Fifty-ninth review AZ1 (exploit): each run began an hour before the last one that got further
+/// than an hour. With more saves in an hour than a run could read before the job's time limit
+/// stopped it, every run read the same ones, and nothing was collected again.
+#[corlith_db::test]
+async fn az1_a_burst_of_saves_larger_than_a_run_is_read_in_the_end(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let garbage = site.upload().await;
+    for _ in 0..90 {
+        site.note(formatted("<p>Text.</p>")).await;
+    }
+    let stops = Stops::of(ctx);
+    let since = items_read(&site).await["since"].clone();
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 3).await, "the first run is stopped");
+    assert_eq!(
+        items_read(&site).await["since"],
+        since,
+        "a run that was stopped does not count as a reading"
+    );
+    for _ in 0..5 {
+        stops.collect(ctx, 3).await;
+    }
+    site.assert_collected(&garbage, "six runs, each of three batches")
+        .await;
+}
+
+/// Fifty-ninth review AZ1 (exploit): the late saves were read to the last there was, so a site that
+/// saves faster than they are read kept a run from ever ending.
+#[corlith_db::test]
+async fn az1_saves_during_a_reading_do_not_keep_it_from_ending(db: Db) {
+    let site = Arc::new(Site::new(db).await);
+    let ctx = site.ctx();
+    let garbage = site.upload().await;
+    let left = Arc::new(std::sync::atomic::AtomicU32::new(40));
+    {
+        let (site, left) = (Arc::downgrade(&site), Arc::clone(&left));
+        ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+            use std::sync::atomic::Ordering::SeqCst;
+            let site = site.upgrade().filter(|_| {
+                point == corlith_kernel::file_uses::PassPoint::Items
+                    && left
+                        .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+                        .is_ok()
+            });
+            Box::pin(async move {
+                if let Some(site) = site {
+                    site.note(formatted("<p>Text.</p>")).await;
+                }
+            })
+        }));
+    }
+    site.collect().await;
+    site.assert_collected(&garbage, "a run beside steady saves")
+        .await;
+    assert!(
+        left.load(std::sync::atomic::Ordering::SeqCst) > 20,
+        "the run read on for as long as there were saves"
+    );
+}
+
+/// Fifty-ninth review AZ2 (exploit): an item that cannot be read was listed only at the end of a
+/// run, and the reading kept nothing of what came before it in the same run's batches after it. A
+/// run that was stopped every time said nothing and got nowhere.
+#[corlith_db::test]
+async fn az2_a_place_that_fails_is_listed_although_the_run_is_stopped(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let garbage = site.upload().await;
+    let mut notes = Vec::new();
+    for _ in 0..70 {
+        notes.push(note_from(&site, DAY, formatted("<p>Text.</p>")).await);
+    }
+    store_format(&site, rich(false)).await;
+    // The 30th, the 31st and the 50th cannot be read.
+    let failing = |place: usize| format!("item {}", notes[place].id);
+    ctx.media.uses().fail_recording_of(Some(failing(30)));
+    let stops = Stops::of(ctx);
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 3).await, "stopped");
+    let listed = corlith_kernel::file_uses::unreadable(ctx)
+        .await
+        .expect("read");
+    assert_eq!(listed.listed, vec![failing(30)]);
+    // The next goes on with the batch it is in: the first note would fail if it were read again.
+    let read = items_read(&site).await;
+    ctx.media.uses().fail_recording_of(Some(failing(0)));
+    assert!(!stops.collect(ctx, 100).await, "ended");
+    assert_ne!(read, items_read(&site).await);
+    site.assert_collected(&garbage, "nothing fails any more")
+        .await;
+    assert_eq!(
+        corlith_kernel::file_uses::unreadable(ctx)
+            .await
+            .expect("read")
+            .total,
+        0
+    );
+}
+
+/// Fifty-ninth review AZ3 (exploit): the run that records a site for a new version collected
+/// without reading what was saved while it read, by an instance behind on the text formats.
+#[corlith_db::test]
+async fn az3_a_save_during_a_first_recording_is_read_before_it_collects(db: Db) {
+    let site = Arc::new(Site::new(db).await);
+    let ctx = site.ctx();
+    let (shown, garbage) = (site.upload().await, site.upload().await);
+    let cover = site.upload().await;
+    ctx.kv
+        .namespace(name("media"))
+        .set("file_uses_recorded", &json!(3))
+        .await
+        .expect("marked by version 3");
+    let save = Arc::new(std::sync::Mutex::new(Some((
+        json!({ "body": split_by_a_tag(&shown) }),
+        // A value without formatted text, as older code records less of it.
+        json!({ "cover": { "file_id": cover.id, "alt": "Grey" } }),
+    ))));
+    {
+        let (site, save) = (Arc::downgrade(&site), Arc::clone(&save));
+        ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+            let saves = (point == corlith_kernel::file_uses::PassPoint::Configuration)
+                .then(|| save.lock().expect("not poisoned").take())
+                .flatten();
+            let site = site.upgrade();
+            Box::pin(async move {
+                if let (Some(site), Some((text, plain))) = (site, saves) {
+                    site.note(text).await;
+                    site.note(plain).await;
+                    forget_uses(&site).await;
+                    // The save made a file it names safe for a while.
+                    site.clock.advance(PAST_GRACE);
+                }
+            })
+        }));
+    }
+    site.collect().await;
+    assert!(save.lock().expect("not poisoned").is_none(), "saved");
+    site.assert_kept(&shown, "a save behind the recording")
+        .await;
+    site.assert_kept(&cover, "a value saved behind it").await;
+    site.assert_collected(&garbage, "the same run collects")
+        .await;
+}
+
+/// Found beside fifty-seventh review AX1 (exploit): the first recording for a new version started
+/// over at each run of the job, so a site too large for one run was never recorded by it.
+#[corlith_db::test]
+async fn az3_a_first_recording_that_is_stopped_goes_on_where_it_was(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let garbage = site.upload().await;
+    let mut notes = Vec::new();
+    for _ in 0..90 {
+        notes.push(note_from(&site, DAY, formatted("<p>Text.</p>")).await);
+    }
+    ctx.kv
+        .namespace(name("media"))
+        .set("file_uses_recorded", &json!(3))
+        .await
+        .expect("marked by version 3");
+    let stops = Stops::of(ctx);
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 3).await, "the first run is stopped");
+    assert!(is_stored(&site, &garbage).await, "recorded in part");
+    // It would fail if it were read again.
+    ctx.media
+        .uses()
+        .fail_recording_of(Some(format!("item {}", notes[0].id)));
+    for _ in 0..5 {
+        stops.collect(ctx, 3).await;
+    }
+    site.assert_collected(&garbage, "six runs, each of three batches")
+        .await;
+}
+
+/// `by` milliseconds pass on the database's clock, for all it has recorded and for the reading.
+async fn time_passes(site: &Site, by: u64) {
+    use corlith_db::sea_query::{Expr, Query};
+    let ctx = site.ctx();
+    let moved = i64::try_from(by).expect("a time");
+    let revisions: Vec<(uuid::Uuid, Option<corlith_db::Timestamp>)> = ctx
+        .db
+        .fetch_all(
+            &Query::select()
+                .columns(["id", "recorded_at"])
+                .from("entity_revisions")
+                .to_owned(),
+        )
+        .await
+        .expect("read");
+    for (id, at) in revisions {
+        let Some(at) = at else { continue };
+        let then = at.as_datetime() - chrono::TimeDelta::milliseconds(moved);
+        ctx.db
+            .execute(
+                &Query::update()
+                    .table("entity_revisions")
+                    .value("recorded_at", corlith_db::Timestamp::saturating(then))
+                    .and_where(Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await
+            .expect("moved");
+    }
+    let mut read = items_read(site).await;
+    read["since"] = json!(read["since"].as_u64().expect("a time") - by);
+    if let Some(late) = read["late"].as_object_mut() {
+        late["began"] = json!(late["began"].as_u64().expect("a time") - by);
+        if let Some(at) = late["after"]["at"].as_i64() {
+            late["after"]["at"] = json!(at - moved * 1_000);
+        }
+    }
+    store_items_read(site, &read).await;
+}
+
+async fn store_items_read(site: &Site, read: &Value) {
+    site.ctx()
+        .kv
+        .namespace(name("media"))
+        .set("file_uses_items", read)
+        .await
+        .expect("stored");
+}
+
+/// Fifty-ninth review AZ1: a save takes its time to commit, so its revision may appear behind the
+/// place a stopped reading got to. The run that ends the reading finds it before it deletes.
+#[corlith_db::test]
+async fn az1_a_save_that_appears_behind_a_stopped_reading_is_read(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let (late, garbage) = (site.upload().await, site.upload().await);
+    for _ in 0..50 {
+        site.note(formatted("<p>Text.</p>")).await;
+    }
+    let stops = Stops::of(ctx);
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 3).await, "stopped");
+    assert!(
+        items_read(&site).await["late"]["seen"]["count"]
+            .as_u64()
+            .expect("a number")
+            >= 20,
+        "the reading has a place"
+    );
+    // Recorded half an hour ago, committed now.
+    note_from(&site, HOUR / 2, json!({ "body": split_by_a_tag(&late) })).await;
+    forget_uses(&site).await;
+    site.clock.advance(PAST_GRACE);
+    assert!(!stops.collect(ctx, 100).await, "ended");
+    site.assert_kept(&late, "a save that committed late").await;
+    site.assert_collected(&garbage, "the same run collects")
+        .await;
+}
+
+/// Fifty-ninth review AZ1: a reading that took several runs counts from when it began, so the next
+/// one starts an hour before that and finds what committed after the last.
+#[corlith_db::test]
+async fn az1_the_next_reading_starts_an_hour_before_the_last_began(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let stops = Stops::of(ctx);
+    for _ in 0..50 {
+        site.note(formatted("<p>Text.</p>")).await;
+    }
+    assert!(stops.collect(ctx, 3).await, "stopped");
+    time_passes(&site, 5 * HOUR).await;
+    assert!(!stops.collect(ctx, 100).await, "ended");
+    // Recorded half an hour before the reading began, committed only now.
+    let late = site.upload().await;
+    note_from(
+        &site,
+        5 * HOUR + HOUR / 2,
+        json!({ "body": split_by_a_tag(&late) }),
+    )
+    .await;
+    forget_uses(&site).await;
+    site.collect().await;
+    site.assert_kept(&late, "a save within the margin").await;
+}
+
+/// Fifty-ninth review AZ1: a database whose clock was set back records saves before the time the
+/// last reading began; they are read all the same.
+#[corlith_db::test]
+async fn az1_saves_after_the_databases_clock_was_set_back_are_read(db: Db) {
+    let site = Site::new(db).await;
+    let mut read = items_read(&site).await;
+    read["since"] = json!(read["since"].as_u64().expect("a time") + DAY);
+    store_items_read(&site, &read).await;
+    let file = site.upload().await;
+    site.note(json!({ "body": split_by_a_tag(&file) })).await;
+    forget_uses(&site).await;
+    site.collect().await;
+    site.assert_kept(&file, "a save after the clock was set back")
+        .await;
+}
+
+/// Fifty-ninth review AZ1, AZ7: a site whose saves cannot be read as fast as they come says so.
+#[corlith_db::test]
+async fn az1_a_reading_a_day_behind_is_reported(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let behind = || async {
+        corlith_kernel::warnings::standing(ctx)
+            .await
+            .iter()
+            .any(|warning| warning.contains("has not been read in full"))
+    };
+    let stops = Stops::of(ctx);
+    for _ in 0..50 {
+        site.note(formatted("<p>Text.</p>")).await;
+    }
+    assert!(stops.collect(ctx, 3).await, "stopped");
+    assert!(!behind().await, "it began only now");
+    time_passes(&site, DAY + HOUR).await;
+    assert!(behind().await, "a day later");
+    assert!(!stops.collect(ctx, 100).await, "ended");
+    assert!(!behind().await, "read");
+}
+
+/// Fifty-ninth review AZ2: one run lists every place that fails, and the reading stays before the
+/// first; but it goes on past that only so far.
+#[corlith_db::test]
+async fn az2_every_place_that_fails_is_listed_within_bounds(db: Db) {
+    use corlith_kernel::file_uses::PassLimits;
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let garbage = site.upload().await;
+    let mut notes = Vec::new();
+    for _ in 0..90 {
+        notes.push(note_from(&site, DAY, formatted("<p>Text.</p>")).await);
+    }
+    let failing = |places: std::ops::Range<usize>| {
+        notes[places]
+            .iter()
+            .map(|note| format!("item {}", note.id))
+            .collect::<Vec<_>>()
+    };
+    let total = || async {
+        corlith_kernel::file_uses::unreadable(ctx)
+            .await
+            .expect("read")
+            .total
+    };
+    store_format(&site, rich(false)).await;
+    let first_and_last = [failing(5..6), failing(85..86)].concat();
+    ctx.media.uses().fail_recording_of(first_and_last.clone());
+    site.collect().await;
+    assert_eq!(
+        corlith_kernel::file_uses::unreadable(ctx)
+            .await
+            .expect("read")
+            .listed,
+        first_and_last
+    );
+    assert!(
+        items_read(&site).await["after"]["item"]
+            .as_str()
+            .expect("a place")
+            < notes[5].id.to_string().as_str(),
+        "the first that fails is still to be read"
+    );
+    // No further than this past the first.
+    ctx.media.uses().limit_passes(PassLimits {
+        look_on: 2,
+        ..PassLimits::default()
+    });
+    site.collect().await;
+    assert_eq!(total().await, 1, "the run ended before the last note");
+    ctx.media.uses().limit_passes(PassLimits::default());
+    // Nor past as many as are listed.
+    ctx.media.uses().fail_recording_of(failing(5..80));
+    site.collect().await;
+    let found = total().await;
+    assert!((20..=40).contains(&found), "{found} places failed");
+    // On demand there is no time limit: every one is counted.
+    let recorded = corlith_kernel::file_uses::record_existing(ctx)
+        .await
+        .expect("ran");
+    assert_eq!(recorded.failed, 75);
+    site.assert_kept(&garbage, "while a place fails").await;
+    ctx.media.uses().fail_recording_of(None);
+    site.collect().await;
+    site.assert_collected(&garbage, "once none does").await;
+}
+
+/// Fifty-ninth review AZ2: a late save that cannot be read is not passed over either.
+#[corlith_db::test]
+async fn az2_a_late_save_that_fails_holds_the_reading(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let (file, garbage) = (site.upload().await, site.upload().await);
+    let note = site.note(json!({ "body": split_by_a_tag(&file) })).await;
+    forget_uses(&site).await;
+    let failing = format!("item {}", note.id);
+    ctx.media.uses().fail_recording_of(Some(failing.clone()));
+    let since = items_read(&site).await["since"].clone();
+    site.collect().await;
+    assert_eq!(items_read(&site).await["since"], since);
+    assert_eq!(
+        corlith_kernel::file_uses::unreadable(ctx)
+            .await
+            .expect("read")
+            .listed,
+        vec![failing]
+    );
+    site.assert_kept(&garbage, "while a save fails").await;
+    // However long it takes to repair.
+    time_passes(&site, 5 * HOUR).await;
+    ctx.media.uses().fail_recording_of(None);
+    site.collect().await;
+    site.assert_kept(&file, "a save that failed at first").await;
+    site.assert_collected(&garbage, "once none does").await;
+}
+
+/// Fifty-ninth review AZ3: a first recording that goes on starts over where it must: with other
+/// formats, and on demand, which is what an instance on older code beside this one asks for.
+#[corlith_db::test]
+async fn az3_a_first_recording_starts_over_with_other_formats_and_on_demand(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let shown = site.upload().await;
+    note_from(&site, DAY, json!({ "body": split_by_a_tag(&shown) })).await;
+    let first = note_from(&site, DAY, json!({})).await;
+    for _ in 0..50 {
+        note_from(&site, DAY, formatted("<p>Text.</p>")).await;
+    }
+    let unmark = || async {
+        ctx.kv
+            .namespace(name("media"))
+            .set("file_uses_recorded", &json!(3))
+            .await
+            .expect("marked by version 3");
+    };
+    unmark().await;
+    let stops = Stops::of(ctx);
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 2).await, "stopped");
+    store_format(&site, rich(true)).await;
+    assert!(!stops.collect(ctx, 100).await, "ended");
+    site.assert_kept(&shown, "a link the format shows by now")
+        .await;
+    // On demand: older code saved an item this recording had read.
+    let plain = site.upload().await;
+    unmark().await;
+    assert!(stops.collect(ctx, 2).await, "stopped");
+    site.store_unrecorded(first.id, json!({ "link": format!("/files/{}", plain.id) }))
+        .await;
+    let recorded = corlith_kernel::file_uses::record_existing(ctx)
+        .await
+        .expect("recorded");
+    assert!(recorded.entities >= 52, "{recorded:?}");
+    site.collect_recorded_only().await;
+    site.assert_kept(&plain, "a value older code stored").await;
+}
+
+/// Fifty-ninth review AZ4: an item whose revisions take more than one transaction counts as read
+/// only when all of them were, wherever a run is stopped.
+#[corlith_db::test]
+async fn az4_an_item_is_read_again_revision_by_revision(db: Db) {
+    an_item_in_parts(db, false, two_revisions()).await;
+}
+
+#[corlith_db::test]
+async fn az4_an_item_is_read_again_by_its_size(db: Db) {
+    an_item_in_parts(db, false, few_bytes()).await;
+}
+
+#[corlith_db::test]
+async fn az4_an_item_is_recorded_first_revision_by_revision(db: Db) {
+    an_item_in_parts(db, true, two_revisions()).await;
+}
+
+#[corlith_db::test]
+async fn az4_an_item_is_recorded_first_by_its_size(db: Db) {
+    an_item_in_parts(db, true, few_bytes()).await;
+}
+
+fn two_revisions() -> corlith_kernel::file_uses::PassLimits {
+    corlith_kernel::file_uses::PassLimits {
+        revisions: 2,
+        ..Default::default()
+    }
+}
+
+/// Fewer than any of the texts below takes: each is read alone.
+fn few_bytes() -> corlith_kernel::file_uses::PassLimits {
+    corlith_kernel::file_uses::PassLimits {
+        bytes: 10,
+        ..Default::default()
+    }
+}
+
+async fn an_item_in_parts(db: Db, recording: bool, limits: corlith_kernel::file_uses::PassLimits) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let (shown, garbage) = (site.upload().await, site.upload().await);
+    let mut note = note_from(&site, DAY, formatted("<p>The first.</p>")).await;
+    for revision in 0..6 {
+        // Only the last but one names the file.
+        let fields = if revision == 4 {
+            json!({ "body": split_by_a_tag(&shown) })
+        } else {
+            formatted(&format!("<p>Revision {revision}.</p>"))
+        };
+        note = ctx
+            .entity_access
+            .update(&site.writer, note.id, note.revision_id, edit(fields))
+            .await
+            .expect("revised");
+        recorded_at(
+            &site,
+            note.revision_id,
+            -i64::try_from(DAY).expect("a time"),
+        )
+        .await;
+    }
+    note_from(&site, DAY, formatted("<p>Another.</p>")).await;
+    if recording {
+        ctx.kv
+            .namespace(name("media"))
+            .set("file_uses_recorded", &json!(3))
+            .await
+            .expect("marked by version 3");
+    } else {
+        read_with_these_formats(&site).await;
+    }
+    store_format(&site, rich(true)).await;
+    ctx.media.uses().limit_passes(limits);
+    let stops = Stops::of(ctx);
+    site.clock.advance(PAST_GRACE);
+    // One transaction to a run.
+    let mut runs = 0;
+    loop {
+        assert!(stops.collect(ctx, 1).await, "stopped");
+        assert!(is_stored(&site, &garbage).await, "read in part");
+        runs += 1;
+        assert!(runs < 60, "the reading does not get on");
+        if items_read(&site).await["after"] == Value::Null {
+            break;
+        }
+    }
+    assert!(
+        runs > 4,
+        "{runs} runs: the revisions were not read in parts"
+    );
+    assert!(!stops.collect(ctx, 1_000).await, "ended");
+    site.assert_kept(&shown, "what the last revision but one names")
+        .await;
+    site.assert_collected(&garbage, "a file nothing names")
+        .await;
+}
+
+/// Fifty-ninth review AZ5: what was read with formats of before the present ones counts for
+/// nothing, also when a reading with them was stopped part way.
+#[corlith_db::test]
+async fn az5_a_reading_stopped_with_other_formats_starts_over(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let shown = site.upload().await;
+    note_from(&site, DAY, json!({ "body": split_by_a_tag(&shown) })).await;
+    for _ in 0..50 {
+        note_from(&site, DAY, formatted("<p>Text.</p>")).await;
+    }
+    read_with_these_formats(&site).await;
+    // A change that shows no link yet, and one that does once the first batch was read.
+    let mut without_bold = rich(false);
+    without_bold.policy.elements.remove("b");
+    store_format(&site, without_bold).await;
+    let stops = Stops::of(ctx);
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 1).await, "stopped");
+    assert!(items_read(&site).await["after"].is_object(), "part way");
+    store_format(&site, rich(true)).await;
+    assert!(!stops.collect(ctx, 100).await, "ended");
+    site.assert_kept(&shown, "an item read with the formats of before")
+        .await;
+}
+
+/// Fifty-ninth review AZ5: an item without formatted text of its own is read again when one of its
+/// revisions holds some.
+#[corlith_db::test]
+async fn az5_a_revision_with_text_is_read_although_its_item_has_none(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let (shown, garbage) = (site.upload().await, site.upload().await);
+    let note = note_from(&site, DAY, json!({ "body": split_by_a_tag(&shown) })).await;
+    let emptied = ctx
+        .entity_access
+        .update(
+            &site.writer,
+            note.id,
+            note.revision_id,
+            edit(json!({ "body": null })),
+        )
+        .await
+        .expect("emptied");
+    recorded_at(
+        &site,
+        emptied.revision_id,
+        -i64::try_from(DAY).expect("a time"),
+    )
+    .await;
+    read_with_these_formats(&site).await;
+    store_format(&site, rich(true)).await;
+    site.collect().await;
+    site.assert_kept(&shown, "what an earlier revision names")
+        .await;
+    site.assert_collected(&garbage, "a file nothing names")
+        .await;
+}
+
+/// Fifty-ninth review AZ5: what was saved after a recording on demand began is read before the next
+/// collection, however long after.
+#[corlith_db::test]
+async fn az5_a_save_after_a_recording_on_demand_is_read_again(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    corlith_kernel::file_uses::record_existing(ctx)
+        .await
+        .expect("recorded");
+    time_passes(&site, 5 * HOUR).await;
+    // Half an hour after it.
+    let file = site.upload().await;
+    note_from(
+        &site,
+        4 * HOUR + HOUR / 2,
+        json!({ "body": split_by_a_tag(&file) }),
+    )
+    .await;
+    forget_uses(&site).await;
+    site.collect().await;
+    site.assert_kept(&file, "a save after the recording").await;
+}
+
+/// Fifty-ninth review AZ5: what was saved while a reading of the items took several runs is read
+/// at its end, also when it changed an item the reading had passed.
+#[corlith_db::test]
+async fn az5_a_save_between_two_runs_of_a_reading_is_read_again(db: Db) {
+    a_save_between_two_runs(db, false).await;
+}
+
+/// The same in a first recording.
+#[corlith_db::test]
+async fn az5_a_save_between_two_runs_of_a_first_recording_is_read(db: Db) {
+    a_save_between_two_runs(db, true).await;
+}
+
+async fn a_save_between_two_runs(db: Db, recording: bool) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let first = note_from(&site, DAY, formatted("<p>The first.</p>")).await;
+    for _ in 0..50 {
+        note_from(&site, DAY, formatted("<p>Text.</p>")).await;
+    }
+    if recording {
+        ctx.kv
+            .namespace(name("media"))
+            .set("file_uses_recorded", &json!(3))
+            .await
+            .expect("marked by version 3");
+    } else {
+        let mut without_bold = rich(true);
+        without_bold.policy.elements.remove("b");
+        store_format(&site, without_bold).await;
+    }
+    let stops = Stops::of(ctx);
+    site.clock.advance(PAST_GRACE);
+    assert!(stops.collect(ctx, 1).await, "stopped");
+    assert!(items_read(&site).await["after"].is_object(), "part way");
+    time_passes(&site, 5 * HOUR).await;
+    let file = site.upload().await;
+    let saved = ctx
+        .entity_access
+        .update(
+            &site.writer,
+            first.id,
+            first.revision_id,
+            edit(json!({ "body": split_by_a_tag(&file) })),
+        )
+        .await
+        .expect("saved");
+    // Half an hour after the reading began.
+    recorded_at(
+        &site,
+        saved.revision_id,
+        -i64::try_from(4 * HOUR + HOUR / 2).expect("a time"),
+    )
+    .await;
+    forget_uses(&site).await;
+    site.clock.advance(PAST_GRACE);
+    assert!(!stops.collect(ctx, 100).await, "ended");
+    site.assert_kept(&file, "a save between the runs").await;
+}
+
+/// Fifty-ninth review AZ7: the warning is the same on every instance of the site, whichever ran the
+/// collection: here one that never does.
+#[corlith_db::test]
+async fn az7_every_instance_shows_and_drops_the_warnings(db: Db) {
+    let site = Site::new(db.clone()).await;
+    let ctx = site.ctx();
+    let note = note_from(&site, DAY, formatted("<p>Text.</p>")).await;
+    let other = AppBuilder::testing(db)
+        .settings(|settings| settings.cache.sync_interval_ms = 1)
+        .build()
+        .await
+        .expect("builds");
+    let health = || async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        corlith_http::testing::TestClient::new(other.router())
+            .get(corlith_kernel::HEALTH_PATH)
+            .await
+            .text()
+    };
+    assert!(!health().await.contains("no file is collected"));
+    store_format(&site, rich(false)).await;
+    ctx.media
+        .uses()
+        .fail_recording_of(Some(format!("item {}", note.id)));
+    site.collect().await;
+    let text = health().await;
+    assert!(text.contains("text formats have changed"), "{text}");
+    assert!(text.contains("could not be read"), "{text}");
+    ctx.media.uses().fail_recording_of(None);
+    site.collect().await;
+    let text = health().await;
+    assert!(!text.contains("no file is collected"), "{text}");
+    // A first recording that takes several runs.
+    ctx.kv
+        .namespace(name("media"))
+        .set("file_uses_recorded", &json!(3))
+        .await
+        .expect("marked by version 3");
+    assert!(Stops::of(ctx).collect(ctx, 0).await, "stopped");
+    let text = health().await;
+    assert!(text.contains("are being recorded"), "{text}");
+    site.collect().await;
+    let text = health().await;
+    assert!(!text.contains("no file is collected"), "{text}");
+}
+
+/// Fifty-ninth review AZ8: which saves are read again is decided by the database's clock. One by an
+/// instance whose clock is far behind was not seen when the time in the revision's id decided.
+#[corlith_db::test]
+async fn az8_a_save_by_an_instance_with_a_wrong_clock_is_read_again(db: Db) {
+    let site = Site::new(db).await;
+    for days in [-3_i64, 3] {
+        let file = site.upload().await;
+        let moved = i128::from(days) * i128::from(DAY);
+        let id = i128::try_from(uuid::Uuid::now_v7().as_u128() >> 80).expect("a time") + moved;
+        let id = (u128::try_from(id).expect("a time") << 80)
+            | (uuid::Uuid::now_v7().as_u128() & ((1 << 80) - 1));
+        corlith_entity::with_next_revision_id(
+            uuid::Uuid::from_u128(id),
+            site.note(json!({ "body": split_by_a_tag(&file) })),
+        )
+        .await;
+        forget_uses(&site).await;
+        site.collect().await;
+        site.assert_kept(&file, "a save with a wrong clock").await;
+    }
+}
+
+/// Fifty-ninth review AZ8: a release from before the database's time was stored wrote revisions
+/// without it. What one saves beside this one is found by the time in the id.
+#[corlith_db::test]
+async fn az8_a_save_without_a_time_is_read_again(db: Db) {
+    use corlith_db::sea_query::{Expr, Query};
+    let site = Site::new(db).await;
+    let file = site.upload().await;
+    let note = site.note(json!({ "body": split_by_a_tag(&file) })).await;
+    site.ctx()
+        .db
+        .execute(
+            &Query::update()
+                .table("entity_revisions")
+                .value("recorded_at", Option::<corlith_db::Timestamp>::None)
+                .and_where(Expr::col("id").eq(note.revision_id))
+                .to_owned(),
+        )
+        .await
+        .expect("as an earlier release saves");
+    forget_uses(&site).await;
+    site.collect().await;
+    site.assert_kept(&file, "a save by an earlier release")
+        .await;
+}
+
+/// Fifty-ninth review AZ8: every collection looks for the late saves, so they are found through the
+/// index over the time they were recorded at, not by reading every revision of the site.
+#[corlith_db::test]
+async fn az8_late_saves_are_found_through_their_index(db: Db) {
+    use corlith_db::sea_query::Query;
+    let site = Site::new(db.clone()).await;
+    let ctx = site.ctx();
+    let note = site.note(formatted("<p>Text.</p>")).await;
+    let now = chrono::Utc::now();
+    for batch in 0..10 {
+        let mut insert = Query::insert();
+        insert.into_table("entity_revisions").columns([
+            "id",
+            "entity_id",
+            "title",
+            "status",
+            "fields",
+            "log",
+            "created_at",
+            "recorded_at",
+        ]);
+        for row in 0..200 {
+            let at = corlith_db::Timestamp::saturating(
+                now - chrono::TimeDelta::minutes(batch * 200 + row),
+            );
+            insert.values_panic([
+                uuid::Uuid::now_v7().into(),
+                note.id.into(),
+                "Note".into(),
+                true.into(),
+                json!({ "body": text("rich", &"<p>Text.</p>".repeat(20)) }).into(),
+                "".into(),
+                at.into(),
+                at.into(),
+            ]);
+        }
+        ctx.db.execute(&insert).await.expect("stored");
+    }
+    let since = corlith_db::Timestamp::saturating(now - chrono::TimeDelta::hours(2));
+    // What its own upkeep does on a site: until then PostgreSQL guesses that there are a few rows.
+    if db.dialect() == corlith_db::Dialect::Postgres {
+        corlith_db::testing::execute_raw(&db, "ANALYZE entity_revisions")
+            .await
+            .expect("counted");
+    }
+    let statement = corlith_kernel::file_uses::late_saves_statement(since);
+    let plan = corlith_db::testing::explain(&db, &statement)
+        .await
+        .expect("a plan");
+    let text = format!("{plan:?}").to_lowercase();
+    println!("PLAN {text}");
+    assert!(text.contains("entity_revisions_recorded"), "{text}");
+    for sorted in ["filesort", "temp b-tree", "sort key"] {
+        assert!(!text.contains(sorted), "{text}");
+    }
+}
+
+/// Fifty-ninth review AZ4: a save beside a long reading gets its turn between two transactions. On
+/// SQLite it waits by asking for the write lock again and again, so a reading that took the lock
+/// back at once would keep it out for seconds, and it would fail.
+#[corlith_db::test]
+async fn az4_a_save_beside_a_reading_gets_its_turn(db: Db) {
+    use corlith_kernel::file_uses::PassLimits;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let site = Site::new(db).await;
+    let ctx = site.ctx().clone();
+    let unit = "<p>Some <b>words</b> and <a href=\"/about\">a link</a>.</p>\n";
+    for n in 0..20 {
+        let body = format!("<p>{n}</p>{}", unit.repeat(400));
+        site.note(json!({ "body": text("rich", &body) })).await;
+    }
+    ctx.media.uses().limit_passes(PassLimits {
+        bytes: 1,
+        ..PassLimits::default()
+    });
+    let transactions = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&transactions);
+    ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+        if point == corlith_kernel::file_uses::PassPoint::Items {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+        Box::pin(async {})
+    }));
+    let done = Arc::new(AtomicBool::new(false));
+    let saves = {
+        let (ctx, done, transactions) = (ctx.clone(), Arc::clone(&done), Arc::clone(&transactions));
+        tokio::spawn(async move {
+            let mut most = 0;
+            while !done.load(Ordering::SeqCst) {
+                let before = transactions.load(Ordering::SeqCst);
+                ctx.kv
+                    .namespace(name("beside"))
+                    .set("saved", &json!(before))
+                    .await
+                    .expect("saved beside the reading");
+                most = std::cmp::Ord::max(most, transactions.load(Ordering::SeqCst) - before);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            most
+        })
+    };
+    corlith_kernel::file_uses::record_existing(&ctx)
+        .await
+        .expect("recorded");
+    done.store(true, Ordering::SeqCst);
+    let most = saves.await.expect("ended");
+    let all = transactions.load(Ordering::SeqCst);
+    assert!(all >= 40, "{all}: each value in a transaction of its own");
+    assert!(most <= 8, "a save waited for {most} of {all} transactions");
 }

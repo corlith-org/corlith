@@ -252,10 +252,15 @@ async fn record_file_uses(
             ))?;
         }
     }
-    if corlith_kernel::file_uses::recorded_version(ctx).await?
-        == corlith_kernel::file_uses::USES_VERSION
-        && !corlith_kernel::file_uses::formats_recorded(ctx).await?
-    {
+    let marked = corlith_kernel::file_uses::recorded_version(ctx).await?;
+    if marked > corlith_kernel::file_uses::USES_VERSION {
+        return io.line(format!(
+            "Newer code recorded the site (version {marked}; this code: {}), so this binary still \
+             collects nothing. Run the newer one, or after a rollback add `--as-this-version --yes`.",
+            corlith_kernel::file_uses::USES_VERSION
+        ));
+    }
+    if !corlith_kernel::file_uses::formats_recorded(ctx).await? {
         return io.line(
             "A text format changed meanwhile: the next collection run reads the items again \
              before it collects anything.",
@@ -273,6 +278,7 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     let recorded = corlith_kernel::file_uses::recorded_version(setup.context()).await?;
     let known = corlith_kernel::file_uses::USES_VERSION;
     let formats = corlith_kernel::file_uses::formats_recorded(setup.context()).await?;
+    let behind = corlith_kernel::file_uses::late_saves_behind(setup.context()).await?;
     io.line(match recorded.cmp(&known) {
         std::cmp::Ordering::Less => format!(
             "Which stored files are named is not recorded for this code (recorded: {recorded}, \
@@ -281,14 +287,23 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
         ),
         std::cmp::Ordering::Equal if !formats => format!(
             "Which stored files are named is recorded for this code (version {known}), but the \
-             text formats have changed since the items were read, or they are being read again. \
+             text formats have changed since the items were read (their rules, a format added or \
+             removed, or an upgrade that renders text differently), or they are being read again. \
              Nothing is collected until the next collection runs, or `corlith db \
              record-file-uses`, have read them."
         ),
-        std::cmp::Ordering::Equal => format!(
-            "Which stored files are named is recorded for this code (version {known}): garbage \
-             collection runs."
-        ),
+        std::cmp::Ordering::Equal => match behind {
+            Some(since) => format!(
+                "Which stored files are named is recorded for this code (version {known}), but \
+                 what was saved since {since} has not been read in full: more is saved than the \
+                 collection runs read in their time (`jobs.timeout_secs`). Nothing is collected \
+                 until they have, or `corlith db record-file-uses` has read everything."
+            ),
+            None => format!(
+                "Which stored files are named is recorded for this code (version {known}): garbage \
+                 collection runs."
+            ),
+        },
         std::cmp::Ordering::Greater => format!(
             "Newer code recorded which stored files are named (version {recorded}; this code: \
              {known}). This binary collects nothing; run the newer one."

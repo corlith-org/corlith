@@ -3362,6 +3362,40 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
     let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
     result.expect("checked");
     assert!(out.contains("garbage collection runs"), "{out}");
+    // Fifty-ninth review AZ1: what was saved cannot be read as fast as it comes.
+    let setup = env.setup().await.expect("setup");
+    let media = setup
+        .context()
+        .kv
+        .namespace(corlith_core::Identifier::new("media").expect("name"));
+    let whole = media
+        .get("file_uses_items")
+        .await
+        .expect("read")
+        .expect("stored");
+    let mut behind = whole.clone();
+    let since = whole["since"].as_u64().expect("a time") - 25 * 3_600_000;
+    behind["since"] = serde_json::json!(since);
+    behind["late"] = serde_json::json!({
+        "began": since,
+        "after": { "at": null, "id": uuid::Uuid::nil() },
+        "seen": { "count": 0, "ids": uuid::Uuid::nil() },
+    });
+    media
+        .set("file_uses_items", &behind)
+        .await
+        .expect("a day behind");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    result.expect("checked");
+    assert!(out.contains("has not been read in full"), "{out}");
+    assert!(!out.contains("garbage collection runs"), "{out}");
+    exec(&env, &["db", "record-file-uses"], "")
+        .await
+        .0
+        .expect("recorded");
+    let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
+    result.expect("checked");
+    assert!(out.contains("garbage collection runs"), "{out}");
     // As if a newer release had recorded the site.
     let newer = corlith_kernel::file_uses::USES_VERSION + 1;
     let setup = env.setup().await.expect("setup");
@@ -3375,10 +3409,11 @@ async fn the_file_uses_record_is_checked_against_this_code(db: Db) {
     let (result, out) = exec(&env, &["db", "check-file-uses"], "").await;
     assert!(result.is_err(), "an older binary is reported: {out}");
     assert!(out.contains("This binary collects nothing"), "{out}");
-    exec(&env, &["db", "record-file-uses"], "")
-        .await
-        .0
-        .expect("recorded");
+    // Fifty-ninth review AZ9: nor does recording promise a collection this binary does not make.
+    let (result, out) = exec(&env, &["db", "record-file-uses"], "").await;
+    result.expect("recorded");
+    assert!(!out.contains("Garbage collection may run"), "{out}");
+    assert!(out.contains("still collects nothing"), "{out}");
     assert_eq!(
         corlith_kernel::file_uses::recorded_version(setup.context())
             .await

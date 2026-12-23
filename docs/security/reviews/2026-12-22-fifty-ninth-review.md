@@ -167,4 +167,37 @@ Caught, each by at least one test: progress kept past a failed item; "all read" 
 - The suites of `corlith-text` (other than `renderer_revision`), `corlith-media` and `corlith-cli`, and the 400,000 generated spellings of the fifty-seventh review.
 - Filters of plugins, and an old build beside a new one.
 
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means written and tested by the author, awaiting independent verification. Each finding
+was checked against the code first; all hold. Each guard was removed alone, and at least one of the
+tests named failed without it. Tests are in `crates/corlith-kernel/tests/file_uses.rs` unless said
+otherwise.
+
+| Finding | Status |
+|---|---|
+| AZ1 | Fix written. The late saves have a place of their own, kept after each batch; `since` moves only when a reading reached the end, and then to where that reading *began*. A save that committed behind the place of a stopped reading is found by comparing which revisions the reading saw with those there are; if they differ, they are read once more before anything is deleted. The end is the last revision there is when the reading gets to where the last one was as it began, so steady saves do not keep it from ending. A reading a day behind stands as a warning and in `corlith db check-file-uses`. Tests: the six named `az1_…` |
+| AZ2 | Fix written. A place that fails is stored the moment it fails, and the reading stays before it. The run goes on past it, only to list others, until 20 failed or for 500 transactions. Stopping at the first would show an administrator one place an hour; going on without a bound would take the job's whole time, every hour, for nothing. Tests: the three named `az2_…` |
+| AZ3 | Fix written. The recording of a raised version ends with the late saves, every value of them. It also keeps how far it got and goes on there (the ROADMAP item beside AX1); `corlith db record-file-uses` starts over, because that is what it is needed for. Tests: the three named `az3_…` |
+| AZ4 | Fix written. A transaction reads at most 512 KiB of stored values, or one larger value, and 200 revisions; an item's revisions are read in as many as they take, and the item counts as read with the last. The same for configuration, key/value entries, working copies and redirects. On SQLite a transaction is followed by a pause as long as itself, 0.12 s at most: a save waits there by asking for the write lock again and again, and transactions one right behind the other kept it out however short they were. Figures below. Tests: the five named `az4_…`; unit tests `items_are_read_in_parts_and_never_passed_early`, `a_transaction_reads_what_fits` |
+| AZ5 | Fix written: `az5_a_reading_stopped_with_other_formats_starts_over`, `az5_a_revision_with_text_is_read_although_its_item_has_none`, `az5_a_save_after_a_recording_on_demand_is_read_again`, `az5_a_save_between_two_runs_of_a_reading_is_read_again` (and `…_of_a_first_recording_is_read`). Each fails without its guard |
+| AZ6 | Fix written for what the policy lists: texts are generated from its tables, every element with every attribute and values on both sides of each rule. All eight changes of this review and seven more are noticed now. What no table lists (where bare addresses end, Markdown, how the parser repairs markup, filters of plugins) stays a sample, and the test says so. The output of revision 4 is unchanged |
+| AZ7 | Fix written. The warnings are made from stored state when they are asked for (`warnings::standing`), so every instance shows and drops them; so is the one about places that fail, which had the same fault. New: one while a first recording takes several runs. Test: `az7_every_instance_shows_and_drops_the_warnings` |
+| AZ8 | Done: late saves are found by `recorded_at`, with an index of its own (migration `0008_revision_time`). That is simpler to reason about: only a late commit can put a revision behind the place, not a clock. Revisions without a time (a release from before it was stored, running beside this one) are still found by their ids. The ROADMAP names the window as it is. Tests: the three named `az8_…`, one of which checks the plan |
+| AZ9 | Corrected: the guide, the message of `corlith db record-file-uses` on a site newer code marked, the comment on `assert_collected`. The command-line guide did not list the two commands at all; it does now |
+
+**Before and after (AZ4).** `record_existing` in an unoptimised build, with a writer beside it that saves one
+small value after another (SQLite, one or two runs of each; "refused" is a write that gave up after
+five seconds):
+
+| Site | | Took | Longest write beside it | Refused | Peak memory |
+|---|---|---|---|---|---|
+| 20 items, 8 revisions each of 64 KiB | before | 38–61 s | the whole of it | 1 | 53.5 → 66 MB |
+| | after | 57 s | 2.5 s | 0 | 53.9 → 55.9 MB |
+| 600 items, 1 revision each of 600 bytes | before | 0.16–0.42 s | 0.14–0.46 s | 0 | 46.6 → 49.5 MB |
+| | after | 2.3 s | 0.03 s | 0 | 47.2 → 47.9 MB |
+
+An optimised build was not measured. On PostgreSQL the second site took 2.5 s before and 5.5 s after
+(one run each, on a shared machine): a transaction asks for sizes before values.
+
 **This is an agent review; human review of the security-critical change it covers remains outstanding.**

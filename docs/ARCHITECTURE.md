@@ -1066,10 +1066,17 @@ REST layer for the UI.
   formats the items were read with (filters and their revisions, policy, limits, renderer revision;
   not labels), and collection runs only while the formats stored at that moment have it
   (fifty-seventh review AX1). After a change the collection job first reads every item that holds
-  formatted text again, 20 to a transaction, and goes on where it stopped at its next run; the run
-  that ends the reading collects. A warning stands meanwhile. For saves made with formats that were
-  out of date, each run also reads again the revisions written since an hour before the last one. A
-  file only a text names whose format does not show the address is not in use: if it is collected,
+  formatted text again and goes on where it stopped at its next run; the run that ends the reading
+  collects. For saves made with formats that were out of date, each run then reads again the
+  *late saves*: the revisions the database recorded (`entity_revisions.recorded_at`, its clock, with
+  an index of its own) since an hour before the last such reading began. A run stopped in that goes on
+  where it was, and a reading that took several runs compares the revisions it saw with those there
+  are before it counts, so that one that committed behind its place is read, too (fifty-ninth review
+  AZ1, AZ8). The first recording of a site ends with the late saves and goes on after a stop in the
+  same way (AZ3). A transaction of a pass holds at most 512 KiB of stored values, or one larger
+  value, and an item's revisions are read in as many as they take; on SQLite each is followed by a
+  pause of its own length (0.12 s at most), or a waiting save would not get the write lock (AZ4).
+  A file only a text names whose format does not show the address is not in use: if it is collected,
   a format changed later shows a missing file (ROADMAP).
   Before each collection every place but entities is read again, **adding only**, from rows read
   locked in the recording transaction (Y2), and the revisions, working copies and redirects that
@@ -1222,9 +1229,15 @@ REST layer for the UI.
   - *Bounded lists and failing places* (Z4). Every `IN (…)` list built from ids is bound in
     slices of `corlith_db::IN_LIST_MAX` (`corlith_db::in_chunks`), below every backend's limit on
     bound parameters. A pass before collection that cannot record one place rolls back its
-    batch, records the others one by one, and lists the failing places (`file_uses::unreadable`,
-    `corlith db check-file-uses`, a warning on `/healthz` and the dashboard); nothing is
-    collected while one fails, and the site is not marked recorded.
+    batch, records the others one by one, and lists the failing places at once
+    (`file_uses::unreadable`, `corlith db check-file-uses`, a warning on `/healthz` and the
+    dashboard); nothing is collected while one fails, and the site is not marked recorded. The
+    reading of the items stays before the first that fails, and goes on past it only to list others:
+    until 20 failed, or for 500 transactions (fifty-ninth review AZ2).
+  - *Warnings about the record* (fifty-ninth review AZ7) are made from the stored state when they are
+    asked for (`warnings::standing`), so every instance shows and drops them, whichever ran the job:
+    places that fail, items being read again, a first recording under way, and late saves that have
+    not been read in full for a day.
   - *Lock conflicts* (Z5). An entity save that loses a deadlock or serialization failure runs
     its write transaction again, up to `corlith_db::TRANSIENT_ATTEMPTS` times
     (`corlith_db::retry_transient`; the checks and hooks before it are not repeated; not inside
