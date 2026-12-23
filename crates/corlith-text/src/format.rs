@@ -15,7 +15,7 @@ use crate::sanitise::{SafeHtml, Sanitiser};
 
 /// Bumped whenever this crate changes what the sanitiser or a built-in filter produces,
 /// so that every [`CompiledFormat::cache_key`] changes with it.
-pub const RENDERER_REVISION: &str = "corlith-text/2";
+pub const RENDERER_REVISION: &str = "corlith-text/4";
 
 /// Most filters a format may run.
 const MAX_FILTERS: usize = 16;
@@ -233,12 +233,27 @@ impl TextFormat {
             .map(|config| registry.resolve(config))
             .collect::<Result<Vec<_>, _>>()?;
         let sanitiser = Sanitiser::new(self.policy.clone(), self.limits)?;
-        let cache_key = cache_key(self, &stages)?;
+        let cache_key = format!(
+            "{}:{}:{}",
+            self.name,
+            self.version,
+            &digest(self, &stages)?[..32]
+        );
+        let rendering = digest(
+            &TextFormat {
+                label: String::new(),
+                version: 0,
+                trusted_only: false,
+                ..self.clone()
+            },
+            &stages,
+        )?;
         Ok(CompiledFormat {
             format: self.clone(),
             stages,
             sanitiser,
             cache_key,
+            rendering,
         })
     }
 }
@@ -293,7 +308,8 @@ fn filter_label(filter: &FilterConfig) -> String {
     }
 }
 
-fn cache_key(format: &TextFormat, stages: &[Arc<dyn Filter>]) -> Result<String, TextError> {
+/// A digest of `format`'s whole configuration, the renderer revision and every filter's.
+fn digest(format: &TextFormat, stages: &[Arc<dyn Filter>]) -> Result<String, TextError> {
     let mut digest = Sha256::new();
     digest.update(RENDERER_REVISION.as_bytes());
     digest.update([0]);
@@ -303,13 +319,7 @@ fn cache_key(format: &TextFormat, stages: &[Arc<dyn Filter>]) -> Result<String, 
         digest.update([0]);
         digest.update(stage.revision().as_bytes());
     }
-    let digest = digest.finalize();
-    Ok(format!(
-        "{}:{}:{}",
-        format.name,
-        format.version,
-        hex::encode(&digest[..16])
-    ))
+    Ok(hex::encode(digest.finalize()))
 }
 
 /// A validated format, ready to render.
@@ -319,6 +329,7 @@ pub struct CompiledFormat {
     stages: Vec<Arc<dyn Filter>>,
     sanitiser: Sanitiser,
     cache_key: String,
+    rendering: String,
 }
 
 impl CompiledFormat {
@@ -335,6 +346,12 @@ impl CompiledFormat {
     /// equally (rendering is deterministic), so rendered output can be cached under it.
     pub fn cache_key(&self) -> &str {
         &self.cache_key
+    }
+
+    /// A digest of what decides the output: as [`cache_key`](Self::cache_key), but for the
+    /// format's label, version and marker, which change nothing that is rendered.
+    pub fn rendering(&self) -> &str {
+        &self.rendering
     }
 
     pub fn permission_name(&self) -> String {
@@ -430,6 +447,48 @@ mod tests {
         let mut bumped = TextFormat::basic().expect("built in");
         bumped.version = 2;
         assert!(key(&bumped).starts_with("basic:2:"));
+    }
+
+    /// Fifty-seventh review AX1: a change of the label costs no reading of every item again, and
+    /// a change of anything that decides the output, a filter's revision too, is never missed.
+    #[test]
+    fn rendering_follows_what_decides_the_output_only() {
+        #[derive(Debug)]
+        struct Custom(&'static str);
+        impl Filter for Custom {
+            fn revision(&self) -> &str {
+                self.0
+            }
+            fn apply(&self, input: &str, _: &FilterContext<'_>) -> Result<String, TextError> {
+                Ok(input.to_owned())
+            }
+        }
+        let filter = Identifier::new("custom").expect("name");
+        let with = |format: &TextFormat, revision| {
+            let mut registry = FilterRegistry::new();
+            registry
+                .register(filter.clone(), Arc::new(Custom(revision)))
+                .expect("registered");
+            let compiled = format.compile(&registry).expect("ok");
+            compiled.rendering().to_owned()
+        };
+        let mut base = TextFormat::rich().expect("built in");
+        base.filters.push(FilterConfig::Custom {
+            name: filter.clone(),
+        });
+        let same = |change: &dyn Fn(&mut TextFormat)| {
+            let mut changed = base.clone();
+            change(&mut changed);
+            assert_ne!(changed, base);
+            with(&changed, "1") == with(&base, "1")
+        };
+        assert!(same(&|format| format.label = "Other".into()));
+        assert!(same(&|format| format.version += 1));
+        assert!(same(&|format| format.trusted_only = true));
+        assert!(!same(&|format| format.filters.rotate_left(1)));
+        assert!(!same(&|format| drop(format.policy.elements.remove("a"))));
+        assert!(!same(&|format| format.limits.max_depth -= 1));
+        assert_ne!(with(&base, "1"), with(&base, "2"), "a filter's revision");
     }
 
     #[test]

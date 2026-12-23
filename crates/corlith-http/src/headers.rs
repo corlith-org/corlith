@@ -30,6 +30,8 @@ pub const X_INERTIA_INFINITE_SCROLL_MERGE_INTENT: HeaderName =
 pub const X_INERTIA_ERROR_BAG: HeaderName = HeaderName::from_static("x-inertia-error-bag");
 /// The CSRF token echoed by the client on unsafe requests.
 pub const X_XSRF_TOKEN: HeaderName = HeaderName::from_static("x-xsrf-token");
+/// Where a request comes from, as the browser says it (`same-origin`, `cross-site`, …).
+pub const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 /// `Purpose: prefetch` marks prefetch requests.
 pub const PURPOSE: HeaderName = HeaderName::from_static("purpose");
 /// Request id, generated when absent and echoed on the response.

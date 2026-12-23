@@ -168,7 +168,10 @@ async fn an_anonymous_cache_never_carries_what_a_signed_in_viewer_saw(db: Db) {
             .expect("json")
             .contains("Embargoed draft title")
     );
-    // Then visitors: cached for them, and never with the draft's title.
+    // Then visitors: cached for them, and never with the draft's title. The invalidations the
+    // setup started on tasks of their own land first: one landing during the visitor's first
+    // render keeps it out of the cache (a render overlapping an invalidation is never stored).
+    ctx.pages.settle().await;
     let mut anonymous = visitor(&app).await;
     for _ in 0..2 {
         let shown = page(&mut anonymous, &path, "Site/Entity").await;

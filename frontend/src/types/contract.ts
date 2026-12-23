@@ -64,7 +64,8 @@ export interface PageLanguage extends LanguageChoice {
 
 // A type alias (not an interface) so it is assignable to Inertia's `PageProps` index type.
 export type SharedProps = {
-  site: { name: string };
+  /** `account_links` is sent, as `false`, only when the site shows visitors no account links. */
+  site: { name: string; account_links?: false };
   auth: Auth;
   /** The page's language (absent only on pages rendered before languages existed). */
   language?: PageLanguage;
@@ -240,6 +241,20 @@ export interface Revision {
   pending?: boolean;
   /** The stage the revision was saved in (review stages). */
   stage?: string | null;
+  /** Who made it, as the save recorded it (`null` for a revision written before that was
+   * recorded). */
+  by?: RevisionBy | null;
+}
+
+/** How a revision was made: set by the save itself, never from what was submitted. */
+export interface RevisionBy {
+  kind: "operator" | "account" | "unattended" | "system" | "plugin" | "visitor" | "self_service";
+  /** The front it came through: `cli`, `api`, `agent` or `admin`. */
+  front: string | null;
+  /** The tool that made it. */
+  tool: string | null;
+  /** The API token's id (never its secret); only for readers of the audit log. */
+  token: string | null;
 }
 
 export type PluginStatus = "installed" | "enabled" | "disabled" | "needs_review";
@@ -968,7 +983,7 @@ export interface PeopleIndexProps {
 export interface AuditEntry {
   id: string;
   at: string;
-  /** `admin`, `cli`, `import`, `system`, `self-service`, `plugin` or `api`. */
+  /** `admin`, `cli`, `import`, `system`, `self-service`, `plugin`, `api`, `agent` or `unattended`. */
   source: string;
   /** `user`, `operator`, `system`, `plugin`, `token` or `anonymous`. */
   actor_kind: string;
@@ -1056,7 +1071,7 @@ export interface PluginPageProps {
 
 export interface ConfigProps {
   /** The site settings (not `site`: that shared prop belongs to the kernel). */
-  site_settings: { name: string; front_page_subtype: string };
+  site_settings: { name: string; front_page_subtype: string; visitor_account_links: boolean };
   export_available: boolean;
   /** Set after an archive was uploaded for preview. */
   import_preview: ImportPreview | null;
@@ -1101,6 +1116,8 @@ export interface SiteEntityProps {
 export interface ErrorProps {
   status: number;
   message: string;
+  /** Only on the refusal of a request for its token, which the client sends once more. */
+  code?: "csrf";
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1329,6 +1346,7 @@ export interface RevokeKeyPayload {
 export interface ConfigPayload {
   name: string;
   front_page_subtype: string;
+  visitor_account_links: boolean;
 }
 
 export interface AssistantPayload {

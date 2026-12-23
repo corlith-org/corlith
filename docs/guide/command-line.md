@@ -28,7 +28,8 @@ Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md)
   standard input, or set `CORLITH_PASSWORD`.
 - A command that fails prints `Error: <message>` to standard error and exits with a non-zero
   status.
-- Some commands are **tools** (`user create|block|unblock`, `role create|list`,
+- Some commands are **tools** (`user create|block|unblock`,
+  `role create|list|permissions|grant|revoke`,
   `config export|import`, `cache clear`, `search status`, `jobs list`, `status`, `routes`):
   the same operation is on the web API and the agent interface. They take `--format
   text|table|json|yaml`, `--fields`, `--yes`, `--no-input` and `--dry-run`, and exit with stable
@@ -92,11 +93,22 @@ printf '%s\n' 'a long admin password' | \
 |---|---|
 | `role create <NAME> <LABEL> [--grant <PERMISSION>]...` | Create a role that is not an administrator role, with the given permissions. `NAME` is a key such as `editor`. `--grant` is repeatable. |
 | `role list` | List roles and their permissions. |
+| `role permissions <ROLE>` | What one role is granted. |
+| `role grant <ROLE> --permission <PERMISSION>... [--confirm-restricted]` | Grant permissions to a role, through the Permissions page's rules (who may grant what, restricted permissions, never `anonymous`, role administration kept, and no one removing their own access to the page). `--confirm-restricted` grants a restricted permission to `authenticated`, which gives it to everyone who signs in. An administrator role holds every permission and keeps no grants: granting to it is refused. |
+| `role revoke <ROLE> --permission <PERMISSION>...` | Revoke permissions from a role, through the same rules (an administrator role is refused). |
 
 ```sh
 corlith role create editor "Editor" --grant admin.access --grant user.view
 corlith role list
+corlith role grant editor --permission content.view_unpublished
+corlith role revoke editor --permission user.view
 ```
+
+`role grant` and `role revoke` change who may do what, so they need the acting person's step-up.
+**Today only the command line can run them:** no web front carries a signed-in person's step-up
+(the web API builds every caller's origin without one and takes no password), an API token is
+refused them, and an agent is not offered them. Granting or revoking what a role already has or
+lacks changes nothing and records nothing; the answer is the role's grants as stored.
 
 The built-in roles are `anonymous`, `authenticated` and `administrator`.
 
@@ -107,16 +119,29 @@ The built-in roles are `anonymous`, `authenticated` and `administrator`.
 | Command | Purpose |
 |---|---|
 | `config export <DIR>` | Write every configuration document to `<DIR>/<name>.yml`. Site-local documents are never exported. |
-| `config import <DIR> [--dry-run] [--yes]` | Make the stored configuration match the documents in `<DIR>`. Within the namespaces it covers, it creates, updates and deletes. `--dry-run` only shows what would change. It cannot be undone: it asks for confirmation unless `--yes` is given (with `--no-input`, it is refused instead). |
+| `config import <DIR> [--only <NAME>]... [--dry-run] [--yes]` | Make the stored configuration match the documents in `<DIR>`. Within the namespaces it covers, it creates, updates and deletes. With `--only`, it imports just the documents named (each must be in `<DIR>`) and leaves every other stored document as it is: nothing is deleted, and the stored documents that depend on the ones named (presentations, entry forms, search settings, translations) are checked as a full import would check them. Through the web API, `"only": []` is refused: name at least one document, or leave `only` out for a full import. `--dry-run` only shows what would change. It cannot be undone: it asks for confirmation unless `--yes` is given (with `--no-input`, it is refused instead). |
 
 ```sh
 corlith config export ./config
 corlith config import ./config --dry-run
 corlith config import ./config --yes
+corlith config import ./config --only system.site --only subtype.content.post --yes
 ```
 
 Imports run as the operator through the same planner and checks as the admin's import, and are
 audited.
+
+### `corlith content` files
+
+| Command | Purpose |
+|---|---|
+| `content export <DIR>` | Write every content item and term that has a key, and every menu, as content files below `<DIR>` (created if needed; each file written to a temporary file and renamed into place, then the content files there that this export does not write again are removed, with any temporary file an interrupted export left more than an hour ago, nothing else). It is your full copy: unpublished items, drafts in review and values access hides are written too. No ids, accounts, dates or secrets. Lists what it could not write; a value it cannot write is marked `kept`, which an import leaves as it is. Refuses an item too large for an import to read. Recorded in the audit log. |
+| `content import <DIR> [--dry-run] [--expect <DIGEST>]` | Create or update the items, terms and menu links the files name by key. Every file is checked before anything is written; then the items are saved one by one, so a save refused part way (something changed meanwhile) leaves the earlier ones made. A field is changed only as a file gives it, and emptied only when a file gives it empty (the dry run says `emptied`, and names the text format of every formatted text it would write); a field a file does not give, or marks `kept`, is left as it is, and one the item holds that is neither is named (`left as it is, not in the file`). `--expect` with the digest the dry run printed refuses the run, with nothing written, unless it does exactly what was listed. A second run changes nothing. Never deletes, never takes an item down, never changes a key. Recorded as `content.import` when it starts and when it ends, and each save as a revision. Files outside `content/`, `term/` and `menu/` (a README) are not read. |
+| `content prune <DIR> [--dry-run] [--yes] [--expect <DIGEST>]` | Delete the items and terms with a key but no file, among the types the manifest lists (with what deleting each removes besides, listed and counted; an item that stays and loses a reference to a deleted one is listed too), and the links of each menu whose file is there that the file does not have. A real run needs `--expect` with the digest the dry run printed, and is refused if the set changed since, even to one of the same size (checked again as each item is deleted: the run stops at the first difference); refused over a directory with no item file, and for a listed type with keyed items and no file at all. It cannot be undone: it asks for confirmation unless `--yes` is given. |
+
+Only the operator can run them: a link anywhere in the directory, a file outside the layout, a
+file over 1 MiB or more than 10,000 files is refused. See the
+[site-builders guide](site-builders.md#content-files) for the format.
 
 ## Jobs, cache and mail
 
@@ -207,7 +232,9 @@ See [Harden the database role](self-hosting.md#harden-the-database-role).
 
 | Command | Purpose |
 |---|---|
-| `audit verify` | Recompute the audit log's hash chain. Fails if a record was changed, removed from the middle or added outside the chain, and fails at a record whose form this version does not know (changed, or written by a newer version: it says which the evidence points to, and still checks the records after it). Prints the number of records and the head. Note the head outside the database. |
+| `audit verify` | Recompute the audit log's hash chain. Fails if a record was changed, removed from the middle or added outside the chain, and fails at a record whose form this version does not know (changed, or written by a newer version; nothing in the database tells which, so it points you to the head you noted outside it, and still checks the records after it) and at a record in an older form than one before it. Prints the number of records and the head. Note the head outside the database. |
+| `audit verify --content` | Also check every content item's chain of revisions against what the audit log records of it. Fails, listing the item and the revision, if a revision was changed, removed from the middle of an item's history, reordered or slipped in, if a revision without a hash follows one with a hash, if an item's current revision is missing, if a revision a publication or any chain-heads record names is missing or has another hash (a card's trim excuses only the revisions it lists), if an item they name is gone with no recorded deletion, if an item has more revisions without a hash than the baseline counted, if any heads record's rows no longer give its digest, or if a content record has waited more than ten minutes to reach the log. It runs even when the audit log itself is broken, and says so. It cannot see revisions saved after the last record that names their item rewritten with recomputed hashes, or removed from the end of the history, until a record names them (see the self-hosting guide). |
+| `audit carry-unknown <ROW> [--cut] [--yes]` | Carry a waiting content record that names an action this version does not know (left by a rollback, or written into the database by hand), which would otherwise fail `audit verify --content` for ever: it is recorded as a `content.record_invalid` record made by you, with what it said, marked unverified, and removed. `db check-paths` lists such records with their ids. It shows what the record says first (characters that cannot be seen, or that this version does not know, as `\u` escapes; letters written from right to left are shown as they are, and can turn the order of the digits and punctuation beside them; so are letters that look like others, and any accents and strokes on a letter or digit) and, without `--yes`, changes nothing. Refused for a record this version knows (the server carries those), for one younger than ten minutes (a newer release may still carry it) and, without `--cut`, for one too long to be carried whole (the rest would be lost). |
 
 ```sh
 corlith audit verify

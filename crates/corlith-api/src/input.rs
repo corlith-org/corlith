@@ -8,8 +8,6 @@ use corlith_entity::Subtype;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::error::ApiError;
-
 /// `POST /api/v1/types/{type}/items`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,28 +78,25 @@ pub struct TranslationBody {
 }
 
 /// Refuse field names `subtype` does not have (as validation problems keyed
-/// `fields.<name>`).
-pub fn known_fields(subtype: &Subtype, fields: &Map<String, Value>) -> Result<(), ApiError> {
-    let mut problems = std::collections::BTreeMap::new();
+/// `fields.<name>`): the content web API and the content tools both ask this.
+pub fn known_fields(subtype: &Subtype, fields: &Map<String, Value>) -> corlith_core::Result<()> {
+    let mut problems = corlith_core::ValidationErrors::new();
     for name in fields.keys() {
         if !subtype
             .fields
             .iter()
             .any(|field| field.name.as_str() == name)
         {
-            problems.insert(
+            problems.add(
                 format!("fields.{name}"),
-                vec![corlith_core::Text::from(corlith_core::msg!("api-not-a-field")).current()],
+                corlith_core::msg!("api-not-a-field"),
             );
         }
     }
     if problems.is_empty() {
         Ok(())
     } else {
-        Err(ApiError {
-            fields: Some(problems),
-            ..ApiError::new(crate::Code::ValidationFailed)
-        })
+        Err(corlith_core::Error::Validation(problems))
     }
 }
 
@@ -127,6 +122,7 @@ mod tests {
     use super::*;
     use crate::Code;
     use crate::body::decode;
+    use crate::error::ApiError;
 
     fn name(value: &str) -> Identifier {
         Identifier::new(value).expect("valid")
@@ -200,7 +196,9 @@ mod tests {
         assert!(known_fields(&subtype, &fields).is_ok());
         fields.insert("zzz".into(), json!("1"));
         let error = known_fields(&subtype, &fields).expect_err("unknown");
-        assert!(error.fields.expect("fields").contains_key("fields.zzz"));
+        let api = ApiError::from(error);
+        assert_eq!(api.code, Code::ValidationFailed);
+        assert!(api.fields.expect("fields").contains_key("fields.zzz"));
         let mut stored = Map::new();
         stored.insert("a".into(), json!("old"));
         stored.insert("b".into(), json!("keep"));

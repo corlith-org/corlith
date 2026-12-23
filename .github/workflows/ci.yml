@@ -15,7 +15,8 @@ concurrency:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Every suite, a release build and the browser tests, then every suite again for coverage.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Stable: at least the workspace's rust-version (1.97, Cargo.toml).
@@ -29,9 +30,19 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      # With them the runner makes a public annotation of every later line shaped like an error of
+      # TypeScript or ESLint, whoever printed it, between `::stop-commands::` and its end as well.
+      # The frontend's own errors are then in the log alone.
+      - name: Remove setup-node's problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
       - name: Install Playwright browsers
         working-directory: frontend
         run: npm ci && npx playwright install --with-deps chromium
+      # What building the tasks prints is not theirs to fence, so that is done first.
+      - run: bash .github/fenced.sh cargo build --package xtask
       # One entry point: this job runs exactly what `cargo xtask ci` runs locally.
       - run: cargo xtask ci
       - uses: taiki-e/install-action@1e54ed763deecfeabc863155de20b1193a18721b # cargo-llvm-cov
@@ -43,7 +54,7 @@ jobs:
   # Locally: `cargo xtask test-db` runs all four in turn (compiled once).
   db:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +72,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: db
+      - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask test-db ${{ matrix.backend }}
 
   # The media crate's hostile-image corpus and codec cost-model checks once more, inside a
@@ -76,15 +88,34 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: hostile-images
-      - run: cargo test -p corlith-media --test hostile_images --test review4 --no-run
+      - run: bash .github/fenced.sh cargo test -p corlith-media --test hostile_images --test review4 --no-run
+      # cargo by its full path: systemd-run looks the program up on its own PATH, which under
+      # sudo has no ~/.cargo/bin, before --setenv applies. A failure is also an annotation:
+      # those can be read without signing in, the log cannot. So they are public, and only
+      # `cargo xtask annotate-log` decides what of the log goes into one. What the run prints
+      # could hold workflow commands: the runner obeys none until it reads the random token. And
+      # no problem matcher reads it: nothing in this job registers one.
       - name: Hostile images under a memory cgroup
-        run: >-
-          sudo systemd-run --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0
-          --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD"
-          --setenv=PATH="$PATH" --setenv=HOME="$HOME"
-          --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          cargo test -p corlith-media --test hostile_images --test review4
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/hostile-images.log"
+          failed=""
+          stop="$(openssl rand -hex 16)"
+          echo "::stop-commands::$stop"
+          sudo systemd-run --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+            --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
+            --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+            --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            "$(command -v cargo)" test -p corlith-media --test hostile_images --test review4 \
+            2>&1 | tee "$log" || failed=1
+          printf '\n::%s::\n' "$stop"
+          if [ -n "$failed" ]; then
+            bash .github/fenced.sh cargo build --package xtask
+            cargo xtask annotate-log "Hostile images under a memory cgroup" "$log"
+            exit 1
+          fi
 
   # The browser end-to-end suite against the single-container SQLite install
   # (compose.e2e.sqlite.yaml: no database service, the data on a volume). The `ci` job runs
@@ -105,9 +136,15 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Remove setup-node's problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
       - name: Install Playwright browsers
         working-directory: frontend
         run: npm ci && npx playwright install --with-deps chromium
+      - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask e2e --db sqlite
 
   # Dependency audits (`cargo xtask audit`): cargo-deny (advisories, licences, bans,
@@ -124,4 +161,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+      - name: Remove setup-node's problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+      - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask audit

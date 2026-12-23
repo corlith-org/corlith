@@ -23,6 +23,13 @@ pub fn build(name: &str, value: &str, spec: CookieSpec) -> Cookie<'static> {
         .build()
 }
 
+/// The cookie that makes the browser forget the cookie `name` [`build`] made with `spec`.
+pub fn removal(name: &str, spec: CookieSpec) -> Cookie<'static> {
+    let mut cookie = build(name, "", spec);
+    cookie.make_removal();
+    cookie
+}
+
 /// Append a `Set-Cookie` header for `cookie`.
 pub fn set(headers: &mut HeaderMap, cookie: &Cookie<'_>) {
     // Cookie names and values set by this crate are ASCII, so this cannot fail; a failure
@@ -70,6 +77,20 @@ mod tests {
         )
         .to_string();
         assert!(strict.contains("HttpOnly") && !strict.contains("Secure"));
+    }
+
+    #[test]
+    fn removes_what_it_built() {
+        let spec = CookieSpec {
+            secure: true,
+            http_only: false,
+        };
+        let text = removal("A", spec).to_string();
+        assert!(
+            text.starts_with("A=;") && text.contains("Max-Age=0"),
+            "{text}"
+        );
+        assert!(text.contains("Path=/") && text.contains("Secure"), "{text}");
     }
 
     #[test]

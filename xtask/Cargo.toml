@@ -12,5 +12,7 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+# The token that ends a stretch of the log without workflow commands.
+rand.workspace = true
 # `cargo xtask perf` reads the measurement report.
 serde_json.workspace = true

@@ -749,6 +749,12 @@ async fn pages_are_cached_per_choice_and_invalidated_by_changes(db: Db) {
         })),
     )
     .await;
+    // The invalidations the setup started on tasks of their own (the type's and the listing's
+    // definitions) land first: one landing while the first page renders keeps that render out
+    // of the cache (a render overlapping an invalidation is never stored), and the second read
+    // was then not served from the cache — on SQLite 6 runs in 30, the waiting content records
+    // and the decision epoch unchanged throughout.
+    ctx.pages.settle().await;
     let mut anonymous = visitor(&app).await;
     let first = listing_page(&mut anonymous, "/news").await;
     assert_eq!(titles(&first), ["Alpha", "Bravo"]);

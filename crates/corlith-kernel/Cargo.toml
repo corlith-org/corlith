@@ -69,6 +69,7 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote.workspace = true
 syn = { workspace = true, features = ["full", "visit", "extra-traits"] }
 corlith-auth = { workspace = true, features = ["testing"] }
+corlith-entity = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }
 corlith-http = { workspace = true, features = ["testing"] }
 corlith-mail = { workspace = true, features = ["auth", "testing"] }

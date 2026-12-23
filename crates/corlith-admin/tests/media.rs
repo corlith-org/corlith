@@ -488,10 +488,18 @@ async fn files_keep_the_crate_headers_through_the_whole_stack(db: Db) {
     assert!(header(&response, "content-disposition").starts_with("inline"));
     assert!(header(&response, "cache-control").starts_with("public, max-age="));
     assert_eq!(&response.body[..8], b"\x89PNG\r\n\x1a\n");
-    // A first-time visitor's answer sets a cookie: never stored by a shared cache.
+    // A first-time visitor is given no cookie, so the answer keeps the file's own policy.
     let mut fresh = TestClient::new(app.router());
     let response = fresh.get(&format!("/files/{public}")).await;
     assert_eq!(response.status, StatusCode::OK);
+    assert!(response.header_all("set-cookie").is_empty());
+    assert!(header(&response, "cache-control").starts_with("public, max-age="));
+    // An answer that carries a cookie (here the removal of a dead session's) is never stored
+    // by a shared cache.
+    fresh.set_cookie("corlith_session", "AAAAAAAAAAAAAAAAAAAAAA");
+    let response = fresh.get(&format!("/files/{public}")).await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(!response.header_all("set-cookie").is_empty());
     assert_eq!(header(&response, "cache-control"), "no-store");
 
     // A private file: hidden from visitors (the 404 of a missing file), and never stored by

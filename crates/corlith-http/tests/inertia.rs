@@ -549,6 +549,7 @@ async fn intended_url_cannot_become_an_open_redirect() {
         let response = client.send(request).await;
         assert_eq!(response.status, StatusCode::FOUND, "{path}");
         assert_eq!(response.location(), Some("/login"));
+        client.follow(&response, false).await;
         let response = client.post_form("/login", &[]).await;
         assert_eq!(response.status, StatusCode::FOUND, "{path}");
         assert_eq!(

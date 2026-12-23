@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 #
 # The production image: the `corlith` binary and the compiled admin frontend on Debian
 # slim, running as an unprivileged user. The optional render service for server-side
@@ -14,11 +14,11 @@
 #
 # Settings come from `CORLITH_SECTION__KEY` environment variables (see README.md).
 
-ARG RUST_VERSION=1.98
-ARG DEBIAN_RELEASE=trixie
+# The base images are pinned by digest (the tag beside it says what it stood for); the update
+# tool moves both. Every file naming an image names the same digest (`cargo test -p xtask`).
 
 # --- Frontend: `npm ci && npm run build` writes ../public/build and ../public/ssr ---------
-FROM node:24-${DEBIAN_RELEASE}-slim AS frontend
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -26,7 +26,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # --- Rust: dependencies are cooked in their own layer (cargo-chef) -------------------------
-FROM rust:${RUST_VERSION}-slim-${DEBIAN_RELEASE} AS chef
+FROM rust:1.98-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7 AS chef
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo install cargo-chef --locked --version ^0.1
 WORKDIR /src
@@ -63,7 +63,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # The SSR bundle has every dependency inlined, so this image is plain Node plus one
 # directory: no npm, no node_modules. It listens on the private network only (never
 # publish its port: it is unauthenticated by design).
-FROM node:24-${DEBIAN_RELEASE}-slim AS ssr
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS ssr
 WORKDIR /app
 COPY --from=frontend /src/public/ssr /app/ssr
 ENV NODE_ENV=production \
@@ -76,7 +76,7 @@ HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 \
 CMD ["node", "/app/ssr/ssr.js"]
 
 # --- Runtime (the default target) ----------------------------------------------------------
-FROM debian:${DEBIAN_RELEASE}-slim AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 # CA certificates for outbound HTTPS (the AI provider, plugin `http:fetch`).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \

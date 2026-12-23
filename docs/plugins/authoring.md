@@ -522,7 +522,9 @@ request.query_pairs()         // Vec<(String, String)>, decoded query string
 `Principal { user_id: Option<String>, permissions: Vec<String> }` with
 `principal.has_permission("plugin.<id>.edit")`. `user_id` is `None` for anonymous
 visitors. Administrators receive every registered permission. Plugins never see cookies,
-sessions or tokens.
+sessions or tokens. A `POST` form of a UI document works for visitors who are not signed in
+without anything from the plugin: the page that shows it starts the visitor's session. A page
+without one sets no cookie (*written, awaiting independent verification*).
 
 Forwarded request headers: `accept`, `accept-language`, `content-type`, `if-match`,
 `if-none-match`, `if-modified-since`, `user-agent`. Nothing else.

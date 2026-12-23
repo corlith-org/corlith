@@ -7,7 +7,7 @@
 //! * [`SharedProps`] is implemented by the kernel to add props to every page.
 //! * [`SsrRenderer`] renders full visits on the server for routes that opt in (with
 //!   [`Inertia::server_rendered`] or the [`enable_ssr`] middleware on a group of routes),
-//!   falling back to client rendering on any failure.
+//!   falling back to client rendering on any failure, and never for a signed-in account.
 //!
 //! [`HttpError`]: crate::HttpError
 
@@ -78,6 +78,16 @@ pub trait SharedProps: Send + Sync {
     async fn shared_for(&self, parts: &Parts, component: &str) -> Result<Map<String, Value>> {
         let _ = component;
         self.shared(parts).await
+    }
+
+    /// Whether the page is rendered for a signed-in account, and so is kept encrypted in the
+    /// browser's history ([`InertiaConfig::encrypt_history`]), stored by no cache (`no-store`)
+    /// and never rendered on the server: whatever it lists, its shared props say who is signed
+    /// in. Asked after [`shared_for`](Self::shared_for), for every page.
+    /// Nobody is by default.
+    async fn signed_in(&self, parts: &Parts) -> Result<bool> {
+        let _ = parts;
+        Ok(false)
     }
 
     /// Top-level keys that belong to the shared props and the HTTP layer alone (tenth review
@@ -197,8 +207,12 @@ pub struct InertiaConfig {
     pub login_path: String,
     /// Page component rendering errors, with props `{ status, message }`.
     pub error_component: String,
-    /// Set `encryptHistory` on every page.
-    pub encrypt_history: bool,
+    /// Set `encryptHistory` on every page rendered for a signed-in account
+    /// ([`SharedProps::signed_in`]), and for anybody on those whose component's name starts with
+    /// this (a page can say otherwise, [`Inertia::encrypt_history`]). Only for a site whose
+    /// address is a secure context ([`BaseUrl::is_secure_context`]): elsewhere the client cannot
+    /// encrypt, and does not finish showing such a page.
+    pub encrypt_history: Option<&'static str>,
     /// Server-side renderer for routes that opt in; `None` renders every page in the browser.
     pub ssr: Option<Arc<dyn SsrRenderer>>,
     /// Extra stylesheets of full page loads (see [`PageStyles`]).
@@ -230,7 +244,7 @@ impl InertiaConfig {
             shared: Arc::new(NoSharedProps),
             login_path: "/login".to_owned(),
             error_component: "Error".to_owned(),
-            encrypt_history: false,
+            encrypt_history: None,
             ssr: None,
             styles: None,
         }
@@ -310,6 +324,12 @@ pub struct Page {
     pub flash: Option<Value>,
 }
 
+/// Marks a response that carries a page rendered for a signed-in account
+/// ([`SharedProps::signed_in`]), or one kept encrypted in the browser's history: the
+/// [`middleware`] forbids every cache to store it, whatever the handler said.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PrivatePage;
+
 /// Per-render page options set through the extractor.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PageOptions {
@@ -318,6 +338,8 @@ pub(crate) struct PageOptions {
     pub preserve_fragment: bool,
     /// Render on the server (full visits only, when a renderer is configured).
     pub server_render: bool,
+    /// The page holds no form that posts: no session is started for it.
+    pub without_forms: bool,
 }
 
 pub(crate) fn is_inertia(headers: &HeaderMap) -> bool {
@@ -440,6 +462,23 @@ pub(crate) async fn render(
     let resolved = props.resolve(&selection(parts, component)).await?;
     let mut props = resolved.props;
 
+    let catalogue = parts.extensions.get::<PageCatalogue>();
+    let version = page_version(config.version(), catalogue);
+    // An Inertia visit from a page shown with another catalogue (another language, the admin
+    // and the public site, a changed override) loads the page in full, like new assets. (A
+    // client that names no catalogue — one that predates them — is only held to the assets.)
+    // Decided before anything is taken from the session: the page loaded in full shows the
+    // messages and carries the order to clear the history (forty-eighth review AO3).
+    if is_inertia(&parts.headers) && parts.method == axum::http::Method::GET {
+        let sent = header(&parts.headers, &crate::headers::X_INERTIA_VERSION).unwrap_or("");
+        if let (Some(catalogue), Some((_, sent_hash))) =
+            (catalogue, sent.split_once(CATALOGUE_VERSION_SEPARATOR))
+            && sent_hash != catalogue.hash
+        {
+            return Ok(middleware::version_conflict(config, parts, &version));
+        }
+    }
+
     let session = parts.extensions.get::<Session>();
     if !props.contains_key("errors") {
         props.insert("errors".to_owned(), errors_prop(parts, session).await?);
@@ -463,29 +502,21 @@ pub(crate) async fn render(
             flash = Some(json!({ "messages": shown }));
         }
     }
+    let signed_in = config.shared.signed_in(parts).await?;
+    let encrypt_history = options.encrypt_history.unwrap_or_else(|| {
+        config
+            .encrypt_history
+            .is_some_and(|prefix| signed_in || component.starts_with(prefix))
+    });
+    let private = signed_in || encrypt_history;
     shared_props.retain(|key| props.contains_key(key));
     shared_props.sort();
-    let catalogue = parts.extensions.get::<PageCatalogue>();
-    let version = page_version(config.version(), catalogue);
-    // An Inertia visit from a page shown with another catalogue (another language, the admin
-    // and the public site, a changed override) loads the page in full, like new assets. (A
-    // client that names no catalogue — one that predates them — is only held to the assets.)
-    if is_inertia(&parts.headers) && parts.method == axum::http::Method::GET {
-        let sent = header(&parts.headers, &crate::headers::X_INERTIA_VERSION).unwrap_or("");
-        if let (Some(catalogue), Some((_, sent_hash))) =
-            (catalogue, sent.split_once(CATALOGUE_VERSION_SEPARATOR))
-            && sent_hash != catalogue.hash
-        {
-            return Ok(middleware::version_conflict(config, parts, &version));
-        }
-    }
-
     let page = Page {
         component: component.to_owned(),
         props,
         url: request_path(parts),
         version,
-        encrypt_history: options.encrypt_history.unwrap_or(config.encrypt_history),
+        encrypt_history,
         clear_history,
         preserve_fragment: options.preserve_fragment,
         deferred_props: resolved.deferred,
@@ -504,6 +535,9 @@ pub(crate) async fn render(
         response
             .headers_mut()
             .insert(X_INERTIA, HeaderValue::from_static("true"));
+        if private {
+            response.extensions_mut().insert(PrivatePage);
+        }
         return Ok(response);
     }
     let nonce = parts.extensions.get::<CspNonce>().map(CspNonce::as_str);
@@ -511,7 +545,9 @@ pub(crate) async fn render(
     let json = html::script_json(&page)
         .map_err(|error| Error::internal(format!("page object: {error}")))?;
     let rendered = match (&config.ssr, options.server_render) {
-        (Some(renderer), true) => match renderer.render(&page, catalogue).await {
+        // Not for an account: its name would be in the markup, which the browser draws before
+        // the client can tell whether the page may still be shown (fifty-eighth review AY1).
+        (Some(renderer), true) if !private => match renderer.render(&page, catalogue).await {
             Ok(output) => Some(output),
             Err(error) => {
                 tracing::warn!(%error, component, "rendering in the browser instead");
@@ -562,6 +598,9 @@ pub(crate) async fn render(
         CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
+    if private {
+        response.extensions_mut().insert(PrivatePage);
+    }
     Ok(response)
 }
 
@@ -691,6 +730,63 @@ mod tests {
         assert_eq!(value["deferredProps"], json!({ "default": ["x"] }));
         let back: Page = serde_json::from_value(value).expect("round trip");
         assert_eq!(back, page);
+    }
+
+    /// Whoever asks is signed in, or nobody is.
+    struct Asked {
+        signed_in: bool,
+    }
+
+    #[async_trait]
+    impl SharedProps for Asked {
+        async fn shared(&self, _parts: &Parts) -> Result<Map<String, Value>> {
+            Ok(Map::new())
+        }
+
+        async fn signed_in(&self, _parts: &Parts) -> Result<bool> {
+            Ok(self.signed_in)
+        }
+    }
+
+    /// Fifty-fifth review AV2: a page is kept encrypted for whom it is rendered; those the
+    /// configuration names, and a page that says so itself, for anybody; none by itself where
+    /// the configuration names none.
+    #[tokio::test]
+    async fn history_is_encrypted_for_who_is_signed_in() {
+        let vite = Arc::new(Vite::dev("http://localhost:5173"));
+        let base = BaseUrl::parse("https://site.example").expect("an address");
+        let (mut parts, ()) = Request::new(()).into_parts();
+        parts
+            .headers
+            .insert(X_INERTIA, HeaderValue::from_static("true"));
+        for (prefix, signed_in, component, asked, encrypted) in [
+            (Some("Admin/"), true, "Error", None, true),
+            (Some("Admin/"), false, "Error", None, false),
+            (Some("Admin/"), false, "Admin/Plugins/Page", None, true),
+            (Some("Admin/"), true, "Error", Some(false), false),
+            (None, true, "Admin/Plugins/Page", None, false),
+            (None, false, "Error", Some(true), true),
+        ] {
+            let mut config = InertiaConfig::new(base.clone(), Arc::clone(&vite), "src/main.tsx");
+            config.encrypt_history = prefix;
+            config.shared = Arc::new(Asked { signed_in });
+            let options = PageOptions {
+                encrypt_history: asked,
+                ..PageOptions::default()
+            };
+            let status = StatusCode::OK;
+            let response = render(&config, &parts, component, Props::new(), status, options)
+                .await
+                .expect("a page");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("a body");
+            let page: Page = serde_json::from_slice(&body).expect("a page object");
+            assert_eq!(
+                page.encrypt_history, encrypted,
+                "{component}, signed in: {signed_in}, named: {prefix:?}, asked: {asked:?}"
+            );
+        }
     }
 
     #[test]

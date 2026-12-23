@@ -128,15 +128,7 @@ fn unix_now() -> i64 {
 
 /// The origin recorded for a pending sign-in's changes.
 fn origin_of(session: &Session, ip: Option<IpAddr>) -> Origin {
-    Origin {
-        ip: ip.map(|ip| ip.to_string()),
-        session: session
-            .id()
-            .map(|id| Origin::session_digest(&id.to_string())),
-        stepped_up: false,
-        bearer: crate::governance::Bearer::Session,
-        token: None,
-    }
+    Origin::of_session(session, ip.map(|ip| ip.to_string()), false)
 }
 
 /// Continue a sign-in whose password was correct for `user` (credential epoch `epoch`): sign
@@ -158,13 +150,13 @@ pub async fn after_password(
         crate::sign_in(session, user, epoch).await?;
         return Ok(AfterPassword::SignedIn);
     };
-    // Nobody stays signed in on this session meanwhile (another account's, or this one's).
-    // (Logging out starts a new session; otherwise the id is replaced.)
+    // Nobody stays signed in on this session meanwhile (another account's, or this one's), and
+    // the pending sign-in is stored under an id made now, never one known while someone was
+    // signed in or before this password was accepted.
     if session::current_user_id(session).await?.is_some() {
         session::logout(session).await?;
-    } else {
-        session.cycle_id().await.map_err(session_error)?;
     }
+    session::change_id(session).await?;
     let mut pending = PendingSignIn {
         user,
         epoch,
@@ -485,8 +477,13 @@ pub async fn remove(
 }
 
 /// Re-sign this browser after a change that moved the account's epoch (which ended every
-/// session of the account, this one included).
+/// session of the account, this one included). Not when the person signed out in another request
+/// meanwhile: that stands (forty-eighth review AO1).
 async fn stay_signed_in(ctx: &AppContext, session: &Session, user: Uuid) -> Result<()> {
+    if !session::end(session).await? {
+        session.clear().await;
+        return Ok(());
+    }
     let epoch = ctx.users.credential_epoch(user).await?;
     crate::sign_in(session, user, epoch).await
 }

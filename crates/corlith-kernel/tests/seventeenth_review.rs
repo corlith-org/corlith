@@ -216,11 +216,9 @@ async fn h3_plugin_code_and_passwords_need_the_step_up(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     let admin = user(ctx, "root", &["administrator"]).await;
-    let session = Actor::user(admin.id).from_origin(Origin {
-        session: Some("0123456789abcdef".to_owned()),
-        bearer: Bearer::Session,
-        ..Origin::default()
-    });
+    let session = Actor::user(admin.id).from_origin(
+        Origin::testing(Bearer::Session, false).with_session("0123456789abcdef".to_owned()),
+    );
     for actor in [&session, &Actor::user(admin.id)] {
         refused_on(
             governance::plugins::install(ctx, actor, b"not a package").await,

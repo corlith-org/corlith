@@ -30,6 +30,13 @@ fn name(value: &str) -> Identifier {
     Identifier::new(value).expect("identifier")
 }
 
+/// Waits until a pass is held where the test holds it; fails where it never gets there.
+async fn reached(held: &tokio::sync::Notify) {
+    tokio::time::timeout(Duration::from_secs(60), held.notified())
+        .await
+        .expect("the pass got to where it is held");
+}
+
 fn png(shade: u8) -> Vec<u8> {
     use std::io::Write;
     fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -240,6 +247,21 @@ impl Site {
             .create(author, name("content"), name("note"), edit(fields))
             .await
             .expect("note")
+    }
+
+    /// The item `id` holds `fields`, with no record of what they name.
+    async fn store_unrecorded(&self, id: uuid::Uuid, fields: Value) {
+        self.ctx()
+            .db
+            .execute(
+                &corlith_db::sea_query::Query::update()
+                    .table("entities")
+                    .value("fields", fields)
+                    .and_where(corlith_db::sea_query::Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await
+            .expect("stored");
     }
 
     /// `deleter` deletes `file` through the library, as the library's delete button does.
@@ -1462,13 +1484,10 @@ async fn y1_a_portrait_no_kept_card_revision_names_is_collected(db: Db) {
 
 /// `principal`'s actor from a session that has just confirmed who it is.
 fn stepped_up(principal: &Principal) -> Actor {
-    Actor::principal(principal).from_origin(governance::Origin {
-        ip: None,
-        session: Some("0123456789abcdef".to_owned()),
-        stepped_up: true,
-        bearer: governance::Bearer::Session,
-        token: None,
-    })
+    Actor::principal(principal).from_origin(
+        governance::Origin::testing(governance::Bearer::Session, true)
+            .with_session("0123456789abcdef".to_owned()),
+    )
 }
 
 /// The audit records of `file` (newest first), as an administrator reads them.
@@ -2005,7 +2024,7 @@ async fn y2_a_use_recorded_during_a_pass_survives_it(db: Db) {
         let ctx = ctx.clone();
         tokio::spawn(async move { corlith_kernel::file_uses::collect(&ctx).await })
     };
-    held.notified().await;
+    reached(&held).await;
     ctx.config
         .set("example.logo", &json!({ "logo": new.id }))
         .await
@@ -2155,6 +2174,724 @@ async fn y5_a_file_any_address_reaches_is_kept(db: Db) {
     ] {
         site.assert_kept(file, shape).await;
     }
+}
+
+/// Fifty-third review AT1: markup that would make far more elements than its length allows is not
+/// parsed. A file it names keeps its use, also if only a browser's decoding shows the address.
+#[corlith_db::test]
+async fn at1_a_file_named_in_markup_too_large_to_parse_is_kept(db: Db) {
+    let site = Site::new(db).await;
+    let file = site.upload().await;
+    let unnamed = site.upload().await;
+    let encoded: String = file
+        .id
+        .to_string()
+        .bytes()
+        .map(|byte| format!("&#{byte};"))
+        .collect();
+    let open: String = (0..250).map(|i| format!("<b c{i}>")).collect();
+    let markup = format!(
+        "<img src=\"/files/{encoded}\"><p>{open}{}",
+        "<p>x".repeat(1_990)
+    );
+    assert!(corlith_text::urls_in(&markup).is_err());
+    site.ctx()
+        .kv
+        .namespace(name("plugin_banner"))
+        .set("markup", &json!(markup))
+        .await
+        .expect("entry");
+    site.collect().await;
+    site.assert_kept(&file, "markup too large to parse").await;
+    site.assert_collected(&unnamed, "a file nothing names")
+        .await;
+}
+
+/// Fifty-fourth review AU1, AU2 (exploit): the second of two bare ids on two lines, and an id
+/// with a tab inside a percent escape, were not read from a key/value entry.
+#[corlith_db::test]
+async fn au1_au2_ids_beside_and_across_line_breaks_are_kept(db: Db) {
+    let site = Site::new(db).await;
+    let (first, second, broken, hyphen) = (
+        site.upload().await,
+        site.upload().await,
+        site.upload().await,
+        site.upload().await,
+    );
+    let id = broken.id.to_string();
+    let digit = format!("{:02x}", id.as_bytes()[0]);
+    let entries = site.ctx().kv.namespace(name("plugin_banner"));
+    for (key, value) in [
+        (
+            "list",
+            format!("{}\n{}", first.id.simple(), second.id.simple()),
+        ),
+        (
+            "markup",
+            format!(
+                "<img src=\"/files/%{}&#9;{}{}\">",
+                &digit[..1],
+                &digit[1..],
+                &id[1..]
+            ),
+        ),
+        // A version 7 id starts with `0`, whose escape ends in `0`: with the tab dropped, the id
+        // above stands there as written. Not so behind the escape of a hyphen (fifty-seventh
+        // review AX2).
+        (
+            "hyphen",
+            format!(
+                "<img src=\"/files/{}\">",
+                hyphen.id.to_string().replacen('-', "%2&#9;D", 1)
+            ),
+        ),
+    ] {
+        entries.set(key, &json!(value)).await.expect("entry");
+    }
+    site.collect().await;
+    site.assert_kept(&first, "the first id of a list").await;
+    site.assert_kept(&second, "the second id of a list").await;
+    site.assert_kept(&broken, "a tab inside an escape").await;
+    site.assert_kept(&hyphen, "a tab inside the escape of a hyphen")
+        .await;
+}
+
+/// Fifty-fourth review AU3: a site recorded by the released version 2 is read again. Its record
+/// lacks what that version did not read: here an address spelled with character references in
+/// markup that is not parsed, in an item, which no later pass before a collection reads. Raise
+/// `USES_VERSION` whenever a value names more than before.
+#[corlith_db::test]
+async fn au3_a_site_recorded_at_version_2_is_recorded_again(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let file = site.upload().await;
+    let note = site
+        .note(json!({ "body": text("rich", "<p>Text.</p>") }))
+        .await;
+    let spelled: String = file
+        .id
+        .to_string()
+        .bytes()
+        .map(|byte| format!("&#{byte};"))
+        .collect();
+    let open: String = (0..250).map(|i| format!("<b c{i}>")).collect();
+    let markup = format!(
+        "<img src=\"/files/{spelled}\"><p>{open}{}",
+        "<p>x".repeat(1_990)
+    );
+    assert!(corlith_text::urls_in(&markup).is_err());
+    // Stored without a record of what it names, as the older version stored it.
+    site.store_unrecorded(note.id, json!({ "body": text("rich", &markup) }))
+        .await;
+    ctx.kv
+        .namespace(name("media"))
+        .set("file_uses_recorded", &json!(2))
+        .await
+        .expect("marked by version 2");
+    site.collect().await;
+    site.assert_kept(&file, "an item version 2 did not read in full")
+        .await;
+    let marked = corlith_kernel::file_uses::recorded_version(ctx)
+        .await
+        .expect("read");
+    assert!(marked > 2, "marked {marked}");
+}
+
+/// Fifty-fourth review AU6: why `urls_in` reads markup within the ceiling and not within the
+/// default limits. Only the parser tells where an unquoted value ends, so it finds an address the
+/// search of the text misses: the line break inside the value is dropped, the one behind it ends
+/// the value. Fifty elements deep, the default limits would refuse the markup.
+#[corlith_db::test]
+async fn au6_an_address_only_the_parser_finds_is_kept_in_deep_markup(db: Db) {
+    let site = Site::new(db).await;
+    let file = site.upload().await;
+    let id = file.id.simple().to_string();
+    let markup = format!(
+        "{}<a href=/files/{}&#10;{}\nabbr=x>x</a>",
+        "<div>".repeat(60),
+        &id[..9],
+        &id[9..]
+    );
+    let mut found = BTreeSet::new();
+    corlith_media::ids_in(&markup, &mut found);
+    assert!(found.is_empty(), "the search of the text finds it now");
+    site.ctx()
+        .kv
+        .namespace(name("plugin_banner"))
+        .set("markup", &json!(markup))
+        .await
+        .expect("entry");
+    site.collect().await;
+    site.assert_kept(&file, "an address only the parser finds")
+        .await;
+}
+
+/// Fifty-fourth review AU9 (exploit): an address broken up by Markdown escapes was found only in
+/// what the format renders at the save. A text whose format shows no images then, or refuses the
+/// text, named nothing, and showed a missing image once the format was widened.
+#[corlith_db::test]
+async fn au9_a_file_is_kept_while_its_texts_format_does_not_show_it(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let operator = Actor::testing_operator();
+    let whole = corlith_text::TextFormat::markdown().expect("built in");
+    let body = |file: &FileRecord| {
+        let address = format!("/files/{}", file.id.to_string().replace('-', "\\-"));
+        text("markdown", &format!("![A leaflet]({address})"))
+    };
+    let (dropped, refused) = (site.upload().await, site.upload().await);
+
+    // An ordinary save, in a format that shows no images yet.
+    let mut without_images = whole.clone();
+    without_images.policy.elements.remove("img");
+    corlith_kernel::text::save_format(ctx, &operator, without_images)
+        .await
+        .expect("narrowed");
+    site.note(json!({ "body": body(&dropped) })).await;
+    // Stored by an older version, and longer than the format allows by now.
+    let mut short = whole.clone();
+    short.limits.max_input_bytes = 16;
+    corlith_kernel::text::save_format(ctx, &operator, short)
+        .await
+        .expect("narrowed");
+    let note = site.note(json!({})).await;
+    site.store_unrecorded(note.id, json!({ "body": body(&refused) }))
+        .await;
+    ctx.kv
+        .namespace(name("media"))
+        .delete("file_uses_recorded")
+        .await
+        .expect("unmarked");
+    site.collect().await;
+    site.assert_kept(&dropped, "an image the format drops")
+        .await;
+    site.assert_kept(&refused, "a text the format refuses")
+        .await;
+
+    corlith_kernel::text::save_format(ctx, &operator, whole)
+        .await
+        .expect("widened");
+    for file in [&dropped, &refused] {
+        let shown = ctx
+            .text
+            .render(&serde_json::from_value(body(file)).expect("formatted text"))
+            .await;
+        assert!(
+            shown.as_str().contains(&file.id.to_string()),
+            "{}",
+            shown.as_str()
+        );
+    }
+}
+
+/// Fifty-seventh review AX1 (exploit): an address that goes on in the next line of a Markdown
+/// quote or list item is one only as rendered. A text whose format shows no images at the save
+/// named nothing, its file was collected, and the text showed a missing image later.
+#[corlith_db::test]
+async fn ax1_an_address_continued_in_a_quote_or_list_is_kept_while_not_shown(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let operator = Actor::testing_operator();
+    let mut whole = corlith_text::TextFormat::markdown().expect("built in");
+    whole.filters[0] = corlith_text::FilterConfig::Markdown {
+        raw_html: corlith_text::RawHtml::Sanitise,
+        tables: true,
+        strikethrough: true,
+    };
+    let mut without_images = whole.clone();
+    without_images.policy.elements.remove("img");
+    corlith_kernel::text::save_format(ctx, &operator, without_images)
+        .await
+        .expect("no images yet");
+    let mut stored = Vec::new();
+    for (shape, first, next) in [
+        ("a quote", "> ", "> "),
+        ("a quote in a quote", "> > ", "> > "),
+        ("a list item", "- ", "  "),
+        ("a numbered item", "1. ", "   "),
+    ] {
+        let file = site.upload().await;
+        let id = file.id.to_string();
+        let body = text(
+            "markdown",
+            &format!(
+                "{first}<img src=\"/files/{}\n{next}{}\">",
+                &id[..30],
+                &id[30..]
+            ),
+        );
+        site.note(json!({ "body": body.clone() })).await;
+        stored.push((shape, file, body));
+    }
+    site.collect().await;
+    corlith_kernel::text::save_format(ctx, &operator, whole)
+        .await
+        .expect("widened");
+    for (shape, file, body) in &stored {
+        site.assert_kept(file, shape).await;
+        let shown = ctx
+            .text
+            .render(&serde_json::from_value(body.clone()).expect("formatted text"))
+            .await;
+        assert!(
+            shape_shows(shown.as_str(), file),
+            "{shape}: {}",
+            shown.as_str()
+        );
+    }
+}
+
+/// Whether `html` holds an address of `file`, read as a browser reads it.
+fn shape_shows(html: &str, file: &FileRecord) -> bool {
+    let mut found = BTreeSet::new();
+    for url in corlith_text::urls_in(html).expect("read") {
+        corlith_media::ids_in(&url, &mut found);
+    }
+    found.contains(&file.id)
+}
+
+/// A text that names `file` only as rendered: a bare address with an end tag of nothing in it,
+/// which the parser drops before the address becomes a link.
+fn split_by_a_tag(file: &FileRecord) -> Value {
+    let id = file.id.to_string();
+    let markup = format!(
+        "See http://example.org/files/{}</b>{} now.",
+        &id[..30],
+        &id[30..]
+    );
+    let mut found = BTreeSet::new();
+    corlith_media::ids_in(&markup, &mut found);
+    for url in corlith_text::urls_in(&markup).expect("read") {
+        corlith_media::ids_in(&url, &mut found);
+    }
+    assert!(found.is_empty(), "the text alone shows the address now");
+    text("rich", &markup)
+}
+
+/// The rich format, with links or without.
+fn rich(links: bool) -> corlith_text::TextFormat {
+    let mut format = corlith_text::TextFormat::rich().expect("built in");
+    if !links {
+        format.policy.elements.remove("a");
+    }
+    format
+}
+
+const HOUR: u64 = 3_600_000;
+const DAY: u64 = 24 * HOUR;
+
+/// A note whose revision got its id `ago` milliseconds ago: one from more than an hour before the
+/// items were read is not read again as a late save.
+async fn note_from(site: &Site, ago: u64, fields: Value) -> corlith_entity::Entity {
+    let id = uuid::Uuid::now_v7().as_u128() - (u128::from(ago) << 80);
+    corlith_entity::with_next_revision_id(uuid::Uuid::from_u128(id), site.note(fields)).await
+}
+
+fn formats_warning(ctx: &AppContext) -> bool {
+    ctx.warnings
+        .list()
+        .iter()
+        .any(|warning| warning.contains("text formats have changed"))
+}
+
+/// The items were read, a day after their notes were written, with the formats as they are.
+async fn read_with_these_formats(site: &Site) {
+    corlith_kernel::file_uses::record_existing(site.ctx())
+        .await
+        .expect("recorded");
+}
+
+async fn store_format(site: &Site, format: corlith_text::TextFormat) {
+    corlith_kernel::text::save_format(site.ctx(), &Actor::testing_operator(), format)
+        .await
+        .expect("a format");
+}
+
+/// Fifty-seventh review AX1 (exploit): what a text names was read with the formats as they were
+/// at its save and never again. Here the format shows links only later, and the file the text
+/// links to by then was collected. A change of a format holds collection until the items have
+/// been read again, which the next run does first.
+#[corlith_db::test]
+async fn ax1_a_format_change_has_the_items_read_again(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let (shown, garbage) = (site.upload().await, site.upload().await);
+    let note = note_from(&site, DAY, json!({ "body": split_by_a_tag(&shown) })).await;
+    read_with_these_formats(&site).await;
+    store_format(&site, rich(true)).await;
+    // While the item cannot be read again, nothing is collected.
+    ctx.media
+        .uses()
+        .fail_recording_of(Some(format!("item {}", note.id)));
+    site.collect_recorded_only().await;
+    site.assert_kept(&garbage, "the collector alone, after a format change")
+        .await;
+    site.collect().await;
+    site.assert_kept(&garbage, "a run that cannot read the item")
+        .await;
+    ctx.media.uses().fail_recording_of(None);
+    site.collect().await;
+    site.assert_kept(&shown, "a link the format shows by now")
+        .await;
+    let html = ctx
+        .text
+        .render(&serde_json::from_value(note.fields["body"].clone()).expect("formatted text"))
+        .await;
+    assert!(shape_shows(html.as_str(), &shown), "{}", html.as_str());
+    // The same run collects: a change of format postpones nothing by itself.
+    site.assert_collected(&garbage, "a file nothing names")
+        .await;
+}
+
+/// Fifty-seventh review AX1: only what can name something else is read again. A change of a
+/// format's label reads no old item, and a change of its rules none without formatted text.
+#[corlith_db::test]
+async fn ax1_a_format_change_reads_no_more_than_it_must(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let (cover, garbage) = (site.upload().await, site.upload().await);
+    let written = note_from(&site, DAY, json!({ "body": text("rich", "<p>Text.</p>") })).await;
+    let plain = note_from(
+        &site,
+        DAY,
+        json!({ "cover": { "file_id": cover.id, "alt": "Grey" } }),
+    )
+    .await;
+    let mut relabelled = rich(true);
+    relabelled.label = "Another label".to_owned();
+    store_format(&site, relabelled).await;
+    // A place that is read again fails, and nothing is collected.
+    let fail = |item: &corlith_entity::Entity| {
+        ctx.media
+            .uses()
+            .fail_recording_of(Some(format!("item {}", item.id)));
+    };
+    fail(&written);
+    site.collect().await;
+    site.assert_collected(&garbage, "after a change of the label")
+        .await;
+    let garbage = site.upload().await;
+    store_format(&site, rich(false)).await;
+    fail(&plain);
+    site.collect().await;
+    site.assert_collected(&garbage, "an item without formatted text")
+        .await;
+    site.assert_kept(&cover, "a cover").await;
+}
+
+/// Fifty-seventh review AX1: a save by an instance that has not heard of the change yet reads its
+/// text with the formats as they were. The next collection reads it again, also when the save got
+/// its revision's id before the items were read.
+#[corlith_db::test]
+async fn ax1_a_save_with_outdated_formats_is_read_again(db: Db) {
+    let site = Site::new(db.clone()).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    // One for each save: its own writes make an instance look.
+    let mut behind = Vec::new();
+    for _ in 0..2 {
+        let app = AppBuilder::testing(db.clone())
+            .clock(ManualClock::fixed())
+            .settings(|settings| settings.cache.sync_interval_ms = 600_000)
+            .build()
+            .await
+            .expect("builds");
+        app.context().text.formats().await.expect("read");
+        behind.push(app);
+    }
+    store_format(&site, rich(true)).await;
+    site.collect().await;
+    let (late, now) = (site.upload().await, site.upload().await);
+    for (app, (file, ago)) in behind.iter().zip([(&late, HOUR / 2), (&now, 0)]) {
+        let id = uuid::Uuid::now_v7().as_u128() - (u128::from(ago) << 80);
+        corlith_entity::with_next_revision_id(
+            uuid::Uuid::from_u128(id),
+            app.context().entity_access.create(
+                &site.writer,
+                name("content"),
+                name("note"),
+                edit(json!({ "body": split_by_a_tag(file) })),
+            ),
+        )
+        .await
+        .expect("saved");
+        assert!(
+            ctx.media
+                .files()
+                .references(file.id)
+                .await
+                .expect("read")
+                .is_empty(),
+            "the instance knows the change by now: this test shows nothing"
+        );
+    }
+    let garbage = site.upload().await;
+    site.collect().await;
+    site.assert_kept(&late, "a save under way as the items were read")
+        .await;
+    site.assert_kept(&now, "a save with outdated formats").await;
+    site.assert_collected(&garbage, "a file nothing names")
+        .await;
+}
+
+/// Fifty-seventh review AX1: a format that changes while the items are read holds that run's
+/// collection, with a warning until a later run has read them.
+#[corlith_db::test]
+async fn ax1_a_format_changed_while_the_items_are_read_holds_collection(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let garbage = site.upload().await;
+    note_from(&site, DAY, json!({ "body": text("rich", "<p>Text.</p>") })).await;
+    store_format(&site, rich(false)).await;
+    // The format the next batch finds stored, and whether the warning stands by then.
+    let change = Arc::new(std::sync::Mutex::new(Some((rich(true), true))));
+    {
+        let (changing, change) = (ctx.clone(), Arc::clone(&change));
+        ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+            let ctx = changing.clone();
+            let change = if point == corlith_kernel::file_uses::PassPoint::Items {
+                change.lock().expect("not poisoned").take()
+            } else {
+                None
+            };
+            Box::pin(async move {
+                if let Some((format, warned)) = change {
+                    assert_eq!(formats_warning(&ctx), warned, "{:?}", ctx.warnings.list());
+                    corlith_kernel::text::save_format(&ctx, &Actor::testing_operator(), format)
+                        .await
+                        .expect("changed");
+                }
+            })
+        }));
+    }
+    site.collect().await;
+    site.assert_kept(&garbage, "a format changed meanwhile")
+        .await;
+    assert!(formats_warning(ctx), "{:?}", ctx.warnings.list());
+    assert!(
+        !corlith_kernel::file_uses::formats_recorded(ctx)
+            .await
+            .expect("read")
+    );
+    site.collect().await;
+    site.assert_collected(&garbage, "the next run").await;
+    assert!(!formats_warning(ctx), "{:?}", ctx.warnings.list());
+    // The same in a run that began with nothing to read again but the last saves.
+    let garbage = site.upload().await;
+    *change.lock().expect("not poisoned") = Some((rich(false), false));
+    site.collect().await;
+    assert!(change.lock().expect("not poisoned").is_none(), "changed");
+    site.assert_kept(&garbage, "a format changed during the last saves")
+        .await;
+    assert!(formats_warning(ctx), "{:?}", ctx.warnings.list());
+    site.collect().await;
+    site.assert_collected(&garbage, "the run after that").await;
+    assert!(!formats_warning(ctx), "{:?}", ctx.warnings.list());
+}
+
+/// Fifty-seventh review AX1: a reading of the items that is stopped (the job's time limit on a
+/// large site, a restart) goes on where it was, so it ends however long it takes. It never goes on
+/// past an item that failed.
+#[corlith_db::test]
+async fn ax1_a_stopped_reading_of_the_items_goes_on_where_it_was(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    store_format(&site, rich(false)).await;
+    let (shown, garbage) = (site.upload().await, site.upload().await);
+    let body = json!({ "body": text("rich", "<p>Text.</p>") });
+    let first = note_from(&site, DAY, body.clone()).await;
+    for _ in 0..24 {
+        note_from(&site, DAY, body.clone()).await;
+    }
+    note_from(&site, DAY, json!({ "body": split_by_a_tag(&shown) })).await;
+    read_with_these_formats(&site).await;
+    store_format(&site, rich(true)).await;
+    let fail_first = || {
+        ctx.media
+            .uses()
+            .fail_recording_of(Some(format!("item {}", first.id)));
+    };
+    // The first item fails: the reading starts over with it.
+    fail_first();
+    site.collect().await;
+    site.assert_kept(&garbage, "an item that could not be read")
+        .await;
+    site.collect().await;
+    site.assert_kept(&garbage, "an item that still cannot be read")
+        .await;
+    ctx.media.uses().fail_recording_of(None);
+    // Stopped before the second batch.
+    let held = Arc::new(tokio::sync::Notify::new());
+    let batches = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    {
+        let held = Arc::clone(&held);
+        ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+            let held = Arc::clone(&held);
+            let hold = point == corlith_kernel::file_uses::PassPoint::Items
+                && batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1;
+            Box::pin(async move {
+                if hold {
+                    held.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            })
+        }));
+    }
+    let stopped = {
+        let ctx = ctx.clone();
+        tokio::spawn(async move { corlith_kernel::file_uses::collect(&ctx).await })
+    };
+    reached(&held).await;
+    stopped.abort();
+    let _ = stopped.await;
+    site.collect_recorded_only().await;
+    site.assert_kept(&garbage, "the items are read in part")
+        .await;
+    // The first item would fail if it were read again.
+    fail_first();
+    site.collect().await;
+    site.assert_kept(&shown, "an item the first run did not reach")
+        .await;
+    site.assert_collected(&garbage, "the reading went on").await;
+}
+
+/// How far the items were read, as stored.
+async fn items_read(site: &Site) -> Value {
+    site.ctx()
+        .kv
+        .namespace(name("media"))
+        .get("file_uses_items")
+        .await
+        .expect("read")
+        .expect("stored")
+}
+
+/// Fifty-seventh review AX1: the reading of what was saved since does not go on past a save that
+/// fails, nor past the present when an instance whose clock is ahead gave a revision its id.
+#[corlith_db::test]
+async fn ax1_no_save_is_passed_over(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let now = || u64::try_from(uuid::Uuid::now_v7().as_u128() >> 80).expect("a time");
+    let mut read = items_read(&site).await;
+    read["since"] = json!(now() - 2 * DAY);
+    ctx.kv
+        .namespace(name("media"))
+        .set("file_uses_items", &read)
+        .await
+        .expect("last read two days ago");
+    // Saved without a record of what its text names.
+    let file = site.upload().await;
+    let note = note_from(&site, 5 * HOUR, json!({ "body": split_by_a_tag(&file) })).await;
+    ctx.db
+        .execute(
+            &corlith_db::sea_query::Query::delete()
+                .from_table("file_references")
+                .to_owned(),
+        )
+        .await
+        .expect("forgotten");
+    ctx.db
+        .execute(
+            &corlith_db::sea_query::Query::update()
+                .table("files")
+                .value("status", "temporary")
+                .to_owned(),
+        )
+        .await
+        .expect("temporary");
+    site.note(json!({ "body": text("rich", "<p>A later save.</p>") }))
+        .await;
+    ctx.media
+        .uses()
+        .fail_recording_of(Some(format!("item {}", note.id)));
+    site.collect().await;
+    ctx.media.uses().fail_recording_of(None);
+    // A revision of tomorrow, and a run stopped behind it.
+    let id = uuid::Uuid::now_v7().as_u128() + (u128::from(DAY) << 80);
+    corlith_entity::with_next_revision_id(
+        uuid::Uuid::from_u128(id),
+        site.note(json!({ "body": text("rich", "<p>Tomorrow.</p>") })),
+    )
+    .await;
+    let held = Arc::new(tokio::sync::Notify::new());
+    let batches = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    {
+        let held = Arc::clone(&held);
+        ctx.media.uses().pause_passes_at(Arc::new(move |point| {
+            let held = Arc::clone(&held);
+            let hold = point == corlith_kernel::file_uses::PassPoint::Items
+                && batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1;
+            Box::pin(async move {
+                if hold {
+                    held.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            })
+        }));
+    }
+    let stopped = {
+        let ctx = ctx.clone();
+        tokio::spawn(async move { corlith_kernel::file_uses::collect(&ctx).await })
+    };
+    reached(&held).await;
+    stopped.abort();
+    let _ = stopped.await;
+    let since = items_read(&site).await["since"].as_u64().expect("a time");
+    assert!(since > now() - HOUR, "the run got as far as the last save");
+    assert!(since <= now(), "saves until tomorrow would be passed over");
+    site.collect().await;
+    site.assert_kept(&file, "a save that failed to be read at first")
+        .await;
+}
+
+/// Fifty-seventh review AX1: what newer code found in the items is not marked as found by this
+/// code's reading, which may miss some of it, neither on demand nor before a collection.
+#[corlith_db::test]
+async fn ax1_older_code_leaves_the_reading_of_the_items_to_newer_code(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let before = items_read(&site).await;
+    ctx.kv
+        .namespace(name("media"))
+        .set(
+            "file_uses_recorded",
+            &json!(corlith_kernel::file_uses::USES_VERSION + 1),
+        )
+        .await
+        .expect("marked by newer code");
+    store_format(&site, rich(false)).await;
+    corlith_kernel::file_uses::record_existing(ctx)
+        .await
+        .expect("recorded");
+    assert_eq!(items_read(&site).await, before, "on demand");
+    site.collect().await;
+    assert_eq!(items_read(&site).await, before, "before a collection");
+}
+
+/// Fifty-seventh review AX1, AX6: the record names the formats it was made with, so a site recorded
+/// by the version before it reads everything again, plain values too.
+#[corlith_db::test]
+async fn ax6_a_site_recorded_at_version_3_is_recorded_again(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let file = site.upload().await;
+    let id = file.id.to_string();
+    let note = note_from(&site, DAY, json!({})).await;
+    site.store_unrecorded(
+        note.id,
+        json!({ "link": format!("/files/{}\n  {}", &id[..9], &id[9..]) }),
+    )
+    .await;
+    ctx.kv
+        .namespace(name("media"))
+        .set("file_uses_recorded", &json!(3))
+        .await
+        .expect("marked by version 3");
+    site.collect().await;
+    site.assert_kept(&file, "a value version 3 did not read in full")
+        .await;
 }
 
 /// Y6 (exploit): a holder's rows were replaced by id alone, and a key/value entry's id was the
@@ -2432,7 +3169,7 @@ async fn the_backfill_records_every_place_and_marks_only_when_complete(db: Db) {
         let ctx = ctx.clone();
         tokio::spawn(async move { corlith_kernel::file_uses::record_existing(&ctx).await })
     };
-    held.notified().await;
+    reached(&held).await;
     stopped.abort();
     let _ = stopped.await;
     assert!(
@@ -2594,4 +3331,53 @@ fn y8_raw_steps_that_change_columns_are_seen_in_any_spelling() {
     ] {
         assert!(!changes_columns(sql), "{sql}");
     }
+}
+
+/// Thirty-ninth review AF8: an original that a look after a stopped deletion found missing is
+/// reported where an operator looks — the removal job's warning, shown on the health endpoint
+/// (and on the status page, which lists the same warnings) — until its file goes, and the
+/// warning clears then.
+#[corlith_db::test]
+async fn af8_a_lost_original_is_reported_on_the_health_endpoint(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let file = site.upload().await;
+    let files = ctx.media.files();
+    files
+        .look_again_at(&file.backend, file.storage_key.as_str(), file.id)
+        .await
+        .expect("a look recorded");
+    let storages = ctx.media.media().service.storages();
+    storages
+        .get(&file.backend)
+        .expect("its store")
+        .delete(&file.storage_key)
+        .await
+        .expect("the bytes are gone");
+    ctx.media
+        .remove_objects(ctx)
+        .await
+        .expect("the removal job");
+    let (lost, total) = files.lost_originals(10).await.expect("listed");
+    assert_eq!((lost.len(), total), (1, 1));
+    let health = |router: axum::Router| async move {
+        corlith_http::testing::TestClient::new(router)
+            .get(corlith_kernel::HEALTH_PATH)
+            .await
+            .text()
+    };
+    let text = health(site.app.router()).await;
+    assert!(
+        text.contains("missing their stored bytes"),
+        "the health endpoint says so: {text}"
+    );
+    // The file goes: so does the report.
+    files.delete(file.id, storages).await.expect("deleted");
+    ctx.media
+        .remove_objects(ctx)
+        .await
+        .expect("the removal job");
+    assert_eq!(files.lost_originals(10).await.expect("listed").1, 0);
+    let text = health(site.app.router()).await;
+    assert!(!text.contains("missing their stored bytes"), "{text}");
 }

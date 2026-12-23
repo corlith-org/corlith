@@ -172,6 +172,13 @@ pub fn app_with_store<Store: SessionStore + Clone>(
 
     let router = Router::new()
         .route("/", get(home))
+        // A public page that says it holds no form.
+        .route(
+            "/plain",
+            get(|inertia: Inertia| async move {
+                inertia.without_forms().render("Plain", json!({})).await
+            }),
+        )
         .route(
             "/xss",
             get(|inertia: Inertia| async move {
@@ -210,6 +217,15 @@ pub fn app_with_store<Store: SessionStore + Clone>(
         )
         .route("/login", get(login_page).post(login))
         .route("/logout", post(logout))
+        .route("/sign-out", post(sign_out))
+        // A page that finds its session's sign-in ended, and itself stores nothing.
+        .route(
+            "/ended",
+            get(|inertia: Inertia, session: Session| async move {
+                session::logout(&session).await?;
+                inertia.without_forms().render("Plain", json!({})).await
+            }),
+        )
         .route("/dashboard", get(dashboard))
         .route("/me", get(me))
         .route(
@@ -252,6 +268,14 @@ pub fn app_with_store<Store: SessionStore + Clone>(
                     [(axum::http::header::CACHE_CONTROL, "public, max-age=600")],
                     "careless",
                 )
+            }),
+        )
+        // Writes to the session, then fails.
+        .route(
+            "/careless-boom",
+            get(|session: Session| async move {
+                let _ = session.insert("visited", true).await;
+                Err::<Response, _>(HttpError::from(Error::storage("secret detail")))
             }),
         )
         .route("/feed", {
@@ -367,6 +391,11 @@ async fn login(inertia: Inertia, session: Session) -> Result<Response, HttpError
 
 async fn logout(inertia: Inertia, session: Session) -> Result<Response, HttpError> {
     session::logout(&session).await?;
+    Ok(inertia.redirect("/"))
+}
+
+async fn sign_out(inertia: Inertia, session: Session) -> Result<Response, HttpError> {
+    session::sign_out(&session).await?;
     Ok(inertia.redirect("/"))
 }
 

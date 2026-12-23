@@ -7,7 +7,8 @@ use common::{bare, name};
 use corlith_core::{Error, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{
-    EntityData, EntityQuery, FieldDefinition, NewEntity, Restriction, RevisionMeta, Subtype,
+    DeletionHold, EntityData, EntityQuery, FieldDefinition, HeldVersions, NewEntity, Restriction,
+    RevisionMeta, Subtype,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -360,4 +361,65 @@ async fn stage_restrictions_match_the_row_and_its_pending_revision(db: Db) {
         f.entities.get_revision(live.revision_id).await,
         Err(Error::NotFound(_))
     ));
+}
+
+/// Forty-ninth review AP7 (exploit): a deletion held to a listed set compared the latest version
+/// alone, so an item with a version in review was deleted at a current revision nobody listed.
+/// Either version changed is a conflict with nothing deleted; at both as listed, it is deleted.
+#[corlith_db::test]
+async fn a_held_deletion_compares_the_current_revision_and_the_one_in_review(db: Db) {
+    let f = fixture(db).await;
+    let live = f
+        .entities
+        .create(
+            NewEntity::new(name("content"), name("page"), data("Live", true, "one"))
+                .in_stage(Some("published".into())),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("create");
+    f.entities
+        .save_pending(
+            live.id,
+            live.revision_id,
+            data("Draft", false, "two"),
+            "draft".into(),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("pending");
+    let listed = f.entities.get_raw(live.id).await.expect("row");
+    let hold = |versions: HeldVersions| DeletionHold {
+        removes: [(live.id, versions)].into(),
+        ..DeletionHold::default()
+    };
+    f.entities
+        .update(
+            live.id,
+            listed.revision_id,
+            data("Live, changed", true, "one"),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("the current version changed");
+    let row = f.entities.get_raw(live.id).await.expect("row");
+    assert_eq!(row.latest_revision_id(), listed.latest_revision_id());
+    let (then, now) = (HeldVersions::of(&listed), HeldVersions::of(&row));
+    let other_draft = HeldVersions {
+        latest: then.current,
+        ..now
+    };
+    for stale in [then, other_draft] {
+        let refused = f
+            .entities
+            .delete_exactly(live.id, Value::Null, &hold(stale))
+            .await;
+        assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+        assert!(f.entities.get_raw(live.id).await.is_ok());
+    }
+    f.entities
+        .delete_exactly(live.id, Value::Null, &hold(now))
+        .await
+        .expect("deleted as listed");
+    assert!(f.entities.get_raw(live.id).await.is_err());
 }

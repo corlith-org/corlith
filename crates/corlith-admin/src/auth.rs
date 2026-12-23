@@ -105,7 +105,7 @@ pub async fn login(
 }
 
 pub async fn logout(inertia: Inertia, session: Session) -> Result<Response, HttpError> {
-    session::logout(&session).await?;
+    session::sign_out(&session).await?;
     Ok(inertia.redirect("/"))
 }
 

@@ -575,7 +575,10 @@ async fn render(
     for (key, value) in page.props {
         props = props.value(key, value);
     }
-    let mut response = inertia.render("Site/Listing", props).await?;
+    let mut response = inertia
+        .without_forms()
+        .render("Site/Listing", props)
+        .await?;
     corlith_kernel::pages::apply_policy(&mut response, &page.policy);
     Ok(response)
 }

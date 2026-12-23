@@ -50,6 +50,15 @@ describe("renderPage (the render service)", () => {
     expect(markup).not.toContain("style=");
   });
 
+  it("draws no log-in link when the site hides account links from visitors", async () => {
+    const items = { items: [], total: 0, limit: 10, offset: 0 };
+    const hidden = page("Site/Home", { items, urls: {}, displays: {}, markup: {}, media: {} });
+    (hidden.props as Record<string, unknown>).site = { name: "Acme", account_links: false };
+    const markup = rootMarkup((await renderPage(hidden)).body);
+    expect(markup).not.toContain("/login");
+    expect(markup).not.toContain("Log in");
+  });
+
   it("renders an entity page with the entity title and an escaped description", async () => {
     const { head, body } = await renderPage(
       page("Site/Entity", { subtype: subtype(), entity: entity({ title: 'Quote "this"' }), display: renderTree(), markup: {}, urls: {}, media: {} }, `/content/${summary().id}`),

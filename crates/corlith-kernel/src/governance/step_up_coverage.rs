@@ -208,12 +208,14 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/governance/mod.rs", "delete_user", Held),
     ("kernel/governance/mod.rs", "save_grants", Held),
     ("kernel/governance/mod.rs", "grant", Held),
+    ("kernel/governance/mod.rs", "change_grants", Held),
     (
         "kernel/governance/mod.rs",
         "apply_grants",
         After(&[
             "kernel/governance/mod.rs::save_grants",
             "kernel/governance/mod.rs::grant",
+            "kernel/governance/mod.rs::change_grants",
             "kernel/governance/mod.rs::create_role_with_grants",
         ]),
     ),
@@ -255,7 +257,9 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     // (the admin's import page and its preview take it) or its step-up; the command line is no
     // account and needs neither.
     ("kernel/governance/mod.rs", "import_config", Held),
+    ("kernel/governance/mod.rs", "import_config_in", Held),
     ("kernel/governance/mod.rs", "preview_import", Held),
+    ("kernel/governance/mod.rs", "preview_import_in", Held),
     (
         "kernel/governance/mod.rs",
         "check_import",
@@ -323,6 +327,16 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "kernel/governance/two_step.rs",
         "step_up",
         Gate("the password and, while the account has an authenticator, a code of it"),
+    ),
+    // Forty-first review AH5: a tool call's proof asked once, before its plan.
+    (
+        "kernel/governance/two_step.rs",
+        "admit_call",
+        Exempt(
+            "asks `require_second_factor` for a password proof the actor carries and returns the \
+             witness of one tool call; changes nothing, and every change of the call is still \
+             held by its own gate",
+        ),
     ),
     (
         "kernel/governance/two_step.rs",
@@ -462,6 +476,14 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/paths/changes.rs", "save_settings", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "create_menu", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "save_menu", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "save_menu_over", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "save_menu_in", Exempt(CONTENT)),
+    (
+        "kernel/paths/changes.rs",
+        "write_documents_over",
+        Exempt(CONTENT),
+    ),
+    ("kernel/keys.rs", "release", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "delete_menu", Exempt(CONTENT)),
     (
         "kernel/paths/changes.rs",
@@ -488,6 +510,54 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "kernel/tools/mod.rs",
         "Invoker::made",
         Exempt("narrows an actor to its request's permissions; changes nothing"),
+    ),
+    // The record of a content save: who a save is made by, and who made the destructions of
+    // revisions a change its caller decided causes (recorded in its own transaction).
+    (
+        "kernel/governance/mod.rs",
+        "authoring",
+        Exempt("sets who the saves in progress are made by, to record it; changes nothing"),
+    ),
+    ("kernel/revisions.rs", "recording", Exempt(AUDIT)),
+    ("kernel/revisions.rs", "record_import", Exempt(AUDIT)),
+    ("kernel/revisions.rs", "record_export", Exempt(AUDIT)),
+    ("kernel/revisions.rs", "record_content_files", Exempt(AUDIT)),
+    // The operator's carry of a stuck content record (forty-fifth review AL10): the operator
+    // only, recorded; it changes no authority.
+    ("kernel/revisions.rs", "carry_unknown", Exempt(AUDIT)),
+    ("kernel/revisions.rs", "unknown_record", Exempt(AUDIT)),
+    (
+        "kernel/paths/follow_ups.rs",
+        "unknown_record",
+        Exempt(AUDIT),
+    ),
+    (
+        "kernel/paths/follow_ups.rs",
+        "operator_carries",
+        Exempt(AUDIT),
+    ),
+    ("kernel/paths/follow_ups.rs", "carry_unknown", Exempt(AUDIT)),
+    (
+        "kernel/paths/follow_ups.rs",
+        "carry_unknown_under",
+        Exempt(AUDIT),
+    ),
+    (
+        "kernel/cards.rs",
+        "recorded",
+        Exempt(
+            "runs a card write its caller decided (`save`, `save_translation`, held as the \
+             card rules say), attributing its revisions and recording what it destroyed",
+        ),
+    ),
+    // Forty-first review AH5: the invoker of one call, as the witness its proof admitted.
+    (
+        "kernel/tools/mod.rs",
+        "Invoker::acting_as",
+        Exempt(
+            "the same invoker acting as the actor the site made of its own for one call; \
+             changes nothing",
+        ),
     ),
     // The signed-in account's own two-step sign-in: held by the password and code that the
     // governance functions they call take (nineteenth review K1).

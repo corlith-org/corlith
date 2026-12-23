@@ -41,3 +41,9 @@ updates:
       - /docker
     schedule:
       interval: weekly
+  # Compose service images (tag and digest). The update tool does not read
+  # compose.e2e.sqlite.yaml: `cargo test -p xtask` fails until it names the same digests.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly

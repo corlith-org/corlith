@@ -4,7 +4,7 @@
 //! The command's words, arguments and help come from the tool's definition and its input
 //! schema (`corlith_kernel::tools`): a positional argument per field the definition names, an
 //! option per other field (`--snake-case` as `--kebab-case`, repeatable for a list, typed for
-//! a number), a secret read from standard input or the environment, never from an argument,
+//! a number, a JSON object for a map), a secret read from standard input or the environment, never from an argument,
 //! and a directory for a field the definition says is exchanged as files. Every tool command
 //! also takes the conventions: `--format text|table|json|yaml`, `--fields a,b`, `--yes`,
 //! `--no-input` and `--dry-run`; it exits with the stable statuses of
@@ -116,10 +116,7 @@ pub fn command(described: &Described) -> Command {
         about.push_str(" Cannot be undone: asks for confirmation unless --yes is given.");
     }
     let mut command = Command::new(word(described)).about(about);
-    let files = match shape.files {
-        Files::None => None,
-        Files::DirectoryIn(field) | Files::DirectoryOut(field) => Some(field),
-    };
+    let files = shape.files.field();
     if files.is_some() {
         command = command.arg(
             Arg::new(DIR)
@@ -128,6 +125,8 @@ pub fn command(described: &Described) -> Command {
                 .required(true)
                 .help(match shape.files {
                     Files::DirectoryIn(_) => "The directory of `<name>.yml` files to read.",
+                    Files::TreeIn(_) => "The directory of content files to read (a link, or anything outside it, is refused).",
+                    Files::TreeOut(_) => "The directory to write content files to (created if needed; the content files there that this export does not write again are removed, and nothing else).",
                     _ => "The directory to write `<name>.yml` files to (other `.yml` files there are removed).",
                 }),
         );
@@ -174,6 +173,8 @@ pub fn command(described: &Described) -> Command {
             .help(help);
         if kinds.contains(&"array") {
             arg = arg.action(ArgAction::Append);
+        } else if kinds.contains(&"object") {
+            arg = arg.value_name("JSON");
         } else if kinds.contains(&"boolean") {
             arg = arg.action(ArgAction::SetTrue);
         } else if kinds.contains(&"integer") {
@@ -324,6 +325,21 @@ tool_group!(
     "cache"
 );
 tool_group!(
+    /// `content …` tool commands.
+    ContentTools,
+    "content"
+);
+tool_group!(
+    /// `term …` tool commands.
+    TermTools,
+    "term"
+);
+tool_group!(
+    /// `menu …` tool commands.
+    MenuTools,
+    "menu"
+);
+tool_group!(
     /// `search …` tool commands.
     SearchTools,
     "search"
@@ -383,6 +399,15 @@ fn input(
             serde_json::to_value(documents).map_err(Error::internal)?,
         );
     }
+    if let Files::TreeIn(field) = shape.files
+        && let Some(dir) = matches.get_one::<PathBuf>(DIR)
+    {
+        let files = crate::files::read_tree(dir)?;
+        input.insert(
+            field.to_owned(),
+            serde_json::to_value(files).map_err(Error::internal)?,
+        );
+    }
     for (field, schema) in fields(described) {
         if let Some((secret, env_var)) = shape.secret
             && secret == field
@@ -439,6 +464,12 @@ fn input(
                 .ok()
                 .flatten()
                 .map(|number| Value::from(*number))
+        } else if kinds.contains(&"object") {
+            // A map (field values by name) is one option holding a JSON object.
+            match matches.try_get_one::<String>(&field).ok().flatten() {
+                Some(text) => Some(json_object(&field, text)?),
+                None => None,
+            }
         } else {
             matches
                 .try_get_one::<String>(&field)
@@ -451,6 +482,18 @@ fn input(
         }
     }
     Ok(Value::Object(input))
+}
+
+/// `text`, an option's value, as the JSON object field `field` holds; anything else is refused on
+/// `field`.
+fn json_object(field: &str, text: &str) -> Result<Value> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        _ => Err(Error::invalid(
+            field,
+            corlith_core::Text::plain(format!("--{} takes a JSON object", field.replace('_', "-"))),
+        )),
+    }
 }
 
 /// Whether the operator confirms a change that cannot be undone: `--yes`, else asked on the
@@ -554,14 +597,20 @@ async fn execute(
     let ran = tools::run(ctx, invoker, command.name, input, flags).await?;
     let shape = &described.definition.cli;
     let (output, text) = match shape.files {
-        Files::DirectoryOut(field) => {
+        Files::DirectoryOut(field) | Files::TreeOut(field) => {
             let dir = command
                 .matches
                 .get_one::<PathBuf>(DIR)
                 .ok_or_else(|| Error::internal("no directory"))?;
-            let documents =
-                serde_json::from_value(ran.output[field].clone()).map_err(Error::internal)?;
-            let count = config_transfer::write_dir(dir, &documents)?;
+            let count = if let Files::TreeOut(_) = shape.files {
+                let files =
+                    serde_json::from_value(ran.output[field].clone()).map_err(Error::internal)?;
+                crate::files::write_tree(dir, &files)?
+            } else {
+                let documents =
+                    serde_json::from_value(ran.output[field].clone()).map_err(Error::internal)?;
+                config_transfer::write_dir(dir, &documents)?
+            };
             let mut output = ran.output.clone();
             output[field] = Value::from(count);
             let text = ran

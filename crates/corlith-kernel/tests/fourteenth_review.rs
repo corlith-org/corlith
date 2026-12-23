@@ -557,12 +557,12 @@ async fn e6_a_partial_import_neither_revokes_translate_grants_nor_is_refused(db:
     let imported = governance::import_config(
         ctx,
         &Actor::principal(&keeper)
-            .from_origin(governance::Origin {
-                session: Some("0123456789abcdef".to_owned()),
-                bearer: governance::Bearer::Session,
-                ..governance::Origin::default()
-            })
-            .with_password(proof),
+            .from_origin(
+                governance::Origin::testing(governance::Bearer::Session, false)
+                    .with_session("0123456789abcdef".to_owned()),
+            )
+            .with_password(proof)
+            .expect("its own account's proof"),
         corlith_kernel::config_transfer::Documents::from_dir(dir.path()).expect("documents"),
         false,
     )

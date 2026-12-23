@@ -50,14 +50,16 @@ pub use crate::field::{FileField, FileFieldSettings};
 pub use crate::files::{
     CITED, DETACHED_DELETION_LIMIT, DRAFT, Decision, Deleted, DerivativeRecord, EntityFiles,
     FINAL_PASS_AFTER, FilePage, FileRecord, FileReference, FileStatus, FileStore, GcReport,
-    HOLD_LEASE, KEEPS_ONLY, KEPT, MAX_DETACHED_DELETIONS, NAMED, Outstanding, PendingRemoval,
-    Quotas, RECENT_CLAIM, REMOVAL_CLAIM_LEASE, REMOVAL_DELETE_TIMEOUT, REMOVAL_RETRY_FIRST,
-    REMOVAL_RETRY_MOST, RENDITION_HOLD_LEASE, REVISION, REVISION_HOLDER, RemovalCause,
-    RemovalReport, UNDECIDED, Usage, Visibility, holder_id, holder_type,
+    HOLD_LEASE, KEEPS_ONLY, KEPT, LostObject, MAX_DETACHED_DELETIONS, NAMED, Outstanding,
+    PendingRemoval, Quotas, RECENT_CLAIM, REMOVAL_CLAIM_LEASE, REMOVAL_DELETE_TIMEOUT,
+    REMOVAL_RETRY_FIRST, REMOVAL_RETRY_MOST, RENDITION_HOLD_LEASE, REVISION, REVISION_HOLDER,
+    RemovalCause, RemovalReport, UNDECIDED, Usage, Visibility, holder_id, holder_type,
 };
 pub use crate::image::{Animation, ImageInfo, ImageLimits, RasterFormat};
 pub use crate::key::StorageKey;
-pub use crate::named::{Markup, MarkupUrls, file_in_url, ids_in, named_files};
+pub use crate::named::{
+    Markup, MarkupUrls, file_in_url, holds_formatted_text, ids_in, named_files,
+};
 pub use crate::rendition::{Anchor, ImageRendition, Operation};
 pub use crate::scan::{HOOK_SCAN, ScanSubject, ScanVerdict, Scanner};
 pub use crate::schema::SCHEMA;

@@ -624,6 +624,15 @@ impl ConfigStore {
         Ok(self.plan(dir).await?.summary)
     }
 
+    /// What importing exactly `documents` would change
+    /// ([`import_values_deferred`](Self::import_values_deferred)), without changing it and
+    /// without touching the disk: the same checks and the same validation errors (thirty-ninth review AF6: a dry run stages
+    /// nothing, stored secrets least of all). Each document is read as a file of it would be
+    /// (written as YAML and read back), so the answer is the import's.
+    pub async fn diff_values(&self, documents: &BTreeMap<String, Value>) -> Result<ImportSummary> {
+        Ok(self.plan_values(documents).await?.summary)
+    }
+
     /// Make the store match `dir` exactly: documents found there are created or updated,
     /// documents missing from it are deleted.
     ///
@@ -648,6 +657,21 @@ impl ConfigStore {
         dir: &Path,
     ) -> Result<(ImportSummary, ImportEvents)> {
         let plan = self.plan(dir).await?;
+        self.apply(plan).await
+    }
+
+    /// Make the store hold exactly `documents`, as
+    /// [`import_from_dir_deferred`](Self::import_from_dir_deferred) does from a directory of
+    /// them, without staging them on disk (thirty-ninth review AF6).
+    pub async fn import_values_deferred(
+        &self,
+        documents: &BTreeMap<String, Value>,
+    ) -> Result<(ImportSummary, ImportEvents)> {
+        let plan = self.plan_values(documents).await?;
+        self.apply(plan).await
+    }
+
+    async fn apply(&self, plan: ImportPlan) -> Result<(ImportSummary, ImportEvents)> {
         let named: BTreeMap<&String, Vec<uuid::Uuid>> = plan
             .incoming
             .iter()
@@ -684,10 +708,30 @@ impl ConfigStore {
     }
 
     async fn plan(&self, dir: &Path) -> Result<ImportPlan> {
-        let mut incoming = BTreeMap::new();
-        let mut errors = ValidationErrors::new();
+        let mut texts = BTreeMap::new();
         for (name, path) in read_dir_entries(dir).await? {
             let text = tokio::fs::read_to_string(&path).await.map_err(io(&path))?;
+            texts.insert(name, text);
+        }
+        self.plan_texts(texts).await
+    }
+
+    /// [`plan`](Self::plan) of `documents`, each written as the YAML of its file and read back.
+    async fn plan_values(&self, documents: &BTreeMap<String, Value>) -> Result<ImportPlan> {
+        let mut texts = BTreeMap::new();
+        for (name, data) in documents {
+            validate_config_name(name)?;
+            let text = serde_yaml_ng::to_string(data).map_err(Error::internal)?;
+            texts.insert(name.clone(), text);
+        }
+        self.plan_texts(texts).await
+    }
+
+    /// The plan of an import of the documents whose YAML is `texts`, by name.
+    async fn plan_texts(&self, texts: BTreeMap<String, String>) -> Result<ImportPlan> {
+        let mut incoming = BTreeMap::new();
+        let mut errors = ValidationErrors::new();
+        for (name, text) in texts {
             match serde_yaml_ng::from_str::<Value>(&text) {
                 Ok(data) => {
                     incoming.insert(name, data);

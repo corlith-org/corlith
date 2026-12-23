@@ -53,7 +53,7 @@ x-app: &app
 
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_USER: corlith
       POSTGRES_PASSWORD: corlith
@@ -99,7 +99,7 @@ services:
   # no authentication, any recipient; the specs read the messages through its HTTP API on
   # http://127.0.0.1:18269 (localhost only, not a default port).
   mail:
-    image: axllent/mailpit:v1.35.0
+    image: axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
     environment:
       MP_MAX_MESSAGES: "1000"
     ports:

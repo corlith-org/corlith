@@ -40,6 +40,11 @@ fn operation(described: &Described) -> Value {
              it runs from the command line only.",
         );
     }
+    if definition.revisions {
+        description.push_str(
+            " Each item it saves is recorded as a revision naming who saved it and this tool.",
+        );
+    }
     if let Some(action) = definition.audit {
         description.push_str(&format!(" Recorded in the audit log as `{action}`."));
     }
@@ -134,6 +139,7 @@ mod tests {
         effect: Effect::Destructive,
         idempotent: true,
         audit: Some("config.import"),
+        revisions: false,
         stability: Stability::Experimental,
         cli: CliShape::words(&["config", "import"]),
         not_on: &[],

@@ -1,25 +1,19 @@
-import type { GlobalEvent, HttpClientOptions, Page } from "@inertiajs/core";
+import type { GlobalEvent, Page } from "@inertiajs/core";
 import { createInertiaApp, router } from "@inertiajs/react";
 import { StrictMode, type ComponentType, type ReactElement } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { MessagesProvider } from "./hooks/useMessages";
 import { layoutFor } from "./layouts";
+import { HTTP_OPTIONS, SiteHttpClient } from "./lib/csrf";
+import { isHeld } from "./lib/held-page";
+import { drawArrived, pageArrives, watchHistoryKey } from "./lib/history-key";
 import { catalogueHref, fallbackMessages, loadMessages, setFallbackMessages, type Messages } from "./lib/messages";
+import type { SharedProps } from "./types/contract";
 
 type PageModule = { default: ComponentType };
 type PageLoaders = Record<string, () => Promise<PageModule>>;
 
 const PAGES: PageLoaders = import.meta.glob<PageModule>(["./pages/**/*.tsx", "!./pages/**/*.test.tsx"]);
-
-/**
- * CSRF: Inertia's XHR client reads the readable `XSRF-TOKEN` cookie the server sets and
- * sends it as `X-XSRF-TOKEN` on every same-origin request (JSON and multipart alike). These
- * are the client's defaults; they are pinned here because the server contract names them.
- */
-export const HTTP_OPTIONS: HttpClientOptions = {
-  xsrfCookieName: "XSRF-TOKEN",
-  xsrfHeaderName: "X-XSRF-TOKEN",
-};
 
 /** Load the page component named by the server (`Admin/Content/Index` → `pages/Admin/Content/Index.tsx`). */
 export async function resolvePage(name: string, pages: PageLoaders = PAGES): Promise<ComponentType> {
@@ -54,6 +48,31 @@ export function pageTitle(title: string, page: Page): string {
   return name === "" ? title : `${title} · ${name}`;
 }
 
+/** What the frame of the `Error` page (`SiteShell`) reads. */
+const FRAME_PROPS = ["site", "auth", "menu", "language", "theme"] satisfies (keyof SharedProps)[];
+
+/**
+ * Put the `Error` page in the place of the one on the screen, unless that is held back: its frame
+ * names the account, and the notice in its place says what to do (fifty-eighth review AY1). Of that page's props it takes those
+ * of the frame alone: the rest is not shown, and would stay readable in the browser's history
+ * (fifty-sixth review AW1).
+ */
+function showError(status: number, message: string): void {
+  if (isHeld()) {
+    return;
+  }
+  router.replace({
+    component: "Error",
+    props: (current) => ({
+      ...Object.fromEntries(FRAME_PROPS.filter((name) => name in current).map((name) => [name, current[name]])),
+      errors: {},
+      status,
+      message,
+    }),
+    preserveState: false,
+  });
+}
+
 /**
  * A non-Inertia response (e.g. a proxy's HTML 502) would make Inertia open its debug dialog,
  * which injects a `<style>` element and an iframe: blocked by the CSP and unhelpful in
@@ -66,11 +85,7 @@ export function handleHttpException(event: GlobalEvent<"httpException">): void {
     return;
   }
   event.preventDefault();
-  router.replace({
-    component: "Error",
-    props: (current) => ({ ...current, status, message: fallbackMessages().format("app-error-server") }),
-    preserveState: false,
-  });
+  showError(status, fallbackMessages().format("app-error-server"));
 }
 
 /** `status` of the Error page when no HTTP response arrived at all. */
@@ -83,15 +98,7 @@ export const NO_RESPONSE = 0;
  */
 export function handleNetworkError(event: GlobalEvent<"networkError">): void {
   event.preventDefault();
-  router.replace({
-    component: "Error",
-    props: (current) => ({
-      ...current,
-      status: NO_RESPONSE,
-      message: fallbackMessages().format("app-error-no-response"),
-    }),
-    preserveState: false,
-  });
+  showError(NO_RESPONSE, fallbackMessages().format("app-error-no-response"));
 }
 
 /**
@@ -131,15 +138,21 @@ export async function boot(doc: Document = document): Promise<void> {
   setFallbackMessages(messages);
   router.on("httpException", handleHttpException);
   router.on("networkError", handleNetworkError);
+  // Before the client library starts: it reads the history's key at once.
+  watchHistoryKey();
   return createInertiaApp({
     resolve: (name) => resolvePage(name),
     layout: layoutFor,
     title: pageTitle,
-    http: HTTP_OPTIONS,
+    http: new SiteHttpClient(HTTP_OPTIONS),
     // The bar's CSS lives in our stylesheet (no injected <style>, which a strict CSP blocks).
     progress: { delay: 250, includeCSS: false, showSpinner: false },
     setup({ el, App, props }) {
-      mount(el, appTree(App as ComponentType<object>, props, messages));
+      // Before the library looks at the history, whose page it prefers to this one after Back.
+      pageArrives(props.initialPage);
+      void drawArrived(props.initialPage, () => {
+        mount(el, appTree(App as ComponentType<object>, props, messages));
+      });
     },
   });
 }

@@ -17,9 +17,17 @@ pub const LEDGER_ADOPTION_PENDING: &str = "ledger_adoption_pending";
 /// meanwhile (thirty-third review Z4).
 pub const FILE_USES_UNREADABLE: &str = "file_uses_unreadable";
 
+/// The warning of text formats that changed since the items were last read for the files they
+/// name: nothing is collected until they have been read again (fifty-seventh review AX1).
+pub const FILE_USES_FORMATS: &str = "file_uses_formats";
+
 /// The warning of stored objects of deleted files that storage has not confirmed removed for
 /// a long time (thirty-third review Z2).
 pub const FILE_REMOVALS_STUCK: &str = "file_removals_stuck";
+
+/// The warning of originals found missing after a deletion of their key stopped while it ran
+/// (thirty-ninth review AF8): files whose bytes a late deletion may have removed.
+pub const FILE_ORIGINALS_LOST: &str = "file_originals_lost";
 
 /// What this process has noticed (shared by every clone).
 #[derive(Debug, Clone, Default)]

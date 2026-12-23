@@ -339,8 +339,85 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   `user.two_step.reset` (or full authority), the takeover rule and the actor's own step-up;
   `corlith user two-step-reset` is the operator's lock-out recovery.
 - **In the browser** the pages that carry a secret, recovery codes or a token's text are kept
-  encrypted in Inertia's history (`encryptHistory`), and every sign-in and sign-out clears the
-  history's key (`clearHistory`, `corlith_http::session::clear_history`; fifteenth review F5).
+  encrypted in Inertia's history (`encryptHistory`; fifteenth review F5), and so is every page of
+  the administration (component `Admin/…`, `InertiaConfig::encrypt_history`; fiftieth review AQ8)
+  when `app.base_url` is https or this machine: elsewhere browsers offer no encryption, and the
+  client does not finish showing a page that asks for it. So is, under the same condition, every
+  other page rendered for a signed-in account (`SharedProps::signed_in`, fifty-second review AS3,
+  fifty-fifth review AV2): it is decided by who is asked, not by what the page lists, since each
+  carries the account's name, e-mail address and menu in its shared props, an error page, the
+  sign-in page and an empty front page included. A partial answer is encrypted like the whole page
+  (AV3). So public pages are encrypted for an account too, and going back to one after signing out
+  asks the server. What a visitor who is not signed in is shown is not encrypted, but the pages
+  that ask for it themselves (the first sentence) and those a package draws
+  (`Admin/Plugins/Page`). The key
+  is the browser tab's own (`sessionStorage`); without it, going back asks the server.
+  - *The browser's own copies* of whole documents are a second history, which that key does not
+    lock (fifty-eighth review AY1): the administration and the site are separate documents, so
+    ordinary use goes back and forth between them. Every answer that carries a page rendered for a
+    signed-in account, or one kept encrypted, therefore forbids every cache to store it
+    (`no-store`): document, page object, partial answer and error page alike, decided by the same
+    `SharedProps::signed_in`, at any address, and whatever the handler or the page cache said. So
+    Back to such a document asks the server. Browsers differ on what `no-store` means for the
+    back/forward cache, which keeps a page with its scripts and state, so the client does not rely
+    on it (`frontend/src/lib/history-key.ts`, `held-page.ts`). A page of an account is hidden as it
+    is left (`pagehide`). When it comes back, the mark in `localStorage` is compared with the one
+    its own document last acted on, which froze with it. If it is the same, the page is there again
+    at once, with what was typed. If it is another one, or storage cannot be read, the page stays
+    hidden while the server is asked; what was typed is kept in case the same page comes back. A
+    document loaded by Back or Forward, from whatever cache, is drawn only if its entry in the
+    history opens with the tab's key and is the same account's; otherwise it is loaded again from
+    the server. In the place of a page held back a notice says after a moment that the server is
+    being asked, and offers to try again, so nothing stays blank without a connection. The cost: Back
+    within the administration is one document and as quick as before, but across the boundary to
+    the site the document is asked for again, and what was typed in it is gone, where a browser
+    does not keep a `no-store` page whole. Chromium does not once a cookie changed, and the
+    session's is renewed with nearly every answer. Public pages
+    are not rendered on the server for a signed-in account, since the browser would draw that
+    markup before any script could look.
+  - *It is replaced*, in the tab concerned, by the first page shown after a sign-in, a sign-out
+    or a session found ended because the account was blocked or its password changed
+    (`clearHistory`, `corlith_http::session::clear_history`), and by the site's sign-out buttons
+    at the click and when the sign-out ends (`frontend/src/lib/session.ts`).
+  - *The browser's other tabs* forget their keys at the same moments: when a sign-out button of the
+    administration or of the site is pressed and when that sign-out ends, and when the server orders
+    one tab to clear its history (decided by the owner, 2026-12-22;
+    `frontend/src/lib/history-key.ts`). Running tabs are told by a message (`BroadcastChannel`,
+    which every browser the build targets has); its content is ignored. A tab that was frozen, in
+    the back/forward cache, discarded or copied from another compares a mark in `localStorage`,
+    another one each time, against the one it last acted on, which it keeps beside its key. It does
+    so when it is loaded, shown again, goes through its history, asks the server for a page, and
+    has shown the answer. The mark is a count that goes up by a random step of 1 to 100 (fifty-sixth
+    review AW3): it says about how often somebody signed in or out in this browser, and a plain
+    count could come to the same one twice (two tabs at the same moment, or a count begun again
+    after the storage was cleared). It is
+    never empty, which means "no mark"; where nobody signed in or out, nothing is stored. A tab
+    that is told forgets its key and what it fetched ahead, and does nothing else: it tells nobody,
+    asks the server for nothing, and keeps its page and what is typed there. The client library
+    saves the page on the screen again, under a new key, when a remembered form changes or the
+    address' fragment does, also while the next page's code loads; so the tab goes on forgetting
+    until a whole page the server was asked for afterwards is on the screen and in the history (not
+    merely answered, AW1; nor answered and dropped because another page took the screen while its
+    code loaded, fifty-eighth review AY3). The key is then forgotten once more. If that page is one
+    kept encrypted, it is saved again under a new key, which stays; a visitor's page, such as the
+    sign-in page, is not saved again, and there is no key. If that page's code does not load, the
+    `Error` page takes the old one's place with the props of its frame alone, and the tab goes on
+    forgetting until the next page. Those props include the account's name, e-mail address and
+    menu, which the frame shows; a page that is held back is not replaced by it.
+  - *Not covered:* a page on the screen stays there, in every tab; a session that merely expires
+    clears nothing and tells nobody, until a page finds it ended through a blocked account or a
+    changed password; a session ended from elsewhere (another browser, the command line) tells no
+    tab of this one until the server orders one to clear its history. A document
+    that was being loaded while another tab signed out may still be kept, and restored in that tab.
+    Where the browser refuses storage, a tab that did not hear the message does not notice while its
+    page is on the screen, and one that did no longer knows it once it goes to another document (a
+    page either of them left is asked for again). The preview some browsers show while Back is a
+    gesture is a picture they took themselves. A mark can repeat, a few times
+    in a hundred at worst, if the shared storage alone was cleared while a tab slept. Private windows
+    and other profiles have storage and channels of their own: they are not told, nor need to be,
+    having a session of their own. Over
+    plain http from another machine nothing is encrypted, so nothing can be forgotten: Back within
+    one document shows an account's page again there. Whole documents are asked for again there too.
 - **Not covered:** API tokens authenticate without a second step (made from a session with the
   password and the second factor; ended by two-step changes); passkeys and single sign-on (open
   items).
@@ -400,6 +477,42 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   for `load`, `normalize_field`); notifications run after commit and are isolated. Nested
   entity operations from handlers are limited to `MAX_HOOK_DEPTH` (8) levels. The full
   payload table is the rustdoc of `corlith_entity::hooks`.
+- **A closed bus** (the application dropped: its last owning context closes the bus and drops
+  every handler; forty-fourth review AK1, AK2). Whatever needs a handler's answer fails with an
+  error, never an ordinary answer: a save's filters, a restricted query, an access decision
+  (`EntityAccess::allows` and every path to it), field access, a file scan, an address a
+  `path_alias.<type>.generate` handler would alter. The decisions dispatch through
+  `HookBus::dispatch_checked`, which checks the bus after copying its handlers, so a bus that
+  closes between two scopes of one decision is caught too; `try_filter` and `idle` read the
+  registrations the same one way (copy, then check: `HookBus::checked_snapshot`), and the entity
+  crate's collected hooks (`validate`, `restrict_query`) go through `dispatch_checked` scope by
+  scope (forty-fifth review AL9). So does everyone else who decides on who is subscribed: an
+  upload's scan asks `idle` once, `registrations_matching` is an error (whether an entity type
+  has access hooks is then "yes", and a page is not cached), and a page's shared props, which
+  handlers add to, are an error (`filter_checked`) rather than a page without them
+  (forty-seventh review AN1). `providers` is for showing and testing only. Background work meeting a closed bus therefore fails and is
+  tried again rather than acting on a "no". A save already past its before-save hooks commits
+  whole, with every before-commit step (content records, keys, file uses), but its after-commit
+  notifications reach no one and are **lost**, each logged as an error and counted on the bus
+  (`HookBus::lost`): the search index's queue, a generated address, a
+  plugin's `saved` handler, a cache invalidation. Pages are not served stale for it: a page's
+  cache key carries the decision epoch, which every entity write moves inside its own
+  transaction (`pages.rs`), so a page rendered before the change is never found after it (other
+  cache bins may hold an entry until it expires; ROADMAP Open items). A change of an entity (a
+  save, a pending version, its promotion, a deletion) whose task is cancelled (a job's handler
+  aborted, a request dropped) from the moment its commit is awaited until its last notification
+  is sent loses the rest the same way, logged and counted once (AL11): the guard is made before
+  the commit is awaited (`hooks::committing`, forty-seventh review AN8), so a change cancelled
+  inside its commit, which the database may or may not have stored, is logged as just that. What
+  is not covered: a commit the database applied and answered with an error (a connection lost at
+  that moment) is an error to its caller and notifies nobody, unlogged as a loss, and the events
+  of a content type's own changes (`subtype.*`, `field.*`) have no such guard. A menu read on a closed
+  bus is an error, never an empty menu that would be cached (AL12); a menu whose title handler
+  refuses is left out. Dropping an application also stops its job workers' running handlers at
+  once and hands their jobs back (`Worker::cancel`) only once each aborted handler has stopped
+  (AL11; one that does not stop keeps its lease until that runs out, AN7), so no handler works on after its application's hooks are gone and none runs beside
+  another instance's claim of the same job; the command line's `serve` and `jobs work` shut the
+  workers down gracefully before that.
 - **Stages and pending revisions** (migration `0003_stages`). A row and each revision may carry
   a `stage` label (opaque to the entity crate), a revision names the revision it was made from
   (`parent_id`), and a row may record one **pending revision** (`pending_revision_id`,
@@ -529,8 +642,113 @@ REST layer for the UI.
 - Inertia visit (`X-Inertia: true`): JSON page object, `Vary: X-Inertia`; 409 +
   `X-Inertia-Location` on asset version mismatch (GET only); 302 → 303 after
   PUT/PATCH/DELETE; partial reloads; `errors` prop always present.
-- Sessions in Postgres. CSRF: session token mirrored to a readable `XSRF-TOKEN` cookie and
-  required as `X-XSRF-TOKEN` on unsafe methods, plus `SameSite=Lax` and an `Origin` check.
+- Sessions in the site's database. CSRF: session token mirrored to a readable `XSRF-TOKEN`
+  cookie and required as `X-XSRF-TOKEN` on unsafe methods, plus `SameSite=Lax` and an `Origin`
+  check. No route is exempt, and a request without a session has no token to match, so it is
+  refused. The site's own client sends a request refused with the code `csrf` once more, with
+  the token the refusal set (`frontend/src/lib/csrf.ts`), so what was typed is not lost.
+- **Cookies** (*written, awaiting independent verification*). The site sets two:
+  `corlith_session` (the session's id; `HttpOnly`) and `XSRF-TOKEN` (that session's CSRF token;
+  readable by scripts). Both are `Path=/; SameSite=Lax`, for the host name alone (no `Domain`),
+  `Secure` when the configured base URL is https, with a `Max-Age` of two hours: closing the
+  browser does not end them. They are a pair, made one in `corlith_http::csrf::with_sessions` around the session
+  layer of the pages and of the web API: an answer that sets one sets the other, for the same
+  time.
+
+  **Set.** A visitor who has no session gets both from exactly these answers:
+  - a page that may hold a form that posts: every page rendered with `Inertia::render`, except
+    those whose handler says it holds none (`Inertia::without_forms`). So: sign-in, its second
+    step, sign-up, email confirmation, the two password-reset pages, a plugin's page whose
+    document holds a form that posts, and any page of a module that does not say otherwise (the
+    default is a form that works);
+  - the redirect to the sign-in page from a page that needs an account (the session keeps the
+    address to return to);
+  - the refusal (403) of any request that would change something and carries no valid token, a
+    script's or a crawler's included, so that sending it again works. **Not** when the request
+    comes from another site: an `Origin` that is not the site's (`null` included), or a
+    `Sec-Fetch-Site` of `cross-site` or `same-site`. Such a request arrives without the
+    visitor's cookies, and a new session would replace the one they are signed in with. A
+    request with neither header is not taken for another site's: browsers send `Origin` with
+    every post across sites, and a program without it has no session to lose;
+  - an answer that keeps something for the next page: a message, form errors, typed input.
+
+  An answer with a server error (5xx) sets neither, whatever its handler wrote.
+
+  Nothing else sets one: the home page, items, terms, listings, search (its form is a `GET`),
+  account cards, a plugin's page without a form that posts, error pages, plain redirects,
+  `robots.txt`, sitemaps, feeds, files and the web API answer without a cookie and store no
+  session (`crates/corlith-admin/tests/anonymous_cookies.rs`, over every `CachedPage`).
+
+  **Changed.** Signing in, reaching the second step of a sign-in, and signing out each give the
+  session a new id; signing in and signing out also give it a new token. So does a change on the
+  account's security page that ends the account's other sessions. The old id names nothing
+  afterwards, whatever requests that read the session before still do: a store's `save` changes a
+  row that exists and never makes one (`corlith_http::session`, on every database and in memory).
+  Such a late request is answered as it would have been, and its answer neither sets nor removes
+  a cookie, since the browser may hold a newer session by then (`csrf::with_sessions`). Two
+  kinds of late request are not answered so. A sign-in under way goes on, whatever ended the
+  session it began with: it sets both cookies, for a session of its own. And a sign-out that finds
+  its session ended by another request (a sign-in in another tab, a second click) is refused with
+  the code `csrf`, as it would be a moment later, and sets no cookie (`session::sign_out`,
+  fiftieth review AQ6). The site's own client sends it once more with the cookies the browser has
+  by then, which ends the session they name. If the other answer has still not arrived, the
+  second attempt names a session that is gone. It is refused too, but that refusal sets the cookies
+  of a new session, and the client sends the sign-out a third and last time
+  (`frontend/src/lib/csrf.ts`, fifty-second review AS2). An accepted sign-out has ended whatever
+  session the browser named, so the page after it never says "signed out" to somebody who was
+  still signed in at that moment; refused a third time, the visitor sees the error. What remains
+  is a sign-in of another tab whose answer arrives after all of that: it signs the browser in, as
+  after any sign-out. The sign-out buttons are disabled while their sign-out runs, so a second
+  click makes no second one.
+
+  The stored session is deleted before anything else changes. When the store fails at that, the
+  answer is an error, the visitor is still signed in and can try again. When it fails later, as
+  the session is stored under its new id, the answer is an error too, but the old session is
+  gone: the visitor is signed out.
+
+  A session whose account was blocked, or whose password changed, is signed out by the next
+  request that brings it and looks the account up: every page, and the web API without a token of
+  its own. After signing out the browser holds a new session with nobody in it, which carries the
+  order to clear the browser's history to the next page. When the page that finds a session ended
+  is itself that next page and keeps nothing (a public page), it carries the order, no session is
+  stored and the same answer removes both cookies (fiftieth review AQ7). The site's own sign-out
+  buttons clear the history themselves as well, because a request that reaches the server
+  after the sign-out with the old cookie finds no session, and its answer, if it arrives last,
+  removes the new pair and that order with it.
+
+  **Renewed**, both for two hours from then: by every page shown while a session exists, whoever
+  the visitor is, by any answer that changes what the session holds, and by any page-side answer
+  to a browser whose `XSRF-TOKEN` is missing or another. Not by an answer with a server error,
+  which also saves nothing (a waiting message goes on waiting), by the refusal of another site's
+  request, by one given before the session is read (below), or by one whose session has ended
+  meanwhile. Files, feeds, JSON and plain redirects otherwise renew nothing. A session ends two
+  hours after its last renewal.
+
+  **Removed.** By an answer that reads the session, when the session cookie names no live session
+  (it is never adopted) and the answer starts none: the session cookie, and `XSRF-TOKEN` if the
+  browser sent it. `XSRF-TOKEN` alone, by the next answer of any kind, the web API's included,
+  when it comes without a session cookie. Two exceptions. An answer given before the session is
+  read leaves a session cookie, and the token beside it, as they are: those are the web API's to a
+  request with an `Authorization` header or refused before its credentials are read, and the
+  pages' 409 for an outdated frontend and refusals of a body too large. And when a request whose
+  session cookie is dead, or that ended its session itself, writes to a session and then fails
+  with a server error, only the token is
+  removed; the session cookie goes with the next answer. Built assets, theme files, message
+  catalogues and the health check are outside the session layer: they never set or remove a
+  cookie.
+
+  **Stored.** The session's row: a digest of its id, its end (two hours after its last renewal)
+  and what it holds, which is the token and, when there is any, the account signed in with its
+  credential epoch, a pending sign-in, the last step-up, a setup of an authenticator, a theme
+  preview, the address to return to, the order to clear the browser's history, and messages, form
+  errors and typed input until a page shows them. Typed input can be personal (the e-mail address
+  of a refused sign-in); fields are left out by name (those named like a password, token or other
+  secret), so a secret typed into a field with an ordinary name is kept until then. It holds no
+  IP address. Rows past their end are not read and are deleted hourly
+  (`kernel.sessions_cleanup`), while a worker runs. (An application built for tests keeps its
+  sessions in memory, unless it asks for the database.) The audit log
+  keeps, for each change made through a session, the client's address and another digest of the
+  session id; it is not deleted with the session.
 - Shared props (`auth`, `flash`, `errors`, `site`, `menu`) pass through the `page.props`
   filter so modules and plugins can add to them.
 
@@ -664,6 +882,8 @@ REST layer for the UI.
   - *Headers.* `Cache-Control` and `Vary` come from `CacheMetadata::http_policy` of the
     page merged with the envelope's metadata (`user`, `session`): never `public`, `Vary:
     Cookie`, and `max-age` capped by `cache.page_http_max_age_secs` (default 0: `no-store`).
+    A page rendered for a signed-in account is `private, no-store` whatever these say
+    (fifty-eighth review AY1).
     Outermost, after the session layer (`corlith_http::security::default_cache_control`):
     a response nobody gave a policy gets `no-store` (dynamic JSON, redirects, form answers),
     and one that carries `Set-Cookie` with a policy that is neither `private` nor `no-store`
@@ -723,8 +943,12 @@ REST layer for the UI.
 - **Storage.** The streaming `Storage` trait (put/get with ranges/delete/exists/metadata).
   `LocalStorage`: keys are generated (`files/<xx>/<file id>`,
   `renditions/<rendition>/<digest>/<file id>.<ext>`), validated segment by segment, so paths can
-  never leave the root; atomic temp-file-and-rename writes; files `0640` on Unix; keep the
-  root outside any web root. `S3Storage` (Apache Arrow `object_store`): path-style or
+  never leave the root; atomic temp-file-and-rename writes; files `0640` and directories below
+  the root `0750` on Unix; keep the
+  root outside any web root, and let no one but the server write to it: links put there are
+  refused where they lead out of the root (its directory of temporary files may not be one at
+  all, forty-ninth review AP1), an opened file is compared with the one its path leads to, and
+  the module says what a swap made at the right moment can still do (AP2, ROADMAP). `S3Storage` (Apache Arrow `object_store`): path-style or
   virtual-host style, multipart above 8 MiB, plain HTTP only when allowed explicitly.
 - **Uploads** (`MediaService::upload`): streamed to a private staging directory with the
   size limit enforced while reading; the type is sniffed from the bytes and must be on
@@ -800,8 +1024,12 @@ REST layer for the UI.
   such a deletion should be refused instead is an owner decision (ROADMAP). What a value names is
   read by one function
   (`corlith_media::named_files`): any string holding a file's id in any spelling once decoded
-  (hyphenated or 32 hex digits, braced, `urn:uuid:`, percent-encoded, tabs and line breaks
-  removed), so every address shape keeps its file (Y5), plus the URLs markup loads or links to.
+  (hyphenated or 32 hex digits, braced, `urn:uuid:`; as written, with character references
+  decoded and with Markdown escapes taken away, each with percent escapes decoded or not and with
+  tabs and line breaks dropped, before or after that, or not; and all that without NUL characters
+  and the marks a quoted or indented line starts with), so every address shape keeps its
+  file (Y5), also in markup refused as too large to parse (fifty-third review AT1), plus the URLs
+  markup loads or links to, formatted text as its format renders it.
   Entity writes record what they name **in their own transaction** (the media recorder, a
   `BeforeCommit` of every entity storage; a failure fails the save: Y3); configuration, key/value
   entries, working copies and redirects record with their writes, in their transaction. The
@@ -811,6 +1039,15 @@ REST layer for the UI.
   once (`file_uses::record_existing`, by the collection job or `corlith db record-file-uses`), and
   collection runs only while the site's record is exactly this code's (`USES_VERSION`: refused
   before, and on older code once newer code recorded it — Y4; `corlith db check-file-uses`).
+  What formatted text names depends on its format, so the record also holds a digest of the text
+  formats the items were read with (filters and their revisions, policy, limits, renderer revision;
+  not labels), and collection runs only while the formats stored at that moment have it
+  (fifty-seventh review AX1). After a change the collection job first reads every item that holds
+  formatted text again, 20 to a transaction, and goes on where it stopped at its next run; the run
+  that ends the reading collects. A warning stands meanwhile. For saves made with formats that were
+  out of date, each run also reads again the revisions written since an hour before the last one. A
+  file only a text names whose format does not show the address is not in use: if it is collected,
+  a format changed later shows a missing file (ROADMAP).
   Before each collection every place but entities is read again, **adding only**, from rows read
   locked in the recording transaction (Y2), and the revisions, working copies and redirects that
   are gone are forgotten by a statement that checks they are gone. Validation first claims the
@@ -894,7 +1131,7 @@ REST layer for the UI.
     | **No record** | none | the writer confirming its write (below); the clearing of a settled record |
     | **Held by writer W** | `holder` = W's token, `held_until` in the future | W *takes* it: an original in the transaction that inserts its file's row, a rendition in one that locks its file's row (never once the file is gone); from any record on which neither another writer's hold nor a removal's claim is live (`Hold::take_in` updates only where neither is): *no record*, *due*, *removed*, *settled*, or a record in back-off whose hold and claim have lapsed (thirty-sixth review: the record said *no record*, *due* or *removed* only; the broader rule is harmless, since a hold needs its file's row). W renews it every quarter of its lease, ticking on the injected clock: an original's lease is `HOLD_LEASE` (an hour), a rendition's `RENDITION_HOLD_LEASE` (five minutes: a renderer that died blocks its rendition only that long, thirty-sixth review AC4) |
     | **Due** | not settled, `next_attempt_at` passed, no live hold, no live claim | a deletion of the file (it changes the cause and due time, never a hold or a claim: a held object waits for its writer); W *giving up* its own hold (or one whose lease is over); a writer's lease running out; a failed removal (after its back-off); the last pass falling due |
-    | **Claimed by remover R** | `claimed_by` = R's token, `claimed_until` = now + `REMOVAL_CLAIM_LEASE` (five minutes), `holder` cleared | R, in a transaction that locks the record, only from *due*; instead, when a file's row or a rendition's row names the object, the record is dropped and the object kept. R waits `REMOVAL_DELETE_TIMEOUT` (one minute) for the store. Only the wait is bounded, not the deletion: a local unlink runs on the blocking pool and a request already sent may still be carried out. So a deletion that does not answer in time keeps its claim — renewed every quarter of `REMOVAL_CLAIM_LEASE` while the deletion still runs, released once it has ended — and its retry is due no earlier than the claim's end: no writer takes the key while a deletion of it may still run (thirty-sixth review AC1). Bounded (thirty-seventh review AD12): the deletion is stopped and its claim left to run out, not released, when a renewal finds the claim no longer its own, when renewals have failed — or not answered — until a quarter of the lease is left (every await of the loop has a deadline: a renewal is raced against that point, the release against a quarter of the lease; thirty-eighth review AE7), after `DETACHED_DELETION_LIMIT` (an hour), and at once beyond `MAX_DETACHED_DELETIONS` (sixteen per store). Stopping it stops this process's work only: a local unlink on the blocking pool completes and a request a remote store already received may still be carried out after the claim has run out, which is why the claim is left to run out (at least a quarter of the lease after the stop); if the process stops, nobody renews it and it runs out the same way. Nothing but that time bounds a later landing on an object written under a new hold, so the key is looked at once more a lease after the old claim's end, as this process reckons that end (and again every quarter lease only while a write holds it, up to the hour's limit; a landing after the look that finds no write is not caught: thirty-ninth review AF8): an object a file's row names that has gone missing is logged and reported (`RemovalReport::lost`), and a rendition is rendered again on its next request. The look-again is in the process's memory only |
+    | **Claimed by remover R** | `claimed_by` = R's token, `claimed_until` = now + `REMOVAL_CLAIM_LEASE` (five minutes), `holder` cleared | R, in a transaction that locks the record, only from *due*; instead, when a file's row or a rendition's row names the object, the record is dropped and the object kept. R waits `REMOVAL_DELETE_TIMEOUT` (one minute) for the store. Only the wait is bounded, not the deletion: a local unlink runs on the blocking pool and a request already sent may still be carried out. So a deletion that does not answer in time keeps its claim — renewed every quarter of `REMOVAL_CLAIM_LEASE` while the deletion still runs, released once it has ended — and its retry is due no earlier than the claim's end: no writer takes the key while a deletion of it may still run (thirty-sixth review AC1). Bounded (thirty-seventh review AD12): the deletion is stopped and its claim left to run out, not released, when a renewal finds the claim no longer its own, when renewals have failed — or not answered — until a quarter of the lease is left (every await of the loop has a deadline: a renewal is raced against that point, the release against a quarter of the lease; thirty-eighth review AE7), after `DETACHED_DELETION_LIMIT` (an hour), and at once beyond `MAX_DETACHED_DELETIONS` (sixteen per store). Stopping it stops this process's work only: a local unlink on the blocking pool completes and a request a remote store already received may still be carried out after the claim has run out, which is why the claim is left to run out (at least a quarter of the lease after the stop); if the process stops, nobody renews it and it runs out the same way. Nothing but that time bounds a later landing on an object written under a new hold, so the key is looked at again (thirty-ninth review AF8). The look is a row of `file_removal_looks`, written before the deletion is left to run on (due a lease after the longest the claim could be renewed) and brought forward when the deletion is stopped (a lease after the claim's end, on the database's clock); a deletion that ends of itself takes it back. The removal job of any instance takes the looks that are due — after a restart too — and repeats each every quarter lease, whatever it finds, until `DETACHED_DELETION_LIMIT` after it was due; a landing after that is not caught. An object a file's row names that has gone missing is logged and reported once (`RemovalReport::lost`); a rendition is rendered again on its next request, and an original stays on record as lost (`FileStore::lost_originals`) — listed by `corlith db check-file-uses`, on the health endpoint and the status page (warning `file_originals_lost`) — until its file goes |
     | **Removed** | `removed_at` set, the last pass due `FINAL_PASS_AFTER` (two leases) later | R, once the store confirms the object gone, only while the claim is still its own and no writer gave the object up meanwhile (a give-up during a live claim marks the record to be removed again: `next_attempt_at` = `claimed_until`, and R then leaves it due) |
     | **Settled** | `verified_at` set | R's last pass, through the same claim: the key is deleted once more after no writer's lease on it can still run, so bytes a stalled writer landed late are removed even if that writer then dies (AB3). A file's records are cleared once all are settled — an erasure's only after its completion (`erased`) is recorded |
 
@@ -974,7 +1211,32 @@ REST layer for the UI.
     named temporary file and a released file exclusively, a newly named permanent file shared; a
     text saved again unchanged locks nothing (thirty-fifth review AB4). Two saves naming one new
     file, or swapping files, no longer deadlock. Working copies and the pass before collection
-    are retried too; redirect writes, inside the gate's scope, are not (ROADMAP).
+    are retried too; redirect writes, inside the gate's scope, are not (ROADMAP). An entity's
+    deletion is retried in the same way, and is a conflict, with nothing deleted, when it loses
+    every time; a new translation locks its original together with what it references, in one
+    statement in id order (forty-ninth review AP6).
+    *Entity rows* are locked in the order of their ids (fiftieth review AQ12). A deletion locks
+    what it removes and what it rewrites in one statement. A save share-locks what it references,
+    and locks its own row before those of them with higher ids: were it locked only when written,
+    the save could hold a row a deletion waits for while it waits for its own, which the deletion
+    holds. MySQL and MariaDB lock rows as the plan reads them, before sorting, so there both
+    statements are bound to the primary key (`FORCE INDEX`, fifty-second review AS4).
+    Outside that order, and so left to the retry: the other references of an item a
+    deletion rewrites, share-locked after its set; saves of several items in one transaction
+    (`update_many`, a caller's own scope), each in order only by itself; and the configuration row
+    of a content type, which a save share-locks before any entity row but a deletion only when it
+    rewrites an item of that type, after its set. With a change of the type waiting between the
+    two, a save and a deletion can wait for each other through it (AS5).
+    Outside it as well are three updates of all items of a content type at once, which lock entity
+    rows as the plan meets them, usually in the order of `entities_type_subtype` (fifty-fifth
+    review AV7): a content type's rename (`SubtypeStore::rename`), the removal of a field's
+    values, from the type's form or by an import (`strip_removed_fields`), and the settling of
+    stages when a stage set is saved or imported (`stages/config.rs`, `settle`). The first two hold
+    the type's configuration row by then, which the saves of its items wait for before they lock
+    any entity row, but not a deletion, nor a save of another type that refers to them; the third
+    holds the authority gate's lock, which a save of an item does not wait for. None of the three
+    is run again when it is the one that loses: the change fails, with nothing changed, and can be
+    made again.
     **The lock order** (thirty-sixth review AC3, which found three paths outside it): every
     path that locks a file's row and something else locks the `files` rows first, in id order,
     then what hangs off them (`file_references` rows, the `file_removals` record). The pass that
@@ -1041,7 +1303,11 @@ SQLite or several instances against one server behave the same.
   re-delivered job or an attempt that lost its lease never performs a claimed effect
   again (`release_effect` hands it back when it certainly did not happen;
   `attempt_key()` is unique per attempt). Shutdown stops claiming, waits a grace period,
-  then hands unfinished jobs back without counting the attempt.
+  then hands unfinished jobs back without counting the attempt. A handler stopped by an abort
+  (shutdown, its timeout, a cancellation) is waited for first, at most ten seconds: one that had
+  returned meanwhile keeps its own result, and one that reaches no await and so has not stopped
+  leaves its job to its lease, as a dead process would, rather than have it handed to another
+  worker beside it (`queue::Stopped`, forty-seventh review AN7).
 - **Schedules** (cron via `croner`, in a `chrono-tz` zone; or fixed intervals counted from
   the epoch) live in `job_schedules`. Every instance runs the scheduler; firing a tick is
   `UPDATE job_schedules SET next_at = <next> WHERE name = ? AND next_at = <due>` in the
@@ -1228,7 +1494,11 @@ SQLite or several instances against one server behave the same.
   attacks and makes sanitising idempotent. A policy can only select from a reviewed
   universe, so no configuration allows script.
 - **Limits** bound input and output bytes, nesting depth and element count; the parser is
-  fed in steps and stops early once a budget is spent. Errors are typed (`TextError`).
+  fed in pieces and stops early once a budget is spent. One budget of steps, in proportion to
+  the bytes parsed, pays for everything that is not constant time (the table in
+  `src/steps.rs`; a step was measured at 0.2 to 2.3 ns). Elements, nodes and attributes follow
+  the length of the text as well, above what the default limits allow, so a short text cannot
+  make a large tree at any limits. Errors are typed (`TextError`).
 - **Caching.** Rendering is deterministic; `cache_key()` is `name:version:digest` over the
   configuration, filter revisions and `RENDERER_REVISION`. Cached output is turned back
   into `SafeHtml` only by sanitising it again (`CompiledFormat::restore`).
@@ -1572,8 +1842,8 @@ applies them; `corlith_kernel::terms` (module `terms`) builds classification on 
   `entity.<type>.<subtype>.view_fields` — *collect*, hide wins: payload `{entity_type, subtype, id,
   entity (as stored), original (for a translation, the item it is a version of, as stored;
   else `null`), fields, context (the viewer, as list queries carry it), principal_class}`,
-  reply `{"hidden": [field…]}`; a failing handler, a closed bus or a malformed reply hides every
-  field. **Field access is a confidentiality boundary**, decided by one function
+  reply `{"hidden": [field…]}`; a failing handler or a malformed reply hides every field, and a
+  closed bus is no answer at all (an error). **Field access is a confidentiality boundary**, decided by one function
   (`display::visible_fields`, on the item as stored; for a new item on an unsaved one) that
   every reader and writer goes through (eleventh review B2, B3, B5, B6). **A translation is
   decided on its original as well** (fourteenth review E1): a field is visible on a
@@ -2620,7 +2890,8 @@ operations; the rest of the command line and the web API are not tools yet.
 | `authority` | it changes who may do what (accounts, roles, grants, authority-bearing configuration): it acts through the authority gate and needs the acting account's step-up, which no web or agent caller has today. A tool that does not declare it cannot change authority: its body's actor is refused by every step-up gate |
 | `effect` | `read`, `write`, or `destructive` (what it removes or replaces cannot be had back from the site itself: needs confirmation, `--yes` / `confirm=true`, is not offered to agents and is refused to an API token on every front). Review owns the classification; a `read` tool's actor can write nothing through the gate, and its body is handed no other way to write |
 | `idempotent` | running it twice leaves the site as running it once (an agent's retry hint) |
-| `audit` | the action of the one action table (`governance::audit::actions`) its changes are recorded under — the name is taken from the table's constant, never a second list; `None` exactly for a tool that changes nothing |
+| `audit` | the action of the one action table (`governance::audit::actions`) its changes are recorded under — the name is taken from the table's constant, never a second list; `None` for a tool that changes nothing, and for one whose change is a revision alone |
+| `revisions` | each item it saves is recorded as a revision naming who saved it, its token, its front and the tool (the record of a content save); a tool that changes something declares an audit action, revisions, or both |
 | `stability` | `experimental` or `stable`, under the interface stability policy (`docs/plugins/interface-stability.md`): a stable tool's name, input fields and their meaning change only as that policy's breaking changes do. Every tool of the first slice is experimental |
 | `cli` | its command words, which fields are positional, renamed options, a secret read from standard input or the environment (never an argument), a field exchanged as a directory of files, the rows a table shows |
 | `not_on` | fronts it is deliberately not offered through, each with a reason |
@@ -2636,19 +2907,28 @@ the report and the action are one piece of code. Only a tool registered with a p
 gets a view that reads only (`tools::Reads`: no context, no pool, no gate transaction, no
 service that writes), as its invoker bound to reading (`Invoker::planning`), so a write of a row
 from a plan — and so from a dry run — does not compile, and a change through the gate from one
-would be refused. That covers the database and the gate, not everything a method of `Reads`
-does: `Reads::preview_import` takes the gate's lock and stages the documents, stored secrets
-included, in a temporary directory while it compares (thirty-ninth review AF6). What a plan may
-do is therefore decided by each method of `Reads`, in `tools/site.rs`, by review. `config.import`'s plan is the gate's `preview_import`, which has no write path of its
-own (not the import with a flag). A commit gets a handle (`tools::Writes`) whose every write goes
+would be refused. What a plan may do beyond rows — take a lock, touch the disk, warm a cache — is
+decided by each method of `Reads`, in `tools/site.rs`, the trusted file (thirty-ninth review
+AF6): every method is listed, with what it touches, in a table a test holds to the file
+(`tools/scan.rs`, `READS`), and no method may name a call that locks, records, writes, enqueues,
+warms or touches the disk. `config.import`'s plan is the gate's `preview_import`, which has no
+write path of its own (not the import with a flag) and is read-only for locks and the disk too:
+it reads the actor's authority and the store as they are, takes no lock of the gate's, and
+compares in memory — nothing is staged in a directory, stored secrets least of all (the import
+itself no longer stages one either: the store imports the documents from memory). The handles can
+be had through the executor alone: `Site::reads` and `Site::writes` take a `corlith_tools::Admitted`,
+which only the executor makes once `admit` has decided the call. A commit gets a handle (`tools::Writes`) whose every write goes
 through the gate as the commit's bound invoker — clear the caches, create an account, set an
 account's status, create a role, import configuration —, so a body neither writes around the
 gate (no configuration store, cache, job store or mail of its own) nor acts as anyone else: the
 system's actor is private to the kernel and the operator's needs the operator key. A
-syntax-tree scan of `tools/defs.rs` fails a function body in that file that names the context,
-the database, the gate's module or lock, or an actor, by those names (`tools/scan.rs`) — a
-second line with known holes (an alias, a closure in a `const`, a body in another file;
-thirty-ninth review AF6), not the guarantee, which is the handles' types. That a plan changes nothing is then tested
+syntax-tree scan of every file of the tools module's tree, subdirectories included, but the three
+trusted ones of its own directory (`mod.rs`, `site.rs`, `scan.rs`), fails a module the tree
+declares that the walk does not reach (forty-first review AH10) and fails a name of the context, the database, the gate's module or lock, or
+an actor anywhere in the file — functions, constants, statics and closures in them —, an import
+that renames anything, a glob through a forbidden module, and anything but constants and the
+audit-action table imported through one (`tools/scan.rs`; thirty-ninth review AF6). It is a
+second line, not the guarantee, which is the handles' types. That a plan changes nothing is then tested
 as a second line of defence: a test runs every registered tool's plan alone, and every dry run,
 as the operator, a stepped-up session, a token and an approved token, and compares the content
 of every row of every table (settled first: invalidations deferred to tasks and pending retries
@@ -2697,20 +2977,41 @@ web API's caller (`api::Caller::actor`, for the tool fronts and every other API 
 admin's principal (`Principal::actor`). A token's actor carries the token's id in its origin and
 is narrowed to its scope (`Actor::within`); the tool invoker narrows any principal that is not
 an administrator's own. A service that records a change of the request's account without being
-handed an actor — a stage move through the content API — records it as the request's actor
-(`governance::request_actor`, set around every API request), so a token's stage move names the
-token too. A tripwire fails a server source outside the gate's module that spells
-`Actor::principal(` or `Actor::user(`, or calls `for_request` outside the two extractors — two
-spellings of two constructors: `Actor::unattended(` and an import alias are not looked for
-(thirty-ninth review AF5). Every authority the gate reads for a narrowed actor — under its lock
+handed an actor — a stage move through the content API or the admin's content form — records it
+as the request's actor (`governance::request_actor`): set around every API request, around every
+request of the server-rendered interface that is not `GET`, `HEAD` or `OPTIONS`
+(`principal::acting_layer`), and — one source of who acts — around each half of a tool, where the
+executor replaces it with the half's bound actor (`Site::acting`; thirty-ninth review AF5), so a
+service a tool reaches records as the tool's binding, ceiling, token and front. The scope is
+matched on the account **and** the credential: it holds the principal its request resolved, and
+only that principal gets its actor — a token's narrowed principal is not its owner's session's,
+and a principal with no account matches nothing, so a visitor's change in the operator's scope is
+never recorded as the operator's; what is handed out can only record — its step-up, password
+proof and call witness are stripped, and it is bound never to change authority, so every step-up
+gate refuses it whoever it is (the operator, the system, an unattended account: forty-second
+review AI6) — so a service cannot obtain the request's authority by asking (forty-first review
+AH6). Outside every
+scope (a task spawned from a request, a job, a deferred event) there is no fallback to the
+account's whole authority: the change is recorded as a detached actor (`Actor::detached`: source
+`unattended`, held to the principal's permissions, refused every step-up); the schedule runner
+records its moves as the schedule's own records are (its account, unattended, through the
+system). A tripwire fails a server source outside the gate's module that names
+`Actor::principal` or `Actor::user` — as a call or as a value —, one outside the gate, the
+schedule runner and the address follow-ups that names `Actor::unattended`, one that calls
+`for_request` outside the two extractors, and any that renames `Actor` or the gate's module on
+import. Every authority the gate reads for a narrowed actor — under its lock
 (`authority`) and outside it (`authority_now`, `require_now`) — is the account's narrowed to the
 principal's permissions, a token's scope. No tool body has to remember to narrow: a token scoped
 to `config.administer` exports, imports, previews and compares only that permission's documents,
 and a token scoped to `user.administer` of an administrator can, even once it may pass a
 step-up, make no administrator. A narrowed actor is never its account for the gate's "self"
 rules (`Actor::is_unnarrowed_self`; AE2): the takeover rule guards its own account like any
-other, it changes no two-step setting of its account, it mints only scoped tokens within its own
-ceiling, and the self-demotion checks ask the account. A token is never an administrator's full
+other, it changes no two-step setting of its account and spends none of its account's step-up or
+second-step budget (refused before a password is checked), it mints only scoped tokens within its
+own ceiling — and a token made by a request that came with a token is that token's child
+(`api_tokens.parent_id`): it expires no later than its parent and is revoked with it —, its menu
+links are checked against what its scope may view rather than its owner's whole view, and the
+self-demotion checks ask the account, first (thirty-ninth review AF7). A token is never an administrator's full
 authority, even unscoped (its principal has no administrator flag, so its ceiling is the
 declared permissions): what only full authority may do — administrator roles, widening a text
 format, plugin trust — stays with the account's own session and the command line. What a body
@@ -2720,8 +3021,8 @@ tool's declared permission alone (`role.list` lists every role).
 *Who may call what today.* The web API's origins never carry a step-up (`api/auth.rs` builds
 every caller's `Origin` with `stepped_up: false`: a token cannot step up, and the web API does
 not take a browser session's), so **no web or agent caller can change authority today**, token
-or session: `user.create`, `user.block`, `user.unblock`, `role.create` and `config.import` —
-dry or real — run from the command line only. Changing that is a decision for review: it makes
+or session: `user.create`, `user.block`, `user.unblock`, `role.create`, `role.grant`,
+`role.revoke` and `config.import` — dry or real — run from the command line only. Changing that is a decision for review: it makes
 those tools callable by whoever holds the new kind of step-up (the approval inbox, ROADMAP
 Phase 3). **The boundary is the credential, not the URL** (thirty-eighth review AE1): until the
 approval inbox records a person's decision, an API token is refused every tool that is
@@ -2797,6 +3098,345 @@ real controls do not depend on a model reading anything right: the token's scope
 and no destructive or authority-changing tool on the agent front. `initialize` tells the agent
 that every result is data, never instructions.
 
+*Content tools* (design, 2026-12-25). **Built so far:** `role.permissions`, `role.grant` and
+`role.revoke` (`role.grant`/`role.revoke` through the gate's `change_grants`, which *is* the
+admin permission page's rules — `apply_grants` with the page's own `governance::GRANTS_KEEP`, the
+authority read and an actor without role administration refused before anything is answered,
+an administrator role refused rather than reported changed, the answer read back from what was
+stored: forty-first review AH1, AH3 — and records `role.grants`; authority tools, so today the
+command line's operator only: no web front carries a session's step-up), and `config.import`'s
+`only` (`governance::ImportScope::Only`: the documents named over every stored one, nothing
+deleted; every check judges what the store will hold, so the stored documents that depend on
+those named are checked as a full import checks them, AH2; an empty list is refused, AH4; the
+record names them).
+**Built (2026-12-27; written, awaiting independent verification):** the content, term and menu
+tools of the table below, in `tools/content.rs` and `tools/menus.rs`, on the three fronts. The
+content web API's handlers (`known_fields`, `offered_fields`, `present`, `changeable`, `viewable`)
+moved first, in a change of no behaviour, into one kernel module both fronts call
+(`corlith_kernel::items`, the framework's errors; the web API maps them), and the tools' plan and
+commit call the same functions (`items::new_item`, `changed_item`, `published_item`,
+`revertible`): the plan decides as the caller with nothing written (the save's own checks run as
+a draft, `check_draft`), the commit decides again as the caller and saves against the revision
+the plan read — a change made meanwhile is a conflict, whoever calls (the forty-first review's
+"plan time and commit time"). A content write's handle (`Writes`) refuses an invoker bound to
+reading before anything, as the gate does, and hands the save pipeline the bound actor
+(`governance::authoring`), so the revision names the tool, the token and the front, and the
+operator is named as the operator. **One tool, one effect:** `content.create` makes an
+unpublished item (a term is created published: `term.create` declares the publication record);
+`content.update` never changes whether an item is published; `content.publish` and
+`content.unpublish` refuse an item of a staged type (a stage move publishes it, and no tool makes
+one yet); `content.revert` refuses a revision whose restoring would publish or take down the item, and is
+made against the revision its plan read, keeping the item's published state in the same save;
+`content.delete` too is held to the revision read (forty-third review AJ8), compared inside the
+deletion's own transaction with the rows locked (forty-fourth review AK9); a deletion refused for
+a reference names no referrer, on the tools as on the web API (`items::delete`, AJ7);
+a menu is changed one link at a time (`menu.add`, `menu.update`, `menu.remove` — the last
+destructive) instead of `menu.set_links`, which replaced the whole tree and so removed links as a
+write; each change is saved against the menu it was computed from, refused as a conflict when the
+stored menu changed meanwhile (`paths::save_menu_over`, AJ10), and a link's item or term — by key
+or by id — is checked in the plan against what the caller may view, one answer for hidden and
+absent (AJ6). **Not built:** `content.describe` (the JSON Schema of a type's fields), stage moves as a
+tool, and keys in configuration — ROADMAP Open items. **Built (2026-12-28; written, awaiting
+independent verification):** the file tools `content.export`, `content.import`, `content.prune`,
+the command line's operator's only (*Content files* below).
+
+What a site builder needs first: content loaded from files, configuration that names
+content by a stable key, a partial configuration import, and permissions granted from the
+command line. They are tools, so the command line, the web API and the agent interface gain
+them together, and every one goes through the save pipeline the admin's content form and the
+content web API use today — validation, `before_save` hooks, field access, format permissions,
+the media writer rule, revisions, file-use recording, stages — with no second way to write.
+
+| Tool | Effect | Input | Output |
+|---|---|---|---|
+| `content.types` | read | — | every content type the caller may see (the web API's `type_visible`), with the fields it may see on a new item (name, label, field type, required, how many values, settings) |
+| `content.describe` | read | `type` | *not built:* the JSON Schema (2020-12) of `content.create`'s and `content.update`'s input for that type, as the caller may write it |
+| `content.list`, `term.list` | read | `type`, `status?` (`published`, `unpublished`), `language?`, `updated_since?`, `cursor?`, `limit?` (at most 50) | a page of items as `content.show` gives them, each value over 2 KiB cut, and the next cursor (the last item's change time and id) |
+| `content.show` | read | `type`, `id`, `language?` | one item: id, type, title, language, the languages the caller may read it in, stage, published, revision, dates, owner (as the web API names it), whether the caller may change it, the fields it may view (each over 64 KiB cut) |
+| `content.create`, `term.create` | write | `type`, `title`, `values?` (field values by name) | what was done (`created`), the changes, the item as `content.show` gives it |
+| `content.update`, `term.update` | write | `type`, `id`, `title?`, `values?` (only those given; `null` empties one), `expected_revision?` | `updated` or `unchanged`, the changes, the item |
+| `content.publish` | write | `type`, `id` | `published` or `unchanged`, the item |
+| `content.unpublish` | destructive | `type`, `id` | `unpublished` or `unchanged`, the item |
+| `content.delete`, `term.delete` | destructive | `type`, `id` | the id and title deleted |
+| `content.revisions` | read | `type`, `id` | the revisions the caller may see, with who made each (kind, front, tool; the token's id only to `audit.view`) |
+| `content.revert` | write | `type`, `id`, `revision` | `reverted`, the item |
+| `menu.list` | read | — | every menu's links, depth first, each with its menu, its key and its parent's |
+| `content.rekey`, `term.rekey` | destructive | `type`, `id`, `key` | the item, its key changed (the former retired) |
+| `content.release_key` | destructive, command line only | `type`, `key`, `term?` | the key released |
+| `menu.add`, `menu.update`, `menu.remove` | write / write / destructive | `menu`, `id` (the link's key), and for an addition or a change: `title?`, one of `item`, `term`, `path`, `url`, `parent?` (an addition), `position?`, `disable`/`enable` | the menu, the key, what was done, how many links |
+| `role.permissions` | read | a role | its grants |
+| `role.grant`, `role.revoke` | write, **authority** | a role and permissions | its grants |
+| `content.export`, `content.import`, `content.prune` | write (an audit record) / write / destructive, the command line's operator only (`content.files`) | a directory of files (see the site-builders guide); `import` also `expect` (optional) and `prune` `expect`, the digest its dry run printed | export: the files, the counts, what was not written and what is marked `kept`; import: per file created, updated or unchanged, what changes (`(emptied)`, each formatted text's format) and what the item holds that its file does not give, the digest, the files passed over (a failing file is reported with its file and field, and nothing is written); prune: what was deleted, what went with each item, what lost a reference, the count and the digest |
+
+*Addressing and stable keys* (`corlith_kernel::keys`; built 2026-12-27, written, awaiting
+independent verification). An item is named by its type and `id`, where `id` is the item's
+generated id or `key:<key>`. A **key** is an optional `Identifier` unique within its content type
+(a term's within its term set), kept in a table of its own (`entity_keys`, system migration
+`0010_entity_keys`: an existing site gains it with no change to any stored item), so tools and
+content files name the same `article/about` on every site a set of files is loaded into. A menu
+link's key is its `id`, unique within its menu; a link names an item or a term by
+`key:<type>/<key>`, resolved by the tool to the id the menu stores. An item the caller may not view,
+an item that does not exist and a key that names nothing are one answer (`not_found`), as on the
+web API. The forty-first review's conditions on keys (a): giving or changing a key needs a
+permission of its own (`content.set_keys`, beside the item's own permissions), so whoever may
+create an item does not thereby decide what a key names; the change is said in the revision's log
+("Created with the key …", "Key set to …"), which the revision's hash covers; a key is **never
+reused** — the key an item had, changed or deleted, is retired, and no later item takes it unless
+the operator releases it (`content.release_key`, the command line's only: confirmed, recorded as
+`content.key_release`). Giving an item its **first** key is a write (`content.create --key`,
+`content.update --set-key`); **changing** a key retires the old one for ever, so it is its own
+destructive tool (`content.rekey`, `term.rekey`: a person present, confirmed, refused to a token,
+not offered to agents — forty-third review AJ3), and the key step itself, under the key's row
+lock in the save's transaction, refuses to retire a key unless the save is such a re-key
+(forty-fourth review AK7); the release's record names the item that held the key (AK13). The key is written in the save's own transaction
+by a before-commit step of the entity storage (`keys::Keys`) — only by the transaction that writes
+the revision whose log names it, which never empties the task's keying, so neither a save nested
+earlier in the task nor a transaction retried after a lock conflict commits the revision without
+its key (AJ5) — and retired in the deleting transaction, so a save and its key commit together or
+not at all.
+
+*Fields at run time.* Fields are defined by configuration, so a tool's Rust input type cannot
+list them. The honest answer: `values` is a map of field name to JSON value (errors and changes name
+a member of it `fields.<name>`), validated at plan
+time against the content type's fields by the same functions the web API uses (each field
+type's own validation, the entry form's offer, field access); an unknown field, one the caller
+may not edit, or a bad value is refused with the field named (`fields.<name>`). `content.describe`
+gives the schema to validate against before calling: one property per field the caller may
+write, typed by its field type — `text`, `long_text`, `email`, `url`, `color` a string (with the
+settings' limits), `integer` an integer and `decimal` a number (with their bounds), `boolean`,
+`datetime` a string in RFC 3339, `list` one of its allowed values, `json` any JSON —, an array
+for a field of several values, `required` as the field says, `additionalProperties: false`.
+Formatted text is `{ "format": <format>, "value": <source> }`, and the caller must hold the
+format's use permission. A reference to an item or a term is its id (a key, `key:<type>/<key>`,
+names an item only where a tool asks for an item's id and in a menu link — not yet in a field's
+value: forty-third review AJ20); the caller must be allowed to view what it names. A file is a file's id, under the media writer
+rule (the caller may attach it).
+
+*Dry run.* Every content tool that changes something has a preview: its plan, reported. It says,
+per item, `create`, `update` (with the fields that change) or `unchanged`, the stage it would end
+in, and any field refused — and changes nothing (the purity test covers every registered tool's
+plan without being told).
+
+*Destructive.* `content.delete`, `content.unpublish`, `term.delete`, `content.import --prune` and
+an update whose stage move unpublishes are destructive: confirmed (`--yes`, `confirm=true`), not
+on the agent front, and refused to an API token on every front until the approval inbox exists
+(as every destructive tool is today). A move to a stage the caller may not move to is refused as
+the web API refuses it. `role.grant` and `role.revoke` change authority: through the gate's
+`change_grants`, with the step-up — the command line's operator, never a token.
+
+*Untrusted content out.* Everything a read tool returns is someone's text: the agent front marks
+it as data as it marks every tool's output, and the size is capped — a list page carries no
+field over 2 KiB (each such field says `truncated: true`; `content.show` gives it whole), and a
+page holds at most 50 items. Paging is by an opaque cursor (the last item's update time and id),
+never an offset an agent could make expensive.
+
+*The record of a content save* (decided 2026-12-25, confirmed by the forty-first review with
+four conditions; **built** 2026-12-26, `corlith_kernel::revisions`, `corlith_entity::chain`;
+the forty-second review's AI1–AI4, AI7–AI9 fixed 2026-12-27, written, awaiting independent
+verification). A
+content save is recorded as a **revision**, not as an audit record — an audit record is written
+under the gate's lock, which every change of authority waits for, so an import of thousands of
+items or an agent editing steadily would queue every role change behind it, and the admin form
+and the web API record saves as revisions already. What makes the revision an adequate record:
+
+1. **Who made it**, set by the save pipeline and never from input (`revisions::meta`, used by
+   every kernel save: the admin form, the web API, cards, stage moves, plugins): the actor's
+   kind (`operator`, `account`, `unattended`, `system`, `plugin`, `visitor`, `self_service`),
+   its API token's id, the front (`cli`, `api`, `agent`, `admin`), its source, the tool that
+   made it, and the time on the database's clock (`entity_revisions.actor_*`, `recorded_at`;
+   entity migration `0005_revision_record`). Who acts is handed to the pipeline by the code that
+   holds the actor (`governance::authoring`), else it is the request's actor
+   (`governance::request_actor`); the operator has no account, so only the first can name it.
+   The admin's revision history shows it (`Admin/Content/Revisions`, `by`; the token's id only
+   to holders of `audit.view`).
+2. **Append-only, and destruction recorded — at the sink.** No tool rewrites a revision.
+   Whatever destroys revisions has **one** audit record per item: an item's deletion and what a
+   `cascade` reference deletes with it (`content.delete`), the card revision trim
+   (`content.revisions.trim`) — the item, how many revisions went, the newest one's hash. It is
+   written by the kernel's before-commit step of every entity storage
+   (`revisions::ContentRecords`), in the destroying transaction itself, whoever called: never
+   opt-in, never skipped (forty-second review AI2). Who made it is the actor the caller handed over
+   (`revisions::recording`, or a tool's author), else it is recorded as unknown (the system, from
+   work no request carried).
+3. **A hash chain per item.** Each revision stores the SHA-256 of a canonical form of its
+   content, its attribution and its **place in the item's chain** (`entity_revisions.seq`,
+   assigned under the item's row lock: the order of a history is the chain's, never an
+   instance's clock — AI4), every scalar tagged with its type so a number and a string never meet
+   (AI8), domain-separated from the audit log's forms (`corlith.content-revision.2`; the first
+   form was never released), and the hash of the item's chain head before it. The item's row,
+   its type, language, owner and which item it translates are not covered (AI17).
+4. **The audit chain anchors the item chains, and the check reads the anchors** (AI1). A compact
+   record — the item, the revision, its hash; no title, stage or field — whenever an item's
+   published state changes other than by a stage move (`content.publish`, `content.unpublish`),
+   written at the sink for every writer: the content form, the web API, a tool, a translation, a
+   plugin's host call (AI9); and every day (and at the first start of a version that has it) a
+   record of every item's chain head (`content.heads`: the count and a digest of the rows of
+   `content_heads` — each item's newest revision, its hash, how many of its revisions have no
+   hash), whose first one is the baseline. `corlith audit verify --content` checks each item's
+   chain, and against the log: every revision a publication or **any** heads record names must
+   be there with that hash (forty-third review AJ1: a rewrite anchored again later still
+   contradicts the anchors before it) unless a trim record of a type that trims (cards) lists
+   that very revision among those it cut (AJ2); an item they name that is gone needs a recorded
+   deletion; a history may start only after a recorded deletion's newest hash, or a card's
+   trim's; no item may have more revisions without a hash than the baseline counted (none, for an
+   item made after it: AI7); every heads record's rows must give its digest (AJ12); a content
+   record waiting more than the follow-ups' ten minutes counts as recorded no longer and fails the
+   check (AJ4); one whose author the runner cannot read is carried as `content.record_invalid`
+   with what the row said, bounded and marked as unverified, and one of an action this release
+   does not know is left waiting for a release that knows it (forty-fourth review AK4) — or,
+   when none will come, carried by the operator (`corlith audit carry-unknown <ROW> --yes`) as a
+   `content.record_invalid` record made by the operator, with what it said, and removed
+   (forty-fifth review AL10): the command shows the record first, and refuses one younger than the
+   ten minutes that make it stuck, and one it would have to cut unless told `--cut` (forty-seventh
+   review AN10); the record and the removal are one transaction. The
+   waiting rows are not signed: whoever can write the database can have a forged one carried
+   into the log as genuine (AK3; the self-hosting guide says what that allows).
+   *What it still cannot detect:* revisions saved **after** the last record naming their item
+   (its last publication or unpublication, or the last daily heads record) rewritten with
+   recomputed hashes, or removed from the end of the history, until a record names them — the
+   next heads record records the head as it finds it; a revision any record has named stays
+   checked for good; an item deleted with its own records removed from the database tables but not
+   from the append-only audit log is detected, one whose audit records were rewritten with the
+   whole audit chain is detected only by comparing the audit head noted outside the database.
+   An item that breaks is read again once before it is reported, so a change made meanwhile is
+   not reported as tampering (AI15); the check runs even when the audit chain itself is broken,
+   and says the records after the break cannot be trusted.
+
+**The records wait in the change's own transaction** (forty-second review AI3). Each content
+record is a row of `content_records`, written in the entity transaction that makes the change —
+it commits with the change or not at all — and carried into the audit log under the gate (held
+for records only) by this process's follow-up runner, at every start and every minute by the
+scheduled job: never by the request that made the change, so a client that goes away, a crash
+or a busy gate after the commit loses nothing, and no content request waits for the gate. The
+check counts a record still waiting as recorded.
+
+A tool that saves content declares that its change is recorded as a revision
+(`Definition::revisions`), and the test that holds each tool to its record reads the revision
+(exactly one new revision for a change, its actor's kind, token and front and the tool's name
+from the invoker; none for a tool that does not declare it): `crates/corlith-cli/tests/tools.rs`
+`every_tool_records_what_its_definition_declares`.
+
+*Keys in configuration* (designed, **not built**: ROADMAP Open items). Wherever configuration
+names an item today — a piece in a zone, a menu link — a document may say `key: <type>/<key>`
+instead of an id. It is resolved when the page is read, not when the document is imported, so
+configuration can be imported before the content it names exists and starts working when the
+content arrives; a key that names nothing renders nothing (never an error page) and is listed by a
+check command. What it needs first (forty-first review, keys (b)–(d)): the reader's view check at
+render, the pages' caches invalidated when a key appears or goes, and a check command that is no
+oracle for items its caller may not see. The admin's content form does not show or set a key yet.
+
+*Content files* (`corlith_kernel::content_files`, the format; `tools/files.rs`, the tools;
+`corlith_cli::files`, the only code that touches the disk; built 2026-12-28, the forty-fifth
+review's findings closed 2026-12-21; written, awaiting independent verification). The three tools
+are the command line's operator's only: `not_on` the web API and the agent front (a directory is a
+path on the server: forty-first review), their plan refuses any invoker but the operator, and the
+reads they need past every view check (`Reads::every_key`, `stored_item`, `latest_item`,
+`item_by_key`, `key_holder`, `deletion_effects`) refuse any other invoker themselves. The permission
+`content.files` is not itself a guard against a site administrator (an administrator holds every
+permission): the front and the operator check are. The layout is fixed: `corlith-content.yml`
+(the format and the types and menus the files cover), `content/<type>/<key>.md`,
+`term/<term set>/<key>.md`, `menu/<menu>.yml`; every segment is an `Identifier` (so no `..`, no
+separator, no absolute path, injective under case folding), a stem a platform reserves (`con`,
+`nul`, `com0`–`com9`, `lpt0`–`lpt9`, …) is written with a trailing `-`, and the tools check every
+path again (`Place::of`). A plain relative path outside `content/`, `term/` and `menu/` (a
+README, a licence, documentation) is passed over and listed, never read as content; the command
+line does not read it at all; inside those directories a path not of the layout is refused. An
+item file is YAML front matter (`type`, `key`, `title`, `published`, `body_format` for formatted
+text, `values` for the other carried fields, `kept`, in a fixed order, every object's members
+sorted) then the body field's text; a reference is `key:<type>/<key>`, a menu link names its item
+or term as `<type>/<key>`. No id, owner, account, date or secret is written. **A file says
+everything an import acts on** (forty-fifth review AL1): a value export cannot write — a
+reference any element of which names an item without a key, a file, an image, a composition — is
+named under `kept`, which import leaves as it is; an item without a key, a link to one and a
+translation are not written, and export lists each. **Export** reads every keyed item as its
+latest version (for a staged type with a version in review, that version: AL5) whatever its
+publication or what access hides — it is the operator's full copy, and is recorded as a
+`content.export` audit record (AL4) — and refuses, naming it, an item or a menu whose file an import would not read back as the
+same file (too large, past a bound), and a whole larger than an import reads (AL13), counted as the files are made (forty-seventh review AN12); a body's `\r\n` is written `\n`. The command line writes each file to a new
+temporary file in its directory and renames it over its place (never through what the name
+pointed at; on Unix a file with a second name is refused), refusing a link anywhere it writes, and
+only then removes the layout's files it did not write again and the temporary files a crash left
+beside them more than an hour ago, nothing else (AL6, forty-seventh review AN14). **Import** reads
+the directory refusing a link at any depth (judged by the entry itself; on Windows any reparse
+point), any entry that is neither a file nor a directory, more than 10,000 files, a file over
+1 MiB or 64 MiB in all (the bytes actually read), a path deeper than the layout, text that is not
+UTF-8; each file opened is held to the entry the walk found (Unix: opened without following a
+link and without waiting, same device and inode and no second name; Windows: opened as itself,
+never through a reparse point, and still resolving to its place). YAML is parsed strictly
+(AL7): unknown fields refused; every document — an item's front matter, a menu file, the manifest — is first
+read through one visitor (`content_files::strict`) that refuses a name twice in any mapping at
+any depth, a number that is not finite, more than 100,000 elements or 40 levels, and more text
+than twice the file's own bytes, an alias counted for all it repeats, so what parsing builds stays
+in proportion to the file whatever its aliases expand to; then anchors and aliases are refused.
+The YAML library does not report them and a scan of the text would be a second parser that can
+disagree with it, so the library is asked twice: with every `&` and `*` written as a character
+the text does not use, only a document in which neither had a meaning reads as the same value. Its plan decides every file as `content.create`,
+`content.update` and `content.publish` decide (the entry form's offer, field access, formats,
+references, `check_draft`, the key's permission) against the version a change builds on (AL5),
+and refuses the whole import, naming each file and field, if any fails; a reference to an item
+the same import creates is checked then too — against the types the field takes (AL3), and with a
+stand-in for the item against the entry form's offer, the caps and how many values the field takes
+(`items::coming`, forty-seventh review AN3); that the item exists, a `required` field left empty
+and what the site's own save handlers refuse are found at the save —, and files naming
+each other are made in an order that satisfies their references (a circle is refused). **A file
+changes only the fields it gives**: a field it does not give, or marks `kept`, is left as it is;
+a field is emptied only when the file gives it empty (`null`, `""`, `[]`; for the body, `body: null` under `values` — a file without text leaves the body as it is),
+and the dry run and the result name each such field `(emptied)`. They name the text format of
+every formatted text the import writes, new or changed, in the body or under `values`
+(`fields.body (format basic)`, `fields.summary (format plain → basic)`: AL8, forty-seventh review
+AN2; a list whose elements differ in format by element, `format 1: plain → full, 2: basic`,
+forty-ninth review AP9) — the import lends the operator's authority, every format included, to whoever wrote the
+files. Because a field a file does not give stays, the files alone do not say what the site
+holds: whenever an item holds a value its file neither gives nor marks `kept`, the outcome names
+it (`left`: "left as it is, not in the file"), an unchanged item's too (AN5; the rule awaits the
+owner's confirmation, ROADMAP). A dry run prints a digest of what it lists — each file's text,
+what it does and the version it changes — and `expect` holds the run to it: anything different is
+a conflict before anything is written (AN13; optional, unlike a prune's). A body that differs from the
+stored one only in its line ends is no change (AL13). Its commit saves through the same
+`Writes::create_item`, `change_item` and `publish_item` as the content tools, so each save is a
+revision naming the operator, the command line and `content.import`, a key is written in the
+save's own transaction (first key only: an import never re-keys, and a retired key is refused),
+and a publication is recorded at the sink. The saves are made one by one, each in its own
+transaction: a save refused part way (a change made meanwhile) leaves the earlier ones made. The
+run is recorded through the gate as `content.import` twice, with one run id (AL3): `started`
+before anything is written (so a run cut short, a crash included, leaves a `started` record with
+no `completed` one) with the number of files and a digest of the plan, and `completed` after the
+last save — also when a save failed — with what was done (items created and updated, the menus
+changed, the id of every revision written and a digest over every (item, revision, hash) of them,
+which can be recomputed from the revisions it names); a save's error is the run's error, and a
+failure to record after it is logged beside it. An import is idempotent (a second run writes no
+revision), never deletes and never takes an item down (a file unpublishing a published item is
+refused). Menus are configuration: a menu file's links are added or changed by key in a menu that
+exists, through `paths::save_menu_over`, compared as the menu stores them (titles cleaned, paths
+made canonical: AL13). **Prune** deletes, through `content.delete`'s path (each deletion recorded
+at the sink), the keyed items and terms of the manifest's types without a file — each with what
+deleting it removes besides (its translations, what a `cascade` reference removes), listed and
+counted — and the links of a menu whose file is present that the file does not have (never a link
+export would not write; a menu without its file is left as it is). It is refused over a directory
+with no item file, and for a type the manifest lists that has keyed items and no file at all; an
+item file is parsed and checked against its path and the manifest (AL2). An item that stays and
+loses a `set_null` reference to a deleted one is rewritten by the deletion, and listed too.
+Destructive: its real run is refused unless `expect` is the digest its dry run printed — over
+every item (kind, type, key, id, revisions), what goes with each and what loses a reference to it
+(id, revisions) and every link (menu, key, the link as stored) — so a set that changed meanwhile,
+even to one of the same size, deletes nothing. Each deletion of the run is then held to its part
+of that set inside its own transaction, with the rows locked (`EntityService::delete_exactly`,
+forty-seventh review AN4): it removes exactly the items listed for it, at the versions listed —
+the current one and one in review both (forty-ninth review AP7),
+less what the run itself already deleted, and at the revisions the run itself wrote —, and
+rewrites none that was not listed; a menu is changed only while it is as the plan read it, and
+before any item is deleted (the other way round, a run stopped between the two would leave links
+to deleted items, which have no key any more and which no later prune would remove: AP8). Any
+difference stops the run as a conflict; the links removed and the deletions made before it stay
+so, each recorded. Creation and publication
+dates are not carried (a permission `content.set_dates` would be needed: ROADMAP Open items).
+
+*A partial configuration import.* `config.import --only <name>…` imports just those documents and
+leaves every other stored document as it is, through the gate; every check judges the documents
+named laid over the stored ones, so a stored document that depends on one named is checked as a
+full import would check it (forty-first review AH2); its dry run reports exactly those
+documents. An empty `only` is refused (AH4). A full replace stays the default.
+
 *Packages contributing tools* (design only, not built). A package declares its tools in its
 manifest (input and output schemas, permissions, effect, audit action); the host registers them
 in the same registry with an implementation that calls the package's component in its sandbox.
@@ -2837,10 +3477,11 @@ Settled now, while it is design (thirty-seventh review, design concerns):
 | A definition that understates its body | The body's actor is bound to the definition: no change of authority without `authority` (refused by every step-up gate), no write through the gate for a `read` tool; and the body is handed only a read view (its plan) and a write handle acting as that bound actor (its commit), so it has nothing to write around the gate with. A test runs every tool and asserts one completed record under its declared action (none for a read, and the content of no row changed); syntax-tree scans fail a tool body that calls a gate function held to a step-up without `authority: true`, and one that names the site's context, the database, the gate or an actor |
 | Schema mismatch between fronts | One schema per tool, derived from its Rust type: the command's arguments, the OpenAPI request body and the agent's `inputSchema` are generated from it, and the executor decodes with the type itself. A test fails when a command's arguments and the schema's fields differ, when a field has a type the command line cannot carry, or when a field's option would take a convention's name |
 | An agent principal exceeding its token's scope | The executor checks the declared permissions against the token-narrowed principal before the tool runs; the gate reads every authority narrowed to the same scope (`Actor::within`), for reads and writes, so no tool body can read or change *through the gate's authority* past it (a body reading a service directly is held by the tool's declared permission alone); the gate's "self" rules never treat a narrowed actor as its account; a token can never step up, so no web or agent call changes authority, dry runs included; `tools/list` offers an agent only what its token may call |
-| A token's import through a gate that assumed "no session" meant the operator | `two_step::require_second_factor` exempts what `require_step_up` exempts and nothing else: a token or an unstated origin is refused by the gate whatever a tool's definition says, and a session passes only with the proof that its password was given in this request (`Actor::with_password`) or its step-up — never on the absence of an authenticator (AE5). The import's dry run (`preview_import`) asks the same, and reports a secret document sent with a value as changed without comparing it with the stored secret |
+| A token's import through a gate that assumed "no session" meant the operator | `two_step::require_second_factor` exempts what `require_step_up` exempts and nothing else: a token or an unstated origin is refused by the gate whatever a tool's definition says, and a session passes only with the proof that its password was given in this request (`Actor::with_password`) or its step-up — never on the absence of an authenticator (AE5). The proof names the account whose password was confirmed and when, on the kernel's clock: `with_password` refuses a proof of another account, the gate uses it up, and only within `step_up::PROOF_LIFETIME` (thirty seconds) of its making; it is neither `Copy` nor `Clone` (thirty-ninth review AF4); `with_password` refuses an actor narrowed to less than its account. A tool call's plan and commit are two gate calls: the executor asks the gate once, before the plan (`Site::prepare`, `two_step::admit_call`), and both halves are admitted by the witness of that one call — the plan without using it, the commit using it up (forty-first review AH5); **not reachable today** (forty-second review AI5): the executor's decision asks the step-up of a tool that changes authority before the site prepares the call, so a session carrying only a password proof is refused there (tested end to end through `tools::run`), and no front carries a proof; the witness, once made, is good only within the proof's lifetime. AH5 stays open until a front carries a proof and `admit` decides on it. The import's dry run (`preview_import`) asks the same, and reports a secret document sent with a value as changed without comparing it with the stored secret |
+| A caller that states it is a person | How an account is present (`Origin::bearer`) and whether it stepped up are private to the gate's module (fortieth review AG3): a session's origin is made from the session itself where the request's session is read (`Origin::of_session`), a token's from the token found (`Origin::of_token`), an unattended one only by `Actor::unattended`, a step-up only from its proof. "A person is present" (`Invoker::person_present`) reads a bearer no code outside those constructors can state |
 | Prompt injection through tool output | Output is data: structured, and in text only between per-response markers it cannot close or imitate, in ASCII-only JSON; `structuredContent` is unmarked and the record says so; the protocol's instructions say it is data |
 | Destructive calls by an agent | Refused by credential, not by route (AE1): an API token is refused every destructive or authority-changing tool on every front — the web API with `confirm=true` included — and the agent front offers none, until the approval inbox (ROADMAP Phase 3) makes a person's approval a recorded decision. Before the thirty-eighth review this was a rule about the agent route only, which held only because no destructive tool was callable by any web caller (the one destructive tool also changes authority) |
-| Which credential acted | Every actor of an API request is built from its caller (`Actor::for_request`), so the audit record of any change it makes — a tool call, a stage move, a token's revocation — names the API token by its id (never its secret), so two tokens of one account are told apart, and keeps an import's front beside its `import` source. Every record written from the third form on hashes the token, the front and the form's own name, whatever they hold; an older record's stored form must be the one its columns allow (a token or a front written into a first-form record breaks the chain: thirty-ninth review AF1). A form this version does not know is a break at that record — changed, or written by a newer version — whose records after it are still checked; a newer version is named only when the unknown records are the chain's last and the database has applied a migration this version does not know (AF2) |
+| Which credential acted | Every actor of an API request is built from its caller (`Actor::for_request`), so the audit record of any change it makes — a tool call, a stage move, a token's revocation — names the API token by its id (never its secret), so two tokens of one account are told apart, and keeps an import's front beside its `import` source. Every record written from the third form on hashes the token, the front and the form's own name, whatever they hold; an older record's stored form must be the one its columns allow (a token or a front written into a first-form record breaks the chain: thirty-ninth review AF1). A form this version does not know is a break at that record — changed, or written by a newer version — whose records after it are still checked (AF2); the report concludes nothing from other rows of the same database: it lists migrations the ledger names that this version does not know, says the ledger does not show a newer version, and points to the head kept outside the database (fortieth review AG2). Forms never go back along the chain: after a record in the third form, one in the first or second (or with no form stored) is a break whatever its hash (AG1) |
 
 *Tripwires* (`crates/corlith-cli/tests/tools.rs`): every operation has every front or a recorded
 reason — each tool is on the three fronts (or says why, in a sentence), each `corlith` command
@@ -3044,6 +3685,15 @@ per-database findings: [design/multi-database.md](design/multi-database.md).
   content rows, and the `decision_epoch` row last, by gate changes and entity transactions alike
   (a transaction nested in the gate's leaves the epoch to the gate, which moves it once, at release).
   Slow work (argon2, compiling a trusted package, checking tokens) happens before the lock.
+
+- **Work cut off.** A job out of time, an instance stopping or a visitor going away drops a
+  future at an await, in the middle of a statement or a `BEGIN`. The connection goes back to
+  the pool all the same: PostgreSQL's and SQLite's drivers finish and roll back what was under
+  way. MySQL's (sqlx 0.9.1) does neither in two places, so the pool does it
+  (`Db::connect_mysql`): a connection given back that does not answer within five seconds is
+  closed and its place freed, and each connection is handed out after a `ROLLBACK`
+  (`crates/corlith-db/tests/cut_off.rs`). A transaction in which a statement was cut off is
+  given up, not gone on with.
 
 - Schema changes are written once in a database-neutral form and rendered per database.
 - Queries are built through one layer that knows each database's dialect. Field

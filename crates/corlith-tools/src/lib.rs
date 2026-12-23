@@ -56,7 +56,9 @@ pub mod openapi;
 pub mod render;
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -173,6 +175,31 @@ pub enum Files {
     /// The output field (a map of name → document) is written to a directory of `<name>.yml`
     /// files named by the positional argument `DIR`; the command prints the rest.
     DirectoryOut(&'static str),
+    /// The input field (a map of relative path → text) is read from the tree of files below the
+    /// directory named by the positional argument `DIR` (content files: the command line reads
+    /// it, refusing links and anything outside it, and the tool checks every path again).
+    TreeIn(&'static str),
+    /// The output field (a map of relative path → text) is written below the directory named by
+    /// the positional argument `DIR`; the command prints the rest.
+    TreeOut(&'static str),
+}
+
+impl Files {
+    /// The field exchanged as files, if one is.
+    pub fn field(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::DirectoryIn(field)
+            | Self::DirectoryOut(field)
+            | Self::TreeIn(field)
+            | Self::TreeOut(field) => Some(field),
+        }
+    }
+
+    /// Whether the field is read from files (an input), rather than written to them.
+    pub fn is_input(self) -> bool {
+        matches!(self, Self::DirectoryIn(_) | Self::TreeIn(_))
+    }
 }
 
 /// How the command line spells a tool.
@@ -223,8 +250,14 @@ pub struct Definition {
     /// Running it twice with the same input leaves the site as running it once.
     pub idempotent: bool,
     /// The audit action its changes are recorded under (a name in the kernel's action table);
-    /// `None` exactly for a tool that changes nothing.
+    /// `None` for a tool that changes nothing, and for one whose change is recorded as a
+    /// revision alone ([`revisions`](Self::revisions)).
     pub audit: Option<&'static str>,
+    /// Its change is recorded as a revision of each item it saves (the record of a content
+    /// save: who made it, its token, its front and this tool, in the item's hash chain) — beside
+    /// its audit record, if it declares one. A tool that changes something declares an audit
+    /// action, revisions, or both.
+    pub revisions: bool,
     pub stability: Stability,
     pub cli: CliShape,
     /// Fronts it is deliberately not offered through, each with the reason (the parity
@@ -275,9 +308,19 @@ pub trait Invoker: Send + Sync + Sized + 'static {
     fn planning(&self, definition: &'static Definition) -> Self;
 }
 
+/// Made by the executor alone, once [`admit`] has decided a call (thirty-ninth review AF6): what
+/// [`Site::reads`] and [`Site::writes`] take, so the handles a tool's body is given can be had
+/// through the executor and nowhere else.
+#[derive(Debug)]
+pub struct Admitted(());
+
+/// A half of a tool's call, as the executor runs it.
+pub type Half<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 /// What the executor hands a tool's two halves in place of the site itself (thirty-eighth
 /// review AE3, AE4): a view that reads only, for the plan, and a handle whose writes act as
-/// the commit's bound invoker. Neither gives a body the site's raw context.
+/// the commit's bound invoker. Neither gives a body the site's raw context, and neither can be
+/// had but from the executor ([`Admitted`]).
 pub trait Site<I: Invoker>: Sync + 'static {
     /// What a plan is given: reads only. It has no write, so a plan — and a dry run — cannot
     /// change anything by construction.
@@ -292,10 +335,34 @@ pub trait Site<I: Invoker>: Sync + 'static {
         Self: 'a;
 
     /// The read view, as `invoker` (the plan's: [`Invoker::planning`]).
-    fn reads<'a>(&'a self, invoker: &'a I) -> Self::Reads<'a>;
+    fn reads<'a>(&'a self, invoker: &'a I, admitted: Admitted) -> Self::Reads<'a>;
 
     /// The write handle, as `invoker` (the commit's: [`Invoker::bound`]).
-    fn writes<'a>(&'a self, invoker: &'a I) -> Self::Writes<'a>;
+    fn writes<'a>(&'a self, invoker: &'a I, admitted: Admitted) -> Self::Writes<'a>;
+
+    /// Called once for each call the executor admitted, before its plan (forty-first review
+    /// AH5): the site's chance to turn a proof `invoker` carries that only one check may use (a
+    /// password given for this request) into a witness for this one call, so its plan and its
+    /// commit are both admitted by it and nothing after them is. `Some` is the invoker both
+    /// halves are made from; `None` keeps `invoker` as it is (the default). An error refuses the
+    /// call before its plan.
+    fn prepare<'a>(
+        &'a self,
+        invoker: &'a I,
+        definition: &'static Definition,
+    ) -> Half<'a, Result<Option<I>>> {
+        let _ = (invoker, definition);
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Run `half` — a plan as its planning invoker, a commit as its bound one — as `invoker`:
+    /// the site's chance to make `invoker` the one answer to "who acts" for whatever the half
+    /// reaches (thirty-ninth review AF5: the kernel runs it in a scope of the invoker's bound
+    /// actor, replacing the request's). By default, as it is.
+    fn acting<'a, T: Send + 'a>(&'a self, invoker: &'a I, half: Half<'a, T>) -> Half<'a, T> {
+        let _ = invoker;
+        half
+    }
 }
 
 /// One tool's behaviour over the site `C`, called by invokers `I`: a plan, then its commit.
@@ -441,10 +508,25 @@ where
             (true, Some(preview)) => Some(preview),
             (false, _) => None,
         };
-        let plan = self.tool.plan(&site.reads(planner), input).await?;
+        let tool = &self.tool;
+        let plan = site
+            .acting(
+                planner,
+                Box::pin(async move { tool.plan(&site.reads(planner, Admitted(())), input).await }),
+            )
+            .await?;
         let output = match preview {
             Some(preview) => preview(&self.tool, &plan),
-            None => self.tool.commit(&site.writes(committer), plan).await?,
+            None => {
+                site.acting(
+                    committer,
+                    Box::pin(async move {
+                        tool.commit(&site.writes(committer, Admitted(())), plan)
+                            .await
+                    }),
+                )
+                .await?
+            }
         };
         let text = self.tool.text(&output);
         let output = serde_json::to_value(&output).map_err(Error::internal)?;
@@ -454,7 +536,13 @@ where
     #[cfg(any(test, feature = "testing"))]
     async fn plan_value(&self, site: &C, planner: &I, input: Value) -> Result<()> {
         let input: T::Input = decode(input)?;
-        self.tool.plan(&site.reads(planner), input).await.map(drop)
+        let tool = &self.tool;
+        site.acting(
+            planner,
+            Box::pin(async move { tool.plan(&site.reads(planner, Admitted(())), input).await }),
+        )
+        .await
+        .map(drop)
     }
 }
 
@@ -499,12 +587,17 @@ fn problems(described: &Described) -> Vec<String> {
     if definition.permissions.is_empty() {
         problems.push("it declares no permission".to_owned());
     }
-    match (definition.effect, definition.audit) {
-        (Effect::Read, Some(_)) => {
+    match (definition.effect, definition.audit, definition.revisions) {
+        (Effect::Read, Some(_), _) => {
             problems.push("it reads only but declares an audit action".to_owned());
         }
-        (Effect::Write | Effect::Destructive, None) => {
-            problems.push("it changes the site but declares no audit action".to_owned());
+        (Effect::Read, None, true) => {
+            problems.push("it reads only but declares that it saves revisions".to_owned());
+        }
+        (Effect::Write | Effect::Destructive, None, false) => {
+            problems.push(
+                "it changes the site but declares no audit action and no revision".to_owned(),
+            );
         }
         _ => {}
     }
@@ -659,8 +752,11 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
             .ok_or_else(|| Error::not_found(format!("tool `{name}`")))?;
         let described = tool.described();
         admit(&described, invoker, flags)?;
-        let planner = invoker.planning(described.definition);
-        let committer = invoker.bound(described.definition);
+        // One call, one witness: both halves are made from what the site prepared for it.
+        let prepared = site.prepare(invoker, described.definition).await?;
+        let call = prepared.as_ref().unwrap_or(invoker);
+        let planner = call.planning(described.definition);
+        let committer = call.bound(described.definition);
         tool.run_value(site, &planner, &committer, input, flags.dry_run)
             .await
     }
@@ -676,7 +772,11 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
             .ok_or_else(|| Error::not_found(format!("tool `{name}`")))?;
         let described = tool.described();
         admit(&described, invoker, CONFIRMED)?;
-        let planner = invoker.planning(described.definition);
+        let prepared = site.prepare(invoker, described.definition).await?;
+        let planner = prepared
+            .as_ref()
+            .unwrap_or(invoker)
+            .planning(described.definition);
         tool.plan_value(site, &planner, input).await
     }
 }
@@ -734,6 +834,8 @@ mod tests {
         bound_to: Option<&'static str>,
         /// The executor bound it to reading only (a plan).
         reading: bool,
+        /// The site prepared it for one call ([`Site::prepare`]).
+        witnessed: bool,
     }
 
     impl Invoker for Who {
@@ -771,6 +873,8 @@ mod tests {
     struct Log {
         /// What was planned and committed, and as which bound invoker.
         log: Mutex<Vec<String>>,
+        /// It prepares each call's invoker as a witnessed one, counting the calls.
+        witnesses: Option<std::sync::atomic::AtomicUsize>,
     }
 
     /// What a body is handed: the log, and the invoker it acts as.
@@ -780,13 +884,28 @@ mod tests {
     }
 
     impl Seen<'_> {
+        /// Notes the half, the invoker its handle acts as, and — if it runs in one — the scope
+        /// the site put it in: the two must agree.
         fn note(&self, half: &str, what: &str) {
             let reading = if self.who.reading { ", reading" } else { "" };
+            let witnessed = if self.who.witnessed {
+                ", witnessed"
+            } else {
+                ""
+            };
+            let handle = format!("{:?}{reading}", self.who.bound_to);
+            let what = format!("{what}{witnessed}");
+            let scope = ACTING.try_with(Clone::clone).unwrap_or_default();
+            let scoped = if scope == handle {
+                ""
+            } else {
+                ", outside its scope"
+            };
             self.log
                 .log
                 .lock()
                 .expect("lock")
-                .push(format!("{half} {what} as {:?}{reading}", self.who.bound_to));
+                .push(format!("{half} {what} as {handle}{scoped}"));
         }
     }
 
@@ -794,13 +913,41 @@ mod tests {
         type Reads<'a> = Seen<'a>;
         type Writes<'a> = Seen<'a>;
 
-        fn reads<'a>(&'a self, who: &'a Who) -> Seen<'a> {
+        fn reads<'a>(&'a self, who: &'a Who, _: Admitted) -> Seen<'a> {
             Seen { log: self, who }
         }
 
-        fn writes<'a>(&'a self, who: &'a Who) -> Seen<'a> {
+        fn writes<'a>(&'a self, who: &'a Who, _: Admitted) -> Seen<'a> {
             Seen { log: self, who }
         }
+
+        fn prepare<'a>(
+            &'a self,
+            who: &'a Who,
+            _: &'static Definition,
+        ) -> Half<'a, Result<Option<Who>>> {
+            Box::pin(async move {
+                Ok(self.witnesses.as_ref().map(|count| {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Who {
+                        witnessed: true,
+                        ..who.clone()
+                    }
+                }))
+            })
+        }
+
+        /// Runs each half in a scope naming the invoker it was handed, as the kernel runs it in
+        /// a scope of the bound actor.
+        fn acting<'a, T: Send + 'a>(&'a self, who: &'a Who, half: Half<'a, T>) -> Half<'a, T> {
+            let reading = if who.reading { ", reading" } else { "" };
+            Box::pin(ACTING.scope(format!("{:?}{reading}", who.bound_to), half))
+        }
+    }
+
+    tokio::task_local! {
+        /// Whom the half running now was scoped to ([`Site::acting`]).
+        static ACTING: String;
     }
 
     #[derive(Debug, Deserialize, JsonSchema)]
@@ -856,6 +1003,7 @@ mod tests {
         effect: Effect::Destructive,
         idempotent: true,
         audit: Some("thing.wipe"),
+        revisions: false,
         stability: Stability::Experimental,
         cli: CliShape::words(&["thing", "wipe"]),
         not_on: &[],
@@ -897,6 +1045,7 @@ mod tests {
             token: false,
             bound_to: None,
             reading: false,
+            witnessed: false,
         }
     }
 
@@ -981,6 +1130,40 @@ mod tests {
             [
                 "plan a as Some(\"thing.wipe\"), reading",
                 "commit a as Some(\"thing.wipe\")"
+            ]
+        );
+    }
+
+    /// Forty-first review AH5: the site prepares each admitted call once, and both halves of the
+    /// call — the plan and the commit — are made from what it prepared; a call refused before
+    /// that is not prepared at all.
+    #[tokio::test]
+    async fn both_halves_of_a_call_are_made_from_one_preparation() {
+        let site = Log {
+            witnesses: Some(std::sync::atomic::AtomicUsize::new(0)),
+            ..Log::default()
+        };
+        let held = ["thing.administer"];
+        let count = |site: &Log| {
+            site.witnesses
+                .as_ref()
+                .map(|count| count.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        let refused = registry()
+            .run(&site, &api(&[], true), "thing.wipe", input(), CONFIRM)
+            .await;
+        assert!(matches!(refused, Err(Error::AccessDenied(_))));
+        assert_eq!(count(&site), Some(0), "a refused call is not prepared");
+        registry()
+            .run(&site, &api(&held, true), "thing.wipe", input(), CONFIRM)
+            .await
+            .expect("ran");
+        assert_eq!(count(&site), Some(1), "prepared once for both halves");
+        assert_eq!(
+            *site.log.lock().expect("lock"),
+            [
+                "plan a, witnessed as Some(\"thing.wipe\"), reading",
+                "commit a, witnessed as Some(\"thing.wipe\")"
             ]
         );
     }
@@ -1245,6 +1428,24 @@ mod tests {
             ),
             (
                 Definition {
+                    effect: Effect::Read,
+                    authority: false,
+                    audit: None,
+                    revisions: true,
+                    ..WIPE
+                },
+                "saves revisions",
+            ),
+            (
+                Definition {
+                    audit: None,
+                    revisions: false,
+                    ..WIPE
+                },
+                "no audit action and no revision",
+            ),
+            (
+                Definition {
                     not_on: &[(Front::Agent, " ")],
                     ..WIPE
                 },
@@ -1258,6 +1459,21 @@ mod tests {
             });
             assert!(found.iter().any(|p| p.contains(why)), "{why}: {found:?}");
         }
+        // The other direction: a write recorded as revisions alone (a content save) is complete.
+        let saves: &'static Definition = Box::leak(Box::new(Definition {
+            authority: false,
+            effect: Effect::Write,
+            audit: None,
+            revisions: true,
+            ..WIPE
+        }));
+        assert!(
+            problems(&Described {
+                definition: saves,
+                ..described.clone()
+            })
+            .is_empty()
+        );
     }
 
     #[test]

@@ -102,9 +102,20 @@ pub fn command_reference() -> String {
             ("Idempotent", yes(definition.idempotent).to_owned()),
             (
                 "Audit action",
-                definition
-                    .audit
-                    .map_or_else(|| "none (changes nothing)".to_owned(), |a| format!("`{a}`")),
+                definition.audit.map_or_else(
+                    || {
+                        if definition.revisions {
+                            "none".to_owned()
+                        } else {
+                            "none (changes nothing)".to_owned()
+                        }
+                    },
+                    |a| format!("`{a}`"),
+                ),
+            ),
+            (
+                "Recorded as a revision",
+                yes(definition.revisions).to_owned(),
             ),
             ("Dry run", yes(tool.dry_run).to_owned()),
             ("Stability", definition.stability.as_str().to_owned()),

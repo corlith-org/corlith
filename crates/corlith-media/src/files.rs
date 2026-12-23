@@ -21,7 +21,7 @@ use std::time::Duration;
 use corlith_cache::Clock;
 use corlith_core::{Error, Identifier, Result, msg};
 use corlith_db::sea_query::{Asterisk, Cond, Expr, ExprTrait, Func, Order, Query, SelectStatement};
-use corlith_db::{Db, Dialect, IN_LIST_MAX, Timestamp, Tx, frag, in_chunks, insert_ignore, upsert};
+use corlith_db::{Db, IN_LIST_MAX, Timestamp, Tx, in_chunks, insert_ignore, upsert};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -300,10 +300,37 @@ pub struct RemovalReport {
     pub erased: Vec<Uuid>,
     /// Stored objects (`backend:key`) a file's row names that were found missing when looked at
     /// again after the claim of a deletion stopped while it ran had ended (thirty-eighth review
-    /// AE7): the late deletion may have landed on an object written there afterwards. A
-    /// rendition is rendered again on its next request; an original is lost and reported here
-    /// (and logged as an error) once.
+    /// AE7): the late deletion may have landed on an object written there afterwards. Each is
+    /// reported here (and logged as an error) once. A rendition is rendered again on its next
+    /// request; an original stays listed by [`FileStore::lost_originals`] until its file goes
+    /// (thirty-ninth review AF8).
     pub lost: Vec<String>,
+}
+
+/// An original found missing after a deletion of its key stopped while it ran
+/// ([`FileStore::lost_originals`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostObject {
+    pub backend: String,
+    pub storage_key: String,
+    pub file_id: Uuid,
+    /// When the look found it missing (the database's clock).
+    pub lost_at: Timestamp,
+}
+
+/// The table of looks after stopped deletions (thirty-ninth review AF8).
+const LOOKS: &str = "file_removal_looks";
+
+/// What a look at a stored object found ([`FileStore::examine`]).
+enum Looked {
+    /// A writer holds it: look again later.
+    Held,
+    /// No file's row names it: nothing to lose.
+    Unnamed,
+    /// It is in the store.
+    Present,
+    /// A file's row names it and the store does not have it: an `original`, or a rendition.
+    Missing { original: bool },
 }
 
 /// What is outstanding of the hold protocol ([`FileStore::outstanding`]).
@@ -371,23 +398,6 @@ fn before(at: Timestamp, by: Duration) -> Timestamp {
     Timestamp::saturating(
         at.as_datetime() - chrono::TimeDelta::from_std(by).unwrap_or(chrono::TimeDelta::MAX),
     )
-}
-
-/// The database's current time (thirty-fifth review AB7), as one value the statement reads.
-fn database_clock(dialect: Dialect) -> Result<SelectStatement> {
-    let now = match dialect {
-        // The statement's time, not the transaction's start (`CURRENT_TIMESTAMP`): a lease taken
-        // after a wait inside the transaction is not shortened by it (thirty-sixth review AC5).
-        Dialect::Postgres => frag(dialect, "statement_timestamp()", Vec::<Timestamp>::new())?,
-        Dialect::MySql => frag(dialect, "UTC_TIMESTAMP(6)", Vec::<Timestamp>::new())?,
-        // The fixed-width text form of `Timestamp` (microseconds; SQLite gives milliseconds).
-        Dialect::Sqlite => frag(
-            dialect,
-            "strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')",
-            Vec::<Timestamp>::new(),
-        )?,
-    };
-    Ok(Query::select().expr(now).to_owned())
 }
 
 /// The wait after the `attempts`-th failed attempt at one removal.
@@ -1349,8 +1359,9 @@ struct Detached {
     /// Renewals of their claims never return, as if the database took the statement and never
     /// answered (tests only).
     hanging: AtomicBool,
-    /// Objects found missing after a stopped deletion's claim ended, for the next report.
-    lost: std::sync::Mutex<Vec<String>>,
+    /// How many of the next writes of a look fail, as if the database did not answer (tests
+    /// only).
+    failing_looks: AtomicUsize,
 }
 
 fn millis(duration: Duration) -> u64 {
@@ -1366,7 +1377,7 @@ impl Default for Detached {
             cap: AtomicUsize::new(MAX_DETACHED_DELETIONS),
             failing: AtomicBool::new(false),
             hanging: AtomicBool::new(false),
-            lost: std::sync::Mutex::new(Vec::new()),
+            failing_looks: AtomicUsize::new(0),
         }
     }
 }
@@ -1384,7 +1395,7 @@ impl Detached {
     fn admit(&self) -> bool {
         let cap = self.cap.load(Ordering::SeqCst);
         self.running
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
                 (running < cap).then_some(running + 1)
             })
             .is_ok()
@@ -1427,7 +1438,9 @@ impl FileStore {
     /// read in `tx`, never an instance's own, so an instance whose clock is off neither takes a
     /// live hold nor keeps a lapsed one.
     async fn database_now_in(&self, tx: &mut Tx) -> Result<Timestamp> {
-        let (now,): (Timestamp,) = tx.fetch_one(&database_clock(tx.dialect())?).await?;
+        let (now,): (Timestamp,) = tx
+            .fetch_one(&corlith_db::database_clock(tx.dialect())?)
+            .await?;
         Ok(self.skewed(now))
     }
 
@@ -1435,7 +1448,7 @@ impl FileStore {
     async fn database_now(&self) -> Result<Timestamp> {
         let (now,): (Timestamp,) = self
             .db
-            .fetch_one(&database_clock(self.db.dialect())?)
+            .fetch_one(&corlith_db::database_clock(self.db.dialect())?)
             .await?;
         Ok(self.skewed(now))
     }
@@ -1953,13 +1966,7 @@ impl FileStore {
             }
         }
         report.erased = self.settle(None).await?;
-        report.lost = std::mem::take(
-            &mut *self
-                .detached
-                .lost
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        report.lost = self.look_again(storages, batch).await?;
         Ok(report)
     }
 
@@ -2007,13 +2014,24 @@ impl FileStore {
         ) {
             (Ok(storage), Ok(key)) => {
                 let storage = Arc::clone(storage);
-                let deleting = (Arc::clone(&storage), key.clone());
                 let mut deletion = tokio::spawn(async move { storage.delete(&key).await });
                 match tokio::time::timeout(self.delete_timeout(), &mut deletion).await {
                     Ok(joined) => joined.unwrap_or_else(|error| Err(Error::internal(error))),
                     Err(_) => {
                         timed_out = true;
-                        self.claim_while(&hold, claimed_at, deletion, deleting);
+                        // The look at its key is recorded before it is left to run on, so it
+                        // survives whatever happens to this process (thirty-ninth review AF8).
+                        // A deletion whose look could not be recorded is not left to run on
+                        // (forty-first review AH8): it is stopped at once — its claim left to
+                        // run out — and its look is written as soon as the database answers.
+                        match self.expect_look(&hold).await {
+                            Ok(()) => self.claim_while(&hold, claimed_at, deletion),
+                            Err(error) => {
+                                deletion.abort();
+                                tracing::error!(file = %row.file_id, %error, "the look after a deletion could not be recorded: the deletion was stopped, its claim runs out, and its look is written once the database answers");
+                                self.look_after_stop(&hold, claimed_at + self.detached.lease());
+                            }
+                        }
                         Err(Error::storage(
                             "the store did not confirm the deletion in time",
                         ))
@@ -2107,16 +2125,17 @@ impl FileStore {
     /// run out (a lease after its last renewal: at least a quarter of the lease after the stop)
     /// rather than released. A deletion that lands later still could remove an object written
     /// under a new hold on the same key after the claim ended; nothing but time bounds that, so
-    /// the key is looked at once more after the claim's end, unless a write holds it then
-    /// ([`verify_after_stop`](Self::verify_after_stop)); a landing after that look is not caught.
-    /// If the process itself stops, nobody renews the claim, and it runs out the same way (and
-    /// that later look is not taken).
+    /// the key is looked at again after the claim's end, repeatedly until a limit, by the removal
+    /// job ([`look_again`](Self::look_again)), from a record in the database — written before the
+    /// deletion was left to run on, brought forward when it is stopped — so a restart of this
+    /// process loses neither the look nor what it finds (thirty-ninth review AF8). A landing after
+    /// the limit is not caught. If the process itself stops, nobody renews the claim, it runs out
+    /// the same way, and the look recorded first is taken when it is due.
     fn claim_while(
         &self,
         hold: &Hold,
         claimed_at: tokio::time::Instant,
         mut deletion: tokio::task::JoinHandle<Result<()>>,
-        deleting: (Arc<dyn Storage>, StorageKey),
     ) {
         let lease = self.detached.lease();
         if !self.detached.admit() {
@@ -2125,7 +2144,7 @@ impl FileStore {
                 file = %hold.file_id,
                 "too many deletions run on after their wait: this one was stopped, and its claim runs out"
             );
-            self.verify_after_stop(hold, deleting, claimed_at + lease);
+            self.look_after_stop(hold, claimed_at + lease);
             return;
         }
         let running = Running(Arc::clone(&self.detached));
@@ -2158,8 +2177,15 @@ impl FileStore {
                                 ("claimed_until", Expr::val(Option::<Timestamp>::None)),
                             ])
                             .to_owned();
-                        // The deletion has ended: a release that fails or does not answer only
-                        // leaves the claim to run out.
+                        // The deletion has ended of itself: nothing of it can land later, so its
+                        // key need not be looked at again.
+                        if let Ok(Err(error)) =
+                            tokio::time::timeout(lease / 4, files.forget_look(&hold)).await
+                        {
+                            tracing::warn!(file = %hold.file_id, %error, "a look no longer needed could not be taken back; it finds nothing missing");
+                        }
+                        // A release that fails or does not answer only leaves the claim to run
+                        // out.
                         let release = files.db.execute(&released);
                         match tokio::time::timeout(lease / 4, release).await {
                             Ok(Ok(_)) => {}
@@ -2202,7 +2228,7 @@ impl FileStore {
                                 why,
                                 "a deletion running on after its wait was stopped; its claim runs out"
                             );
-                            files.verify_after_stop(&hold, deleting, renewed_at + lease);
+                            files.look_after_stop(&hold, renewed_at + lease);
                             return;
                         }
                     }
@@ -2211,70 +2237,286 @@ impl FileStore {
         });
     }
 
+    /// Record, before a deletion is left to run on, that its key must be looked at again
+    /// (thirty-ninth review AF8): due once its claim has surely ended — a lease after the longest
+    /// it may be renewed — and repeated until [`DETACHED_DELETION_LIMIT`] after that. In the
+    /// database, so a look survives a restart of this process: what an operator does when the
+    /// store hangs. A deletion that then ends of itself takes the look back
+    /// ([`forget_look`](Self::forget_look)); one that is stopped brings it forward
+    /// ([`look_after_stop`](Self::look_after_stop)).
+    async fn expect_look(&self, hold: &Hold) -> Result<()> {
+        let lease = self.detached.lease();
+        let limit = self.detached.limit();
+        let look_at = after(self.database_now().await?, limit + lease);
+        self.set_look(hold, look_at, after(look_at, limit)).await
+    }
+
+    /// The look at `hold`'s key due at `look_at`, repeated until `look_until` (database clock).
+    /// A key already found lost is looked at again (forty-first review AH8): the new look clears
+    /// the old finding, and the look finds it again if it is still missing.
+    async fn set_look(&self, hold: &Hold, look_at: Timestamp, look_until: Timestamp) -> Result<()> {
+        let failing =
+            self.detached
+                .failing_looks
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                });
+        if failing.is_ok() {
+            return Err(Error::storage("the database did not answer (a test)"));
+        }
+        let mut insert = Query::insert();
+        insert
+            .into_table(LOOKS)
+            .columns([
+                "backend",
+                "storage_key",
+                "file_id",
+                "look_at",
+                "look_until",
+                "lost_at",
+            ])
+            .values([
+                hold.backend.as_str().into(),
+                hold.storage_key.as_str().into(),
+                hold.file_id.into(),
+                look_at.into(),
+                look_until.into(),
+                Option::<Timestamp>::None.into(),
+            ])
+            .map_err(Error::internal)?
+            .on_conflict(upsert(
+                &["backend", "storage_key"],
+                &["file_id", "look_at", "look_until", "lost_at"],
+            ));
+        self.db.execute(&insert).await.map(drop)
+    }
+
+    /// A deletion of `hold`'s key that ended of itself: nothing of it can land later, so its
+    /// look is not needed (one that found something lost stays).
+    async fn forget_look(&self, hold: &Hold) -> Result<()> {
+        self.db
+            .execute(
+                &Query::delete()
+                    .from_table(LOOKS)
+                    .cond_where(hold.of_object())
+                    .and_where(Expr::col("lost_at").is_null())
+                    .to_owned(),
+            )
+            .await
+            .map(drop)
+    }
+
     /// After a deletion was stopped while it ran (its claim ending at `claim_ends`, on this
-    /// instance's clock), look at its key again once a further lease has passed (thirty-eighth
-    /// review AE7): a late deletion may have landed on an object written there under a new hold.
-    /// While a write holds the key it is looked at again a quarter lease later, up to
-    /// [`DETACHED_DELETION_LIMIT`] after the claim's end. An object a file's row names and the
-    /// store no longer has is logged as an error and reported in the next
-    /// [`RemovalReport::lost`]; a rendition is rendered again on its next request (a recorded
-    /// rendition without bytes always is).
-    fn verify_after_stop(
-        &self,
-        hold: &Hold,
-        (storage, key): (Arc<dyn Storage>, StorageKey),
-        claim_ends: tokio::time::Instant,
-    ) {
+    /// instance's clock), bring its look forward: a further lease after the claim's end
+    /// (thirty-eighth review AE7), on the database's clock. A write that fails or does not
+    /// answer is tried again every quarter lease, kept in this task until it is written or the
+    /// deletion's limit has passed (forty-first review AH8: the look recorded when the deletion
+    /// was left to run on may not exist — that write can have failed too — so "it is taken
+    /// later" is never assumed).
+    fn look_after_stop(&self, hold: &Hold, claim_ends: tokio::time::Instant) {
         let (files, hold) = (self.clone(), hold.clone());
         tokio::spawn(async move {
             let lease = files.detached.lease();
-            let gives_up = claim_ends + files.detached.limit();
-            let mut at = claim_ends + lease;
+            let gives_up_at = tokio::time::Instant::now() + files.detached.limit();
             loop {
-                tokio::time::sleep_until(at).await;
-                let looked =
-                    tokio::time::timeout(lease, files.missing_after_stop(&hold, &storage, &key))
-                        .await;
-                match looked {
-                    Ok(Ok(Some(false))) => return,
-                    Ok(Ok(Some(true))) => {
-                        tracing::error!(
-                            file = %hold.file_id,
-                            key = %hold.storage_key,
-                            "a stored object was missing after a deletion stopped while it ran: the late deletion may have removed it"
-                        );
-                        files
-                            .detached
-                            .lost
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push(format!("{}:{}", hold.backend, hold.storage_key));
-                        return;
-                    }
-                    // A write holds the key, or the look did not succeed: look again later.
-                    Ok(Ok(None) | Err(_)) | Err(_) => {}
-                }
-                at += lease / 4;
-                if at > gives_up {
-                    tracing::warn!(
-                        file = %hold.file_id,
-                        key = %hold.storage_key,
-                        "a stored object could not be looked at again after a deletion stopped while it ran"
-                    );
+                let remaining = claim_ends.saturating_duration_since(tokio::time::Instant::now());
+                let brought = async {
+                    let look_at = after(files.database_now().await?, remaining + lease);
+                    files
+                        .set_look(&hold, look_at, after(look_at, files.detached.limit()))
+                        .await
+                };
+                let why = match tokio::time::timeout(lease, brought).await {
+                    Ok(Ok(())) => return,
+                    Ok(Err(error)) => error.to_string(),
+                    Err(_) => "the database did not answer in time".to_owned(),
+                };
+                if tokio::time::Instant::now() + lease / 4 >= gives_up_at {
+                    tracing::error!(file = %hold.file_id, why, "the look after a stopped deletion could not be recorded before its limit: a late deletion of this key will not be caught");
                     return;
                 }
+                tracing::warn!(file = %hold.file_id, why, "the look after a stopped deletion could not be recorded yet; trying again");
+                tokio::time::sleep(lease / 4).await;
             }
         });
     }
 
-    /// Whether `hold`'s object is named by a file's row (an original, a recorded rendition) and
-    /// missing from `storage`; `None` while a writer's live hold is on its record.
-    async fn missing_after_stop(
+    /// Take up to `batch` looks that are due (thirty-eighth review AE7, thirty-ninth review AF8):
+    /// a late deletion may have landed on an object written at the key after the stopped
+    /// deletion's claim ended. A look that finds the object in place, or a writer holding it, or
+    /// cannot look, is repeated a quarter lease later until its limit — never ended at the first
+    /// empty answer. An object a file's row names and the store no longer has is logged as an
+    /// error and returned (`backend:key`, once): a rendition is rendered again on its next
+    /// request (a recorded rendition without bytes always is), and its look ends; an original is
+    /// kept on record as lost until its bytes are back in the store (looked at again on every
+    /// run; forty-first review AH8) or its file goes ([`lost_originals`](Self::lost_originals)).
+    async fn look_again(&self, storages: &StorageRegistry, batch: u64) -> Result<Vec<String>> {
+        let now = self.database_now().await?;
+        // Lost originals whose file is gone are no one's concern any more.
+        self.db
+            .execute(
+                &Query::delete()
+                    .from_table(LOOKS)
+                    .and_where(Expr::col("lost_at").is_not_null())
+                    .and_where(
+                        Expr::exists(
+                            Query::select()
+                                .expr(Expr::val(1))
+                                .from("files")
+                                .and_where(
+                                    Expr::col(("files", "backend")).equals((LOOKS, "backend")),
+                                )
+                                .and_where(
+                                    Expr::col(("files", "storage_key"))
+                                        .equals((LOOKS, "storage_key")),
+                                )
+                                .to_owned(),
+                        )
+                        .not(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        self.look_at_lost(storages, batch).await?;
+        let due: Vec<(String, String, Uuid, Timestamp)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["backend", "storage_key", "file_id", "look_until"])
+                    .from(LOOKS)
+                    .and_where(Expr::col("lost_at").is_null())
+                    .and_where(Expr::col("look_at").lte(now))
+                    .order_by("look_at", Order::Asc)
+                    .limit(batch)
+                    .to_owned(),
+            )
+            .await?;
+        let lease = self.detached.lease();
+        let mut lost = Vec::new();
+        for (backend, storage_key, file_id, look_until) in due {
+            let hold = Hold {
+                file_id,
+                backend,
+                storage_key,
+                token: Uuid::nil(),
+                lease,
+            };
+            let looked = match (
+                storages.get(&hold.backend),
+                StorageKey::parse(&hold.storage_key),
+            ) {
+                (Ok(storage), Ok(key)) => {
+                    tokio::time::timeout(lease, self.examine(&hold, storage, &key))
+                        .await
+                        .unwrap_or_else(|_| Err(Error::storage("the look did not answer in time")))
+                }
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
+            match looked {
+                Ok(Looked::Missing { original }) => {
+                    tracing::error!(
+                        file = %hold.file_id,
+                        key = %hold.storage_key,
+                        original,
+                        "a stored object was missing after a deletion stopped while it ran: the late deletion may have removed it"
+                    );
+                    lost.push(format!("{}:{}", hold.backend, hold.storage_key));
+                    let mut settle = Query::update();
+                    settle.table(LOOKS).cond_where(hold.of_object());
+                    if original {
+                        self.db
+                            .execute(settle.value("lost_at", Expr::val(now)))
+                            .await?;
+                    } else {
+                        self.db
+                            .execute(
+                                &Query::delete()
+                                    .from_table(LOOKS)
+                                    .cond_where(hold.of_object())
+                                    .to_owned(),
+                            )
+                            .await?;
+                    }
+                }
+                other => {
+                    if let Err(error) = other {
+                        tracing::warn!(file = %hold.file_id, %error, "a stored object could not be looked at again after a deletion stopped while it ran");
+                    }
+                    let next = after(now, lease / 4);
+                    if next > look_until {
+                        self.db
+                            .execute(
+                                &Query::delete()
+                                    .from_table(LOOKS)
+                                    .cond_where(hold.of_object())
+                                    .to_owned(),
+                            )
+                            .await?;
+                    } else {
+                        self.db
+                            .execute(
+                                &Query::update()
+                                    .table(LOOKS)
+                                    .value("look_at", next)
+                                    .cond_where(hold.of_object())
+                                    .to_owned(),
+                            )
+                            .await?;
+                    }
+                }
+            }
+        }
+        Ok(lost)
+    }
+
+    /// Look again at up to `batch` originals found lost (forty-first review AH8): the check
+    /// command tells the operator to restore them from a backup, and one whose bytes are back is
+    /// no longer lost — its record goes, and with it the warning of the health endpoint, the
+    /// status page and the check command. One the store cannot answer for stays as it is.
+    async fn look_at_lost(&self, storages: &StorageRegistry, batch: u64) -> Result<()> {
+        let lost: Vec<(String, String, Uuid)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["backend", "storage_key", "file_id"])
+                    .from(LOOKS)
+                    .and_where(Expr::col("lost_at").is_not_null())
+                    .order_by("lost_at", Order::Asc)
+                    .limit(batch)
+                    .to_owned(),
+            )
+            .await?;
+        let lease = self.detached.lease();
+        for (backend, storage_key, file_id) in lost {
+            let present = match (storages.get(&backend), StorageKey::parse(&storage_key)) {
+                (Ok(storage), Ok(key)) => tokio::time::timeout(lease, storage.exists(&key)).await,
+                _ => continue,
+            };
+            if !matches!(present, Ok(Ok(true))) {
+                continue;
+            }
+            tracing::info!(file = %file_id, key = %storage_key, "an original found lost is in the store again: no longer reported");
+            self.db
+                .execute(
+                    &Query::delete()
+                        .from_table(LOOKS)
+                        .and_where(Expr::col("backend").eq(backend.as_str()))
+                        .and_where(Expr::col("storage_key").eq(storage_key.as_str()))
+                        .and_where(Expr::col("lost_at").is_not_null())
+                        .to_owned(),
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// What a look at `hold`'s object finds in `storage`.
+    async fn examine(
         &self,
         hold: &Hold,
         storage: &Arc<dyn Storage>,
         key: &StorageKey,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Looked> {
         let now = self.database_now().await?;
         let held: Option<(Option<Uuid>, Option<Timestamp>)> = self
             .db
@@ -2287,7 +2529,7 @@ impl FileStore {
             )
             .await?;
         if matches!(held, Some((Some(_), Some(until))) if until > now) {
-            return Ok(None);
+            return Ok(Looked::Held);
         }
         let named = |table: &'static str, column: &'static str| {
             Query::select()
@@ -2303,9 +2545,96 @@ impl FileStore {
             .fetch_optional(&named("file_derivatives", "file_id"))
             .await?;
         if original.is_none() && rendition.is_none() {
-            return Ok(Some(false));
+            return Ok(Looked::Unnamed);
         }
-        Ok(Some(!storage.exists(key).await?))
+        Ok(if storage.exists(key).await? {
+            Looked::Present
+        } else {
+            Looked::Missing {
+                original: original.is_some(),
+            }
+        })
+    }
+
+    /// Originals a look found missing after a deletion stopped while it ran, their file still
+    /// there (thirty-ninth review AF8): oldest first, at most `limit`, and how many there are,
+    /// for `corlith db check-file-uses`, the health endpoint and the status page.
+    pub async fn lost_originals(&self, limit: u64) -> Result<(Vec<LostObject>, u64)> {
+        let rows: Vec<(String, String, Uuid, Timestamp)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["backend", "storage_key", "file_id", "lost_at"])
+                    .from(LOOKS)
+                    .and_where(Expr::col("lost_at").is_not_null())
+                    .order_by("lost_at", Order::Asc)
+                    .limit(limit)
+                    .to_owned(),
+            )
+            .await?;
+        let (total,): (i64,) = self
+            .db
+            .fetch_one(
+                &Query::select()
+                    .expr(Func::count(Expr::col(Asterisk)))
+                    .from(LOOKS)
+                    .and_where(Expr::col("lost_at").is_not_null())
+                    .to_owned(),
+            )
+            .await?;
+        Ok((
+            rows.into_iter()
+                .map(|(backend, storage_key, file_id, lost_at)| LostObject {
+                    backend,
+                    storage_key,
+                    file_id,
+                    lost_at,
+                })
+                .collect(),
+            unsigned(total),
+        ))
+    }
+
+    /// The keys (`backend:key`) recorded to be looked at again and not found lost, and when
+    /// each is next due (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub async fn pending_looks(&self) -> Result<Vec<(String, Timestamp)>> {
+        let rows: Vec<(String, String, Timestamp)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["backend", "storage_key", "look_at"])
+                    .from(LOOKS)
+                    .and_where(Expr::col("lost_at").is_null())
+                    .order_by("look_at", Order::Asc)
+                    .to_owned(),
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(backend, key, at)| (format!("{backend}:{key}"), at))
+            .collect())
+    }
+
+    /// Record that object `storage_key` of `backend`, of file `file_id`, is to be looked at
+    /// again now, as after a stopped deletion (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub async fn look_again_at(
+        &self,
+        backend: &str,
+        storage_key: &str,
+        file_id: Uuid,
+    ) -> Result<()> {
+        let hold = Hold {
+            file_id,
+            backend: backend.to_owned(),
+            storage_key: storage_key.to_owned(),
+            token: Uuid::nil(),
+            lease: HOLD_LEASE,
+        };
+        let now = self.database_now().await?;
+        self.set_look(&hold, now, after(now, self.detached.limit()))
+            .await
     }
 
     /// Renew a detached deletion's claim (`mine`: the update of the claim while it is its own)
@@ -2348,6 +2677,13 @@ impl FileStore {
     #[cfg(feature = "testing")]
     pub fn fail_claim_renewals(&self, failing: bool) {
         self.detached.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// Make the next `count` writes of a look fail, as if the database did not answer
+    /// (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn fail_next_looks(&self, count: usize) {
+        self.detached.failing_looks.store(count, Ordering::SeqCst);
     }
 
     /// Make the renewals of detached deletions' claims never return, as if the database took the

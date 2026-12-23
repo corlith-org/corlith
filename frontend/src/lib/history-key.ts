@@ -1,0 +1,350 @@
+/**
+ * The key of this tab's encrypted history, forgotten together with those of the browser's other
+ * tabs. The client library keeps the pages of the administration, and what the site shows a
+ * signed-in account, encrypted in the browser's history; the key is the tab's own
+ * (`sessionStorage`), and a page it cannot decrypt is asked of the server. So when somebody signs
+ * out in one tab, or the server orders a tab to clear its history (`clearHistory`: at a sign-in,
+ * a sign-out, a session found ended), every other tab forgets its key too, and Back or Forward
+ * there asks the server.
+ *
+ * Two things tell them. A message reaches the tabs that run. A mark in `localStorage`, another one
+ * each time (`nextMark`), is for a tab that did not hear it (frozen, in the back/forward cache,
+ * discarded) or that was copied from one that had not: each tab keeps, beside its key, the mark it
+ * last acted on, and compares the two when it starts, wakes, goes through its history, asks the
+ * server for a page and has shown one. Where nobody signed in or out there is no mark, and nothing
+ * is stored. A tab that is told forgets its key, tells nobody and asks the server for nothing, so
+ * what is on the screen stays, and tabs cannot set each other off.
+ *
+ * The library saves the page on the screen in the history again, under a new key, whenever its
+ * remembered state or the address' fragment changes, also while the next page's code loads. So a
+ * tab that was told stays *stale*, and forgets again, until a page the server made afterwards has
+ * taken that one's place on the screen and in the history. Only then is that page saved once more,
+ * under a key no older page was saved under (fifty-sixth review AW1).
+ *
+ * The browser itself keeps pages too, whole documents of them: in its back/forward cache, scripts
+ * and state included, and, where it does not heed `no-store`, on disk. A private page that comes
+ * from either is not drawn before it is known that nobody signed out since (fifty-eighth review
+ * AY1). For one from the back/forward cache the mark tells that, against the one its own document
+ * last acted on, which froze with it: so it is hidden when it is left, and is there again at once,
+ * as it was, or asked of the server. For a document loaded by Back or Forward its entry in the
+ * history tells it: drawn if the tab's key opens that and it is of the same account, else loaded
+ * again from the server.
+ */
+import type { Page } from "@inertiajs/core";
+import { router } from "@inertiajs/react";
+import { hold, isHeld, release, wait } from "./held-page";
+
+/** The channel's name, and that of the mark in either storage. */
+export const HISTORY_MARK = "corlith.history";
+
+/** How far one mark may be from the one before. */
+const MARK_STEP = 100;
+
+let channel: BroadcastChannel | null = null;
+/** The mark this tab last acted on; empty for none. */
+let acted = "";
+/** Stale: told since the server made the page on the screen. */
+let told = false;
+/** The visits that have begun and not ended. */
+const underway = new Set<string>();
+/** Those of them whose answer may hold what was shown before this tab was told. */
+const late = new Set<string>();
+/** The page that came last with a visit's answer, until that visit reports that it is shown. */
+let arrived: Page | null = null;
+/** The page on the screen is a private one (`isPrivate`). */
+let secret = false;
+/** This document's page is not drawn: it is being found out whether it may be. */
+let undrawn = false;
+
+/** Who is signed in on `page`, by the shared props of every page. */
+function account(page: Page): unknown {
+  const auth = page.props.auth as { user?: { id?: unknown } | null } | undefined;
+  return auth?.user?.id;
+}
+
+/** Whether `page` was made for an account, or is kept encrypted: not for whoever comes after. */
+function isPrivate(page: Page): boolean {
+  return page.encryptHistory === true || account(page) !== undefined;
+}
+
+/** Whether this tab can compare marks at all. */
+function canCompare(): boolean {
+  try {
+    window.localStorage.getItem(HISTORY_MARK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The mark in `storage`; empty when there is none, or the browser refuses storage. */
+function mark(storage: "localStorage" | "sessionStorage"): string {
+  try {
+    return window[storage].getItem(HISTORY_MARK) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function setMark(storage: "localStorage" | "sessionStorage", value: string): void {
+  try {
+    if (value === "") {
+      window[storage].removeItem(HISTORY_MARK);
+    } else {
+      window[storage].setItem(HISTORY_MARK, value);
+    }
+  } catch {
+    // Refused or full: the message alone tells the tabs that run.
+  }
+}
+
+/**
+ * A mark that differs from the last ones: a count, not a random value (fifty-sixth review AW3). It
+ * names nobody, but says about how often somebody signed in or out in this browser. It goes on from
+ * the highest number known here, so a tab that slept finds another one than its own. The step is
+ * random because a plain count could come to the same number twice: when two tabs raise it at the
+ * same moment, or when the storage was cleared and the count starts again. Never empty, which means
+ * that there is no mark.
+ */
+function nextMark(): string {
+  const known = [mark("localStorage"), acted].map(Number).filter((count) => Number.isSafeInteger(count) && count > 0);
+  return String(Math.max(0, ...known) + 1 + Math.floor(Math.random() * MARK_STEP));
+}
+
+function forget(): void {
+  try {
+    router.clearHistory();
+  } catch {
+    // No storage, so no key: only the pages fetched ahead are left to drop.
+    router.flushAll();
+  }
+}
+
+/** Somebody signed out, here or in another tab. Whatever a message holds, this is all it does. */
+function hear(): void {
+  told = true;
+  acted = mark("localStorage");
+  for (const id of underway) {
+    late.add(id);
+  }
+  forget();
+}
+
+/** Forget the key if this tab missed a message, or has been told and still shows an older page. */
+function check(): void {
+  if (mark("localStorage") !== acted) {
+    hear();
+  } else if (told) {
+    forget();
+  }
+}
+
+/** No page made before this tab was told is left on its screen. */
+function settle(): void {
+  told = false;
+  setMark("sessionStorage", acted);
+}
+
+/**
+ * A visit reports that its answer is shown, and `page` is what is on the screen. The library reports
+ * it also when another page took the screen while the answer's code was loading, so the two are
+ * compared (fifty-eighth review AY3).
+ */
+function shown(page: Page, visitId = ""): void {
+  check();
+  secret = isPrivate(page);
+  const applied = arrived?.props === page.props;
+  arrived = null;
+  if (!applied || !underway.has(visitId) || late.has(visitId)) {
+    return;
+  }
+  release();
+  if (!told || late.size > 0) {
+    return;
+  }
+  settle();
+  if (page.encryptHistory === true) {
+    // It may share its key with the page before it, saved again meanwhile; that key is forgotten
+    // now. The library saves a page again only when something in it changed.
+    router.remember(router.restore(HISTORY_MARK) !== true, HISTORY_MARK);
+  }
+}
+
+function tellOtherTabs(): void {
+  setMark("localStorage", nextMark());
+  // As it was stored, if it was.
+  acted = mark("localStorage");
+  try {
+    channel?.postMessage("forget");
+  } catch {
+    // Closed meanwhile: the mark is there.
+  }
+}
+
+/** Forget the history's key in this tab and in every other of this site and browser. */
+export function forgetHistoryEverywhere(): void {
+  hear();
+  tellOtherTabs();
+}
+
+/** When `page`, from the server, orders this tab to clear its history, the others are told. */
+function obey(page: Page | undefined): void {
+  if (page?.clearHistory === true) {
+    told = true;
+    forget();
+    tellOtherTabs();
+  }
+}
+
+/** `page`, loaded with its document, is about to be shown: no older page is on this screen. */
+export function pageArrives(page: Page | undefined): void {
+  check();
+  secret = page !== undefined && isPrivate(page);
+  const overtaken = told;
+  obey(page);
+  if (!overtaken) {
+    settle();
+  }
+}
+
+/** Ask the server for the page that is held back. What was typed there stays if it is shown again. */
+function ask(): void {
+  wait(ask);
+  if (undrawn) {
+    window.location.reload();
+  } else {
+    router.get(window.location.href, {}, { preserveState: true, preserveScroll: true, replace: true });
+  }
+}
+
+/** Whether the history says that `page`, loaded by Back or Forward, may be shown in this tab. */
+async function mayBeShown(page: Page): Promise<boolean> {
+  const state = window.history.state as { page?: unknown } | null;
+  // Not encrypted (over plain http nothing is), or not saved yet: it tells nothing.
+  if (!(state?.page instanceof ArrayBuffer)) {
+    return false;
+  }
+  try {
+    const kept = await router.decryptHistory();
+    check();
+    return !told && account(kept) === account(page);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `draw` the page this document came with, after `pageArrives`: at once, unless it is a private one
+ * loaded by Back or Forward, which a browser may take from its cache without asking.
+ */
+export async function drawArrived(page: Page | undefined, draw: () => void): Promise<void> {
+  const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  if (page !== undefined && isPrivate(page) && navigation?.type === "back_forward") {
+    undrawn = true;
+    hold();
+    if (!(await mayBeShown(page))) {
+      ask();
+      return;
+    }
+    undrawn = false;
+    release();
+  }
+  draw();
+}
+
+/** This document comes out of the back/forward cache, as it was left. */
+function thaw(event: PageTransitionEvent): void {
+  if (!isHeld()) {
+    return;
+  }
+  if (!canCompare()) {
+    // Nothing can tell: as if it had been told.
+    hear();
+  }
+  if (undrawn || told) {
+    // Asked here, whether or not the history is encrypted: the library would only for one that is.
+    event.stopImmediatePropagation();
+    ask();
+  } else {
+    release();
+  }
+}
+
+function openChannel(): void {
+  if (channel !== null) {
+    return;
+  }
+  try {
+    channel = new BroadcastChannel(HISTORY_MARK);
+    channel.onmessage = hear;
+  } catch {
+    // Missing, or refused as storage may be: this tab compares marks, if it can.
+  }
+}
+
+/**
+ * Keep this tab's key in step with the others'. Call before the client library starts: it reads
+ * the key as it does, and its own `popstate` and `pageshow` listeners must come after these.
+ */
+export function watchHistoryKey(): void {
+  acted = mark("sessionStorage");
+  check();
+  settle();
+  openChannel();
+  // A page with an open channel may be kept out of the back/forward cache, or thrown out by a message.
+  window.addEventListener("pagehide", () => {
+    // Before it freezes: when it is shown again, the browser may draw it before any script runs.
+    if (secret) {
+      hold();
+    }
+    channel?.close();
+    channel = null;
+  });
+  window.addEventListener("pageshow", (event) => {
+    openChannel();
+    check();
+    if (event.persisted) {
+      thaw(event);
+    }
+  });
+  document.addEventListener("visibilitychange", check);
+  window.addEventListener("popstate", check);
+  router.on("start", ({ detail: { visit } }) => {
+    // Told before it began, if only by the mark, its answer is made afterwards.
+    check();
+    underway.add(visit.id);
+    // Part of a page is put into the one on the screen, which stays an older one.
+    if (visit.only.length + visit.except.length > 0) {
+      late.add(visit.id);
+    }
+  });
+  router.on("finish", ({ detail: { visit } }) => {
+    underway.delete(visit.id);
+    late.delete(visit.id);
+  });
+  router.on("beforeUpdate", ({ detail: { page } }) => {
+    arrived = page;
+    obey(page);
+  });
+  router.on("navigate", ({ detail: { page, type } }) => {
+    secret = isPrivate(page);
+    // Back or Forward while a page is held: what the history could still show, told as this tab is,
+    // is a visitor's page, or one that was never encrypted.
+    if (type === "history" && isHeld()) {
+      if (secret) {
+        ask();
+      } else {
+        release();
+      }
+    }
+  });
+  // One of the two follows once the page is shown, and not when its code did not load.
+  router.on("success", ({ detail: { page, visitId } }) => {
+    shown(page, visitId);
+  });
+  router.on("error", ({ detail: { page, visitId } }) => {
+    if (page) {
+      shown(page, visitId);
+    }
+  });
+}

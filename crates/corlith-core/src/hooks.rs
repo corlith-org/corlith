@@ -20,15 +20,26 @@
 //! again (an entity service fires hooks), so a registered handler and the bus keep each
 //! other alive. The bus's owner breaks that cycle structurally: it calls
 //! [`HookBus::close`] when the application it belongs to is dropped, which drops every
-//! handler and refuses new registrations. A closed bus fails closed: [`try_filter`]
-//! returns an error (a veto), so nothing that needs a handler's approval goes through
-//! once its handlers are gone.
+//! handler and refuses new registrations. A closed bus fails closed for whatever needs a
+//! handler's answer: [`try_filter`], [`idle`], [`dispatch_checked`], [`filter_checked`] and
+//! [`registrations_matching`] return an error, so nothing that needs a handler's approval goes
+//! through, and no decision reads "no handler" as "nothing objects", once its handlers are
+//! gone. What only notifies ([`dispatch`], [`filter`]) reaches no one on a closed bus: its
+//! notification is lost (the entity service logs each one it loses). [`providers`] is for
+//! showing and testing what is registered, never for deciding.
 //!
 //! [`try_filter`]: HookBus::try_filter
+//! [`idle`]: HookBus::idle
+//! [`dispatch_checked`]: HookBus::dispatch_checked
+//! [`filter_checked`]: HookBus::filter_checked
+//! [`registrations_matching`]: HookBus::registrations_matching
+//! [`providers`]: HookBus::providers
+//! [`dispatch`]: HookBus::dispatch
+//! [`filter`]: HookBus::filter
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use async_trait::async_trait;
@@ -86,6 +97,7 @@ pub struct HookOutcome {
 pub struct HookBus {
     hooks: RwLock<HashMap<String, Vec<Registration>>>,
     closed: AtomicBool,
+    lost: AtomicU64,
 }
 
 /// What [`HookBus::try_filter`] reports on a closed bus.
@@ -152,6 +164,17 @@ impl HookBus {
         self.closed.load(Ordering::SeqCst)
     }
 
+    /// Count a notification of a change that this bus did not (or may not) deliver: whoever
+    /// notifies logs it and counts it here.
+    pub fn note_lost(&self) {
+        self.lost.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many notifications were counted as lost ([`note_lost`](Self::note_lost)).
+    pub fn lost(&self) -> u64 {
+        self.lost.load(Ordering::SeqCst)
+    }
+
     /// Number of registrations on every hook.
     pub fn len(&self) -> usize {
         self.hooks
@@ -208,17 +231,24 @@ impl HookBus {
     /// would run. Fails on a closed bus: there "nothing subscribed" means "the handlers are
     /// gone", and a security-relevant caller must not read that as "nothing objects".
     pub fn idle<'a>(&self, hooks: impl IntoIterator<Item = &'a str>) -> Result<bool> {
-        if self.is_closed() {
-            return Err(crate::Error::internal(BUS_CLOSED));
+        let mut idle = true;
+        for hook in hooks {
+            idle &= self.checked_snapshot(hook)?.is_empty();
         }
-        Ok(hooks.into_iter().all(|hook| self.snapshot(hook).is_empty()))
+        // Asked of no hook at all: a closed bus still answers no "nothing there".
+        self.open(idle)
     }
 
     /// Every `(hook, provider)` registration whose hook name `matches`, in no particular order
-    /// (for rules over families of hooks, such as every scope of an entity read hook).
-    pub fn registrations_matching(&self, matches: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    /// (for rules over families of hooks, such as every scope of an entity read hook). Fails on
+    /// a closed bus, read after the copy as [`idle`](Self::idle) reads it: an empty list there
+    /// is no "nobody is subscribed" (forty-seventh review AN1).
+    pub fn registrations_matching(
+        &self,
+        matches: impl Fn(&str) -> bool,
+    ) -> Result<Vec<(String, String)>> {
         let hooks = self.hooks.read().unwrap_or_else(PoisonError::into_inner);
-        hooks
+        let found = hooks
             .iter()
             .filter(|(hook, _)| matches(hook))
             .flat_map(|(hook, registrations)| {
@@ -226,10 +256,14 @@ impl HookBus {
                     .iter()
                     .map(|registration| (hook.clone(), registration.provider.clone()))
             })
-            .collect()
+            .collect();
+        drop(hooks);
+        self.open(found)
     }
 
-    /// Providers subscribed to `hook`, in execution order.
+    /// Providers subscribed to `hook`, in execution order: for showing and testing what is
+    /// registered. An empty answer decides nothing (a closed bus gives one too): whoever decides
+    /// asks [`idle`](Self::idle) or dispatches checked.
     pub fn providers(&self, hook: &str) -> Vec<String> {
         self.snapshot(hook)
             .into_iter()
@@ -239,8 +273,19 @@ impl HookBus {
 
     /// Thread `value` through every handler. A failing handler is logged and skipped,
     /// leaving the value as it was before that handler ran.
-    pub async fn filter(&self, hook: &str, mut value: Value) -> Value {
-        for registration in self.snapshot(hook) {
+    pub async fn filter(&self, hook: &str, value: Value) -> Value {
+        Self::thread(hook, self.snapshot(hook), value).await
+    }
+
+    /// [`filter`](Self::filter) for a caller whose answer is wrong without its handlers: a
+    /// failing handler is still skipped, but a closed bus is an error (forty-seventh review AN1).
+    pub async fn filter_checked(&self, hook: &str, value: Value) -> Result<Value> {
+        Ok(Self::thread(hook, self.checked_snapshot(hook)?, value).await)
+    }
+
+    /// Thread `value` through `registrations`, a failing one skipped.
+    async fn thread(hook: &str, registrations: Vec<Registration>, mut value: Value) -> Value {
+        for registration in registrations {
             match registration.handler.call(hook, value.clone()).await {
                 Ok(next) => value = next,
                 Err(error) => log_failure(hook, &registration.provider, &error),
@@ -252,19 +297,56 @@ impl HookBus {
     /// Like [`filter`](Self::filter) but the first failing handler aborts the chain. On a
     /// closed bus it fails (see the module docs).
     pub async fn try_filter(&self, hook: &str, mut value: Value) -> Result<Value> {
-        if self.is_closed() {
-            return Err(crate::Error::internal(BUS_CLOSED));
-        }
-        for registration in self.snapshot(hook) {
+        for registration in self.checked_snapshot(hook)? {
             value = registration.handler.call(hook, value).await?;
         }
         Ok(value)
     }
 
-    /// Notify every handler of an event. All handlers run even if some fail.
+    /// Notify every handler of an event. All handlers run even if some fail. On a closed bus
+    /// it reaches no one and answers no outcome: a caller that decides on the replies uses
+    /// [`dispatch_checked`](Self::dispatch_checked).
     pub async fn dispatch(&self, hook: &str, payload: &Value) -> Vec<HookOutcome> {
+        let registrations = self.snapshot(hook);
+        Self::run_all(hook, registrations, payload).await
+    }
+
+    /// [`dispatch`](Self::dispatch) for a caller that decides on the replies (an access
+    /// decision, field access, a file scan): it fails on a closed bus, checked **after** the
+    /// registrations were copied (forty-fourth review AK1). [`close`](Self::close) sets the flag
+    /// and drops the handlers under one write lock, so a copy taken after the close is empty and
+    /// sees the flag: "no reply" is never a closed bus read as "nothing objects", whenever the
+    /// bus closes — before the caller looked, or between two of its dispatches.
+    pub async fn dispatch_checked(&self, hook: &str, payload: &Value) -> Result<Vec<HookOutcome>> {
+        let registrations = self.checked_snapshot(hook)?;
+        Ok(Self::run_all(hook, registrations, payload).await)
+    }
+
+    /// The one way a caller that needs a handler's answer reads the registrations of `hook`
+    /// ([`try_filter`](Self::try_filter), [`idle`](Self::idle),
+    /// [`dispatch_checked`](Self::dispatch_checked), [`filter_checked`](Self::filter_checked)):
+    /// copied first, the flag read after, so a copy is never an empty list taken from a closed
+    /// bus (forty-fifth review AL9).
+    fn checked_snapshot(&self, hook: &str) -> Result<Vec<Registration>> {
+        self.open(self.snapshot(hook))
+    }
+
+    /// `copied` (read from the registrations before this is called), unless the bus is closed.
+    fn open<T>(&self, copied: T) -> Result<T> {
+        if self.is_closed() {
+            return Err(crate::Error::internal(BUS_CLOSED));
+        }
+        Ok(copied)
+    }
+
+    /// Call each of `registrations` with `payload`, logging failures.
+    async fn run_all(
+        hook: &str,
+        registrations: Vec<Registration>,
+        payload: &Value,
+    ) -> Vec<HookOutcome> {
         let mut outcomes = Vec::new();
-        for registration in self.snapshot(hook) {
+        for registration in registrations {
             let result = registration.handler.call(hook, payload.clone()).await;
             if let Err(error) = &result {
                 log_failure(hook, &registration.provider, error);
@@ -461,6 +543,84 @@ mod tests {
         assert_eq!(bus.filter("a", json!(1)).await, json!(1));
         drop(bus);
         assert!(weak.upgrade().is_none(), "nothing keeps the bus alive");
+    }
+
+    /// Forty-fourth review AK1 (exploit): a caller deciding on replies over several hooks saw
+    /// handlers, then the bus closed while the first one ran; the later hooks dispatched to no
+    /// one and "no reply" read as "nothing objects". `dispatch_checked` fails once the bus is
+    /// closed, checked after its copy of the registrations; the other direction: on an open bus
+    /// it answers what `dispatch` answers, a hook without handlers included.
+    #[tokio::test]
+    async fn a_checked_dispatch_fails_once_the_bus_closes_between_dispatches() {
+        let bus = Arc::new(HookBus::new());
+        let closing = Arc::downgrade(&bus);
+        bus.register(
+            "first",
+            "m",
+            0,
+            handler_fn(move |value: Value| {
+                let closing = closing.clone();
+                async move {
+                    if let Some(bus) = closing.upgrade() {
+                        bus.close();
+                    }
+                    Ok(value)
+                }
+            }),
+        );
+        bus.register("second", "m", 0, append("x"));
+        assert!(
+            bus.dispatch_checked("nothing", &json!(1))
+                .await
+                .expect("open")
+                .is_empty(),
+            "an open bus with no handler answers no outcome"
+        );
+        let first = bus.dispatch_checked("first", &json!("a")).await;
+        assert_eq!(first.expect("open when copied").len(), 1);
+        assert!(bus.is_closed(), "the first handler closed it");
+        assert!(matches!(
+            bus.dispatch_checked("second", &json!("a")).await,
+            Err(Error::Internal(m)) if m == BUS_CLOSED
+        ));
+        assert!(
+            bus.dispatch("second", &json!("a")).await.is_empty(),
+            "the unchecked dispatch reaches no one"
+        );
+        // Forty-fifth review AL9: the filter and the "anyone there?" question take the same
+        // copy-then-check path.
+        assert!(matches!(
+            bus.try_filter("second", json!("a")).await,
+            Err(Error::Internal(m)) if m == BUS_CLOSED
+        ));
+        assert!(bus.idle(["nothing", "second"]).is_err());
+        assert!(bus.idle([]).is_err(), "asked of no hook, still no answer");
+    }
+
+    /// Forty-seventh review AN1: every way to ask who is subscribed, or to have an answer
+    /// completed by handlers, fails on a closed bus; the other direction: open, each answers.
+    #[tokio::test]
+    async fn no_checked_reading_answers_on_a_closed_bus() {
+        let bus = HookBus::new();
+        bus.register("page.props", "m", 0, append("x"));
+        bus.register("page.props", "broken", 1, failing());
+        let matching = |name: &str| name.starts_with("page.");
+        assert_eq!(bus.registrations_matching(matching).expect("open").len(), 2);
+        assert_eq!(
+            bus.filter_checked("page.props", json!("a"))
+                .await
+                .expect("open, a failing handler skipped"),
+            json!("ax")
+        );
+        bus.close();
+        assert!(matches!(
+            bus.registrations_matching(matching),
+            Err(Error::Internal(m)) if m == BUS_CLOSED
+        ));
+        assert!(matches!(
+            bus.filter_checked("page.props", json!("a")).await,
+            Err(Error::Internal(m)) if m == BUS_CLOSED
+        ));
     }
 
     #[tokio::test]

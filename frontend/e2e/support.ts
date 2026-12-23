@@ -132,11 +132,21 @@ export const EDITOR_ROLE = "Editor";
 const ADMIN_ACCESS_TITLE = "Use the administration interface";
 
 /**
+ * Open an admin page and wait until it is drawn. `goto` ends when the scripts have loaded,
+ * which can be before the page is there, and `count()` and `isVisible()` do not wait: a spec
+ * that asks what the page already has must open it with this.
+ */
+export async function openDrawn(page: Page, path: string): Promise<void> {
+  await page.goto(path);
+  await expect(page.locator("#main").getByRole("heading", { level: 1 })).toBeVisible();
+}
+
+/**
  * Make sure the `Editor` role exists and may use the admin area, creating it on the Roles
  * page and granting the permission in the matrix (idempotent across runs).
  */
 export async function ensureEditorRole(page: Page): Promise<void> {
-  await page.goto("/admin/people/roles");
+  await openDrawn(page, "/admin/people/roles");
   if ((await page.getByRole("link", { name: EDITOR_ROLE, exact: true }).count()) === 0) {
     await page.getByRole("link", { name: "Add role" }).click();
     await page.getByLabel("Label").fill(EDITOR_ROLE);
@@ -155,7 +165,7 @@ export async function ensureEditorRole(page: Page): Promise<void> {
 
 /** Add each of `languages` (code, name, writing direction) the site lacks, on the languages page (idempotent). */
 export async function ensureLanguages(page: Page, languages: readonly (readonly [string, string, "ltr" | "rtl"])[]): Promise<void> {
-  await page.goto("/admin/languages");
+  await openDrawn(page, "/admin/languages");
   let added = false;
   for (const [code, name, direction] of languages) {
     if ((await page.getByRole("group", { name }).count()) > 0) {

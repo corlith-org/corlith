@@ -102,3 +102,12 @@ describe("the focus indicator holds by construction (fifteenth review F3, F16)",
     expect(ring).toMatch(/0 0 0 2px #fff,\s*0 0 0 4px #000/);
   });
 });
+
+describe("a page held back (fifty-eighth review AY1)", () => {
+  const rule = /html\[data-held\] body :not\(\.held-page, \.held-page \*\)\s*\{([^}]*)\}/.exec(protectLayers(css).join("\n"));
+
+  it("is hidden at once whatever a theme does, and never fades away", () => {
+    expect(rule?.[1]).toContain("visibility: hidden !important");
+    expect(rule?.[1]).toContain("transition: none !important");
+  });
+});

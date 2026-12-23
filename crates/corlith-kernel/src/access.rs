@@ -80,7 +80,7 @@ use corlith_core::{
 };
 use corlith_entity::{
     Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef, NewEntity, Page,
-    Restriction, RevisionMeta, Subtype, SubtypeStore,
+    Restriction, Subtype, SubtypeStore,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -750,7 +750,8 @@ impl EntityAccess {
     /// Whether a view decision on items of `entity_type` may run access hooks (any handler,
     /// in process or a plugin's, on the type's broad or per-type access hook; a per-subtype
     /// handler counts too), or `restrict_query` handlers other than the kernel's own (every
-    /// view decision asks them about its one item: seventeenth review H4). Unknown: yes.
+    /// view decision asks them about its one item: seventeenth review H4). Unknown — the bus is
+    /// closed, its handlers gone (forty-seventh review AN1) —: yes.
     pub fn access_hooked(&self, entity_type: &Identifier) -> bool {
         let scope = format!("entity.{entity_type}.");
         let event = format!(".{ACCESS_EVENT}");
@@ -764,14 +765,24 @@ impl EntityAccess {
                     || (name.starts_with(&scope)
                         && (name.ends_with(&event) || name.ends_with(&restrict_scoped)))
             })
-            .into_iter()
-            .any(|(name, provider)| {
-                let restricts = name == restrict.name() || name.ends_with(&restrict_scoped);
-                !restricts || provider != HOOK_PROVIDER
+            .map_or(true, |found| {
+                found.into_iter().any(|(name, provider)| {
+                    let restricts = name == restrict.name() || name.ends_with(&restrict_scoped);
+                    !restricts || provider != HOOK_PROVIDER
+                })
             })
     }
 
     /// The stage set of content type `subtype` of `entity_type`, if it has one.
+    /// The stage set of `entity_type` / `subtype`, if its items move through review stages.
+    pub(crate) async fn staged_type(
+        &self,
+        entity_type: &Identifier,
+        subtype: &Identifier,
+    ) -> Result<Option<crate::stages::StageSet>> {
+        self.staged(entity_type, subtype).await
+    }
+
     async fn staged(
         &self,
         entity_type: &Identifier,
@@ -876,7 +887,7 @@ impl EntityAccess {
         let item_consents = match &original {
             Some(original) => {
                 self.hooks_allow(Operation::Update, &Target::entity(original), None, class)
-                    .await
+                    .await?
             }
             None => true,
         };
@@ -884,7 +895,7 @@ impl EntityAccess {
             && grants.permitted(Operation::Delete, &target)
             && self
                 .hooks_allow(Operation::Delete, &target, original.as_ref(), class)
-                .await
+                .await?
         {
             return Ok(());
         }
@@ -1133,22 +1144,22 @@ impl EntityAccess {
     }
 
     /// The access hooks, deny wins: every handler of every scope runs; a reply with
-    /// `allowed: false` or a failure denies, and so does a closed bus (its handlers are
-    /// gone: "no handler" must not read as "nothing objects"). The payload names the
-    /// operation and the entity, never the visitor (the account and roles are not sent);
-    /// for a translation (or a new one) also its `original`, as stored.
+    /// `allowed: false` or a failure denies. A closed bus is no decision at all: its handlers
+    /// are gone, so the question fails with an error (forty-fourth review AK1, AK2) — whether the
+    /// bus was closed before it was asked or closes between two scopes — and background work
+    /// meeting it fails, to be tried again, instead of acting on an ordinary "no". The payload
+    /// names the operation and the entity, never the visitor (the account and roles are not
+    /// sent); for a translation (or a new one) also its `original`, as stored.
     async fn hooks_allow(
         &self,
         operation: Operation,
         target: &Target<'_>,
         original: Option<&Entity>,
         principal_class: &str,
-    ) -> bool {
+    ) -> Result<bool> {
         let names = access_hooks(target.entity_type, target.subtype);
-        match self.inner.hooks.idle(names.iter().map(String::as_str)) {
-            Ok(true) => return true,
-            Ok(false) => {}
-            Err(_) => return false,
+        if self.inner.hooks.idle(names.iter().map(String::as_str))? {
+            return Ok(true);
         }
         let payload = json!({
             "operation": operation,
@@ -1162,17 +1173,17 @@ impl EntityAccess {
             "allowed": true,
         });
         for name in &names {
-            for outcome in self.inner.hooks.dispatch(name, &payload).await {
+            for outcome in self.inner.hooks.dispatch_checked(name, &payload).await? {
                 match outcome.result {
                     Ok(reply) if reply.get("allowed") == Some(&Value::Bool(false)) => {
-                        return false;
+                        return Ok(false);
                     }
                     Ok(_) => {}
-                    Err(_) => return false,
+                    Err(_) => return Ok(false),
                 }
             }
         }
-        true
+        Ok(true)
     }
 
     /// Whether the principal's restricted query still returns `entity` (so every
@@ -1238,9 +1249,8 @@ impl EntityAccess {
         if operation == Operation::View && !self.restricted_visible(principal, translation).await? {
             return Ok(false);
         }
-        Ok(self
-            .hooks_allow(operation, &target, Some(&original), class)
-            .await)
+        self.hooks_allow(operation, &target, Some(&original), class)
+            .await
     }
 
     /// The decision on an item that is not a translation (or a new one); made once per
@@ -1277,9 +1287,8 @@ impl EntityAccess {
         {
             return Ok(false);
         }
-        Ok(self
-            .hooks_allow(operation, target, None, principal_class(principal))
-            .await)
+        self.hooks_allow(operation, target, None, principal_class(principal))
+            .await
     }
 
     /// The ids among `entities` (stored rows, all of `entity_type`) that the principal's
@@ -1369,7 +1378,7 @@ impl EntityAccess {
                     && restricted_originals.contains(&original.id)
                     && self
                         .hooks_allow(Operation::View, &target, None, class)
-                        .await
+                        .await?
                 {
                     viewable_originals.insert(original.id, *original);
                 }
@@ -1400,7 +1409,7 @@ impl EntityAccess {
                         && restricted.contains(&translation.id)
                         && self
                             .hooks_allow(Operation::View, &target, Some(original), class)
-                            .await
+                            .await?
                 };
                 if visible {
                     out.push(translation);
@@ -1571,6 +1580,21 @@ impl EntityAccess {
         edit: EntityEdit,
         request: Option<&crate::stages::items::MoveRequest>,
     ) -> Result<Entity> {
+        self.create_logged(principal, entity_type, subtype, edit, request, "Created")
+            .await
+    }
+
+    /// [`create_moving`](Self::create_moving) with `log` as its revision's log message (a tool
+    /// that sets the item's key says so there, where the revision's hash covers it).
+    pub(crate) async fn create_logged(
+        &self,
+        principal: &Principal,
+        entity_type: Identifier,
+        subtype: Identifier,
+        edit: EntityEdit,
+        request: Option<&crate::stages::items::MoveRequest>,
+        log: &str,
+    ) -> Result<Entity> {
         self.authorize(
             principal,
             Operation::Create,
@@ -1608,7 +1632,7 @@ impl EntityAccess {
                     &set,
                     NewEntity::new(entity_type, subtype, data),
                     request,
-                    "Created",
+                    log,
                 )
                 .await;
         }
@@ -1620,7 +1644,7 @@ impl EntityAccess {
             principal,
             self.inner.entities.create(
                 NewEntity::new(entity_type, subtype, data),
-                RevisionMeta::new(principal.user_id(), "Created"),
+                crate::revisions::meta(principal, log),
             ),
         )
         .await
@@ -1689,7 +1713,7 @@ impl EntityAccess {
             self.inner.entities.create(
                 NewEntity::new(original.entity_type.clone(), original.subtype.clone(), data)
                     .translating(original.id),
-                RevisionMeta::new(principal.user_id(), format!("Translated into {language}")),
+                crate::revisions::meta(principal, format!("Translated into {language}")),
             ),
         )
         .await
@@ -1727,14 +1751,13 @@ impl EntityAccess {
                 )
             },
             async {
-                Ok(self
-                    .hooks_allow(
-                        Operation::Create,
-                        &new,
-                        Some(original),
-                        principal_class(principal),
-                    )
-                    .await)
+                self.hooks_allow(
+                    Operation::Create,
+                    &new,
+                    Some(original),
+                    principal_class(principal),
+                )
+                .await
             },
         )
         .await?;
@@ -1803,9 +1826,8 @@ impl EntityAccess {
                 )
             },
             async {
-                Ok(self
-                    .hooks_allow(Operation::Update, &target, None, principal_class(principal))
-                    .await)
+                self.hooks_allow(Operation::Update, &target, None, principal_class(principal))
+                    .await
             },
         )
         .await
@@ -1877,7 +1899,7 @@ impl EntityAccess {
             .await
     }
 
-    async fn update_moving_logged(
+    pub(crate) async fn update_moving_logged(
         &self,
         principal: &Principal,
         id: Uuid,
@@ -1917,7 +1939,7 @@ impl EntityAccess {
             self.inner.entities.edit(
                 id,
                 expected_revision,
-                RevisionMeta::new(principal.user_id(), log),
+                crate::revisions::meta(principal, log),
                 move |data| {
                     merge_edit(data, edit, &hidden);
                     Ok(())
@@ -1952,13 +1974,53 @@ impl EntityAccess {
 
     /// Delete an entity the principal may delete (and, through the kernel's `before_delete`
     /// handler, every entity a `cascade` reference removes with it); returns it as it was.
+    ///
+    /// Each item it deletes is recorded in the audit log, with how many revisions went and the
+    /// newest one's hash (`content.delete`; written in the deletion's own transaction and carried
+    /// into the log after it: [`crate::revisions`]).
     pub async fn delete(&self, principal: &Principal, id: Uuid) -> Result<Entity> {
+        self.delete_against(principal, id, None).await
+    }
+
+    /// [`delete`](Self::delete) held, when given, to revision `expected` of the item (its latest
+    /// version's), compared inside the deletion's own transaction with the rows locked: a save
+    /// made since is a conflict (forty-fourth review AK9).
+    pub async fn delete_against(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        expected: Option<Uuid>,
+    ) -> Result<Entity> {
         let entity = self.load(principal, id, Operation::Delete).await?;
-        self.inner
-            .entities
-            .delete_with_context(id, query_context(principal, &entity.entity_type))
-            .await?;
+        let context = query_context(principal, &entity.entity_type);
+        let entities = &self.inner.entities;
+        crate::revisions::recording(&crate::governance::author_of(principal), async {
+            match expected {
+                Some(expected) => entities.delete_expecting(id, context, expected).await,
+                None => entities.delete_with_context(id, context).await,
+            }
+        })
+        .await?;
         Ok(entity)
+    }
+
+    /// [`delete`](Self::delete) held to the whole set the caller listed — what goes with the item
+    /// and what loses a reference to it, each at its revision —, compared inside the deletion's
+    /// own transaction with the rows locked (forty-seventh review AN4;
+    /// [`EntityService::delete_exactly`]): the new revision of each item it rewrote.
+    pub(crate) async fn delete_exactly(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        held: &corlith_entity::DeletionHold,
+    ) -> Result<std::collections::BTreeMap<Uuid, Uuid>> {
+        let entity = self.load(principal, id, Operation::Delete).await?;
+        let context = query_context(principal, &entity.entity_type);
+        crate::revisions::recording(
+            &crate::governance::author_of(principal),
+            self.inner.entities.delete_exactly(id, context, held),
+        )
+        .await
     }
 
     /// Restore an earlier revision of an entity the principal may edit. A field the principal
@@ -1971,9 +2033,28 @@ impl EntityAccess {
     /// values are saved as its latest version (a pending one while it is published), never
     /// published or unpublished by the revert ([`crate::stages::items`]).
     pub async fn revert(&self, principal: &Principal, id: Uuid, revision: Uuid) -> Result<Entity> {
+        self.revert_against(principal, id, revision, None, false)
+            .await
+    }
+
+    /// [`revert`](Self::revert) made, when given, against revision `expected` of the item (its
+    /// latest version for a staged one) — a change made since is a conflict — and, when
+    /// `keep_status`, keeping the published state the item has as the restore is written: what
+    /// a tool's plan read is what its commit restores over (forty-third review AJ8). The two are
+    /// separate decisions (forty-fourth review AK9).
+    pub async fn revert_against(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        revision: Uuid,
+        expected: Option<Uuid>,
+        keep_status: bool,
+    ) -> Result<Entity> {
         let stored = self.load(principal, id, Operation::Update).await?;
         if let Some(set) = self.staged_item(&stored).await? {
-            return self.stage_revert(principal, stored, &set, revision).await;
+            return self
+                .stage_revert(principal, stored, &set, revision, expected)
+                .await;
         }
         let restored = self.inner.entities.get_revision(revision).await?;
         // A version saved for review and never published (a pending version, replaced or
@@ -2024,8 +2105,12 @@ impl EntityAccess {
             self.inner.entities.revert_keeping(
                 id,
                 revision,
-                RevisionMeta::new(principal.user_id(), ""),
+                crate::revisions::meta(principal, ""),
                 &kept,
+                corlith_entity::Restore {
+                    expected,
+                    keep_status,
+                },
             ),
         )
         .await
@@ -2039,6 +2124,7 @@ impl EntityAccess {
         stored: Entity,
         set: &crate::stages::StageSet,
         revision: Uuid,
+        expected: Option<Uuid>,
     ) -> Result<Entity> {
         let restored = self.inner.entities.get_revision(revision).await?;
         if restored.entity_id != stored.id {
@@ -2094,7 +2180,7 @@ impl EntityAccess {
             published: latest.status,
             fields,
         };
-        let expected = stored.latest_revision_id();
+        let expected = expected.unwrap_or_else(|| stored.latest_revision_id());
         // A restore: a file the revision named that was purged since is restored naming
         // nothing (thirty-second review Y1).
         corlith_entity::restoring(self.stage_save(
@@ -2137,7 +2223,7 @@ impl EntityAccess {
             principal,
             self.inner
                 .entities
-                .update_many(planned, RevisionMeta::new(principal.user_id(), log)),
+                .update_many(planned, crate::revisions::meta(principal, log)),
         )
         .await
     }

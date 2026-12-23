@@ -60,13 +60,10 @@ async fn terms(ctx: &AppContext) -> cards::Consent {
 
 /// A session of `account` that confirmed it is the account a moment ago.
 fn stepped_up(account: &User) -> Actor {
-    Actor::unattended(account.id).from_origin(Origin {
-        ip: None,
-        session: Some("0123456789abcdef".to_owned()),
-        stepped_up: true,
-        bearer: corlith_kernel::governance::Bearer::Session,
-        token: None,
-    })
+    Actor::unattended(account.id).from_origin(
+        Origin::testing(corlith_kernel::governance::Bearer::Session, true)
+            .with_session("0123456789abcdef".to_owned()),
+    )
 }
 
 /// A raw writer of cards: the generic entity service refuses them (nineteenth review K3), so
@@ -830,13 +827,10 @@ async fn someone_elses_card_changes_under_the_takeover_rule_and_the_step_up(db: 
         );
     }
     // A session that has not confirmed it is its account changes nothing.
-    let session = Actor::unattended(manager.id).from_origin(Origin {
-        ip: None,
-        session: Some("0123456789abcdef".to_owned()),
-        stepped_up: false,
-        bearer: corlith_kernel::governance::Bearer::Session,
-        token: None,
-    });
+    let session = Actor::unattended(manager.id).from_origin(
+        Origin::testing(corlith_kernel::governance::Bearer::Session, false)
+            .with_session("0123456789abcdef".to_owned()),
+    );
     let refused = cards::save(ctx, &acting, &session, plain.id, None, change(), None).await;
     match &refused {
         Err(Error::Validation(errors)) => assert!(

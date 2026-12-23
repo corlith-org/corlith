@@ -60,6 +60,26 @@ describe("SiteShell", () => {
     expect(styles()).toEqual([]);
   });
 
+  it("leaves the account links out for a visitor when the site hides them", () => {
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, {
+      site: { name: "Test Site", account_links: false },
+      auth: ANONYMOUS,
+      layout: LAYOUT,
+    });
+    expect(screen.queryByRole("link", { name: "Log in" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Account" })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href="/login"]')).toBeNull();
+  });
+
+  it("keeps a signed-in person's account links whatever the site shows visitors", () => {
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, {
+      site: { name: "Test Site", account_links: false },
+      layout: LAYOUT,
+    });
+    const account = within(screen.getByRole("navigation", { name: "Account" }));
+    expect(account.getByRole("button", { name: "Log out" })).toBeInTheDocument();
+  });
+
   it("applies a theme: its classes, arrangement, stylesheets and logo", () => {
     renderWithPage(<SiteShell kind="item">Body</SiteShell>, {
       layout: LAYOUT,

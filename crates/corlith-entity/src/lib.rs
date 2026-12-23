@@ -10,6 +10,7 @@
 //!
 //! No HTTP, authentication or access control lives here; the kernel layers them on top.
 
+pub mod chain;
 mod config;
 pub mod config_translation;
 mod entity;
@@ -26,6 +27,7 @@ mod storage;
 mod subtype;
 pub mod watch;
 
+pub use crate::chain::Attribution;
 pub use crate::config::{
     ConfigSchema, ConfigStore, ImportEvents, ImportSummary, REDACTED, SubtypeRename,
     validate_config_name,
@@ -52,10 +54,15 @@ pub use crate::references::{
     EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,
 };
 pub use crate::schema::{SCHEMA, TRANSLATION_SLOT};
+#[cfg(any(test, feature = "testing"))]
+pub use crate::service::with_next_revision_id;
 pub use crate::service::{
-    EntityService, HOOK_BEFORE_SAVE, HOOK_DELETED, HOOK_PENDING_SAVED, HOOK_SAVED,
-    MAX_PENDING_WALK, MAX_TITLE_CHARS, pending_base_moved, restoring,
+    DeletionEffects, DeletionHold, EntityService, HOOK_BEFORE_SAVE, HOOK_DELETED,
+    HOOK_PENDING_SAVED, HOOK_SAVED, HeldVersions, MAX_PENDING_WALK, MAX_TITLE_CHARS, Restore,
+    pending_base_moved, restoring, value_problems,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use crate::storage::locking_statements;
 pub use crate::storage::{
     BeforeCommit, DbEntityStorage, Deleting, EntityStorage, EntityTransaction, Written, entity_in,
     revision_in, subtype_in,

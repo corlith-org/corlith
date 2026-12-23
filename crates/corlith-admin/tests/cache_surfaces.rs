@@ -939,13 +939,10 @@ impl Env {
             .purge(
                 ctx,
                 &root,
-                &Actor::principal(&root).from_origin(governance::Origin {
-                    ip: None,
-                    session: Some("0123456789abcdef".to_owned()),
-                    stepped_up: true,
-                    bearer: governance::Bearer::Session,
-                    token: None,
-                }),
+                &Actor::principal(&root).from_origin(
+                    governance::Origin::testing(governance::Bearer::Session, true)
+                        .with_session("0123456789abcdef".to_owned()),
+                ),
                 Uuid::parse_str(&logo).expect("an id"),
             )
             .await
@@ -1111,6 +1108,7 @@ async fn site_name(ctx: &AppContext, name: String) {
     ctx.save_site(SiteConfig {
         name,
         front_page_subtype: String::new(),
+        visitor_account_links: true,
     })
     .await
     .expect("saved");
@@ -1783,14 +1781,16 @@ async fn a_listing_relative_to_now_drops_an_item_as_it_ages(db: Db) {
     for (what, age) in [("page", page_age), ("feed", feed_age)] {
         assert!(age.is_some_and(|age| age <= 59), "{what}: max-age {age:?}");
     }
-    // Rendered without the cache (a signed-in visitor), bounded the same way.
+    // Rendered without the cache (a signed-in visitor): nothing may keep it at all (fifty-eighth
+    // review AY1).
     let mut root = login(&env.one, "root").await;
     let signed_in = root.inertia_get("/recent").await;
     assert_eq!(signed_in.status, StatusCode::OK);
-    assert!(
-        max_age(&signed_in).is_some_and(|age| age <= 59),
-        "a page rendered without the cache: {:?}",
-        signed_in.headers.get(axum::http::header::CACHE_CONTROL)
+    assert_eq!(max_age(&signed_in), None);
+    assert_eq!(
+        signed_in.header("cache-control"),
+        Some("private, no-store"),
+        "a page rendered without the cache"
     );
     // Read again: each is served from its cache entry.
     let (again, observed) = corlith_cache::observe::observe(read()).await;

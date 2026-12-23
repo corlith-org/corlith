@@ -93,7 +93,7 @@ Passwords must be at least 12 characters long.
 
 | Database | `database.url` | Notes |
 |---|---|---|
-| SQLite | `sqlite://storage/corlith.db` (the default) | No server. The file is created if missing. Uses a write-ahead log, and writers take turns. Good for one container and small sites. It has no database roles, so `corlith db harden` does not apply. |
+| SQLite | `sqlite://storage/corlith.db` (the default) | No server. The file is created if missing; its directory is not. Uses a write-ahead log, and writers take turns. Good for one container and small sites. It has no database roles, so `corlith db harden` does not apply. |
 | Postgres | `postgres://user:password@host:5432/dbname` (`postgresql://` also works) | Version 15 or later. The recommendation for larger sites. |
 | MySQL | `mysql://user:password@host:3306/dbname` | Version 8.4 or later. |
 | MariaDB | `mariadb://user:password@host:3306/dbname` | Version 10.11 or later. `mysql://` also reaches MariaDB; the server's version string tells the two apart. |
@@ -283,7 +283,7 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 | `tag_retention_secs` | `CORLITH_CACHE__TAG_RETENTION_SECS` | `604800` (7 days) | Pruning compacts tag versions older than this. |
 | `pages` | `CORLITH_CACHE__PAGES` | `true` | Cache public pages for visitors who are not signed in. |
 | `page_ttl_secs` | `CORLITH_CACHE__PAGE_TTL_SECS` | `300` | The longest a cached public page is reused. |
-| `page_http_max_age_secs` | `CORLITH_CACHE__PAGE_HTTP_MAX_AGE_SECS` | `0` | The longest `max-age` browsers may keep a page. `0` sends `no-store`. Must not exceed `page_ttl_secs`. |
+| `page_http_max_age_secs` | `CORLITH_CACHE__PAGE_HTTP_MAX_AGE_SECS` | `0` | The longest `max-age` browsers may keep a page shown to a visitor who is not signed in. `0` sends `no-store`, which pages shown to a signed-in account always get. Must not exceed `page_ttl_secs`. |
 | `page_evict_interval_secs` | `CORLITH_CACHE__PAGE_EVICT_INTERVAL_SECS` | `10` | At most this often, pages that can no longer be found are deleted. `0` deletes whenever something changed. |
 
 `memory_max_entries`, `memory_max_bytes`, `memory_max_entry_bytes`, `flight_timeout_ms`, `tag_retention_secs` and `page_ttl_secs` must be above zero.
@@ -291,7 +291,7 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 ### `[ssr]`
 
 Server-side rendering of public pages through a separate render service. It is optional. When
-it is down, pages render in the browser. Build the service with
+it is down, pages render in the browser, as they always do for a signed-in account. Build the service with
 `docker build --target ssr -t corlith-ssr .`. It listens on port 13714 and is unauthenticated,
 so never publish its port.
 
@@ -340,7 +340,7 @@ format (or the setting) and start again. No looser format is used instead.
 |---|---|---|---|
 | `assets.build_dir` | `CORLITH_ASSETS__BUILD_DIR` | `public/build` | Where the compiled frontend lives. The image sets `/app/public/build`. |
 | `assets.dev_server_url` | `CORLITH_ASSETS__DEV_SERVER_URL` | unset | Serve assets from a Vite development server. Refused in production. |
-| `storage.files_dir` | `CORLITH_STORAGE__FILES_DIR` | `storage/files` | Directory of uploaded files (the media library's local storage). Keep it outside `assets.build_dir`: the start is refused if it is inside it, because everything there is served without checks. The image sets `/app/storage/files`. |
+| `storage.files_dir` | `CORLITH_STORAGE__FILES_DIR` | `storage/files` | Directory of uploaded files (the media library's local storage). Keep it outside `assets.build_dir`: the start is refused if it is inside it, because everything there is served without checks. The image sets `/app/storage/files`. The user the server runs as must own it and everything in it (on Unix the server sets the directories it writes to to mode `0750`, which only their owner may do): after restoring it as another user, change the owner. |
 
 ### `[media]`
 
@@ -500,6 +500,93 @@ names the index in use.
 - Searches are limited to 30 a minute per client address and 60 per signed-in account, per
   process; behind a reverse proxy, configure `http.trusted_proxies` so the client address is
   the visitor's.
+
+### Cookies
+
+*Written, awaiting independent verification.* Corlith sets two cookies, both for its own forms
+and sign-in, none for statistics or advertising:
+
+| Cookie | What it holds | How long |
+|---|---|---|
+| `corlith_session` | The id of a session stored in the site's database. Scripts cannot read it. | Two hours, renewed by each page viewed. Closing the browser does not end it. |
+| `XSRF-TOKEN` | A random value of that session, sent back with every form so that no other site can submit one in the visitor's name. Scripts can read it. | The same: it is set, renewed and removed with the session. |
+
+The browser sends both to your site's host name only (on any port, so also to another service on
+the same name), and over https only when `app.base_url` is an https address. They are
+`SameSite=Lax`: sent when a visitor follows a link to your site from another one, and not with
+what a page of another site loads from yours or posts to it. Pages on other host names of the
+same domain (`shop.example.org` beside `www.example.org`) do not count as another site for this.
+
+**Who gets none.** Someone who reads the site without signing in gets neither, and no session is
+stored for them: not from the home page, an item, a term, a listing, a card, the search page, a
+plugin's page without a form that is sent, a feed, a file, an error page or the web API.
+
+**When they are set.** Both together, when one of these happens:
+
+- a page with a form that is sent to the site opens: sign-in and its second step, sign-up,
+  confirming an address, password reset, a plugin's page with such a form, or any page of a
+  module of your own that does not say it has none;
+- a page that needs an account sends the visitor to the sign-in page (the session remembers the
+  page to return to);
+- a request that would change something arrives without a valid `XSRF-TOKEN` value and is
+  refused, whoever sent it (a form left open too long, a script, a crawler). Not when the browser
+  says it comes from another site's page: that is refused without a cookie, so it cannot sign the
+  visitor out. Current browsers say so; a request that says nothing about where it comes from
+  counts as the site's own;
+- the site keeps something for the visitor's next page: a message, form errors, what was typed.
+
+**While they exist.** Every page viewed renews both for two hours, signed in or not, unless it is
+answered with a server error. Files, feeds and other answers that are not pages do not, unless
+they change what the session holds or the browser has lost its `XSRF-TOKEN`. Signing in and
+signing out replace both with new values, and a sign-in that waits for its second step has a new
+session id too. The old session is deleted on the server at that moment and cannot come back. If
+the server cannot delete it, signing out shows an error and the visitor is still signed in. If it
+fails after that, there is an error too, but the visitor is signed out. Someone who signs in and
+signs out in two tabs at the same moment is signed out, or shown an error and may still be
+signed in.
+
+When an account is blocked, every browser signed in to it is signed out in the same way by its
+next request that looks up the account (any page does). When its password changes, so is every
+browser signed in with the old one. When someone changes the two-step sign-in of their own
+account, their other browsers are signed out, and the one they used gets a new session id. After
+signing out a browser still holds both cookies, for a new session with nobody in it, until two
+hours after they were last renewed. A public page that finds its visitor's sign-in ended (a
+blocked account, a changed password) removes both instead.
+
+**When they are removed.** By the browser, two hours after they were last renewed. Earlier, by the
+site's next answer that reads the session, when that no longer exists on the server (the web API
+does not read it for a request made with an API token), or, for an `XSRF-TOKEN` that is left
+alone, by the site's next answer.
+
+**What the server stores beside them.** One row for each session: a digest of its id (not the id
+itself), when it ends, and the random value. As needed also: the account signed in and a number
+that tells whether that account's sessions have been ended since, where a sign-in stands, when
+the person last confirmed their password, an authenticator being set up, a theme being previewed,
+the page to return to, a note to clear the browser's history, and, until the next page shows
+them, messages, form errors and typed input. Typed input can be personal, such as an e-mail
+address. Fields named like a password or another secret are left out; a secret typed into any
+other field is not recognised. The row holds no IP address. It ends two hours after it was last
+renewed, as its cookie does, or when the person signs out; if the browser forgets the cookie
+earlier, the row stays until then. Rows past their end are not used, and are deleted within the
+hour after, as long as [background workers](#background-workers) run. Apart from sessions, the
+site stores IP addresses in two places: with recent sign-in, sign-up and password-reset attempts,
+to limit them (they are deleted once they no longer count), and in the audit log, with a digest
+of the session id, for each change made through a session. The audit log is kept. The Events page
+names only the network (not the address) a throttled sign-in came from.
+
+**What else the browser stores.** Not cookies, and never sent to the server: a number in the site's
+local storage, which goes up by a random step whenever someone signs in or out in that browser, or a
+page finds that the session was ended (a blocked account, a changed password), and a copy of it in
+the session storage of each tab that shows the site afterwards. By comparing them, a tab notices
+that it must forget the key of its encrypted history, which is kept in its session storage too. The
+number names no person, session or time, but it only grows, so it shows roughly how often somebody
+signed in or out in that browser, and after some use few browsers hold the same one. It stays until
+the site's data is cleared. A browser in which nobody ever signed in gets
+neither. Where the browser refuses storage nothing is kept, and only the tabs that are running then
+are told of a sign-out. A private window or another browser profile has a storage of its own.
+
+Only the site's own code is described here: look at what a reverse proxy and its logs, plugins,
+or content embedded from elsewhere add.
 
 ### Operational events
 
@@ -744,14 +831,76 @@ anything in it. The audit chain and the append-only checks still help you detect
 removed from the middle, or added outside the chain, and it prints the head. Note the head
 somewhere outside the database, so you can later detect a rewrite of the whole log.
 
+Content saves are recorded as revisions, not in the audit log. Each revision records who made
+it (the kind of actor, the API token's id, the front, the tool) and the database's time, and
+each item's revisions form a hash chain of their own, in the order of each revision's place in
+it (never a server's clock). `corlith audit verify --content` checks every item's chain as well
+and lists each break by item and revision. The chain is not keyed: someone who can write the
+database can rewrite a history and recompute its hashes, or cut its newest revisions. What
+catches that is the audit log, which the check compares each chain with:
+
+- deleting an item, and the trim of an account card's old revisions, record the item, how many
+  revisions went and the newest one's hash (`content.delete`, `content.revisions.trim`), for
+  every deletion whoever makes it;
+- publishing or unpublishing an item other than by a stage move records the revision and its
+  hash (`content.publish`, `content.unpublish`), whoever saves it;
+- every day, and at the first start of a release that does it, every item's newest revision and
+  its hash are recorded (`content.heads`, with the rows in `content_heads`); the first such record
+  is the baseline of revisions written before the chain existed.
+
+These records are written in the change's own transaction (the table `content_records`) and
+carried into the audit log within a minute by the server, so a client that goes away or a crash
+after the change loses none; the check counts one still waiting as recorded while it is young,
+and fails when one has waited longer than ten minutes (`corlith db check-paths` lists it too). A
+waiting record of an action this release does not know (written by a newer release, during a
+rolling upgrade or after a rollback) is left waiting for a release that knows it: it holds up
+nothing, and once it has waited ten minutes the check fails on it until that release carries it.
+When no such release will come (a rollback you keep, or a row written into the database by hand),
+carry it yourself: `corlith audit carry-unknown <ROW>` (the row's id is listed by
+`corlith db check-paths`) shows what the record says; with `--yes` it is recorded as a
+`content.record_invalid` record made by you, with what it said, marked unverified, and removed;
+the check then no longer fails on it. A record younger than ten minutes is refused (a newer
+release running beside this one may still carry it), and so is one too long to be carried whole,
+unless you add `--cut`: what is cut is lost, so copy the row first if you need it.
+A waiting record whose author cannot be read is carried as a `content.record_invalid` record that
+keeps what the row said (its summary and author, bounded and marked as unverified) rather than
+holding up the others. Every heads record is checked, not only the latest, and a trim excuses
+only the card revisions it lists.
+
+**What someone who can write the database can still forge.** Waiting records are not signed: the
+server carries a well-formed row of `content_records` into the audit log within a minute, naming
+whoever the row says made the change, and from then on it is part of the log. Through that table
+such a person can (a) record a deletion of any item that never happened, so the item's later
+disappearance is excused and an account is named for it; (b) give that deletion record a hash of
+their choosing, from which a present item's history may then start, so the front of its history
+can be cut wherever no heads record and no publication names the revisions cut; (c) record a trim
+of an account card listing any of its revisions, which excuses every anchor of the card naming
+them. The audit chain itself has no key either, so the same person could append to it directly:
+this is no new power, but the content check is no defence against someone with write access to
+the database — only the audit head you note outside the database is. **What the check cannot see:** revisions saved after the last
+record that names their item — its last publication or unpublication, or the last daily heads
+record — can be rewritten with recomputed hashes, or removed from the end of the history, without
+a break until a record names them; the next daily heads record then records the head as it finds
+it. A revision any record has named stays checked for good. Keep the audit head you noted outside
+the database: a rewrite of the audit log itself is seen only against it.
+
 Verify the chain with the release that wrote it, or a newer one. Each record names the form its
 hash was computed in. A release that meets a form it does not know fails at that record: the
 record was changed, or a newer release wrote it, and it cannot vouch for it. It still checks the
-records after it, and it names a newer release as the likely writer only when those records are
-the last of the chain and the database has applied a migration it does not know. A release from
-before the form was recorded reports such a record as changed. After rolling back, a failure at
-the first record a newer release wrote is that, not tampering — but whoever can write the table
-can also set a record's form, so do not take the form's word for it.
+records after it. It lists any migrations the database's ledger names that it does not know, but
+it does not conclude anything from them: whoever can rewrite records can add ledger rows too. To
+tell an upgrade from tampering, compare the last verified head it prints with the head you noted
+outside the database, and check which releases you deployed. A release from before the form was
+recorded reports such a record as changed. Forms never go back: after a record in the newest
+form, a record in an older one is a failure (an older release appended it after a newer one — a
+rollback, or an instance left behind — or someone rewrote it).
+
+Such a break is permanent. Every later `corlith audit verify` fails at that record, the admin's
+**Audit log** page shows the chain broken, and verification stops there: records written after
+it are not checked by this release again. There is no way yet to note that a break was examined
+and accepted (an "acknowledged break" record is an open item in
+[docs/ROADMAP.md](../ROADMAP.md)), so after one honest rollback the check can no longer tell you
+anything new. Avoid it: see [Upgrade](#upgrade).
 
 ## Two-step sign-in
 
@@ -826,7 +975,8 @@ That is a good record of your structure, but it does not contain content, accoun
 There is no upgrade tool yet. To upgrade:
 
 1. Back up as described above.
-2. Build or fetch the new image and replace the running container.
+2. Stop every server and worker on the older version (see the notes for why), and build or fetch
+   the new image.
 3. Start it. `corlith serve` applies pending database migrations and installs new modules
    before it listens. `corlith migrate` does the same without starting the server, and prints
    what it applied. Most other commands also migrate when they start.
@@ -835,6 +985,14 @@ There is no upgrade tool yet. To upgrade:
 Notes:
 
 - Released migrations are never changed, so you can upgrade forward. There is no downgrade.
+- **Never let two releases write to one database at once, and do not roll back past a release
+  that changed the audit log's hash form** (the third form, written by every release from the
+  one that recorded token and front in the chain on). An older release appending to the log
+  after a newer one breaks the audit chain at its first record, and that break stays: every
+  later `corlith audit verify` fails there and checks nothing after it (see
+  [Harden the database role](#harden-the-database-role)). Stop every server and worker on the
+  old release before the new one starts, and after a rollback expect the audit check to fail
+  for good from that point.
 - Before a release exists, the project may change a migration. The roadmap notes that a database
   created before the `pending` account status was folded into the first auth migration must be
   recreated. Do not keep data you cannot lose on a pre-release build.
@@ -843,9 +1001,12 @@ Notes:
 - **Stop every server and worker on the older version before starting the new one** — do not
   roll a release out while older servers keep running. Which stored files are in use is
   recorded by each save; a newer release may record more than an older one, and a server on
-  the older release saves without recording it. A release from before file uses were recorded
-  at all also deletes files that only text, configuration or other places name, and nothing
-  stored can stop a server of it that is already running. After the upgrade,
+  the older release saves without recording it. Until the new release has recorded the site,
+  an older server also still deletes files that only the new release would find in use. If one
+  did run beside the new release, stop it and run `corlith db record-file-uses` at once: it reads
+  everything stored again, but does not bring back a file already deleted. A release from before
+  file uses were recorded at all also deletes files that only text, configuration or other places
+  name, and nothing stored can stop a server of it that is already running. After the upgrade,
   `corlith db check-file-uses` says whether the record is this release's (the first
   collection run, or `corlith db record-file-uses`, makes it so); a server on older code than
   the record collects nothing. After rolling back to an older release (every server and worker
@@ -854,6 +1015,19 @@ Notes:
   collected, so do it only once no newer server runs. The same check lists places whose files
   could not be read (nothing is collected until they can) and stored copies of deleted files
   storage keeps refusing to remove.
+- **After an upgrade that raises the record's version, the first collection run reads everything
+  stored once.** The job has the time limit of every job (`jobs.timeout_secs`, five minutes) and
+  starts over if it runs out, so on a large site run `corlith db record-file-uses` yourself: the
+  command has no limit. A development build from before version 4 that marked its site 3 is
+  covered as well: its items are read again.
+- **After a change of a text format** (its rules, not its label) the next collection run first
+  reads every item with formatted text again, because the format decides which addresses a text
+  shows. Nothing is collected until that is done. The dashboard and `/healthz` show a warning
+  meanwhile, and `corlith db check-file-uses` says so. A reading that takes longer than the job may
+  goes on at the next hourly run; `corlith db record-file-uses` does it at once. An address that
+  only the format puts together (say, one with a stray `</b>` in the middle) keeps its file only
+  while the format shows it: its file is collected after the grace period (`media.gc_grace_secs`),
+  and does not come back when the format is widened later.
 - **Before rolling back to an earlier release, or running one beside this one,** wait until
   `corlith db check-file-uses` prints `outstanding: 0 hold(s) of writes, 0 removal(s) not
   settled, 0 upload(s) not stored`. Stop new uploads first (for example, stop every server but

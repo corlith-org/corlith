@@ -481,6 +481,7 @@ async fn n5_configuration_administrators_reach_only_their_namespace(db: Db) {
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "Mine".into(),
         front_page_subtype: String::new(),
+        visitor_account_links: true,
     })
     .await
     .expect("site");

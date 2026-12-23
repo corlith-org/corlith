@@ -39,6 +39,11 @@ fn article(title: &str) -> NewEntity {
 // ---------------------------------------------------------------------------------------
 // V5
 
+/// How long work that must not wait for the gate may take while the gate is held. Work that does
+/// wait for it never ends, since the gate is released only afterwards: so this decides nothing
+/// about what is found, and leaves a busy machine time.
+const WHILE_GATED: Duration = Duration::from_secs(10);
+
 /// V5 exploit: while the authority gate is held (as it is during plugin compilation, password
 /// hashing and every other change), an entity save in another task must complete. Today every
 /// entity commit updates the gate's own lock row and waits for it. SQLite has one writer at
@@ -50,7 +55,13 @@ async fn v5_an_entity_save_does_not_wait_for_the_authority_gate(db: Db) {
     let app = app(db).await;
     let ctx = app.context().clone();
     let lock = ctx.governance.lock().await.expect("the gate");
-    let saving = tokio::time::timeout(Duration::from_millis(200), {
+    // On SQLite the save waits, and is not asserted on.
+    let limit = if sqlite {
+        Duration::from_millis(200)
+    } else {
+        WHILE_GATED
+    };
+    let saving = tokio::time::timeout(limit, {
         let ctx = ctx.clone();
         async move {
             ctx.entities
@@ -65,7 +76,7 @@ async fn v5_an_entity_save_does_not_wait_for_the_authority_gate(db: Db) {
         return;
     }
     let saved = saving
-        .expect("V5: an entity save waited more than 200 ms for the authority gate")
+        .expect("V5: an entity save waited for the authority gate")
         .expect("saved");
     assert_eq!(saved.entity_type, name("content"));
 }
@@ -90,7 +101,7 @@ async fn v5_a_bogus_token_never_takes_the_gate(db: Db) {
     let app = app(db).await;
     let ctx = app.context().clone();
     let lock = ctx.governance.lock().await.expect("the gate");
-    let refused = tokio::time::timeout(Duration::from_millis(500), {
+    let refused = tokio::time::timeout(WHILE_GATED, {
         let ctx = ctx.clone();
         async move {
             let reset =

@@ -726,9 +726,14 @@ pub(crate) const MAX_ID_LEN: usize = 80;
 /// `[a-z0-9-]` text from `text`: ASCII letters lower-cased, every other run of
 /// characters a single `-`, at most `max` characters, no leading or trailing `-`.
 pub(crate) fn slug(text: &str, max: usize) -> String {
+    slug_of(text.chars(), max)
+}
+
+/// [`slug`] of a text given character by character; reads no more of it than it needs.
+pub(crate) fn slug_of(text: impl Iterator<Item = char>, max: usize) -> String {
     let mut out = String::new();
     let mut dash = false;
-    for c in text.chars() {
+    for c in text {
         if c.is_ascii_alphanumeric() {
             if dash && !out.is_empty() {
                 out.push('-');

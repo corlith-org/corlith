@@ -164,7 +164,10 @@ pub fn capability_permissions(
 }
 
 /// Check the re-entered password of a signed-in user (the operator and the installer need
-/// none; anyone else is refused by the authority check that follows).
+/// none; anyone else is refused by the authority check that follows). The account's step-up
+/// budget — and, after it, its second-step budget — is spent only for an actor that stands for
+/// the whole account (thirty-ninth review AF7): an actor narrowed to a token's scope is refused
+/// before any password is checked, so it cannot use up its owner's tries.
 pub(super) async fn step_up(
     ctx: &AppContext,
     actor: &Actor,
@@ -174,12 +177,15 @@ pub(super) async fn step_up(
     let Some(user) = actor.user_id() else {
         return Ok(actor.clone());
     };
+    if !actor.is_unnarrowed_self(user) {
+        return Err(Error::access_denied(said(no_authority())));
+    }
     let password = password.filter(|password| !password.is_empty());
     let Some(password) = password else {
         return Err(Error::invalid(PASSWORD_FIELD, password_required()));
     };
     match step_up::confirm_password(ctx, user, password).await? {
-        StepUp::Confirmed(proof) => Ok(actor.clone().with_password(proof)),
+        StepUp::Confirmed(proof) => actor.clone().with_password(proof),
         StepUp::WrongPassword => Err(Error::invalid(PASSWORD_FIELD, wrong_password())),
         StepUp::Throttled(retry_after) => Err(Error::invalid(
             PASSWORD_FIELD,

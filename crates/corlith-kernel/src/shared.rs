@@ -114,6 +114,16 @@ impl SharedProps for KernelSharedProps {
     fn owned_keys(&self) -> &'static [&'static str] {
         &OWNED_KEYS
     }
+
+    /// Decided by who is asked, not by what the page lists: every page says in `auth` and `menu`
+    /// who is signed in, an error page and an empty front page too, and a partial answer leaves
+    /// out what it does not renew (fifty-second review AS3, fifty-fifth review AV2, AV3). The
+    /// principal is the one the shared props were built for (cached with the request): no query.
+    async fn signed_in(&self, parts: &Parts) -> Result<bool> {
+        Ok(principal::resolve(&self.ctx, parts)
+            .await?
+            .is_authenticated())
+    }
 }
 
 impl KernelSharedProps {
@@ -122,19 +132,26 @@ impl KernelSharedProps {
         let principal = principal::resolve(&self.ctx, parts).await?;
         let site = self.ctx.site_shown().await?;
         let mut core = Map::new();
-        core.insert("site".to_owned(), json!({ "name": site.name }));
+        let mut shown = json!({ "name": site.name });
+        // Said only when the site hides them; the page then draws no account link for a
+        // visitor. Shared props are built for every response, never cached with a page.
+        if !site.visitor_account_links {
+            shown["account_links"] = Value::Bool(false);
+        }
+        core.insert("site".to_owned(), shown);
         core.insert("menu".to_owned(), json!(self.ctx.menu.tree(&principal)));
         core.insert(
             "language".to_owned(),
             language_prop(&self.ctx, parts).await?,
         );
         // Handlers only add props: they are not shown who the visitor is (`auth` is added
-        // after them, like every core key).
+        // after them, like every core key). A closed bus has lost them: an error, never a page
+        // without what they add (forty-seventh review AN1).
         let filtered = self
             .ctx
             .hooks
-            .filter(HOOK_PAGE_PROPS, Value::Object(core.clone()))
-            .await;
+            .filter_checked(HOOK_PAGE_PROPS, Value::Object(core.clone()))
+            .await?;
         core.insert("auth".to_owned(), auth_prop(&principal));
         let mut props = match filtered {
             Value::Object(props) => props,

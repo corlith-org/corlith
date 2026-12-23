@@ -183,6 +183,15 @@ impl Worker {
         &self.id
     }
 
+    /// Stop at once, without waiting: claim nothing more, and stop every running handler now,
+    /// handing its job back (pending again, the attempt not counted) — what an application
+    /// that is going away does with the work it was running (forty-fourth review AK2: a handler
+    /// does not outlive its application's hooks). Not async: callable from `Drop`.
+    pub fn cancel(&self) {
+        let _ = self.stop.send(true);
+        let _ = self.release.send(true);
+    }
+
     /// Stop claiming, let running jobs finish for up to the configured grace period, then
     /// hand back the rest (pending again, attempt not counted) and return.
     pub async fn shutdown(mut self) -> ShutdownReport {

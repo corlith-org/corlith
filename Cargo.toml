@@ -60,6 +60,8 @@ ed25519-dalek = { version = "3", features = ["rand_core"] }
 flate2 = "1"
 hex = "0.4"
 idna = "1.1"
+# Unix open flags for reading content files without following links or waiting.
+libc = "0.2"
 http-body-util = "0.1"
 # The route matcher axum uses; the kernel checks module routes with it before assembly.
 matchit = "0.8.4"
@@ -70,10 +72,12 @@ sha2 = "0.11"
 semver = { version = "1.0.28", features = ["serde"] }
 tempfile = "3.27.0"
 unicode-normalization = "0.1.26"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 tar = "0.4"
 toml = "1"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["fs", "trace", "limit", "set-header", "request-id"] }
+rmp-serde = "1.3"
 tower-sessions = "0.15"
 tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] }
 wasmtime = { version = "51.0.2", default-features = false }
@@ -108,6 +112,8 @@ aws-lc-rs = { version = "1.19", features = ["prebuilt-nasm"] }
 # QR codes of authenticator secrets, drawn by the admin page itself (corlith-admin).
 qrcodegen = "1.8"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# Whether an opened file is the one at a path, on every platform (corlith-media's local store).
+same-file = "1.0.6"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
 quick-xml = "0.41"
 cap = { version = "0.1.2", features = ["stats"] }

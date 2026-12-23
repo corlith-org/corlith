@@ -201,7 +201,10 @@ async fn term_pages_count_only_visible_items_and_are_cached_for_visitors(db: Db)
     );
     let past = page(&mut anonymous, &format!("{path}?offset=900"), "Site/Term").await;
     assert_eq!(past.props["items"]["offset"], json!(20));
-    // Served again from the cache.
+    // Served again from the cache — once the invalidations the setup started on tasks of their
+    // own have landed: one landing during a render keeps that render out of the cache.
+    ctx.pages.settle().await;
+    page(&mut anonymous, &path, "Site/Term").await;
     let before = ctx.pages.stats().hits;
     page(&mut anonymous, &path, "Site/Term").await;
     assert!(ctx.pages.stats().hits > before);

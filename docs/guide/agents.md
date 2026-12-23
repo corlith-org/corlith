@@ -91,7 +91,9 @@ Every gated change writes an audit record with:
 - the actor, its kind (`user`, `operator`, `system`, `plugin`, `anonymous` or `token`) and, for a
   person, their account,
 - the **source**: `admin`, `cli`, `import`, `system`, `self-service`, `plugin`, `api` (the web
-  API) or `agent` (the agent interface),
+  API), `agent` (the agent interface) or `unattended` (work no request carried, for an account:
+  a task a request started, an event handled after the change that caused it — the record says
+  no request's actor was known),
 - the action (for example `user.password_reset`, `plugin.approve`, `config.import`),
 - the target and a summary (records of self-service flows carry no addresses or tokens),
 - the client address and a short digest of the session — never the session itself —, or the
@@ -153,9 +155,36 @@ Some operations of the site are **tools**: each is declared once — a name (`ar
 input and output with a JSON Schema, the permissions it needs, whether it changes authority,
 whether it can be undone, its audit action — and offered through three fronts that make the same
 checks: the `corlith` command, the web API and the agent interface. Today's tools: `cache.clear`,
-`user.create`, `user.block`, `user.unblock`, `role.list`, `role.create`, `config.export`,
-`config.import`, `search.status`, `jobs.list`, `site.status`, `routes.list`. Each is described,
-with its command, in [tool-commands.md](tool-commands.md).
+`user.create`, `user.block`, `user.unblock`, `role.list`, `role.create`, `role.permissions`,
+`role.grant`, `role.revoke`, `config.export`, `config.import`, `search.status`, `jobs.list`,
+`site.status`, `routes.list`, the content tools (`content.types`, `content.list`,
+`content.show`, `content.create`, `content.update`, `content.publish`, `content.unpublish`,
+`content.delete`, `content.revisions`, `content.revert`), the term tools (`term.list`,
+`term.create`, `term.update`, `term.delete`) and the menu tools (`menu.list`, `menu.add`,
+`menu.update`, `menu.remove`). Each is described, with its command, in
+[tool-commands.md](tool-commands.md).
+
+**Content through tools.** An agent reads and writes content with the same checks as the
+admin's content form and the content web API: it sees only the items, fields and translations
+its token's scope may view (an item it may not see answers as one that does not exist), long
+values are cut in lists (2 KiB) and items (64 KiB), and a list is paged by an opaque cursor, 50
+items at most. `values` is a map of field name to value, checked against the content type
+(`content.types` lists the fields it may see). A change is made against the revision the tool
+read: a change made meanwhile is a conflict, never overwritten. Each tool has one effect:
+`content.create` makes an unpublished item, `content.update` never publishes or unpublishes,
+`content.publish` publishes. What destroys something — `content.unpublish`, `content.delete`,
+`term.delete`, `menu.remove` — is refused to an API token on every front and not offered to an
+agent until the approval inbox exists. Every save is recorded as a revision naming the token,
+the front and the tool. An item or a term may be named by its stable key instead of its id
+(`key:<key>`; in a menu link `key:<type>/<key>`); giving one needs `content.set_keys`, and
+changing one (`content.rekey`, `term.rekey`) retires the old key for ever, so it is refused to a
+token and not offered to an agent. A menu link naming an item it may not view answers as one
+naming nothing. A change made meanwhile is a conflict for `content.revert`, `content.delete` and
+the menu tools too. Items of a type with review stages are published or taken down by a
+stage move, which no tool makes yet; loading content from files is the command line's operator's
+only (`corlith content import`, `export`, `prune`: not offered on the web API or to agents). `role.permissions` reads a role's grants with a
+token scoped to `role.administer`; `role.grant` and `role.revoke` change authority, so a token
+is refused them and an agent is not offered them.
 
 **Connect an agent.** Turn the web API on (`[api] enabled = true`), make the agent an account
 with a narrow role, and give it an API token scoped to the permissions it needs
@@ -173,8 +202,8 @@ What the fronts enforce, the same way for each:
   authority gate is narrowed to the scope as well: a token scoped to `config.administer`
   exports, imports and compares only the configuration that permission owns. `tools/list`
   offers an agent only what it may call, and the list is the executor's own decision.
-- **No change of authority on the web.** Tools that create accounts, block them, create roles
-  or import configuration need the acting person's step-up. No web API caller has one — a
+- **No change of authority on the web.** Tools that create accounts, block them, create roles,
+  grant or revoke permissions or import configuration need the acting person's step-up. No web API caller has one — a
   token never can, and the web API does not take a browser session's — so today they run from
   the command line only (the operator), and later through an approval. A dry run of such a
   tool is held to the same rule: it previews what you may do, never what you may not.
@@ -192,7 +221,23 @@ What the fronts enforce, the same way for each:
   its secret), source `agent` (`api` for the web API's tool routes and its other operations,
   such as a stage move, `cli` for the operator). A configuration import is recorded with source
   `import` and, beside it, the front it came through. Two tokens of one account are told apart. Reading tools leave no audit record today
-  (an open decision: ROADMAP, Owner decisions).
+  (an open decision: ROADMAP, Owner decisions). A content save — through the admin, the web
+  API or anything else — is recorded as a revision, and the revision records the same: the
+  kind of actor, the token's id, the front and source, the tool that made it and the
+  database's time, set by the save and never by what was sent. Each item's revisions form a
+  hash chain (`corlith audit verify --content`), and deleting an item, or publishing or
+  unpublishing one other than by a stage move, writes an audit record too. These records are
+  evidence against a careless or a steered caller, not against whoever can write the site's
+  database: that person can add a waiting record naming anyone (a deletion that never happened,
+  a card trim, a hash a history may start from) and the server carries it into the audit log as
+  genuine; only an audit head noted outside the database exposes it (self-hosting guide,
+  "What someone who can write the database can still forge").
+- **What "destructive" covers.** A token is refused the tools declared destructive, not every
+  change that is hard to see undone: `content.update` can blank a published item and
+  `content.revert` restore an empty earlier revision (both recorded as revisions a person can
+  restore), `menu.update` can hide a link or point it elsewhere, and `content.publish` publishes
+  an item of a type without review stages at once. Whether those need a person too is a decision
+  the project's owner has not made yet (ROADMAP, Open items: AJ9).
 - **Output is data.** A result carries the output twice. The text block says it is data and
   encloses it between markers named with a value drawn for that response (`<tool-data-…>`), in
   JSON written in ASCII only, so the output can neither close nor imitate them. The
@@ -363,7 +408,12 @@ a draft is built, resolved or run on your machine. The container has:
 - no Docker socket and no mounted volume or host path (the draft arrives as a tar on standard
   input),
 - no host environment: only `PATH` and `CARGO_*` values the build sets itself,
-- no log output kept, and a wall-clock limit that kills it.
+- no log output kept, and a wall-clock limit that kills it — kept inside the container too, so
+  one whose starting process was killed or crashed ends by itself seconds after the limit. Code
+  that manages to hold that inner limit does not hold the container's deadline, a label set from
+  outside: the next `corlith ai build` or `ai qualify` on the machine removes any build container
+  past it. If a build was killed and none follows, `docker ps --filter
+  label=org.corlith.sandbox.deadline` lists what is left.
 
 The image is resolved to its id (`sha256:...`) and self-tested before its first build. Every
 container starts from that id, so a tag that moved to another image is refused. Pass

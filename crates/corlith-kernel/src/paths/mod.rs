@@ -69,15 +69,16 @@ use crate::routes::Routes;
 pub use changes::{
     FormPaths, MenuPlacement, RegenerateAliases, apply_form, check_held, create_menu, delete_alias,
     delete_menu, delete_redirect, enqueue_regenerate, held_with_review, item_link, item_link_id,
-    parse_form, prune_redirects, regenerate, regenerate_status, save_menu, save_pattern,
-    save_redirect, save_settings, set_alias,
+    parse_form, prune_redirects, regenerate, regenerate_status, save_menu, save_menu_over,
+    save_pattern, save_redirect, save_settings, set_alias,
 };
 pub use follow_ups::{
     CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,
-    StuckFollowUp, stuck as stuck_follow_ups,
+    StuckFollowUp, UnknownRecord, stuck as stuck_follow_ups,
 };
 pub(crate) use follow_ups::{
-    Wake as FollowUpWake, follow_gate_changes, remove as remove_follow_ups,
+    Wake as FollowUpWake, carry_out as carry_out_follow_ups, carry_unknown, follow_gate_changes,
+    record_content, remove as remove_follow_ups, unknown_record, waiting_records,
 };
 pub use generated::{FollowTerm, by_tree, refresh_generated};
 pub(crate) use generated::{follow_unknown_sources, register_hooks, token_values};

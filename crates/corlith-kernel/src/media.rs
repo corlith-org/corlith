@@ -386,6 +386,7 @@ struct Inner {
     field_types: Arc<corlith_entity::FieldTypeRegistry>,
     cache: corlith_cache::Cache,
     kv: KvStore,
+    text: crate::text::TextService,
     namer: crate::file_uses::Namer,
     uses: crate::file_uses::EntityUses,
 }
@@ -553,7 +554,8 @@ impl MediaService {
                 field_types: wiring.field_types,
                 cache: wiring.cache,
                 kv: wiring.kv,
-                namer: crate::file_uses::Namer::new(&wiring.text),
+                namer: crate::file_uses::Namer::new(wiring.text.formats_now()),
+                text: wiring.text,
                 uses: wiring.uses,
             }),
         })
@@ -753,7 +755,8 @@ impl MediaService {
     /// exactly this code's ([`crate::file_uses::USES_VERSION`]): before it is recorded a file
     /// that cannot be decided about is kept, and once newer code has recorded it, this older
     /// code no longer knows every use, so only the newest instances collect (thirty-second
-    /// review Y4).
+    /// review Y4). Refuses, too, unless the items were read with the text formats stored now
+    /// (fifty-seventh review AX1).
     pub async fn collect_garbage(&self) -> Result<u64> {
         let namespace = Identifier::new(crate::file_uses::RECORDED_NAMESPACE)?;
         let version = self
@@ -782,6 +785,15 @@ impl MediaService {
                 return Ok(0);
             }
             std::cmp::Ordering::Equal => {}
+        }
+        let formats = self.inner.text.stored().await?;
+        if !crate::file_uses::items_read_with(&self.inner.kv, &formats).await? {
+            tracing::warn!(
+                "no file is collected: the text formats have changed since the items were read \
+                 for the files they name (`corlith db record-file-uses`, or the next collection \
+                 run, reads them again)"
+            );
+            return Ok(0);
         }
         let mut removed = 0;
         loop {
@@ -1487,6 +1499,21 @@ impl MediaService {
             tracing::info!(
                 swept,
                 "removed temporary files of writes that did not complete"
+            );
+        }
+        // Originals a look after a stopped deletion found missing (thirty-ninth review AF8): on
+        // the health endpoint and the status page until their files go.
+        let (_, lost) = self.files().lost_originals(0).await?;
+        if lost == 0 {
+            ctx.warnings.clear(crate::warnings::FILE_ORIGINALS_LOST);
+        } else {
+            ctx.warnings.note(
+                crate::warnings::FILE_ORIGINALS_LOST,
+                &format!(
+                    "{lost} uploaded file(s) are missing their stored bytes: a deletion the \
+                     removal job stopped while it ran may have landed on them late (see `corlith \
+                     db check-file-uses` and the log)"
+                ),
             );
         }
         let (_, stuck) = self.files().stuck_removals(REMOVAL_STUCK_AFTER, 0).await?;

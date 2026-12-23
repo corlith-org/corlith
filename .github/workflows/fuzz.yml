@@ -70,6 +70,7 @@ jobs:
           path: ${{ matrix.dir }}/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - run: bash .github/fenced.sh cargo build --package xtask
       - name: Fuzz
         run: cargo xtask fuzz ${{ matrix.target }} --seconds "$FUZZ_SECONDS"
       - name: Save corpus

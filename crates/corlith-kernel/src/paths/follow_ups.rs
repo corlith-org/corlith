@@ -166,6 +166,36 @@ pub(crate) async fn record_evicted(tx: &mut Tx, summary: Value) -> Result<()> {
         .map(drop)
 }
 
+/// Record in `tx` — the entity transaction that makes the change — the content audit record
+/// `action` about item `item` with `summary`, made by `by` (forty-second review AI3): it commits
+/// with the change or not at all, and reaches the audit log when carried out, whatever becomes
+/// of the request that made the change (a client that goes away, a crash).
+pub(crate) async fn record_content(
+    tx: &mut Tx,
+    action: crate::governance::AuditAction,
+    item: Uuid,
+    summary: Value,
+    by: &crate::governance::Recorded,
+) -> Result<()> {
+    let dialect = tx.dialect();
+    tx.execute(
+        &Query::insert()
+            .into_table(crate::revisions::RECORDS_TABLE)
+            .columns(["id", "action", "item", "summary", "created_at"])
+            .values([
+                Uuid::now_v7().into(),
+                action.name().into(),
+                item.into(),
+                json!({ "summary": summary, "by": by }).into(),
+                database_time(dialect, false)?,
+            ])
+            .map_err(Error::internal)?
+            .to_owned(),
+    )
+    .await
+    .map(drop)
+}
+
 /// How long each wait of a carry-out may last — for the gate held by another instance, for
 /// the job queue's producer row or any other lock — before the carry-out gives up, reports what
 /// is stuck and leaves the rest to the next try (twenty-fifth review R5). The lock waits are
@@ -202,6 +232,7 @@ pub(crate) enum Ended {
 enum Kind {
     Follow,
     Evict,
+    Record,
 }
 
 /// Carry out the follow-ups waiting, batch by batch, each wait bounded by `limit`: each kind
@@ -218,7 +249,7 @@ pub(crate) async fn carry_out_while(
     let mut outcome = Ok(());
     let mut store = None;
     let mut ended = Ended::Done;
-    'kinds: for kind in [Kind::Follow, Kind::Evict] {
+    'kinds: for kind in [Kind::Follow, Kind::Evict, Kind::Record] {
         loop {
             let Some(ctx) = hold() else {
                 ended = Ended::Stopped;
@@ -228,6 +259,7 @@ pub(crate) async fn carry_out_while(
             let step = match kind {
                 Kind::Follow => follow_step(&ctx, limit).await,
                 Kind::Evict => evict_step(&ctx, limit).await,
+                Kind::Record => record_step(&ctx, limit).await,
             };
             drop(ctx);
             match step {
@@ -384,7 +416,8 @@ impl Stuck {
     }
 }
 
-/// Every follow-up waiting longer than [`STUCK_AFTER`] (see [`Stuck`]).
+/// Every follow-up waiting longer than [`STUCK_AFTER`] (see [`Stuck`]), the content records
+/// waiting to reach the audit log among them (kind `record`; forty-third review AJ4).
 pub async fn stuck(db: &Db) -> Result<Stuck> {
     let mut rows: Vec<(String, Timestamp)> = db
         .fetch_all(
@@ -398,6 +431,20 @@ pub async fn stuck(db: &Db) -> Result<Stuck> {
                 .to_owned(),
         )
         .await?;
+    let records: Vec<(Timestamp,)> = db
+        .fetch_all(
+            &Query::select()
+                .column("created_at")
+                .from(crate::revisions::RECORDS_TABLE)
+                .and_where(Expr::col("created_at").lt(database_time(db.dialect(), true)?))
+                .order_by("created_at", Order::Asc)
+                .order_by("id", Order::Asc)
+                .limit(BATCH + 1)
+                .to_owned(),
+        )
+        .await?;
+    rows.extend(records.into_iter().map(|(at,)| ("record".to_owned(), at)));
+    rows.sort_by_key(|row| row.1);
     let more = rows.len() as u64 > BATCH;
     rows.truncate(usize::try_from(BATCH).unwrap_or(usize::MAX));
     Ok(Stuck {
@@ -535,7 +582,7 @@ async fn evict_step(ctx: &AppContext, limit: Duration) -> Result<bool> {
         return Ok(false);
     }
     #[cfg(test)]
-    tests::between_read_and_gate().await;
+    tests::between_read_and_gate(&ctx.governance).await;
     let lock = ctx.governance.lock_for_records_within(limit).await?;
     match eviction_batch(&lock).await {
         Ok(full) => {
@@ -575,6 +622,324 @@ async fn eviction_batch(lock: &crate::governance::RecordLock) -> Result<bool> {
         lock.remove_follow_ups(ids).await?;
     }
     Ok(full)
+}
+
+/// The content actions a `record` follow-up may name: what it may write and nothing else.
+const CONTENT_ACTIONS: [crate::governance::AuditAction; 4] = [
+    crate::governance::actions::CONTENT_DELETE,
+    crate::governance::actions::CONTENT_REVISIONS_TRIM,
+    crate::governance::actions::CONTENT_PUBLISH,
+    crate::governance::actions::CONTENT_UNPUBLISH,
+];
+
+/// Up to [`BATCH`] waiting content records of an action this version knows (id, action, item,
+/// what was written, when), oldest first. A row naming an action this version does not know —
+/// one a newer release wrote, read by an older instance during a rolling upgrade or after a
+/// rollback — is left waiting for a release that knows it, never carried as something else nor
+/// removed (forty-fourth review AK4); it blocks nothing behind it, and once it has waited longer
+/// than [`STUCK_AFTER`] it is listed as stuck and fails the content check.
+fn waiting_records_query() -> SelectStatement {
+    Query::select()
+        .columns(["id", "action", "item", "summary", "created_at"])
+        .from(crate::revisions::RECORDS_TABLE)
+        .and_where(Expr::col("action").is_in(CONTENT_ACTIONS.map(|action| action.name())))
+        .order_by("created_at", Order::Asc)
+        .order_by("id", Order::Asc)
+        .limit(BATCH)
+        .to_owned()
+}
+
+/// One waiting content record.
+type WaitingRecord = (Uuid, String, Uuid, Json<Value>, Timestamp);
+
+/// One batch of content records: the audit records written, and the waiting rows removed, under
+/// the gate held for records only, taken within `limit`; whether more may wait. Each record
+/// names who made the change (as written with it) and carries `at`, when the change was made,
+/// by the database's clock; its place in the chain is when it was carried out.
+async fn record_step(ctx: &AppContext, limit: Duration) -> Result<bool> {
+    let waiting: Vec<WaitingRecord> = ctx
+        .paths
+        .store()
+        .db()
+        .fetch_all(&waiting_records_query().limit(1).to_owned())
+        .await?;
+    if waiting.is_empty() {
+        return Ok(false);
+    }
+    let lock = ctx.governance.lock_for_records_within(limit).await?;
+    match record_batch(&lock).await {
+        Ok(full) => {
+            lock.release().await?;
+            Ok(full)
+        }
+        Err(error) => Err(lock.abandon(error).await),
+    }
+}
+
+/// One batch of content records under `lock` (read again under it).
+async fn record_batch(lock: &crate::governance::RecordLock) -> Result<bool> {
+    let rows: Vec<WaitingRecord> = lock.fetch_all(&waiting_records_query()).await?;
+    let full = rows.len() as u64 == BATCH;
+    let mut ids = Vec::with_capacity(rows.len());
+    for (id, action, item, Json(written), at) in rows {
+        let known = CONTENT_ACTIONS
+            .into_iter()
+            .find(|known| known.name() == action);
+        let by = serde_json::from_value::<crate::governance::Recorded>(written["by"].clone());
+        let Some(action) = known else {
+            // Not selected by the query: left waiting for a release that knows it.
+            continue;
+        };
+        let Ok(by) = by else {
+            // Carried as what it is — a record whose actor cannot be read — rather than
+            // blocking every record behind it (forty-third review AJ4), and carrying what the
+            // row said, bounded and marked as unverified data, so nothing of it is lost
+            // (forty-fourth review AK4).
+            lock.record(
+                &Actor::system(),
+                crate::governance::actions::CONTENT_RECORD_INVALID,
+                Target::of("content", item.hyphenated().to_string()),
+                json!({
+                    "row": id,
+                    "item": item,
+                    "action": action.name(),
+                    "problem": "its actor cannot be read",
+                    "at": at.to_text(),
+                    "unverified": {
+                        "by": bounded(&written["by"]),
+                        "summary": bounded(&written["summary"]),
+                    },
+                }),
+            )
+            .await?;
+            ids.push(id);
+            continue;
+        };
+        let mut summary = written["summary"].clone();
+        if let Some(fields) = summary.as_object_mut() {
+            fields.insert("at".to_owned(), json!(at.to_text()));
+        }
+        lock.record(
+            &Actor::from_recorded(&by),
+            action,
+            Target::of("content", item.hyphenated().to_string()),
+            summary,
+        )
+        .await?;
+        ids.push(id);
+    }
+    if !ids.is_empty() {
+        lock.remove_content_records(ids).await?;
+    }
+    Ok(full)
+}
+
+/// How long the operator's carry of a stuck record waits for the gate.
+const CARRY_WAIT: Duration = Duration::from_secs(30);
+
+/// **Carry a stuck content record as invalid, by the operator** (forty-fifth review AL10): a
+/// waiting row naming an action this version does not know — left by a rollback with no newer
+/// release to follow, or written by anyone who can write the database — fails the content check
+/// for ever once stuck. The operator names it (`corlith audit carry-unknown <ROW> --yes`): it is
+/// carried as a `content.record_invalid` record made by the operator, with what the row said
+/// (bounded, marked unverified), and the row is removed, under the gate held for records. Refused
+/// for anyone but the operator, for a row this version knows (the runner carries those), for a row
+/// that is not there, for one younger than [`STUCK_AFTER`] — a newer release running beside this
+/// one may be about to carry it properly — and, unless `cut`, for one whose author or summary
+/// would be cut (forty-seventh review AN10).
+pub(crate) async fn carry_unknown(
+    ctx: &AppContext,
+    actor: &Actor,
+    row: Uuid,
+    cut: bool,
+) -> Result<()> {
+    operator_carries(actor)?;
+    let dialect = ctx.paths.store().db().dialect();
+    let lock = ctx.governance.lock_for_records_within(CARRY_WAIT).await?;
+    // An error rolls the whole transaction back, the audit record with it: a second try writes
+    // no second record.
+    match carry_unknown_under(&lock, dialect, actor, row, cut).await {
+        Ok(()) => lock.release().await,
+        Err(error) => Err(lock.abandon(error).await),
+    }
+}
+
+fn operator_carries(actor: &Actor) -> Result<()> {
+    if actor.is_operator() {
+        Ok(())
+    } else {
+        Err(Error::access_denied(
+            "only the site's operator carries a stuck record",
+        ))
+    }
+}
+
+/// A waiting content record of an action this version does not know, as the operator is shown it
+/// before it is carried as invalid ([`carry_unknown`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnknownRecord {
+    pub row: Uuid,
+    pub action: String,
+    pub item: Uuid,
+    /// When it was written, by the database's clock.
+    pub recorded_at: Timestamp,
+    /// Whether it has waited longer than [`STUCK_AFTER`]: only then may it be carried.
+    pub stuck: bool,
+    /// Who made the change and what it was, as the row says (unverified), as a record would
+    /// carry them.
+    pub by: Value,
+    pub summary: Value,
+    /// Which of the two a record would carry cut, with its size in bytes.
+    pub cut: Vec<(&'static str, usize)>,
+}
+
+fn unknown_row(row: Uuid) -> SelectStatement {
+    Query::select()
+        .columns(["id", "action", "item", "summary", "created_at"])
+        .from(crate::revisions::RECORDS_TABLE)
+        .and_where(Expr::col("id").eq(row))
+        .to_owned()
+}
+
+/// `rows` (what [`unknown_row`] found of `row`) read against `bound`, the moment before which a
+/// record is stuck; refused when it is not there or its action is known.
+fn unknown_record_in(
+    rows: Vec<WaitingRecord>,
+    row: Uuid,
+    bound: Timestamp,
+) -> Result<UnknownRecord> {
+    let Some((id, action, item, Json(written), at)) = rows.into_iter().next() else {
+        return Err(Error::not_found(format!("waiting content record {row}")));
+    };
+    if CONTENT_ACTIONS.iter().any(|known| known.name() == action) {
+        return Err(Error::conflict(
+            "this version knows the record's action: the follow-up runner carries it",
+        ));
+    }
+    let cut = ["by", "summary"]
+        .into_iter()
+        .map(|part| (part, written[part].to_string().len()))
+        .filter(|(_, bytes)| *bytes > UNVERIFIED_BYTES)
+        .collect();
+    Ok(UnknownRecord {
+        row: id,
+        action,
+        item,
+        recorded_at: at,
+        stuck: at < bound,
+        by: bounded(&written["by"]),
+        summary: bounded(&written["summary"]),
+        cut,
+    })
+}
+
+fn stuck_before(dialect: corlith_db::Dialect) -> Result<SelectStatement> {
+    Ok(Query::select()
+        .expr(database_time(dialect, true)?)
+        .to_owned())
+}
+
+/// What [`carry_unknown`] would carry for `row`, nothing changed: refused as it refuses, but for
+/// the row's age and size, which it says. The operator's only.
+pub(crate) async fn unknown_record(
+    ctx: &AppContext,
+    actor: &Actor,
+    row: Uuid,
+) -> Result<UnknownRecord> {
+    operator_carries(actor)?;
+    let db = ctx.paths.store().db();
+    let (bound,): (Timestamp,) = db.fetch_one(&stuck_before(db.dialect())?).await?;
+    unknown_record_in(db.fetch_all(&unknown_row(row)).await?, row, bound)
+}
+
+/// [`carry_unknown`] under `lock`: the row read again under it.
+async fn carry_unknown_under(
+    lock: &crate::governance::RecordLock,
+    dialect: corlith_db::Dialect,
+    actor: &Actor,
+    row: Uuid,
+    cut: bool,
+) -> Result<()> {
+    let bound: Vec<(Timestamp,)> = lock.fetch_all(&stuck_before(dialect)?).await?;
+    let (bound,) = bound
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::internal("the database told no time"))?;
+    let found = unknown_record_in(lock.fetch_all(&unknown_row(row)).await?, row, bound)?;
+    if !found.stuck {
+        return Err(Error::conflict(format!(
+            "the record is younger than {} minutes: a newer release running beside this one may still carry it; try again once it is older",
+            STUCK_AFTER.as_secs() / 60
+        )));
+    }
+    if !found.cut.is_empty() && !cut {
+        return Err(Error::conflict(
+            "the record is too long to be carried whole: allow it to be cut (--cut), or keep a copy of the row first",
+        ));
+    }
+    lock.record(
+        actor,
+        crate::governance::actions::CONTENT_RECORD_INVALID,
+        Target::of("content", found.item.hyphenated().to_string()),
+        json!({
+            "row": found.row,
+            "item": found.item,
+            "action": bounded(&json!(found.action)),
+            "problem": "an action this version does not know: carried by the operator",
+            "at": found.recorded_at.to_text(),
+            "unverified": { "by": found.by, "summary": found.summary },
+        }),
+    )
+    .await?;
+    lock.remove_content_records(vec![found.row]).await
+}
+
+/// The most bytes of a row's own text an invalid record carries for each part of it.
+const UNVERIFIED_BYTES: usize = 8 * 1024;
+
+/// `value` as an invalid record carries it: whole when its JSON fits [`UNVERIFIED_BYTES`], else
+/// its first bytes as text, marked as cut.
+fn bounded(value: &Value) -> Value {
+    let text = value.to_string();
+    if text.len() <= UNVERIFIED_BYTES {
+        return value.clone();
+    }
+    let mut end = UNVERIFIED_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    json!({ "truncated": true, "bytes": text.len(), "text": &text[..end] })
+}
+
+/// The content records waiting to be carried out: `(action, item, summary, young)` — what the
+/// content check counts as recorded while `young` (forty-second review AI15: a change whose
+/// record has not reached the audit log yet is not a break), and no longer once it has waited
+/// longer than [`STUCK_AFTER`] by the database's clock (forty-third review AJ2, AJ4: a row
+/// written by hand excuses nothing for long).
+pub(crate) async fn waiting_records(db: &Db) -> Result<Vec<(String, Uuid, Value, bool)>> {
+    // Young or not against one reading of the database's clock: a row at the boundary is one or
+    // the other, never both (forty-fourth review AK14).
+    let (bound,): (Timestamp,) = db
+        .fetch_one(
+            &Query::select()
+                .expr(database_time(db.dialect(), true)?)
+                .to_owned(),
+        )
+        .await?;
+    let rows: Vec<(String, Uuid, Json<Value>, Timestamp)> = db
+        .fetch_all(
+            &Query::select()
+                .columns(["action", "item", "summary", "created_at"])
+                .from(crate::revisions::RECORDS_TABLE)
+                .to_owned(),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(action, item, Json(written), at)| {
+            (action, item, written["summary"].clone(), at >= bound)
+        })
+        .collect())
 }
 
 /// How often the runner tries again after a failure (with a doubling pause), before leaving
@@ -691,6 +1056,7 @@ impl Job for CarryOutFollowUps {
 
 #[cfg(test)]
 pub(super) mod tests {
+
     use super::*;
 
     tokio::task_local! {
@@ -701,11 +1067,115 @@ pub(super) mod tests {
 
     /// Where an eviction carry-out has read what waits, outside the gate, and is about to take
     /// it: carry-outs run inside [`MEET`] wait there for one another, so each has read the same
-    /// rows before either takes the gate. Nothing outside such a test waits.
-    pub(super) async fn between_read_and_gate() {
+    /// rows before either takes the gate, and whoever waits for one to get there ([`at_gate`]) is
+    /// told. Nothing outside such a test waits.
+    pub(super) async fn between_read_and_gate(gate: &crate::governance::Governance) {
+        let waiting = AT_GATE
+            .lock()
+            .expect("not poisoned")
+            .get(&gate.gate_id())
+            .cloned();
+        if let Some(waiting) = waiting {
+            waiting.notify_one();
+        }
         if let Ok(barrier) = MEET.try_with(Arc::clone) {
             barrier.wait().await;
         }
+    }
+
+    type Watchers<K> = std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<K, Arc<tokio::sync::Notify>>>,
+    >;
+
+    /// Who waits to learn that an eviction carry-out is about to take the gate, by gate.
+    static AT_GATE: Watchers<usize> = std::sync::LazyLock::new(Default::default);
+
+    /// What tells of the next eviction carry-out of `ctx` that has read what waits and is about
+    /// to take the gate: with nothing between, it waits for the gate when this task runs again.
+    fn at_gate(ctx: &AppContext) -> Arc<tokio::sync::Notify> {
+        let notify = Arc::new(tokio::sync::Notify::new());
+        AT_GATE
+            .lock()
+            .expect("not poisoned")
+            .insert(ctx.governance.gate_id(), Arc::clone(&notify));
+        notify
+    }
+
+    /// How long, in real time, a test waits for something that is certain to come (a busy
+    /// machine is slow, not wrong).
+    const CERTAIN: Duration = Duration::from_secs(120);
+
+    /// The clock of a test's runtime — the job system's timers: heartbeats, the lease as this
+    /// process keeps it, the grace a stopped handler gets — standing still, moved by the test
+    /// alone, so how fast the machine works decides nothing. (A paused runtime jumps to its next
+    /// timer whenever it is idle, waiting for the database included, unless a blocking task runs:
+    /// one is kept running.) Dropped, the clock goes on.
+    struct StillClock(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+    impl StillClock {
+        fn stop() -> Self {
+            let (running, ended) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || {
+                let _ = ended.recv();
+            });
+            tokio::time::pause();
+            Self(running)
+        }
+
+        /// Move the clock by `step`, then let everything else run for a moment of real time.
+        async fn step(&self, step: Duration) {
+            tokio::time::advance(step).await;
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10)))
+                .await
+                .expect("a pause");
+        }
+
+        /// What `work` answers, the clock moved by `step` after `step` while it is waited for: no
+        /// wait for the database is ever a wait on a clock that stands still (a pause before a
+        /// second try would never end), and a wait that never ends fails the test.
+        async fn through<T>(&self, step: Duration, work: impl Future<Output = T>) -> T {
+            let began = std::time::Instant::now();
+            tokio::pin!(work);
+            loop {
+                tokio::select! {
+                    biased;
+                    answer = &mut work => return answer,
+                    () = self.step(step) => {}
+                }
+                assert!(began.elapsed() < CERTAIN, "it never came");
+            }
+        }
+    }
+
+    impl Drop for StillClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+
+    /// The clock all but still: a hundredth of a second of real time is a tenth of a millisecond
+    /// of the job system's, enough for a write tried again after a pause and nothing of a grace.
+    const A_HAIR: Duration = Duration::from_micros(100);
+
+    /// The job once it runs no more, the clock all but still ([`A_HAIR`]).
+    async fn ended(ctx: &AppContext, job: Uuid, clock: &StillClock) -> corlith_jobs::JobInfo {
+        clock
+            .through(A_HAIR, async {
+                loop {
+                    let now = ctx
+                        .jobs
+                        .jobs()
+                        .get(job)
+                        .await
+                        .expect("read")
+                        .expect("the job");
+                    if now.state != corlith_jobs::JobState::Running {
+                        return now;
+                    }
+                    tokio::time::sleep(A_HAIR).await;
+                }
+            })
+            .await
     }
 
     /// Twenty-fifth review R2: a follow-up recorded after the start's own carry-out read the
@@ -1239,6 +1709,7 @@ pub(super) mod tests {
         // The carry-out's first batch will wait for this process's gate (nothing is held in
         // the database, so the job system's own writes go on, on SQLite too).
         let gate = ctx.governance.hold_local().await;
+        let reached = at_gate(ctx);
         let producer = ctx.paths.producer().expect("a producer");
         let job = ctx
             .jobs
@@ -1249,43 +1720,23 @@ pub(super) mod tests {
             .await
             .expect("queued")
             .id;
-        let state = |ctx: AppContext| async move {
-            ctx.jobs
-                .jobs()
-                .get(job)
-                .await
-                .expect("read")
-                .expect("the job")
-                .state
-        };
-        let running = tokio::time::timeout(Duration::from_secs(10), async {
-            while state(ctx.clone()).await != corlith_jobs::JobState::Running {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await;
-        assert!(running.is_ok(), "the job was claimed");
-        // Time for the carry-out to read what waits and reach the gate inside its first batch.
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stopped = stop_of(job);
+        // The carry-out has read what waits and waits for the gate inside its first batch:
+        // observed, not slept for (forty-seventh review AN17).
+        tokio::time::timeout(CERTAIN, reached.notified())
+            .await
+            .expect("the job was claimed and its carry-out reached the gate");
         ctx.jobs.jobs().cancel(job).await.expect("cancel requested");
-        // Several heartbeats: the handler is told to stop, and has its grace.
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // The heartbeats find the request and tell the handler to stop; the grace it then has
+        // does not run while the batch is carried out, however slowly.
+        let clock = StillClock::stop();
+        clock
+            .through(Duration::from_millis(50), stopped.notified())
+            .await;
         drop(gate);
         let store = ctx.paths.store().db().clone();
-        let finished = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let now = state(ctx.clone()).await;
-                if !matches!(
-                    now,
-                    corlith_jobs::JobState::Running | corlith_jobs::JobState::Pending
-                ) {
-                    return now;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the job finished");
+        let finished = ended(ctx, job, &clock).await.state;
+        drop(clock);
         assert_eq!(
             finished,
             corlith_jobs::JobState::Cancelled,
@@ -1310,9 +1761,11 @@ pub(super) mod tests {
     /// for a lock on the job's row past the lease) while its carry-out waits inside a batch
     /// finishes that batch, begins no other, and is recorded as failed and to be tried again —
     /// not as succeeded, not as cancelled, not dead after one attempt. The batch is let go when
-    /// the handler is told to stop, observed rather than slept for (thirtieth review): what is
-    /// left of timing is the job system's own — the batch finishes within the stop's grace, a
-    /// tenth of the lease (one second here), as it must in production.
+    /// the handler is told to stop, observed rather than slept for (thirtieth review), and the
+    /// job system's clock is moved by the test alone (forty-seventh review AN17): a batch of two
+    /// hundred records had to be written within the stop's grace, a tenth of the lease, by the
+    /// real clock, and on a busy machine was not — the job was then abandoned to its lease, as it
+    /// must be, and the test waited for a job nobody would recover.
     #[corlith_db::test]
     async fn a_carry_out_job_whose_lease_runs_out_is_tried_again(db: Db) {
         let app = crate::AppBuilder::testing(db)
@@ -1320,11 +1773,12 @@ pub(super) mod tests {
             .jobs_workers(true)
             .worker_config(|config| {
                 config.poll_interval = Duration::from_millis(50);
-                // The one renewal before the lease runs out (at five seconds) is held up below:
-                // the handler is stopped at four fifths of the lease (eight seconds) and given a
-                // tenth of it (one second) to stop.
-                config.lease = Duration::from_secs(10);
-                config.heartbeat = Duration::from_secs(5);
+                // The one renewal before the lease runs out (at fifteen seconds) is held up
+                // below: the handler is stopped at four fifths of the lease (twenty-four
+                // seconds, less than the carry-out's own limit for the gate) and given a tenth
+                // of it (three seconds) to stop.
+                config.lease = Duration::from_secs(30);
+                config.heartbeat = Duration::from_secs(15);
                 config.recovery_interval = Duration::from_secs(600);
                 config.schedule_interval = None;
             })
@@ -1336,6 +1790,7 @@ pub(super) mod tests {
         let before = eviction_count(ctx).await;
         evicted_many(ctx, BATCH + 5).await;
         let gate = ctx.governance.hold_local().await;
+        let reached = at_gate(ctx);
         let producer = ctx.paths.producer().expect("a producer");
         let job = ctx
             .jobs
@@ -1347,21 +1802,9 @@ pub(super) mod tests {
             .expect("queued")
             .id;
         let stopped = stop_of(job);
-        let info = |ctx: AppContext| async move {
-            ctx.jobs
-                .jobs()
-                .get(job)
-                .await
-                .expect("read")
-                .expect("the job")
-        };
-        let running = tokio::time::timeout(Duration::from_secs(10), async {
-            while info(ctx.clone()).await.state != corlith_jobs::JobState::Running {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await;
-        assert!(running.is_ok(), "the job was claimed");
+        tokio::time::timeout(CERTAIN, reached.notified())
+            .await
+            .expect("the job was claimed and its carry-out reached the gate");
         // The job's row locked (on SQLite: every write waits), so its renewal waits.
         let mut row = ctx.db.begin_write().await.expect("transaction");
         row.execute(
@@ -1373,25 +1816,16 @@ pub(super) mod tests {
         )
         .await
         .expect("locked");
-        // Once the handler is told to stop (the renewal hung until eight seconds after the
-        // claim) — waited for, not timed — and within its grace: the batch under way is let
-        // finish.
-        tokio::time::timeout(Duration::from_secs(30), stopped.notified())
-            .await
-            .expect("the handler was told to stop");
-        row.rollback().await.expect("let go");
+        // Once the handler is told to stop (the renewal hung until four fifths of the lease were
+        // gone), the batch under way is let finish.
+        let clock = StillClock::stop();
+        clock
+            .through(Duration::from_millis(250), stopped.notified())
+            .await;
+        clock.through(A_HAIR, row.rollback()).await.expect("let go");
         drop(gate);
-        let finished = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let now = info(ctx.clone()).await;
-                if now.state != corlith_jobs::JobState::Running {
-                    return now;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("the job finished");
+        let finished = ended(ctx, job, &clock).await;
+        drop(clock);
         assert_eq!(
             finished.state,
             corlith_jobs::JobState::Pending,
@@ -1492,9 +1926,7 @@ pub(super) mod tests {
     }
 
     /// Who waits to learn that a carry-out job was told to stop, by job id.
-    static STOPS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<Uuid, Arc<tokio::sync::Notify>>>,
-    > = std::sync::LazyLock::new(Default::default);
+    static STOPS: Watchers<Uuid> = std::sync::LazyLock::new(Default::default);
 
     /// Called by the carry-out job's handler: once the job system tells the job to stop, whoever
     /// waits for it ([`stop_of`]) is told.

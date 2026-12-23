@@ -11,6 +11,7 @@ pub mod ai;
 pub mod api;
 pub mod audit;
 pub mod db;
+pub mod files;
 pub mod jobs;
 mod logging;
 pub mod mail;
@@ -87,6 +88,15 @@ pub enum Command {
     /// The cache.
     #[command(subcommand)]
     Cache(tool::CacheTools),
+    /// Content items: list, show, create, change, publish, take down, delete, revisions.
+    #[command(subcommand)]
+    Content(tool::ContentTools),
+    /// Terms of a term set: list, create, change, delete.
+    #[command(subcommand)]
+    Term(tool::TermTools),
+    /// Menus: list their links, add, change and remove one.
+    #[command(subcommand)]
+    Menu(tool::MenuTools),
     /// Outbound mail: send a test message, manage the suppression list.
     #[command(subcommand)]
     Mail(MailCommand),
@@ -114,6 +124,9 @@ impl Command {
             | Self::Role(tool::RoleTools(command))
             | Self::Config(tool::ConfigTools(command))
             | Self::Cache(tool::CacheTools(command))
+            | Self::Content(tool::ContentTools(command))
+            | Self::Term(tool::TermTools(command))
+            | Self::Menu(tool::MenuTools(command))
             | Self::User(UserCommand::Tool(tool::UserTools(command)))
             | Self::Search(SearchCommand::Tool(tool::SearchTools(command)))
             | Self::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => Some(command),
@@ -248,7 +261,28 @@ pub enum SearchCommand {
 pub enum AuditCommand {
     /// Recompute the audit log's hash chain: fails if a record was changed, removed from
     /// the middle or added outside the chain, and prints the head to note elsewhere.
-    Verify,
+    Verify {
+        /// Also recompute every content item's chain of revisions: fails if a revision was
+        /// changed, removed, reordered or slipped in, or an item's current revision is gone.
+        #[arg(long)]
+        content: bool,
+    },
+    /// Carry a waiting content record that names an action this version does not know — left by
+    /// a rollback, or written into the database by hand — into the audit log as an invalid
+    /// record made by you, with what it said, and remove it: the content check then no longer
+    /// fails on it. `db check-paths` lists such records with their ids. It shows what the record
+    /// says and, without `--yes`, does nothing more. A record younger than ten minutes is refused:
+    /// a newer release may still carry it.
+    CarryUnknown {
+        /// The waiting record's id.
+        row: uuid::Uuid,
+        /// Carry a record too long to be carried whole, cut to its first bytes; the rest is lost.
+        #[arg(long)]
+        cut: bool,
+        /// Confirm: the record is carried as invalid, and a newer release will not carry it.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -269,7 +303,8 @@ pub enum DbCommand {
     /// Record which stored files content, configuration, key/value entries, working copies and
     /// redirects name (what was stored before each place was recorded with its writes). Files
     /// are collected as garbage only once this has run; the collection job runs it itself when
-    /// it is needed. Adds records only: safe to run at any time.
+    /// it is needed, and reads the items again after a change of a text format, which this does at
+    /// once. Adds records only: safe to run at any time.
     RecordFileUses {
         /// Recovery after a rollback (thirty-third review Z13): when newer code recorded the
         /// site, mark it recorded for this code instead, so that this code collects again. Only
@@ -281,11 +316,12 @@ pub enum DbCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Report whether the record of which stored files are named is this code's, so that
-    /// garbage collection runs here, and what an upgrade must do first: stop every instance on
-    /// older code before starting this one; list stored places whose uses could not be read
-    /// (nothing is collected meanwhile) and stored objects of deleted files that storage has
-    /// not confirmed removed for over an hour. Fails while there is one. Changes nothing.
+    /// Report whether the record of which stored files are named is this code's and was made with
+    /// the text formats as they are now, so that garbage collection runs here, and what an
+    /// upgrade must do first: stop every instance on older code before starting this one; list
+    /// stored places whose uses could not be read (nothing is collected meanwhile) and stored
+    /// objects of deleted files that storage has not confirmed removed for over an hour. Fails
+    /// while there is one. Changes nothing.
     CheckFileUses,
     /// Replace a site key that is stored but can no longer be read (a damaged restore or a
     /// manual change): the site refuses to replace it by itself, because what it protects
@@ -743,6 +779,9 @@ pub async fn run(
         | Command::Role(tool::RoleTools(command))
         | Command::Config(tool::ConfigTools(command))
         | Command::Cache(tool::CacheTools(command))
+        | Command::Content(tool::ContentTools(command))
+        | Command::Term(tool::TermTools(command))
+        | Command::Menu(tool::MenuTools(command))
         | Command::User(UserCommand::Tool(tool::UserTools(command)))
         | Command::Search(SearchCommand::Tool(tool::SearchTools(command)))
         | Command::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => {
@@ -750,7 +789,7 @@ pub async fn run(
         }
         Command::User(command) => Box::pin(user::run(command, env, io, operator)).await,
         Command::Plugin(command) => Box::pin(plugin::run(command, env, io, operator)).await,
-        Command::Audit(command) => Box::pin(audit::run(command, env, io)).await,
+        Command::Audit(command) => Box::pin(audit::run(command, env, io, operator)).await,
         Command::Db(command) => Box::pin(db::run(command, env, io, operator)).await,
         Command::Jobs(command) => Box::pin(jobs::run(command, env, io, operator)).await,
         Command::Mail(command) => Box::pin(mail::run(command, env, io, operator)).await,
@@ -801,15 +840,25 @@ pub async fn migrate(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Entry point of the binary: parse, set up logging, run, report errors.
-/// Stack of the thread commands run on: clap's parser and the commands' futures are deep
-/// in debug builds, deeper than the main thread's default stack on Windows (1 MiB).
-const COMMAND_STACK_BYTES: usize = 16 * 1024 * 1024;
+/// Stack of the thread commands run on and of the runtime's own: clap's parser and the futures of
+/// commands and pages (some 100 KiB for the front page) are deep in unoptimised builds, where each
+/// is copied on its way to the next frame. That is more than the main thread has on Windows
+/// (1 MiB), and more than the runtime's threads have by default (2 MiB). Reserved, not used.
+const STACK_BYTES: usize = 16 * 1024 * 1024;
 
+/// The runtime commands and the server run on.
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(STACK_BYTES)
+        .build()
+}
+
+/// Entry point of the binary: parse, set up logging, run, report errors.
 pub fn main() -> ExitCode {
     match std::thread::Builder::new()
         .name("corlith".to_owned())
-        .stack_size(COMMAND_STACK_BYTES)
+        .stack_size(STACK_BYTES)
         .spawn(run_main)
         .map(std::thread::JoinHandle::join)
     {
@@ -836,7 +885,7 @@ fn run_main() -> ExitCode {
     };
     logging::init(cli.log_format, default_level);
     let is_tool = cli.command.tool().is_some();
-    let runtime = match tokio::runtime::Runtime::new() {
+    let runtime = match runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("Error: could not start the async runtime: {error}");
@@ -873,6 +922,22 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    /// Without the setting this ends the test process, as it ended the server at its first page.
+    #[test]
+    fn the_threads_that_serve_have_room_for_an_unoptimised_page() {
+        /// `depth` times 64 KiB of stack, and up to three times that where nothing is optimised.
+        fn descend(depth: usize) -> usize {
+            let frame = std::hint::black_box([1_u8; 64 * 1024]);
+            if depth == 0 {
+                return 0;
+            }
+            descend(depth - 1) + usize::from(std::hint::black_box(&frame)[depth])
+        }
+        let runtime = runtime().expect("runtime");
+        let task = runtime.spawn(async { descend(48) });
+        assert_eq!(runtime.block_on(task).expect("the task"), 48);
+    }
 
     #[test]
     fn cli_definition_is_valid() {
@@ -933,19 +998,23 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, status, routes, user(6), role(2), plugin(19, with `ledger-key` and its `generate`), config(2),
-        // ai(3: draft, qualify, build), audit(1: verify), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
+        // corlith, serve, healthcheck, migrate, status, routes, user(6), role(5: create, list, permissions, grant, revoke), plugin(19, with `ledger-key` and its `generate`), config(2),
+        // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
         // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
-        // theme(4: check, list, use, settings), search(2: rebuild, status) and their groups.
+        // theme(4: check, list, use, settings), search(2: rebuild, status), content(15: types, list,
+        // show, create, update, publish, unpublish, delete, revisions, revert, rekey,
+        // release-key, export, import, prune), term(5: list, create, update, delete, rekey),
+        // menu(4: list, add, update,
+        // remove) and their groups.
         assert_eq!(
             seen,
             1 + 5
                 + (1 + 6)
-                + (1 + 2)
+                + (1 + 5)
                 + (1 + 19 + 1)
                 + (1 + 2)
                 + (1 + 3)
-                + (1 + 1)
+                + (1 + 2)
                 + (1 + 5)
                 + (1 + 5)
                 + (1 + 1)
@@ -953,6 +1022,9 @@ mod tests {
                 + (1 + (1 + 3))
                 + (1 + 4)
                 + (1 + 2)
+                + (1 + 15)
+                + (1 + 5)
+                + (1 + 4)
         );
     }
 

@@ -239,7 +239,9 @@ pub(crate) async fn generate(ctx: &AppContext, entity: &Entity) -> Result<Option
         return Ok(None);
     };
     let hook = hook_alias_generate(entity.entity_type.as_str());
-    if ctx.hooks.idle([hook.as_str()]).is_ok_and(|idle| !idle) {
+    // A closed bus is not "nobody subscribed" (forty-fourth review AK2): the alias its handlers
+    // would have altered is not written unaltered; the work fails, to be done again.
+    if !ctx.hooks.idle([hook.as_str()])? {
         let payload = json!({
             "entity_type": entity.entity_type,
             "subtype": entity.subtype,

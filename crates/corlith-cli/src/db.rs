@@ -252,6 +252,15 @@ async fn record_file_uses(
             ))?;
         }
     }
+    if corlith_kernel::file_uses::recorded_version(ctx).await?
+        == corlith_kernel::file_uses::USES_VERSION
+        && !corlith_kernel::file_uses::formats_recorded(ctx).await?
+    {
+        return io.line(
+            "A text format changed meanwhile: the next collection run reads the items again \
+             before it collects anything.",
+        );
+    }
     io.line("Garbage collection may run.")
 }
 
@@ -263,11 +272,18 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
     let setup = env.setup().await?;
     let recorded = corlith_kernel::file_uses::recorded_version(setup.context()).await?;
     let known = corlith_kernel::file_uses::USES_VERSION;
+    let formats = corlith_kernel::file_uses::formats_recorded(setup.context()).await?;
     io.line(match recorded.cmp(&known) {
         std::cmp::Ordering::Less => format!(
             "Which stored files are named is not recorded for this code (recorded: {recorded}, \
              this code: {known}). Nothing is collected until `corlith db record-file-uses` or \
              the next collection run records it."
+        ),
+        std::cmp::Ordering::Equal if !formats => format!(
+            "Which stored files are named is recorded for this code (version {known}), but the \
+             text formats have changed since the items were read, or they are being read again. \
+             Nothing is collected until the next collection runs, or `corlith db \
+             record-file-uses`, have read them."
         ),
         std::cmp::Ordering::Equal => format!(
             "Which stored files are named is recorded for this code (version {known}): garbage \
@@ -326,6 +342,24 @@ async fn check_file_uses(env: &Environment, io: &mut Io<'_>) -> Result<()> {
         problems.push(format!(
             "{total} stored object(s) of deleted or erased files have not been removed for over \
              an hour: storage keeps refusing (see the log); the removal job keeps retrying"
+        ));
+    }
+    // Originals a look after a stopped deletion found missing (thirty-ninth review AF8).
+    let (lost, total) = setup.context().media.files().lost_originals(20).await?;
+    for object in &lost {
+        io.line(format!(
+            "missing its stored bytes: {} object {} of file {} (found {})",
+            object.backend,
+            object.storage_key,
+            object.file_id,
+            object.lost_at.to_text()
+        ))?;
+    }
+    if total > 0 {
+        problems.push(format!(
+            "{total} uploaded file(s) are missing their stored bytes: a deletion stopped while it \
+             ran may have landed on them late; restore them from a backup (the removal job sees \
+             them back on its next run and stops reporting them) or delete the files"
         ));
     }
     // What is outstanding of the hold protocol (thirty-fifth review AB8): an earlier release

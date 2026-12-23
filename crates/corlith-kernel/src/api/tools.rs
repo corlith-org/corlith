@@ -97,6 +97,7 @@ pub(super) async fn list(State(_state): State<ApiState>, request: Request) -> Re
                     "effect": definition.effect,
                     "idempotent": definition.idempotent,
                     "audit": definition.audit,
+                    "revisions": definition.revisions,
                     "dry_run": described.dry_run,
                     "stability": definition.stability,
                     "path": corlith_tools::openapi::tool_path(definition.name),

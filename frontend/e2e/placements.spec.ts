@@ -1,10 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { ensureLanguages, expect, login, submit, test, unique } from "./support";
+import { ensureLanguages, expect, login, openDrawn, submit, test, unique } from "./support";
 
 /** Replace every placement with none (the zones show their defaults). */
 async function clearPlacements(page: Page): Promise<void> {
-  await page.goto("/admin/placements");
+  await openDrawn(page, "/admin/placements");
   const remove = page.getByRole("button", { name: /^Remove / });
   while ((await remove.count()) > 0) {
     await remove.first().click();

@@ -6,7 +6,7 @@ import type { ConfigProps } from "../../../types/contract";
 import ConfigIndex from "./Index";
 
 const base: ConfigProps = {
-  site_settings: { name: "Old", front_page_subtype: "article" },
+  site_settings: { name: "Old", front_page_subtype: "article", visitor_account_links: true },
   export_available: true,
   import_preview: null,
   max_archive_bytes: 4 * 1024 * 1024,
@@ -24,8 +24,16 @@ describe("Admin/Config/Index", () => {
     await userEvent.clear(name);
     await userEvent.type(name, "New");
     fireEvent.change(screen.getByRole("textbox", { name: /Front page/ }), { target: { value: "page" } });
+    const links = screen.getByRole("checkbox", { name: "Show “Log in” to visitors" });
+    expect(links).toBeChecked();
+    expect(links).toHaveAccessibleDescription(/\/login still works/);
+    await userEvent.click(links);
     await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
-    expect(visit(visits)).toMatchObject({ url: "/admin/config", method: "put", data: { name: "New", front_page_subtype: "page" } });
+    expect(visit(visits)).toMatchObject({
+      url: "/admin/config",
+      method: "put",
+      data: { name: "New", front_page_subtype: "page", visitor_account_links: false },
+    });
   });
 
   it("offers the export as a plain download link", () => {

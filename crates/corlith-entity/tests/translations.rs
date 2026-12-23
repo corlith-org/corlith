@@ -5,12 +5,14 @@ mod common;
 
 use common::{Fixture, bare, name};
 use corlith_core::{Error, handler_fn};
-use corlith_db::Db;
+use corlith_db::sea_query::{Expr, ExprTrait, LockBehavior, LockType, Query};
+use corlith_db::{Db, Dialect};
 use corlith_entity::{
     Entity, EntityData, EntityQuery, FieldDefinition, NewEntity, Restriction, RevisionMeta, Subtype,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 /// `content.story`: a required per-language `summary`, a shared required `code`.
 async fn stories(db: Db) -> Fixture {
@@ -278,4 +280,163 @@ async fn translations_go_with_their_original(db: Db) {
     );
     assert!(f.entities.delete(original.id).await.is_err());
     assert!(f.entities.get_raw(french.id).await.is_ok());
+}
+
+/// Forty-seventh review AN4: a deletion planned before a translation of the same item was made
+/// left the translation without its original. A translation made while the deletion's checks run
+/// is a conflict, nothing deleted; an original deleted while a translation's checks run refuses
+/// the translation. The other direction: tried again, the deletion takes the translation with it.
+#[corlith_db::test]
+async fn a_translation_and_the_deletion_of_its_original_never_pass_each_other(db: Db) {
+    let f = stories(db).await;
+    let story = original(&f).await;
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (entities, first, of) = (f.entities.clone(), Arc::clone(&once), story.clone());
+    f.hooks.register(
+        "entity.before_delete",
+        "meanwhile",
+        0,
+        handler_fn(move |payload: Value| {
+            let (entities, first, of) = (entities.clone(), Arc::clone(&first), of.clone());
+            async move {
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let data = EntityData::new("fr title")
+                        .language("fr")
+                        .field("summary", json!("Salut"));
+                    entities
+                        .create(
+                            NewEntity::new(of.entity_type.clone(), of.subtype.clone(), data)
+                                .translating(of.id),
+                            RevisionMeta::default(),
+                        )
+                        .await?;
+                }
+                Ok(payload)
+            }
+        }),
+    );
+    let deleted = f.entities.delete(story.id).await;
+    assert!(matches!(deleted, Err(Error::Conflict(_))), "{deleted:?}");
+    assert_eq!(f.entity_count().await, 2, "nothing deleted");
+    f.entities.delete(story.id).await.expect("deleted");
+    assert_eq!(f.entity_count().await, 0, "with its translation");
+    f.hooks.remove_provider("meanwhile");
+
+    let story = original(&f).await;
+    let (entities, of) = (f.entities.clone(), story.id);
+    f.hooks.register(
+        "entity.validate",
+        "meanwhile",
+        0,
+        handler_fn(move |payload: Value| {
+            let entities = entities.clone();
+            async move {
+                if payload["translation_of"] == json!(of) {
+                    entities.delete(of).await?;
+                }
+                Ok(json!({ "errors": {} }))
+            }
+        }),
+    );
+    let late = translate(&f, &story, "fr", json!({ "summary": "Salut" })).await;
+    assert!(refused_on(&late, "translation_of"), "{late:?}");
+    assert_eq!(f.entity_count().await, 0, "no translation of nothing");
+}
+
+/// Forty-ninth review AP6 (exploit): the creation of a translation locked what it references,
+/// then its original in a second statement, so it held the one while it waited for the other; a
+/// deletion of both, which locks them in the order of their ids, waited the other way round: a
+/// deadlock. Here the "deletion" holds the original; the creation waits for it, and must hold
+/// nothing of a higher id meanwhile. SQLite has one writer and no row locks to order.
+#[corlith_db::test]
+async fn a_new_translation_holds_nothing_while_it_waits_for_its_original(db: Db) {
+    if db.dialect() == Dialect::Sqlite {
+        return;
+    }
+    let f = stories(db.clone()).await;
+    f.subtypes
+        .create(
+            Subtype::new(name("content"), name("tale"), "Tale").with_field(
+                FieldDefinition::new(name("about"), "About", name("entity_reference"))
+                    .per_language(true)
+                    .settings(json!({ "target_type": "content" })),
+            ),
+        )
+        .await
+        .expect("subtype");
+    let tale = f
+        .entities
+        .create(
+            NewEntity::new(
+                name("content"),
+                name("tale"),
+                EntityData::new("Tale").language("en"),
+            ),
+            RevisionMeta::default(),
+        )
+        .await
+        .expect("a tale");
+    let named = original(&f).await;
+    assert!(tale.id < named.id, "the original is locked first");
+    let lock = |id: Uuid, behavior: Option<LockBehavior>| {
+        let mut select = Query::select();
+        select
+            .column("id")
+            .from("entities")
+            .and_where(Expr::col("id").eq(id));
+        match behavior {
+            Some(behavior) => select.lock_with_behavior(LockType::Update, behavior),
+            None => select.lock_exclusive(),
+        };
+        select
+    };
+    // Said once the translation's checks are over and its transaction is next.
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let said = Arc::clone(&ready);
+    f.hooks.register(
+        "entity.validate",
+        "ready",
+        0,
+        handler_fn(move |_payload: Value| {
+            let said = Arc::clone(&said);
+            async move {
+                said.notify_one();
+                Ok(json!({ "errors": {} }))
+            }
+        }),
+    );
+    let mut deletion = db.begin_write().await.expect("a transaction");
+    let held: Vec<(Uuid,)> = deletion
+        .fetch_all(&lock(tale.id, None))
+        .await
+        .expect("the original locked");
+    assert_eq!(held.len(), 1);
+    let (entities, of, about) = (f.entities.clone(), tale.clone(), named.id);
+    let translating = tokio::spawn(async move {
+        entities
+            .create(
+                NewEntity::new(
+                    of.entity_type.clone(),
+                    of.subtype.clone(),
+                    EntityData::new("Conte")
+                        .language("fr")
+                        .field("about", json!(about)),
+                )
+                .translating(of.id),
+                RevisionMeta::default(),
+            )
+            .await
+    });
+    ready.notified().await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert!(!translating.is_finished(), "it waits for its original");
+    let held: Vec<(Uuid,)> = deletion
+        .fetch_all(&lock(named.id, Some(LockBehavior::Nowait)))
+        .await
+        .expect("nothing else is held by the translation that waits");
+    assert_eq!(held.len(), 1);
+    deletion.rollback().await.expect("rolled back");
+    let french = translating.await.expect("ran").expect("translated");
+    assert_eq!(french.translation_of, Some(tale.id));
+    assert_eq!(french.fields["about"], json!(named.id));
 }

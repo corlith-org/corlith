@@ -590,6 +590,88 @@ async fn display_imports_with_unknown_presenters_settings_or_fields_are_refused(
     assert_eq!(exported.get(document), Some(&valid));
 }
 
+/// Forty-first review AH2 (exploit): an import of only some documents checked the documents
+/// named and not the stored ones that depend on them — a subtype imported alone could drop a
+/// field a stored presentation shows, which a full import of the same documents refuses. Every
+/// check judges what the store will hold: refused, on the dry run and the import, naming the
+/// presentation; dropping a field nothing names is still imported.
+#[corlith_db::test]
+async fn ah2_a_partial_import_checks_the_stored_documents_that_depend_on_it(db: Db) {
+    use corlith_kernel::governance::ImportScope;
+    let app = app(db).await;
+    let ctx = app.context();
+    reports(ctx).await;
+    let card = "presentation.content.report.card";
+    governance::import_config(
+        ctx,
+        &Actor::testing_operator(),
+        with_changes(
+            ctx,
+            &[(
+                card,
+                Some(presentation(
+                    json!([{ "field": "note", "presenter": "plain" }]),
+                )),
+            )],
+        )
+        .await,
+        false,
+    )
+    .await
+    .expect("a presentation that shows the note");
+    let subtype = "subtype.content.report";
+    let dropping = |field: &'static str| async move {
+        let mut all: BTreeMap<String, Value> =
+            corlith_kernel::config_transfer::export_documents(ctx, &Actor::testing_operator())
+                .await
+                .expect("export");
+        let report = all.get_mut(subtype).expect("the subtype");
+        let fields = report["fields"].as_array_mut().expect("fields");
+        fields.retain(|definition| definition["name"] != field);
+        with_changes(ctx, &[(subtype, Some(report.clone()))]).await
+    };
+    let only = ImportScope::Only(BTreeSet::from([subtype.to_owned()]));
+    let stored = ctx.config.list("").await.expect("stored");
+    let preview = governance::preview_import_in(
+        ctx,
+        &Actor::testing_operator(),
+        dropping("note").await,
+        &only,
+    )
+    .await
+    .expect_err("the dry run refuses it");
+    assert!(preview.to_string().contains(card), "{preview}");
+    let refused = governance::import_config_in(
+        ctx,
+        &Actor::testing_operator(),
+        dropping("note").await,
+        false,
+        &only,
+    )
+    .await
+    .expect_err("the import refuses it");
+    assert!(refused.to_string().contains(card), "{refused}");
+    assert_eq!(ctx.config.list("").await.expect("stored"), stored);
+    // The other direction: a field nothing names goes.
+    governance::import_config_in(
+        ctx,
+        &Actor::testing_operator(),
+        dropping("score").await,
+        false,
+        &only,
+    )
+    .await
+    .expect("imported");
+    let after = ctx.config.list("").await.expect("stored");
+    assert!(
+        after[subtype]["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .all(|definition| definition["name"] != "score")
+    );
+}
+
 #[corlith_db::test]
 async fn a_stored_document_that_is_not_valid_stops_the_start(db: Db) {
     let app = AppBuilder::testing(db.clone())

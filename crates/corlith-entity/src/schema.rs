@@ -251,6 +251,77 @@ pub const SCHEMA: &[Migration] = &[
             )),
         ],
     ),
+    // The record of a save (`0005_revision_record`; forty-first review, content tools): who
+    // made each revision beyond its account — the actor's kind, its API token's id, the front,
+    // the source and the tool —, when on the database's clock, and the item's hash chain
+    // (`crate::chain`). Nullable: revisions written before it carry none, and are legal only
+    // before an item's first hashed revision.
+    Migration::new(
+        PROVIDER,
+        "0005_revision_record",
+        &[
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("actor_kind", Type::Text { max: Some(16) }).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("actor_token", Type::Uuid).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("actor_front", Type::Text { max: Some(16) }).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("actor_source", Type::Text { max: Some(32) }).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("actor_tool", Type::Text { max: Some(64) }).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("recorded_at", Type::Timestamp).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("hash", Type::Text { max: Some(64) }).nullable(),
+            },
+            Step::AddColumn {
+                table: "entity_revisions",
+                column: Column::new("previous_hash", Type::Text { max: Some(64) }).nullable(),
+            },
+        ],
+    ),
+    // Each revision's place in its item's chain (`0006_revision_place`; forty-second review AI4):
+    // assigned under the item's row lock and covered by the revision's hash, so the order of an
+    // item's history is the chain's and not an instance's clock. Nullable: revisions written
+    // before it have none.
+    Migration::new(
+        PROVIDER,
+        "0006_revision_place",
+        &[Step::AddColumn {
+            table: "entity_revisions",
+            column: Column::new("seq", Type::BigInt).nullable(),
+        }],
+    ),
+    // One revision per place in an item's chain (`0007_revision_place_unique`; forty-third
+    // review AJ15): a future path that skipped the item's row lock fails instead of forking the
+    // chain. Revisions written before places existed hold `NULL`, which no backend counts as
+    // equal to another `NULL`.
+    Migration::new(
+        PROVIDER,
+        "0007_revision_place_unique",
+        &[Step::CreateIndex(
+            Index::new(
+                "entity_revisions_place",
+                "entity_revisions",
+                &["entity_id", "seq"],
+            )
+            .unique(),
+        )],
+    ),
 ];
 
 /// A stage label: an identifier.
@@ -268,7 +339,7 @@ mod tests {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
             // The GIN index exists on Postgres only.
-            let expected = if dialect == Dialect::Postgres { 25 } else { 24 };
+            let expected = if dialect == Dialect::Postgres { 35 } else { 34 };
             assert_eq!(statements.len(), expected, "{dialect:?}");
         }
     }

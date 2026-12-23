@@ -36,7 +36,8 @@ pub async fn no_store(request: Request, next: Next) -> Response {
 ///
 /// * a response nobody gave a policy gets `no-store`: dynamic answers (JSON, redirects, form
 ///   results, errors) may depend on the session, and nothing marks them safe to keep. Pages
-///   already carry `private, no-cache` (the Inertia layer), the page cache stamps what it
+///   already carry `private, no-cache`, or `private, no-store` for a signed-in account (the
+///   Inertia layer), the page cache stamps what it
 ///   stores (`private, max-age=…`) and static assets their long policy, so none of those
 ///   changes;
 /// * a response that carries `Set-Cookie` is never stored by a shared cache whatever its

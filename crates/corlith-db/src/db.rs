@@ -4,12 +4,12 @@ use std::time::{Duration, Instant};
 
 use corlith_core::settings::DatabaseSettings;
 use corlith_core::{Error, Result};
-use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
+use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, Postgres};
 use sqlx::sqlite::{
     Sqlite, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
 };
-use sqlx::{Executor, Transaction};
+use sqlx::{Connection, Executor, Transaction};
 
 use crate::DbResultExt;
 use crate::backend::{self, Backend, Dialect, MySqlFlavor, Scheme};
@@ -108,6 +108,22 @@ pub(crate) enum BaseTx {
 /// committed, rolled back, or dropped half way by a cancelled task (twenty-seventh review T3).
 const MYSQL_LOCK_WAIT_DEFAULT: &str = "SET SESSION innodb_lock_wait_timeout = DEFAULT";
 
+/// Run on every MySQL/MariaDB connection as the pool hands it out: [`MYSQL_LOCK_WAIT_DEFAULT`],
+/// after ending a transaction its last user left open. sqlx (0.9.1) sends no `ROLLBACK` for a
+/// transaction cut off while its `BEGIN` was under way (a visitor who went away, a job out of
+/// time): without this the next user's statements would run inside it, succeed, and never be
+/// committed. Outside a transaction `ROLLBACK` does nothing. PostgreSQL and SQLite are rolled
+/// back by their drivers.
+const MYSQL_HAND_OUT: &str = "ROLLBACK; SET SESSION innodb_lock_wait_timeout = DEFAULT";
+
+/// How long a MySQL/MariaDB connection given back to the pool may take to answer before it is
+/// closed and its place in the pool freed. sqlx (0.9.1) does not note that an answer is due
+/// while a statement is being prepared: work cut off there leaves a connection that waits for
+/// an answer which never comes, and sqlx itself sets no limit to that wait, so the place would be
+/// lost until the server closes the connection (`wait_timeout`, eight hours by default). A
+/// connection still busy with a statement that was cut off is kept if it ends within this time.
+const MYSQL_RETURN_LIMIT: Duration = Duration::from_secs(5);
+
 /// Run once on every new MySQL/MariaDB connection. sqlx's own connect-time `SET` already
 /// covers `NAMES utf8mb4 COLLATE utf8mb4_bin` and `time_zone='+00:00'` (set explicitly in
 /// [`mysql_options`]); the isolation level matches Postgres' default.
@@ -188,12 +204,13 @@ impl Db {
             .after_connect(|conn, _| {
                 Box::pin(async move { conn.execute(MYSQL_SESSION).await.map(drop) })
             })
-            // The session's lock wait set back as each connection is handed out. This statement
+            .after_release(|conn, _| Box::pin(answers(conn)))
+            // What the last user may have left, undone as each connection is handed out. This
             // is also the check that the connection is alive (a failure discards it and another
             // is taken), in place of the pool's own ping.
             .test_before_acquire(false)
             .before_acquire(|conn, _| {
-                Box::pin(async move { conn.execute(MYSQL_LOCK_WAIT_DEFAULT).await.map(|_| true) })
+                Box::pin(async move { conn.execute(MYSQL_HAND_OUT).await.map(|_| true) })
             })
             .connect_with(mysql_options(options))
             .await
@@ -578,6 +595,19 @@ fn owner_only(path: &std::path::Path) -> Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+/// Whether a connection given back to the pool answers within [`MYSQL_RETURN_LIMIT`]; an error
+/// makes the pool close it.
+async fn answers(conn: &mut MySqlConnection) -> std::result::Result<bool, sqlx::Error> {
+    match tokio::time::timeout(MYSQL_RETURN_LIMIT, conn.ping()).await {
+        Ok(outcome) => outcome.map(|()| true),
+        Err(_) => Err(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "a connection given back did not answer in time, probably because its last \
+             statement was cut off; it is closed",
+        ))),
+    }
 }
 
 /// The connection settings every MySQL/MariaDB session gets, whatever the URL says.

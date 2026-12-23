@@ -364,14 +364,228 @@ async fn a_closed_bus_denies_access_decisions(db: Db) {
     );
     drop(app);
     assert!(hooks.is_closed());
+    // No decision at all (forty-fourth review AK2): an error, which background work fails on
+    // and retries, never an ordinary "no" it would act on.
     assert!(
-        !access
+        access
             .allows(&editor, corlith_kernel::Operation::Create, &target)
             .await
-            .unwrap_or(false),
-        "a closed bus denies"
+            .is_err(),
+        "a closed bus is no decision"
     );
     assert!(hooks.idle(["entity.access"]).is_err());
+}
+
+/// Forty-seventh review AN1 (exploit): on a closed bus "are there access hooks?" answered no
+/// (an anonymous search was then outside the hooked share), the page cache saw no subscriber
+/// that forbids caching, and a page's shared props came without what the handlers add. Unknown
+/// is yes, not cached, and an error. The other direction: while the application lives and nobody
+/// subscribed, there are none, the page is cacheable and the props are built.
+#[corlith_db::test]
+async fn a_closed_bus_never_answers_that_nobody_is_subscribed(db: Db) {
+    use corlith_http::inertia::SharedProps as _;
+    let app = app_with(db, |builder| builder).await;
+    let ctx = app.context();
+    let content = Identifier::new("content").expect("name");
+    let anonymous = ctx.access.principal_for(None).await.expect("a visitor");
+    let parts = || {
+        axum::http::Request::builder()
+            .uri("/")
+            .body(())
+            .expect("a request")
+            .into_parts()
+            .0
+    };
+    assert!(!ctx.entity_access.access_hooked(&content));
+    assert_eq!(ctx.pages.bypass_reason(&anonymous), None);
+    corlith_kernel::KernelSharedProps::new(ctx.clone())
+        .shared(&parts())
+        .await
+        .expect("props while the application lives");
+    let held = ctx.downgrade().upgrade().expect("the application lives");
+    drop(app);
+    assert!(held.hooks.is_closed());
+    assert!(held.entity_access.access_hooked(&content), "unknown: yes");
+    assert!(
+        held.pages.bypass_reason(&anonymous).is_some(),
+        "unknown: not cached"
+    );
+    let props = corlith_kernel::KernelSharedProps::new(held.clone())
+        .shared(&parts())
+        .await;
+    assert!(props.is_err(), "no page without its handlers: {props:?}");
+}
+
+/// A handler that closes `hooks` when it runs, answering as if nothing objected.
+fn closing(hooks: &Arc<corlith_core::hooks::HookBus>) -> Arc<dyn corlith_core::hooks::HookHandler> {
+    let hooks = Arc::downgrade(hooks);
+    corlith_core::hooks::handler_fn(move |payload: serde_json::Value| {
+        let hooks = hooks.clone();
+        async move {
+            if let Some(hooks) = hooks.upgrade() {
+                hooks.close();
+            }
+            Ok(payload)
+        }
+    })
+}
+
+/// Forty-fourth review AK1 (exploit): an access decision and field access asked the bus whether
+/// handlers exist, then dispatched scope by scope; a bus that closed between two scopes (here:
+/// while the first scope's handler ran) dispatched the later scopes to no one, and the answer was
+/// "allowed" / "every field visible". Each scope is dispatched through the bus's checked dispatch:
+/// the answer is an error. The other direction: the same handler, not closing, allows and shows.
+#[corlith_db::test]
+async fn a_bus_closing_during_a_decision_is_no_decision(db: Db) {
+    let app = app_with(db, |builder| builder).await;
+    let ctx = app.context();
+    let hooks = Arc::clone(&ctx.hooks);
+    let content = Identifier::new("content").expect("name");
+    let article = Identifier::new("article").expect("name");
+    let editor = corlith_auth::Principal {
+        user: Some(corlith_auth::UserSummary {
+            id: uuid::Uuid::now_v7(),
+            username: "editor".into(),
+            email: "editor@example.com".into(),
+        }),
+        roles: ["authenticated".to_owned()].into(),
+        permissions: ["content.article.create".to_owned()].into(),
+        is_admin: false,
+    };
+    let target = corlith_kernel::Target::new_entity(&content, &article);
+    let item = ctx
+        .entities
+        .create(
+            corlith_entity::NewEntity::new(
+                content.clone(),
+                article.clone(),
+                corlith_entity::EntityData::new("Item"),
+            ),
+            corlith_entity::RevisionMeta::new(None, "Created"),
+        )
+        .await
+        .expect("an item");
+    let subtype = ctx.subtypes.get(&content, &article).await.expect("a type");
+    let fields =
+        || corlith_kernel::display::visible_fields(&hooks, &ctx.entities, &editor, &item, &subtype);
+    // A first-scope handler that does not close: an ordinary decision.
+    let passing =
+        corlith_core::hooks::handler_fn(|payload: serde_json::Value| async move { Ok(payload) });
+    hooks.register(
+        corlith_kernel::HOOK_ENTITY_ACCESS,
+        "probe",
+        0,
+        passing.clone(),
+    );
+    hooks.register("entity.view_fields", "probe", 0, passing);
+    hooks.register("entity.content.article.view_fields", "later", 0, {
+        corlith_core::hooks::handler_fn(|payload: serde_json::Value| async move {
+            Ok(serde_json::json!({ "hidden": [] , "seen": payload["id"] }))
+        })
+    });
+    assert!(
+        ctx.entity_access
+            .allows(&editor, corlith_kernel::Operation::Create, &target)
+            .await
+            .expect("decided"),
+        "allowed while the bus is open"
+    );
+    assert!(fields().await.expect("decided").contains("body"));
+    // Now the first scope's handler closes the bus as it runs.
+    hooks.remove_provider("probe");
+    hooks.register("entity.view_fields", "probe", 0, closing(&hooks));
+    assert!(
+        fields().await.is_err(),
+        "field access in flight when the bus closes is no answer"
+    );
+    let app = AppBuilder::testing(ctx.db.clone())
+        .build()
+        .await
+        .expect("a second application");
+    let ctx = app.context();
+    let hooks = Arc::clone(&ctx.hooks);
+    hooks.register(
+        corlith_kernel::HOOK_ENTITY_ACCESS,
+        "probe",
+        0,
+        closing(&hooks),
+    );
+    assert!(
+        ctx.entity_access
+            .allows(&editor, corlith_kernel::Operation::Create, &target)
+            .await
+            .is_err(),
+        "an access decision in flight when the bus closes is no decision"
+    );
+}
+
+/// A closed bus does not wait for background work: what a background task holds while it works
+/// (the follow-up runner's batch, a job's carry-out) is a context made from a weak reference,
+/// detached from the bus's owner. Dropping the application closes the bus at once even while one
+/// is held — before, the held context owned the bus too, and `a_closed_bus_denies_access_decisions`
+/// failed whenever the runner was mid-batch at the drop (2 in 5 on Postgres). The other
+/// direction: the detached context still reaches the services while the application lives, and
+/// a weak reference gives none once it is gone.
+#[corlith_db::test]
+async fn a_background_holder_does_not_keep_the_bus_open(db: Db) {
+    let app = app_with(db, |builder| builder).await;
+    let weak = app.context().downgrade();
+    let hooks = Arc::clone(&app.context().hooks);
+    let held = weak.upgrade().expect("the application lives");
+    assert!(
+        !held.hooks.is_closed(),
+        "a detached context reaches the services"
+    );
+    held.site().await.expect("and works with them");
+    drop(app);
+    assert!(hooks.is_closed(), "closed while a background holder works");
+    assert!(
+        weak.upgrade().is_none(),
+        "no context once the application is gone"
+    );
+    drop(held);
+}
+
+/// Forty-fifth review AL12 (exploit): a menu read on a closed bus answered an empty menu, which
+/// the anonymous visitors' cache kept. It is an error now, never an answer to cache. The other
+/// direction: while the application lives the same read shows the menu's link.
+#[corlith_db::test]
+async fn a_menu_read_on_a_closed_bus_is_an_error_not_an_empty_menu(db: Db) {
+    let app = app_with(db, |builder| builder).await;
+    let ctx = app.context();
+    let link = corlith_paths::menu::MenuLink {
+        id: "contact".to_owned(),
+        title: "Contact".to_owned(),
+        target: corlith_paths::menu::LinkTarget::Path {
+            path: "/contact".to_owned(),
+        },
+        position: 0,
+        enabled: true,
+        children: Vec::new(),
+    };
+    corlith_kernel::paths::save_menu(
+        ctx,
+        &corlith_kernel::governance::Actor::testing_operator(),
+        "main",
+        "Main navigation",
+        vec![link],
+    )
+    .await
+    .expect("a menu");
+    let visitor = ctx.access.principal_for(None).await.expect("a visitor");
+    let db = ctx.db.clone();
+    let weak = ctx.downgrade();
+    let held = weak.upgrade().expect("the application lives");
+    drop(app);
+    assert!(held.hooks.is_closed());
+    let read = corlith_kernel::paths::resolved_menus(&held, &visitor).await;
+    assert!(read.is_err(), "a closed bus is no menu: {read:?}");
+    drop(held);
+    let app = app_with(db, |builder| builder).await;
+    let menus = corlith_kernel::paths::resolved_menus(app.context(), &visitor)
+        .await
+        .expect("menus while the application lives");
+    assert_eq!(menus["main"].len(), 1, "the link is shown");
 }
 
 /// Second review C1 residual: the kernel's access hook payload names the operation and

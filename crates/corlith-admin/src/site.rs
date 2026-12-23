@@ -62,7 +62,8 @@ pub(crate) fn base_metadata(ctx: &AppContext) -> corlith_core::Result<CacheMetad
 }
 
 /// The page's props as the Inertia response takes them, and the headers its cache metadata
-/// derives.
+/// derives. A page of the public site holds no form that posts, so it sets no cookie for a
+/// visitor who has none.
 pub(crate) async fn respond(
     inertia: Inertia,
     component: &str,
@@ -72,7 +73,7 @@ pub(crate) async fn respond(
     for (key, value) in page.props {
         props = props.value(key, value);
     }
-    let mut response = inertia.render(component, props).await?;
+    let mut response = inertia.without_forms().render(component, props).await?;
     corlith_kernel::pages::apply_policy(&mut response, &page.policy);
     Ok(response)
 }

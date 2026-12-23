@@ -174,7 +174,9 @@ pub async fn page(
     )
     .await?;
     let languages = ctx.languages.settings().await?;
+    // The search form is a `GET`.
     let mut response = inertia
+        .without_forms()
         .render(
             "Site/Search",
             Props::new()

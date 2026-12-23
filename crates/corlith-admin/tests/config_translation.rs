@@ -43,6 +43,7 @@ async fn site(db: Db) -> App {
         .save_site(corlith_kernel::SiteConfig {
             name: "Harbour News".into(),
             front_page_subtype: String::new(),
+            visitor_account_links: true,
         })
         .await
         .expect("site");

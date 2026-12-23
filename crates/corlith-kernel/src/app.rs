@@ -208,7 +208,14 @@ impl App {
 }
 
 impl Drop for App {
+    /// An application dropped with its workers running (not shut down first, as `serve` and
+    /// `jobs work` do) stops them at once: every running job handler is stopped and its job
+    /// handed back, so no handler goes on working with the application's hooks gone
+    /// (forty-fourth review AK2).
     fn drop(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.cancel();
+        }
         for task in [self.cache_retry.take(), self.plugin_watch.take()]
             .into_iter()
             .flatten()
@@ -517,6 +524,12 @@ impl AppBuilder {
                     crate::paths::fallback(ctx, direct.clone(), request)
                 },
             )
+            // Inside the session: a request that changes something acts as its principal's actor
+            // for every service that records without being handed one (thirty-ninth review AF5).
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                principal::acting_layer,
+            ))
             // Inside the session: the admin follows the account's own language choice.
             .layer(axum::middleware::from_fn_with_state(
                 ctx.clone(),
@@ -537,6 +550,10 @@ impl AppBuilder {
             .with_shared(Arc::new(KernelSharedProps::new(ctx.clone())))
             // The site's theme stylesheets on full page loads (`crate::themes::ThemeStyles`).
             .with_styles(Arc::new(crate::themes::ThemeStyles));
+        // Every page shown to a signed-in account is kept encrypted in the browser's history, whose
+        // key is replaced at every sign-in and sign-out (fiftieth review AQ8, fifty-fifth review
+        // AV2). So is a page a package draws (`Admin/Plugins/Page`), whoever is shown it.
+        inertia.encrypt_history = base_url.is_secure_context().then_some("Admin/");
         // Server-side rendering of the pages declared with `Routes::page` (public pages
         // only; the admin is never rendered on the server).
         let rendering = ServerRendering::from_settings(&ctx.settings.ssr)?;
@@ -834,11 +851,20 @@ impl AppBuilder {
         // A subtype change that strips a removed field's values records them as a save would
         // (thirty-third review Z12).
         config.record_entity_writes(Arc::new(file_uses.clone()));
+        // What follows a change for the site's addresses, and the content records of every
+        // entity write (forty-second review AI3), wait in the change's own transaction and are
+        // carried out after it by this process's runner, woken here.
+        let follow_ups = crate::paths::FollowUpWake::default();
+        let content_records = crate::revisions::ContentRecords {
+            wake: follow_ups.clone(),
+        };
         // Every entity write moves the shared decision epoch in its own transaction, so no
         // instance serves a plugin decision made before it (fourth review F5).
         let entities = EntityService::with_storage(
             Arc::new(
                 DbEntityStorage::recorded(db.clone(), Arc::new(file_uses.clone()))
+                    .with_before_commit(Arc::new(content_records.clone()))
+                    .with_before_commit(Arc::new(crate::keys::Keys))
                     .with_commit_marker(crate::plugins::decision_epoch_bump()),
             ),
             Arc::clone(&hooks),
@@ -850,6 +876,7 @@ impl AppBuilder {
             Arc::clone(&hooks),
             subtypes.clone(),
             file_uses.clone(),
+            content_records,
         );
         // The witness mint of the raw authority layer: made here, bound into the user and
         // role services, and owned by the authority gate (no process-wide claim).
@@ -881,7 +908,6 @@ impl AppBuilder {
         // What follows a change through the gate for the site's addresses is recorded with it
         // from the gate's first use on — the permissions synchronised below included — and
         // carried out after it (twenty-fourth review Q1).
-        let follow_ups = crate::paths::FollowUpWake::default();
         crate::paths::follow_gate_changes(&governance, follow_ups.clone());
         let entity_access = EntityAccess::new(
             Arc::clone(&hooks),
@@ -1289,6 +1315,9 @@ impl AppBuilder {
         // the revocations just above, by this process before it stopped, or by other instances)
         // is carried out now, then the runner takes over (twenty-fourth review Q1).
         crate::paths::start_follow_ups(&ctx, self.follow_up_runner).await;
+        // The content chains' baseline, the first time a version that records their heads
+        // starts (forty-second review AI7).
+        crate::revisions::anchor_at_start(&ctx).await;
 
         // What installing the modules invalidated (subtype events run their invalidation on a
         // task of their own) lands before the first request, not in the middle of it.

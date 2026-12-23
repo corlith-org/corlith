@@ -300,6 +300,8 @@ pub(crate) fn may_use(author: &AuthorKind, format: &TextFormat) -> bool {
 struct Table {
     /// Digest of the documents these were compiled from.
     digest: String,
+    /// Digest of what decides their output ([`FormatsNow::state`]).
+    state: String,
     formats: BTreeMap<String, Arc<CompiledFormat>>,
 }
 
@@ -538,8 +540,13 @@ impl TextService {
                 .map_err(|error| Error::config(format!("{name}: {error}")))?;
             formats.insert(format.name.to_string(), Arc::new(compiled));
         }
+        let mut state = Sha256::new();
+        for (name, format) in &formats {
+            state.update(format!("{name}:{};", format.rendering()));
+        }
         Ok(Table {
             digest: digest_documents(documents)?,
+            state: hex::encode(state.finalize()),
             formats,
         })
     }
@@ -605,6 +612,13 @@ impl TextService {
     /// nothing else of the service ([`FormatsNow`]).
     pub(crate) fn formats_now(&self) -> FormatsNow {
         FormatsNow(Arc::clone(&self.inner.table))
+    }
+
+    /// The formats as stored at this moment, compiled, whatever this process or a cache holds.
+    pub(crate) async fn stored(&self) -> Result<FormatsNow> {
+        let documents = self.inner.config.list(FORMAT_PREFIX).await?;
+        let table = self.compile_all(&documents)?;
+        Ok(FormatsNow(Arc::new(RwLock::new(Arc::new(table)))))
     }
 
     /// Every stored format, compiled, by name.
@@ -1051,6 +1065,17 @@ impl FormatsNow {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .digest
+            .clone()
+    }
+
+    /// What identifies the formats by what they make of a text: a digest of each one's name,
+    /// filters (with their revisions), policy and limits, and of the renderer's revision. The same
+    /// on every instance of one build and after a restart; a label changes nothing.
+    pub(crate) fn state(&self) -> String {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state
             .clone()
     }
 

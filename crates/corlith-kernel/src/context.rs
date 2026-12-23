@@ -32,6 +32,15 @@ pub struct SiteConfig {
     /// Content subtype listed on the front page; empty for every subtype.
     #[serde(default)]
     pub front_page_subtype: String,
+    /// Whether public pages offer visitors who are not signed in the account links ("Log
+    /// in"). It hides links only: `/login` works either way.
+    #[serde(default = "shown")]
+    pub visitor_account_links: bool,
+}
+
+/// The default of a setting that shows something: documents made before it keep showing it.
+fn shown() -> bool {
+    true
 }
 
 /// The services of a running application. Reach them through [`AppContext`].
@@ -122,18 +131,51 @@ pub struct Services {
 /// registered on: left alone, that cycle would keep every dropped application — its pool
 /// included — in memory. The cycle is broken structurally, in one place: every
 /// `AppContext` shares one [`HookOwner`], and when the last context is dropped the owner
-/// closes the bus ([`HookBus::close`]), dropping every handler. A closed bus vetoes
-/// whatever needs a handler's approval, so nothing runs unchecked afterwards. Nothing
+/// closes the bus ([`HookBus::close`]), dropping every handler. What a closed bus does to each
+/// kind of call (forty-fourth review AK2): a save, a restricted query and every question that
+/// needs a handler's answer — an access decision, field access, a file scan, an address a
+/// handler alters — fail with an error (never an ordinary "no", "none" or "nothing objects"),
+/// so background work meeting it fails and is tried again; a save already past its before-save
+/// hooks commits whole, with every before-commit step (content records, keys, file uses), but
+/// its after-commit notifications reach no one and are lost — each is logged as an error, and
+/// what a handler would have done then (a cache invalidated, the search index queued, an address
+/// generated, a plugin told) is not done; a menu whose handlers are gone is not shown. Dropping
+/// the application also stops its job workers' running handlers at once, handing their jobs
+/// back, so no handler works on past its hooks. Nothing
 /// inside the services may hold an `AppContext` (that would be a cycle the owner cannot
 /// break); `tests/lifecycle.rs` builds and drops applications and fails if anything —
 /// context, pool or bus — survives.
+///
+/// Only the application's own contexts own the bus. What background work gets from a
+/// [`WeakContext`] is **detached**: it reaches the services but never the owner, so a runner
+/// holding one for a batch when the application is dropped does not keep the bus open — the bus
+/// closes as the last owning context goes, deterministically, and the batch under way meets a
+/// closed bus (an error for whatever needs a handler, as above) instead of outliving its
+/// application with its handlers live.
 #[derive(Debug, Clone)]
 pub struct AppContext(Arc<Handle>);
 
 #[derive(Debug)]
 struct Handle {
     services: Arc<Services>,
-    _hooks: HookOwner,
+    owner: Owner,
+}
+
+/// Whether a context owns the hook bus (the application's own) or is detached from it (made by
+/// [`WeakContext::upgrade`] for background work).
+#[derive(Debug)]
+enum Owner {
+    Owning(Arc<HookOwner>),
+    Detached(std::sync::Weak<HookOwner>),
+}
+
+impl Owner {
+    fn weak(&self) -> std::sync::Weak<HookOwner> {
+        match self {
+            Self::Owning(owner) => Arc::downgrade(owner),
+            Self::Detached(owner) => owner.clone(),
+        }
+    }
 }
 
 /// Closes the hook bus when dropped (see [`AppContext`]). Created with the bus, before
@@ -166,18 +208,33 @@ impl ContextWatch {
 /// A reference to an application that does not keep it alive: what job handlers capture
 /// (the jobs system lives inside the services, so a strong reference would be a cycle).
 #[derive(Debug, Clone)]
-pub struct WeakContext(std::sync::Weak<Handle>);
+pub struct WeakContext {
+    services: std::sync::Weak<Services>,
+    owner: std::sync::Weak<HookOwner>,
+}
 
 impl WeakContext {
-    /// The application, unless it was dropped.
+    /// The application, unless it was dropped: a context **detached** from the hook bus's owner
+    /// (see [`AppContext`]), so holding it never keeps the application's bus open once the
+    /// application is gone. Whether it is gone is read without taking a reference to the owner.
     pub fn upgrade(&self) -> Option<AppContext> {
-        self.0.upgrade().map(AppContext)
+        if self.owner.strong_count() == 0 {
+            return None;
+        }
+        let services = self.services.upgrade()?;
+        Some(AppContext(Arc::new(Handle {
+            services,
+            owner: Owner::Detached(self.owner.clone()),
+        })))
     }
 
     /// One whose application is already gone (tests of what holds one).
     #[cfg(test)]
     pub(crate) fn gone() -> Self {
-        Self(std::sync::Weak::new())
+        Self {
+            services: std::sync::Weak::new(),
+            owner: std::sync::Weak::new(),
+        }
     }
 }
 
@@ -185,13 +242,16 @@ impl AppContext {
     pub(crate) fn new(services: Services, hooks: HookOwner) -> Self {
         Self(Arc::new(Handle {
             services: Arc::new(services),
-            _hooks: hooks,
+            owner: Owner::Owning(Arc::new(hooks)),
         }))
     }
 
     /// A reference that does not keep the application alive ([`WeakContext`]).
     pub fn downgrade(&self) -> WeakContext {
-        WeakContext(Arc::downgrade(&self.0))
+        WeakContext {
+            services: Arc::downgrade(&self.0.services),
+            owner: self.0.owner.weak(),
+        }
     }
 
     /// Watch for the services being freed (tests prove dropped applications are freed).
@@ -243,6 +303,7 @@ impl AppContext {
         let defaults = || SiteConfig {
             name: self.settings.app.name.clone(),
             front_page_subtype: String::new(),
+            visitor_account_links: true,
         };
         Ok(match self.config.get_as::<SiteConfig>(SITE_CONFIG).await {
             Ok(site) => site.unwrap_or_else(defaults),
@@ -260,6 +321,7 @@ impl AppContext {
         let site = SiteConfig {
             name: site.name.trim().to_owned(),
             front_page_subtype: site.front_page_subtype.trim().to_owned(),
+            visitor_account_links: site.visitor_account_links,
         };
         let mut errors = site_problems(&site);
         if !site.front_page_subtype.is_empty() && errors.get("front_page_subtype").is_empty() {
@@ -361,6 +423,7 @@ impl corlith_entity::ConfigSchema for SiteSchema {
             Ok(site) => site_problems(&SiteConfig {
                 name: site.name,
                 front_page_subtype: site.front_page_subtype,
+                visitor_account_links: site.visitor_account_links,
             }),
             Err(error) => {
                 errors.add(
@@ -395,4 +458,6 @@ struct StrictSite {
     name: String,
     #[serde(default)]
     front_page_subtype: String,
+    #[serde(default = "shown")]
+    visitor_account_links: bool,
 }

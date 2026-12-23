@@ -51,7 +51,7 @@ async fn configuration(db: Db) {
     );
     assert_eq!(
         page.props["site_settings"],
-        json!({ "name": "Corlith", "front_page_subtype": "" })
+        json!({ "name": "Corlith", "front_page_subtype": "", "visitor_account_links": true })
     );
     assert_eq!(page.props["export_available"], json!(true));
 
@@ -95,7 +95,7 @@ async fn configuration(db: Db) {
     let next = client.follow(&response, true).await.page();
     assert_eq!(
         next.props["site_settings"],
-        json!({ "name": "My Site", "front_page_subtype": "page" })
+        json!({ "name": "My Site", "front_page_subtype": "page", "visitor_account_links": true })
     );
     assert_eq!(ctx.site().await.expect("site").front_page_subtype, "page");
 }
@@ -147,6 +147,7 @@ async fn site_pages_and_front_page_subtype(db: Db) {
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "S".into(),
         front_page_subtype: "page".into(),
+        visitor_account_links: true,
     })
     .await
     .expect("saved");
@@ -165,6 +166,7 @@ async fn site_pages_and_front_page_subtype(db: Db) {
     ctx.save_site(corlith_kernel::SiteConfig {
         name: "S".into(),
         front_page_subtype: String::new(),
+        visitor_account_links: true,
     })
     .await
     .expect("saved");
@@ -329,4 +331,74 @@ async fn assistant_drafts_with_the_injected_provider(db: Db) {
     assert_keys(&draft["files"][0], &["path", "content"]);
     assert_eq!(draft["files"].as_array().expect("files").len(), 2);
     assert_eq!(provider.remaining(), 0);
+}
+
+/// The `visitor_account_links` setting: on unless turned off; off, the server tells public
+/// pages to draw no account link for a visitor, also for pages already cached. It hides
+/// links only.
+#[corlith_db::test]
+async fn visitor_account_links_can_be_turned_off(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let mut client = visitor(&app).await;
+    let mut root = login(&app, "root").await;
+    let shown = json!({ "name": "Corlith" });
+    let hidden = json!({ "name": "Corlith", "account_links": false });
+
+    // By default nothing is said, and the page is cached.
+    assert_eq!(
+        page(&mut client, "/", "Site/Home").await.props["site"],
+        shown
+    );
+    let hits = ctx.pages.stats().hits;
+    assert_eq!(
+        page(&mut client, "/", "Site/Home").await.props["site"],
+        shown
+    );
+    assert!(ctx.pages.stats().hits > hits, "the front page is cached");
+
+    for links in [false, true] {
+        let response = send(
+            &mut root,
+            Method::PUT,
+            "/admin/config",
+            json!({ "name": "Corlith", "front_page_subtype": "", "visitor_account_links": links }),
+            "/admin/config",
+        )
+        .await;
+        assert_redirect(&response, 303, "/admin/config");
+        let expected = if links { &shown } else { &hidden };
+        // The first request after the change, then one answered from the cache.
+        let hits = ctx.pages.stats().hits;
+        for _ in 0..2 {
+            let home = client.inertia_get("/").await.page();
+            assert_eq!(&home.props["site"], expected);
+            assert_eq!(home.props["auth"]["user"], Value::Null);
+        }
+        assert!(ctx.pages.stats().hits > hits, "the front page is cached");
+        if !links {
+            let html = client.get("/").await.text();
+            assert!(!html.contains("/login"), "{html}");
+            // Signed-in people keep what their own links are drawn from.
+            let home = root.inertia_get("/").await.page();
+            assert_eq!(home.props["auth"]["user"]["username"], "root");
+            // Only links are hidden: the sign-in page answers as before.
+            let sign_in = client.inertia_get("/login").await;
+            assert_eq!(sign_in.page().component, "Auth/Login");
+        }
+    }
+}
+
+/// Configuration made before the setting existed still imports, and shows the links.
+#[test]
+fn site_documents_without_visitor_account_links_are_accepted() {
+    use corlith_entity::ConfigSchema as _;
+    let problems = |data: Value| corlith_kernel::SiteSchema.validate("system.site", &data, None);
+    let old = json!({ "name": "Site", "front_page_subtype": "" });
+    assert!(problems(old.clone()).is_empty());
+    let read: corlith_kernel::SiteConfig = serde_json::from_value(old).expect("reads");
+    assert!(read.visitor_account_links);
+    assert!(problems(json!({ "name": "Site", "visitor_account_links": false })).is_empty());
+    assert!(!problems(json!({ "name": "Site", "visitor_account_links": "no" })).is_empty());
 }

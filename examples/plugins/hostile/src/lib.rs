@@ -314,6 +314,24 @@ impl Plugin for Hostile {
                     .unwrap_or(200);
                 Ok(Response::ui(UiDocument::new("Status"))?.with_status(status))
             }
+            // A document with text, a link and a form that is a `GET`: nothing on it posts.
+            "ui-reading" => {
+                let mut find = Form::new("ui-reading", "Find").field(
+                    "q",
+                    "Words",
+                    Input::Text {
+                        value: String::new(),
+                        max_length: Some(64),
+                    },
+                );
+                find.method = FormMethod::Get;
+                Response::ui(
+                    UiDocument::new("Reading")
+                        .push(UiNode::text("Nothing here is sent to the site."))
+                        .push(UiNode::link("More", "ui-reading?q=more"))
+                        .push(UiNode::section(None, vec![UiNode::Form(find)])),
+                )
+            }
             // Exactly one content type: the `type` query parameter, as given.
             "content-type" => {
                 let value = request

@@ -3,12 +3,11 @@
 
 mod common;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::alloc::System;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use cap::Cap;
 use common::*;
 use corlith_db::Db;
 use corlith_http::testing::{TestClient, inertia, request};
@@ -16,6 +15,9 @@ use corlith_kernel::AppContext;
 use corlith_kernel::governance::{self, Actor};
 use corlith_plugin::{Package, generate_keypair};
 use ed25519_dalek::SigningKey;
+
+#[global_allocator]
+static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 const MIB: usize = 1024 * 1024;
 
@@ -36,33 +38,15 @@ fn json(method: Method, path: &str, body: Vec<u8>) -> Request<Body> {
         .expect("a request")
 }
 
-fn resident() -> u64 {
-    let told = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .expect("ps");
-    let told = String::from_utf8_lossy(&told.stdout);
-    told.trim().parse::<u64>().expect("a number") * 1024
-}
-
-/// The answer to `request`, and how much more memory was in use meanwhile, at most.
-async fn costs(client: &mut TestClient, request: Request<Body>) -> (StatusCode, u64) {
-    let before = resident();
-    let peak = Arc::new(AtomicU64::new(before));
-    let over = Arc::new(AtomicBool::new(false));
-    let watch = {
-        let (peak, over) = (Arc::clone(&peak), Arc::clone(&over));
-        std::thread::spawn(move || {
-            while !over.load(Ordering::Relaxed) {
-                peak.fetch_max(resident(), Ordering::Relaxed);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        })
-    };
+/// The answer to `request`, and how much more memory was in use meanwhile, at most: the most the
+/// process ever had, which can only be more.
+async fn costs(client: &mut TestClient, request: Request<Body>) -> (StatusCode, usize) {
+    let base = ALLOCATOR.allocated();
     let answer = client.send_without_xsrf(request).await;
-    over.store(true, Ordering::Relaxed);
-    watch.join().expect("watched");
-    (answer.status, peak.load(Ordering::Relaxed) - before)
+    (
+        answer.status,
+        ALLOCATOR.max_allocated().saturating_sub(base),
+    )
 }
 
 async fn hello(ctx: &AppContext, key: &SigningKey) {
@@ -97,7 +81,7 @@ async fn a_body_is_read_only_for_who_may_send_it_and_within_bounds(db: Db) {
     let mut stranger = TestClient::new(app.router());
     stranger.get("/").await;
     let body = zeros(2 * MIB);
-    let size = body.len() as u64;
+    let size = body.len();
     let request = json(Method::GET, "/plugins/nosuch/x", body);
     let (status, more) = costs(&mut stranger, request).await;
     println!("{status} for {size} bytes: {} MiB more", more / 1_048_576);

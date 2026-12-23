@@ -60,17 +60,22 @@ fn with_sandbox(sandbox: Sandbox) -> CompileCheck {
     CompileCheck::new(sandbox, Runtime::shared().expect("runtime"))
 }
 
-/// Whether a container whose name starts with `prefix` still exists.
-fn container_exists(prefix: &str) -> bool {
-    std::process::Command::new("docker")
+/// The names of every container there is, running or not.
+fn containers() -> Vec<String> {
+    let out = std::process::Command::new("docker")
         .args(["ps", "--all", "--format", "{{.Names}}"])
         .output()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .any(|name| name.starts_with(prefix))
-        })
-        .unwrap_or(false)
+        .expect("docker runs");
+    assert!(out.status.success(), "docker ps");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the container named exactly `name` still exists.
+fn container_exists(name: &str) -> bool {
+    containers().iter().any(|found| found == name)
 }
 
 /// Run `script` in the sandbox exactly as a build runs (same arguments), with the host
@@ -310,12 +315,15 @@ async fn builds_drafts_offline_and_reports_errors() {
 }
 
 /// A 10-minute compile (an endless constant evaluation) is cut at the wall-clock limit and
-/// its container is killed and removed.
+/// its container is killed and removed. The containers looked for are the very ones this check
+/// started, by name (seen while it runs, under a prefix no other run has), so a run beside this
+/// one, or a container another run left, changes nothing.
 #[tokio::test]
 async fn an_endless_compile_is_killed_at_the_limit() {
+    let prefix = format!("corlith-draft-endless-{}-", uuid::Uuid::new_v4().simple());
     let impatient = with_sandbox(Sandbox {
         timeout: Duration::from_secs(20),
-        name_prefix: "corlith-draft-endless-".to_owned(),
+        name_prefix: prefix.clone(),
         ..sandbox()
     });
     let slow = format!(
@@ -323,20 +331,163 @@ async fn an_endless_compile_is_killed_at_the_limit() {
          pub const SLOW: u64 = spin(u64::MAX);\n"
     );
     let started = Instant::now();
-    let problems = impatient
-        .check(&draft(&[("src/lib.rs", &slow)]))
-        .await
-        .expect("checked");
+    let seen = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let watch = async {
+        loop {
+            let found = tokio::task::spawn_blocking(containers)
+                .await
+                .expect("listed");
+            seen.lock()
+                .expect("not poisoned")
+                .extend(found.into_iter().filter(|name| name.starts_with(&prefix)));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let files = draft(&[("src/lib.rs", &slow)]);
+    let problems = tokio::select! {
+        problems = impatient.check(&files) => problems.expect("checked"),
+        () = watch => unreachable!("the watch never ends"),
+    };
     assert!(problems[0].message.contains("took longer"), "{problems:?}");
     assert!(started.elapsed() < Duration::from_secs(60));
+    let started_by_this = seen.into_inner().expect("not poisoned");
+    assert!(
+        !started_by_this.is_empty(),
+        "the build's container was seen"
+    );
     let deadline = Instant::now() + Duration::from_secs(30);
-    while container_exists("corlith-draft-endless-") && Instant::now() < deadline {
+    while started_by_this.iter().any(|name| container_exists(name)) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    for name in &started_by_this {
+        assert!(!container_exists(name), "the container {name} was killed");
+    }
+    // Nor is there one the watch never saw: the prefix is this run's alone (forty-seventh review
+    // AN9).
+    let ours = || {
+        containers()
+            .into_iter()
+            .filter(|name| name.starts_with(&prefix))
+    };
+    while ours().next().is_some() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(ours().collect::<Vec<_>>(), Vec::<String>::new());
+}
+
+/// Kills the one container a test started, by its exact name, however the test ends.
+struct Cleanup(String);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker")
+            .args(["kill", &self.0])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Exploit: the sandbox's limit was kept only by the process that started it, so when that
+/// process died — killed, crashed — its container ran on for ever. The limit holds inside the
+/// container too: one whose starter is killed, running a script that ignores being asked to
+/// stop, still runs after that (the other direction: nothing else ended it) and then ends by
+/// itself.
+#[tokio::test]
+async fn a_container_whose_starter_died_ends_by_itself() {
+    let short = Sandbox {
+        timeout: Duration::from_secs(5),
+        ..sandbox()
+    };
+    let name = format!("corlith-draft-orphan-{}", uuid::Uuid::new_v4().simple());
+    let _cleanup = Cleanup(name.clone());
+    let script = "trap '' TERM; while :; do sleep 1; done";
+    let mut starter = std::process::Command::new("docker")
+        .args(short.args(&name, "orphan", script))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("docker runs");
+    let running = Instant::now() + Duration::from_secs(60);
+    while !container_exists(&name) && Instant::now() < running {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    starter.kill().expect("the starter is killed");
+    starter.wait().expect("the starter is gone");
+    tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(
-        !container_exists("corlith-draft-endless-"),
-        "the container was killed"
+        container_exists(&name),
+        "the container outlives the process that started it"
     );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while container_exists(&name) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!container_exists(&name), "it ended by itself");
+}
+
+/// Forty-seventh review AN6: the limit inside a container runs as the user of the code it limits,
+/// which may be able to hold it (trace it, and leave it stopped); a container whose starter died
+/// then ran on. Every container carries its deadline where nothing in it can reach — a label —
+/// and the next build removes those past it. Here one whose own limit is held (an hour) and whose
+/// deadline is over goes when a build begins; the other direction: one before its deadline stays.
+#[tokio::test]
+async fn the_next_build_removes_a_container_past_its_deadline() {
+    let begin = |timeout: u64, what: &str| {
+        let sandbox = Sandbox {
+            timeout: Duration::from_secs(timeout),
+            ..sandbox()
+        };
+        let name = format!("corlith-draft-{what}-{}", uuid::Uuid::new_v4().simple());
+        let mut args = sandbox.args(&name, what, "while :; do sleep 1; done");
+        // Its own limit, held: as if it never came.
+        let limit = args
+            .iter()
+            .position(|arg| arg.starts_with("--kill-after="))
+            .expect("the limit")
+            + 1;
+        args[limit] = "3600".to_owned();
+        let cleanup = Cleanup(name.clone());
+        let starter = std::process::Command::new("docker")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("docker runs");
+        (name, starter, cleanup)
+    };
+    let (over, mut over_starter, _over) = begin(0, "over");
+    let (within, mut within_starter, _within) = begin(600, "within");
+    let started = Instant::now() + Duration::from_secs(60);
+    while !(container_exists(&over) && container_exists(&within)) && Instant::now() < started {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        container_exists(&over) && container_exists(&within),
+        "both started"
+    );
+    over_starter.kill().expect("the starter is killed");
+    over_starter.wait().expect("gone");
+    // Past the deadline: the limit, what a container may take to end after it, and a second.
+    tokio::time::sleep(corlith_kernel::assistant::DEADLINE_MARGIN + Duration::from_secs(2)).await;
+    // Any build on this machine, of another test or another run, may have removed it since. That
+    // it did not end by itself is told by the other one, alike but for the deadline.
+    assert!(container_exists(&within), "nothing in them ends them");
+    let problems = compile_check()
+        .check(&draft(&[("src/lib.rs", GOOD_LIB)]))
+        .await
+        .expect("built");
+    assert!(problems.is_empty(), "{problems:?}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while container_exists(&over) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!container_exists(&over), "the build removed it");
+    assert!(container_exists(&within), "one before its deadline stays");
+    within_starter.kill().expect("the starter is killed");
+    within_starter.wait().expect("gone");
 }
 
 /// A draft whose build would fill the disk (a huge constant written into the artefact) ends
@@ -706,7 +857,8 @@ async fn f3_container_file_contents_never_reach_the_diagnostics() {
 /// another image after the self-test must not be built in.
 #[tokio::test]
 async fn f10_a_retagged_image_is_refused() {
-    let tag = "corlith-ai5-pin-probe:moving";
+    // A tag of this run's own: another run moves and removes its own.
+    let tag = &format!("corlith-ai5-pin-probe:{}", uuid::Uuid::new_v4().simple());
     let docker = |args: &[&str]| {
         let status = std::process::Command::new("docker")
             .args(args)
@@ -718,12 +870,12 @@ async fn f10_a_retagged_image_is_refused() {
     };
     docker(&["tag", &image(), tag]);
     let check = with_sandbox(Sandbox {
-        image: tag.to_owned(),
+        image: tag.clone(),
         ..sandbox()
     });
     check.self_test().await.expect("the image is current");
     // The tag now names a different image (any image with a shell).
-    docker(&["tag", "debian:trixie-slim", tag]);
+    docker(&["tag", "corlith-test-shell:latest", tag]);
     let result = check.compile(&draft(&[("src/lib.rs", GOOD_LIB)])).await;
     docker(&["rmi", tag]);
     let error = result.expect_err("the moved tag is refused, not built in");

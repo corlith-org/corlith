@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ADMIN_PASSWORD, confirm, expect, login, submit, test } from "./support";
+import { ADMIN_PASSWORD, confirm, expect, login, openDrawn, submit, test } from "./support";
 
 /**
  * A packaged build of `examples/plugins/hello` (`hello.tar.gz`). The server must trust its
@@ -16,7 +16,7 @@ test.describe("plugins", () => {
 
   test("upload, consent, enable, use, disable and uninstall", async ({ page }) => {
     await login(page);
-    await page.goto("/admin/plugins");
+    await openDrawn(page, "/admin/plugins");
 
     // Remove a leftover install from an earlier run.
     const existing = page.getByRole("article", { name: /^Hello/ });
@@ -60,7 +60,7 @@ test.describe("plugins", () => {
     const enabled = page.getByRole("row").filter({ hasText: "plugin.enable" }).first();
     await expect(enabled).toContainText("hello");
     await expect(page.getByRole("row").filter({ hasText: "plugin.install" }).first()).toBeVisible();
-    await page.goto("/admin/plugins");
+    await openDrawn(page, "/admin/plugins");
     await expect(card).toContainText(/Stored data: \d+ of \d+ keys/);
 
     // The plugin's page renders its declarative document; its form posts back to it.
@@ -82,14 +82,14 @@ test.describe("plugins", () => {
     await expect(page.getByRole("heading", { level: 2, name: "Hello, Playwright!" })).toBeVisible();
 
     // Disable: the plugin page is no longer served.
-    await page.goto("/admin/plugins");
+    await openDrawn(page, "/admin/plugins");
     await card.getByRole("button", { name: "Disable" }).click();
     await expect(card.getByText("Disabled")).toBeVisible();
     const response = await page.goto("/plugins/hello/");
     expect(response?.status()).toBeGreaterThanOrEqual(400);
 
     // Uninstall.
-    await page.goto("/admin/plugins");
+    await openDrawn(page, "/admin/plugins");
     await confirm(page, "Uninstall Hello", "Uninstall");
     await expect(page.getByRole("article", { name: /^Hello/ })).toHaveCount(0);
   });
@@ -120,7 +120,7 @@ test.describe("plugins", () => {
     );
 
     await login(page);
-    await page.goto("/admin/plugins");
+    await openDrawn(page, "/admin/plugins");
     const card = page.getByRole("article", { name: /^Hello/ });
     if ((await card.count()) > 0) {
       await confirm(page, "Uninstall Hello", "Uninstall");
@@ -169,7 +169,7 @@ test.describe("plugins", () => {
       const response = await page.goto("/plugins/hello/");
       expect(response?.status()).toBe(200);
       await expect(page.getByRole("heading", { level: 1, name: "Hello" })).toBeVisible();
-      await page.goto("/admin/plugins");
+      await openDrawn(page, "/admin/plugins");
     };
 
     // The upgrade asks for more: it is staged beside 0.1.0, which keeps running.
@@ -229,7 +229,7 @@ test.describe("plugins", () => {
     );
 
     await login(page);
-    await page.goto("/admin/plugins");
+    await openDrawn(page, "/admin/plugins");
     const card = page.getByRole("article", { name: /^Hello/ });
     if ((await card.count()) > 0) {
       await confirm(page, "Uninstall Hello", "Uninstall");
@@ -270,7 +270,7 @@ test.describe("security-critical plugins and publisher keys", () => {
 
   test("itemised confirmation before disabling or uninstalling; revoking a key needs the password", async ({ page }) => {
     await login(page);
-    await page.goto("/admin/plugins");
+    await openDrawn(page, "/admin/plugins");
     const card = page.getByRole("article", { name: /^Guard fixture/ });
 
     /** Open the itemised confirmation, check that it stays disabled until every item is

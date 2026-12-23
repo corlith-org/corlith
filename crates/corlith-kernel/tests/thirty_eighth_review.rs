@@ -66,13 +66,29 @@ async fn ae2_a_narrowed_actor_mints_nothing_wider_than_itself(db: Db) {
     let app = app(db).await;
     let ctx = app.context();
     let root = account(ctx, "root", &["administrator"]).await;
-    let actor = narrowed(&root, &["api.tokens.own"]);
     let mint = |scopes: Option<&[&str]>| NewToken {
         owner: root.id,
         name: "minted".to_owned(),
         scopes: scopes.map(|s| s.iter().map(|p| (*p).to_owned()).collect()),
         expires_in_days: None,
     };
+    // The narrowed actor acts with a token scoped as it is (forty-first review AH9: a narrowed
+    // actor with no credential to descend from mints nothing at all, which
+    // `forty_first_review.rs` holds), so each refusal below is the ceiling's.
+    let parent = api_tokens::create(
+        ctx,
+        &Actor::testing_operator(),
+        mint(Some(&["api.tokens.own"])),
+    )
+    .await
+    .expect("the token the actor acts with");
+    let actor = narrowed(&root, &["api.tokens.own"]).from_origin(
+        corlith_kernel::governance::Origin::testing(
+            corlith_kernel::governance::Bearer::Unattended,
+            false,
+        )
+        .with_token(parent.record.id),
+    );
     let unscoped = api_tokens::create(ctx, &actor, mint(None)).await;
     assert!(
         matches!(unscoped, Err(Error::AccessDenied(_))),
@@ -86,7 +102,7 @@ async fn ae2_a_narrowed_actor_mints_nothing_wider_than_itself(db: Db) {
     let (_, total) = api_tokens::list(ctx, Some(root.id), 0, 10)
         .await
         .expect("list");
-    assert_eq!(total, 0, "no token was made");
+    assert_eq!(total, 1, "no token was made but the one it acts with");
     // Inside its ceiling it may; the owner itself may mint either (so each refusal is the
     // ceiling's).
     api_tokens::create(ctx, &actor, mint(Some(&["api.tokens.own"])))
@@ -218,19 +234,14 @@ async fn documents_with_site(ctx: &AppContext, name: &str) -> Documents {
 }
 
 fn session(user: &User) -> Actor {
-    Actor::user(user.id).from_origin(Origin {
-        session: Some("0123456789abcdef".to_owned()),
-        bearer: Bearer::Session,
-        ..Origin::default()
-    })
+    Actor::user(user.id).from_origin(
+        Origin::testing(Bearer::Session, false).with_session("0123456789abcdef".to_owned()),
+    )
 }
 
 fn token(user: &User) -> Actor {
-    Actor::user(user.id).from_origin(Origin {
-        bearer: Bearer::Token,
-        token: Some(Uuid::now_v7()),
-        ..Origin::default()
-    })
+    Actor::user(user.id)
+        .from_origin(Origin::testing(Bearer::Token, false).with_token(Uuid::now_v7()))
 }
 
 /// AE5 (exploit): the gate let a browser session through an import when its account had no
@@ -366,6 +377,33 @@ async fn audit_count(ctx: &AppContext) -> u64 {
     .total
 }
 
+/// Wait until the records the application writes as it starts have been written (no new one for
+/// a while), then store the chain as older versions wrote it: the records a test restates in an
+/// older form then stand where older versions put theirs, before any third-form record
+/// (fortieth review AG1).
+async fn begun_by_an_older_version(ctx: &AppContext, db: &Db) {
+    // Settled: no new record for two seconds (at most thirty).
+    let mut count = audit_count(ctx).await;
+    let mut quiet = 0;
+    for _ in 0..300 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let now = audit_count(ctx).await;
+        if now == count {
+            quiet += 1;
+            if quiet == 20 {
+                break;
+            }
+        } else {
+            quiet = 0;
+            count = now;
+        }
+    }
+    governance::audit::testing::restate_chain_in_older_forms(db)
+        .await
+        .expect("restated");
+    assert!(chain(ctx).await.intact);
+}
+
 /// The newest audit record.
 async fn newest(ctx: &AppContext) -> governance::AuditEntry {
     governance::audit_log(
@@ -426,10 +464,7 @@ async fn ae8_stripping_or_altering_the_token_or_front_breaks_the_chain(db: Db) {
     let ctx = app.context();
     let token_id = Uuid::now_v7();
     let actor = governance::Actor::testing_system()
-        .from_origin(Origin {
-            token: Some(token_id),
-            ..Origin::default()
-        })
+        .from_origin(Origin::testing(Bearer::Unstated, false).with_token(token_id))
         .via(Source::Api)
         .via(Source::Import);
     governance::run_cache_action(
@@ -528,11 +563,32 @@ fn server_sources() -> Vec<(String, String)> {
                     .display()
                     .to_string()
                     .replace('\\', "/");
-                sources.push((relative, std::fs::read_to_string(&path).expect("source")));
+                // The tools' scans are a test module of their own: their samples are exploits.
+                if relative == "corlith-kernel/src/tools/scan.rs" {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("source");
+                // A file's own unit tests are not server code.
+                let tests = text
+                    .find("#[cfg(test)]\nmod tests")
+                    .or_else(|| text.find("#[cfg(test)]\r\nmod tests"));
+                let text = match tests {
+                    Some(at) => text[..at].to_owned(),
+                    None => text,
+                };
+                sources.push((relative, text));
             }
         }
     }
     sources
+}
+
+/// Whether `text` names `path` (`Actor::user`), as a call or as a value: not followed by
+/// another identifier character (`Actor::user_id` is not `Actor::user`).
+fn names(text: &str, path: &str) -> bool {
+    text.match_indices(path).any(|(at, _)| {
+        !text[at + path.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
 }
 
 /// AE6 (tripwire): an actor is built from a request's principal in one place,
@@ -540,6 +596,11 @@ fn server_sources() -> Vec<(String, String)> {
 /// a token, its scope as a ceiling. No other source of the server crates builds an account's
 /// actor from a principal or an account id but the gate's own module, and `for_request` is
 /// called only by the two request extractors: the web API's caller and the admin's principal.
+/// Thirty-ninth review AF5: an account's actor with no one present (`Actor::unattended`, which
+/// passes every step-up) is built only by the gate, the schedule's runner and the address
+/// follow-ups — the job code that acts for an account by design —; a name is matched as a call
+/// and as a value; and no source renames `Actor` or the gate's module on import (an alias would
+/// pass every needle).
 #[test]
 fn ae6_no_other_constructor_builds_a_requests_actor() {
     let sources = server_sources();
@@ -547,17 +608,26 @@ fn ae6_no_other_constructor_builds_a_requests_actor() {
         sources
             .iter()
             .filter(|(path, text)| {
-                text.contains(needle) && !allowed.iter().any(|allowed| path.starts_with(allowed))
+                names(text, needle) && !allowed.iter().any(|allowed| path.starts_with(allowed))
             })
             .map(|(path, _)| path.clone())
             .collect()
     };
-    for needle in ["Actor::principal(", "Actor::user("] {
+    for needle in ["Actor::principal", "Actor::user"] {
         let found = outside(needle, &["corlith-kernel/src/governance/"]);
         assert!(found.is_empty(), "{needle}: {found:?}");
     }
     let found = outside(
-        "Actor::for_request(",
+        "Actor::unattended",
+        &[
+            "corlith-kernel/src/governance/",
+            "corlith-kernel/src/editorial/schedule.rs",
+            "corlith-kernel/src/paths/follow_ups.rs",
+        ],
+    );
+    assert!(found.is_empty(), "Actor::unattended: {found:?}");
+    let found = outside(
+        "Actor::for_request",
         &[
             "corlith-kernel/src/governance/mod.rs",
             "corlith-kernel/src/api/auth.rs",
@@ -565,6 +635,25 @@ fn ae6_no_other_constructor_builds_a_requests_actor() {
         ],
     );
     assert!(found.is_empty(), "{found:?}");
+    let renamed: Vec<&String> = sources
+        .iter()
+        .filter(|(_, text)| text.contains("Actor as ") || text.contains("governance as "))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(
+        renamed.is_empty(),
+        "`Actor` or the gate renamed on import: {renamed:?}"
+    );
+}
+
+/// AF5: the tripwire's matcher finds a name as a call, as a value and behind a path, and not a
+/// longer name that starts with it.
+#[test]
+fn af5_the_tripwire_finds_a_constructor_named_as_a_value() {
+    assert!(names("let f = Actor::unattended;", "Actor::unattended"));
+    assert!(names("Actor::unattended(id)", "Actor::unattended"));
+    assert!(names("governance::Actor::user(id)", "Actor::user"));
+    assert!(!names("actors.map(Actor::user_id)", "Actor::user"));
 }
 
 /// AE6: a token's actor carries its token and is narrowed to its scope; a session's is its
@@ -584,11 +673,7 @@ fn ae6_a_tokens_request_actor_carries_its_token_and_scope() {
     };
     let actor = Actor::for_request(
         &principal,
-        Origin {
-            bearer: Bearer::Token,
-            token: Some(token),
-            ..Origin::default()
-        },
+        Origin::testing(Bearer::Token, false).with_token(token),
         Source::Api,
     );
     assert_eq!(actor.origin().token, Some(token));
@@ -596,10 +681,7 @@ fn ae6_a_tokens_request_actor_carries_its_token_and_scope() {
     assert!(!actor.is_unnarrowed_self(id), "narrowed to the scope");
     let session = Actor::for_request(
         &principal,
-        Origin {
-            bearer: Bearer::Session,
-            ..Origin::default()
-        },
+        Origin::testing(Bearer::Session, false),
         Source::Admin,
     );
     assert!(session.is_unnarrowed_self(id), "a session is its account");
@@ -628,10 +710,7 @@ async fn recorded(ctx: &AppContext, actor: &Actor) -> governance::AuditEntry {
 /// An actor whose records name a token and a front.
 fn with_credential() -> Actor {
     Actor::testing_system()
-        .from_origin(Origin {
-            token: Some(Uuid::now_v7()),
-            ..Origin::default()
-        })
+        .from_origin(Origin::testing(Bearer::Unstated, false).with_token(Uuid::now_v7()))
         .via(Source::Api)
         .via(Source::Import)
 }
@@ -677,6 +756,9 @@ async fn af1_a_token_or_front_written_into_a_record_without_them_breaks_the_chai
     let seq = record.seq.expect("chained");
     assert!(record.token.is_none() && record.front.is_none());
     drop_guards(&db).await;
+    // The record restated in the older forms below is the chain's last, of a chain an older
+    // version began (fortieth review AG1: no older form after a third-form record).
+    begun_by_an_older_version(ctx, &db).await;
     let token = Some(Uuid::now_v7().to_string());
     let front = Some("agent".to_owned());
     // As a version storing the first form wrote it, and as one from before the form was stored.
@@ -737,14 +819,17 @@ async fn af1_every_form_holds_its_token_and_front_in_every_direction(db: Db) {
         );
     }
     drop_guards(&db).await;
+    // The records restated in older forms stand where older versions put theirs, before the
+    // first third-form record (fortieth review AG1); the third-form ones come after them.
+    begun_by_an_older_version(ctx, &db).await;
     let other_token = Some(Uuid::now_v7().to_string());
     for (credential, restated) in [
-        (false, None),
         (false, Some(Some("corlith-audit-v1"))),
         (false, Some(None)),
-        (true, None),
         (true, Some(Some("corlith-audit-v2"))),
         (true, Some(None)),
+        (false, None),
+        (true, None),
     ] {
         let actor = if credential {
             with_credential()
@@ -754,6 +839,11 @@ async fn af1_every_form_holds_its_token_and_front_in_every_direction(db: Db) {
         let record = recorded(ctx, &actor).await;
         let seq = record.seq.expect("chained");
         if let Some(form) = restated {
+            // A change records twice (as it starts, and done): the chain so far is restated as
+            // older versions wrote it, so the record before this one is in an older form too.
+            governance::audit::testing::restate_chain_in_older_forms(&db)
+                .await
+                .expect("restated");
             governance::audit::testing::restate_newest(&db, form)
                 .await
                 .expect("restated");
@@ -838,8 +928,10 @@ async fn af2_an_unknown_form_is_a_break_and_the_records_after_it_are_still_check
             && !problem.contains("verify the chain with that version"),
         "{report:?}"
     );
-    // With such a migration applied, a newer version is named as the likely writer — and the
-    // chain is still not reported intact.
+    // With such a migration in the ledger — a row whoever rewrote the records can insert as well
+    // (fortieth review AG2) — the report lists it and concludes nothing from it: it says the
+    // ledger does not show a newer version, sends the operator to the head kept outside the
+    // database, and the chain is still not reported intact.
     db.execute(
         &Query::insert()
             .into_table(corlith_db::LEDGER)
@@ -860,9 +952,92 @@ async fn af2_an_unknown_form_is_a_break_and_the_records_after_it_are_still_check
     let problem = report.problem.clone().unwrap_or_default();
     assert!(
         problem.contains("0099_from_a_newer_version")
-            && problem.contains("verify the chain with that version"),
+            && problem.contains("is not protected against the same change")
+            && problem.contains("does not show one")
+            && problem.contains("noted outside the database")
+            && !problem.contains("verify the chain with that version")
+            && !problem.contains("as a newer version leaves them"),
         "{report:?}"
     );
     tamper(&db, last.id, "form", last_form).await;
     assert!(chain(ctx).await.intact);
+}
+
+/// Fortieth review AG1 (exploit): each record's form was decided alone, so after the chain's
+/// first third-form record a record in an older form — written by a binary from before the third
+/// form (a rollback, an instance not yet upgraded), or restated so — verified as intact. Forms now
+/// never go back along the chain: after a third-form record, a first-form, a second-form or a
+/// formless record is a break at that record, with every hash right.
+#[corlith_db::test]
+async fn ag1_a_record_after_a_third_form_record_in_an_older_form_is_a_break(db: Db) {
+    let app = app(db.clone()).await;
+    let ctx = app.context();
+    let first = recorded(ctx, &Actor::testing_system()).await;
+    assert_eq!(
+        stored_form(&db, first.id).await.as_deref(),
+        Some("corlith-audit-v3")
+    );
+    drop_guards(&db).await;
+    for (actor, older) in [
+        (Actor::testing_system(), Some("corlith-audit-v1")),
+        (Actor::testing_system(), None),
+        (with_credential(), Some("corlith-audit-v2")),
+        (with_credential(), None),
+    ] {
+        let record = recorded(ctx, &actor).await;
+        let seq = record.seq.expect("chained");
+        assert!(chain(ctx).await.intact, "{older:?} before the restatement");
+        governance::audit::testing::restate_newest(&db, older)
+            .await
+            .expect("restated");
+        let report = chain(ctx).await;
+        assert!(!report.intact, "{older:?}: {report:?}");
+        assert!(
+            report.problem.as_deref().is_some_and(|problem| {
+                problem.contains(&format!("record {seq} "))
+                    && problem.contains("an older form than record")
+            }),
+            "{older:?}: {report:?}"
+        );
+        // Put back in the third form, the chain is whole again.
+        governance::audit::testing::restate_newest(&db, Some("corlith-audit-v3"))
+            .await
+            .expect("restated");
+        assert!(chain(ctx).await.intact, "{older:?} put back");
+    }
+}
+
+/// AG1: older forms before the first third-form record are what older versions wrote, and verify
+/// as before: a chain of a first-form record, a formless second-form one and a third-form one is
+/// intact.
+#[corlith_db::test]
+async fn ag1_older_forms_before_the_first_third_form_record_still_verify(db: Db) {
+    let app = app(db.clone()).await;
+    let ctx = app.context();
+    drop_guards(&db).await;
+    // First- and second-form records — the second's last one with no form stored, as before
+    // the form was — then third-form ones.
+    recorded(ctx, &Actor::testing_system()).await;
+    recorded(ctx, &with_credential()).await;
+    begun_by_an_older_version(ctx, &db).await;
+    governance::audit::testing::restate_newest(&db, None)
+        .await
+        .expect("restated");
+    let last = recorded(ctx, &Actor::testing_system()).await;
+    let report = chain(ctx).await;
+    let recent: Vec<(Option<i64>, String, String)> = governance::audit_log(
+        ctx,
+        &governance::AuditQuery {
+            limit: 5,
+            ..governance::AuditQuery::default()
+        },
+    )
+    .await
+    .expect("log")
+    .entries
+    .into_iter()
+    .map(|entry| (entry.seq, entry.action, entry.source))
+    .collect();
+    assert!(report.intact, "{report:?} {recent:?}");
+    assert_eq!(report.head_seq, last.seq);
 }

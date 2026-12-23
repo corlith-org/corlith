@@ -22,7 +22,8 @@ use crate::config_transfer::Documents;
 use crate::context::AppContext;
 use crate::governance::actions;
 use crate::governance::{
-    CACHE_ADMINISTER, CACHE_CLEAR, JOBS_ADMINISTER, ROLE_ADMINISTER, USER_ADMINISTER, UserChange,
+    CACHE_ADMINISTER, CACHE_CLEAR, ImportScope, JOBS_ADMINISTER, ROLE_ADMINISTER, USER_ADMINISTER,
+    UserChange,
 };
 
 /// What every cache clear clears.
@@ -43,12 +44,18 @@ pub(super) fn registry() -> Result<Tools> {
         .with(UserStatusTool(UserStatus::Active))?
         .with(RoleList)?
         .with(RoleCreate)?
+        .with(RolePermissions)?
+        .with(RoleGrant)?
+        .with(RoleRevoke)?
         .with(ConfigExport)?
         .with_preview(ConfigImport)?
         .with(SearchStatus)?
         .with(JobsList)?
         .with(SiteStatus)?
         .with(RoutesList)
+        .and_then(super::content::register)
+        .and_then(super::menus::register)
+        .and_then(super::files::register)
 }
 
 /// No input.
@@ -68,6 +75,7 @@ const CACHE_CLEAR_TOOL: Definition = Definition {
     effect: Effect::Write,
     idempotent: true,
     audit: Some(CACHE_CLEAR.name()),
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape::words(&["cache", "clear"]),
     not_on: &[],
@@ -139,6 +147,7 @@ const USER_CREATE_TOOL: Definition = Definition {
     effect: Effect::Write,
     idempotent: false,
     audit: Some(actions::USER_CREATE.name()),
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         positional: &["username", "email"],
@@ -228,6 +237,7 @@ const USER_BLOCK_TOOL: Definition = Definition {
     effect: Effect::Write,
     idempotent: true,
     audit: Some(actions::USER_STATUS.name()),
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         positional: &["username"],
@@ -309,6 +319,7 @@ const ROLE_LIST_TOOL: Definition = Definition {
     effect: Effect::Read,
     idempotent: true,
     audit: None,
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         rows: Some("roles"),
@@ -392,6 +403,7 @@ const ROLE_CREATE_TOOL: Definition = Definition {
     effect: Effect::Write,
     idempotent: false,
     audit: Some(actions::ROLE_CREATE.name()),
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         positional: &["name", "label"],
@@ -481,6 +493,260 @@ impl Tool<AppContext, Invoker> for RoleCreate {
 }
 
 // ---------------------------------------------------------------------------------------
+// role.permissions, role.grant, role.revoke
+// ---------------------------------------------------------------------------------------
+
+const ROLE_PERMISSIONS_TOOL: Definition = Definition {
+    name: "role.permissions",
+    summary: "What one role is granted.",
+    permissions: &[ROLE_ADMINISTER],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    revisions: false,
+    stability: Stability::Experimental,
+    cli: CliShape {
+        positional: &["role"],
+        ..CliShape::words(&["role", "permissions"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RoleName {
+    /// The role's key, e.g. `editor`.
+    role: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(super) struct RoleGrantsOutput {
+    role: String,
+    /// An administrator role holds every permission (its grants are not listed).
+    is_admin: bool,
+    /// What it is granted.
+    permissions: Vec<String>,
+    /// Whether this call changed its grants (always false for `role.permissions`).
+    changed: bool,
+}
+
+/// The lines of a role's grants for a person.
+fn grants_text(output: &RoleGrantsOutput) -> Vec<String> {
+    let permissions = if output.is_admin {
+        "every permission".to_owned()
+    } else if output.permissions.is_empty() {
+        "no permissions".to_owned()
+    } else {
+        output.permissions.join(", ")
+    };
+    vec![format!("{}: {permissions}", output.role)]
+}
+
+struct RolePermissions;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for RolePermissions {
+    type Input = RoleName;
+    type Output = RoleGrantsOutput;
+    type Plan = RoleGrantsOutput;
+
+    fn definition(&self) -> &'static Definition {
+        &ROLE_PERMISSIONS_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: RoleName) -> Result<RoleGrantsOutput> {
+        let role = site.role(&input.role).await?;
+        let permissions = if role.is_admin {
+            Vec::new()
+        } else {
+            site.role_permissions(&role.name).await?
+        };
+        Ok(RoleGrantsOutput {
+            role: role.name,
+            is_admin: role.is_admin,
+            permissions,
+            changed: false,
+        })
+    }
+
+    async fn commit(&self, _: &Writes<'_>, output: RoleGrantsOutput) -> Result<RoleGrantsOutput> {
+        Ok(output)
+    }
+
+    fn text(&self, output: &RoleGrantsOutput) -> Vec<String> {
+        grants_text(output)
+    }
+}
+
+const ROLE_GRANT_TOOL: Definition = Definition {
+    name: "role.grant",
+    summary: "Grant permissions to a role, through the authority gate with the permission page's rules (the command line only today: no web front carries a step-up).",
+    permissions: &[ROLE_ADMINISTER],
+    authority: true,
+    effect: Effect::Write,
+    idempotent: true,
+    audit: Some(actions::ROLE_GRANTS.name()),
+    revisions: false,
+    stability: Stability::Experimental,
+    cli: CliShape {
+        positional: &["role"],
+        renamed: &[("permissions", "permission")],
+        ..CliShape::words(&["role", "grant"])
+    },
+    not_on: &[],
+};
+
+const ROLE_REVOKE_TOOL: Definition = Definition {
+    name: "role.revoke",
+    summary: "Revoke permissions from a role, through the authority gate with the permission page's rules (the command line only today: no web front carries a step-up).",
+    cli: CliShape {
+        positional: &["role"],
+        renamed: &[("permissions", "permission")],
+        ..CliShape::words(&["role", "revoke"])
+    },
+    ..ROLE_GRANT_TOOL
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GrantInput {
+    /// The role's key, e.g. `editor`.
+    role: String,
+    /// The permissions, e.g. `content.view_published`.
+    permissions: Vec<String>,
+    /// Grant a restricted permission to `authenticated`, knowing it gives it to everyone.
+    #[serde(default)]
+    confirm_restricted: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RevokeInput {
+    /// The role's key, e.g. `editor`.
+    role: String,
+    /// The permissions, e.g. `content.view_published`.
+    permissions: Vec<String>,
+}
+
+/// A change of one role's grants, checked as far as it can be outside the gate.
+pub(super) struct GrantsPlan {
+    role: String,
+    add: Vec<String>,
+    remove: Vec<String>,
+    confirmed: bool,
+}
+
+/// The role exists and at least one permission is named — the gate decides the rest under its
+/// lock: who may change grants at all, an administrator role (refused: it keeps no grants), what
+/// the caller may grant or revoke, restricted permissions, and that no one locks themselves or
+/// the site out of role administration.
+async fn grants_plan(site: &Reads<'_>, role: &str, permissions: &[String]) -> Result<String> {
+    let role = site.role(role).await?;
+    if permissions.is_empty() {
+        return Err(Error::invalid("permission", "name at least one permission"));
+    }
+    Ok(role.name)
+}
+
+/// The gate's change of grants, reported as stored.
+async fn grants_commit(site: &Writes<'_>, plan: GrantsPlan) -> Result<RoleGrantsOutput> {
+    let (permissions, changed) = site
+        .change_grants(&plan.role, plan.add, plan.remove, plan.confirmed)
+        .await?;
+    Ok(RoleGrantsOutput {
+        role: plan.role,
+        // The gate refuses an administrator role's grants.
+        is_admin: false,
+        permissions,
+        changed,
+    })
+}
+
+fn grants_changed_text(output: &RoleGrantsOutput) -> Vec<String> {
+    let mut lines = grants_text(output);
+    if !output.changed {
+        lines.push("No changes: the role's grants already were so.".to_owned());
+    }
+    lines
+}
+
+struct RoleGrant;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for RoleGrant {
+    type Input = GrantInput;
+    type Output = RoleGrantsOutput;
+    type Plan = GrantsPlan;
+
+    fn definition(&self) -> &'static Definition {
+        &ROLE_GRANT_TOOL
+    }
+
+    /// As [`grants_plan`], and every permission granted is declared.
+    async fn plan(&self, site: &Reads<'_>, input: GrantInput) -> Result<GrantsPlan> {
+        let role = grants_plan(site, &input.role, &input.permissions).await?;
+        let unknown: Vec<&str> = input
+            .permissions
+            .iter()
+            .map(String::as_str)
+            .filter(|permission| !site.declares(permission))
+            .collect();
+        if !unknown.is_empty() {
+            return Err(Error::invalid(
+                "permission",
+                format!("unknown permissions: {}", unknown.join(", ")),
+            ));
+        }
+        Ok(GrantsPlan {
+            role,
+            add: input.permissions,
+            remove: Vec::new(),
+            confirmed: input.confirm_restricted,
+        })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: GrantsPlan) -> Result<RoleGrantsOutput> {
+        grants_commit(site, plan).await
+    }
+
+    fn text(&self, output: &RoleGrantsOutput) -> Vec<String> {
+        grants_changed_text(output)
+    }
+}
+
+struct RoleRevoke;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for RoleRevoke {
+    type Input = RevokeInput;
+    type Output = RoleGrantsOutput;
+    type Plan = GrantsPlan;
+
+    fn definition(&self) -> &'static Definition {
+        &ROLE_REVOKE_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: RevokeInput) -> Result<GrantsPlan> {
+        let role = grants_plan(site, &input.role, &input.permissions).await?;
+        Ok(GrantsPlan {
+            role,
+            add: Vec::new(),
+            remove: input.permissions,
+            confirmed: false,
+        })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: GrantsPlan) -> Result<RoleGrantsOutput> {
+        grants_commit(site, plan).await
+    }
+
+    fn text(&self, output: &RoleGrantsOutput) -> Vec<String> {
+        grants_changed_text(output)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // config.export, config.import
 // ---------------------------------------------------------------------------------------
 
@@ -492,6 +758,7 @@ const CONFIG_EXPORT_TOOL: Definition = Definition {
     effect: Effect::Read,
     idempotent: true,
     audit: None,
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         files: Files::DirectoryOut("documents"),
@@ -540,12 +807,13 @@ impl Tool<AppContext, Invoker> for ConfigExport {
 
 const CONFIG_IMPORT_TOOL: Definition = Definition {
     name: "config.import",
-    summary: "Make the stored configuration match the documents given exactly: documents not given are deleted (site-local ones are kept).",
+    summary: "Make the stored configuration match the documents given exactly: documents not given are deleted (site-local ones are kept). With `only`, import just the documents named and leave every other one as it is.",
     permissions: &[CONFIG_ADMINISTER],
     authority: true,
     effect: Effect::Destructive,
     idempotent: true,
     audit: Some(actions::CONFIG_IMPORT.name()),
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         files: Files::DirectoryIn("documents"),
@@ -559,6 +827,9 @@ const CONFIG_IMPORT_TOOL: Definition = Definition {
 pub(super) struct ToImport {
     /// The documents, by name.
     documents: BTreeMap<String, Value>,
+    /// Import only these documents (each one given, at least one); leave every other one as it is.
+    #[serde(default)]
+    only: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -578,6 +849,7 @@ struct ConfigImport;
 /// What an import was planned to do: the documents, and what the dry run said.
 pub(super) struct ImportPlan {
     documents: Documents,
+    scope: ImportScope,
     would: Imported,
 }
 
@@ -601,20 +873,32 @@ impl Tool<AppContext, Invoker> for ConfigImport {
         &CONFIG_IMPORT_TOOL
     }
 
-    /// The gate's preview of the import: the same step-up and every check, under the lock,
-    /// nothing written (and no code path of the import's own).
+    /// The gate's preview of the import: the same step-up and every check, from a read of the
+    /// store, no lock taken and nothing written (and no code path of the import's own).
     async fn plan(&self, site: &Reads<'_>, input: ToImport) -> Result<ImportPlan> {
         let documents = Documents::from_values(input.documents)?;
-        let summary = site.preview_import(documents.clone()).await?;
+        // "Only these: none" is not "everything" (forty-first review AH4): absence is the full
+        // import, an empty list is refused.
+        let scope = match input.only {
+            None => ImportScope::Everything,
+            Some(names) if names.is_empty() => {
+                return Err(Error::invalid("only", "name at least one document"));
+            }
+            Some(names) => ImportScope::Only(names.into_iter().collect()),
+        };
+        let summary = site.preview_import(documents.clone(), &scope).await?;
         Ok(ImportPlan {
             documents,
+            scope,
             would: imported(summary, true),
         })
     }
 
     /// The same documents, imported: the gate checks again under its lock and records it.
     async fn commit(&self, site: &Writes<'_>, plan: ImportPlan) -> Result<Imported> {
-        let summary = site.import_configuration(plan.documents).await?;
+        let summary = site
+            .import_configuration(plan.documents, &plan.scope)
+            .await?;
         Ok(imported(summary, false))
     }
 
@@ -656,6 +940,7 @@ const SEARCH_STATUS_TOOL: Definition = Definition {
     effect: Effect::Read,
     idempotent: true,
     audit: None,
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape::words(&["search", "status"]),
     not_on: &[],
@@ -740,6 +1025,7 @@ const JOBS_LIST_TOOL: Definition = Definition {
     effect: Effect::Read,
     idempotent: true,
     audit: None,
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         renamed: &[("job_type", "type")],
@@ -881,6 +1167,7 @@ const SITE_STATUS_TOOL: Definition = Definition {
     effect: Effect::Read,
     idempotent: true,
     audit: None,
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape::words(&["status"]),
     not_on: &[],
@@ -1049,6 +1336,7 @@ const ROUTES_LIST_TOOL: Definition = Definition {
     effect: Effect::Read,
     idempotent: true,
     audit: None,
+    revisions: false,
     stability: Stability::Experimental,
     cli: CliShape {
         rows: Some("routes"),

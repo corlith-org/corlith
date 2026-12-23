@@ -124,10 +124,17 @@ codes, RFC 6238) after the password. Without the code the password alone signs n
   recorded in the audit log and mailed to the account's confirmed address, and end the
   account's other sessions and its API tokens (like a new password). A password reset by mail
   does **not** remove the second step.
-- **In the browser** the pages that show a key, recovery codes or a new API token are kept
-  encrypted in the browser's history, whose key is replaced when you sign in or out: after
-  signing out, going back does not show them again (this needs a secure page, `https:` or
-  `localhost`).
+- **In the browser** every page you are shown while you are signed in, of the administration and
+  of the site itself (the preview of unsaved work and unpublished items included), and those that
+  show a key or recovery codes at sign-in, are kept encrypted in the browser's history, whose key is
+  replaced when you sign in or out: after signing out, going back asks the server before it shows
+  any of them, in that tab or in any other tab of the same browser (this needs a secure page,
+  `https:` or `localhost`). Without a connection you see a message instead of the page.
+  A private window or another browser profile is signed in, and out, on its own. In a browser set to
+  refuse storage to the site, a tab that was asleep when you signed out may miss it. A page that was
+  just being opened in another tab when you signed out may be shown again there.
+  A page that is on the screen in another tab stays there, with what you typed, and when your
+  session only runs out nothing is forgotten: on a shared computer, sign out and close every tab.
 - **API tokens** do not take a second step: a token is made from a signed-in session with the
   password again (and a code, when you use two-step sign-in), and stops when two-step sign-in
   changes.
@@ -149,6 +156,12 @@ administer roles, reset another account's two-step sign-in, administer content s
 administer plugins, administer jobs, administer the cache, administer mail and view the audit
 log. Restricted permissions are never granted to `anonymous`. Granting one to `authenticated`
 (everybody who signs in) needs an explicit confirmation.
+
+Operators can read and change a role's grants from the command line too, through the same rules:
+`corlith role permissions editor`, `corlith role grant editor --permission
+content.view_unpublished` and `corlith role revoke editor --permission user.view` (see the
+[command-line guide](command-line.md#corlith-role)). A site built from files grants its roles
+this way after `corlith config import`.
 
 ### Who can change what
 
@@ -277,6 +290,14 @@ The public site shows a front page that lists content, and a page for each item 
 `/content/<id>`. For visitors who are not signed in these pages are cached for a short time. The
 **Caches** page (`/admin/caches`, needs `cache.administer`) shows how the cache is doing and
 clears it.
+
+Every public page offers visitors who are not signed in a **Log in** link. On a site without
+visitor accounts, clear **Show “Log in” to visitors** on the **Configuration** page
+(`/admin/config`; the `visitor_account_links` member of `system.site`, on unless set to
+`false`). The link is then left out of the pages altogether. This only hides the link: `/login`
+keeps working, so note the address for the people who look after the site. Signed-in people
+still see their account links and **Log out**. The change applies to the next page served,
+cached pages included.
 
 ## How items are shown and edited
 
@@ -818,7 +839,8 @@ scripts, styles, event handlers, forms, frames or embedded objects.
 
 **Configuration** (`/admin/config`, needs `config.administer`) has two parts.
 
-The site settings are the site name and the subtype used for the front page.
+The site settings are the site name, the subtype used for the front page, and whether visitors
+are offered a **Log in** link.
 
 ### Configuration export and import
 
@@ -844,7 +866,124 @@ This is how you move a structure from a test site to the live site.
   exported or imported.
 
 Operators can do the same from the command line with `corlith config export` and
-`corlith config import --dry-run`.
+`corlith config import --dry-run`. From the command line an import can also take only some
+documents: `corlith config import ./config --only system.site` imports `system.site` and leaves
+every other stored document as it is (nothing is deleted).
+
+Content, terms and menus have commands of their own, with the same checks as the content form:
+`corlith content types`, `corlith content list article`, `corlith content show article <ID>`,
+`corlith content create article "A title" --values '{"body": "Words."}'` (made unpublished),
+`corlith content update article <ID> --title "Another"`, `corlith content publish article <ID>`,
+`corlith content unpublish article <ID>`, `corlith content delete article <ID>` (both of these
+ask for confirmation), `corlith content revisions article <ID>`, `corlith content revert article
+<ID> <REVISION>`; `corlith term list|create|update|delete tags …`; and `corlith menu list`,
+`corlith menu add main about --title About --path /about`, `corlith menu update main about
+--position 2`, `corlith menu remove main about`. Each is a tool, so scripts and agents have it
+too (see the [tool reference](tool-commands.md) and the [agents guide](agents.md)); `--dry-run`
+says what a change would do. Every save is a revision that names who made it and the command.
+
+**Keys.** An item or a term can have a **key** — lower-case letters, digits and `_`, unique within
+its type — so you can name it the same way on every site: `corlith content create page "About"
+--key about`, then `corlith content show page key:about`, `corlith content publish page
+key:about`, and in a menu `corlith menu add main about --item key:page/about`. Giving or changing a
+key needs the permission `content.set_keys` (whoever holds it decides what a key names). A key is
+never reused: once an item's key is changed, or the item deleted, no other item of the type can
+take it. So `content update --set-key` only gives a key to an item that has none; changing one is
+`corlith content rekey page key:about welcome` (`term rekey` for a term), which asks for
+confirmation and is refused to API tokens and agents. If a retired key must name a new item, the
+operator releases it: `corlith content release-key page about` (`--term` for a term set), which
+asks for confirmation and is recorded in the audit log (`content.key_release`). A menu link's key
+is its own `id`.
+
+### Content files
+
+The operator can keep a site's content in a directory of plain files — in version control,
+beside the configuration — and load it into another site:
+
+```sh
+corlith content export ./content          # write every keyed item, term and menu
+corlith content import ./content --dry-run # what would be created or updated
+corlith content import ./content           # do it
+corlith content prune ./content --dry-run  # what has a key but no file, and its digest
+corlith content prune ./content --yes --expect <digest>
+```
+
+- **What is written.** One file per item or term that has a key, named by its type and key
+  (`content/page/about.md`, `term/tags/rust.md`), and one per menu (`menu/main.yml`), plus
+  `corlith-content.yml`, which names the format and the types and menus the files cover. An item
+  file is YAML front matter — `type`, `key`, `title`, `published`, `body_format` for formatted
+  text, `values` for the other fields, and `kept` — then the body field's text. A reference is
+  written `key:<type>/<key>`, a menu link names its item `item: page/about`. No id, no owner, no
+  account, no date and no secret is written, and the files come out in the same order with the
+  same bytes every time, so a diff shows only what changed. An item without a key is not written
+  (export says how many), nor a link to one, nor a translation. A value export cannot write — a
+  reference to an item without a key (one element of a list is enough), a file or image, a
+  composition — is named under `kept`: an import leaves it as it is (export lists each).
+- **It is your full copy.** Export writes every keyed item whatever its state: unpublished
+  items, an item's draft in review (the version an edit builds on) and values that access rules
+  hide from visitors are all in the files. The file of an item with a draft in review holds the
+  draft, beside the `published` of the item itself: loaded into a site where its type has no
+  review stages, `published: true` with that text would publish the unreviewed draft. Finish or
+  drop the reviews first, or give the other site the same stages. Keep the directory as private as the database, and
+  know that whoever can read the repository can read all of it. Each export is recorded in the
+  audit log.
+- **Export into a directory** creates it if needed and replaces the content files there: each
+  file is written to a temporary file beside it and renamed into place, then the files of the
+  layout that this export does not write again are removed — so an export cut short leaves the
+  old files, never a directory missing some (and perhaps a hidden `.….tmp` file, which an export an
+  hour or more later removes). Nothing else in the directory is touched (notes, a
+  `.git` directory, any file not shaped like a content file). An item an import could not read back as the same file (over 1 MiB as a file, say)
+  is refused, by name, and nothing is written; so is a site whose files together are over
+  64 MiB, the most an import reads.
+- **Import** checks every file first — its place, its front matter (unknown fields, a name twice,
+  anchors and aliases, and numbers like `.inf` refused), the item it names, every value through
+  the same checks as the content form and `corlith content create`/`update`, every reference
+  (also one naming an item the same import creates) — and writes nothing if any file fails; the
+  errors name the file and the field. Then it creates or updates each item by its key, one save at
+  a time, as the operator through the command line, so each save is a revision naming
+  `content.import`; a save refused part way (something changed meanwhile) leaves the earlier ones
+  made. The run is recorded when it starts and when it ends, the second record naming every
+  revision written. **A file changes only what it gives**: a field it does not give, or marks
+  `kept`, is left as it is; to empty a field, give it empty under `values` (`rating: null`; for the body, `body: null`
+  and no text — a file that merely has no text leaves the body as it is). **Taking a value out of
+  a file does not take it off the site**: the item is reported with what it holds that its file
+  does not give (`unchanged; left as it is, not in the file: fields.notice`), so look for those
+  lines when you meant to remove something. The dry run names each field that would be emptied,
+  and the text format of every formatted text that would be written, new or changed
+  (`fields.body (format basic)`, `fields.body (format plain → basic)`; in a list with several
+  formats each text by its place, `fields.notes (format 1: plain → full, 2: basic)`) — an import uses your
+  authority, every text format included, for whatever the files' authors wrote, so read the dry
+  run of files others changed. It ends with a digest; `corlith content import ./content --expect
+  <digest>` then does exactly what you read, or, if a file or an item changed since, nothing.
+  Importing an export onto its own site changes nothing; importing the same files again changes
+  nothing and writes no revision. An import never deletes, never changes a key (a key that was
+  retired is refused) and never takes an item down: a file saying `published: false` for a
+  published item is refused (`corlith content unpublish` does that). An item of a type with review
+  stages is not published by a file; publish it by a stage move. A menu must exist (it is
+  configuration); its links are added or changed by key, and links the file does not name are
+  kept. Files outside `content/`, `term/` and `menu/` — a README, a licence, documentation — are
+  not read; inside those directories, a file not shaped like a content file is refused.
+- **Prune** deletes the items and terms that have a key but no file, among the types the manifest
+  lists — each with what deleting it removes besides (its translations, items whose references to
+  it delete them too), listed and counted — and the links of each menu whose file is there that the
+  file does not have (a menu without its file is left as it is). An item that stays but refers to a
+  deleted one loses that reference (a new revision of it), and is listed. Run it with `--dry-run`
+  first: it lists what would go and what would be changed, how many, and a digest of exactly that
+  set. A real run needs `--yes` and `--expect` with that digest, and is refused if the set changed
+  since — even to another set of the same size, or a link pointed elsewhere. Each deletion is
+  checked against the list again as it is made: should something change during the run, it stops
+  there, says how many items it had deleted, and deletes nothing you did not see. The menu links go
+  first: a run that stops at an item has already removed them, and says so; run it again, with
+  `--dry-run` first, to finish. It is refused too if the directory has no item file at all, or if a type the manifest lists has
+  keyed items and no file (an empty or wrong directory would delete everything). Each deletion is
+  in the audit log.
+- **Safety.** Only the site's operator, on the command line, can use these commands: the tools
+  are not offered on the web API or to agents, and they refuse anyone but the operator (the
+  permission `content.files` is restricted, but an administrator holds every permission, so it is
+  not the guard). A link — a symbolic link, or on Windows a junction — anywhere in the directory is
+  refused, and on Unix so is a file with a second name (a hard link); a file over 1 MiB, more than
+  10,000 files or 64 MiB in all are refused. File contents are data: nothing in a file is run or
+  followed.
 
 ## The audit log
 

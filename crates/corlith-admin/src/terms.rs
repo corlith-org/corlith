@@ -394,7 +394,7 @@ pub async fn page(
     for (key, value) in page.props {
         props = props.value(key, value);
     }
-    let mut response = inertia.render("Site/Term", props).await?;
+    let mut response = inertia.without_forms().render("Site/Term", props).await?;
     corlith_kernel::pages::apply_policy(&mut response, &page.policy);
     Ok(response)
 }

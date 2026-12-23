@@ -53,7 +53,7 @@
 //! is used as a path except those validated names, and files are only written into a
 //! fresh private temporary directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
@@ -611,20 +611,38 @@ pub(crate) fn staged(
         .collect()
 }
 
-/// A directory holding exactly what the store should contain after the import ([`staged`]).
-pub(crate) fn stage(
-    authority: &Authority,
+/// What the store should contain after a partial import (`config import --only`): every stored
+/// document as it is, with `documents` over them. Nothing is deleted.
+pub(crate) fn overlaid(
     documents: &Documents,
     stored: &BTreeMap<String, Value>,
-) -> Result<tempfile::TempDir> {
-    let dir = tempfile::tempdir().map_err(Error::storage)?;
-    for (name, value) in &staged(authority, documents, stored) {
-        let yaml = serde_yaml_ng::to_string(value).map_err(Error::internal)?;
-        // `name` passed `validate_config_name`: a plain file name.
-        std::fs::write(dir.path().join(format!("{name}{EXTENSION}")), yaml)
-            .map_err(Error::storage)?;
+) -> BTreeMap<String, Value> {
+    stored
+        .iter()
+        .chain(documents.0.iter())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// Keep of `documents` only those `names` names; each must be among them.
+pub(crate) fn only(documents: &mut Documents, names: &BTreeSet<String>) -> Result<()> {
+    // An import of only these documents names at least one (forty-first review AH4).
+    if names.is_empty() {
+        return Err(Error::invalid("only", "name at least one document"));
     }
-    Ok(dir)
+    let missing: Vec<&str> = names
+        .iter()
+        .filter(|name| !documents.0.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(invalid(said(msg!(
+            "kernel-config-only-missing",
+            names = missing.join(", ")
+        ))));
+    }
+    documents.0.retain(|name, _| names.contains(name));
+    Ok(())
 }
 
 /// Problems with document contents are reported on the archive field.

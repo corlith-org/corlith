@@ -11,8 +11,12 @@
 //! * A transaction's locks last until [`EntityTransaction::commit`] or until it is dropped,
 //!   which rolls back.
 //! * `lock_subtype` and `lock_targets` take shared locks (concurrent savers do not block each
-//!   other, deleters and subtype changes wait); `lock_for_delete` takes exclusive locks in
-//!   ascending id order so concurrent deletes cannot deadlock each other.
+//!   other, deleters and subtype changes wait); `lock_for_delete` takes exclusive locks, for a
+//!   deletion (the rows it removes and those it rewrites) or for a save of its own row. Both
+//!   lock in ascending id order, and the service calls them so that one save or one deletion
+//!   takes its rows in that order too, but for those named in ARCHITECTURE ("Lock conflicts"):
+//!   waiting for each other's rows, they do not wait in a circle. A circle through what is
+//!   outside the order is broken by the database, and the write runs again.
 //! * Deleting an entity removes its revisions and the index rows it is the source of.
 
 use std::collections::BTreeMap;
@@ -21,6 +25,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use corlith_core::{Error, Identifier, Result};
+use corlith_db::sea_query::extension::mysql::{IndexHintScope, MySqlSelectStatementExt};
 use corlith_db::sea_query::{
     Expr, ExprTrait, JoinType, Order, Query, SelectStatement, UpdateStatement,
 };
@@ -73,6 +78,9 @@ pub trait EntityTransaction: Send {
     ) -> Result<Option<Value>>;
     /// Share-lock those of `ids` that exist and return their kinds.
     async fn lock_targets(&mut self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
+    /// The translations stored of any of `ids`, read in the transaction (their originals'
+    /// rows locked, no other can be added: an insert locks its original).
+    async fn translations_of(&mut self, ids: &[Uuid]) -> Result<Vec<Uuid>>;
     /// Exclusively lock those of `ids` that exist and return them.
     async fn lock_for_delete(&mut self, ids: &[Uuid]) -> Result<Vec<Entity>>;
     /// Write a new entity, its first revision and its index rows.
@@ -342,6 +350,34 @@ fn by_ids(ids: &[Uuid]) -> SelectStatement {
         .to_owned()
 }
 
+/// `statement`, reading `entities` through its primary key on MySQL and MariaDB. Those lock each
+/// row as the scan meets it, before any sorting, so there the order of the locks is the plan's:
+/// read through `entities_type_subtype`, which holds all that [`kinds_statement`] asks for, rows
+/// would be locked by type (fifty-second review AS4). PostgreSQL sorts first and locks then; the
+/// hint is left out of what other databases are sent.
+fn by_primary_key(mut statement: SelectStatement) -> SelectStatement {
+    statement.force_index("PRIMARY", IndexHintScope::All);
+    statement
+}
+
+/// Lock the rows of `ids` for reading, in the order of their ids.
+fn lock_targets_statement(ids: &[Uuid]) -> SelectStatement {
+    by_primary_key(kinds_statement(ids))
+        .lock_shared()
+        .to_owned()
+}
+
+/// Lock the rows of `ids` for writing, in the order of their ids.
+fn lock_for_delete_statement(ids: &[Uuid]) -> SelectStatement {
+    by_primary_key(by_ids(ids)).lock_exclusive().to_owned()
+}
+
+/// The statements that lock entity rows, for the tests of the order they lock in.
+#[cfg(any(test, feature = "testing"))]
+pub fn locking_statements(ids: &[Uuid]) -> [SelectStatement; 2] {
+    [lock_targets_statement(ids), lock_for_delete_statement(ids)]
+}
+
 #[async_trait]
 impl EntityStorage for DbEntityStorage {
     fn retries_transient(&self) -> bool {
@@ -432,6 +468,57 @@ struct DbEntityTransaction {
 }
 
 impl DbEntityTransaction {
+    /// The insert of `entity`'s revision made with `meta` from `parent`, chained after the
+    /// item's chain head (`crate::chain`): the revision with the highest place in the chain,
+    /// read here, after the item's row was written in this transaction — the row's lock orders
+    /// the saves of one item, so no two revisions follow the same one —; its place the next, and
+    /// its time the database's. The head is found by its place in the chain, never by its id,
+    /// which is the writing instance's clock (forty-second review AI4). An item whose revisions
+    /// have no place yet (written before places existed) continues from its newest one by id.
+    async fn revision(
+        &mut self,
+        entity: &Entity,
+        meta: &RevisionMeta,
+        parent: Option<Uuid>,
+    ) -> Result<corlith_db::sea_query::InsertStatement> {
+        let head: Option<(i64, Option<String>)> = self
+            .tx
+            .fetch_optional(
+                &Query::select()
+                    .columns(["seq", "hash"])
+                    .from("entity_revisions")
+                    .and_where(Expr::col("entity_id").eq(entity.id))
+                    .and_where(Expr::col("seq").is_not_null())
+                    .order_by("seq", Order::Desc)
+                    .limit(1)
+                    .to_owned(),
+            )
+            .await?;
+        let (seq, previous) = match head {
+            Some((seq, hash)) => (seq + 1, hash),
+            None => {
+                let newest: Option<(Option<String>,)> = self
+                    .tx
+                    .fetch_optional(
+                        &Query::select()
+                            .column("hash")
+                            .from("entity_revisions")
+                            .and_where(Expr::col("entity_id").eq(entity.id))
+                            .order_by("id", Order::Desc)
+                            .limit(1)
+                            .to_owned(),
+                    )
+                    .await?;
+                (1, newest.and_then(|(hash,)| hash))
+            }
+        };
+        let (recorded_at,): (corlith_db::Timestamp,) = self
+            .tx
+            .fetch_one(&corlith_db::database_clock(self.tx.dialect())?)
+            .await?;
+        entity::insert_revision(entity, meta, parent, recorded_at, previous.as_deref(), seq)
+    }
+
     /// Replace the rows of `source_id` in reference index `table`.
     async fn replace_in(
         &mut self,
@@ -504,16 +591,35 @@ impl EntityTransaction for DbEntityTransaction {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let statement = kinds_statement(ids).lock_shared().to_owned();
-        kinds_from_rows(self.tx.fetch_all(&statement).await?)
+        kinds_from_rows(self.tx.fetch_all(&lock_targets_statement(ids)).await?)
+    }
+
+    async fn translations_of(&mut self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found: Vec<(Uuid,)> = self
+            .tx
+            .fetch_all(
+                &Query::select()
+                    .column("id")
+                    .from("entities")
+                    .and_where(Expr::col("translation_of").is_in(ids.iter().copied()))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(found.into_iter().map(|(id,)| id).collect())
     }
 
     async fn lock_for_delete(&mut self, ids: &[Uuid]) -> Result<Vec<Entity>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let statement = by_ids(ids).lock_exclusive().to_owned();
-        decode(self.tx.fetch_all::<EntityRow>(&statement).await?)
+        decode(
+            self.tx
+                .fetch_all::<EntityRow>(&lock_for_delete_statement(ids))
+                .await?,
+        )
     }
 
     async fn insert(
@@ -523,9 +629,8 @@ impl EntityTransaction for DbEntityTransaction {
         references: &[IndexedReference],
     ) -> Result<()> {
         self.tx.execute(&entity::insert(entity)?).await?;
-        self.tx
-            .execute(&entity::insert_revision(entity, meta, None)?)
-            .await?;
+        let insert = self.revision(entity, meta, None).await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
@@ -551,13 +656,8 @@ impl EntityTransaction for DbEntityTransaction {
         if written == 0 {
             return Ok(false);
         }
-        self.tx
-            .execute(&entity::insert_revision(
-                entity,
-                meta,
-                Some(expected_revision),
-            )?)
-            .await?;
+        let insert = self.revision(entity, meta, Some(expected_revision)).await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
@@ -582,9 +682,8 @@ impl EntityTransaction for DbEntityTransaction {
         if written == 0 {
             return Ok(false);
         }
-        self.tx
-            .execute(&entity::insert_revision(entity, meta, Some(pending))?)
-            .await?;
+        let insert = self.revision(entity, meta, Some(pending)).await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: entity.id,
             revision_id: entity.revision_id,
@@ -623,13 +722,14 @@ impl EntityTransaction for DbEntityTransaction {
         if written == 0 {
             return Ok(false);
         }
-        self.tx
-            .execute(&entity::insert_revision(
+        let insert = self
+            .revision(
                 revision,
                 meta,
                 Some(expected_pending.unwrap_or(expected_revision)),
-            )?)
+            )
             .await?;
+        self.tx.execute(&insert).await?;
         self.written.push(Written {
             entity_id: revision.id,
             revision_id: revision.revision_id,
