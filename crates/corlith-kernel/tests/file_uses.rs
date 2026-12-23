@@ -3563,7 +3563,7 @@ async fn az1_saves_during_a_reading_do_not_keep_it_from_ending(db: Db) {
             let site = site.upgrade().filter(|_| {
                 point == corlith_kernel::file_uses::PassPoint::Items
                     && left
-                        .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+                        .try_update(SeqCst, SeqCst, |left| left.checked_sub(1))
                         .is_ok()
             });
             Box::pin(async move {
