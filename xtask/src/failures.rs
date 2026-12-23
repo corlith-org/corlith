@@ -475,6 +475,21 @@ pub fn of_log(log: &str) -> Vec<String> {
     findings.lines()
 }
 
+/// How far cargo came in a log that names nothing that went wrong, as when it was killed: numbers
+/// only.
+pub fn how_far(log: &str) -> String {
+    let started = |what: &str| {
+        log.lines()
+            .filter(|line| plain(line).trim_start().starts_with(what))
+            .count()
+    };
+    format!(
+        "no finding was read from the log: crates compiled: {}, test programs started: {}",
+        started("Compiling "),
+        started("Running ")
+    )
+}
+
 /// The longest annotation title, in characters.
 const MAX_TITLE: usize = 120;
 

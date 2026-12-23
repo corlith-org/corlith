@@ -358,23 +358,27 @@ test.describe("while the account is signed in", () => {
     await page.goto("/login");
     const token = (await context.cookies()).find(({ name }) => name === "XSRF-TOKEN");
     line.asked.length = 0;
-    line.state = "slow";
+    // The order is what matters, so each answer waits for what is to come before it.
+    const [first, signedIn, second] = [line.hold("GET /"), line.hold("POST /login"), line.hold("GET /")];
     await back(tab);
-    const asked = () => line.asked.filter((request) => request === "GET /").length;
-    await expect.poll(asked, { intervals: [50] }).toBe(1);
-    // Not from the form: a click in a tab behind another one can wait for a second, and the order
-    // is what matters. The tab's next request leaves after the server has signed the person in, and
-    // before the browser knows.
+    await first.given;
+    // Not from the form: a click in a tab behind another one can wait for a second.
     const signingIn = page.request.post("/login", {
       data: { identifier: ADMIN_USER, password: ADMIN_PASSWORD },
       headers: { "X-XSRF-TOKEN": decodeURIComponent(token?.value ?? "") },
       maxRedirects: 0,
     });
-    await expect.poll(asked, { intervals: [50] }).toBe(2);
+    // The tab's next request leaves after the server has signed the person in, and before the
+    // browser knows.
+    await signedIn.given;
+    first.letGo();
+    await second.given;
     expect(line.asked).toEqual(["GET /", "POST /login", "GET /"]);
+    // Its answer comes last.
+    signedIn.letGo();
     expect((await signingIn).status()).toBe(302);
+    second.letGo();
     await expect(tab.getByRole("link", { name: "Log in" })).toBeVisible({ timeout: 15_000 });
-    line.state = "fast";
     // Still signed in: the page asked for, not the sign-in page.
     await openDrawn(page, PEOPLE);
     await expect(page).toHaveURL(new RegExp(`${PEOPLE}$`));

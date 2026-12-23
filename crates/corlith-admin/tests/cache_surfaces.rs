@@ -481,10 +481,11 @@ async fn settled(env: &Env, sync: Sync, what: &str) {
 async fn cached_read(env: &Env, surface: &Surface, sync: Sync, what: &str) -> String {
     let (bin, prefix) = surface.cached.bin_and_prefix();
     settled(env, sync, what).await;
-    let before = (surface.read)(env).await;
+    let mut before = (surface.read)(env).await;
     let mut last = None;
-    // Read again until the cache answers (a job of the setup that commits between two reads
-    // invalidates, and the next read computes anew).
+    // Read again until the cache answers what the read before it was given (a job of the setup that
+    // commits between two reads invalidates, and the next read computes anew: a surface that says
+    // how often it was computed then says something else from there on).
     for _ in 0..30 {
         let remembered = env.one().text.stats().memory_hits;
         let (again, observed) = corlith_cache::observe::observe((surface.read)(env)).await;
@@ -496,7 +497,8 @@ async fn cached_read(env: &Env, surface: &Surface, sync: Sync, what: &str) -> St
         if again == before && (not_shown || (hit && observed.computed.is_empty())) {
             return before;
         }
-        last = Some((again, observed));
+        last = Some((again.clone(), observed));
+        before = again;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("{what}: a read is never served from its cache ({bin}, {prefix}): {last:?}");
@@ -559,6 +561,8 @@ impl Env {
                         })
                         .settings(move |settings| {
                             settings.plugins.trusted_keys = vec![public];
+                            // A busy machine is no fault of the package's.
+                            settings.plugins.call_timeout_ms = 60_000;
                             settings.cache.sync_interval_ms = sync.millis();
                             // On a manual clock (time-relative inputs), HTTP reuse is allowed
                             // too, so what it says can be checked against the bound.
@@ -1152,6 +1156,19 @@ impl Env {
             .expect("read")
             .expect("bob");
         card(self.two(), &bob, false, "Bob".to_owned()).await;
+    }
+
+    /// What the schedules run under the authority gate when there is nothing for them to do: the
+    /// watch over newly activated plugin versions (every 15 seconds for ten minutes after a change
+    /// of plugins) and the hourly prune of sign-ups. The workers of these instances run both, at
+    /// times of the clock that a test does not choose.
+    async fn nothing_due(&self) {
+        for ctx in [self.one(), self.two()] {
+            let done = governance::plugins::maintain(ctx, None).await;
+            let done = done.expect("maintains");
+            assert!(done.probation.is_empty() && done.promoted.is_empty());
+            assert_eq!(governance::prune_sign_ups(ctx).await.expect("prunes"), 0);
+        }
     }
 }
 

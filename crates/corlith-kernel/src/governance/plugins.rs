@@ -1462,6 +1462,20 @@ pub async fn maintain(ctx: &AppContext, now: Option<u64>) -> Result<Maintenance>
         ))
     }
     .await;
+    let outcome = match outcome {
+        // Nothing was changed, so nothing is committed: a commit would forget every cached page
+        // of the site, on every instance, and begin the watch's ten minutes again
+        // ([`Plugins::note_change`](crate::plugins::Plugins::note_change)), without an end.
+        Ok((done, held))
+            if done.probation.is_empty() && done.promoted.is_empty() && !held.wrote() =>
+        {
+            drop(lock);
+            drop(held);
+            ctx.plugins.forget_failed_probations(&remembered);
+            return Ok(done);
+        }
+        outcome => outcome,
+    };
     let done = settle(ctx, lock, outcome).await?;
     // Committed: the remembered failures are recorded (or were already).
     ctx.plugins.forget_failed_probations(&remembered);

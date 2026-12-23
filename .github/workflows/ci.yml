@@ -155,7 +155,9 @@ jobs:
           key: hostile-images
       - run: bash .github/fenced.sh cargo test -p corlith-media --test hostile_images --test review4 --no-run
       # cargo by its full path: systemd-run looks the program up on its own PATH, which under
-      # sudo has no ~/.cargo/bin, before --setenv applies. A failure is also an annotation:
+      # sudo has no ~/.cargo/bin, before --setenv applies. And with every setting of cargo's this
+      # job has, which sudo drops: with other ones cargo builds everything anew, inside the cgroup,
+      # where the compiler is killed for its memory and no test is run. A failure is also an annotation:
       # those can be read without signing in, the log cannot. So they are public, and only
       # `cargo xtask annotate-log` decides what of the log goes into one. What the run prints
       # could hold workflow commands: the runner obeys none until it reads the random token. And
@@ -166,19 +168,23 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/hostile-images.log"
           failed=""
+          settings=()
+          for name in $(compgen -e CARGO_); do
+            settings+=("--setenv=$name=${!name}")
+          done
           stop="$(openssl rand -hex 16)"
           echo "::stop-commands::$stop"
           sudo systemd-run --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 \
             --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
             --setenv=PATH="$PATH" --setenv=HOME="$HOME" \
-            --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+            "${settings[@]}" --setenv=CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
             --setenv=RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
             "$(command -v cargo)" test -p corlith-media --test hostile_images --test review4 \
-            2>&1 | tee "$log" || failed=1
+            2>&1 | tee "$log" || failed=$?
           printf '\n::%s::\n' "$stop"
           if [ -n "$failed" ]; then
             bash .github/fenced.sh cargo build --package xtask
-            cargo xtask annotate-log "Hostile images under a memory cgroup" "$log"
+            cargo xtask annotate-log "Hostile images under a memory cgroup (exit status $failed)" "$log"
             exit 1
           fi
 

@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 
 use corlith_auth::SignUp;
+use corlith_cache::{Clock, ManualClock};
 use corlith_core::settings::{MailSection, Registration, SecretText};
 use corlith_core::{Error, Settings};
 use corlith_db::Db;
@@ -18,8 +19,9 @@ use corlith_plugin::{LedgerEntry, Package, PluginStateStore};
 use ed25519_dalek::SigningKey;
 use serde_json::json;
 
-async fn open_site(db: Db) -> App {
+async fn open_site(db: Db, clock: Arc<ManualClock>) -> App {
     AppBuilder::testing(db)
+        .clock(clock)
         .mail_transport(Arc::new(MemoryTransport::new()))
         .settings(|settings| settings.accounts.registration = Registration::Open)
         .build()
@@ -54,19 +56,11 @@ async fn audited(ctx: &AppContext, action: &str) -> Vec<serde_json::Value> {
 // ---------------------------------------------------------------------------------------
 // Y9
 
-/// Y9: an attacker within the admission buckets signs up fresh addresses as fast as they are
-/// admitted. Each wrote a hash-chained audit row before; now at most
-/// `SELF_SERVICE_AUDIT_PER_HOUR` per action and hour are written one by one, the rest are
-/// counted and recorded as one summary row, and the chain still verifies.
-#[corlith_db::test]
-async fn y9_a_sign_up_flood_does_not_write_an_audit_row_per_request(db: Db) {
-    let app = open_site(db).await;
-    let ctx = app.context();
+/// Sign up a fresh address for each of `numbers`, each from its own network, so admission lets
+/// every one through.
+async fn sign_up(ctx: &AppContext, numbers: std::ops::Range<usize>) {
     let requests = ctx.mail.requests().expect("sign-up is open");
-    let cap = usize::try_from(governance::SELF_SERVICE_AUDIT_PER_HOUR).expect("small");
-    let flood = cap + 40;
-    for n in 0..flood {
-        // Each from its own network, so admission lets every one through.
+    for n in numbers {
         let ip = IpAddr::V6(Ipv6Addr::new(
             0x2001,
             0xdb8,
@@ -86,6 +80,20 @@ async fn y9_a_sign_up_flood_does_not_write_an_audit_row_per_request(db: Db) {
         }
     }
     run_jobs(ctx).await;
+}
+
+/// Y9: an attacker within the admission buckets signs up fresh addresses as fast as they are
+/// admitted. Each wrote a hash-chained audit row before; now at most
+/// `SELF_SERVICE_AUDIT_PER_HOUR` per action and hour are written one by one, the rest are
+/// counted and recorded as one summary row, and the chain still verifies.
+#[corlith_db::test]
+async fn y9_a_sign_up_flood_does_not_write_an_audit_row_per_request(db: Db) {
+    // One hour of the site's clock, however long the flood takes and whenever it begins.
+    let app = open_site(db, ManualClock::new(chrono::Utc::now())).await;
+    let ctx = app.context();
+    let cap = usize::try_from(governance::SELF_SERVICE_AUDIT_PER_HOUR).expect("small");
+    let flood = cap + 40;
+    sign_up(ctx, 0..flood).await;
     let rows = audited(ctx, "user.sign_up").await.len();
     assert!(
         rows <= cap,
@@ -107,6 +115,29 @@ async fn y9_a_sign_up_flood_does_not_write_an_audit_row_per_request(db: Db) {
             .expect("verifies")
             .intact
     );
+}
+
+/// Y9, across the end of an hour: the next hour has a cap of its own, and what the hour before
+/// only counted is recorded with its first request.
+#[corlith_db::test]
+async fn y9_the_cap_is_that_of_an_hour_of_the_sites_clock(db: Db) {
+    let hour = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() / 3600 * 3600, 0)
+        .expect("a time");
+    let clock = ManualClock::new(hour + chrono::TimeDelta::seconds(3599));
+    let app = open_site(db, clock.clone()).await;
+    let ctx = app.context();
+    let cap = usize::try_from(governance::SELF_SERVICE_AUDIT_PER_HOUR).expect("small");
+    sign_up(ctx, 0..cap + 7).await;
+    assert_eq!(audited(ctx, "user.sign_up").await.len(), cap);
+    assert!(audited(ctx, "user.self_service_summary").await.is_empty());
+    clock.advance(std::time::Duration::from_secs(1));
+    assert_eq!(clock.now(), hour + chrono::TimeDelta::hours(1));
+    sign_up(ctx, cap + 7..cap + 9).await;
+    assert_eq!(audited(ctx, "user.sign_up").await.len(), cap + 2);
+    let summaries = audited(ctx, "user.self_service_summary").await;
+    assert_eq!(summaries.len(), 1, "{summaries:?}");
+    assert_eq!(summaries[0]["summary"]["counted"]["user.sign_up"], 7);
+    assert_eq!(summaries[0]["summary"]["since"], hour.to_rfc3339());
 }
 
 // ---------------------------------------------------------------------------------------
