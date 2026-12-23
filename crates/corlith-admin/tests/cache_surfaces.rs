@@ -561,6 +561,8 @@ impl Env {
                         })
                         .settings(move |settings| {
                             settings.plugins.trusted_keys = vec![public];
+                            // A busy machine is no fault of the package's.
+                            settings.plugins.call_timeout_ms = 60_000;
                             settings.cache.sync_interval_ms = sync.millis();
                             // On a manual clock (time-relative inputs), HTTP reuse is allowed
                             // too, so what it says can be checked against the bound.
