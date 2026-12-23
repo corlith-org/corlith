@@ -55,6 +55,11 @@
 //! * [`language`]: the site's languages, the language of each request (URL prefix, host,
 //!   `Accept-Language`, the account's choice) and the translations of items.
 
+// The optimised build lays out the nested futures of a whole request at once, which goes a
+// little past the default of 128 (`cargo build --release` then stops with "queries overflow the
+// depth limit").
+#![recursion_limit = "256"]
+
 pub mod access;
 pub mod api;
 mod app;
