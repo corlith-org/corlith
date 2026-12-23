@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { subtype, field } from "../../../test/fixtures";
@@ -151,5 +151,94 @@ describe("Admin/Display/EntryForm", () => {
       components: [{ field: "title_line" }, { field: "body", required: true }],
       hidden: ["rating"],
     });
+  });
+
+  it("changes an input, help, section and settings, and saves them", async () => {
+    const visits = spyVisits();
+    renderPage(DisplayEntryForm, {
+      ...props,
+      built_in: false,
+      inputs: { ...props.inputs, body: [{ name: "text_area", label: "Text area", control: "text_area" }, { name: "formatted_editor", label: "Editor", control: "formatted_editor" }] },
+    });
+    await userEvent.clear(screen.getByRole("textbox", { name: /^Name shown/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: /^Name shown/ }), "Short form");
+    await userEvent.type(screen.getByRole("textbox", { name: "New section" }), "Details");
+    await userEvent.click(screen.getByRole("button", { name: "Add section" }));
+    const body = within(screen.getByRole("group", { name: "Body" }));
+    fireEvent.change(body.getByRole("textbox", { name: "Settings (JSON)" }), { target: { value: '{"rows": 3}' } });
+    await userEvent.selectOptions(body.getByRole("combobox", { name: "Edited with" }), "formatted_editor");
+    await userEvent.type(body.getByRole("textbox", { name: "Help text" }), "Say it all");
+    await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "details");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({
+      label: "Short form",
+      sections: [{ name: "details", label: "Details" }],
+      components: [{ field: "title_line" }, { field: "body", input: "formatted_editor", settings: {}, help: "Say it all", section: "details" }],
+    });
+    // Removing the section puts its fields back at the top level.
+    await userEvent.click(screen.getByRole("button", { name: "Remove section Details" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ sections: [], components: [{ field: "title_line" }, { field: "body", section: null }] });
+  });
+
+  it("shows a hidden field again with its first input, and the server's errors", async () => {
+    const visits = spyVisits();
+    renderPage(DisplayEntryForm, props, { errors: { hidden: "title_line cannot be hidden", "components.body.input": "unknown input" } });
+    expect(screen.getByText("title_line cannot be hidden")).toBeInTheDocument();
+    expect(screen.getByText("unknown input")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show Rating" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({
+      components: [{ field: "title_line" }, { field: "body" }, { field: "rating", input: "number", required: false, section: null }],
+      hidden: [],
+    });
+  });
+
+  it("copes with a field the type no longer has", async () => {
+    const visits = spyVisits();
+    renderPage(DisplayEntryForm, { ...props, inputs: {}, document: { ...props.document, components: [], hidden: ["gone"] } });
+    await userEvent.click(screen.getByRole("button", { name: "Show gone" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ components: [{ field: "gone", input: "json" }], hidden: [] });
+  });
+});
+
+describe("Admin/Display/Presentation sections and settings", () => {
+  it("files a field under a section, changes how it is shown and saves", async () => {
+    const visits = spyVisits();
+    const { document } = presentationProps();
+    renderPage(DisplayPresentation, presentationProps({ built_in: false, document: { ...document, name: "teaser" } }));
+    await userEvent.type(screen.getByRole("textbox", { name: /^Name shown/ }), "!");
+    await userEvent.type(screen.getByRole("textbox", { name: "New section" }), "Facts");
+    await userEvent.click(screen.getByRole("button", { name: "Add section" }));
+    const body = within(screen.getByRole("group", { name: "Body" }));
+    fireEvent.change(body.getByRole("textbox", { name: "Settings (JSON)" }), { target: { value: '{"length": 3}' } });
+    await userEvent.selectOptions(body.getByRole("combobox", { name: "Shown as" }), "code");
+    await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "facts");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({
+      label: "Full page!",
+      sections: [{ name: "facts", label: "Facts" }],
+      components: [{ field: "body", presenter: "code", settings: {}, section: "facts" }, { field: "rating" }],
+    });
+    await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "");
+    await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "facts");
+    await userEvent.click(screen.getByRole("button", { name: "Remove section Facts" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ sections: [], components: [{ field: "body", section: null }, { field: "rating" }] });
+  });
+
+  it("names the renditions an image can be shown in, and shows a hidden field again plainly", async () => {
+    const visits = spyVisits();
+    const { document } = presentationProps();
+    renderPage(DisplayPresentation, presentationProps({
+      image_renditions: ["thumb", "wide"],
+      presenters: { body: [{ name: "image", label: "Image" }] },
+      document: { ...document, components: [{ field: "body", presenter: "image", settings: {}, label: "top" }], hidden: ["rating"] },
+    }));
+    expect(screen.getByRole("textbox", { name: "Settings (JSON)" })).toHaveAccessibleDescription(/thumb, wide/);
+    await userEvent.click(screen.getByRole("button", { name: "Show Rating" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ components: [{ field: "body" }, { field: "rating", presenter: "code", label: "top", section: null }], hidden: [] });
   });
 });

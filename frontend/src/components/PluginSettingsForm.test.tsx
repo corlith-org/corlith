@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { plugin } from "../test/fixtures";
@@ -90,6 +90,55 @@ describe("PluginSettingsForm", () => {
     expect(visit(visits).data).toEqual({
       settings: { api_key: "[secret: kept as stored]", mode: "live", roles: ["member"] },
     });
+  });
+});
+
+describe("PluginSettingsForm, the kinds of interface 0.3", () => {
+  const page = (settings: PluginSetting[]) => ({
+    plugins: [plugin({ settings })],
+    allow_unsigned: false,
+    max_upload_bytes: 1024,
+    publisher_keys: [], ledger_authenticated: true, ledger_adoption_pending: false,
+  });
+  const form = () => within(screen.getByRole("form", { name: "Hello settings" }));
+
+  it("offers sizes and places by name, and long text in a box of several lines", async () => {
+    const visits = spyVisits();
+    renderPage(Shown, page([
+      setting({ name: "size", title: "Size", kind: "size", value: null }),
+      setting({ name: "where", title: "Where", kind: "position", value: "top" }),
+      setting({ name: "intro", title: "Intro", kind: "rich_text", value: "Welcome" }),
+      setting({ name: "note", title: "Note", kind: "text", value: null }),
+    ]));
+    await userEvent.selectOptions(form().getByLabelText("Size"), "Large");
+    await userEvent.selectOptions(form().getByLabelText("Where"), "Bottom right");
+    await userEvent.type(form().getByLabelText("Intro"), " in");
+    await userEvent.type(form().getByLabelText("Note"), "a{enter}b");
+    await userEvent.click(form().getByRole("button", { name: "Save settings" }));
+    expect(visit(visits).data).toEqual({ settings: { size: "large", where: "bottom_right", intro: "Welcome in", note: "a\nb" } });
+  });
+
+  it("lets a colour be chosen and, unless required, taken away again", async () => {
+    const visits = spyVisits();
+    renderPage(Shown, page([
+      setting({ name: "tint", title: "Tint", kind: "colour", value: null }),
+      setting({ name: "brand", title: "Brand", kind: "colour", value: "#112233", required: true }),
+    ]));
+    expect(form().getByLabelText("Tint")).toHaveValue("#000000");
+    fireEvent.change(form().getByLabelText("Tint"), { target: { value: "#AABBCC" } });
+    expect(form().getByText("#aabbcc")).toBeInTheDocument();
+    // Only the optional one can go back to nothing.
+    await userEvent.click(form().getByRole("button", { name: "Use no colour" }));
+    await userEvent.click(form().getByRole("button", { name: "Save settings" }));
+    expect(visit(visits).data).toEqual({ settings: { tint: null, brand: "#112233" } });
+  });
+
+  it("saves the look of a form as its code", async () => {
+    const visits = spyVisits();
+    renderPage(Shown, page([setting({ name: "look", title: "Look", kind: "look", value: null })]));
+    await userEvent.selectOptions(form().getByLabelText("Boxes"), "filled");
+    await userEvent.click(form().getByRole("button", { name: "Save settings" }));
+    expect((visit(visits).data as { settings: { look: string } }).settings.look).toContain("filled");
   });
 });
 
