@@ -121,7 +121,7 @@ describe("FileInput", () => {
       progress(0.5);
     });
     expect(bar).toHaveAttribute("value", "0.5");
-    const stored = fileView({ id: "0190a000-0000-7000-8000-0000000000f2", filename: "new.png", url: "/files/new" });
+    const stored = fileView({ id: "0190a000-0000-7000-8000-0000000000f2", filename: "file.png", url: "/files/new" });
     await act(async () => {
       finish(stored);
       await Promise.resolve();

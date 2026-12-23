@@ -194,7 +194,12 @@ too. A card never holds sign-in details: fields cannot be named after them (`ema
 or roles into a card.
 
 - **Your card**: everyone who may change their own card (`cards.edit_own`, given to every
-  signed-in account) edits it at `/admin/account/card` — this page needs no admin access.
+  signed-in account) edits it at `/admin/account/card` — this page needs no admin access. A
+  portrait can be uploaded there by accounts whose role holds `media.upload`, also without admin
+  access; a file uploaded there is stored without its name (as `file.png`, for example). The
+  display name is one line without hidden characters; joiners, variation selectors and emoji
+  sequences are fine where the writing needs them, marks that change the direction of text are
+  not.
 - **Someone's card**: from a person's edit page, **Account card**. Changing someone else's card
   needs `user.administer`, follows the same rule as other changes to people (you cannot change
   the card of an account whose roles you could not assign, nor an administrator's), asks you to
@@ -205,10 +210,33 @@ or roles into a card.
     turn theirs on (a "Show this card publicly" box appears on the card form). A blocked or
     unconfirmed account's card is never public, and deleting an account deletes its card.
   - *Who sees each field*: the account and people administrators (the default), also everyone
-    who may see the people list, or everyone the card is public to.
+    who may see the people list, or everyone the card is public to. People who may see the
+    people list find each account's card there, in the **Card** column.
   - *Bylines*: name the authors of items on public pages by their public card's display name,
     linked to its page. Without bylines public pages name no author. Usernames are never shown
     on public pages or to API callers who cannot see the people list.
+- **Pictures of a card** are seen by exactly those who may see their field, and no longer: when
+  the card is turned off, the field is made narrower, or the account is blocked, every address of
+  the picture stops answering them at once, and no cache is asked to keep it. The same goes for a
+  picture that is replaced or removed and for a deleted account, with one exception: an address
+  of a smaller version that the media library or the web API gave the uploader while no card
+  showed the picture answers anyone for up to an hour after it was given.
+  Its uploader (while its role holds `media.upload`) and people with `media.administer` still see
+  the picture at its address, and in the media library if they may open the admin area. If a
+  published item shows the same picture, it is seen there whatever the card says.
+  Whoever sees a file only through a card is told neither the name it was uploaded under nor when
+  it was uploaded; a card names it `file.png`, `file.pdf` and so on.
+  **Portraits uploaded before this was so** are public files: anyone with the address can open
+  them. The card form says when a card has one. Remove it, upload it again and save. The old file
+  stays at its address while an earlier version of the card names it (see below), unless its
+  uploader or someone with `media.administer` deletes it from the media library, which needs no
+  waiting; caches may keep it for some minutes more.
+- **Older display names.** A name saved before hidden characters were refused stays as it is, on a
+  card that is on as well, until the card is saved again; the form then says what is wrong
+  with it.
+- **Earlier versions.** The last four versions of a card before the current one are kept. No page
+  shows them, but they are in the database and its backups. What an account takes out of its card
+  is gone from the site's database after four more saves, or when the account is deleted.
 - Card pages are at `/cards/<card id>`; they are not listed anywhere (no sitemap, feed,
   search or listing), and an address that is not a public card answers "not found" like any
   unknown address.
@@ -521,8 +549,8 @@ the people who write content.
   (per person, per address or for the site) are refused with "try again shortly".
 - **Public or private.** A public file can be fetched by anyone with its address. A private
   file is sent only to its uploader, to people with `media.administer`, and to anyone who may
-  view an item that shows it; to everyone else it does not exist. Pages that show a private file
-  are never cached.
+  view an item that shows it, or the field of an account card that does; to everyone else it does
+  not exist. Pages of items that show a private file are never cached.
 - **Alternative text.** Image fields ask for a short description of the image for people who
   cannot see it. It is required unless the field says otherwise.
 - **Only your own uploads** (or files with no owner) can be attached to content, so nobody can

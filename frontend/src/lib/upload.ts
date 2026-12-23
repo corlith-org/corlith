@@ -13,7 +13,7 @@ import { StreamError, XSRF_HEADER, fieldsOf, xsrfToken } from "./stream";
 export type Visibility = "public" | "private";
 
 export interface UploadOptions {
-  /** Sent as the first part; the server's default (public) applies without it. */
+  /** Sent as the first part; without it what the rules say, else the server's default (public). */
   visibility?: Visibility;
   /** Called with the fraction (0 to 1) of the body sent so far. */
   onProgress?: (fraction: number) => void;
@@ -69,8 +69,9 @@ function isFileView(value: unknown): value is FileView {
 export function uploadFile(rules: UploadRules, file: File, options: UploadOptions = {}): Promise<FileView> {
   return new Promise<FileView>((resolve, reject) => {
     const body = new FormData();
-    if (options.visibility !== undefined) {
-      body.append("visibility", options.visibility);
+    const visibility = options.visibility ?? rules.visibility;
+    if (visibility !== undefined) {
+      body.append("visibility", visibility);
     }
     body.append("file", file);
     const request = new XMLHttpRequest();

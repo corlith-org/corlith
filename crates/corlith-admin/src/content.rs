@@ -207,6 +207,10 @@ pub async fn index(
 ) -> Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let entity_type = entity_type(&ctx, &kind)?;
+    // Account cards are no content: the same answer as their other addresses here.
+    if corlith_core::is_closed_entity_type(entity_type.as_str()) {
+        return Err(Error::not_found("page").into());
+    }
     let (columns, actions) = corlith_kernel::plugin_admin::list_parts(&ctx, &entity_type).await?;
     let subtypes = ctx.subtypes.list(&entity_type).await?;
     let mut filters =

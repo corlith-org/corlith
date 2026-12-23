@@ -39,6 +39,13 @@
 //! (the author of an item named on public pages) show a public card's display name, linked to
 //! its page, only when the site turns them on; the username is never shown publicly.
 //!
+//! **A file a card shows** (a portrait) is seen by exactly those who may see that field of that
+//! card now ([`shows_file`], asked on every request for the file; sixty-fifth review BF1, BF4):
+//! turned off, narrowed, blocked or deleted, the picture is gone with the field. For that the
+//! file has to be private: a card takes no public file it does not hold already. Nor is anything
+//! signed given out or taken for a file while a card shows it, and viewers of the card learn
+//! nothing of the name it was uploaded under ([`crate::media`]; sixty-sixth review BG3, BG4).
+//!
 //! # Changing a card
 //!
 //! An account changes its own card with `cards.edit_own` (rate-limited). Changing someone
@@ -73,6 +80,8 @@
 //! like the card's; it goes with the card (the same delete, so the same transaction) and is
 //! deleted on its own by its writer ([`delete_translation`]).
 
+mod name;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -96,6 +105,7 @@ use crate::context::AppContext;
 use crate::governance::{Actor, Target as AuditTarget};
 use crate::language::LanguageSettings;
 use crate::module::{Module, Registrar};
+use name::check_name;
 
 /// The module's name (reserved).
 pub const CARDS_MODULE: &str = "cards";
@@ -587,11 +597,17 @@ async fn stored(ctx: &AppContext, id: Uuid) -> Result<Option<(Entity, Consent)>>
     let Some((account, consent)) = link else {
         return Ok(None);
     };
+    Ok(raw_card(ctx, id)
+        .await?
+        .filter(|entity| entity.owner_id == Some(account))
+        .map(|entity| (entity, Consent::stored(consent))))
+}
+
+/// The `card` row `id` (a card or a translation of one), whoever it is of.
+async fn raw_card(ctx: &AppContext, id: Uuid) -> Result<Option<Entity>> {
     match ctx.entities.get_raw(id).await {
-        Ok(entity) if entity.entity_type.as_str() == CARD && entity.owner_id == Some(account) => {
-            Ok(Some((entity, Consent::stored(consent))))
-        }
-        Ok(_) | Err(Error::NotFound(_)) => Ok(None),
+        Ok(entity) => Ok((entity.entity_type.as_str() == CARD).then_some(entity)),
+        Err(Error::NotFound(_)) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -779,12 +795,62 @@ pub async fn seen(ctx: &AppContext, principal: &Principal, id: Uuid) -> Result<O
     seen_card(ctx, principal, card, &consent).await
 }
 
-async fn seen_card(
+/// Whether `principal` may see, now, the file that `field` of `holder` (a card, or a card's
+/// translation) shows: exactly when they may see that field of that card ([`seen`], the same
+/// decision). A translation's own file is shown where its values are: while the field is
+/// per-language and the language enabled (its writers see it on the form in any case).
+pub async fn shows_file(
     ctx: &AppContext,
     principal: &Principal,
-    card: Entity,
+    holder: Uuid,
+    field: &str,
+) -> Result<bool> {
+    let Some(raw) = raw_card(ctx, holder).await? else {
+        return Ok(false);
+    };
+    let Some((card, consent)) = stored(ctx, raw.translation_of.unwrap_or(raw.id)).await? else {
+        return Ok(false);
+    };
+    let Some(reached) = Box::pin(reached(ctx, principal, &card, &consent)).await? else {
+        return Ok(false);
+    };
+    if !reached.fields.contains(field) {
+        return Ok(false);
+    }
+    if !raw.is_translation() {
+        return Ok(true);
+    }
+    let per_language = reached
+        .subtype
+        .field(field)
+        .is_some_and(|field| field.per_language);
+    let enabled = ctx
+        .languages
+        .settings()
+        .await?
+        .language(&raw.language)
+        .is_some_and(|language| language.enabled);
+    Ok(per_language && (enabled || reached.reach == Audience::Own))
+}
+
+/// How far a viewer reaches into one card, and the fields that shows them: **the one decision
+/// about who sees what of a card** (in every language, and for the files it shows).
+struct Reached {
+    account: Uuid,
+    reach: Audience,
+    public: bool,
+    subtype: Subtype,
+    /// The fields the viewer may see: of audiences they reach, as far as the account agreed,
+    /// and not hidden from them by field access.
+    fields: BTreeSet<String>,
+}
+
+async fn reached(
+    ctx: &AppContext,
+    principal: &Principal,
+    card: &Entity,
     consent: &Consent,
-) -> Result<Option<Seen>> {
+) -> Result<Option<Reached>> {
     let Some(account) = card.owner_id else {
         return Ok(None);
     };
@@ -794,7 +860,7 @@ async fn seen_card(
         Err(error) => return Err(error),
     };
     let settings = settings(ctx).await?;
-    let public = is_public(ctx, &settings, &user, &card, consent).await?;
+    let public = is_public(ctx, &settings, &user, card, consent).await?;
     let reach = match reach_of(principal, account) {
         // The account itself only while it is active (a blocked one has no session anyway).
         Some(Audience::Own) if principal.user_id() == Some(account) => {
@@ -810,20 +876,39 @@ async fn seen_card(
     let subtype = subtype(ctx).await?;
     // Field access, audiences and consent are decided on the card itself, whichever language
     // is shown: a translation is never more visible than its card.
-    let visible = ctx
+    let fields = ctx
         .display
-        .visible_fields(principal, &card, &subtype)
-        .await?;
-    let (mut shown, language) = version_in(ctx, &card, &subtype, None).await?;
-    shown
-        .fields
-        .retain(|name, _| visible.contains(name) && consent.shown_to(&settings, name) >= reach);
-    Ok(Some(Seen {
-        card: shown,
-        language,
+        .visible_fields(principal, card, &subtype)
+        .await?
+        .into_iter()
+        .filter(|name| consent.shown_to(&settings, name) >= reach)
+        .collect();
+    Ok(Some(Reached {
         account,
         reach,
         public,
+        subtype,
+        fields,
+    }))
+}
+
+async fn seen_card(
+    ctx: &AppContext,
+    principal: &Principal,
+    card: Entity,
+    consent: &Consent,
+) -> Result<Option<Seen>> {
+    let Some(reached) = Box::pin(reached(ctx, principal, &card, consent)).await? else {
+        return Ok(None);
+    };
+    let (mut shown, language) = version_in(ctx, &card, &reached.subtype, None).await?;
+    shown.fields.retain(|name, _| reached.fields.contains(name));
+    Ok(Some(Seen {
+        card: shown,
+        language,
+        account: reached.account,
+        reach: reached.reach,
+        public: reached.public,
     }))
 }
 
@@ -1082,6 +1167,42 @@ impl corlith_entity::BeforeCommit for SaveStep {
     }
 }
 
+/// Refuse a public file in a file field of `edited` that the field does not hold already in
+/// `stored`: whoever has a public file's address sees it whatever the card says (sixty-fifth
+/// review BF1). One stored before is kept (the form asks for it to be uploaded again).
+async fn check_files(
+    ctx: &AppContext,
+    subtype: &Subtype,
+    edited: &serde_json::Map<String, Value>,
+    stored: Option<&Entity>,
+) -> Result<()> {
+    let types = ctx.subtypes.field_types();
+    let mut errors = ValidationErrors::new();
+    for (name, value) in edited {
+        let of = |value: Option<&Value>| {
+            let one = value
+                .map(|value| (name.clone(), value.clone()))
+                .into_iter()
+                .collect();
+            crate::media::field_files(subtype, &one, types)
+        };
+        let held = of(stored.and_then(|stored| stored.fields.get(name)));
+        let mut new = of(Some(value));
+        new.retain(|file| !held.contains(file));
+        if new.is_empty() {
+            continue;
+        }
+        let files = ctx.media.files().find(&new).await?;
+        if files
+            .iter()
+            .any(|file| file.visibility == corlith_media::Visibility::Public)
+        {
+            errors.add(format!("fields.{name}"), msg!("kernel-cards-file-public"));
+        }
+    }
+    errors.into_result()
+}
+
 /// Who saves a card.
 enum Writer {
     /// The account itself, with the terms its form showed (`None`: the consent recorded
@@ -1206,6 +1327,12 @@ async fn write(
             before.clone()
         }
     };
+    // A name stored before names were checked does not keep a card from being turned off.
+    let stored = current.as_ref().map(|(card, _)| card);
+    if edit.published || stored.is_none_or(|card| card.title != edit.title) {
+        check_name(&edit.title)?;
+    }
+    check_files(ctx, &subtype, &edit.fields, stored).await?;
     let was_public = match &current {
         Some((card, consent)) => is_public(ctx, &settings, account, card, consent).await?,
         None => false,
@@ -1378,6 +1505,8 @@ async fn write_translation(
 ) -> Result<Entity> {
     let subtype = subtype(ctx).await?;
     let settings = settings(ctx).await?;
+    // A second line, for the message's sake: the entity layer refuses a shared field in any
+    // translation, too.
     let mut errors = ValidationErrors::new();
     for name in edit.fields.keys() {
         if subtype.field(name).is_some_and(|field| !field.per_language) {
@@ -1387,7 +1516,8 @@ async fn write_translation(
     errors.into_result()?;
     edit.fields
         .retain(|name, _| subtype.field(name.as_str()).is_some());
-    // A translation has no published state of its own: the card's decides.
+    // A translation has no published state of its own: the card's decides (a second line: what
+    // is shown takes the card's, `version_in`).
     edit.published = false;
     let existing = translation_in(ctx, &target.card, &target.code).await?;
     let name = existing
@@ -1399,6 +1529,9 @@ async fn write_translation(
             msg!("kernel-cards-translation-name-own"),
         ));
     }
+    // Shown with the card, so checked whatever the translation was named before.
+    check_name(&edit.title)?;
+    check_files(ctx, &subtype, &edit.fields, existing.as_ref()).await?;
     let public = is_public(ctx, &settings, account, &target.card, &target.consent).await?;
     let step = SaveStep {
         account: account.id,

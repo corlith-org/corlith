@@ -83,6 +83,12 @@ describe("uploadFile", () => {
     await expect(pending).resolves.toMatchObject({ id: fileView().id });
   });
 
+  it("asks for the visibility its form's rules name", () => {
+    void uploadFile(uploadRules({ url: "/admin/account/card/files", visibility: "private" }), png());
+    expect(FakeRequest.last.url).toBe("/admin/account/card/files");
+    expect(FakeRequest.last.body?.get("visibility")).toBe("private");
+  });
+
   it("rejects with the message and field errors of a 422", async () => {
     const pending = uploadFile(uploadRules(), png());
     FakeRequest.last.answer(422, { error: { code: "invalid", message: "The file was refused.", fields: { file: ["Not a PNG."] } } });

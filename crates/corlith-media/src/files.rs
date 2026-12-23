@@ -1822,6 +1822,35 @@ impl FileStore {
         Ok(counts)
     }
 
+    /// Which of `ids` a field of an entity of `entity_type` shows ([`FileReference::shows`]).
+    pub async fn shown_by(&self, ids: &[Uuid], entity_type: &str) -> Result<BTreeSet<Uuid>> {
+        let mut shown = BTreeSet::new();
+        for chunk in in_chunks(ids) {
+            let rows: Vec<(Uuid, Uuid, String, String)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .columns(["file_id", "entity_id", "entity_type", "field_name"])
+                        .from("file_references")
+                        .and_where(Expr::col("file_id").is_in(chunk.iter().copied()))
+                        .and_where(Expr::col("entity_type").eq(entity_type))
+                        .to_owned(),
+                )
+                .await?;
+            for (file, entity_id, entity_type, field_name) in rows {
+                let reference = FileReference {
+                    entity_id,
+                    entity_type,
+                    field_name,
+                };
+                if reference.shows() {
+                    shown.insert(file);
+                }
+            }
+        }
+        Ok(shown)
+    }
+
     /// Delete `id` under `guard`, checked by the deleting statement itself (a file claimed
     /// meanwhile — [`claim_for_save`](Self::claim_for_save) — or referenced meanwhile
     /// survives), and, in the same transaction, record every stored object it had (its

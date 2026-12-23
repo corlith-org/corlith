@@ -79,6 +79,18 @@ export default function PeopleIndex({ users, filters, registration_open }: Peopl
           },
           { key: "roles", header: t("admin-people-roles"), render: (row) => row.roles.join(", ") || "—" },
           {
+            key: "card",
+            header: t("admin-people-card"),
+            render: (row) =>
+              typeof row.card === "string" ? (
+                <a href={row.card} aria-label={t("admin-people-card-label", { username: row.username })}>
+                  {t("admin-people-card-open")}
+                </a>
+              ) : (
+                "—"
+              ),
+          },
+          {
             key: "last_login",
             header: t("admin-people-last-login"),
             render: (row) => (row.last_login_at === null ? t("admin-people-never") : <Time value={row.last_login_at} />),

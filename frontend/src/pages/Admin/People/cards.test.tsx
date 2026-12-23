@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { subtype, entity, entryForm, field, renderTree, uploadRules } from "../../../test/fixtures";
+import { FILE_ID, subtype, entity, entryForm, field, fileView, renderTree, uploadRules } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { CardFormProps } from "../../../types/contract";
 import SiteCard from "../../Site/Card";
@@ -26,6 +26,7 @@ function formProps(overrides: Partial<CardFormProps> = {}): CardFormProps {
     text_formats: [],
     media: {},
     upload: uploadRules(),
+    kept_versions: 4,
     card_settings: { pages: "hidden", bylines: false, audiences: { links: "public" }, terms: { pages: "hidden", fields: { links: "public" } }, consent_behind: false },
     can_publish: false,
     public_url: null,
@@ -162,6 +163,43 @@ describe("Admin/People/Card", () => {
     expect(visit(visits, 1)).toMatchObject({ url: "/admin/people/a1/card?language=fr", method: "delete", options: { preserveState: false } });
   });
 
+  it("proposes a new card shown only under `authors`", () => {
+    const settings = (pages: "authors" | "chosen") => ({ pages, bylines: false, audiences: {}, terms: { pages, fields: {} }, consent_behind: false });
+    const { unmount } = renderPage(CardForm, formProps({ can_publish: true, card_settings: settings("chosen") }));
+    expect(screen.getByRole("checkbox", { name: "Show this card publicly" })).not.toBeChecked();
+    unmount();
+    renderPage(CardForm, formProps({ can_publish: true, card_settings: settings("authors") }));
+    expect(screen.getByRole("checkbox", { name: "Show this card publicly" })).toBeChecked();
+  });
+
+  it("does not let someone else tick a card back on once they turned it off", async () => {
+    renderPage(
+      CardForm,
+      formProps({
+        own: false,
+        action: "/admin/people/a1/card",
+        entity: entity({ entity_type: "card", subtype: "card", title: "Ada L.", published: true, fields: { links: [] } }),
+        card_settings: { pages: "chosen", bylines: false, audiences: {}, terms: { pages: "chosen", fields: {} }, consent_behind: false },
+      }),
+    );
+    const shown = screen.getByRole("checkbox", { name: "Shown publicly" });
+    expect(shown).toBeEnabled();
+    await userEvent.click(shown);
+    expect(shown).toBeDisabled();
+  });
+
+  it("says when a file of the card is public, and what earlier versions keep", () => {
+    const stored = entity({ entity_type: "card", subtype: "card", title: "Ada L.", published: false, fields: { links: [] } });
+    const { unmount } = renderPage(CardForm, formProps({ entity: stored, media: { [FILE_ID]: fileView({ visibility: "public", filename: "me.png" }) } }));
+    expect(screen.getByText("A file of this card is public")).toBeInTheDocument();
+    expect(screen.getByText(/^me\.png: anyone who has its address can open it/)).toBeInTheDocument();
+    expect(screen.getByText(/The last 4 earlier versions of a card are kept/)).toBeInTheDocument();
+    unmount();
+    renderPage(CardForm, formProps({ media: { [FILE_ID]: fileView({ visibility: "private" }) } }));
+    expect(screen.queryByText("A file of this card is public")).not.toBeInTheDocument();
+    expect(screen.queryByText(/earlier versions of a card are kept/)).not.toBeInTheDocument();
+  });
+
   it("offers no switch to an account that may not show its card", () => {
     renderPage(CardForm, formProps({ card_settings: { pages: "chosen", bylines: false, audiences: {}, terms: { pages: "chosen", fields: {} }, consent_behind: false } }));
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
@@ -183,7 +221,8 @@ describe("Admin/People/CardSettings", () => {
 describe("Site/Card and bylines", () => {
   it("shows a public card", () => {
     renderPage(SiteCard, { card: { id: "c1", title: "Ada L.", fields: {} }, display: renderTree({ items: [] }), markup: {}, urls: {}, media: {} });
-    expect(screen.getByRole("heading", { name: "Ada L." })).toBeInTheDocument();
+    // A name in another script gives its own direction.
+    expect(screen.getByRole("heading", { name: "Ada L." })).toHaveAttribute("dir", "auto");
   });
 
   it("links a byline to the author's card page, and names nobody without one", () => {

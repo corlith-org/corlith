@@ -17,3 +17,7 @@ kernel-cards-translation-needs-card = Enregistrez d’abord la carte elle-même 
 kernel-cards-translation-language = n’est pas une autre langue de ce site
 kernel-cards-field-shared = est le même dans toutes les langues : modifiez-le sur la carte elle-même
 kernel-cards-translation-name-own = Seul le compte lui-même renomme sa carte, dans quelque langue que ce soit.
+kernel-cards-name-character = ne peut contenir ni saut de ligne, ni caractère de contrôle, ni autre caractère invisible à cet endroit (U+{ $code })
+kernel-cards-name-marks = ne peut contenir plus de { $most } signes sur un même caractère
+kernel-cards-name-unseen = doit contenir au moins un caractère visible
+kernel-cards-file-public = Ce fichier est public : toute personne qui en a l’adresse pourrait le voir, quoi que montre la carte. Envoyez-le ici, afin qu’il ne soit vu qu’avec la carte.

@@ -14,7 +14,8 @@ export default function SiteCard({ card, display, markup, urls, media, layout }:
       <PageHead layout={layout} fallback={{ title: card.title, description: t("site-card-description", { name: card.title, site: site.name }), ogTitle: card.title, ogType: "website" }} />
       <Breadcrumbs crumbs={layout?.breadcrumbs ?? []} />
       <header className="entity__header">
-        <h1>{card.title}</h1>
+        {/* A name in another script gives its own direction. */}
+        <h1 dir="auto">{card.title}</h1>
       </header>
       <RenderTreeView tree={display} context={{ markup, urls, media }} />
     </article>

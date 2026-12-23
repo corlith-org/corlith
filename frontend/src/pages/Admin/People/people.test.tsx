@@ -11,7 +11,7 @@ import Roles from "./Roles";
 
 const users: UserSummary[] = [
   { id: ADMIN.user?.id ?? "", username: "admin", email: "admin@example.com", status: "active", roles: ["administrator"], last_login_at: "2026-01-01T00:00:00Z" },
-  { id: "u2", username: "bob", email: "bob@example.com", status: "blocked", roles: [], last_login_at: null },
+  { id: "u2", username: "bob", email: "bob@example.com", status: "blocked", roles: [], last_login_at: null, card: "/cards/c2" },
   { id: "u3", username: "newbie", email: "newbie@example.com", status: "pending", roles: [], last_login_at: null },
 ];
 
@@ -22,6 +22,9 @@ describe("Admin/People/Index", () => {
     expect(document.title).toBe("People");
     expect(screen.getByRole("link", { name: "bob" })).toHaveAttribute("href", "/admin/people/u2/edit");
     expect(screen.getByText("Blocked")).toBeInTheDocument();
+    // The card of an account that has one, for whoever reads the list.
+    expect(screen.getByRole("link", { name: "View the account card of bob" })).toHaveAttribute("href", "/cards/c2");
+    expect(screen.queryByRole("link", { name: "View the account card of admin" })).not.toBeInTheDocument();
     expect(screen.getByText("Pending")).toBeInTheDocument();
     expect(screen.getAllByText("Never")).toHaveLength(2);
     expect(screen.getByRole("link", { name: "Add user" })).toHaveAttribute("href", "/admin/people/new");

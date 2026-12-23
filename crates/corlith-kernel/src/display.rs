@@ -970,6 +970,8 @@ pub(crate) async fn viewable_titles(
         let Ok(entity_type) = Identifier::new(entity_type) else {
             continue;
         };
+        // A closed type has no viewable items. A second line: the query below answers nothing for
+        // one either (`access::view_restriction`).
         if ctx.entity_types.get(entity_type.as_str()).is_none()
             || corlith_core::is_closed_entity_type(entity_type.as_str())
         {

@@ -17,3 +17,7 @@ kernel-cards-translation-needs-card = Save the card itself before translating it
 kernel-cards-translation-language = is not another language of this site
 kernel-cards-field-shared = is the same in every language: change it on the card itself
 kernel-cards-translation-name-own = Only the account itself renames its card, in any language.
+kernel-cards-name-character = may not hold line breaks, control characters or other characters that cannot be seen where they stand (U+{ $code })
+kernel-cards-name-marks = may not hold more than { $most } marks on one character
+kernel-cards-name-unseen = needs at least one character that can be seen
+kernel-cards-file-public = This file is public: whoever has its address could see it whatever your card shows. Upload it here, so that it is seen only with the card.

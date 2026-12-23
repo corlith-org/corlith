@@ -212,3 +212,57 @@ A link removed from a card was still held by one kept revision after one, two, t
 - Removing a guard was tried on SQLite only.
 
 Findings by reading only: BF5 (with the sweep as support), BF10, and in BF2 the lines marked as read. In the tables: J10, J12, K5 and AJ14, AI2, Y1's own test.
+
+## Status of the fixes (2026-12-23)
+
+Written by the author of the fixes, awaiting independent verification. The tests are in `crates/corlith-admin/tests/sixty_fifth_review.rs` (admin), `crates/corlith-kernel/tests/cards.rs` and `card_translations.rs` (kernel) and the frontend's unit tests. The guard table was made on SQLite.
+
+| Finding | Status | What was done |
+|---|---|---|
+| BF1, BF4 | Fix written | What a card form uploads is private, and a private file asks the card on every request (`MediaService::view_right`, `cards::shows_file`): it is seen by exactly those who may see that field of that card now, through the same decision as the card's page (`cards::reached`), translations included, earlier revisions never. Nothing signed is given out through a card: its renditions have plain addresses, checked like the file's; every answer is `private, no-store`. A card newly takes no public file. Content that shows the same file decides for itself. Not converted: public portraits uploaded before; the form names them and asks for a new upload, and the guide says how to remove the old file (ROADMAP). The uploader and holders of `media.administer` see the file as before. |
+| BF2 | Fix written | A test for each guard named that carries weight alone or had none (table below). The remaining second lines say so in the code. |
+| BF3 | Fix written | Decided with least authority: one's own portrait is uploaded without `admin.access` through an address of its own, `POST /admin/account/card/files`, with `cards.edit_own` and `media.upload`, always private, the same pipeline and limits, and nothing else of the library. The form offers an upload only when it would be taken. |
+| BF5 | Fix written | The people list has a card column (its readers hold `user.view`, which reaches every card); `GET /api/v1/me` names the caller's own card to a credential that reaches it. |
+| BF6 | Fix written | Each browser test sets the card settings it needs, uses an account of its own and puts the settings back; one uploads a portrait and follows it as a visitor. |
+| BF7 | Fix written | Display names are refused with control characters, line breaks, direction-changing and other unseen characters on every way in (own save, someone else's, a translation); joiners and emoji selectors stay possible. An older name does not keep a card from being turned off. Uniqueness and reserved names stay with the owner (J5). |
+| BF8, BF10 | Owner decision | Described in the ROADMAP with a recommendation. Nothing built. |
+| BF9 | Said, and proposed | The form and the guide say what earlier versions keep and for how long; removing them at once is proposed in the ROADMAP. |
+| BF11 | Done | The sentences are corrected, J8's double line is merged, and `/admin/content/card` answers 404 like the other card addresses there. |
+
+### Each guard removed once
+
+| Guard removed | Test that failed |
+|---|---|
+| the terms an account sends narrowed to what the form offers | kernel `bf2_a_save_agrees_to_no_more_than_the_form_offers` |
+| the account active: before a save; where the link is written; in its own reach (three guards) | kernel `bf2_only_an_active_account_reads_and_changes_its_card` (each) |
+| field access on a card | kernel `bf1_a_file_seen_through_a_card_is_seen_there_only` |
+| a disabled language is skipped | kernel `bf1_a_translations_picture_is_seen_as_far_as_its_card` |
+| translation saves share the save budget; a translation is not published by itself; `cards.edit_own` to save and to delete a translation (four guards) | kernel `bf2_a_translation_is_changed_under_its_cards_rules` (each) |
+| in the kernel: `cards.edit_own` for one's own card, `user.administer` before someone else's is written, `cards.administer` for the settings | kernel `bf2_the_module_asks_for_each_permission_itself` (each) |
+| `user.administer` on someone's card (form, save, delete); `cards.administer` on the settings page | admin `bf2_the_card_pages_hold_their_own_permission_checks` (each) |
+| `cards.edit_own` on one's own form and on removing a translation | admin `bf3_a_card_upload_opens_nothing_else` (each) |
+| the terms read from one's own save | admin `bf1_a_portrait_is_seen_exactly_as_far_as_its_card` and two more |
+| the card asked for its files at all | admin `bf1_a_portrait_is_seen_exactly_as_far_as_its_card` and four more |
+| who may see the card; the field among those seen | the same test, kernel `bf1_a_translations_picture_is_seen_as_far_as_its_card` and one more (each) |
+| a translation's file: the field per language; the language enabled | kernel `bf1_a_translations_picture_is_seen_as_far_as_its_card` (each) |
+| a right through a card counts as the file's own; `getFile` signs for it; the card page signs | admin `bf1_a_portrait_is_seen_exactly_as_far_as_its_card` (each) |
+| a card page with a private file stays cacheable | kernel `bf1_a_file_seen_through_a_card_is_seen_there_only` |
+| an unsigned rendition asks who may see the file; it is refused for a public file | admin `bf1_a_portrait_is_seen_exactly_as_far_as_its_card`; `bf1_a_card_takes_no_public_file` |
+| no new public file: on a card; on a translation; one already held is kept | admin `bf1_a_card_takes_no_public_file`; kernel `bf1_a_translations_picture_is_seen_as_far_as_its_card`; kernel `bf1_a_file_seen_through_a_card_is_seen_there_only` |
+| one's own upload: `cards.edit_own`; always private; nothing signed in the answer | admin `bf3_a_card_upload_opens_nothing_else` (each) |
+| the form asks for a private upload | admin `bf1_a_portrait_is_seen_exactly_as_far_as_its_card` and others; frontend `asks for the visibility its form's rules name` |
+| display names: control characters; unseen characters; joiners allowed; nothing but joiners; an old name turned off | kernel `bf7_display_names_hold_only_what_can_be_seen` (each) |
+| display names in a translation | kernel `bf2_a_translation_is_changed_under_its_cards_rules` |
+| `getMe` names the card only to a credential that reaches it | admin `bf5_readers_of_a_card_find_it` |
+| the form: someone else ticks the box; the first tick under `authors` only; the notice about public files; what earlier versions keep | frontend `cards.test.tsx` (each) |
+| second lines, removed without a failure and marked in the code: `media.upload` in the own upload's handler, `cards.edit_own` and `cards.administer` in the two saving handlers | none; the kernel asks the same and is tested |
+
+Second lines marked in the code and not removed again: a shared field in a translation, closed types among rendered references.
+
+### What was run
+
+- SQLite, PostgreSQL, MySQL and MariaDB: admin `cards`, `media`, `people`, `sixty_fifth_review`, kernel `cards`, `card_translations`, `media`, `file_uses`: 158 tests on each, all pass.
+- SQLite, the kernel, admin, media, api and i18n crates whole: 1837 pass, 17 failed. One was a test that attached a public portrait (`y1_a_portrait_no_kept_card_revision_names_is_collected`; it uses a private one now and passes). The other 16 were not repeated, and not run on the tree without these fixes: ten in `assistant_checks` (the two read say that the local build image is out of date), five in `plugin_packages` and `seventh_review_plugins` ("access denied" on the compile cache's folder), and `administrators_revoke_a_publisher_key_and_its_plugins_keep_denying` (it expects one publisher key and finds the official one, too).
+- Chromium against a server built from this tree, SQLite: `cards.spec.ts` twice on one site (2 of 2 each time), then `media.spec.ts` and `people.spec.ts` (9 of 9).
+- Frontend lint and type check; 1221 of 1222 unit tests (`written.test.ts` compares paths with `/` and fails on Windows).
+- Not run: `clippy`, the workspace's other crates, the full browser suite, Linux.

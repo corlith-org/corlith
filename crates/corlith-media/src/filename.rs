@@ -65,6 +65,19 @@ fn truncate(name: &str) -> String {
     format!("{}{suffix}", name[..budget].trim_end())
 }
 
+/// The extension files of `mime` are given.
+pub fn extension_of(mime: &str) -> &'static str {
+    crate::sniff::supported(mime)
+        .and_then(|file_type| file_type.extensions.first())
+        .copied()
+        .unwrap_or("bin")
+}
+
+/// A name that says nothing but the type: `file.png` for `image/png`.
+pub fn neutral(mime: &str) -> String {
+    format!("file.{}", extension_of(mime))
+}
+
 /// The lower-case extension of the last path component, if it has one.
 pub fn extension(name: &str) -> Option<String> {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -131,6 +144,13 @@ mod tests {
         assert_eq!(extension("dir.d/noext"), None);
         assert_eq!(extension(".bashrc"), None);
         assert_eq!(extension("x."), None);
+    }
+
+    #[test]
+    fn neutral_names_keep_the_type_only() {
+        assert_eq!(neutral("image/jpeg"), "file.jpg");
+        assert_eq!(neutral("application/pdf"), "file.pdf");
+        assert_eq!(neutral("application/x-unknown"), "file.bin");
     }
 
     #[test]

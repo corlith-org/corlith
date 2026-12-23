@@ -10,6 +10,7 @@ use corlith_auth::{AUTHENTICATED_ROLE, RequestOutcome, SignUp, UserQuery, UserSt
 use corlith_core::{Text, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
+use corlith_kernel::cards;
 use corlith_kernel::governance::{self, UserChange, assignable, grant_refusal};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
@@ -86,10 +87,15 @@ pub async fn index(
         .await?;
     let ids: Vec<Uuid> = list.users.iter().map(|user| user.id).collect();
     let mut roles = ctx.users.roles_of_many(&ids).await?;
+    let cards = cards::card_ids(&ctx, &ids).await?;
     let rows = list
         .users
         .iter()
-        .map(|user| UserRow::new(user, roles.remove(&user.id).unwrap_or_default(), true))
+        .map(|user| {
+            let mut row = UserRow::new(user, roles.remove(&user.id).unwrap_or_default(), true);
+            row.card = Some(cards.get(&user.id).map(|card| cards::page_path(*card)));
+            row
+        })
         .collect();
     let users = Paginated::new(
         rows,

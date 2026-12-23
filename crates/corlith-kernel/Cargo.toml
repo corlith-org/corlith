@@ -46,6 +46,7 @@ axum = { workspace = true, features = ["multipart"] }
 flate2.workspace = true
 hex.workspace = true
 http-body-util.workspace = true
+icu_properties.workspace = true
 matchit.workspace = true
 rand.workspace = true
 serde.workspace = true

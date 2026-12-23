@@ -20,7 +20,7 @@ use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::derivatives::Derivatives;
-use crate::filename::content_disposition;
+use crate::filename::{self, content_disposition};
 use crate::files::{DerivativeRecord, FileRecord, Visibility};
 use crate::key::StorageKey;
 use crate::signing::{Signature, UrlSigner};
@@ -68,6 +68,15 @@ fn cache_control(private: bool, max_age: u32) -> String {
     }
 }
 
+/// What an answer tells of a file whose reader was checked by the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Telling {
+    /// Its name and when it was stored, as well.
+    Everything,
+    /// Its contents and type only: a neutral name, no time.
+    Contents,
+}
+
 /// One thing to send.
 #[derive(Debug)]
 struct Target<'a> {
@@ -76,7 +85,7 @@ struct Target<'a> {
     mime: &'a str,
     size: u64,
     etag: String,
-    last_modified: DateTime<Utc>,
+    last_modified: Option<DateTime<Utc>>,
     filename: String,
     private: bool,
 }
@@ -135,7 +144,8 @@ impl FileServer {
             self.signer
                 .verify(PURPOSE, &Self::resource(id), &signature, now)?;
         }
-        self.send_file(&record, method, headers).await
+        self.send_file(&record, Telling::Everything, method, headers)
+            .await
     }
 
     /// Serve file `id` after the caller has checked the requester may see it.
@@ -145,13 +155,26 @@ impl FileServer {
         method: &Method,
         headers: &HeaderMap,
     ) -> Result<Response<Body>> {
+        self.serve_authorized_as(id, Telling::Everything, method, headers)
+            .await
+    }
+
+    /// [`serve_authorized`](Self::serve_authorized), telling no more of the file than `telling`.
+    pub async fn serve_authorized_as(
+        &self,
+        id: Uuid,
+        telling: Telling,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Result<Response<Body>> {
         let record = self.media.files().get(id).await?;
-        self.send_file(&record, method, headers).await
+        self.send_file(&record, telling, method, headers).await
     }
 
     async fn send_file(
         &self,
         record: &FileRecord,
+        telling: Telling,
         method: &Method,
         headers: &HeaderMap,
     ) -> Result<Response<Body>> {
@@ -162,8 +185,12 @@ impl FileServer {
             mime: &record.mime,
             size: record.size,
             etag: format!("\"{}\"", record.sha256),
-            last_modified: record.created_at.as_datetime(),
-            filename: record.filename.clone(),
+            last_modified: (telling == Telling::Everything)
+                .then(|| record.created_at.as_datetime()),
+            filename: match telling {
+                Telling::Everything => record.filename.clone(),
+                Telling::Contents => filename::neutral(&record.mime),
+            },
             private: record.visibility == Visibility::Private,
         };
         respond(&target, method, headers, &self.options).await
@@ -181,7 +208,30 @@ impl FileServer {
     ) -> Result<Response<Body>> {
         let signature = Signature::from_query(query.unwrap_or_default())?;
         let (file, derivative) = derivatives.resolve(rendition, id, &signature).await?;
-        self.send_derivative(&file, &derivative, rendition, method, headers)
+        self.send_derivative(
+            &file,
+            &derivative,
+            rendition,
+            Telling::Everything,
+            method,
+            headers,
+        )
+        .await
+    }
+
+    /// Serve `file`'s derivative for `rendition` after the caller has checked the requester may
+    /// see the file: no signature is asked for. Only a configured rendition is ever made.
+    pub async fn serve_derivative_authorized(
+        &self,
+        derivatives: &Derivatives,
+        rendition: &str,
+        file: &FileRecord,
+        telling: Telling,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Result<Response<Body>> {
+        let derivative = derivatives.generate(rendition, file).await?;
+        self.send_derivative(file, &derivative, rendition, telling, method, headers)
             .await
     }
 
@@ -190,26 +240,29 @@ impl FileServer {
         file: &FileRecord,
         derivative: &DerivativeRecord,
         rendition: &str,
+        telling: Telling,
         method: &Method,
         headers: &HeaderMap,
     ) -> Result<Response<Body>> {
         let storage = self.media.storages().get(&derivative.backend)?;
-        let extension = sniff::supported(&derivative.mime)
-            .and_then(|t| t.extensions.first())
-            .copied()
-            .unwrap_or("bin");
-        let stem = file
-            .filename
-            .rsplit_once('.')
-            .map_or(file.filename.as_str(), |(stem, _)| stem);
+        // The derivative's own type, under the file's name.
+        let filename = match telling {
+            Telling::Contents => filename::neutral(&derivative.mime),
+            Telling::Everything => {
+                let named = file.filename.as_str();
+                let stem = named.rsplit_once('.').map_or(named, |(stem, _)| stem);
+                format!("{stem}.{}", filename::extension_of(&derivative.mime))
+            }
+        };
         let target = Target {
             storage: storage.as_ref(),
             key: &derivative.storage_key,
             mime: &derivative.mime,
             size: derivative.size,
             etag: format!("\"{}-{rendition}-{}\"", file.sha256, derivative.size),
-            last_modified: derivative.created_at.as_datetime(),
-            filename: format!("{stem}.{extension}"),
+            last_modified: (telling == Telling::Everything)
+                .then(|| derivative.created_at.as_datetime()),
+            filename,
             private: file.visibility == Visibility::Private,
         };
         respond(&target, method, headers, &self.options).await
@@ -335,10 +388,9 @@ async fn respond(
         ))?,
     );
     out.insert(header::ETAG, value(&target.etag)?);
-    out.insert(
-        header::LAST_MODIFIED,
-        value(&http_date(target.last_modified))?,
-    );
+    if let Some(at) = target.last_modified {
+        out.insert(header::LAST_MODIFIED, value(&http_date(at))?);
+    }
     out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     out.insert(
         header::CACHE_CONTROL,
@@ -349,7 +401,8 @@ async fn respond(
         Some(list) => etag_matches(list, &target.etag),
         None => header_str(headers, header::IF_MODIFIED_SINCE)
             .and_then(parse_http_date)
-            .is_some_and(|since| target.last_modified.timestamp() <= since.timestamp()),
+            .zip(target.last_modified)
+            .is_some_and(|(since, modified)| modified.timestamp() <= since.timestamp()),
     };
     if not_modified {
         *response.status_mut() = StatusCode::NOT_MODIFIED;
@@ -361,7 +414,8 @@ async fn respond(
         Some(condition) => {
             condition.trim() == target.etag
                 || parse_http_date(condition)
-                    .is_some_and(|at| at.timestamp() == target.last_modified.timestamp())
+                    .zip(target.last_modified)
+                    .is_some_and(|(at, modified)| at.timestamp() == modified.timestamp())
         }
     };
     let range = match header_str(headers, header::RANGE) {

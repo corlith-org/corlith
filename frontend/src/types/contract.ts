@@ -181,6 +181,8 @@ export interface UserSummary {
   status: UserStatus;
   roles: string[];
   last_login_at: string | null;
+  /** The address of the account's card, if it has one (the people list only). */
+  card?: string | null;
 }
 
 export interface RoleOption {
@@ -2003,7 +2005,7 @@ export interface MenusFormProps {
 
 export interface FileView {
   id: string;
-  /** A sanitised display name, never a path. */
+  /** A sanitised display name, never a path; a neutral one where an account card shows the file. */
   filename: string;
   /** The sniffed type: the only one ever served. */
   mime: string;
@@ -2015,20 +2017,26 @@ export interface FileView {
   image: boolean;
   /** `/files/<id>`: checked on every request. */
   url: string;
-  /** Signed URLs of the site's image renditions (a private file's expire after an hour). */
+  /** URLs of the site's image renditions: signed (a private file's expire after an hour), or checked on every request for a private file an account card shows. */
   renditions: Record<string, string>;
-  created_at: string;
+  /** When it was uploaded; `null` where an account card shows the file. */
+  created_at: string | null;
 }
 
+/** A file as the media library shows it. */
+export type LibraryFile = FileView & { created_at: string };
+
 export interface UploadRules {
-  /** The user holds `media.upload`. */
+  /** An upload to `url` would be taken from this user. */
   allowed: boolean;
   max_bytes: number;
   types: string[];
   /** Extensions of the accepted types (the `accept` list). */
   extensions: string[];
-  /** Where to upload: `/admin/media`. */
+  /** Where to upload: `/admin/media`, or the address of one's own account card's files. */
   url: string;
+  /** The visibility uploads of this form ask for (a card form's: `private`); the default is public. */
+  visibility?: "public" | "private";
 }
 
 /** The value of a `file` field. */
@@ -2044,7 +2052,7 @@ export interface ImageValue {
   title?: string;
 }
 
-export type MediaRow = FileView & { owner: string | null; usage: number };
+export type MediaRow = LibraryFile & { owner: string | null; usage: number };
 
 export interface MediaIndexProps {
   files: Paginated<MediaRow>;
@@ -2072,7 +2080,7 @@ export interface MediaUsage {
 }
 
 export interface MediaShowProps {
-  file: FileView;
+  file: LibraryFile;
   owner: string | null;
   status: "temporary" | "permanent";
   sha256: string;
@@ -2956,6 +2964,8 @@ export interface CardFormProps {
   text_formats: TextFormatChoice[];
   media: Record<string, FileView>;
   upload: UploadRules;
+  /** How many earlier versions of a card are kept (shown on no page). */
+  kept_versions: number;
   card_settings: {
     pages: CardPages;
     bylines: boolean;

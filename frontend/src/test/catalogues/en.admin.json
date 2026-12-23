@@ -425,6 +425,17 @@
     "admin-cards-description": "What the account says about itself. Sign-in details (username, address, password, roles) are never part of it.",
     "admin-cards-display-name": "Display name",
     "admin-cards-display-name-help": "Shown wherever the card is: on its page and in bylines when the site uses them.",
+    "admin-cards-kept-versions": [
+      "The last ",
+      {
+        "v": "count"
+      },
+      " earlier versions of a card are kept, and no page shows them. What you take out is gone for good after ",
+      {
+        "v": "count"
+      },
+      " more saves, or with the account."
+    ],
     "admin-cards-language-missing": "(not translated)",
     "admin-cards-languages": "Languages of this card",
     "admin-cards-own-title": "Your account card",
@@ -435,6 +446,13 @@
     "admin-cards-pages-hidden": "None (the default)",
     "admin-cards-private-body": "Until the site makes cards public, a card is seen only by the account, people administrators, and those who may see the people list (its display name and the fields marked for them).",
     "admin-cards-private-title": "Cards are private on this site",
+    "admin-cards-public-file-body": [
+      {
+        "v": "files"
+      },
+      ": anyone who has its address can open it, whatever this card shows. Remove it and upload it again to have it seen only with the card."
+    ],
+    "admin-cards-public-file-title": "A file of this card is public",
     "admin-cards-public-link": "Public page",
     "admin-cards-public-summary": [
       "If this card is shown publicly, everyone may see its display name and: ",
@@ -3515,7 +3533,15 @@
     "admin-people-admin-role": "Administrator role",
     "admin-people-administrator": "Administrator",
     "admin-people-built-in": "Built in",
+    "admin-people-card": "Card",
+    "admin-people-card-label": [
+      "View the account card of ",
+      {
+        "v": "username"
+      }
+    ],
     "admin-people-card-link": "Account card",
+    "admin-people-card-open": "View card",
     "admin-people-delete-label": [
       "Delete ",
       {

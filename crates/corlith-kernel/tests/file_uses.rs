@@ -323,6 +323,13 @@ impl Site {
 
     /// `file` is still stored and served to anyone (it is public).
     async fn assert_kept(&self, file: &FileRecord, what: &str) {
+        let anonymous = self.ctx().access.principal_for(None).await;
+        self.assert_kept_for(&anonymous.expect("anonymous"), file, what)
+            .await;
+    }
+
+    /// `file` is still stored and served to `viewer`.
+    async fn assert_kept_for(&self, viewer: &Principal, file: &FileRecord, what: &str) {
         let ctx = self.ctx();
         assert!(
             !ctx.media
@@ -333,17 +340,9 @@ impl Site {
                 .is_empty(),
             "{what}: the file was collected"
         );
-        let anonymous = ctx.access.principal_for(None).await.expect("anonymous");
         let response = ctx
             .media
-            .serve(
-                ctx,
-                &anonymous,
-                file.id,
-                &Method::GET,
-                &HeaderMap::new(),
-                None,
-            )
+            .serve(ctx, viewer, file.id, &Method::GET, &HeaderMap::new(), None)
             .await
             .unwrap_or_else(|error| panic!("{what}: not served: {error}"));
         assert_eq!(response.status(), StatusCode::OK, "{what}");
@@ -1418,8 +1417,8 @@ async fn y1_a_portrait_no_kept_card_revision_names_is_collected(db: Db) {
         )
         .await;
     let account = ada.user_id().expect("an account");
-    let old = site.upload_as(&ada, Visibility::Public).await;
-    let new = site.upload_as(&ada, Visibility::Public).await;
+    let old = site.upload_as(&ada, Visibility::Private).await;
+    let new = site.upload_as(&ada, Visibility::Private).await;
     let save = |portrait: &FileRecord, n: usize| {
         let ada = ada.clone();
         let portrait = portrait.id;
@@ -1477,7 +1476,8 @@ async fn y1_a_portrait_no_kept_card_revision_names_is_collected(db: Db) {
     site.collect().await;
     site.assert_collected(&old, "a portrait no kept revision names")
         .await;
-    site.assert_kept(&new, "the portrait the card shows").await;
+    site.assert_kept_for(&ada, &new, "the portrait the card shows")
+        .await;
 }
 
 /// `principal`'s actor from a session that has just confirmed who it is.

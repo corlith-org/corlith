@@ -358,6 +358,10 @@ pub struct UserRow {
     pub roles: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_login_at: Option<Option<DateTime<Utc>>>,
+    /// The address of the account's card, if it has one (the people list only, whose readers
+    /// hold `user.view` and so may open every card: `cards::reach_of`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<Option<String>>,
     /// Whether the account has an authenticator (the people form only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub two_step_enrolled: Option<bool>,
@@ -375,6 +379,7 @@ impl UserRow {
             status: user.status,
             roles,
             last_login_at: with_last_login.then_some(user.last_login_at),
+            card: None,
             two_step_enrolled: None,
             lent_roles: None,
         }

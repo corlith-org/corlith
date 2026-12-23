@@ -1408,6 +1408,9 @@ async fn older_pictures_get_a_new_rendition_when_it_is_asked_for(db: Db) {
         .media
         .serve_rendition("thumb", file.id, &Method::GET, &headers, Some(signed))
         .await;
-    assert_eq!(served.expect("served").status(), 200);
+    assert_eq!(
+        served.expect("served").expect("no card shows it").status(),
+        200
+    );
     assert!(made().await);
 }

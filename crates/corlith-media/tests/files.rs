@@ -9,6 +9,7 @@ use std::time::Duration;
 use common::*;
 use corlith_core::{Error, HookBus, Identifier};
 use corlith_db::Db;
+use corlith_db::sea_query::Query;
 use corlith_entity::{
     Cardinality, ConfigStore, EntityData, EntityService, EntityTypeRegistry, FieldDefinition,
     FieldTypeRegistry, NewEntity, RevisionMeta, Subtype, SubtypeStore,
@@ -601,6 +602,30 @@ async fn library_listing_usage_and_deletion_only_when_unreferenced(db: Db) {
         .expect("counted");
     assert_eq!(counts.get(&uploaded[0].id), Some(&1));
     assert_eq!(counts.get(&uploaded[1].id), None);
+    // Which of them a field of such an item shows: not what a value only names.
+    env.files
+        .db()
+        .execute(
+            &Query::insert()
+                .into_table("file_references")
+                .columns(["file_id", "entity_id", "entity_type", "field_name"])
+                .values_panic([
+                    uploaded[1].id.into(),
+                    entity.id.into(),
+                    "media".into(),
+                    corlith_media::NAMED.into(),
+                ])
+                .to_owned(),
+        )
+        .await
+        .expect("named");
+    let ids = [uploaded[0].id, uploaded[1].id];
+    let shown = |entity_type: &'static str| env.files.shown_by(&ids, entity_type);
+    assert_eq!(
+        shown("media").await.expect("read"),
+        [uploaded[0].id].into_iter().collect()
+    );
+    assert!(shown("content").await.expect("read").is_empty());
     let refused = env
         .files
         .delete_unreferenced(uploaded[0].id, &env.storages)

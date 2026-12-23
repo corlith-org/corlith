@@ -38,6 +38,7 @@ async fn index_search_and_forms(db: Db) {
             "status",
             "roles",
             "last_login_at",
+            "card",
         ],
     );
     assert_eq!(alice["roles"], json!(["editor"]));

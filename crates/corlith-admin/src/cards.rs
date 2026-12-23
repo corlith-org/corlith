@@ -37,6 +37,8 @@ use crate::view::{SubtypeView, entity_errors, entity_view};
 
 /// One's own card.
 pub const OWN: &str = "/admin/account/card";
+/// Where the form of one's own card uploads files ([`crate::media::own_card_upload`]).
+pub const OWN_FILES: &str = "/admin/account/card/files";
 /// The card settings.
 pub const SETTINGS: &str = "/admin/people/cards";
 
@@ -251,7 +253,11 @@ async fn form(
         )
         .value("text_formats", ctx.text.choices(principal).await?)
         .value("media", media)
-        .value("upload", crate::media::upload_rules(ctx, principal))
+        .value(
+            "upload",
+            crate::media::card_upload_rules(ctx, principal, own),
+        )
+        .value("kept_versions", cards::KEPT_REVISIONS.saturating_sub(1))
         .value(
             "card_settings",
             json!({
@@ -467,6 +473,7 @@ pub async fn own_save(
     input: Input,
 ) -> Result<Response, HttpError> {
     let account = principal.user_id().ok_or(Error::Unauthenticated)?;
+    // A second line: the cards module asks the same.
     principal.require(cards::CARDS_EDIT_OWN)?;
     let reply = Reply {
         inertia: &inertia,
@@ -485,6 +492,7 @@ pub async fn own_delete_translation(
     session: Session,
 ) -> Result<Response, HttpError> {
     let account = principal.user_id().ok_or(Error::Unauthenticated)?;
+    // A second line: the cards module asks the same.
     principal.require(cards::CARDS_EDIT_OWN)?;
     let reply = Reply {
         inertia: &inertia,
@@ -518,6 +526,8 @@ pub async fn person_save(
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
+    // Before the id is looked at. A second line: the gate asks for `user.administer`, too
+    // (`governance::run_account_action`).
     admin(&principal, USER_ADMINISTER)?;
     let account = parse_id(&id)?;
     let to = person_path(account);
@@ -538,6 +548,8 @@ pub async fn person_delete_translation(
     inertia: Inertia,
     session: Session,
 ) -> Result<Response, HttpError> {
+    // Before the id is looked at. A second line: the gate asks for `user.administer`, too
+    // (`governance::run_account_action`).
     admin(&principal, USER_ADMINISTER)?;
     let account = parse_id(&id)?;
     let to = person_path(account);
@@ -605,6 +617,7 @@ pub async fn save_settings(
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
+    // A second line: the cards module asks for `cards.administer`, too.
     admin(&principal, cards::CARDS_ADMINISTER)?;
     let input: SettingsInput = input.parse()?;
     cards::save_settings(

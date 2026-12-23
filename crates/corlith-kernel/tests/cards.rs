@@ -1488,7 +1488,8 @@ async fn an_unlinked_card_is_swept_and_a_deleted_accounts_link_goes_with_it(db: 
         .expect("aged");
     assert_eq!(cards::sweep(ctx).await.expect("sweeps"), 1);
     assert_eq!(card_rows(ctx).await, 0);
-    // A blocked account gets no new card: decided where the link is written.
+    // A blocked account gets no new card (the check before the save; the one where the link is
+    // written: `bf2_only_an_active_account_reads_and_changes_its_card`).
     let bob = user(ctx, "bob", &[]).await;
     governance::set_user_status(ctx, &Actor::testing_operator(), bob.id, UserStatus::Blocked)
         .await
@@ -1972,4 +1973,472 @@ async fn trimming_never_deletes_the_current_revision(db: Db) {
         revisions <= cards::KEPT_REVISIONS,
         "{revisions} revisions kept"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Sixty-fifth review
+// ---------------------------------------------------------------------------------------
+
+/// A real picture.
+const PICTURE: &[u8] = include_bytes!("../../corlith-media/tests/fixtures/phone.jpg");
+
+async fn upload(
+    ctx: &AppContext,
+    uploader: &Principal,
+    visibility: corlith_media::Visibility,
+) -> corlith_media::FileRecord {
+    ctx.media
+        .upload(
+            ctx,
+            uploader,
+            &Actor::principal(uploader),
+            None,
+            corlith_kernel::media::NewUpload {
+                filename: "me.jpg".to_owned(),
+                declared_type: None,
+                visibility,
+            },
+            PICTURE,
+        )
+        .await
+        .expect("uploaded")
+}
+
+/// Take `permission` from every account.
+async fn withdraw(ctx: &AppContext, permission: &str) {
+    let granted = ctx
+        .roles
+        .permissions_of(corlith_auth::AUTHENTICATED_ROLE)
+        .await
+        .expect("grants");
+    ctx.roles
+        .set_permissions(
+            &corlith_auth::testing::authorized(),
+            corlith_auth::AUTHENTICATED_ROLE,
+            granted
+                .iter()
+                .map(String::as_str)
+                .filter(|held| *held != permission),
+        )
+        .await
+        .expect("withdrawn");
+}
+
+/// BF1. Whoever sees a picture on a card sees it there: nothing signed is made of it for them
+/// (a preview's file list leaves it out), field access hides the file with the field, and a
+/// public file stored before cards took private ones only is kept, but no other is taken.
+#[corlith_db::test]
+async fn bf1_a_file_seen_through_a_card_is_seen_there_only(db: Db) {
+    use corlith_kernel::media::{MEDIA_UPLOAD, ViewRight};
+    use corlith_media::Visibility;
+    let app = app(db).await;
+    let ctx = app.context();
+    role(ctx, "portraits", &[MEDIA_UPLOAD], false).await;
+    set_settings(ctx, Pages::Chosen, true, &[("portrait", Audience::Public)]).await;
+    let ada = user(ctx, "ada", &["portraits"]).await;
+    let owner = principal(ctx, Some(&ada)).await;
+    let anonymous = principal(ctx, None).await;
+    let picture = upload(ctx, &owner, Visibility::Private).await;
+    let shown = json!({ "portrait": { "file_id": picture.id, "alt": "Ada" } });
+    let id = own_card(ctx, &ada, true, shown.clone()).await;
+    let right = |who: Principal| {
+        let picture = picture.clone();
+        async move {
+            ctx.media
+                .view_right(ctx, &who, &picture)
+                .await
+                .expect("decided")
+        }
+    };
+    assert_eq!(right(anonymous.clone()).await, Some(ViewRight::Card));
+    assert_eq!(right(owner.clone()).await, Some(ViewRight::File));
+    let subtype = cards::subtype(ctx).await.expect("subtype");
+    let Value::Object(fields) = shown.clone() else {
+        unreachable!()
+    };
+    let listed = ctx
+        .media
+        .page_media(&subtype, &fields)
+        .await
+        .expect("page media");
+    assert!(
+        !listed.private,
+        "a card's files keep no page from being cached: each request asks the card"
+    );
+    assert_eq!(listed.files.len(), 1);
+    let previewable = ctx
+        .media
+        .previewable(ctx, &anonymous, &subtype, None, listed.files)
+        .await
+        .expect("checked");
+    assert!(previewable.is_empty(), "{previewable:?}");
+    // Hidden by field access: the file with the field.
+    ctx.hooks.register(
+        "entity.card.view_fields",
+        "probe",
+        0,
+        handler_fn(|payload: Value| async move {
+            Ok(
+                if payload["context"]["permissions"]
+                    .as_array()
+                    .is_some_and(|held| held.iter().any(|p| p == cards::CARDS_EDIT_OWN))
+                {
+                    json!({ "hidden": [] })
+                } else {
+                    json!({ "hidden": ["portrait"] })
+                },
+            )
+        }),
+    );
+    assert!(
+        field_names(&cards::seen(ctx, &anonymous, id).await.expect("reads")).is_empty(),
+        "field access hides the field"
+    );
+    assert_eq!(right(anonymous).await, None);
+    // A public file a card holds from before stays; a new one is refused.
+    let public = upload(ctx, &owner, Visibility::Public).await;
+    let holding = json!({ "portrait": { "file_id": public.id, "alt": "Ada" } });
+    let stored = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let agreed = terms(ctx).await;
+    let actor = owner_actor(&ada);
+    let save = |revision: Uuid| {
+        cards::save(
+            ctx,
+            &owner,
+            &actor,
+            ada.id,
+            Some(revision),
+            edit("Ada L.", true, holding.clone()),
+            Some(agreed.clone()),
+        )
+    };
+    match save(stored.revision_id).await {
+        Err(Error::Validation(errors)) => {
+            assert!(!errors.get("fields.portrait").is_empty(), "{errors:?}");
+        }
+        other => panic!("a public file is refused: {other:?}"),
+    }
+    let Value::Object(before) = holding.clone() else {
+        unreachable!()
+    };
+    let old = corlith_kernel::text::as_author(
+        &owner,
+        raw_writer(ctx).edit(
+            id,
+            stored.revision_id,
+            RevisionMeta::new(Some(ada.id), "Before"),
+            move |data| {
+                data.fields = before;
+                Ok(())
+            },
+        ),
+    )
+    .await
+    .expect("stored before");
+    save(old.revision_id).await.expect("kept");
+}
+
+fn owner_actor(account: &User) -> Actor {
+    Actor::unattended(account.id)
+}
+
+/// BF2 (J3's invariant). Exploit: an account's save claims it agreed to more than its form
+/// offers, so that a later widening of the settings publishes what it typed while the field was
+/// narrower. What is recorded is what both the form and the save say.
+#[corlith_db::test]
+async fn bf2_a_save_agrees_to_no_more_than_the_form_offers(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    set_settings(
+        ctx,
+        Pages::Chosen,
+        true,
+        &[("biography", Audience::Administrators)],
+    )
+    .await;
+    let ada = user(ctx, "ada", &[]).await;
+    let owner = principal(ctx, Some(&ada)).await;
+    let claimed = cards::Consent {
+        pages: Pages::Chosen,
+        fields: [
+            ("biography".to_owned(), Audience::Public),
+            ("links".to_owned(), Audience::Public),
+        ]
+        .into(),
+    };
+    let card = cards::save(
+        ctx,
+        &owner,
+        &owner_actor(&ada),
+        ada.id,
+        None,
+        edit(
+            "Ada L.",
+            true,
+            json!({ "links": ["https://example.org/a"] }),
+        ),
+        Some(claimed),
+    )
+    .await
+    .expect("saved");
+    let (_, recorded) = cards::card_with_consent(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    assert_eq!(recorded, terms(ctx).await, "what the form offers, no more");
+    set_settings(
+        ctx,
+        Pages::Chosen,
+        true,
+        &[("biography", Audience::Public), ("links", Audience::Public)],
+    )
+    .await;
+    let anonymous = principal(ctx, None).await;
+    assert!(
+        field_names(&cards::seen(ctx, &anonymous, card.id).await.expect("reads")).is_empty(),
+        "the widened fields wait for the account"
+    );
+}
+
+/// BF2. A card changes, and is its account's own to read, only while the account is active: with
+/// a principal resolved before the block, for a card that exists already, and for a first save
+/// that a block overtakes after its first check (decided where the link is written).
+#[corlith_db::test]
+async fn bf2_only_an_active_account_reads_and_changes_its_card(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada, false, json!({})).await;
+    let owner = principal(ctx, Some(&ada)).await;
+    assert!(cards::seen(ctx, &owner, id).await.expect("reads").is_some());
+    governance::set_user_status(ctx, &Actor::testing_operator(), ada.id, UserStatus::Blocked)
+        .await
+        .expect("blocks");
+    assert!(
+        cards::seen(ctx, &owner, id).await.expect("reads").is_none(),
+        "a blocked account does not read its own card"
+    );
+    let stored = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let refused = cards::save(
+        ctx,
+        &owner,
+        &owner_actor(&ada),
+        ada.id,
+        Some(stored.revision_id),
+        edit("Still here", false, json!({})),
+        None,
+    )
+    .await;
+    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    // Bob is blocked while his first save is being checked.
+    let bob = user(ctx, "bob", &[]).await;
+    let (context, bob_id) = (ctx.clone(), bob.id);
+    ctx.hooks.register(
+        "entity.card.validate",
+        "probe",
+        0,
+        handler_fn(move |payload: Value| {
+            let context = context.clone();
+            async move {
+                governance::set_user_status(
+                    &context,
+                    &Actor::testing_operator(),
+                    bob_id,
+                    UserStatus::Blocked,
+                )
+                .await?;
+                Ok(payload)
+            }
+        }),
+    );
+    let bobs = principal(ctx, Some(&bob)).await;
+    let refused = cards::save(
+        ctx,
+        &bobs,
+        &owner_actor(&bob),
+        bob.id,
+        None,
+        edit("Bob", false, json!({})),
+        None,
+    )
+    .await;
+    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    assert!(cards::card_id(ctx, bob.id).await.expect("reads").is_none());
+    assert_eq!(card_rows(ctx).await, 1, "nothing of the lost save stays");
+}
+
+/// BF2. The module itself asks who may change a card and the card settings, whatever its callers
+/// asked: one's own card needs `cards.edit_own`, someone else's `user.administer`, the settings
+/// `cards.administer`.
+#[corlith_db::test]
+async fn bf2_the_module_asks_for_each_permission_itself(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    let bob = user(ctx, "bob", &[]).await;
+    let id = own_card(ctx, &ada, false, json!({})).await;
+    withdraw(ctx, cards::CARDS_EDIT_OWN).await;
+    let owner = principal(ctx, Some(&ada)).await;
+    let stored = ctx.entities.get_raw(id).await.expect("card");
+    let mine = cards::save(
+        ctx,
+        &owner,
+        &owner_actor(&ada),
+        ada.id,
+        Some(stored.revision_id),
+        edit("Ada", false, json!({})),
+        None,
+    )
+    .await;
+    assert!(matches!(mine, Err(Error::AccessDenied(_))), "{mine:?}");
+    // Bob's roles are covered by Ada's (both have none): only the permission refuses her.
+    let theirs = cards::save(
+        ctx,
+        &owner,
+        &stepped_up(&ada),
+        bob.id,
+        None,
+        edit("Bob", false, json!({})),
+        None,
+    )
+    .await;
+    assert!(matches!(theirs, Err(Error::AccessDenied(_))), "{theirs:?}");
+    assert!(
+        cards::card_id(ctx, bob.id).await.expect("reads").is_none(),
+        "refused before anything is written"
+    );
+    let settings = cards::save_settings(ctx, &stepped_up(&ada), CardSettings::default()).await;
+    assert!(
+        matches!(settings, Err(Error::AccessDenied(_))),
+        "{settings:?}"
+    );
+}
+
+/// BF7. Exploit: a byline that reads backwards, spans lines or cannot be told from another by
+/// eye because of characters nobody sees. Refused on every way in; names written with joiners
+/// (Persian, Indic scripts, emoji) stay possible; a name stored before the rule does not keep
+/// its card from being turned off.
+#[corlith_db::test]
+async fn bf7_display_names_hold_only_what_can_be_seen(db: Db) {
+    let app = still_app(db).await;
+    let ctx = app.context();
+    set_settings(ctx, Pages::Chosen, true, &[]).await;
+    role(
+        ctx,
+        "people",
+        &["user.administer", "user.view", "admin.access"],
+        false,
+    )
+    .await;
+    let manager = user(ctx, "manager", &["people"]).await;
+    let acting = principal(ctx, Some(&manager)).await;
+    let title_refused =
+        |result: corlith_core::Result<corlith_entity::Entity>, name: &str| match result {
+            Err(Error::Validation(errors)) => {
+                assert!(!errors.get("title").is_empty(), "{name:?}: {errors:?}");
+            }
+            other => panic!("{name:?} is refused: {other:?}"),
+        };
+    let bad = [
+        "Ada\u{202e}ecalevoL",
+        "Ada\nLovelace",
+        "Ada\r\nLovelace",
+        "Ada\u{2028}Lovelace",
+        "Ada\tLovelace",
+        "Ada\u{0}",
+        "Ada\u{85}",
+        "\u{2067}Ada\u{2069}",
+        "Ada\u{200f}",
+        "Ada\u{61c}",
+        "Ada\u{200b}",
+        "\u{200d}\u{200c} ",
+    ];
+    for (index, name) in bad.iter().enumerate() {
+        // An account each: own saves are limited.
+        let account = user(ctx, &format!("person{index}"), &[]).await;
+        let own = principal(ctx, Some(&account)).await;
+        let first = |acting: Principal, actor: Actor| async move {
+            cards::save(
+                ctx,
+                &acting,
+                &actor,
+                account.id,
+                None,
+                edit(name, false, json!({})),
+                None,
+            )
+            .await
+        };
+        title_refused(first(own, owner_actor(&account)).await, name);
+        title_refused(first(acting.clone(), stepped_up(&manager)).await, name);
+    }
+    let ada = user(ctx, "ada", &[]).await;
+    let owner = principal(ctx, Some(&ada)).await;
+    for name in [
+        "\u{639}\u{644}\u{6cc}\u{200c}\u{631}\u{636}\u{627}",
+        "Ada \u{1f469}\u{200d}\u{1f4bb} \u{2764}\u{fe0f}",
+        "\u{5d0}\u{5d3}\u{5d4}",
+    ] {
+        let revision = cards::card_of(ctx, ada.id)
+            .await
+            .expect("reads")
+            .map(|card| card.revision_id);
+        cards::save(
+            ctx,
+            &owner,
+            &owner_actor(&ada),
+            ada.id,
+            revision,
+            edit(name, true, json!({})),
+            Some(terms(ctx).await),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{name:?} is a name: {error:?}"));
+    }
+    // Stored before the rule: it can be turned off as it is, not shown again.
+    let stored = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    let old = raw_writer(ctx)
+        .edit(
+            stored.id,
+            stored.revision_id,
+            RevisionMeta::new(Some(ada.id), "Before"),
+            |data| {
+                data.title = "Ada\u{202e}".to_owned();
+                Ok(())
+            },
+        )
+        .await
+        .expect("stored before");
+    let again = cards::save(
+        ctx,
+        &owner,
+        &owner_actor(&ada),
+        ada.id,
+        Some(old.revision_id),
+        edit("Ada\u{202e}", true, json!({})),
+        None,
+    )
+    .await;
+    title_refused(again, "an old name, shown again");
+    let off = cards::save(
+        ctx,
+        &acting,
+        &stepped_up(&manager),
+        ada.id,
+        Some(old.revision_id),
+        edit("Ada\u{202e}", false, json!({})),
+        None,
+    )
+    .await
+    .expect("turned off");
+    assert!(!off.status);
 }

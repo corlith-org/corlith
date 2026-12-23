@@ -616,6 +616,31 @@ Accounts have site-defined fields without the entity layer ever reaching their a
     turns its card on**, with `cards.publish_own` (granted to nobody on install, so an open
     registration publishes no page by itself); anyone else may turn it off, and renaming a card
     that is on turns it off. A blocked, pending or deleted account's card is public to nobody.
+  - *files* (`cards::shows_file`; sixty-fifth review BF1, BF4; sixty-sixth review BG3, BG4, *fixes
+    written, awaiting independent verification*): a file a card's field shows (a portrait) is
+    seen by exactly those who may see that field of that card now: the file's own view check
+    (`MediaService::view_right`) asks the same decision as the card's page (`cards::reached`) on every request, for a translation's
+    file, too (while its language is enabled and the field per-language). Files uploaded from a
+    card form are private, and a save refuses a public file the field does not hold already, so
+    nothing else answers for them. Every answer is `private, no-store`. While a card's field
+    shows a private file nothing signed is given out for it, to anyone and anywhere (a card's page,
+    `getFile`, the library, the page of an item that shows it, too: `MediaService::views`, one
+    query for a page of files), since a signed address would outlast the card: its renditions are
+    named by plain addresses, which are checked like the file's. An address signed before the card
+    showed the file is held to the same check while it does (`MediaService::serve_rendition`,
+    `serve`). What is left: an address signed for its uploader (by the library, an upload's answer
+    or `getFile`) while no card showed the file answers anyone for the rest of its hour once the
+    file is off the card again (replaced, or its card deleted). Whoever sees a file only through a
+    card gets a neutral name and no upload time (`MediaService::view_on_card`, `Telling::Contents`
+    in the headers); the file's id, a version 7 UUID, still holds the time. A card page with a
+    portrait is therefore still cached for anonymous visitors, and the cost lies with the picture:
+    deciding about one takes a fixed number of statements by key (nine in the `chosen` mode;
+    `authors` adds the question for one published item), however many authors a page names.
+    Bylines and lists show no picture. What is not decided by the card: the file's uploader (with
+    `media.upload`) and holders of `media.administer` see it at its address as they see any file
+    (the library itself needs `admin.access`); an item that shows the same file shows it
+    to whoever may view the item. A public file a card held before this rule stays public: the
+    form says so and asks for it to be uploaded again.
   - *changing* (`cards::save`): one's own with `cards.edit_own` (granted to `authenticated` on
     install), in the default entry form only (an entry form decides no access), limited to
     `cards::SAVE_BURST` saves at once per account and process; someone else's through
@@ -626,7 +651,17 @@ Accounts have site-defined fields without the entity layer ever reaching their a
     the lock after it, and a change of authority meanwhile is recorded and refused to the
     caller, though written. The values are held to every author rule of a save for the
     principal who saves (text formats, the media writer rule: a portrait upload needs
-    `media.upload`). A card is created at its first save (nothing is migrated): its row,
+    `media.upload`; from the form of one's own card, `POST /admin/account/card/files`, it needs
+    `cards.edit_own` and no `admin.access`, is always private, is stored under a neutral name and
+    opens nothing else of the library; from someone else's card form it is the library's upload,
+    which needs `admin.access`). A display name is one line of characters people can see
+    (`cards::name::check_name`; sixty-sixth review BG1, BG2, *fix written, awaiting independent
+    verification*): control characters, line breaks, every character that changes the direction
+    of text and other unseen ones are refused, but for variation selectors, joiners and flag tags
+    exactly where the script or the emoji before them is written with them (by Unicode's
+    character data, the `icu_properties` crate); so are more than six marks on one character and
+    a name of nothing but marks. A name stored before the rule stays until its card is saved
+    again. A card is created at its first save (nothing is migrated): its row,
     then its link in a transaction that holds the account's row, so an account deleted or
     blocked meanwhile gets none. Only the newest `cards::KEPT_REVISIONS` revisions of a card
     are kept (cards have no history page). A save of a card that is public neither before nor
@@ -664,8 +699,10 @@ Accounts have site-defined fields without the entity layer ever reaching their a
   originals only). The card form switches languages (`?language=<code>`; per-language fields
   only) and removes a translation (`DELETE`). Tested by
   `crates/corlith-kernel/tests/card_translations.rs` and `crates/corlith-admin/tests/cards.rs`.
-- **Not done** (open items): a card column in the people list, and the eighteenth review's open
-  items (`docs/ROADMAP.md`).
+- **Finding a card.** The people list links the card of each account that has one: its readers
+  hold `user.view`, which reaches every card (`cards::reach_of`). `GET /api/v1/me` names the
+  caller's own card to a credential that reaches it.
+- **Not done**: the open items in `docs/ROADMAP.md`.
 
 ## HTTP and frontend
 
@@ -1178,14 +1215,18 @@ REST layer for the UI.
     capability reaches files or storage.
   - *Serving.* `GET /files/<id>` goes through the crate's `FileServer` only: public files to
     anyone; a private file with a valid signature, or to a principal who owns it, holds
-    `media.administer` or may view an entity referencing it (`EntityAccess::load`), anyone else
-    the 404 of a missing file. `GET /files/renditions/<rendition>/<id>` serves signed derivatives. The
+    `media.administer` or may view an entity referencing it (`EntityAccess::load`; an account
+    card's field through the cards module, "Account cards"), anyone else the 404 of a missing file.
+    `GET /files/renditions/<rendition>/<id>` serves signed derivatives, and without a signature
+    those of a private file to whoever may view the file; a signature opens no private file that
+    an account card shows, whose viewers are asked about on every request. The
     crate's `nosniff`, sandboxing CSP and `Content-Disposition` survive the stack (the security
     layer keeps a handler's CSP); private files are `private, no-store`, public files
     `public, max-age, must-revalidate` unless the answer sets a cookie (then `no-store`,
     `default_cache_control`).
     `Site/Entity` lists the files its fields show; a page showing a private file merges
-    `CacheMetadata::uncacheable()` and is never stored or served to another visitor.
+    `CacheMetadata::uncacheable()` and is never stored or served to another visitor (but for a
+    card's page, which holds no signed address).
   - *Jobs.* `media.derive` (one per configured rendition after an image upload, within the image
     limits), the hourly `media.collect_garbage` schedule and `media.remove_objects` every five
     minutes (below).

@@ -25,8 +25,15 @@
 //!   `nosniff`, sandboxing CSP and attachment rules): public files to anyone; private files
 //!   with a valid signature, or to a principal who owns the file, administers media or may
 //!   view an entity that references it — anyone else is told it does not exist.
-//!   Derivatives only for URLs the site signed. A page that shows a private file is never
-//!   cached ([`MediaService::page_media`]).
+//!   Derivatives only for URLs the site signed, or of a private file to whoever may view the
+//!   file. A page that shows a private file is never cached ([`MediaService::page_media`]).
+//! * **Files of account cards** are private, and asked about on every request: whoever may see
+//!   the field of the card that shows the file now ([`crate::cards::shows_file`]) gets it, and
+//!   nobody after that. So nothing signed is given out for a file while a card shows it (a signed
+//!   address would outlive the picture's withdrawal), to its uploader either: its renditions have
+//!   plain addresses, checked like the file's own, and an address signed before is held to the
+//!   same check (sixty-fifth review BF1, BF4; sixty-sixth review BG3). Whoever sees a file
+//!   through a card only is told neither its uploaded name nor when it was uploaded (BG4).
 //! * **Records and usage.** The crate's entity hooks validate `file`/`image` field values
 //!   and keep the `file_references` usage; every other place that can name a file records
 //!   what it names too ([`crate::file_uses`]); a file is deleted through the library only while
@@ -56,8 +63,8 @@ use corlith_entity::{Entity, KvStore, Subtype, SubtypeStore};
 use corlith_http::HttpError;
 use corlith_media::rendition::{self, ImageRendition};
 use corlith_media::{
-    ClientKey, FileField, FilePage, FileRecord, FileStore, Media, MediaSettings, UploadPolicy,
-    UploadRequest, UploadSlots, Visibility,
+    ClientKey, FileField, FilePage, FileRecord, FileStore, Media, MediaSettings, Telling,
+    UploadPolicy, UploadRequest, UploadSlots, Visibility,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -489,9 +496,11 @@ pub struct FileView {
     pub image: bool,
     /// Where it is served (`/files/<id>`): checked again on every request.
     pub url: String,
-    /// Signed derivative URLs by rendition name (raster images only).
+    /// Derivative URLs by rendition name (raster images only): signed, but plain ones checked on
+    /// every request for a private file that an account card shows.
     pub renditions: BTreeMap<String, String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    /// `None` as an account card shows the file ([`MediaService::view_on_card`]).
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The files a page shows, and whether any is private (such a page is never cached).
@@ -581,6 +590,26 @@ pub struct NewUpload {
     /// The client's `Content-Type` of the part, if any.
     pub declared_type: Option<String>,
     pub visibility: Visibility,
+}
+
+/// Through what a principal may fetch a file ([`MediaService::view_right`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewRight {
+    /// The file itself: it is public, theirs, or shown by an item they may view.
+    File,
+    /// Only an account card that shows it to them now: nothing that outlasts the card's answer
+    /// (a signed address) may be made of it.
+    Card,
+}
+
+impl ViewRight {
+    /// What an answer with the file's contents may tell beside them (sixty-sixth review BG4).
+    fn telling(self) -> Telling {
+        match self {
+            Self::File => Telling::Everything,
+            Self::Card => Telling::Contents,
+        }
+    }
 }
 
 impl MediaService {
@@ -890,23 +919,34 @@ impl MediaService {
         principal: &Principal,
         file: &FileRecord,
     ) -> Result<bool> {
+        Ok(self.view_right(ctx, principal, file).await?.is_some())
+    }
+
+    /// [`may_view`](Self::may_view), and through what. An account card's field is asked of the
+    /// cards module (the generic access refuses every card), after everything else.
+    pub async fn view_right(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        file: &FileRecord,
+    ) -> Result<Option<ViewRight>> {
         if file.visibility == Visibility::Public || principal.can(MEDIA_ADMINISTER) {
-            return Ok(true);
+            return Ok(Some(ViewRight::File));
         }
         if file.owner_id.is_some()
             && file.owner_id == principal.user_id()
             && principal.can(MEDIA_UPLOAD)
         {
-            return Ok(true);
+            return Ok(Some(ViewRight::File));
         }
         let references = self.files().references(file.id).await?;
         // Only a field showing the file may let its item's viewers see it: a value naming it
         // by address, a revision or another holder only keeps it (thirty-first review X3).
-        for reference in references
+        let (cards, items): (Vec<_>, Vec<_>) = references
             .iter()
             .filter(|reference| reference.shows())
-            .take(ACCESS_REFERENCES)
-        {
+            .partition(|reference| reference.entity_type == crate::cards::CARD);
+        for reference in items.into_iter().take(ACCESS_REFERENCES) {
             // Through a reference only when the viewer may see the item *and* the field that
             // holds the reference (field access, [`crate::display::visible_fields`]; twelfth
             // review C4): a file in a hidden field is as hidden as the field.
@@ -933,10 +973,22 @@ impl MediaService {
                 .await?
                 .contains(&reference.field_name)
             {
-                return Ok(true);
+                return Ok(Some(ViewRight::File));
             }
         }
-        Ok(false)
+        for reference in cards.into_iter().take(ACCESS_REFERENCES) {
+            let shown = crate::cards::shows_file(
+                ctx,
+                principal,
+                reference.entity_id,
+                &reference.field_name,
+            );
+            // Boxed: deciding about a card is a deep future, and every page awaits this one.
+            if Box::pin(shown).await? {
+                return Ok(Some(ViewRight::Card));
+            }
+        }
+        Ok(None)
     }
 
     /// The files of a page's media prop (`files`: file id → view) that may be described to
@@ -944,7 +996,7 @@ impl MediaService {
     /// none): those `original` already references in a field they may see, and those they may
     /// view anyway ([`may_view`](Self::may_view)). Defence in depth behind the draft checks
     /// (twelfth review C1): a file the draft names is never described or signed for an author
-    /// who could not have attached it.
+    /// who could not have attached it (nor for one who sees it only on an account card).
     pub async fn previewable(
         &self,
         ctx: &AppContext,
@@ -970,7 +1022,9 @@ impl MediaService {
             };
             let allowed = held.contains(&file_id)
                 || match self.files().get(file_id).await {
-                    Ok(file) => self.may_view(ctx, principal, &file).await?,
+                    Ok(file) => {
+                        self.view_right(ctx, principal, &file).await? == Some(ViewRight::File)
+                    }
                     Err(Error::NotFound(_)) => false,
                     Err(error) => return Err(error),
                 };
@@ -997,16 +1051,74 @@ impl MediaService {
         if file.visibility == Visibility::Public {
             return server.serve(id, method, headers, None).await;
         }
-        if query.is_some_and(|query| query.split('&').any(|pair| pair.starts_with("sig="))) {
-            return server.serve(id, method, headers, query).await;
+        if signed(query) {
+            let answer = server.serve(id, method, headers, query).await?;
+            // Whatever was signed, a card decides about its files (sixty-sixth review BG3).
+            if self.on_cards(&[&file]).await?.is_empty() {
+                return Ok(answer);
+            }
         }
-        if self.may_view(ctx, principal, &file).await? {
-            return server.serve_authorized(id, method, headers).await;
+        match self.view_right(ctx, principal, &file).await? {
+            Some(right) => {
+                server
+                    .serve_authorized_as(id, right.telling(), method, headers)
+                    .await
+            }
+            None => Err(Error::not_found("file")),
         }
-        Err(Error::not_found("file"))
     }
 
-    /// `GET /files/renditions/<rendition>/<id>?<signature>`: a derivative the site signed.
+    /// Which of `files` an account card's field shows now: private ones only, since a public file
+    /// answers anyone. One query for them all, none without a private file.
+    async fn on_cards(&self, files: &[&FileRecord]) -> Result<BTreeSet<Uuid>> {
+        let private: Vec<Uuid> = files
+            .iter()
+            .filter(|file| file.visibility == Visibility::Private)
+            .map(|file| file.id)
+            .collect();
+        if private.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.files().shown_by(&private, crate::cards::CARD).await
+    }
+
+    /// `GET /files/renditions/<rendition>/<id>` without a signature: the derivative of a private
+    /// file `principal` may see now, as [`serve`](Self::serve) decides for the file itself.
+    pub async fn serve_rendition_checked(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        rendition: &str,
+        id: Uuid,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Result<Response<Body>> {
+        let file = self.files().get(id).await?;
+        // A public file's derivatives have signed addresses (which never expire).
+        if file.visibility == Visibility::Public {
+            return Err(Error::not_found("file"));
+        }
+        let Some(right) = self.view_right(ctx, principal, &file).await? else {
+            return Err(Error::not_found("file"));
+        };
+        self.inner
+            .media
+            .server
+            .serve_derivative_authorized(
+                &self.inner.media.derivatives,
+                rendition,
+                &file,
+                right.telling(),
+                method,
+                headers,
+            )
+            .await
+    }
+
+    /// `GET /files/renditions/<rendition>/<id>?<signature>`: a derivative the site signed. `None`
+    /// (once the signature holds) for a private file that an account card shows: whoever asks is
+    /// then judged by [`serve_rendition_checked`](Self::serve_rendition_checked), so an address
+    /// signed earlier outlasts nothing the card withdraws (sixty-sixth review BG3).
     pub async fn serve_rendition(
         &self,
         rendition: &str,
@@ -1014,8 +1126,9 @@ impl MediaService {
         method: &Method,
         headers: &HeaderMap,
         query: Option<&str>,
-    ) -> Result<Response<Body>> {
-        self.inner
+    ) -> Result<Option<Response<Body>>> {
+        let answer = self
+            .inner
             .media
             .server
             .serve_derivative(
@@ -1026,13 +1139,53 @@ impl MediaService {
                 headers,
                 query,
             )
-            .await
+            .await?;
+        // A private file's signature always expires, a public file's never does.
+        let signature = corlith_media::Signature::from_query(query.unwrap_or_default())?;
+        if signature.expires.is_none() {
+            return Ok(Some(answer));
+        }
+        let file = self.files().get(id).await?;
+        Ok(self.on_cards(&[&file]).await?.is_empty().then_some(answer))
     }
 
     // -- views -----------------------------------------------------------------------
 
-    /// `file` as pages show it.
+    /// `file` as pages show it, a private one's renditions with signed addresses: for a file no
+    /// account card shows ([`views`](Self::views) asks).
     pub fn view(&self, file: &FileRecord) -> FileView {
+        self.described(file, true)
+    }
+
+    /// `files` as pages show them to whoever may see the files themselves. The renditions of a
+    /// private file that an account card shows have addresses that are checked on every request,
+    /// like the file's own, instead of signed ones, which would outlast the card (sixty-sixth
+    /// review BG3).
+    pub async fn views(&self, files: &[FileRecord]) -> Result<Vec<FileView>> {
+        let on_cards = self.on_cards(&files.iter().collect::<Vec<_>>()).await?;
+        Ok(files
+            .iter()
+            .map(|file| self.described(file, !on_cards.contains(&file.id)))
+            .collect())
+    }
+
+    /// One file of [`views`](Self::views).
+    pub async fn view_now(&self, file: &FileRecord) -> Result<FileView> {
+        let on_cards = self.on_cards(&[file]).await?;
+        Ok(self.described(file, on_cards.is_empty()))
+    }
+
+    /// `file` as an account card shows it: nothing signed for a private file, a neutral name and
+    /// no upload time, whoever looks (sixty-sixth review BG4).
+    pub fn view_on_card(&self, file: &FileRecord) -> FileView {
+        FileView {
+            filename: corlith_media::filename::neutral(&file.mime),
+            created_at: None,
+            ..self.described(file, file.visibility == Visibility::Public)
+        }
+    }
+
+    fn described(&self, file: &FileRecord, signed: bool) -> FileView {
         let image = corlith_media::RasterFormat::from_mime(&file.mime).is_some();
         let mut renditions = BTreeMap::new();
         if image {
@@ -1042,6 +1195,12 @@ impl MediaService {
                         .unwrap_or(chrono::TimeDelta::zero())
             });
             for rendition in &self.inner.settings.renditions {
+                if !signed {
+                    let name = rendition.name.to_string();
+                    let url = format!("{RENDITIONS_PATH}/{name}/{}", file.id);
+                    renditions.insert(name, url);
+                    continue;
+                }
                 match self.inner.media.derivatives.url(
                     RENDITIONS_PATH,
                     rendition.name.as_str(),
@@ -1068,13 +1227,15 @@ impl MediaService {
             image,
             url: format!("{FILES_PATH}/{}", file.id),
             renditions,
-            created_at: file.created_at.as_datetime(),
+            created_at: Some(file.created_at.as_datetime()),
         }
     }
 
     /// The files referenced by `subtype`'s `file`/`image` fields in `fields`, as a prop
     /// (file id → [`FileView`]), and whether any is private. A file that no longer exists is
-    /// left out.
+    /// left out. The files of an account card carry nothing signed
+    /// ([`view_on_card`](Self::view_on_card)), so a private one does not keep the page from
+    /// being cached: every request for the file asks the card.
     pub async fn page_media(
         &self,
         subtype: &Subtype,
@@ -1084,12 +1245,19 @@ impl MediaService {
         if ids.is_empty() {
             return Ok(PageMedia::default());
         }
+        let card = subtype.entity_type.as_str() == crate::cards::CARD;
         let mut media = PageMedia::default();
-        for file in self.files().find(&ids).await? {
-            media.private |= file.visibility == Visibility::Private;
+        let files = self.files().find(&ids).await?;
+        let views = if card {
+            files.iter().map(|file| self.view_on_card(file)).collect()
+        } else {
+            self.views(&files).await?
+        };
+        for view in views {
+            media.private |= !card && view.visibility == Visibility::Private;
             media.files.insert(
-                file.id.to_string(),
-                serde_json::to_value(self.view(&file)).map_err(Error::internal)?,
+                view.id.to_string(),
+                serde_json::to_value(view).map_err(Error::internal)?,
             );
         }
         Ok(media)
@@ -1110,11 +1278,13 @@ impl MediaService {
         let FilePage { files, total } = self.files().list(owner, offset, LIBRARY_PAGE_SIZE).await?;
         let ids: Vec<Uuid> = files.iter().map(|file| file.id).collect();
         let usage = self.files().reference_counts(&ids).await?;
+        let views = self.views(&files).await?;
         Ok((
             files
                 .iter()
-                .map(|file| LibraryFile {
-                    file: self.view(file),
+                .zip(views)
+                .map(|(file, view)| LibraryFile {
+                    file: view,
                     owner_id: file.owner_id,
                     usage: usage.get(&file.id).copied().unwrap_or(0),
                 })
@@ -1731,14 +1901,45 @@ async fn serve_rendition(
     State(ctx): State<AppContext>,
     UrlPath((rendition, id)): UrlPath<(String, String)>,
     RawQuery(query): RawQuery,
-    method: Method,
-    headers: HeaderMap,
+    request: axum::extract::Request,
 ) -> std::result::Result<Response<Body>, HttpError> {
     let id = Uuid::parse_str(&id).map_err(|_| Error::not_found("file"))?;
+    let (mut parts, _) = request.into_parts();
+    if signed(query.as_deref())
+        && let Some(answer) = ctx
+            .media
+            .serve_rendition(
+                &rendition,
+                id,
+                &parts.method,
+                &parts.headers,
+                query.as_deref(),
+            )
+            .await?
+    {
+        return Ok(answer);
+    }
+    // Who asks is looked up only here: a signed address answers anyone, but for a card's file.
+    let principal = <crate::principal::Principal as axum::extract::FromRequestParts<
+        AppContext,
+    >>::from_request_parts(&mut parts, &ctx)
+    .await?;
     Ok(ctx
         .media
-        .serve_rendition(&rendition, id, &method, &headers, query.as_deref())
+        .serve_rendition_checked(
+            &ctx,
+            &principal,
+            &rendition,
+            id,
+            &parts.method,
+            &parts.headers,
+        )
         .await?)
+}
+
+/// Whether a file address carries a signature.
+fn signed(query: Option<&str>) -> bool {
+    query.is_some_and(|query| query.split('&').any(|pair| pair.starts_with("sig=")))
 }
 
 /// What the account that introduced an undecided name may do now (thirty-fifth review AB5),

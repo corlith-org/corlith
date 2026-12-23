@@ -420,7 +420,7 @@ search page (`429 rate_limited` past it), besides the API's own budgets.
 
 | Operation | Path |
 |---|---|
-| Who you are, what this request may do, the credential used | `GET /api/v1/me` |
+| Who you are, what this request may do, the credential used, and the id of your own account card (`card`; `null` without one, or for a token that may not read it) | `GET /api/v1/me` |
 | Your API tokens (never their secrets) | `GET /api/v1/tokens` |
 | Revoke the token of this request | `DELETE /api/v1/tokens/current` |
 | Accounts (`admin.access` and `user.view`; `email` is `null` but for your own account or with `user.administer`; `q` searches names and addresses and needs `user.administer`) | `GET /api/v1/users?q=…` |
@@ -428,7 +428,7 @@ search page (`429 rate_limited` past it), besides the API's own budgets.
 | An account card as you may see it: `{id, name, public, url, fields}` with the fields of the audiences you reach (your own card, people administrators, or a card the site made public); anything else is 404, alike | `GET /api/v1/cards/{id}` |
 | Menus as you see them | `GET /api/v1/menus`, `GET /api/v1/menus/{name}` |
 | What a path of the site shows | `GET /api/v1/paths/resolve?path=/about` |
-| A file's metadata | `GET /api/v1/files/{id}` |
+| A file's metadata (for a private file an account card shows, `renditions` are addresses checked on every request instead of signed ones; seen through the card only, `filename` is a neutral name and `created_at` is `null`) | `GET /api/v1/files/{id}` |
 
 An item's `owner` member is the author's username only for callers with `admin.access` and
 `user.view` (who see the people list anyway); for everyone else it is the author's byline (a

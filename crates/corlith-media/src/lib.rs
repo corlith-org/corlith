@@ -63,7 +63,7 @@ pub use crate::named::{
 pub use crate::rendition::{Anchor, ImageRendition, Operation};
 pub use crate::scan::{HOOK_SCAN, ScanSubject, ScanVerdict, Scanner};
 pub use crate::schema::SCHEMA;
-pub use crate::serve::{DEFAULT_PUBLIC_MAX_AGE, FileServer, ServeOptions};
+pub use crate::serve::{DEFAULT_PUBLIC_MAX_AGE, FileServer, ServeOptions, Telling};
 pub use crate::settings::{MIN_GC_GRACE_SECS, Media, MediaSettings};
 pub use crate::signing::{Signature, UrlSigner};
 pub use crate::storage::{

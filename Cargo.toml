@@ -59,6 +59,9 @@ clap = { version = "4", features = ["derive", "env", "string"] }
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 flate2 = "1"
 hex = "0.4"
+# Unicode's character data (scripts, joining, emoji), for what a display name may hold; the
+# version idna already brings.
+icu_properties = "2.2"
 idna = "1.1"
 # Unix open flags for reading content files without following links or waiting.
 libc = "0.2"

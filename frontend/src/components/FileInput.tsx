@@ -97,13 +97,14 @@ export function FileInput({ field, value, onChange, control, media, upload }: Fi
         },
       });
       if (isImage && !stored.image) {
-        setError(t("admin-editor-not-image", { name: stored.filename }));
+        setError(t("admin-editor-not-image", { name: file.name }));
         setStatus("");
         return;
       }
       setUploaded((known) => ({ ...known, [stored.id]: stored }));
       onChange({ file_id: stored.id });
-      setStatus(t("admin-media-uploaded", { name: stored.filename }));
+      // As its uploader knows it: a card's form stores it under a neutral name.
+      setStatus(t("admin-media-uploaded", { name: file.name }));
     } catch (failure) {
       setError(uploadMessage(failure));
       setStatus("");

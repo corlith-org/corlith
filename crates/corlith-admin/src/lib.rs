@@ -321,6 +321,10 @@ impl Module for AdminModule {
             .get(cards::OWN, cards::own_form)
             .put(cards::OWN, cards::own_save)
             .delete(cards::OWN, cards::own_delete_translation)
+            .post(
+                cards::OWN_FILES,
+                media::own_card_upload.layer(DefaultBodyLimit::disable()),
+            )
             .get(cards::SETTINGS, cards::settings_page)
             .put(cards::SETTINGS, cards::save_settings)
             .get("/admin/people/{id}/card", cards::person_form)

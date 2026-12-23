@@ -39,6 +39,7 @@ export default function CardForm({
   text_formats,
   media,
   upload,
+  kept_versions,
   card_settings,
   can_publish,
   public_url,
@@ -99,6 +100,8 @@ export default function CardForm({
       </div>
     );
   };
+  // Stored before a card's files were private: whoever has the address sees it, whatever the card shows.
+  const publicFiles = Object.values(media).filter((file) => file.visibility === "public");
   const conflict = form.error("revision_id");
   const publicFields = subtype.fields.filter((field) => card_settings.audiences[field.name] === "public").map((field) => field.label);
   // Only the account turns its card on (it needs `cards.publish_own`); anyone else sees the switch only to turn it off. A
@@ -156,6 +159,11 @@ export default function CardForm({
           </ul>
         </nav>
       )}
+      {publicFiles.length > 0 && (
+        <Notice level="warning" title={t("admin-cards-public-file-title")}>
+          <p>{t("admin-cards-public-file-body", { files: publicFiles.map((file) => file.filename).join(", ") })}</p>
+        </Notice>
+      )}
       {translation !== null && (
         <Notice level="info" title={t("admin-cards-translating-title", { language: translation.name })}>
           <p>{t("admin-cards-translating-body")}</p>
@@ -210,6 +218,7 @@ export default function CardForm({
             </fieldset>
           ),
         )}
+        {entity !== null && <p className="field__description">{t("admin-cards-kept-versions", { count: kept_versions })}</p>}
         <Button type="submit" variant="primary" disabled={form.processing}>
           {t("common-save")}
         </Button>

@@ -5,7 +5,7 @@ import type {
   EntitySummary,
   EntryFormOffer,
   FieldDefinition,
-  FileView,
+  LibraryFile,
   InputControl,
   ListingDescription,
   PluginCandidate,
@@ -160,7 +160,7 @@ export function pluginCandidate(overrides: Partial<PluginCandidate> = {}): Plugi
 export const FILE_ID = "0190a000-0000-7000-8000-0000000000f1";
 
 /** A stored image, unless overridden. */
-export function fileView(overrides: Partial<FileView> = {}): FileView {
+export function fileView(overrides: Partial<LibraryFile> = {}): LibraryFile {
   return {
     id: FILE_ID,
     filename: "photo.png",

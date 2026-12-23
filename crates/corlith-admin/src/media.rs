@@ -9,6 +9,8 @@
 //!   with the client address resolved behind trusted proxies. It answers JSON
 //!   (`201 { "file": FileView }`, or the usual error body with errors keyed `file`), so a
 //!   page can show the progress of the request. CSRF applies as to every unsafe request.
+//!   The form of one's own account card has an upload address of its own ([`own_card_upload`]),
+//!   for accounts outside the admin area.
 //! * Deleting goes through the kernel (audited, refused while anything uses the file live: a
 //!   field, a name introduced by someone who could attach the file, the site's configuration;
 //!   an earlier revision, an unsaved working copy or a name introduced by someone who could not
@@ -30,11 +32,12 @@ use axum::response::{IntoResponse, Response};
 use corlith_core::{Error, msg};
 use corlith_http::session::{Flash, Session};
 use corlith_http::{HttpError, Inertia, Props, session};
+use corlith_kernel::cards::CARDS_EDIT_OWN;
 use corlith_kernel::media::{
     FileView, LIBRARY_PAGE_SIZE, MEDIA_ADMINISTER, MEDIA_PURGE, MEDIA_UPLOAD, NewUpload,
 };
 use corlith_kernel::{AppContext, Principal};
-use corlith_media::Visibility;
+use corlith_media::{FileRecord, Visibility};
 use futures::TryStreamExt;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -60,8 +63,28 @@ fn gate(principal: &Principal) -> Result<(), Error> {
     }
 }
 
-/// What the upload controls offer: the largest file and the accepted types.
+/// What the upload controls of an admin page offer (its readers hold `admin.access`, as
+/// [`upload`] asks): the largest file and the accepted types.
 pub(crate) fn upload_rules(ctx: &AppContext, principal: &Principal) -> Value {
+    rules(ctx, principal.can(MEDIA_UPLOAD), INDEX)
+}
+
+/// [`upload_rules`] of a card form: what it uploads is private, seen only as far as the card
+/// shows it. One's `own` card has its own address ([`own_card_upload`]).
+pub(crate) fn card_upload_rules(ctx: &AppContext, principal: &Principal, own: bool) -> Value {
+    let mut rules = if own {
+        let allowed = principal.can(CARDS_EDIT_OWN) && principal.can(MEDIA_UPLOAD);
+        rules(ctx, allowed, crate::cards::OWN_FILES)
+    } else {
+        upload_rules(ctx, principal)
+    };
+    if let Some(rules) = rules.as_object_mut() {
+        rules.insert("visibility".to_owned(), json!(Visibility::Private));
+    }
+    rules
+}
+
+fn rules(ctx: &AppContext, allowed: bool, url: &str) -> Value {
     let policy = ctx.media.policy();
     let extensions: Vec<&str> = policy
         .allowed_types
@@ -70,11 +93,11 @@ pub(crate) fn upload_rules(ctx: &AppContext, principal: &Principal) -> Value {
         .flat_map(|file_type| file_type.extensions.iter().copied())
         .collect();
     json!({
-        "allowed": principal.can(MEDIA_UPLOAD),
+        "allowed": allowed,
         "max_bytes": policy.max_bytes,
         "types": policy.allowed_types,
         "extensions": extensions,
-        "url": INDEX,
+        "url": url,
     })
 }
 
@@ -156,7 +179,7 @@ pub async fn show(
         .render(
             "Admin/Media/Show",
             Props::new()
-                .value("file", ctx.media.view(&file))
+                .value("file", ctx.media.view_now(&file).await?)
                 .value(
                     "owner",
                     file.owner_id.and_then(|id| owner.get(&id).cloned()),
@@ -186,9 +209,45 @@ pub async fn upload(
     // Gate before reading anything of the body (an extractor would run before it).
     principal.require(ADMIN_ACCESS)?;
     principal.require(MEDIA_UPLOAD)?;
+    let file = receive(&ctx, &principal, request, false).await?;
+    // The same picture uploaded again is the file there is, which a card may show.
+    Ok(created(&ctx.media.view_now(&file).await?))
+}
+
+/// `POST /admin/account/card/files`: upload a file for one's own account card, without the
+/// admin area (sixty-fifth review BF3): `cards.edit_own` and `media.upload`, the same pipeline,
+/// limits and audit record as every upload, always stored private whatever the request asks, and
+/// without its name, which a card is not to tell (sixty-sixth review BG4).
+/// Nothing else of the media library opens with it.
+pub async fn own_card_upload(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    request: Request,
+) -> Result<Response, HttpError> {
+    principal.user_id().ok_or(Error::Unauthenticated)?;
+    principal.require(CARDS_EDIT_OWN)?;
+    // Before the body is read. A second line: the kernel's upload asks the same.
+    principal.require(MEDIA_UPLOAD)?;
+    let file = receive(&ctx, &principal, request, true).await?;
+    Ok(created(&ctx.media.view_on_card(&file)))
+}
+
+fn created(file: &FileView) -> Response {
+    (StatusCode::CREATED, Json(json!({ "file": file }))).into_response()
+}
+
+/// The file of a multipart upload, stored by the kernel as `principal`'s: under the name and
+/// with the visibility the request asks for, or, for one's own card (`own_card`), private and
+/// named by its extension only. The caller has checked who may upload here.
+async fn receive(
+    ctx: &AppContext,
+    principal: &Principal,
+    request: Request,
+    own_card: bool,
+) -> Result<FileRecord, HttpError> {
     // The address resolved behind trusted proxies, never a header taken as it came.
     let client =
-        corlith_kernel::client::request_client_ip(&ctx, request.extensions(), request.headers());
+        corlith_kernel::client::request_client_ip(ctx, request.extensions(), request.headers());
     let mut multipart = Multipart::from_request(request, &())
         .await
         .map_err(|error| file_error(error.body_text()))?;
@@ -217,21 +276,23 @@ pub async fn upload(
                 };
             }
             Some(FILE_FIELD) => {
+                let mut filename = field.file_name().unwrap_or_default().to_owned();
+                if own_card {
+                    visibility = Visibility::Private;
+                    // The extension stays: the upload checks it against the contents.
+                    filename = corlith_media::filename::extension(&filename)
+                        .map_or_else(|| "file".to_owned(), |ext| format!("file.{ext}"));
+                }
                 let upload = NewUpload {
-                    filename: field.file_name().unwrap_or_default().to_owned(),
+                    filename,
                     declared_type: field.content_type().map(str::to_owned),
                     visibility,
                 };
                 let body = StreamReader::new(field.map_err(std::io::Error::other));
-                let file = ctx
+                return Ok(ctx
                     .media
-                    .upload(&ctx, &principal, &principal.actor(), client, upload, body)
-                    .await?;
-                return Ok((
-                    StatusCode::CREATED,
-                    Json(json!({ "file": ctx.media.view(&file) })),
-                )
-                    .into_response());
+                    .upload(ctx, principal, &principal.actor(), client, upload, body)
+                    .await?);
             }
             _ => {}
         }

@@ -53,6 +53,7 @@ use crate::context::AppContext;
 use crate::governance::Source;
 use crate::governance::api_tokens::{self, IDEMPOTENCY_TABLE};
 use crate::items;
+use crate::media::ViewRight;
 
 type Outcome = std::result::Result<Response, ApiError>;
 
@@ -349,6 +350,15 @@ async fn me(call: &Call) -> Outcome {
         }
         _ => json!({ "kind": "session", "token": null }),
     };
+    // The id of the caller's own card, to a caller that reaches it (a token scoped to something
+    // else does not: sixty-fifth review BF5).
+    let card = if crate::cards::reach_of(principal, user.id).is_some() {
+        crate::cards::card_id(ctx, user.id)
+            .await
+            .map_err(framework_error)?
+    } else {
+        None
+    };
     Ok(json(
         StatusCode::OK,
         &json!({
@@ -358,6 +368,7 @@ async fn me(call: &Call) -> Outcome {
             "roles": principal.roles,
             "permissions": effective_permissions(ctx, principal),
             "credential": credential,
+            "card": card,
         }),
     ))
 }
@@ -1613,16 +1624,19 @@ async fn get_file(call: &Call) -> Outcome {
     let ctx = call.ctx();
     let id = call.id("id")?;
     let file = ctx.media.files().get(id).await.map_err(hidden)?;
-    if !ctx
+    let view = match ctx
         .media
-        .may_view(ctx, call.principal(), &file)
+        .view_right(ctx, call.principal(), &file)
         .await
         .map_err(framework_error)?
     {
-        return Err(ApiError::not_found());
-    }
-    let view = serde_json::to_value(ctx.media.view(&file))
-        .map_err(|error| framework_error(Error::internal(error)))?;
+        Some(ViewRight::File) => ctx.media.view_now(&file).await.map_err(framework_error)?,
+        // Nothing signed: it would outlast what the card shows (sixty-fifth review BF1).
+        Some(ViewRight::Card) => ctx.media.view_on_card(&file),
+        None => return Err(ApiError::not_found()),
+    };
+    let view =
+        serde_json::to_value(view).map_err(|error| framework_error(Error::internal(error)))?;
     Ok(json(StatusCode::OK, &view))
 }
 

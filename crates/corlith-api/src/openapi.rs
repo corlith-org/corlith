@@ -98,6 +98,7 @@ pub fn schemas() -> Map<String, Value> {
                         }),
                         &["kind", "token"],
                     ),
+                    "card": nullable(uuid()),
                 }),
                 &[
                     "id",
@@ -106,6 +107,7 @@ pub fn schemas() -> Map<String, Value> {
                     "roles",
                     "permissions",
                     "credential",
+                    "card",
                 ],
             ),
         ),
@@ -636,7 +638,8 @@ pub fn schemas() -> Map<String, Value> {
                     "image": { "type": "boolean" },
                     "url": string(),
                     "renditions": { "type": "object", "additionalProperties": string() },
-                    "created_at": time(),
+                    // Not told of a file seen through an account card only.
+                    "created_at": nullable(time()),
                 }),
                 &[
                     "id",

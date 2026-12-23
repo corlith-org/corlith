@@ -26,7 +26,16 @@ fn name(value: &str) -> Identifier {
 /// The application with French, cards whose `biography` and `notes` are per-language, and
 /// every account allowed to turn its card on.
 async fn app(db: Db) -> App {
-    let app = AppBuilder::testing(db).build().await.expect("builds");
+    app_on(AppBuilder::testing(db)).await
+}
+
+/// [`app`] with the kernel's clock standing still: the save budget regains nothing.
+async fn still_app(db: Db) -> App {
+    app_on(AppBuilder::testing(db).clock(corlith_cache::ManualClock::new(chrono::Utc::now()))).await
+}
+
+async fn app_on(builder: AppBuilder) -> App {
+    let app = builder.build().await.expect("builds");
     let ctx = app.context();
     governance::grant(
         ctx,
@@ -556,4 +565,295 @@ async fn a_cards_fallback_stops_at_its_own_language(db: Db) {
         .expect("reads")
         .expect("public");
     assert_eq!(french.language, "fr");
+}
+
+// -- the sixty-fifth review -----------------------------------------------------------------
+
+/// BF1 for translations. A picture of a card's translation is seen exactly as far as that field
+/// of the card, where the translation's values are shown: not in a disabled language, not once
+/// the field is shared by every language, not when the card is off. No public file is taken.
+#[corlith_db::test]
+async fn bf1_a_translations_picture_is_seen_as_far_as_its_card(db: Db) {
+    use corlith_kernel::media::{MEDIA_UPLOAD, NewUpload};
+    use corlith_media::Visibility;
+    const PICTURE: &[u8] = include_bytes!("../../corlith-media/tests/fixtures/phone.jpg");
+    let app = app(db).await;
+    let ctx = app.context();
+    let shared = |per_language: bool| async move {
+        let mut subtype = cards::subtype(ctx).await.expect("subtype");
+        for field in &mut subtype.fields {
+            if field.name.as_str() == "portrait" {
+                field.per_language = per_language;
+            }
+        }
+        ctx.entity_access
+            .update_subtype(&Actor::testing_operator(), subtype)
+            .await
+            .expect("subtype saved");
+    };
+    shared(true).await;
+    let audience = |portrait: Audience| async move {
+        cards::save_settings(
+            ctx,
+            &Actor::testing_operator(),
+            CardSettings {
+                pages: Pages::Chosen,
+                bylines: true,
+                fields: [("portrait".to_owned(), portrait)].into(),
+            },
+        )
+        .await
+        .expect("settings");
+    };
+    audience(Audience::Public).await;
+    let ada = user(ctx, "ada", &[]).await;
+    let id = own_card(ctx, &ada).await;
+    ctx.roles
+        .create(
+            &corlith_auth::testing::authorized(),
+            NewRole {
+                name: "uploads".to_owned(),
+                label: "uploads".to_owned(),
+                position: 0,
+                is_admin: false,
+            },
+        )
+        .await
+        .expect("role");
+    ctx.roles
+        .set_permissions(
+            &corlith_auth::testing::authorized(),
+            "uploads",
+            [MEDIA_UPLOAD],
+        )
+        .await
+        .expect("grants");
+    ctx.users
+        .assign_roles(&corlith_auth::testing::authorized(), ada.id, ["uploads"])
+        .await
+        .expect("roles");
+    let uploader = principal(ctx, Some(&ada)).await;
+    let upload = |visibility: Visibility| {
+        let uploader = uploader.clone();
+        async move {
+            ctx.media
+                .upload(
+                    ctx,
+                    &uploader,
+                    &Actor::principal(&uploader),
+                    None,
+                    NewUpload {
+                        filename: "moi.jpg".to_owned(),
+                        declared_type: None,
+                        visibility,
+                    },
+                    PICTURE,
+                )
+                .await
+                .expect("uploaded")
+        }
+    };
+    let public = upload(Visibility::Public).await;
+    let refused = cards::save_translation(
+        ctx,
+        &uploader,
+        &Actor::unattended(ada.id),
+        ada.id,
+        "fr",
+        None,
+        edit(
+            "Ada (fr)",
+            false,
+            json!({ "portrait": { "file_id": public.id, "alt": "Ada" } }),
+        ),
+    )
+    .await;
+    match refused {
+        Err(Error::Validation(errors)) => {
+            assert!(!errors.get("fields.portrait").is_empty(), "{errors:?}");
+        }
+        other => panic!("a public file is refused: {other:?}"),
+    }
+    let picture = upload(Visibility::Private).await;
+    own_french(
+        ctx,
+        &ada,
+        "Ada (fr)",
+        json!({ "portrait": { "file_id": picture.id, "alt": "Ada" } }),
+    )
+    .await;
+    let anonymous = principal(ctx, None).await;
+    let seen = || async {
+        ctx.media
+            .may_view(ctx, &anonymous, &picture)
+            .await
+            .expect("decided")
+    };
+    assert!(seen().await, "shown on the French page");
+    audience(Audience::Own).await;
+    assert!(!seen().await, "narrowed");
+    audience(Audience::Public).await;
+    assert!(seen().await);
+    // A field shared by every language is the card's: the translation's old value is not shown.
+    shared(false).await;
+    assert!(!seen().await, "the field is the card's in every language");
+    shared(true).await;
+    assert!(seen().await);
+    let mut settings = ctx.languages.settings().await.expect("languages");
+    for language in &mut settings.languages {
+        language.enabled = language.code != "fr";
+    }
+    language::save_settings(ctx, &Actor::testing_operator(), settings.clone())
+        .await
+        .expect("French disabled");
+    assert!(!seen().await, "a disabled language shows nothing");
+    // BF2: nor does the card in it, or its byline.
+    let french = in_french(ctx, cards::seen(ctx, &anonymous, id))
+        .await
+        .expect("reads")
+        .expect("public");
+    assert_eq!(
+        (french.language.as_str(), french.card.title.as_str()),
+        ("en", "Ada L.")
+    );
+    // Its account still sees what it wrote, on its form.
+    withdraw_upload(ctx, &ada).await;
+    let owner = principal(ctx, Some(&ada)).await;
+    assert!(
+        ctx.media
+            .may_view(ctx, &owner, &picture)
+            .await
+            .expect("decided")
+    );
+    for language in &mut settings.languages {
+        language.enabled = true;
+    }
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
+        .await
+        .expect("French enabled");
+    assert!(seen().await);
+    let stored = cards::card_of(ctx, ada.id)
+        .await
+        .expect("reads")
+        .expect("card");
+    cards::save(
+        ctx,
+        &owner,
+        &Actor::unattended(ada.id),
+        ada.id,
+        Some(stored.revision_id),
+        edit("Ada L.", false, json!({})),
+        None,
+    )
+    .await
+    .expect("turned off");
+    assert!(!seen().await, "the card is off");
+}
+
+async fn withdraw_upload(ctx: &AppContext, account: &User) {
+    ctx.users
+        .assign_roles(
+            &corlith_auth::testing::authorized(),
+            account.id,
+            std::iter::empty::<&str>(),
+        )
+        .await
+        .expect("roles");
+}
+
+/// BF2. A translation's saves and its removal are the card's: they need `cards.edit_own`, count
+/// against the same save budget, and never give the translation a published state of its own.
+/// Names are held to the same rule (BF7).
+#[corlith_db::test]
+async fn bf2_a_translation_is_changed_under_its_cards_rules(db: Db) {
+    let app = still_app(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &[]).await;
+    own_card(ctx, &ada).await;
+    own_french(ctx, &ada, "Ada (fr)", json!({})).await;
+    let owner = principal(ctx, Some(&ada)).await;
+    let save = |title: &'static str| {
+        let (owner, account) = (owner.clone(), ada.id);
+        async move {
+            let card = cards::card_of(ctx, account)
+                .await
+                .expect("reads")
+                .expect("card");
+            let stored = cards::translation_in(ctx, &card, "fr")
+                .await
+                .expect("reads")
+                .map(|translation| translation.revision_id);
+            cards::save_translation(
+                ctx,
+                &owner,
+                &Actor::unattended(account),
+                account,
+                "fr",
+                stored,
+                edit(title, true, json!({})),
+            )
+            .await
+        }
+    };
+    match save("Ada\u{202e}").await {
+        Err(Error::Validation(errors)) => assert!(!errors.get("title").is_empty(), "{errors:?}"),
+        other => panic!("refused: {other:?}"),
+    }
+    let saved = save("Ada (fr)").await.expect("saved");
+    assert!(!saved.status, "a translation has no published state");
+    // The budget: a burst, then refusals, translations included.
+    let throttled =
+        corlith_core::Text::from(corlith_core::msg!("kernel-cards-throttled")).current();
+    let mut refused = None;
+    for _ in 0..=(cards::SAVE_BURST as usize) {
+        if let Err(error) = save("Ada (fr)").await {
+            refused = Some(error);
+            break;
+        }
+    }
+    match &refused {
+        Some(Error::Validation(errors)) => assert!(
+            errors
+                .get("title")
+                .iter()
+                .any(|message| *message == throttled),
+            "{errors:?}"
+        ),
+        other => panic!("translation saves are limited: {other:?}"),
+    }
+    // Without the permission: neither saved nor removed.
+    let granted = ctx
+        .roles
+        .permissions_of(corlith_auth::AUTHENTICATED_ROLE)
+        .await
+        .expect("grants");
+    ctx.roles
+        .set_permissions(
+            &corlith_auth::testing::authorized(),
+            corlith_auth::AUTHENTICATED_ROLE,
+            granted
+                .iter()
+                .map(String::as_str)
+                .filter(|held| *held != cards::CARDS_EDIT_OWN),
+        )
+        .await
+        .expect("withdrawn");
+    let without = principal(ctx, Some(&ada)).await;
+    let actor = Actor::unattended(ada.id);
+    let saved = cards::save_translation(
+        ctx,
+        &without,
+        &actor,
+        ada.id,
+        "fr",
+        None,
+        edit("Ada", false, json!({})),
+    )
+    .await;
+    assert!(matches!(saved, Err(Error::AccessDenied(_))), "{saved:?}");
+    let removed = cards::delete_translation(ctx, &without, &actor, ada.id, "fr").await;
+    assert!(
+        matches!(removed, Err(Error::AccessDenied(_))),
+        "{removed:?}"
+    );
 }
