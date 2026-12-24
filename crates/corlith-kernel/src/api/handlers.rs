@@ -255,7 +255,20 @@ pub(super) async fn read_body(
     Ok(bytes)
 }
 
+/// Whether carrying out `op` asks to change something. Giving up the request's own token does not
+/// count: an agent out of changes can still end its own credential.
+fn changes(op: &Operation) -> bool {
+    !matches!(op.method, corlith_api::operations::Method::Get)
+        && op.id != OperationId::RevokeCurrentToken
+}
+
 async fn run(call: Call) -> Outcome {
+    if changes(call.op) {
+        let actor = call.caller.actor(Source::Api);
+        crate::governance::agents::count_change(call.ctx(), &actor)
+            .await
+            .map_err(framework_error)?;
+    }
     match call.op.id {
         OperationId::Index => index(&call),
         OperationId::OpenApi => openapi(&call),
@@ -340,6 +353,12 @@ async fn me(call: &Call) -> Outcome {
     let ctx = call.ctx();
     let principal = call.principal();
     let user = principal.user.as_ref().ok_or(Code::Unauthenticated)?;
+    // An agent is told who it is and for whom it acts, not its owner's address.
+    let agent = call
+        .caller
+        .agent
+        .as_ref()
+        .map(|agent| json!({ "id": agent.id, "name": agent.name }));
     let credential = match &call.caller.credential {
         Credential::Token { id, .. } => {
             let record = api_tokens::find(ctx, *id).await.map_err(framework_error)?;
@@ -364,7 +383,8 @@ async fn me(call: &Call) -> Outcome {
         &json!({
             "id": user.id,
             "username": user.username,
-            "email": user.email,
+            "email": agent.is_none().then_some(&user.email),
+            "agent": agent,
             "roles": principal.roles,
             "permissions": effective_permissions(ctx, principal),
             "credential": credential,
@@ -376,9 +396,13 @@ async fn me(call: &Call) -> Outcome {
 async fn list_tokens(call: &Call) -> Outcome {
     let (limit, offset) = query::page(&call.query, &[])?;
     let owner = call.principal().user_id().ok_or(Code::Unauthenticated)?;
-    let (records, total) = api_tokens::list(call.ctx(), Some(owner), offset, u64::from(limit))
-        .await
-        .map_err(framework_error)?;
+    let limit = u64::from(limit);
+    // An agent sees its own tokens, not its owner's.
+    let (records, total) = match &call.caller.agent {
+        Some(agent) => api_tokens::list_of_agent(call.ctx(), agent.id, offset, limit).await,
+        None => api_tokens::list(call.ctx(), Some(owner), offset, limit).await,
+    }
+    .map_err(framework_error)?;
     let now = chrono::Utc::now();
     let returned = records.len();
     let fingerprint = corlith_api::cursor::fingerprint(&call.query);
@@ -408,25 +432,28 @@ async fn revoke_current_token(call: &Call) -> Outcome {
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn user_json(
-    ctx: &AppContext,
-    principal: &Principal,
-    user: &corlith_auth::User,
-) -> std::result::Result<Value, ApiError> {
-    let roles = ctx.users.roles_of(user.id).await.map_err(framework_error)?;
+async fn user_json(call: &Call, user: &corlith_auth::User) -> std::result::Result<Value, ApiError> {
+    let roles = call
+        .ctx()
+        .users
+        .roles_of(user.id)
+        .await
+        .map_err(framework_error)?;
     Ok(shape::user(
         user.id,
         &user.username,
-        may_see_email(principal, user.id).then_some(user.email.as_str()),
+        may_see_email(call, user.id).then_some(user.email.as_str()),
         user.status.as_str(),
         &roles,
     ))
 }
 
-/// Whether the principal may see `user`'s e-mail address: their own, or as someone who
-/// administers accounts.
-fn may_see_email(principal: &Principal, user: Uuid) -> bool {
-    principal.user_id() == Some(user) || principal.can(USER_ADMINISTER)
+/// Whether the caller may see `user`'s e-mail address: their own (an agent has none, and its
+/// owner's is not its own), or as someone who administers accounts.
+fn may_see_email(call: &Call, user: Uuid) -> bool {
+    let principal = call.principal();
+    (call.caller.agent.is_none() && principal.user_id() == Some(user))
+        || principal.can(USER_ADMINISTER)
 }
 
 async fn list_users(call: &Call) -> Outcome {
@@ -480,7 +507,7 @@ async fn list_users(call: &Call) -> Outcome {
             shape::user(
                 user.id,
                 &user.username,
-                may_see_email(principal, user.id).then_some(user.email.as_str()),
+                may_see_email(call, user.id).then_some(user.email.as_str()),
                 user.status.as_str(),
                 roles.get(&user.id).map_or(&[][..], Vec::as_slice),
             )
@@ -500,10 +527,7 @@ async fn get_user(call: &Call) -> Outcome {
         return Err(ApiError::not_found());
     }
     let user = call.ctx().users.get(id).await.map_err(framework_error)?;
-    Ok(json(
-        StatusCode::OK,
-        &user_json(call.ctx(), principal, &user).await?,
-    ))
+    Ok(json(StatusCode::OK, &user_json(call, &user).await?))
 }
 
 /// An account card as the caller may see it (`crate::cards::seen`), in the request's language

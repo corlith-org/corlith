@@ -96,6 +96,7 @@ admin-menu-search = Search
 admin-menu-languages = Languages
 admin-menu-security = Sign-in security
 admin-menu-api-tokens = API tokens
+admin-menu-agents = Agents
 admin-is-too-long = is too long
 admin-not-a-revision = is not a revision
 admin-display-name-invalid = must start with a lowercase letter and contain only lowercase letters, digits and underscores
@@ -245,3 +246,12 @@ admin-browse-installed = Fetched { $name } { $version }. See what it asks for, t
 admin-browse-looked = This is the newest list.
 admin-browse-to-review = Fetched { $name } { $version }. It needs your review before it replaces the running version.
 admin-browse-waits = Fetched { $name } { $version }. It becomes active on its own once it is old enough, or approve it now.
+
+# Agents.
+admin-agent-made = Made the agent { $name }. Give it a token next.
+admin-agent-budgets-saved = Saved the budgets of { $name }.
+admin-agent-paused = Paused { $name }: its next request is refused.
+admin-agent-resumed = { $name } may work again.
+admin-agent-deleted = Deleted { $name }; its tokens have ended.
+admin-agents-all-paused = Every agent is paused.
+admin-agents-all-resumed = Agents may work again, except those paused by themselves.

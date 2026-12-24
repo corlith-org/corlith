@@ -730,8 +730,11 @@ async fn the_assistant_repairs_a_draft_that_does_not_compile() {
                 "fixed",
             ))),
     );
-    let assistant =
-        plugin_assistant(provider.clone(), placeholder_config()).with_check(compile_check());
+    let assistant = plugin_assistant(
+        corlith_ai::ModelGateway::testing(provider.clone()),
+        placeholder_config(),
+    )
+    .with_check(compile_check());
     let draft = assistant
         .draft(PluginBrief {
             instructions: "Greet".into(),

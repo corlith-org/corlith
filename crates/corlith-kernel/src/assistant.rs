@@ -56,7 +56,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use corlith_ai::policy::SNAPSHOT_LOCK;
 use corlith_ai::{
-    AssistantConfig, Diagnostic, DraftCheck, MANIFEST_FILE, ModelProvider, PluginAssistant,
+    AssistantConfig, Diagnostic, DraftCheck, MANIFEST_FILE, ModelGateway, PluginAssistant,
     PluginDraft, build_tree, read_draft_dir, verify_draft,
 };
 use corlith_core::{Error, Result};
@@ -64,11 +64,8 @@ use corlith_plugin::{HookPolicy, Manifest, Runtime};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 
 /// The assistant every entry point uses: the built-in checks plus [`PluginManifestCheck`].
-pub fn plugin_assistant(
-    provider: Arc<dyn ModelProvider>,
-    config: AssistantConfig,
-) -> PluginAssistant {
-    PluginAssistant::new(provider, config).with_check(PluginManifestCheck)
+pub fn plugin_assistant(gateway: ModelGateway, config: AssistantConfig) -> PluginAssistant {
+    PluginAssistant::new(gateway, config).with_check(PluginManifestCheck)
 }
 
 /// `plugin.toml` must pass the plugin host's own validation ([`Manifest::parse`]) and its

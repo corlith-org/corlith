@@ -27,7 +27,9 @@
 //!    ignored), else the session cookie (writes need the session's `X-XSRF-TOKEN` and the
 //!    site's origin, the site's own CSRF check), else anonymous. A token that does not verify
 //!    answers 401 whatever the reason.
-//! 5. **Credential budget** ([`ApiSettings::requests_per_minute`]) per token or account.
+//! 5. **Credential budget** ([`ApiSettings::requests_per_minute`]) per token or account; for an
+//!    agent's token then its pause and its own calls per minute, which every server shares
+//!    ([`crate::governance::agents`]).
 //! 6. **Body.** At most [`ApiSettings::max_body_bytes`] (413), `application/json` only (415),
 //!    strict (`corlith_api::body`).
 //! 7. The operation. Responses are `Cache-Control: no-store` (the description excepted),
@@ -74,6 +76,7 @@ use tokio::sync::OnceCell;
 use tower_sessions::{SessionManagerLayer, SessionStore};
 
 use crate::context::AppContext;
+use crate::governance::agents::AGENTS_ADMINISTER;
 use crate::governance::api_tokens::{API_TOKENS_ADMINISTER, API_TOKENS_OWN};
 use crate::module::Module;
 
@@ -132,6 +135,13 @@ pub fn permissions() -> Vec<Permission> {
             msg!("kernel-api-permission-administer"),
         )
         .description(msg!("kernel-api-permission-administer-description"))
+        .restricted(),
+        Permission::new(
+            API_MODULE,
+            AGENTS_ADMINISTER,
+            msg!("kernel-agents-permission"),
+        )
+        .description(msg!("kernel-agents-permission-description"))
         .restricted(),
     ]
 }
@@ -384,6 +394,12 @@ async fn admit(
     // actor — its token and address included —, also where a service records it without being
     // handed one (a stage move: thirty-eighth review AE6).
     let actor = caller.actor(crate::governance::Source::Api);
+    // An agent's pause and its calls per minute, held in the database by every server.
+    if let Some(agent) = &caller.agent {
+        crate::governance::agents::admit_call(&state.ctx, &actor, agent)
+            .await
+            .map_err(framework_error)?;
+    }
     let principal = caller.principal.clone();
     request.extensions_mut().insert(caller);
     Ok(crate::governance::acting_for_request(actor, &principal, next.run(request)).await)

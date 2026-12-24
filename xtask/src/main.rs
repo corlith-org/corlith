@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 mod failures;
 mod package;
+mod release;
 
 #[derive(Debug, Parser)]
 #[command(about = "Corlith developer tasks")]
@@ -77,6 +78,20 @@ enum Task {
     /// publisher's. Compiles that crate as a release is compiled (`CORLITH_RELEASE=1`), which
     /// fails and says what is missing. Not a part of `ci`: a build that is no release needs none.
     ReleaseKeys,
+    /// Whether a version may be released (docs/RELEASING.md): it, the workspace's version and
+    /// a dated entry in CHANGELOG.md agree.
+    ReleaseCheck {
+        /// The version, or its tag (`v1.2.3`).
+        version: String,
+        /// Write the changelog's entry to this file, for the text of the release.
+        #[arg(long, value_name = "FILE")]
+        notes: Option<PathBuf>,
+    },
+    /// Build the release archive for the system this runs on, with its licence list and
+    /// software bill of materials, into `<target>/dist/`, as the release workflow does: the
+    /// frontend (`npm ci`, `npm run build`), then the program, which needs the release keys
+    /// (`release-keys`).
+    Dist,
     /// Rust coverage report (requires `cargo install cargo-llvm-cov`).
     Coverage,
     /// Dependency audits: `cargo deny check` on every Rust workspace (requires
@@ -103,12 +118,13 @@ enum Task {
         #[arg(long)]
         results: bool,
     },
-    /// Fuzz the untrusted-input parsers of the plugin, media and text crates with cargo-fuzz
+    /// Fuzz the untrusted-input parsers of the plugin, media, text and import crates with cargo-fuzz
     /// (nightly toolchain, `cargo install cargo-fuzz`). libFuzzer runs on Linux and macOS
     /// only; elsewhere this explains why and only checks that the targets compile.
     Fuzz {
         /// One target (plugin: `manifest`, `unpack`, `signature`, `archive`; media: `sniff`,
-        /// `svg`, `image_metadata`; text: `render`, `sanitise`); all when omitted.
+        /// `svg`, `image_metadata`; text: `render`, `sanitise`; import:
+        /// `wordpress_export`); all when omitted.
         target: Option<String>,
         /// Seconds per target.
         #[arg(long, default_value_t = 60)]
@@ -167,6 +183,20 @@ const RELEASE_KEYS: Step = Step {
     program: "cargo",
     args: &["check", "-p", "corlith-core"],
     env: &[("CORLITH_RELEASE", "1")],
+};
+/// The program of a release: [`RELEASE_BUILD`], with the release keys required and, where each
+/// setting applies, a program that needs no C runtime installed on Windows and runs on macOS 13
+/// and later.
+const DIST_BUILD: Step = Step {
+    env: &[
+        ("CORLITH_RELEASE", "1"),
+        (
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+            "-Ctarget-feature=+crt-static",
+        ),
+        ("MACOSX_DEPLOYMENT_TARGET", "13.0"),
+    ],
+    ..RELEASE_BUILD
 };
 const GUESTS: &str = "examples/plugins";
 
@@ -594,7 +624,8 @@ macro_rules! deny_fuzz {
 }
 
 /// Every fuzz crate: the plugin crate's package and manifest parsers, the media crate's
-/// sniffing, SVG check and image metadata walk, the text crate's renderer and sanitiser.
+/// sniffing, SVG check and image metadata walk, the text crate's renderer and sanitiser, the
+/// import crate's reader of export files.
 const FUZZ_CRATES: &[FuzzCrate] = &[
     FuzzCrate {
         dir: "crates/corlith-plugin/fuzz",
@@ -613,6 +644,12 @@ const FUZZ_CRATES: &[FuzzCrate] = &[
         targets: &["render", "sanitise"],
         check: step("crates/corlith-text/fuzz", "cargo", &["check", "--bins"]),
         deny: deny_fuzz!("crates/corlith-text/fuzz"),
+    },
+    FuzzCrate {
+        dir: "crates/corlith-import/fuzz",
+        targets: &["wordpress_export"],
+        check: step("crates/corlith-import/fuzz", "cargo", &["check", "--bins"]),
+        deny: deny_fuzz!("crates/corlith-import/fuzz"),
     },
 ];
 
@@ -755,11 +792,12 @@ impl Task {
                 .chain(FUZZ_CRATES.iter().map(|krate| krate.deny.clone()))
                 .chain([NPM_AUDIT])
                 .collect(),
-            // Not a fixed list of steps: see `fuzz`, `package`, `release_features` and
-            // `annotate_log`.
+            // Not a fixed list of steps: see `fuzz`, `package`, `release_features`,
+            // `release::check` and `annotate_log`.
             Self::Fuzz { .. }
             | Self::Package { .. }
             | Self::ReleaseFeatures
+            | Self::ReleaseCheck { .. }
             | Self::AnnotateLog { .. } => Vec::new(),
             Self::ReleaseKeys => vec![RELEASE_KEYS],
             Self::Up => vec![UP],
@@ -873,6 +911,7 @@ impl Task {
                 E2E_UP,
                 E2E,
             ],
+            Self::Dist => vec![NPM_CI, FRONTEND_BUILD, RELEASE_FEATURES, DIST_BUILD],
             Self::Coverage => vec![UP, PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE, COVERAGE],
         }
     }
@@ -1242,6 +1281,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Task::ReleaseCheck { version, notes } = &cli.task {
+        return match release::check(&root, version, notes.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                failures::report(&message);
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Task::Fuzz { target, seconds } = &cli.task {
         let supported = cfg!(any(target_os = "linux", target_os = "macos"));
         return match fuzz(&root, target.as_deref(), *seconds, supported) {
@@ -1261,9 +1309,18 @@ fn main() -> ExitCode {
         // Absent on a first run.
         let _ = std::fs::remove_dir_all(root.join(E2E_LIST));
     }
-    match execute(&cli.task.steps(), &cli.task.cleanup(), |step| {
+    let outcome = execute(&cli.task.steps(), &cli.task.cleanup(), |step| {
         run(&root, step)
-    }) {
+    })
+    .and_then(|()| match &cli.task {
+        Task::Dist => {
+            let target = target_dir_for(&root, ".", std::env::var_os("CARGO_TARGET_DIR"))
+                .unwrap_or_else(|| root.join("target"));
+            release::assemble(&root, &target).map(|_| ())
+        }
+        _ => Ok(()),
+    });
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             failures::report(&message);
@@ -2288,7 +2345,8 @@ mod tests {
             } else if let Some(from) = line.strip_prefix("FROM ") {
                 let mut words = from.split_whitespace();
                 let image = words.next().unwrap_or_default();
-                if !stages.contains(&image) {
+                // `scratch` is the empty image: there is nothing to pin.
+                if !stages.contains(&image) && image != "scratch" {
                     images.push(image);
                 }
                 if words.next() == Some("AS") {
@@ -2497,7 +2555,7 @@ mod tests {
     fn no_problem_matcher_reads_the_output_of_a_job() {
         const READ_AT: &str = "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 ";
         let mut found = 0;
-        for file in ["ci.yml", "fuzz.yml"] {
+        for file in ["ci.yml", "fuzz.yml", "release.yml"] {
             for (name, job) in jobs(file) {
                 for (at, _) in job.match_indices("actions/setup-node@") {
                     found += 1;
@@ -2651,7 +2709,7 @@ mod tests {
     /// comes before the first use of it.
     #[test]
     fn cargo_outside_xtask_is_fenced() {
-        for file in ["ci.yml", "fuzz.yml"] {
+        for file in ["ci.yml", "fuzz.yml", "release.yml"] {
             for (name, job) in jobs(file) {
                 assert_eq!(unfenced_cargo(&job), Vec::<String>::new(), "{file}, {name}");
             }
@@ -2705,7 +2763,7 @@ mod tests {
 
     #[test]
     fn workflow_actions_are_pinned_to_commits() {
-        for file in ["ci.yml", "fuzz.yml"] {
+        for file in ["ci.yml", "fuzz.yml", "release.yml"] {
             let text = std::fs::read_to_string(repo_root().join(".github/workflows").join(file))
                 .unwrap_or_default();
             for line in text.lines().filter(|line| line.contains("uses:")) {
@@ -2727,6 +2785,218 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn release_workflow() -> String {
+        let file = repo_root().join(".github/workflows/release.yml");
+        std::fs::read_to_string(file)
+            .expect("release.yml")
+            .replace("\r\n", "\n")
+    }
+
+    /// The rights a job asks for, comments left out.
+    fn rights(job: &str) -> Vec<&str> {
+        job.lines()
+            .skip_while(|line| *line != "    permissions:")
+            .skip(1)
+            .take_while(|line| line.starts_with("      "))
+            .map(|line| line.split('#').next().unwrap_or_default().trim())
+            .collect()
+    }
+
+    /// The commands of a workflow: what stands after `run:`, on its line or in the block under it.
+    fn commands(text: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut block = None;
+        for line in text.lines() {
+            let indent = line.len() - line.trim_start().len();
+            if let Some(of) = block {
+                if indent > of || line.trim().is_empty() {
+                    let last = found.last_mut().expect("a block");
+                    last.push_str(line.trim());
+                    last.push('\n');
+                    continue;
+                }
+                block = None;
+            }
+            let key = line.trim_start().trim_start_matches("- ");
+            if let Some(command) = key.strip_prefix("run:") {
+                if command.trim() == "|" {
+                    // Deeper than the key, which a `- ` may stand before.
+                    block = Some(line.len() - key.len());
+                    found.push(String::new());
+                } else {
+                    found.push(command.trim().to_owned());
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_commands_of_a_workflow_are_read_whole() {
+        let text = "      - run: one\n      - name: x\n        run: |\n          two\n\n          \
+                    three\n        env:\n      - run: |\n          four\n      - uses: y\n";
+        assert_eq!(commands(text), ["one", "two\n\nthree\n", "four\n"]);
+    }
+
+    /// A release starts from a tag or by hand: from nothing a pull request can set off. No run
+    /// reads what another left in a cache, and no expression is pasted into a command.
+    #[test]
+    fn a_release_is_started_by_a_tag_or_by_hand_alone() {
+        let workflow = release_workflow();
+        let triggers: Vec<&str> = workflow
+            .lines()
+            .skip_while(|line| *line != "on:")
+            .skip(1)
+            .take_while(|line| line.is_empty() || line.starts_with("  "))
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            triggers,
+            ["  push:", "    tags: [\"v*.*.*\"]", "  workflow_dispatch:"]
+        );
+        for word in [
+            "cache",
+            "secrets.",
+            "pull_request:",
+            "workflow_run",
+            "self-hosted",
+        ] {
+            let used = workflow
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .any(|line| line.contains(word));
+            assert!(!used, "{word}");
+        }
+        for command in commands(&workflow) {
+            assert!(!command.contains("${{"), "{command}");
+            for piped in ["| sh", "| bash", "curl ", "wget "] {
+                assert!(!command.contains(piped), "{command}");
+            }
+        }
+        let checkouts = workflow.matches("uses: actions/checkout@").count();
+        assert!(checkouts > 0);
+        assert_eq!(
+            checkouts,
+            workflow.matches("persist-credentials: false").count()
+        );
+    }
+
+    /// Each job says its rights. Only `publish` may write; it waits for the environment
+    /// `release`, runs for a pushed tag alone and builds nothing of the repository's.
+    #[test]
+    fn only_the_approved_publishing_job_may_write() {
+        let workflow = release_workflow();
+        assert!(workflow.contains("\npermissions:\n  contents: read\n\n"));
+        let jobs = jobs("release.yml");
+        let names: Vec<&str> = jobs.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["check", "build", "image", "publish"]);
+        for (name, job) in &jobs {
+            assert!(job.contains("\n    timeout-minutes: "), "{name}");
+            if name == "publish" {
+                continue;
+            }
+            assert_eq!(rights(job), ["contents: read"], "{name}");
+            assert!(!job.contains("environment:"), "{name}");
+        }
+        let publish = &jobs[3].1;
+        assert_eq!(
+            rights(publish),
+            [
+                "contents: write",
+                "packages: write",
+                "id-token: write",
+                "attestations: write"
+            ]
+        );
+        for line in [
+            "    if: github.event_name == 'push' && github.ref_type == 'tag'\n",
+            "    needs: [check, build, image]\n",
+            "    environment: release\n",
+        ] {
+            assert!(publish.contains(line), "{line}");
+        }
+        // First of all: an environment that GitHub made by itself has no rules, and no variable.
+        let steps = publish.split_once("\n    steps:\n").expect("steps").1;
+        let first = &steps[..steps.find("\n      - uses:").expect("more steps")];
+        assert_eq!(first.matches("      - ").count(), 1, "{first}");
+        assert!(first.contains("\n        if: vars.RELEASE_ENVIRONMENT != 'protected'\n"));
+        assert!(first.trim_end().ends_with("exit 1"), "{first}");
+        // Nothing of the sources runs where the rights are: no checkout, no compiler, no
+        // package manager, and only these actions.
+        for command in commands(publish) {
+            for program in ["cargo", "npm", "node ", ".github"] {
+                assert!(!command.contains(program), "{program}: {command}");
+            }
+        }
+        for used in publish.lines().filter_map(|line| line.split_once("uses: ")) {
+            let action = used.1.split('@').next().unwrap_or_default();
+            assert!(
+                [
+                    "actions/download-artifact",
+                    "actions/attest",
+                    "sigstore/cosign-installer"
+                ]
+                .contains(&action),
+                "{action}"
+            );
+        }
+        // Every archive has its bill of materials attested.
+        for (_, system) in release::SYSTEMS {
+            assert_eq!(publish.matches(&format!("-{system}.cdx.json\n")).count(), 1);
+        }
+    }
+
+    /// The workflow releases only what `cargo xtask` says may be released, and builds it as
+    /// `cargo xtask dist` does here: for every system, from the lock files, with the release keys.
+    #[test]
+    fn a_release_is_checked_and_built_as_here() {
+        let jobs = jobs("release.yml");
+        let (check, build) = (&jobs[0].1, &jobs[1].1);
+        for part in [
+            "- run: cargo xtask release-keys\n",
+            "- run: cargo xtask audit\n",
+            "cargo xtask release-check \"$GITHUB_REF_NAME\" --notes",
+            "git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main",
+        ] {
+            assert!(check.contains(part), "{part}");
+        }
+        assert!(build.contains("- run: cargo xtask dist\n"));
+        for job in [check, build] {
+            assert!(job.contains("cargo fetch --locked\n"));
+        }
+        let systems: Vec<&str> = build
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- system: "))
+            .collect();
+        assert_eq!(systems, release::SYSTEMS.map(|(_, system)| system));
+        for line in build
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("container: "))
+        {
+            let pinned = line == "\"\"" || line == "${{ matrix.container }}";
+            assert!(pinned || line.contains("@sha256:"), "{line}");
+        }
+        assert!(jobs[2].1.contains("--build-arg CORLITH_RELEASE=1"));
+
+        assert_eq!(
+            Task::Dist.steps(),
+            [NPM_CI, FRONTEND_BUILD, RELEASE_FEATURES, DIST_BUILD]
+        );
+        assert_eq!(DIST_BUILD.args, RELEASE_BUILD.args);
+        assert!(DIST_BUILD.env.contains(&("CORLITH_RELEASE", "1")));
+        // The compiler of the archives is the one of the image.
+        let version = release_workflow()
+            .split_once("RUST_TOOLCHAIN: \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(version, _)| version.to_owned())
+            .expect("a compiler");
+        let line = version
+            .rsplit_once('.')
+            .map(|(line, _)| line)
+            .expect("x.y.z");
+        assert!(include_str!("../../Dockerfile").contains(&format!("FROM rust:{line}-")));
     }
 
     #[test]

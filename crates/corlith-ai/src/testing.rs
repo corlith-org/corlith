@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::assistant::AssistantConfig;
 use crate::draft::MANIFEST_FILE;
+use crate::gateway::CheckedRequest;
 use crate::prompt::SUBMIT_TOOL;
 use crate::provider::{
     Completion, CompletionRequest, ContentBlock, ModelProvider, StopReason, Usage,
@@ -90,11 +91,11 @@ impl MockProvider {
 
 #[async_trait]
 impl ModelProvider for MockProvider {
-    async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
+    async fn complete(&self, request: CheckedRequest) -> Result<Completion> {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(request);
+            .push(request.into_inner());
         let reply = self
             .script
             .lock()
@@ -243,13 +244,14 @@ pub fn passing_submission(task: &QualificationTask) -> Completion {
 mod tests {
     use super::*;
 
-    fn request() -> CompletionRequest {
-        CompletionRequest {
+    fn request() -> CheckedRequest {
+        CheckedRequest::testing(CompletionRequest {
             system: "s".into(),
             messages: vec![],
             tools: vec![],
             max_tokens: 1,
-        }
+            data: vec![],
+        })
     }
 
     #[tokio::test]

@@ -1,0 +1,118 @@
+//! The admin's page of agents: who opens it, that making one and its token takes a step-up or
+//! the password, that a token is shown once and works as its agent's, and that every change goes
+//! through the gate. Runs on every backend.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use common::{PASSWORD, app_with, role, sign_in, step_up, user};
+use corlith_http::testing::{TestClient, TestResponse};
+use corlith_kernel::App;
+use corlith_kernel::governance::agents;
+use serde_json::{Value, json};
+
+async fn api_app(db: corlith_db::Db) -> App {
+    app_with(db, |builder| {
+        builder.settings(|settings| settings.api.enabled = true)
+    })
+    .await
+}
+
+async fn page(client: &mut TestClient, path: &str) -> TestResponse {
+    client.inertia_get(path).await
+}
+
+async fn send(client: &mut TestClient, method: Method, path: &str, body: &Value) -> TestResponse {
+    common::send(client, method, path, body.clone(), "/admin/agents").await
+}
+
+#[corlith_db::test]
+async fn the_page_of_agents_makes_limits_and_stops_them(db: corlith_db::Db) {
+    let app = api_app(db).await;
+    let ctx = app.context();
+    role(ctx, "keeper", &["admin.access", "agents.administer"]).await;
+    role(ctx, "writer", &["admin.access"]).await;
+    user(ctx, "kim", &["keeper"]).await;
+    user(ctx, "wanda", &["writer"]).await;
+
+    let mut other = sign_in(&app, "wanda").await;
+    let refused = page(&mut other, "/admin/agents").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    let mut client = sign_in(&app, "kim").await;
+    let shown = page(&mut client, "/admin/agents").await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.text());
+    let props = &shown.json()["props"];
+    assert_eq!(props["agents"], json!([]));
+    assert_eq!(props["policy"]["setting"], "ai.data.outside");
+    assert!(
+        props["policy"]["classes"]
+            .as_array()
+            .expect("classes")
+            .contains(&json!({ "class": "personal_data", "allowed": false }))
+    );
+
+    // A session alone makes none.
+    let new = json!({ "name": "kims-helper", "changes_per_day": 7 });
+    send(&mut client, Method::POST, "/admin/agents", &new).await;
+    assert!(agents::list(ctx).await.expect("list").is_empty());
+    step_up(&mut client).await;
+    send(&mut client, Method::POST, "/admin/agents", &new).await;
+    let made = agents::named(ctx, "kims-helper")
+        .await
+        .expect("read")
+        .expect("made");
+    assert_eq!(made.owner.as_deref(), Some("kim"), "one's own by default");
+    assert_eq!(made.budgets.changes_per_day, 7);
+    let path = format!("/admin/agents/{}", made.id);
+
+    // Its token takes the password itself, also right after a step-up.
+    let tokens = format!("{path}/tokens");
+    let mut wanted = json!({ "name": "worker", "scopes": ["admin.access"] });
+    let refused = send(&mut client, Method::POST, &tokens, &wanted).await;
+    assert!(!refused.text().contains("crlt_"), "{}", refused.text());
+    wanted["password"] = json!(PASSWORD);
+    let created = send(&mut client, Method::POST, &tokens, &wanted).await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    assert_eq!(
+        created.headers.get("cache-control").map(|v| v.as_bytes()),
+        Some(&b"no-store"[..])
+    );
+    let created = created.json()["props"]["created"].clone();
+    let token = created["token"].as_str().expect("the token").to_owned();
+    let again = page(&mut client, &path).await;
+    assert!(!again.text().contains(&token), "shown once");
+    assert_eq!(again.json()["props"]["created"], Value::Null);
+
+    let me = || {
+        Request::builder()
+            .uri("/api/v1/me")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("request")
+    };
+    let mut program = TestClient::new(app.router());
+    let known = program.send_without_xsrf(me()).await;
+    assert_eq!(known.json()["agent"]["name"], "kims-helper");
+
+    let pause = format!("{path}/pause");
+    send(&mut client, Method::POST, &pause, &json!({})).await;
+    let known = program.send_without_xsrf(me()).await;
+    assert_eq!(known.status, StatusCode::FORBIDDEN);
+    let resume = format!("{path}/resume");
+    send(&mut client, Method::POST, &resume, &json!({})).await;
+    let budgets = json!({ "calls_per_minute": 0 });
+    send(&mut client, Method::PUT, &path, &budgets).await;
+    let known = program.send_without_xsrf(me()).await;
+    assert_eq!(known.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another agent's address does not reach this one's token.
+    let record = created["record"]["id"].as_str().expect("id");
+    let elsewhere = format!("/admin/agents/{}/tokens/{record}", uuid::Uuid::nil());
+    let missing = send(&mut client, Method::DELETE, &elsewhere, &json!({})).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    send(&mut client, Method::DELETE, &path, &json!({})).await;
+    let known = program.send_without_xsrf(me()).await;
+    assert_eq!(known.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(page(&mut client, &path).await.status, StatusCode::NOT_FOUND);
+}

@@ -4,8 +4,11 @@
 //! hosted provider or a local model can be added without touching the assistant.
 
 use async_trait::async_trait;
+use corlith_core::settings::DataClass;
 use corlith_core::{Error, Result};
 use serde_json::Value;
+
+use crate::gateway::CheckedRequest;
 
 /// Who authored a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +96,9 @@ pub struct CompletionRequest {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,
     pub max_tokens: u32,
+    /// Every class of site data in it (empty: none, which its maker states by writing so). What
+    /// the data policy judges it by ([`crate::gateway`]).
+    pub data: Vec<DataClass>,
 }
 
 /// Why the model stopped generating.
@@ -194,7 +200,8 @@ pub enum StreamEvent {
 /// Receives [`StreamEvent`]s as they arrive.
 pub type StreamSink<'a> = &'a mut (dyn FnMut(StreamEvent) + Send);
 
-/// A source of model completions.
+/// A source of model completions. It takes only what the gateway let through
+/// ([`CheckedRequest`]): ask through a [`crate::ModelGateway`].
 ///
 /// `ToolUse::input` is the parsed tool input. A provider whose API returned input that is
 /// not valid JSON passes it on as a [`Value::String`] holding the raw text, so callers must
@@ -203,7 +210,7 @@ pub type StreamSink<'a> = &'a mut (dyn FnMut(StreamEvent) + Send);
 pub trait ModelProvider: Send + Sync {
     /// Run one model turn. Returns `Ok` only for finished turns (see
     /// [`Completion::into_finished`]).
-    async fn complete(&self, request: CompletionRequest) -> Result<Completion>;
+    async fn complete(&self, request: CheckedRequest) -> Result<Completion>;
 
     /// Run one model turn, reporting text as it is generated. Returns the same
     /// [`Completion`] as [`ModelProvider::complete`].
@@ -214,7 +221,7 @@ pub trait ModelProvider: Send + Sync {
     /// reported, so callers never see text twice.
     async fn complete_streaming(
         &self,
-        request: CompletionRequest,
+        request: CheckedRequest,
         sink: StreamSink<'_>,
     ) -> Result<Completion> {
         let completion = self.complete(request).await?;
@@ -306,7 +313,7 @@ mod tests {
 
     #[async_trait]
     impl ModelProvider for Fixed {
-        async fn complete(&self, _request: CompletionRequest) -> Result<Completion> {
+        async fn complete(&self, _request: CheckedRequest) -> Result<Completion> {
             self.0.clone().into_finished()
         }
     }
@@ -315,12 +322,13 @@ mod tests {
     async fn default_streaming_reports_the_whole_reply() {
         let provider = Fixed(completion(StopReason::ToolUse));
         let mut events = Vec::new();
-        let request = CompletionRequest {
+        let request = CheckedRequest::testing(CompletionRequest {
             system: String::new(),
             messages: vec![],
             tools: vec![],
             max_tokens: 1,
-        };
+            data: vec![],
+        });
         let reply = provider
             .complete_streaming(request.clone(), &mut |event| events.push(event))
             .await

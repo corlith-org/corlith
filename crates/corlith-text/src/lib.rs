@@ -112,6 +112,7 @@ mod format;
 #[cfg(test)]
 mod growth;
 mod limits;
+mod markup;
 pub mod policy;
 pub mod sanitise;
 mod scan;
@@ -123,5 +124,6 @@ pub use extract::{TocEntry, urls_in};
 pub use filters::{Filter, FilterConfig, FilterContext, FilterRegistry, RawHtml};
 pub use format::{CompiledFormat, RENDERER_REVISION, TextFormat};
 pub use limits::Limits;
+pub use markup::{MarkupNode, read_markup};
 pub use policy::{ImagePolicy, LinkPolicy, Policy};
 pub use sanitise::{SAFE_HTML_KEY, SafeHtml, Sanitiser, escape};

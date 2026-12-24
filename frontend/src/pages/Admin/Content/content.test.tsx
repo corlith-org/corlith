@@ -199,6 +199,7 @@ describe("Admin/Content/Revisions", () => {
       madeBy("r4", { kind: "account", front: "agent", tool: "content.update", token: "0190aaaa-0000-7000-8000-000000000001" }),
       madeBy("r3", { kind: "operator", front: "cli", tool: "content.create", token: null }),
       madeBy("r2", { kind: "unattended", front: null, tool: null, token: null }),
+      madeBy("r0", { kind: "agent", front: "api", tool: null, token: null, agent: "release-notes" }),
       madeBy("r1", null),
     ];
     renderPage(ContentRevisions, { entity: summary(), revisions: made });
@@ -210,6 +211,7 @@ describe("Admin/Content/Revisions", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("The command line's operator, through cli, with the tool content.create")).toBeInTheDocument();
     expect(screen.getByText("An account, with no one present")).toBeInTheDocument();
+    expect(screen.getByText("The agent release-notes, for its owner, through api")).toBeInTheDocument();
     expect(screen.getByText("Not recorded (an earlier version)")).toBeInTheDocument();
   });
 

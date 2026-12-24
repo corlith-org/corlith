@@ -118,9 +118,11 @@ impl From<Error> for JobError {
             | Error::AccessDenied(_)
             | Error::Validation(_)
             | Error::Config(_) => Self::Permanent(error.to_string()),
-            Error::Conflict(_) | Error::Plugin(_) | Error::Storage(_) | Error::Internal(_) => {
-                Self::Retry(error.to_string())
-            }
+            Error::Conflict(_)
+            | Error::RateLimited { .. }
+            | Error::Plugin(_)
+            | Error::Storage(_)
+            | Error::Internal(_) => Self::Retry(error.to_string()),
         }
     }
 }

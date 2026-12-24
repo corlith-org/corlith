@@ -16,6 +16,7 @@ function row(overrides: Partial<ApiTokenRow> = {}): ApiTokenRow {
     expires_at: "2026-04-01T00:00:00Z",
     last_used_at: null,
     revoked_at: null,
+    agent: null,
     state: "active",
     ...overrides,
   };

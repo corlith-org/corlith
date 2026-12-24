@@ -5,6 +5,7 @@
 //! from the kernel's `EntityAccess`, errors and redirects from `corlith-http`.
 
 pub mod account;
+pub mod agents;
 pub mod api_tokens;
 mod assistant;
 mod audit;
@@ -279,6 +280,10 @@ impl Module for AdminModule {
             .icon("key")
             .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
             .position(97),
+            MenuItem::new("agents", msg!("admin-menu-agents"), agents::INDEX)
+                .icon("key")
+                .requires(corlith_kernel::governance::agents::AGENTS_ADMINISTER)
+                .position(94),
         ];
         for item in items {
             registrar.menu_item(item.requires(ADMIN_ACCESS));
@@ -556,6 +561,22 @@ impl Module for AdminModule {
             .get("/admin/menus/{name}", menus::form)
             .put("/admin/menus/{name}", menus::save)
             .delete("/admin/menus/{name}", menus::delete)
+            // The site's agents; a new token's text is in one response only.
+            .get(agents::INDEX, agents::index)
+            .post(agents::INDEX, agents::create)
+            .post(agents::PAUSE_ALL, agents::pause_all)
+            .post(agents::RESUME_ALL, agents::resume_all)
+            .get(agents::AGENT, agents::show)
+            .put(agents::AGENT, agents::budgets)
+            .delete(agents::AGENT, agents::delete)
+            .post(agents::PAUSE, agents::pause)
+            .post(agents::RESUME, agents::resume)
+            .post(agents::TOKENS, agents::create_token)
+            .delete(agents::TOKEN, agents::revoke_token)
+            .no_store(agents::INDEX)
+            .no_store(agents::AGENT)
+            .no_store(agents::TOKENS)
+            .no_store(agents::TOKEN)
             // The account's API tokens; a new token's text is in one response only.
             .get(api_tokens::INDEX, api_tokens::index)
             .post(api_tokens::INDEX, api_tokens::create)

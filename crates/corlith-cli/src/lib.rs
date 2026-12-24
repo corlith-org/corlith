@@ -12,6 +12,7 @@ pub mod api;
 pub mod audit;
 mod backup;
 pub mod catalogue;
+mod completion;
 pub mod db;
 pub mod files;
 pub mod jobs;
@@ -21,8 +22,12 @@ pub mod mail;
 mod personal;
 pub mod plugin;
 pub mod reference;
+pub mod remote;
+pub mod scaffold;
 pub mod search;
 pub mod serve;
+pub mod sync;
+pub mod targets;
 pub mod theme;
 pub mod tool;
 pub mod user;
@@ -46,7 +51,13 @@ pub use crate::logging::LogFormat;
 pub const PASSWORD_ENV: &str = corlith_kernel::tools::PASSWORD_ENV;
 
 #[derive(Debug, Parser)]
-#[command(name = brand::SLUG, version, about = "Corlith content management framework")]
+#[command(
+    name = brand::SLUG,
+    version,
+    about = "Corlith content management framework",
+    after_help = "corlith @NAME COMMAND runs COMMAND at the site of a target, such as `corlith \
+                  @staging status`; `corlith targets` lists them. In PowerShell: --target NAME."
+)]
 pub struct Cli {
     /// Settings file; `CORLITH_SECTION__KEY` environment variables override it.
     #[arg(long, global = true, value_name = "FILE", default_value = brand::SETTINGS_FILE)]
@@ -93,12 +104,18 @@ pub enum Command {
     /// The cache.
     #[command(subcommand)]
     Cache(tool::CacheTools),
+    /// Agents: make, list, show, pause, resume and delete them, their tokens and budgets.
+    #[command(subcommand)]
+    Agent(tool::AgentTools),
     /// Maintenance mode: on, off, status.
     #[command(subcommand)]
     Maintenance(tool::MaintenanceTools),
     /// Content items: list, show, create, change, publish, take down, delete, revisions.
     #[command(subcommand)]
     Content(tool::ContentTools),
+    /// Import another site from the file it exports: run, status, messages, rollback.
+    #[command(subcommand)]
+    Import(tool::ImportTools),
     /// Terms of a term set: list, create, change, delete.
     #[command(subcommand)]
     Term(tool::TermTools),
@@ -141,6 +158,18 @@ pub enum Command {
     /// translator.
     #[command(subcommand)]
     Translations(tool::TranslationTools),
+    /// The named places this site runs at (`corlith.targets.yml`): list them, and with --check
+    /// ask each who it is. `corlith @NAME COMMAND` runs a command there.
+    Targets(targets::TargetsCommand),
+    /// Put a copy of one target's site in place of another's: database, files and plugins. From
+    /// production without personal data. What is replaced is backed up first.
+    Sync(sync::SyncCommand),
+    /// What `sync` runs at a target.
+    #[command(subcommand, hide = true)]
+    Transfer(sync::TransferCommand),
+    /// Start a theme, a content type or a plugin from a template. Never writes over a file.
+    #[command(subcommand)]
+    Scaffold(scaffold::ScaffoldCommand),
     /// Print a script that completes `corlith` commands in a shell. Put it where your shell looks
     /// for them, such as `corlith completion bash > ~/.local/share/bash-completion/completions/corlith`.
     Completion { shell: clap_complete::Shell },
@@ -158,8 +187,10 @@ impl Command {
             | Self::Role(tool::RoleTools(command))
             | Self::Config(tool::ConfigTools(command))
             | Self::Cache(tool::CacheTools(command))
+            | Self::Agent(tool::AgentTools(command))
             | Self::Maintenance(tool::MaintenanceTools(command))
             | Self::Content(tool::ContentTools(command))
+            | Self::Import(tool::ImportTools(command))
             | Self::Term(tool::TermTools(command))
             | Self::Menu(tool::MenuTools(command))
             | Self::State(tool::StateTools(command))
@@ -929,6 +960,8 @@ pub struct Environment {
     /// Keep the ledger key in the plugin directory when the settings have none
     /// ([`AppBuilder::keep_ledger_key`]): on for a loaded environment.
     pub keep_ledger_key: bool,
+    /// The file the settings were read from; empty: the usual one ([`Self::settings_file`]).
+    pub settings_from: PathBuf,
 }
 
 impl std::fmt::Debug for Environment {
@@ -949,6 +982,7 @@ impl Environment {
             settings: Settings::load_from(file)?,
             password_env: std::env::var(PASSWORD_ENV).ok(),
             keep_ledger_key: true,
+            settings_from: file.to_owned(),
             terminal: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             time_zone: std::env::var("TZ")
                 .ok()
@@ -956,6 +990,15 @@ impl Environment {
                 .or_else(|| iana_time_zone::get_timezone().ok()),
             ..Self::default()
         })
+    }
+
+    /// The settings file, there or not. The targets stand beside it.
+    pub fn settings_file(&self) -> &Path {
+        if self.settings_from.as_os_str().is_empty() {
+            Path::new(brand::SETTINGS_FILE)
+        } else {
+            &self.settings_from
+        }
     }
 
     /// The application builder, configured exactly as the server's.
@@ -985,7 +1028,7 @@ impl Environment {
     pub fn assistant(&self) -> Result<Option<PluginAssistant>> {
         match &self.provider {
             Some(provider) => Ok(Some(corlith_kernel::assistant::plugin_assistant(
-                Arc::clone(provider),
+                self.gateway(Arc::clone(provider)),
                 corlith_kernel::default_assistant_config(),
             ))),
             None => corlith_kernel::assistant_from_settings(&self.settings),
@@ -1002,15 +1045,22 @@ impl Environment {
         }
     }
 
-    /// The model provider: the injected one, else the one `ai` settings configure.
-    pub fn model_provider(&self) -> Result<Option<Arc<dyn ModelProvider>>> {
+    /// The way to `provider` under the settings' data policy; the operator has no token budget.
+    fn gateway(&self, provider: Arc<dyn ModelProvider>) -> corlith_ai::ModelGateway {
+        let meter = Arc::new(corlith_ai::Unmetered);
+        corlith_ai::ModelGateway::new(provider, &self.settings.ai, meter)
+    }
+
+    /// The way to the model: to the injected provider, else to the one `ai` settings configure.
+    pub fn model_gateway(&self) -> Result<Option<corlith_ai::ModelGateway>> {
         if let Some(provider) = &self.provider {
-            return Ok(Some(Arc::clone(provider)));
+            return Ok(Some(self.gateway(Arc::clone(provider))));
         }
         if !corlith_ai::is_configured(&self.settings.ai) {
             return Ok(None);
         }
-        corlith_ai::provider_from_settings(&self.settings.ai).map(Some)
+        let provider = corlith_ai::provider_from_settings(&self.settings.ai)?;
+        Ok(Some(self.gateway(provider)))
     }
 }
 
@@ -1049,8 +1099,10 @@ pub async fn run(
         | Command::Role(tool::RoleTools(command))
         | Command::Config(tool::ConfigTools(command))
         | Command::Cache(tool::CacheTools(command))
+        | Command::Agent(tool::AgentTools(command))
         | Command::Maintenance(tool::MaintenanceTools(command))
         | Command::Content(tool::ContentTools(command))
+        | Command::Import(tool::ImportTools(command))
         | Command::Term(tool::TermTools(command))
         | Command::Menu(tool::MenuTools(command))
         | Command::State(tool::StateTools(command))
@@ -1066,6 +1118,10 @@ pub async fn run(
         }
         Command::Log(command) => boxed(|| log::run(command, env, io, operator)).await,
         Command::Completion { shell } => completion(shell, io),
+        Command::Targets(command) => targets::run(&command, env, io),
+        Command::Sync(command) => sync::sync(&command, env, io),
+        Command::Transfer(command) => boxed(|| sync::transfer(command, env, io, operator)).await,
+        Command::Scaffold(command) => scaffold::run(&command, io),
         Command::User(command) => boxed(|| user::run(command, env, io, operator)).await,
         Command::Plugin(command) => boxed(|| plugin::run(command, env, io, operator)).await,
         Command::Audit(command) => boxed(|| audit::run(command, env, io, operator)).await,
@@ -1099,8 +1155,9 @@ pub async fn run(
 pub fn completion(shell: clap_complete::Shell, io: &mut Io<'_>) -> Result<()> {
     let mut script = Vec::new();
     clap_complete::generate(shell, &mut Cli::command(), brand::SLUG, &mut script);
+    let script = String::from_utf8(script).map_err(Error::internal)?;
     io.out
-        .write_all(&script)
+        .write_all(completion::with_targets(shell, script).as_bytes())
         .map_err(|error| Error::internal(format!("writing output: {error}")))
 }
 
@@ -1193,6 +1250,10 @@ fn run_main() -> ExitCode {
         eprintln!("Error: the operator's key was already claimed in this process");
         return ExitCode::FAILURE;
     };
+    // For another site: nothing of this one is opened.
+    if let Some(code) = remote::intercept(std::env::args_os().skip(1).collect()) {
+        return code;
+    }
     let cli = Cli::parse();
     let default_level = match cli.command {
         Command::Serve | Command::Jobs(JobsCommand::Work) => "info",
@@ -1333,15 +1394,20 @@ mod tests {
         // media(renditions: flush, build), translations(3: status, export, import),
         // content(17: types, describe, sample, list,
         // show, create, update, publish, unpublish, delete, revisions, revert, rekey,
-        // release-key, export, import, prune), term(5: list, create, update, delete, rekey),
+        // release-key, export, import, prune), import(4: run, status, messages, rollback), term(5: list, create, update, delete, rekey),
         // menu(4: list, add, update,
-        // remove) and their groups.
+        // remove), agent(12: create, list, show, set-budgets, pause, resume, delete, pause-all,
+        // resume-all, create-token, revoke-token, policy) and their groups.
         assert_eq!(
             seen,
             1 + 7
+                // targets, sync; transfer (hidden): about, send, receive; scaffold: theme,
+                // content-type, plugin
+                + 2 + (1 + 3) + (1 + 3)
                 + (1 + 2)
                 + (1 + 3)
                 + (1 + 14)
+                + (1 + 4)
                 + (1 + 2)
                 + (1 + 4)
                 + 1
@@ -1362,6 +1428,7 @@ mod tests {
                 + (1 + 4)
                 + (1 + 2)
                 + (1 + 17)
+                + (1 + 12)
                 + (1 + 5)
                 + (1 + 4)
         );

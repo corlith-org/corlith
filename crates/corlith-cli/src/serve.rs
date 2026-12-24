@@ -62,12 +62,8 @@ pub async fn serve(
 /// How long [`healthcheck`] waits for the server.
 const HEALTHCHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `healthcheck`: ask the server on `http.bind` (a wildcard address means this machine)
-/// for [`HEALTH_PATH`](corlith_kernel::HEALTH_PATH); succeed only on `200`. Used as the
-/// container health check, so the image needs no HTTP client.
-pub async fn healthcheck(env: &Environment, io: &mut crate::Io<'_>) -> Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
+/// Where the server on `http.bind` is reached from this machine.
+fn address(env: &Environment) -> Result<std::net::SocketAddr> {
     let bind = &env.settings.http.bind;
     let mut address: std::net::SocketAddr = bind
         .parse()
@@ -78,6 +74,23 @@ pub async fn healthcheck(env: &Environment, io: &mut crate::Io<'_>) -> Result<()
             std::net::SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
         });
     }
+    Ok(address)
+}
+
+/// Whether something listens on `http.bind`: this site's server, unless it is told to be elsewhere.
+pub(crate) async fn listens(env: &Environment) -> Result<bool> {
+    let connecting = tokio::net::TcpStream::connect(address(env)?);
+    let connected = tokio::time::timeout(HEALTHCHECK_TIMEOUT, connecting).await;
+    Ok(matches!(connected, Ok(Ok(_))))
+}
+
+/// `healthcheck`: ask the server on `http.bind` (a wildcard address means this machine)
+/// for [`HEALTH_PATH`](corlith_kernel::HEALTH_PATH); succeed only on `200`. Used as the
+/// container health check, so the image needs no HTTP client.
+pub async fn healthcheck(env: &Environment, io: &mut crate::Io<'_>) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let address = address(env)?;
     let probe = async {
         let mut stream = tokio::net::TcpStream::connect(address).await?;
         let request = format!(

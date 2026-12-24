@@ -124,6 +124,10 @@ pub const ENTRIES: &[Entry] = &[
         "maintenance mode, which decides who is let in (`corlith maintenance`)",
     ),
     refused_key(
+        Keys::Named(crate::governance::agents::PAUSE_KEY),
+        "the pause of every agent (`corlith agent resume-all`)",
+    ),
+    refused_key(
         Keys::Named(crate::deploy::KEY),
         "the last deploy, which decides whether another may begin (`corlith deploy status`)",
     ),
@@ -265,6 +269,8 @@ mod tests {
         ("corlith-kernel/src/app.rs", 1, &["kernel"]),
         ("corlith-kernel/src/deploy.rs", 1, &["kernel"]),
         ("corlith-kernel/src/file_uses.rs", 7, &["media"]),
+        // The entry that pauses every agent, read for each request of one.
+        ("corlith-kernel/src/governance/agents.rs", 1, &["kernel"]),
         // The site's keys: `site_key` and `reset_site_key`.
         (
             "corlith-kernel/src/governance/mod.rs",

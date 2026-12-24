@@ -20,10 +20,12 @@
 //! private to this module: [`run`] is the only way to run one.
 
 mod accounts;
+mod agents;
 mod content;
 mod defs;
 mod describe;
 mod files;
+mod imports;
 mod menus;
 mod operate;
 mod operations;

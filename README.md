@@ -78,6 +78,7 @@ The two `BASE_URL` lines allow plain `http` for a local trial only. A real site 
 
 | You want to… | Read |
 |---|---|
+| Download and install a release | [Installing](docs/guide/installing.md) (there is none yet) |
 | Run your own site | [Self-hosting](docs/guide/self-hosting.md) |
 | Build and manage a site in the admin | [Site builders](docs/guide/site-builders.md) |
 | Connect a program or an AI agent | [Web API](docs/guide/web-api.md) · [Agents](docs/guide/agents.md) |

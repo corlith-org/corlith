@@ -10,8 +10,8 @@ use corlith_ai::testing::{
     MockProvider, placeholder_config, submission, submission_with_dependencies, tool_call,
 };
 use corlith_ai::{
-    CapabilityChanges, ContentBlock, PluginAssistant, PluginBrief, PluginDraft, PluginSource,
-    SUBMIT_TOOL,
+    CapabilityChanges, ContentBlock, ModelGateway, PluginAssistant, PluginBrief, PluginDraft,
+    PluginSource, SUBMIT_TOOL,
 };
 use corlith_core::Error;
 use serde_json::json;
@@ -58,7 +58,7 @@ async fn attempt(reply: corlith_ai::Completion) -> (Result<PluginDraft, Error>, 
     let mock = Arc::new(MockProvider::new().then(Ok(reply)));
     let mut config = placeholder_config();
     config.max_rounds = 1;
-    let outcome = PluginAssistant::new(mock.clone(), config)
+    let outcome = PluginAssistant::new(ModelGateway::testing(mock.clone()), config)
         .draft(brief())
         .await;
     (outcome, mock)

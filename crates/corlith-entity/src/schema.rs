@@ -334,6 +334,16 @@ pub const SCHEMA: &[Migration] = &[
             &["recorded_at", "id"],
         ))],
     ),
+    // The agent that made a revision (ARCHITECTURE "Agents as principals"): null for every other
+    // maker, and for every revision before it.
+    Migration::new(
+        PROVIDER,
+        "0009_revision_agent",
+        &[Step::AddColumn {
+            table: "entity_revisions",
+            column: Column::new("actor_agent", Type::Uuid).nullable(),
+        }],
+    ),
 ];
 
 /// A stage label: an identifier.
@@ -351,7 +361,7 @@ mod tests {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("the schema is valid");
             // The GIN index exists on Postgres only.
-            let expected = if dialect == Dialect::Postgres { 36 } else { 35 };
+            let expected = if dialect == Dialect::Postgres { 37 } else { 36 };
             assert_eq!(statements.len(), expected, "{dialect:?}");
         }
     }

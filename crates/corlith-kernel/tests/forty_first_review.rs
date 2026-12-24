@@ -178,7 +178,7 @@ async fn ah5_a_password_proof_admits_the_plan_and_the_commit_of_one_call(db: Db)
     // What the executor does with a call it admitted: ask for the proof once, then plan and
     // commit with the invoker that comes back.
     let call = ctx
-        .prepare(&invoker, definition)
+        .prepare(&invoker, definition, false)
         .await
         .expect("the proof is good")
         .expect("a witness for the call");

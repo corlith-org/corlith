@@ -5,6 +5,8 @@
 //!   [`OpenAiCompatibleProvider`] over the chat-completions API that OpenAI and most
 //!   self-hosted model servers speak. [`provider_from_settings`] picks one from `ai`
 //!   settings. Turns can be streamed ([`ModelProvider::complete_streaming`]).
+//! * [`ModelGateway`] is the only way to a provider: it holds every request to the site's data
+//!   policy and counts its tokens ([`gateway`]).
 //! * [`PluginAssistant::draft`] turns a [`PluginBrief`] into a [`PluginDraft`] through a
 //!   validate-and-repair loop of [`DraftCheck`]s. It never installs or enables anything, and
 //!   lists requested capabilities separately for an administrator's consent.
@@ -22,6 +24,7 @@ pub mod anthropic;
 mod assistant;
 mod draft;
 mod factory;
+pub mod gateway;
 pub mod limits;
 pub mod openai;
 pub mod paths;
@@ -48,6 +51,7 @@ pub use crate::draft::{
     REQUIRED_FILES, Severity, SizeCheck,
 };
 pub use crate::factory::{is_configured, provider_from_settings};
+pub use crate::gateway::{CheckedRequest, ModelGateway, TokenMeter, Unmetered};
 pub use crate::openai::OpenAiCompatibleProvider;
 pub use crate::policy::{
     ALLOWED_DEPENDENCIES, AllowedDependency, BuildTree, DependencyRequest, SDK_CRATE, build_tree,

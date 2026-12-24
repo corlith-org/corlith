@@ -169,6 +169,7 @@ pub const SCHEMA: &[Migration] = &[
     CONTENT_HEADS,
     CONTENT_RECORDS,
     ENTITY_KEYS,
+    IMPORTS,
 ];
 
 /// The stable keys of content items and terms, current and retired (`crate::keys`): unique
@@ -195,6 +196,88 @@ const ENTITY_KEYS: Migration = Migration::new(
             "entity_keys_entity",
             crate::keys::KEYS_TABLE,
             &["entity_id"],
+        )),
+    ],
+);
+
+/// The runs of the importers (`crate::imports`).
+pub const IMPORT_RUNS_TABLE: Table = Table::new(crate::imports::RUNS_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("source", Type::Text { max: Some(32) }),
+        // The address of the site the file came from.
+        Column::new("site", Type::Text { max: Some(200) }),
+        Column::new("file", Type::Text { max: Some(255) }),
+        Column::new("digest", Type::Text { max: Some(64) }),
+        Column::new("state", Type::Text { max: Some(24) }),
+        Column::new("counts", Type::Json),
+        Column::new("started_at", Type::Timestamp),
+        Column::new("updated_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"]);
+
+/// What every foreign id became: one record for each, written with the item it names.
+pub const IMPORT_RECORDS_TABLE: Table = Table::new(crate::imports::RECORDS_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("source", Type::Text { max: Some(32) }),
+        Column::new("site", Type::Text { max: Some(200) }),
+        Column::new("kind", Type::Text { max: Some(16) }),
+        Column::new("foreign_id", Type::Text { max: Some(200) }),
+        Column::new("target_kind", Type::Text { max: Some(16) }),
+        Column::new("target_type", Type::Text { max: Some(129) }),
+        Column::new("target", Type::Text { max: Some(64) }),
+        Column::new("digest", Type::Text { max: Some(64) }),
+        Column::new("revision", Type::Uuid).nullable(),
+        Column::new("run_id", Type::Uuid),
+        Column::new("made", Type::Bool),
+        Column::new("created_at", Type::Timestamp),
+        Column::new("updated_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"]);
+
+/// What a run said of the things it did not bring, or not as they were.
+pub const IMPORT_MESSAGES_TABLE: Table = Table::new(crate::imports::MESSAGES_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("run_id", Type::Uuid),
+        Column::new("level", Type::Text { max: Some(16) }),
+        Column::new("kind", Type::Text { max: Some(16) }),
+        Column::new("foreign_id", Type::Text { max: Some(200) }),
+        Column::new("title", Type::Text { max: Some(200) }),
+        Column::new("message", Type::Text { max: Some(1000) }),
+    ])
+    .primary_key(&["id"]);
+
+const IMPORTS: Migration = Migration::new(
+    SYSTEM,
+    "0011_imports",
+    &[
+        Step::CreateTable(IMPORT_RUNS_TABLE),
+        Step::CreateTable(IMPORT_RECORDS_TABLE),
+        Step::CreateIndex(
+            Index::new(
+                "import_records_foreign",
+                crate::imports::RECORDS_TABLE,
+                &["source", "site", "kind", "foreign_id"],
+            )
+            .unique(),
+        ),
+        Step::CreateIndex(Index::new(
+            "import_records_run",
+            crate::imports::RECORDS_TABLE,
+            &["run_id", "kind", "id"],
+        )),
+        Step::CreateIndex(Index::new(
+            "import_records_target",
+            crate::imports::RECORDS_TABLE,
+            &["target"],
+        )),
+        Step::CreateTable(IMPORT_MESSAGES_TABLE),
+        Step::CreateIndex(Index::new(
+            "import_messages_run",
+            crate::imports::MESSAGES_TABLE,
+            &["run_id", "id"],
         )),
     ],
 );
@@ -517,6 +600,15 @@ impl Module for SystemModule {
             )
             .description(corlith_core::msg!(
                 "kernel-system-permission-content-files-description"
+            ))
+            .restricted(),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::imports::IMPORT_ADMINISTER,
+                corlith_core::msg!("kernel-system-permission-imports"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-imports-description"
             ))
             .restricted(),
         ]

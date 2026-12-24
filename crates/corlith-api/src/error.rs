@@ -278,6 +278,13 @@ impl From<Error> for ApiError {
                 }
             }
             Error::Conflict(message) => Self::with_message(Code::Conflict, message),
+            Error::RateLimited {
+                message,
+                retry_after,
+            } => Self {
+                message: Box::new(message.into()),
+                ..Self::rate_limited(retry_after)
+            },
             Error::Config(_) | Error::Plugin(_) | Error::Storage(_) | Error::Internal(_) => {
                 Self::new(Code::Internal)
             }
@@ -333,6 +340,9 @@ mod tests {
         );
         assert_eq!(ApiError::from(Error::conflict("x")).status(), 409);
         assert_eq!(ApiError::rate_limited(0).retry_after, Some(1));
+        let limited = ApiError::from(Error::rate_limited("used up", 42));
+        assert_eq!((limited.status(), limited.retry_after), (429, Some(42)));
+        assert_eq!(limited.message.to_string(), "used up");
         assert_eq!(ApiError::from(Code::Conflict).code, Code::Conflict);
         assert_eq!(ApiError::query("x").to_string(), "invalid_query: x");
     }

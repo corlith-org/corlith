@@ -47,6 +47,8 @@ kernel-system-permission-set-dates = Fixer les dates de création à l’import
 kernel-system-permission-set-dates-description = Indiquer quand un élément créé par un import a été fait, comme son fichier de contenu le dit.
 kernel-system-permission-content-files = Charger et écrire des fichiers de contenu
 kernel-system-permission-content-files-description = Exporter le contenu à clé du site vers un répertoire de fichiers, et charger un tel répertoire dans le site (`corlith content export`, `import`, `prune`) : les outils lisent chaque élément, y compris ceux non publiés ou masqués, sans appliquer les règles d’accès de chacun, et écrivent n’importe lequel. Ils ne s’exécutent que pour l’opérateur de la ligne de commande, quiconque d’autre détienne cette permission (un administrateur les détient toutes).
+kernel-system-permission-imports = Importer un site et voir ce que les imports ont fait
+kernel-system-permission-imports-description = Lire les exécutions de `corlith import` et leurs messages, qui nomment des éléments de l’ancien site, y compris non publiés. Un import ne s’exécute et ne s’annule que depuis la ligne de commande, par l’opérateur du site, quiconque d’autre détienne cette permission.
 kernel-api-field-shared = est commun à toutes les langues : modifiez-le sur l’élément lui-même, pas dans une traduction
 kernel-api-language-unknown = `language` ne désigne aucune des langues activées de ce site
 kernel-api-page-with-cursor = parcourez les résultats avec `cursor`
@@ -273,3 +275,22 @@ kernel-maintenance-text =
        *[other] Ce site est en cours de maintenance et n’est pas disponible pour le moment. Veuillez réessayer dans environ { $minutes } minutes.
     }
 kernel-maintenance-sign-in = Se connecter pour gérer le site
+
+## Agents : des identités à côté des personnes, avec un propriétaire, des jetons et des budgets.
+kernel-agents-permission = Administrer les agents
+kernel-agents-permission-description = Voir tous les agents, suspendre et supprimer n’importe lequel, et créer des agents, des jetons et des budgets pour soi. Pour les agents d’un autre compte, créer et réactiver exigent un administrateur.
+kernel-agents-not-by-one = Un agent ne peut ni créer ni modifier des agents, des jetons ou des budgets.
+kernel-agents-name-form = lettres minuscules, chiffres, `-` et `_`, en commençant par une lettre ou un chiffre ; { $max } caractères au plus
+kernel-agents-name-taken = ce nom est pris ; un agent supprimé garde le sien
+kernel-agents-active-owner = le propriétaire doit être un compte actif
+kernel-agents-too-many = un compte ne peut posséder que { $max } agents au plus ; supprimez-en un d’abord
+kernel-agents-budget-range = entre 0 et { $max }
+kernel-agents-owner-or-admin = Seul le propriétaire de l’agent ou un administrateur peut faire cela.
+kernel-agents-paused-by-another = Quelqu’un d’autre a suspendu cet agent : un administrateur doit le réactiver.
+kernel-agents-resume-all-admin = Seuls les administrateurs peuvent réactiver tous les agents.
+kernel-agents-paused = Cet agent est suspendu. Les administrateurs du site peuvent le réactiver.
+kernel-agents-all-paused = Tous les agents de ce site sont suspendus. Les administrateurs du site peuvent les réactiver.
+kernel-agents-calls-used-up = Cet agent a épuisé ses appels pour cette minute.
+kernel-agents-changes-used-up = Cet agent a épuisé ses modifications pour aujourd’hui.
+kernel-agents-tokens-used-up = Il reste aujourd’hui à cet agent trop peu de jetons de modèle pour cette requête.
+kernel-agents-model-unattributed = Ce travail ne dit pas au nom de qui il interroge un modèle : il a été refusé.

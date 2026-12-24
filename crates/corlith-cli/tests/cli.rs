@@ -2348,7 +2348,11 @@ async fn the_qualification_report_stops_when_output_fails() {
     let suite = corlith_ai::qualification::QualificationSuite::builtin(
         corlith_kernel::default_assistant_config(),
     );
-    let report = corlith_ai::qualification::qualify(Arc::new(mock), &suite).await;
+    let report = corlith_ai::qualification::qualify(
+        &corlith_ai::ModelGateway::testing(Arc::new(mock)),
+        &suite,
+    )
+    .await;
     let mut full = Vec::new();
     let mut input: &[u8] = b"";
     corlith_cli::ai::print_report(

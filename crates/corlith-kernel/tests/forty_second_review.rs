@@ -696,7 +696,7 @@ async fn ai5_a_calls_witness_expires_with_the_proofs_lifetime(db: Db) {
             .expect("its own proof");
         let invoker = Invoker::of(principal.clone(), actor, tools::Front::Api);
         let call = ctx
-            .prepare(&invoker, definition)
+            .prepare(&invoker, definition, false)
             .await
             .expect("the proof is good")
             .expect("a witness for the call");

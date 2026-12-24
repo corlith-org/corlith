@@ -99,6 +99,7 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
             "Jobs",
             "Mail",
             "Caches",
+            "Agents",
             "Text formats",
             "Your card",
             "Languages",

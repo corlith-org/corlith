@@ -110,6 +110,7 @@ use uuid::Uuid;
 use crate::context::AppContext;
 
 pub mod accounts;
+pub mod agents;
 pub mod api_tokens;
 pub mod audit;
 pub mod browse;
@@ -400,6 +401,7 @@ pub const WRITERS: &[&str] = &[
     "paths::set_alias, paths::delete_alias, paths::enqueue_regenerate (audit records)",
     "paths::save_redirect, paths::delete_redirect, paths::prune_redirects (audit records)",
     "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
+    "governance::agents::{create, create_token, set_budgets, pause, resume, delete, pause_all, resume_all} (agents, and their tokens: credentials)",
     "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, issue_enrolment_code, offer_enrolment_code, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
     "governance::reset_site_key (the operator: a site key that cannot be read)",
     "governance::operations::{maintenance_on, maintenance_off, begin_deploy, end_deploy, step_done, step_undone} (maintenance mode and deploys: audit records)",
@@ -420,6 +422,7 @@ pub const AUTHORITY_TABLES: &[&str] = &[
     "role_permissions",
     "user_tokens",
     api_tokens::TOKENS_TABLE,
+    agents::AGENTS_TABLE,
     corlith_auth::TWO_STEP_METHODS_TABLE,
     corlith_auth::TWO_STEP_RECOVERY_TABLE,
     corlith_auth::TWO_STEP_ROLES_TABLE,
@@ -1074,6 +1077,7 @@ pub(crate) fn is_refusal(error: &Error) -> bool {
             | Error::AccessDenied(_)
             | Error::Unauthenticated
             | Error::Conflict(_)
+            | Error::RateLimited { .. }
     )
 }
 
@@ -1350,6 +1354,9 @@ pub struct Origin {
     /// The API token the request was made with, by its id — never its secret — so two
     /// tokens of one account are told apart in the audit log (thirty-seventh review AD6).
     pub token: Option<Uuid>,
+    /// The agent that token was made for ([`agents`]): the acting account is its owner's, and
+    /// the agent is who acts. Stated only with its token ([`of_agent`](Self::of_agent)).
+    agent: Option<Uuid>,
 }
 
 impl Origin {
@@ -1373,6 +1380,7 @@ impl Origin {
             stepped_up,
             bearer: Bearer::Session,
             token: None,
+            agent: None,
         }
     }
 
@@ -1384,7 +1392,21 @@ impl Origin {
             stepped_up: false,
             bearer: Bearer::Token,
             token: Some(token),
+            agent: None,
         }
+    }
+
+    /// The origin of a request from `ip` made with `token`, which was made for `agent`.
+    pub(crate) fn of_agent(ip: Option<String>, token: Uuid, agent: Uuid) -> Self {
+        Self {
+            agent: Some(agent),
+            ..Self::of_token(ip, token)
+        }
+    }
+
+    /// The agent acting, if one is.
+    pub fn agent(&self) -> Option<Uuid> {
+        self.agent
     }
 
     /// The origin of a request from `ip` that carries neither a session nor a token: it states
@@ -1424,6 +1446,14 @@ impl Origin {
     #[must_use]
     pub fn with_token(mut self, token: Uuid) -> Self {
         self.token = Some(token);
+        self
+    }
+
+    /// The same origin, naming `agent` (`testing` feature only).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn testing_agent(mut self, agent: Uuid) -> Self {
+        self.agent = Some(agent);
         self
     }
 
@@ -1811,7 +1841,7 @@ impl Actor {
     /// demoting oneself) ask [`user_id`](Self::user_id) instead, so a narrowed actor meets them
     /// too.
     pub fn is_unnarrowed_self(&self, account: Uuid) -> bool {
-        self.ceiling.is_none() && self.user_id() == Some(account)
+        self.ceiling.is_none() && self.origin.agent.is_none() && self.user_id() == Some(account)
     }
 
     /// Whether a ceiling narrows this actor ([`within`](Self::within)).
@@ -1907,6 +1937,7 @@ impl Actor {
     /// and the tool it acts for. Made from the actor alone, never from a save's input.
     pub fn attribution(&self) -> corlith_entity::Attribution {
         let kind = match self.kind {
+            _ if self.origin.agent.is_some() => "agent",
             ActorKind::User(_) if self.origin.bearer == Bearer::Unattended => "unattended",
             ActorKind::User(_) => "account",
             ActorKind::Anonymous => "visitor",
@@ -1924,6 +1955,7 @@ impl Actor {
         };
         corlith_entity::Attribution {
             kind: kind.to_owned(),
+            agent: self.origin.agent,
             token: self.origin.token,
             front: self
                 .front
@@ -2024,6 +2056,9 @@ pub(crate) struct Recorded {
     pub front: Option<String>,
     #[serde(default)]
     pub token: Option<Uuid>,
+    /// The agent that acted, with the account above as its owner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Uuid>,
     #[serde(default)]
     pub ip: Option<String>,
     #[serde(default)]
@@ -2044,7 +2079,9 @@ impl Recorded {
         account: Option<Uuid>,
     ) -> Self {
         let (kind, id) = match (attribution.kind.as_str(), account) {
-            ("account" | "unattended", Some(account)) => ("user", Some(account.to_string())),
+            ("account" | "agent" | "unattended", Some(account)) => {
+                ("user", Some(account.to_string()))
+            }
             ("operator", _) => ("operator", None),
             ("plugin", _) => ("plugin", None),
             ("visitor", _) => ("anonymous", None),
@@ -2061,6 +2098,7 @@ impl Recorded {
                 .clone()
                 .filter(|front| Some(front.as_str()) != Some(attribution.source.as_str())),
             token: attribution.token,
+            agent: attribution.agent,
             ip: None,
             session: None,
         }
@@ -2085,6 +2123,7 @@ impl Actor {
             source: self.source.as_str().to_owned(),
             front: self.front.map(|front| front.as_str().to_owned()),
             token: self.origin.token,
+            agent: self.origin.agent,
             ip: self.origin.ip.clone(),
             session: self.origin.session.clone(),
         }
@@ -2126,6 +2165,7 @@ impl Actor {
                     Bearer::Unstated
                 },
                 token: recorded.token,
+                agent: recorded.agent,
             },
             front: recorded.front.as_deref().and_then(Source::named),
             ceiling: None,
@@ -3776,6 +3816,7 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
         return Err(Error::conflict(said(self_delete())));
     }
     let roles = g.users.roles_of(target.id).await?;
+    let agents = agents::owner_deleted(g, target.id).await?;
     let mut plan = before.clone();
     plan.deleted_user = Some(target.id);
     if plan.admins(g).await? == 0 && !g.users.active_admin_ids().await?.is_empty() {
@@ -3792,7 +3833,7 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
         actor,
         actions::USER_DELETE,
         Target::user(&target),
-        json!({ "before": account_summary(&target, &roles) }),
+        json!({ "before": account_summary(&target, &roles), "agents": agents }),
     )
     .await?;
     lock.release().await?;

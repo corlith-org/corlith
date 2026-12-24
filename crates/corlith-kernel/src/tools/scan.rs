@@ -47,9 +47,20 @@ const FORBIDDEN: &[(&str, &str)] = &[
 ];
 
 /// What may be imported through a forbidden module (beside constants): the gate's table of
-/// audit actions (constants only), the description of an account change and which documents a
-/// configuration import changes — plain values, no capability.
-const IMPORTABLE: &[&str] = &["actions", "UserChange", "ImportScope"];
+/// audit actions (constants only), the description of an account change, which documents a
+/// configuration import changes, and an agent, its limits and the description of a change of one
+/// — plain values, no capability: a body can only hand them to its handle.
+const IMPORTABLE: &[&str] = &[
+    "actions",
+    "UserChange",
+    "ImportScope",
+    "Agent",
+    "AgentChange",
+    "Budgets",
+    "Changed",
+    "NewAgent",
+    "NewAgentToken",
+];
 
 /// The files of the tools module that are trusted, not scanned as bodies: the invoker
 /// (`mod.rs`), the handles (`site.rs`, held by [`READS`]) and the scans.
@@ -524,6 +535,20 @@ const READS: &[(&str, &str)] = &[
         "everything the gate's function of the change writes, in the gate's transaction, which its one commit point then rolls back: nothing is kept, and the refusal is the real one's",
     ),
     (
+        "agents",
+        "the stored agents, their owners' names, and the entry that pauses all of them",
+    ),
+    ("agent", "one stored agent and its owner's name"),
+    ("agent_names", "stored agents' names"),
+    (
+        "agent_facts",
+        "one agent's counters and the public parts of its tokens",
+    ),
+    (
+        "data_policy",
+        "the settings: the model provider's name and which classes of data it may receive",
+    ),
+    (
         "accounts",
         "the stored accounts and their roles, narrowed as the accounts page is",
     ),
@@ -736,6 +761,53 @@ const READS: &[(&str, &str)] = &[
         "the stored keys of a type (the operator's only)",
     ),
     ("staged", "the stage sets' configuration"),
+    (
+        "import_survey",
+        "the one file the operator named, read from its start to its end; nothing of the site",
+    ),
+    (
+        "import_entries",
+        "the one file the operator named, read by a thread of its own; nothing of the site",
+    ),
+    (
+        "import_mapping",
+        "the one mapping file the operator named; nothing of the site",
+    ),
+    (
+        "import_records",
+        "the stored records of what foreign ids became, under `import.administer`",
+    ),
+    ("import_runs", "the stored runs, under `import.administer`"),
+    ("import_run", "one stored run, under `import.administer`"),
+    (
+        "import_messages",
+        "the stored messages of one run, under `import.administer`",
+    ),
+    (
+        "import_made",
+        "the stored records of what one run made (the operator's only)",
+    ),
+    (
+        "import_fate",
+        "one item, file, redirect or menu as stored, and what a deletion of the item would touch (the operator's only)",
+    ),
+    (
+        "address_clash",
+        "the stored alias and redirect of one path, and the languages' prefixes (the operator's only)",
+    ),
+    (
+        "import_stands",
+        "one item as stored: its latest revision's id and whether it is published (the operator's only)",
+    ),
+    (
+        "import_terms",
+        "the terms of one set as stored: title, parent, position (the operator's only)",
+    ),
+    (
+        "import_file_is_here",
+        "whether one file is in the library (the operator's only)",
+    ),
+    ("text_formats", "the stored text formats, compiled"),
 ];
 
 /// Names a method of the read view may not use: each writes, locks, records, enqueues, warms or

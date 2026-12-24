@@ -776,9 +776,82 @@ pub struct AiSettings {
     pub max_retries: Option<u32>,
     /// Permit a plain-`http` `base_url` on a non-loopback host in production.
     pub allow_insecure_http: bool,
+    /// The provider is the site's own: what it is sent stays with whoever runs the site. Said by
+    /// the operator, never guessed from `base_url` (what listens on this machine may pass
+    /// everything on), and only of a provider whose `base_url` is given.
+    pub self_hosted: bool,
+    /// Which classes of the site's data a provider may be sent.
+    pub data: AiDataSettings,
+}
+
+/// A class of site data, as the data policy for models tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataClass {
+    /// Content every visitor may read.
+    PublishedContent,
+    /// Drafts, pending versions, and content only some may read.
+    UnpublishedContent,
+    /// Anything about a person: accounts, addresses, cards, what visitors sent, the logs.
+    PersonalData,
+    /// The site's configuration, without its secrets (which go to no model).
+    Configuration,
+    /// The source of installed packages.
+    PackageSource,
+}
+
+impl DataClass {
+    pub const ALL: [Self; 5] = [
+        Self::PublishedContent,
+        Self::UnpublishedContent,
+        Self::PersonalData,
+        Self::Configuration,
+        Self::PackageSource,
+    ];
+
+    /// Its name in the settings.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PublishedContent => "published_content",
+            Self::UnpublishedContent => "unpublished_content",
+            Self::PersonalData => "personal_data",
+            Self::Configuration => "configuration",
+            Self::PackageSource => "package_source",
+        }
+    }
+}
+
+/// Which classes of site data a model provider may be sent; what is not listed is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiDataSettings {
+    /// An outside provider (any, unless `ai.self_hosted` is set).
+    pub outside: Vec<DataClass>,
+    /// The site's own provider (`ai.self_hosted`).
+    pub self_hosted: Vec<DataClass>,
+}
+
+impl Default for AiDataSettings {
+    /// Neither unpublished content nor personal data, to anyone.
+    fn default() -> Self {
+        let allowed = vec![
+            DataClass::PublishedContent,
+            DataClass::Configuration,
+            DataClass::PackageSource,
+        ];
+        Self {
+            outside: allowed.clone(),
+            self_hosted: allowed,
+        }
+    }
 }
 
 impl AiSettings {
+    /// The host of `base_url`, when one is given.
+    pub fn base_host(&self) -> Option<String> {
+        self.base_url().and_then(url_host).map(|(_, host)| host)
+    }
+
     /// `base_url`, trimmed, when set and not blank.
     pub fn base_url(&self) -> Option<&str> {
         non_blank(self.base_url.as_deref())
@@ -795,6 +868,12 @@ impl AiSettings {
         }
         if let Some(url) = self.base_url() {
             check_service_url("ai.base_url", url, production, self.allow_insecure_http)?;
+        }
+        if self.self_hosted && self.base_url().is_none() {
+            return Err(Error::config(
+                "ai.self_hosted needs ai.base_url: without it requests go to the provider's own \
+                 servers",
+            ));
         }
         if self.provider == AiProvider::OpenaiCompatible
             && self.base_url().is_none()
@@ -1850,6 +1929,37 @@ mod tests {
         }
         // Unconfigured openai_compatible is simply disabled, not an error.
         assert!(from_toml("[ai]\nprovider = \"openai_compatible\"").is_ok());
+    }
+
+    /// The data policy: unpublished content and personal data are denied to every provider unless
+    /// a list says otherwise, a list replaces the default, a class not known stops the start, and
+    /// a provider is the site's own only by its given address.
+    #[test]
+    fn ai_data_policy_settings() {
+        let denied = [DataClass::UnpublishedContent, DataClass::PersonalData];
+        let default = AiDataSettings::default();
+        assert!(!AiSettings::default().self_hosted);
+        for class in DataClass::ALL {
+            let allowed = !denied.contains(&class);
+            assert_eq!(default.outside.contains(&class), allowed);
+            assert_eq!(default.self_hosted.contains(&class), allowed);
+            assert_eq!(serde_json::json!(class), class.as_str());
+        }
+        let settings = from_toml(
+            "[ai]\nbase_url = \"http://127.0.0.1:8000/v1\"\nself_hosted = true\n\
+             [ai.data]\nself_hosted = [\"personal_data\"]\noutside = []",
+        )
+        .expect("loads");
+        assert!(settings.ai.self_hosted);
+        assert_eq!(settings.ai.data.self_hosted, [DataClass::PersonalData]);
+        assert_eq!(settings.ai.data.outside, []);
+        for bad in [
+            "[ai]\nself_hosted = true",
+            "[ai.data]\noutside = [\"everything\"]",
+            "[ai.data]\noutsid = []",
+        ] {
+            assert!(from_toml(bad).is_err(), "{bad}");
+        }
     }
 
     /// The settings production requires, as TOML.

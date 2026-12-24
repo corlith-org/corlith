@@ -306,6 +306,28 @@ impl ToolCommand {
     pub(crate) fn may_ask(&self) -> bool {
         self.talks() && !self.matches.get_flag(NO_INPUT)
     }
+
+    /// Whether it only reports what it would do.
+    pub(crate) fn dry_run(&self) -> bool {
+        self.matches.get_flag(DRY_RUN)
+    }
+
+    /// Whether what it does cannot be undone. A tool nobody can look up is taken for one.
+    pub(crate) fn destroys(&self) -> bool {
+        self.definition()
+            .is_none_or(|definition| definition.effect == Effect::Destructive)
+    }
+
+    /// Whether it changes who may do what.
+    pub(crate) fn changes_authority(&self) -> bool {
+        self.definition()
+            .is_none_or(|definition| definition.authority)
+    }
+
+    fn definition(&self) -> Option<&'static corlith_tools::Definition> {
+        let described = tools::registry().ok()?.get(self.name)?;
+        Some(described.definition)
+    }
 }
 
 /// Add the commands of the tools of `group` to `command`: a top-level command that is a tool
@@ -413,6 +435,11 @@ tool_group!(
     "config"
 );
 tool_group!(
+    /// `agent …` tool commands.
+    AgentTools,
+    "agent"
+);
+tool_group!(
     /// `cache …` tool commands.
     CacheTools,
     "cache"
@@ -426,6 +453,11 @@ tool_group!(
     /// `content …` tool commands.
     ContentTools,
     "content"
+);
+tool_group!(
+    /// `import …` tool commands.
+    ImportTools,
+    "import"
 );
 tool_group!(
     /// `term …` tool commands.

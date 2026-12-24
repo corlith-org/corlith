@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use corlith_ai::qualification::{QualificationSuite, qualify as run_suite};
 use corlith_ai::{
-    ModelProvider, PluginAssistant, PluginBrief, PluginDraft, QualificationReport, WriteOptions,
+    ModelGateway, PluginAssistant, PluginBrief, PluginDraft, QualificationReport, WriteOptions,
     write_draft,
 };
 use corlith_core::{Error, Identifier, Result, ValidationErrors};
@@ -33,7 +33,7 @@ pub async fn run(command: AiCommand, env: &Environment, io: &mut Io<'_>) -> Resu
             image_digest,
             no_compile,
         } => {
-            let provider = env.model_provider()?.ok_or_else(not_configured)?;
+            let gateway = env.model_gateway()?.ok_or_else(not_configured)?;
             let compile = (!no_compile).then(|| {
                 (
                     sdk,
@@ -44,7 +44,7 @@ pub async fn run(command: AiCommand, env: &Environment, io: &mut Io<'_>) -> Resu
                     },
                 )
             });
-            qualify(provider, compile, io).await
+            qualify(&gateway, compile, io).await
         }
     }
 }
@@ -56,12 +56,12 @@ fn not_configured() -> Error {
     )
 }
 
-/// Run the built-in qualification suite against `provider` with the plugin host's manifest
+/// Run the built-in qualification suite through `gateway` with the plugin host's manifest
 /// validation and, given `(sdk, sandbox)`, the build check in the sandbox container (verified
 /// first: the image must carry this SDK and dependency snapshot and build a known-good
 /// plugin). Prints the per-task report; fails unless the model qualifies.
 pub async fn qualify(
-    provider: Arc<dyn ModelProvider>,
+    gateway: &ModelGateway,
     compile: Option<(PathBuf, Sandbox)>,
     io: &mut Io<'_>,
 ) -> Result<()> {
@@ -80,7 +80,7 @@ pub async fn qualify(
         "Running {} qualification tasks...",
         suite.tasks.len()
     ))?;
-    let report = run_suite(provider, &suite).await;
+    let report = run_suite(gateway, &suite).await;
     print_report(&report, io)?;
     if report.qualified {
         Ok(())

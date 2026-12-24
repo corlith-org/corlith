@@ -56,11 +56,13 @@ pub(super) fn registry() -> Result<Tools> {
         .and_then(super::content::register)
         .and_then(super::menus::register)
         .and_then(super::files::register)
+        .and_then(super::imports::register)
         .and_then(super::accounts::register)
         .and_then(super::operate::register)
         .and_then(super::translations::register)
         .and_then(super::describe::register)
         .and_then(super::operations::register)
+        .and_then(super::agents::register)
 }
 
 /// `lines` as a dry run says them: what would be so, and that nothing was changed.

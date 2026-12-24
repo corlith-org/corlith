@@ -229,6 +229,8 @@ pub struct TokenRecord {
     pub expires_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    /// The agent it was made for (none: the account's own).
+    pub agent: Option<Uuid>,
 }
 
 impl TokenRecord {
@@ -254,6 +256,7 @@ impl TokenRecord {
             "expires_at": self.expires_at,
             "last_used_at": self.last_used_at,
             "revoked_at": self.revoked_at,
+            "agent": self.agent,
             "state": self.state(now),
         })
     }
@@ -431,6 +434,7 @@ mod tests {
             expires_at: now + chrono::TimeDelta::days(1),
             last_used_at: None,
             revoked_at: None,
+            agent: None,
         };
         assert_eq!(token.state(now), "active");
         assert_eq!(token.to_json(now)["owner"]["username"], "alice");

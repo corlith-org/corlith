@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
+use corlith_core::settings::DataClass;
 use corlith_core::{Error, Result, ValidationErrors};
 use serde::Deserialize;
 use serde_json::Value;
@@ -24,15 +25,14 @@ use crate::draft::{
     MANIFEST_FILE, ManifestCheck, PathCheck, PluginBrief, PluginDraft, SizeCheck,
     declared_capabilities,
 };
+use crate::gateway::ModelGateway;
 use crate::paths::{classify, validate_path_set};
 use crate::policy::DependencyRequest;
 use crate::prompt::{
     SUBMIT_TOOL, initial_message, pick_fence_id, random_fence_ids, submit_schema, submit_tool,
     system_prompt,
 };
-use crate::provider::{
-    Completion, CompletionRequest, ContentBlock, Message, ModelProvider, StreamEvent, Usage,
-};
+use crate::provider::{Completion, CompletionRequest, ContentBlock, Message, StreamEvent, Usage};
 use crate::schema;
 
 /// Assistant settings. The references are supplied by the caller (the plugin SDK and
@@ -99,7 +99,7 @@ const RELAY_CAPACITY: usize = 64;
 
 /// Drafts new plugins or customizations of existing ones from a natural-language brief.
 pub struct PluginAssistant {
-    provider: Arc<dyn ModelProvider>,
+    gateway: ModelGateway,
     config: AssistantConfig,
     checks: Vec<Arc<dyn DraftCheck>>,
     /// How many of `checks` are built in (they come first).
@@ -164,14 +164,14 @@ impl PluginAssistant {
     /// (from `config`), [`ManifestCheck`] and [`CapabilityCheck`]. Checks added later (a
     /// compile, for example) run only on drafts the built-ins accept, so a draft they refuse
     /// never reaches a compiler.
-    pub fn new(provider: Arc<dyn ModelProvider>, config: AssistantConfig) -> Self {
+    pub fn new(gateway: ModelGateway, config: AssistantConfig) -> Self {
         let sizes = SizeCheck {
             max_files: config.max_files,
             max_file_bytes: config.max_file_bytes,
             max_total_bytes: config.max_total_bytes,
         };
         Self {
-            provider,
+            gateway,
             config,
             builtin: BUILTIN_CHECKS,
             checks: vec![
@@ -263,7 +263,7 @@ impl PluginAssistant {
         progress: &mut Progress<'_>,
     ) -> Result<Completion> {
         if matches!(progress, Progress::None) {
-            return self.provider.complete(request).await;
+            return self.gateway.complete(request).await;
         }
         Self::report(progress, DraftProgress::RoundStarted { round }).await?;
         let convert = |event: StreamEvent| match event {
@@ -272,12 +272,12 @@ impl PluginAssistant {
         };
         match progress {
             Progress::Callback(callback) => {
-                self.provider
+                self.gateway
                     .complete_streaming(request, &mut |event| callback(convert(event)))
                     .await
             }
             Progress::Channel(sender) => self.relayed_turn(request, sender, convert).await,
-            Progress::None => self.provider.complete(request).await,
+            Progress::None => self.gateway.complete(request).await,
         }
     }
 
@@ -304,7 +304,7 @@ impl PluginAssistant {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push_back(convert(event));
         };
-        let mut reply = pin!(self.provider.complete_streaming(request, &mut sink));
+        let mut reply = pin!(self.gateway.complete_streaming(request, &mut sink));
         loop {
             while let Some(event) = take() {
                 sender.send(event).await.map_err(|_| receiver_gone())?;
@@ -336,6 +336,12 @@ impl PluginAssistant {
         let fence_id = pick_fence_id(&brief, random_fence_ids())
             .ok_or_else(|| Error::internal("could not choose a fence id for untrusted input"))?;
         let system = system_prompt(&self.config);
+        // The one kind of site data a brief carries: the source of the package it starts from.
+        // What a person wrote as instructions is theirs to send.
+        let data = match &brief.existing {
+            Some(_) => vec![DataClass::PackageSource],
+            None => Vec::new(),
+        };
         let tools = vec![submit_tool()];
         let messages_start = initial_message(&brief, &fence_id);
         let mut messages = vec![Message::user(vec![ContentBlock::text(messages_start)])];
@@ -363,6 +369,7 @@ impl PluginAssistant {
                 messages: messages.clone(),
                 tools: tools.clone(),
                 max_tokens: self.config.max_tokens,
+                data: data.clone(),
             };
             let completion = self.turn(request, round, &mut progress).await?;
             usage.add(completion.usage);

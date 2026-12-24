@@ -12,6 +12,11 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
+# `cargo xtask dist` and `release-check`: the archive, the lock files and the version.
+flate2.workspace = true
+semver.workspace = true
+tar.workspace = true
+toml.workspace = true
 # The token that ends a stretch of the log without workflow commands.
 rand.workspace = true
 # `cargo xtask perf` reads the measurement report.

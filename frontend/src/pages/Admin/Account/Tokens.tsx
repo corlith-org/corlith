@@ -1,9 +1,7 @@
-import { router } from "@inertiajs/react";
-import { useState, type SubmitEvent } from "react";
+import type { SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
-import { DataTable } from "../../../components/DataTable";
-import { ConfirmAction } from "../../../components/Dialog";
-import { Badge, Notice, Time } from "../../../components/display";
+import { CreatedToken, TokenTable } from "../../../components/TokenParts";
+import { Notice } from "../../../components/display";
 import { Field } from "../../../components/Field";
 import { Checkbox, NumberInput, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
@@ -11,19 +9,11 @@ import { PermissionName } from "../../../components/PermissionName";
 import { SecondStepField } from "../../../components/SecondStepField";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
-import { messageId } from "../../../lib/messages";
 import { API_TOKENS_URL, apiTokenUrl } from "../../../lib/routes";
-import type { ApiTokenPayload, ApiTokenRow, ApiTokensProps } from "../../../types/contract";
+import type { ApiTokenPayload, ApiTokensProps } from "../../../types/contract";
 
 /** The configuration key that turns the web API on (a name, not text). */
 const API_SETTING = "[api] enabled";
-
-const STATE_TONE = { active: "success", expired: "neutral", revoked: "danger" } as const;
-const STATE_LABEL = {
-  active: messageId("admin-account-state-active"),
-  expired: messageId("admin-account-state-expired"),
-  revoked: messageId("admin-account-state-revoked"),
-} as const;
 
 interface CreateFormProps {
   scopes: ApiTokensProps["scopes"];
@@ -157,29 +147,6 @@ function CreateForm({ scopes, lifetime, secondStep }: CreateFormProps) {
   );
 }
 
-/** The token just made: shown this once, with a way to copy it. */
-function CreatedToken({ token, record }: NonNullable<ApiTokensProps["created"]>) {
-  const t = useT();
-  const [copied, setCopied] = useState(false);
-  return (
-    <Notice level="success" title={t("admin-account-made-title", { name: record.name })}>
-      <p>{t("admin-account-made-message")}</p>
-      <p>
-        <code aria-label={t("admin-account-new-token")}>{token}</code>
-      </p>
-      <Button
-        onClick={() => {
-          void navigator.clipboard.writeText(token).then(() => {
-            setCopied(true);
-          });
-        }}
-      >
-        {copied ? t("admin-account-copied") : t("admin-account-copy")}
-      </Button>
-    </Notice>
-  );
-}
-
 /** The signed-in account's API tokens: make, list and revoke. */
 export default function ApiTokens({ tokens, scopes, can_create, api_enabled, lifetime, created, second_step }: ApiTokensProps) {
   const t = useT();
@@ -191,7 +158,7 @@ export default function ApiTokens({ tokens, scopes, can_create, api_enabled, lif
           {t("admin-account-api-off-before")}<code>{API_SETTING}</code>{t("admin-account-api-off-after")}
         </Notice>
       )}
-      {created !== null && <CreatedToken token={created.token} record={created.record} />}
+      {created !== null && <CreatedToken token={created.token} record={created.record} message={t("admin-account-made-message")} />}
       {can_create ? (
         <>
           <h2>{t("admin-account-make-token")}</h2>
@@ -201,45 +168,7 @@ export default function ApiTokens({ tokens, scopes, can_create, api_enabled, lif
         <p>{t("admin-account-cannot-create")}</p>
       )}
       <h2>{t("admin-account-your-tokens")}</h2>
-      <DataTable<ApiTokenRow>
-        caption={t("admin-account-your-tokens")}
-        rows={tokens}
-        rowKey={(row) => row.id}
-        empty={t("admin-account-no-tokens")}
-        columns={[
-          { key: "name", header: t("admin-account-name"), rowHeader: true, render: (row) => row.name },
-          { key: "prefix", header: t("admin-account-token"), render: (row) => <code>{row.prefix}…</code> },
-          {
-            key: "scopes",
-            header: t("admin-account-may-do"),
-            render: (row) => (row.scopes === null ? t("admin-account-everything") : row.scopes.join(", ")),
-          },
-          { key: "state", header: t("admin-account-state"), render: (row) => <Badge tone={STATE_TONE[row.state]}>{t(STATE_LABEL[row.state])}</Badge> },
-          { key: "expires", header: t("admin-account-expires"), render: (row) => <Time value={row.expires_at} /> },
-          {
-            key: "used",
-            header: t("admin-account-last-used"),
-            render: (row) => (row.last_used_at === null ? t("admin-account-never") : <Time value={row.last_used_at} />),
-          },
-          {
-            key: "actions",
-            header: <span className="visually-hidden">{t("common-actions")}</span>,
-            className: "table__actions",
-            render: (row) =>
-              row.state === "active" ? (
-                <ConfirmAction
-                  label={t("admin-account-revoke")}
-                  ariaLabel={t("admin-account-revoke-label", { name: row.name })}
-                  title={t("admin-account-revoke-title", { name: row.name })}
-                  message={t("admin-account-revoke-message")}
-                  onConfirm={() => {
-                    router.delete(apiTokenUrl(row.id), { preserveScroll: true });
-                  }}
-                />
-              ) : null,
-          },
-        ]}
-      />
+      <TokenTable tokens={tokens} caption={t("admin-account-your-tokens")} empty={t("admin-account-no-tokens")} urlOf={apiTokenUrl} />
     </>
   );
 }

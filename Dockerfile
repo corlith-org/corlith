@@ -28,7 +28,7 @@ RUN npm run build
 # --- Rust: dependencies are cooked in their own layer (cargo-chef) -------------------------
 FROM rust:1.98-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7 AS chef
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo install cargo-chef --locked --version ^0.1
+    cargo install cargo-chef --locked --version 0.1.79
 WORKDIR /src
 
 FROM chef AS planner
@@ -48,6 +48,9 @@ COPY xtask xtask
 COPY wit wit
 COPY sdk/corlith-plugin-sdk/src sdk/corlith-plugin-sdk/src
 COPY examples/plugins/hello/plugin.toml examples/plugins/hello/plugin.toml
+# What `corlith scaffold` starts from.
+COPY examples/plugins/hello/src examples/plugins/hello/src
+COPY themes/harbour themes/harbour
 # The plugin author guide, compiled into the assistant as its reference material.
 COPY docs/plugins docs/plugins
 # A release is built with `--build-arg CORLITH_RELEASE=1`: it then does not build without the
@@ -56,6 +59,12 @@ ARG CORLITH_RELEASE=
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     CORLITH_RELEASE="$CORLITH_RELEASE" cargo build --release --locked --package corlith-cli --bin corlith \
     && install -D -m 0755 target/release/corlith /out/corlith
+
+# --- Licences: what the image carries in /usr/share/doc/corlith ----------------------------
+# A release puts the list of the licences of others beside them: `--build-context
+# notices=<folder>` takes the place of this stage.
+FROM scratch AS notices
+COPY LICENSE NOTICE /
 
 # --- Render service: server-side rendering of public pages (`--target ssr`) ---------------
 # A separate small image rather than Node inside the runtime image: the runtime stays a
@@ -91,6 +100,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /out/corlith /usr/local/bin/corlith
 COPY --from=frontend /src/public/build /app/public/build
+COPY --from=notices / /usr/share/doc/corlith/
 # Production by default: the server refuses to start until CORLITH_APP__BASE_URL is given,
 # and refuses unsafe settings. The database defaults to a SQLite file in the data volume
 # (/app/storage/corlith.db), so one container is a complete site; set CORLITH_DATABASE__URL

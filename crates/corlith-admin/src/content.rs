@@ -1,6 +1,8 @@
 //! `Admin/Content/*`: list, create, edit, delete, revisions and revert. Every entity read
 //! and write goes through the kernel's `EntityAccess`.
 
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
@@ -794,15 +796,22 @@ struct RevisionBy {
     front: Option<String>,
     tool: Option<String>,
     token: Option<Uuid>,
+    /// The name of the agent, when one made it (the author is its owner).
+    agent: Option<String>,
 }
 
 impl RevisionBy {
-    fn of(attribution: &corlith_entity::Attribution, sees_tokens: bool) -> Self {
+    fn of(
+        attribution: &corlith_entity::Attribution,
+        sees_tokens: bool,
+        agents: &BTreeMap<Uuid, String>,
+    ) -> Self {
         Self {
             kind: attribution.kind.clone(),
             front: attribution.front.clone(),
             tool: attribution.tool.clone(),
             token: attribution.token.filter(|_| sees_tokens),
+            agent: attribution.agent.and_then(|id| agents.get(&id).cloned()),
         }
     }
 }
@@ -824,6 +833,11 @@ pub async fn revisions(
     revisions.retain(|revision| !hidden.contains(&revision.id));
     let pending = entity.pending.as_ref().map(|pending| pending.revision_id);
     let authors = usernames(&ctx, revisions.iter().map(|r| r.author_id)).await?;
+    let agents: Vec<Uuid> = revisions
+        .iter()
+        .filter_map(|revision| revision.attribution.as_ref()?.agent)
+        .collect();
+    let agents = corlith_kernel::governance::agents::names(&ctx, &agents).await?;
     let sees_tokens = principal.can(AUDIT_VIEW);
     let revisions: Vec<RevisionView> = revisions
         .into_iter()
@@ -831,7 +845,7 @@ pub async fn revisions(
             by: revision
                 .attribution
                 .as_ref()
-                .map(|attribution| RevisionBy::of(attribution, sees_tokens)),
+                .map(|attribution| RevisionBy::of(attribution, sees_tokens, &agents)),
             pending: Some(revision.id) == pending,
             stage: revision.stage.clone(),
             current: revision.id == entity.revision_id,

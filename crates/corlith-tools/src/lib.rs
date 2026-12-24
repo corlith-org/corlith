@@ -361,13 +361,15 @@ pub trait Site<I: Invoker>: Sync + 'static {
     /// password given for this request) into a witness for this one call, so its plan and its
     /// commit are both admitted by it and nothing after them is. `Some` is the invoker both
     /// halves are made from; `None` keeps `invoker` as it is (the default). An error refuses the
-    /// call before its plan.
+    /// call before its plan. `dry_run`: nothing will be committed (a site that counts changes
+    /// counts this one as none).
     fn prepare<'a>(
         &'a self,
         invoker: &'a I,
         definition: &'static Definition,
+        dry_run: bool,
     ) -> Half<'a, Result<Option<I>>> {
-        let _ = (invoker, definition);
+        let _ = (invoker, definition, dry_run);
         Box::pin(async { Ok(None) })
     }
 
@@ -836,7 +838,9 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
         let described = tool.described();
         admit(&described, invoker, flags)?;
         // One call, one witness: both halves are made from what the site prepared for it.
-        let prepared = site.prepare(invoker, described.definition).await?;
+        let prepared = site
+            .prepare(invoker, described.definition, flags.dry_run)
+            .await?;
         let call = prepared.as_ref().unwrap_or(invoker);
         let planner = call.planning(described.definition);
         let committer = call.bound(described.definition);
@@ -855,7 +859,7 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
             .ok_or_else(|| Error::not_found(format!("tool `{name}`")))?;
         let described = tool.described();
         admit(&described, invoker, CONFIRMED)?;
-        let prepared = site.prepare(invoker, described.definition).await?;
+        let prepared = site.prepare(invoker, described.definition, true).await?;
         let planner = prepared
             .as_ref()
             .unwrap_or(invoker)
@@ -891,9 +895,11 @@ pub fn exit_code(error: &Error) -> u8 {
         Error::Validation(errors) if !errors.get(CONFIRM_FIELD).is_empty() => exit::UNCONFIRMED,
         Error::Validation(_) => exit::INVALID,
         Error::Conflict(_) => exit::CONFLICT,
-        Error::Config(_) | Error::Plugin(_) | Error::Storage(_) | Error::Internal(_) => {
-            exit::FAILURE
-        }
+        Error::RateLimited { .. }
+        | Error::Config(_)
+        | Error::Plugin(_)
+        | Error::Storage(_)
+        | Error::Internal(_) => exit::FAILURE,
     }
 }
 
@@ -1008,6 +1014,7 @@ mod tests {
             &'a self,
             who: &'a Who,
             _: &'static Definition,
+            _: bool,
         ) -> Half<'a, Result<Option<Who>>> {
             Box::pin(async move {
                 Ok(self.witnesses.as_ref().map(|count| {

@@ -252,6 +252,8 @@ async fn every_table_goes_from_one_database_into_another(db: Db) {
                 ("entity_id", Cell::Uuid(id)),
                 ("source_id", Cell::Uuid(id)),
                 ("token_id", Cell::Uuid(id)),
+                ("owner_id", Cell::Uuid(id)),
+                ("agent_id", Cell::Uuid(id)),
                 ("backend", text("local")),
                 ("storage_key", text(&key(id))),
                 ("stored", Cell::Bool(true)),

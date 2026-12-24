@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use common::*;
 use corlith_ai::testing::{MockProvider, placeholder_config, submission, text_reply};
-use corlith_ai::{Completion, CompletionRequest, ModelProvider, StreamEvent, StreamSink};
+use corlith_ai::{CheckedRequest, Completion, ModelProvider, StreamEvent, StreamSink};
 use corlith_core::{Error, Result};
 use corlith_db::Db;
 use corlith_http::testing::{TestClient, TestResponse};
@@ -276,13 +276,13 @@ impl Drop for SetOnDrop {
 
 #[async_trait]
 impl ModelProvider for Hanging {
-    async fn complete(&self, _request: CompletionRequest) -> Result<Completion> {
+    async fn complete(&self, _request: CheckedRequest) -> Result<Completion> {
         Err(Error::internal("only streaming is used"))
     }
 
     async fn complete_streaming(
         &self,
-        _request: CompletionRequest,
+        _request: CheckedRequest,
         sink: StreamSink<'_>,
     ) -> Result<Completion> {
         let _guard = SetOnDrop(Arc::clone(&self.dropped));

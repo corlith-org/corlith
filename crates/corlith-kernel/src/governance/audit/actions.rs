@@ -112,6 +112,16 @@ audit_actions! {
     TWO_STEP_FAILED = "user.two_step.failed", Auditors;
     API_TOKEN_CREATE = "api.token.create", TOKEN_READERS;
     API_TOKEN_REVOKE = "api.token.revoke", TOKEN_READERS;
+    // Agents.
+    AGENT_CREATE = "agent.create", Auditors;
+    AGENT_BUDGETS = "agent.budgets", Auditors;
+    AGENT_PAUSE = "agent.pause", Auditors;
+    AGENT_RESUME = "agent.resume", Auditors;
+    AGENT_DELETE = "agent.delete", Auditors;
+    AGENT_PAUSE_ALL = "agent.pause_all", Auditors;
+    AGENT_RESUME_ALL = "agent.resume_all", Auditors;
+    /// An agent used up a budget: once per agent, budget and day.
+    AGENT_BUDGET_EXHAUSTED = "agent.budget.exhausted", Auditors;
     // Roles and grants.
     ROLE_CREATE = "role.create", Auditors;
     ROLE_UPDATE = "role.update", Auditors;
@@ -197,6 +207,14 @@ audit_actions! {
     /// check, unpublished ones and values access hides included; how many items, terms, menus
     /// and files were written.
     CONTENT_EXPORT = "content.export", Auditors;
+    /// A run of `import.run`: recorded `started` before anything is written (naming the source,
+    /// the old site and the file's digest) and `completed` after, each naming the run; the
+    /// `completed` one with how it ended and its counts. Every revision it writes names the
+    /// foreign id in its log.
+    IMPORT_RUN = "import.run", Auditors;
+    /// A rollback of an import: `started` before anything is deleted and `completed` after, with
+    /// how much was deleted and kept. Each deletion is recorded on its own too.
+    IMPORT_ROLLBACK = "import.rollback", Auditors;
     /// A waiting content record whose actor the runner cannot read: carried as this record — the
     /// row's id, its item, the action named, why, and what the row said, bounded and marked
     /// unverified (forty-fourth review AK4) — so it neither blocks the records behind it nor
@@ -398,12 +416,35 @@ mod tests {
             "user.role.lend",
             "an account, its role, the plugin that gave it and until when",
         ),
-        ("user.delete", "the deleted account, as user.create"),
+        (
+            "user.delete",
+            "the deleted account, as user.create, and the names of its agents",
+        ),
         ("user.verify_email", "the account's status"),
         ("user.password_reset", "only that the password changed"),
         ("user.verification_link", "the pending account's status"),
         ("user.reset_link", "the account's status"),
         ("user.sessions.end", "whether one session or every one"),
+        (
+            "agent.create",
+            "the agent's id and limits and its owner's name; its name holds letters, digits, `-` and `_` only",
+        ),
+        (
+            "agent.budgets",
+            "the agent's id and its limits, before and after",
+        ),
+        ("agent.pause", "the agent's id"),
+        ("agent.resume", "the agent's id"),
+        (
+            "agent.delete",
+            "the agent's id, its owner's name and how many tokens ended",
+        ),
+        ("agent.pause_all", "nothing beyond the action"),
+        ("agent.resume_all", "nothing beyond the action"),
+        (
+            "agent.budget.exhausted",
+            "the agent's id, which budget and its limit",
+        ),
         (
             "user.sign_in_link",
             "whether it was issued for recovery and until when, never the link",
@@ -584,6 +625,14 @@ mod tests {
         (
             "content.export",
             "counts of the items, terms, menus and files written: no title or value",
+        ),
+        (
+            "import.run",
+            "the run's id, phase and state, the source's name, the old site's address, the file's digest and counts: no title or value",
+        ),
+        (
+            "import.rollback",
+            "the run's id, phase and state, and how much was deleted and kept: no title or value",
         ),
         (
             "content.record_invalid",

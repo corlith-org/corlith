@@ -279,13 +279,14 @@ pub async fn stream(
             }
         }
     });
-    let task = tokio::spawn(async move {
+    // With the request's actor, whose budget (if it is an agent's) its tokens come from.
+    let task = tokio::spawn(corlith_kernel::governance::agents::carried(async move {
         let outcome = assistant.draft_to_channel(brief, &progress).await;
         drop(progress);
         // Every progress line goes out before the outcome.
         let _ = forwarder.await;
         let _ = sender.send(event_line(&outcome_event(outcome))).await;
-    });
+    }));
     let body = futures::stream::unfold(
         (receiver, AbortOnDrop(task)),
         |(mut receiver, guard)| async move {

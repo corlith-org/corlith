@@ -970,6 +970,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "corlith-import"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "corlith-composition",
+ "corlith-core",
+ "corlith-display",
+ "corlith-text",
+ "hex",
+ "proptest",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.11.3",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "corlith-jobs"
 version = "0.1.0"
 dependencies = [
@@ -1014,6 +1034,7 @@ dependencies = [
  "corlith-entity",
  "corlith-http",
  "corlith-i18n",
+ "corlith-import",
  "corlith-jobs",
  "corlith-kernel",
  "corlith-listing",
@@ -6034,9 +6055,13 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "flate2",
  "rand 0.10.5",
+ "semver",
  "serde_json",
  "sha2 0.11.3",
+ "tar",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

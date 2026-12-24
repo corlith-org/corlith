@@ -239,7 +239,9 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
         create|verify|show|sanitise`, `corlith restore` (ARCHITECTURE "Backups"; Open items)
   - [ ] Environments: named targets (`@production`, `@staging`) in a site file, any command run
         against a target over SSH or a container runtime, and `sync` of database and files from
-        one target to another with the sanitise step on by default when the source is production
+        one target to another with the sanitise step on by default when the source is production.
+        **Written (2026-12-23), awaiting independent verification** (ARCHITECTURE "Targets, sync
+        and scaffolds"; tests cli `targets.rs`; Open items)
   - [ ] `state get|set|delete` for the key/value store, `log` (list, show, follow) for the
         application log and the audit log within the reader's rights, `jobs run-due` to run
         what the scheduler would run now, `media renditions flush|build`. **Written (2026-12-23),
@@ -248,8 +250,12 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
   - [ ] `translations import|export|status` for interface catalogues and site overrides.
         **Written (2026-12-23), awaiting independent verification** (`language/exchange.rs`,
         `tools/translations.rs`; tests cli `operator_tools.rs`)
-  - [ ] `scaffold`: start a plugin, a theme or a content type from a template, without a model
-  - [ ] Importers (`import status|run|rollback|messages`) once the first importer exists
+  - [ ] `scaffold`: start a plugin, a theme or a content type from a template, without a model.
+        **Written (2026-12-23), awaiting independent verification** (`scaffold.rs`; tests cli
+        `scaffold.rs`)
+  - [ ] Importers (`import status|run|rollback|messages`). **Written (2026-12-23), awaiting
+        independent verification** (`crates/corlith-import`, kernel `imports.rs`,
+        `tools/imports.rs`; tests cli `import.rs`)
   - [ ] Extending the command line: a package contributes commands only by declaring tools, so
         its commands inherit the sandbox, capabilities, permissions and audit of the package.
         **Designed** (ARCHITECTURE "Tools", "Packages contributing tools"), not built
@@ -258,14 +264,31 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
         prompt with the site's credentials. They cannot be reconciled with a small, safe kernel
         and an attributed audit log. The supported routes are a typed tool, a signed package, or
         the database's own client run by the operator
-- [ ] Agents as principals: identities, scoped tokens, budgets, rate limits
+- [ ] Agents as principals: identities, scoped tokens, budgets, rate limits. **First slice
+      written, awaiting independent verification** (ARCHITECTURE "Agents as principals"): an
+      identity with an owner, tokens under the API token's ceiling, attribution, budgets shared by
+      every server, pauses, tools and an admin page. Left out:
+  - [ ] Paths by which an agent reaches a model; its token budget is in place and tested, and
+        nothing it may call uses one yet
+  - [ ] A change of owner, and budgets per tool or per kind of content
+  - [ ] Budgets over a sliding window: fixed ones let up to twice a minute's calls through around
+        its turn
+  - [ ] A request running when its agent is paused finishes; and a provider's own retries of one
+        model request may cost more than was reserved for it
+  - [ ] The holder of `agents.administer` who is neither the owner nor holds
+        `api.tokens.administer` can pause or delete another's agent, but not revoke one token
 - [ ] System-wide audit log with attribution and undo
 - [ ] Preview environments: branch, diff and promote a site's state
 - [ ] Release gates: build, tests, sandbox conformance, capability and interface diff
 - [ ] Approval inbox for changes that need human sign-off
 - [ ] Model providers beyond the first, including self-hosted models
 - [ ] Model qualification suite: a fixed set of package tasks a model must pass before the pipeline uses it
-- [ ] Data policy for agents: which site data may be sent to a model, and to which provider
+- [ ] Data policy for agents: which site data may be sent to a model, and to which provider.
+      **First slice written, awaiting independent verification**: `[ai.data]`, held at the one way
+      to a model (`corlith_ai::gateway`). Left out:
+  - [ ] A policy per provider, once a site can have more than one
+  - [ ] Recognising data that a caller labels wrongly or a person types into instructions
+  - [ ] An audit record of each refusal (today a log line)
 - [ ] Per-package objectives, backlog and feedback signals
 
 ## Phase 4 — Packages and ecosystem
@@ -289,10 +312,13 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Phase 5 — Distribution and community
 
-- [ ] Prebuilt binaries and signed releases
+- [ ] Prebuilt binaries and signed releases: written (2026-12-23), never run on GitHub and no
+      release made ([releasing](RELEASING.md), [installing](guide/installing.md))
 - [ ] Browser first-run installer; upgrade tooling (backups: written, awaiting independent
       verification; see `backup` and `restore` in Phase 3)
-- [ ] Importers from other content management systems
+- [ ] Importers from other content management systems: the framework and the first importer, for a
+      WordPress export file, are **written (2026-12-23), awaiting independent verification**
+      (`crates/corlith-import`, guide `docs/guide/moving-a-site.md`); others are not begun
 - [ ] Reference site: marketing, documentation, blog — built with the framework. First version
       written (2026-12-20) in its own repository against release `fbe8b57`: pages, a blog with a
       feed, a term set, menus, pieces in zones, search, a sitemap and its own signed theme
@@ -481,6 +507,13 @@ only when it is fixed and covered by a test.
 - [ ] Text formats: a format deleted by a configuration import leaves its text shown escaped as plain text (it is kept as stored when the item is saved; changing it needs another format); an import that deletes a format still in use is not warned about in its dry run
 - [ ] No downgrade tooling: `corlith migrate` only moves forward, and nothing takes a backup before an upgrade's migrations run by itself. The way back is `corlith restore --replace` of a backup made before the upgrade, with the release that made it (written, awaiting independent verification); no test upgrades and goes back between two releases
 - [ ] Backups (`corlith-backup`; written, awaiting independent verification), not done: backups on a schedule with old ones deleted; writing to a bucket or to standard output; only what changed since the last one; deleting the files only a replaced site had (a storage cannot list its objects); a package saying which of its values and settings are free of personal data, so that a sanitised copy could keep them
+- [ ] Targets and `corlith sync` (`crates/corlith-cli/src/{targets,remote,sync}.rs`; written, awaiting independent verification), open beside them:
+  - [ ] Never tried against a real `ssh`, `docker` or `podman`, only against a stand-in that takes their arguments; nor against a server whose login shell is not one like `sh` (`fish`, `csh`, Windows), which the guide rules out
+  - [ ] Two names for one server are not noticed, so a site could be replaced with its own copy without personal data (backed up first). A mark of its own that each site keeps would show it
+  - [ ] What the site there runs with in its service manager's environment is not seen by a command over `ssh`; a site set up that way answers with the defaults (another database) and `targets --check` shows only its address
+  - [ ] A running server is noticed by its `http.bind` alone: workers in a process of their own (`jobs work`) are not
+  - [ ] The backups `sync` makes of a destination are never deleted, and nothing says how much room they take
+  - [ ] The scripts for completion are run in a test for bash only (PowerShell was tried by hand, zsh and fish were not); behind a target fish and PowerShell do not complete the command; elvish does not complete the names of targets
 - [ ] The "community-submitted text is data, never instructions" rule is enforced only in the plugin assistant's prompt (`corlith-ai`), not system-wide (other agent entry points have no such guard), and there is no human-review gate for agent changes to security-critical kernel code
 - [ ] Fixed limits with no setting: the plugin probation window (600 s, `corlith_plugin::Limits::probation`) and the login throttle limits (per identifier, per client IP and their window, the auth crate's throttle config) are fixed defaults in code that no site setting reaches; they should be validated settings
 - [ ] `docs/guide` was written from the code; none of its commands has been exercised by a test (run each documented command in CI, or generate the command reference from the CLI definition)
@@ -968,6 +1001,8 @@ only when it is fixed and covered by a test.
 - [ ] Seventieth review 2026-12-23 (`docs/security/reviews/2026-12-23-seventieth-review.md`), the fixes of the sixty-eighth and sixty-ninth: no finding above Low; read from the code, nothing run. Backup goes with conditions, the rest goes. BK1 to BK3 are fixed and tested, awaiting independent verification; the sign-in stamp of BK5 was no defect (accounts know no other clock than the system's). Left of the rest:
   - [ ] BK4 (rest): what counts as installed by a deploy is every document that is there after a module's installation and was not before, so one that somebody else stores in that moment outlives the import too; and what a deploy that failed installed stays with its record until some deploy ends well. The import's audit record and the deploy's warning name each document kept. Modules would have to say themselves what they store
   - [ ] BI13 (rest): a deploy notices that somebody turned its maintenance off only while it is off. Turned off and on again before the end, visitors saw the site half changed and nothing says so. A count of changes beside the state of maintenance would show it
+- [ ] Seventy-first review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-first-review.md`), the fixes of the seventieth, the faster compile, named targets and `sync`, the importers, the release workflow: no finding above Low; read from the code, nothing run. Closes BK1 to BK5. Open: BL5 to BL9 (`sync`: the size a source states, output kept without bound, the stop at the start of a restore, what going back holds, tests), BL11 to BL17 (importers: two runs at once, a file of a person taken for the import's own, a deleted file fetched again, a rollback that ends partly done, a menu link added meanwhile, the memory bound of the survey, tests), BL18 to BL20 (releases: "latest", the order of publishing, one check of the guide), BL1 to BL4, BL10, BL21 and BL22 (Info, and an optimised build)
+- [ ] Seventy-second review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-second-review.md`), agents as principals and the data policy: go with conditions; read from the code, nothing run. Open: BM1 (Medium: the clients of the model providers follow redirects, so a prompt and the key can go to a host the policy never judged), BM2 (Low: what a plugin sends out itself is not under the policy, and the guide says everything is), BM3 (Low: an address given up and a schedule cancelled by an agent are recorded as its owner's alone), BM4 (Low: the account tools show an agent its owner's address), BM5 (Low: the pause tools ask for a step-up that the design says is not needed), BM6 (Low: an agent with `agents.administer` in its scope reads about every agent), BM7 (Low: a sanitised copy keeps the names of agents), BM8 to BM15 (Info)
 - [ ] Dates written ahead of the calendar: the files of the twelfth to fortieth reviews are named up to five days late (the file names of later ones are corrected), and so are some dates in the text of ARCHITECTURE, this file and the reviews. Correct them from the history, with every reference, once no other branch that names those files is open
 - [ ] Public pages shared by a cache (owner to decide; not built): a public page now sets no cookie for a visitor without a session, so nothing in its headers ties it to one any more, but its policy is unchanged (`private` or `no-store`, `Vary: Cookie`). Before it could be `public` for visitors without a session cookie: the anonymous envelope (shared props, menus, theme pieces) must be shown to depend on the URL and language alone, `Vary: Cookie` must keep the signed-in and flash-carrying answers apart in caches that honour it (many do not), and an unpublished item must not outlive its page in a cache the site cannot purge
 - [ ] After signing out, a browser keeps a session with nobody in it (it carries the request to clear the history, and a token) until two hours without a page view. It has a new id (forty-sixth review AM3: fix written, awaiting independent verification). Open, the owner to decide: whether signing out ends with no cookies at all, by ending that session once the next page has cleared the history (which needs a way to tell it from the session of an open form)
@@ -1016,3 +1051,17 @@ only when it is fixed and covered by a test.
   - [ ] The link check reads published content, not menus, and does not check links within the site; redirects are not followed, by it or by an import
 - [ ] A link written with the site's own absolute address is still `nofollow`: the sanitiser does not know the site's address
 - [ ] Publication dates are not carried by content files: an item has none of its own
+- [ ] Importers: what the first one leaves out
+  - [ ] Custom fields of entries are counted, not brought: the mapping file cannot name them yet
+  - [ ] Redirects are kept for entries only, not for the pages of terms, authors, dates and files, nor for addresses with a query
+  - [ ] An import has no page in the admin, and `import run` cannot run as a job
+  - [ ] Items come in the site's own language; translations in an export are not joined
+  - [ ] Links of a menu that were brought once are not updated by a later run
+  - [ ] The fuzz target `wordpress_export` compiles but has not been run (libFuzzer needs Linux or macOS; the nightly workflow runs it)
+- [ ] Releases: `release.yml` has never run; the first run (by hand, then a pre-release tag) has to show that all five builds, the image join, the attestations and the signatures work (docs/RELEASING.md)
+- [ ] Releases: the macOS programs are not notarised and the Windows one is not code-signed; needs paid accounts in the owner's name
+- [ ] Releases: builds are not reproducible (paths in the program, the image's system packages), and the image has no bill of materials of its own
+- [ ] Releases: the render service (`Dockerfile` target `ssr`) is not published, neither as an image nor in the archives
+- [ ] The downloaded program finds the administration's files only by `assets.build_dir` (default: under the working directory); look beside the program too, so that a site folder needs no setting
+- [ ] `corlith user create` has no prompt that hides the password, and there is no packaged service for Windows or macOS
+- [ ] The server does not make the folder of its SQLite database (`sqlite://storage/corlith.db` fails in an empty directory with "unable to open database file"); the release archives and the installing guide make it

@@ -27,6 +27,8 @@
 //!   the gate with the owner's authority: the web API offers no operation that changes
 //!   authority (the one gate entry it calls, [`revoke`] of the request's own token, only
 //!   reduces it), and a token's principal never carries the administrator flag.
+//! * **An agent's token** ([`super::agents`]) is one of these, of its owner's account, that names
+//!   the agent (`agent_id`) and always has a scope; every rule above holds for it.
 
 use chrono::{DateTime, Utc};
 use corlith_api::shape::TokenRecord;
@@ -165,6 +167,26 @@ pub const SCHEMA: &[Migration] = &[
             )),
         ],
     ),
+    // Agents, their budgets' counters, and the agent a token was made for (null: the account's
+    // own). No foreign key: an agent's row is never removed.
+    Migration::new(
+        crate::api::API_MODULE,
+        "0003_agents",
+        &[
+            Step::CreateTable(super::agents::AGENTS),
+            Step::CreateIndex(super::agents::OWNER_INDEX),
+            Step::CreateTable(super::agents::USE),
+            Step::AddColumn {
+                table: TOKENS_TABLE,
+                column: Column::new("agent_id", Type::Uuid).nullable(),
+            },
+            Step::CreateIndex(Index::new(
+                "api_tokens_agent_idx",
+                TOKENS_TABLE,
+                &["agent_id"],
+            )),
+        ],
+    ),
 ];
 
 /// Key/value namespace and key of the site's token digest key.
@@ -228,6 +250,8 @@ pub struct Authenticated {
     /// The owner's credential epoch when the token was made.
     pub credential_epoch: i64,
     pub expires_at: DateTime<Utc>,
+    /// The agent it was made for, when it is an agent's.
+    pub agent: Option<Uuid>,
 }
 
 type Row = (
@@ -239,10 +263,11 @@ type Row = (
     Timestamp,
     Timestamp,
     Option<Timestamp>,
+    Option<Uuid>,
 );
 
 /// What [`authenticate`] reads of a token: id, digest, owner, name, scopes, credential
-/// epoch, expiry, revocation.
+/// epoch, expiry, revocation, agent.
 type Stored = (
     Uuid,
     String,
@@ -252,9 +277,10 @@ type Stored = (
     i64,
     Timestamp,
     Option<Timestamp>,
+    Option<Uuid>,
 );
 
-const ROW: [&str; 8] = [
+const ROW: [&str; 9] = [
     "id",
     "prefix",
     "user_id",
@@ -263,6 +289,7 @@ const ROW: [&str; 8] = [
     "created_at",
     "expires_at",
     "revoked_at",
+    "agent_id",
 ];
 
 fn split_scopes(scopes: Option<String>) -> Option<Vec<String>> {
@@ -270,7 +297,7 @@ fn split_scopes(scopes: Option<String>) -> Option<Vec<String>> {
 }
 
 fn record(row: Row, owner: Option<String>, last_used_at: Option<DateTime<Utc>>) -> TokenRecord {
-    let (id, prefix, owner_id, name, scopes, created_at, expires_at, revoked_at) = row;
+    let (id, prefix, owner_id, name, scopes, created_at, expires_at, revoked_at, agent) = row;
     TokenRecord {
         id,
         prefix: token::display_prefix(&prefix),
@@ -282,6 +309,7 @@ fn record(row: Row, owner: Option<String>, last_used_at: Option<DateTime<Utc>>) 
         expires_at: expires_at.as_datetime(),
         last_used_at,
         revoked_at: revoked_at.map(|at| at.as_datetime()),
+        agent,
     }
 }
 
@@ -289,6 +317,44 @@ fn record(row: Row, owner: Option<String>, last_used_at: Option<DateTime<Utc>>) 
 pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Created> {
     // A session alone mints no lasting credential (F10; sixteenth review G4).
     super::require_step_up(actor)?;
+    make(ctx, actor, Holder::Account, new).await
+}
+
+/// Whom a token is made for.
+#[derive(Debug, Clone, Copy)]
+enum Holder {
+    /// The account itself.
+    Account,
+    /// An agent: the token is its owner's, and names it.
+    Agent(Uuid),
+}
+
+/// Make a token for agent `id` ([`super::agents::create_token`]): the same token, by the same
+/// steps, of its owner's account. Who may is the agent's rule and not `api.tokens.own`.
+pub(super) async fn create_for_agent(
+    ctx: &AppContext,
+    actor: &Actor,
+    id: Uuid,
+    new: super::agents::NewAgentToken,
+) -> Result<Created> {
+    super::require_step_up(actor)?;
+    let new = NewToken {
+        // Read under the lock.
+        owner: Uuid::nil(),
+        name: new.name,
+        scopes: Some(new.scopes),
+        expires_in_days: new.expires_in_days,
+    };
+    make(ctx, actor, Holder::Agent(id), new).await
+}
+
+async fn make(
+    ctx: &AppContext,
+    actor: &Actor,
+    holder: Holder,
+    mut new: NewToken,
+) -> Result<Created> {
+    super::agents::refuse_agent(actor)?;
     let name = token::check_name(&new.name)?;
     let now = Utc::now();
     let expires_at = token::expiry(now, new.expires_in_days)?;
@@ -299,11 +365,21 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
     let lock = ctx.governance.lock().await?;
     let plan = Plan::current(&lock).await?;
     let authority = authority(&lock, &plan, actor).await?;
+    let agent = match holder {
+        Holder::Account => None,
+        Holder::Agent(id) => {
+            let (agent, owner) = super::agents::token_holder(&lock, actor, id).await?;
+            new.owner = owner;
+            Some((id, agent))
+        }
+    };
     // A narrowed actor minting for its own account holds `api.tokens.own` within its ceiling
     // (its authority is narrowed), and what it mints is held to that ceiling below.
     let for_self = actor.user_id() == Some(new.owner);
     match (&authority, for_self) {
         (Authority::Nothing, _) => return Err(Error::access_denied(said(no_authority()))),
+        // `token_holder` decided.
+        _ if agent.is_some() => {}
         (Authority::Full, _) => {}
         (Authority::Limited(held), true) if held.contains(API_TOKENS_OWN) => {}
         (Authority::Limited(_), true) => {
@@ -423,6 +499,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
                 "created_at",
                 "expires_at",
                 "parent_id",
+                "agent_id",
             ])
             .values([
                 id.into(),
@@ -436,6 +513,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
                 created_at.into(),
                 expires.into(),
                 parent.map(|(parent, _)| parent).into(),
+                agent.as_ref().map(|(id, _)| *id).into(),
             ])
             .map_err(Error::internal)?
             .to_owned(),
@@ -463,6 +541,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
             "scopes": scopes,
             "expires_at": expires_at,
             "parent": parent.map(|(parent, _)| parent),
+            "agent": agent.as_ref().map(|(id, name)| json!({ "id": id, "name": name })),
         }),
     )
     .await?;
@@ -479,6 +558,7 @@ pub async fn create(ctx: &AppContext, actor: &Actor, new: NewToken) -> Result<Cr
             expires_at: expires.as_datetime(),
             last_used_at: None,
             revoked_at: None,
+            agent: agent.map(|(id, _)| id),
         },
         token: text,
     })
@@ -638,13 +718,15 @@ pub async fn authenticate(
                     "credential_epoch",
                     "expires_at",
                     "revoked_at",
+                    "agent_id",
                 ])
                 .from(TOKENS_TABLE)
                 .and_where(Expr::col("prefix").eq(presented.prefix.as_str()))
                 .to_owned(),
         )
         .await?;
-    let Some((id, digest, owner, name, scopes, credential_epoch, expires_at, revoked_at)) = row
+    let Some((id, digest, owner, name, scopes, credential_epoch, expires_at, revoked_at, agent)) =
+        row
     else {
         return Ok(None);
     };
@@ -659,13 +741,36 @@ pub async fn authenticate(
         scopes: split_scopes(scopes),
         credential_epoch,
         expires_at: expires_at.as_datetime(),
+        agent,
     }))
 }
 
-/// Tokens, newest first: `owner`'s, or every account's (`None`); one page and the total.
+/// Tokens, newest first: `owner`'s, or every account's (`None`); one page and the total. An
+/// account's list has the tokens of its agents too, each naming its agent.
 pub async fn list(
     ctx: &AppContext,
     owner: Option<Uuid>,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<TokenRecord>, u64)> {
+    let whose = owner.map(|owner| Expr::col("user_id").eq(owner));
+    list_where(ctx, whose, offset, limit).await
+}
+
+/// Agent `agent`'s tokens, newest first; one page and the total.
+pub async fn list_of_agent(
+    ctx: &AppContext,
+    agent: Uuid,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<TokenRecord>, u64)> {
+    let whose = Expr::col("agent_id").eq(agent);
+    list_where(ctx, Some(whose), offset, limit).await
+}
+
+async fn list_where(
+    ctx: &AppContext,
+    whose: Option<Expr>,
     offset: u64,
     limit: u64,
 ) -> Result<(Vec<TokenRecord>, u64)> {
@@ -673,9 +778,9 @@ pub async fn list(
     select.columns(ROW).from(TOKENS_TABLE);
     let mut count = Query::select();
     count.expr(Func::count(Expr::col("id"))).from(TOKENS_TABLE);
-    if let Some(owner) = owner {
-        select.and_where(Expr::col("user_id").eq(owner));
-        count.and_where(Expr::col("user_id").eq(owner));
+    if let Some(whose) = whose {
+        select.and_where(whose.clone());
+        count.and_where(whose);
     }
     let rows: Vec<Row> = ctx
         .db

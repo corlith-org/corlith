@@ -1,0 +1,329 @@
+# A release (docs/RELEASING.md): pushing a tag `vX.Y.Z` builds the archives of five systems and
+# the images, and publishes them once the owner approves the `release` environment. Started by
+# hand (Actions, Release, "Run workflow") it builds the same and publishes nothing.
+#
+# `cargo test -p xtask` holds this file to its rules: actions pinned to commits, rights per job,
+# no trigger a pull request can use, no cache another run wrote, and only `publish` may write.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+  # The compiler of the release, the line of the Dockerfile's image.
+  RUST_TOOLCHAIN: "1.98.1"
+
+jobs:
+  # May this be released? A tag is refused unless the version, the changelog and the branch
+  # agree; the release keys and the dependency audit are asked for by hand too.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      latest: ${{ steps.tag.outputs.latest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Remove setup-node's problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny
+      # Fails where the lock file would have to change.
+      - run: bash .github/fenced.sh cargo fetch --locked
+      - run: bash .github/fenced.sh cargo build --package xtask
+      - run: cargo xtask release-keys
+      - run: cargo xtask audit
+      - name: The tag, the version, the changelog and the branch agree
+        id: tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo xtask release-check "$GITHUB_REF_NAME" --notes "$RUNNER_TEMP/notes.md"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "The tagged commit is not on main."; exit 1; }
+          # The highest version that is no pre-release (there may be none yet).
+          newest="$(git tag --list 'v[0-9]*' | { grep -v -e - || true; } | sort -V | tail -n 1)"
+          if [ "$newest" = "$GITHUB_REF_NAME" ]; then latest=true; else latest=false; fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+
+  # One archive per system, each built on that kind of machine by `cargo xtask dist`. Linux is
+  # built in AlmaLinux 9, so that the program asks for no newer C library than glibc 2.34.
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux-x86_64
+            runner: ubuntu-24.04
+            container: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+          - system: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+          - system: macos-arm64
+            runner: macos-15
+            container: ""
+          - system: macos-x86_64
+            runner: macos-15-intel
+            container: ""
+          - system: windows-x86_64
+            runner: windows-2025
+            container: ""
+    name: build (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Compiler and tools of the container
+        if: matrix.container != ''
+        run: dnf install -y gcc gcc-c++ make git tar gzip xz findutils diffutils openssl
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Remove setup-node's problem matchers
+        shell: bash
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+      - run: bash .github/fenced.sh cargo fetch --locked
+        shell: bash
+      - run: bash .github/fenced.sh cargo build --package xtask
+        shell: bash
+      - run: cargo xtask dist
+      - name: The unpacked program starts and answers in an empty folder
+        shell: bash
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: bash .github/try-release.sh target/dist "$SYSTEM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.system }}
+          path: target/dist/corlith-*
+          if-no-files-found: error
+
+  # The image of the Dockerfile for each processor, saved as a file: it is pushed by `publish`.
+  image:
+    needs: [check, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            system: linux-x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            system: linux-arm64
+            runner: ubuntu-24.04-arm
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.system }}
+          path: ${{ runner.temp }}/dist
+      - name: Build, try and save the image
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          set -euo pipefail
+          # The licences of the same program, for the image to carry.
+          notices="$RUNNER_TEMP/notices"
+          mkdir -p "$notices"
+          tar -xzf "$RUNNER_TEMP"/dist/corlith-*-"$SYSTEM".tar.gz -C "$notices" \
+            --strip-components=1 --wildcards '*/LICENSE' '*/NOTICE' '*/THIRD-PARTY-LICENSES.txt'
+          docker build --pull --build-arg CORLITH_RELEASE=1 --build-context "notices=$notices" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" \
+            --tag corlith:release .
+          docker run --rm corlith:release --version
+          docker tag corlith:release "corlith:$ARCH"
+          docker save "corlith:$ARCH" | gzip > "$RUNNER_TEMP/image-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  # The only job that may write, and it waits for the owner (the environment `release`). It
+  # checks out and compiles nothing: it sums, attests, signs and uploads what was built.
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [check, build, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write # the release
+      packages: write # the image
+      id-token: write # the short-lived identity that signs
+      attestations: write # the build provenance and bills of materials
+    steps:
+      # GitHub makes an environment that is missing by itself, without rules, and would then ask
+      # nobody. The owner sets this variable in it together with the rules (docs/RELEASING.md).
+      - name: The environment was set up by the owner
+        if: vars.RELEASE_ENVIRONMENT != 'protected'
+        run: |
+          echo "::error::The environment 'release' is not set up: see docs/RELEASING.md."
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: images
+          merge-multiple: true
+      - name: Five archives, five bills of materials, and their sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cd release
+          expected=()
+          for system in linux-x86_64 linux-arm64 macos-arm64 macos-x86_64; do
+            expected+=("corlith-$version-$system.tar.gz" "corlith-$version-$system.cdx.json")
+          done
+          expected+=("corlith-$version-windows-x86_64.zip" "corlith-$version-windows-x86_64.cdx.json")
+          diff <(printf '%s\n' "${expected[@]}" | sort) <(ls | sort)
+          sha256sum "${expected[@]}" > SHA256SUMS
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - name: Sign the sums
+        run: cosign sign-blob --yes --bundle release/SHA256SUMS.sigstore.json release/SHA256SUMS
+      - name: Build provenance of every file
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+      - name: Version of this release
+        id: version
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Bill of materials, Linux x86-64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/corlith-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
+          sbom-path: release/corlith-${{ steps.version.outputs.version }}-linux-x86_64.cdx.json
+      - name: Bill of materials, Linux arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/corlith-${{ steps.version.outputs.version }}-linux-arm64.tar.gz
+          sbom-path: release/corlith-${{ steps.version.outputs.version }}-linux-arm64.cdx.json
+      - name: Bill of materials, macOS arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/corlith-${{ steps.version.outputs.version }}-macos-arm64.tar.gz
+          sbom-path: release/corlith-${{ steps.version.outputs.version }}-macos-arm64.cdx.json
+      - name: Bill of materials, macOS x86-64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/corlith-${{ steps.version.outputs.version }}-macos-x86_64.tar.gz
+          sbom-path: release/corlith-${{ steps.version.outputs.version }}-macos-x86_64.cdx.json
+      - name: Bill of materials, Windows x86-64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/corlith-${{ steps.version.outputs.version }}-windows-x86_64.zip
+          sbom-path: release/corlith-${{ steps.version.outputs.version }}-windows-x86_64.cdx.json
+      - name: Push the images and join them
+        id: image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LATEST: ${{ needs.check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            gunzip -c "images/image-$arch.tar.gz" | docker load
+            docker tag "corlith:$arch" "$image:$VERSION-$arch"
+            docker push "$image:$VERSION-$arch"
+          done
+          tags=(--tag "$image:$VERSION")
+          if [ "$LATEST" = true ]; then tags+=(--tag "$image:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$image:$VERSION-amd64" "$image:$VERSION-arm64"
+          digest="$(docker buildx imagetools inspect "$image:$VERSION" --format '{{.Manifest.Digest}}')"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign the image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.image.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
+      - name: Build provenance of the image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      # A draft first: a release that may not be changed once published then has all its files.
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LATEST: ${{ needs.check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          kind=("--latest=$LATEST")
+          case "$VERSION" in *-*) kind=(--prerelease --latest=false) ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Corlith $VERSION" --notes-file notes/notes.md "${kind[@]}" release/*
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

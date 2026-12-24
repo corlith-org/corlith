@@ -20,6 +20,9 @@ pub enum Error {
     Validation(#[from] ValidationErrors),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// A budget is used up: refused now, allowed again in `retry_after` seconds.
+    #[error("{message}")]
+    RateLimited { message: String, retry_after: u64 },
     #[error("invalid configuration: {0}")]
     Config(String),
     #[error("plugin error: {0}")]
@@ -41,6 +44,14 @@ impl Error {
 
     pub fn conflict(why: impl Into<String>) -> Self {
         Self::Conflict(why.into())
+    }
+
+    /// Refused for now: `message`, and allowed again in `retry_after` seconds.
+    pub fn rate_limited(message: impl Into<String>, retry_after: u64) -> Self {
+        Self::RateLimited {
+            message: message.into(),
+            retry_after,
+        }
     }
 
     pub fn config(why: impl Into<String>) -> Self {
@@ -74,6 +85,7 @@ impl Error {
             Self::AccessDenied(_) => "access_denied",
             Self::Validation(_) => "validation",
             Self::Conflict(_) => "conflict",
+            Self::RateLimited { .. } => "rate_limited",
             Self::Config(_) => "config",
             Self::Plugin(_) => "plugin",
             Self::Storage(_) => "storage",
@@ -89,6 +101,7 @@ impl Error {
             Self::AccessDenied(_) => 403,
             Self::Validation(_) => 422,
             Self::Conflict(_) => 409,
+            Self::RateLimited { .. } => 429,
             Self::Config(_) | Self::Plugin(_) | Self::Storage(_) | Self::Internal(_) => 500,
         }
     }
@@ -120,6 +133,7 @@ mod tests {
             (Error::Unauthenticated, "unauthenticated", 401),
             (Error::access_denied("nope"), "access_denied", 403),
             (Error::invalid("title", "required"), "validation", 422),
+            (Error::rate_limited("later", 5), "rate_limited", 429),
             (Error::conflict("dup"), "conflict", 409),
             (Error::config("bad"), "config", 500),
             (Error::plugin("trap"), "plugin", 500),

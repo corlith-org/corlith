@@ -649,6 +649,16 @@ struct Inner {
     stages: OnceLock<crate::stages::StageService>,
 }
 
+/// How a new item is made ([`EntityAccess::create_made`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Made<'a> {
+    /// The log of its first revision, which says a date or an owner given to it.
+    pub log: &'a str,
+    /// When it was made, if not now.
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub owner: Option<Uuid>,
+}
+
 impl EntityAccess {
     pub fn new(
         hooks: Arc<HookBus>,
@@ -1638,12 +1648,17 @@ impl EntityAccess {
         request: Option<&crate::stages::items::MoveRequest>,
         log: &str,
     ) -> Result<Entity> {
-        self.create_made(principal, entity_type, subtype, edit, request, (log, None))
+        let made = Made {
+            log,
+            created_at: None,
+            owner: principal.user_id(),
+        };
+        self.create_made(principal, entity_type, subtype, edit, request, made)
             .await
     }
 
-    /// [`create_logged`](Self::create_logged) for an item made at `created_at` (an import's;
-    /// the caller has checked that `principal` may set dates, and says so in the log).
+    /// [`create_logged`](Self::create_logged) for an item with a date and an owner of its own (an
+    /// import's; the caller has checked that `principal` may give them, and says so in the log).
     pub(crate) async fn create_made(
         &self,
         principal: &Principal,
@@ -1651,8 +1666,13 @@ impl EntityAccess {
         subtype: Identifier,
         edit: EntityEdit,
         request: Option<&crate::stages::items::MoveRequest>,
-        (log, created_at): (&str, Option<chrono::DateTime<chrono::Utc>>),
+        made: Made<'_>,
     ) -> Result<Entity> {
+        let Made {
+            log,
+            created_at,
+            owner,
+        } = made;
         self.authorize(
             principal,
             Operation::Create,
@@ -1679,7 +1699,7 @@ impl EntityAccess {
         let data = EntityData {
             title: edit.title,
             status: edit.published,
-            owner_id: principal.user_id(),
+            owner_id: owner,
             language,
             fields,
         };

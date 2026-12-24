@@ -88,7 +88,12 @@ pub fn schemas() -> Map<String, Value> {
                 json!({
                     "id": uuid(),
                     "username": string(),
-                    "email": string(),
+                    // Null for an agent, which is not told its owner's address.
+                    "email": nullable(string()),
+                    "agent": nullable(object(
+                        json!({ "id": uuid(), "name": string() }),
+                        &["id", "name"],
+                    )),
                     "roles": { "type": "array", "items": string() },
                     "permissions": { "type": "array", "items": string() },
                     "credential": object(
@@ -104,6 +109,7 @@ pub fn schemas() -> Map<String, Value> {
                     "id",
                     "username",
                     "email",
+                    "agent",
                     "roles",
                     "permissions",
                     "credential",
@@ -127,6 +133,7 @@ pub fn schemas() -> Map<String, Value> {
                     "expires_at": time(),
                     "last_used_at": nullable(time()),
                     "revoked_at": nullable(time()),
+                    "agent": nullable(uuid()),
                     "state": { "type": "string", "enum": ["active", "expired", "revoked"] },
                 }),
                 &[
@@ -139,6 +146,7 @@ pub fn schemas() -> Map<String, Value> {
                     "expires_at",
                     "last_used_at",
                     "revoked_at",
+                    "agent",
                     "state",
                 ],
             ),

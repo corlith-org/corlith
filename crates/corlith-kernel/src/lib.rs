@@ -50,6 +50,8 @@
 //!   and a signed-in account's own authenticator changes.
 //! * [`events`]: operational events (warnings, errors, failed jobs and mail, plugin faults,
 //!   throttled sign-ins) in a bounded store, redacted, for the admin's events page.
+//! * [`imports`]: what imports did (`corlith-import`): their runs, the record of every foreign
+//!   id and what it became, written with each save, and their messages.
 //! * [`search`]: site search (`corlith-search`): the index kept by background jobs, every
 //!   result through the item's own view decision and checked on text the searcher may see.
 //! * [`language`]: the site's languages, the language of each request (URL prefix, host,
@@ -82,6 +84,7 @@ pub mod governance;
 pub mod harden;
 pub mod home;
 pub mod host;
+pub mod imports;
 pub mod items;
 pub mod jobs;
 pub mod keys;

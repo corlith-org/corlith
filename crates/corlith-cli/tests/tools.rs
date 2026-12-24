@@ -74,6 +74,14 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
     ("backup show", ARCHIVE_FILE),
     ("backup sanitise", WHOLE_SITE),
     ("restore", WHOLE_SITE),
+    ("sync", WHOLE_SITE),
+    ("transfer about", WHOLE_SITE),
+    ("transfer send", WHOLE_SITE),
+    ("transfer receive", WHOLE_SITE),
+    ("targets", "reads a file of this machine; no site"),
+    ("scaffold theme", SCAFFOLD),
+    ("scaffold content-type", SCAFFOLD),
+    ("scaffold plugin", SCAFFOLD),
     ("user two-step-reset", "not yet a tool (Phase 3)"),
     ("user two-step-enrolment-code", "not yet a tool (Phase 3)"),
     (
@@ -204,6 +212,7 @@ const API_NOT_TOOLS: &[(&str, &str)] = &[
 const PERSONAL_DATA: &str = "gathers or irreversibly erases everything kept about one person; \
                              a person decides that, never an assistant";
 /// Why no front but the command line makes, copies or puts back a backup.
+const SCAFFOLD: &str = "writes files on this machine; no site";
 const WHOLE_SITE: &str = "carries everything in the site, password hashes and private files among \
                           it, past every permission; only who runs the server may, with files on \
                           the server's own disk";
@@ -238,6 +247,8 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("DELETE /admin/account/card", OWN_ACCOUNT),
     ("DELETE /admin/account/security/two-step", OWN_ACCOUNT),
     ("DELETE /admin/account/tokens/{id}", OWN_ACCOUNT),
+    ("DELETE /admin/agents/{id}", ADMIN_FORMS),
+    ("DELETE /admin/agents/{id}/tokens/{token}", ADMIN_FORMS),
     ("DELETE /admin/content/{type}/{id}", ADMIN_FORMS),
     ("DELETE /admin/listings/{name}", ADMIN_FORMS),
     ("DELETE /admin/media/{id}", ADMIN_FORMS),
@@ -267,6 +278,13 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/account/security/two-step/confirm", OWN_ACCOUNT),
     ("POST /admin/account/step-up", OWN_ACCOUNT),
     ("POST /admin/account/tokens", OWN_ACCOUNT),
+    ("POST /admin/agents", ADMIN_FORMS),
+    ("POST /admin/agents/pause-all", ADMIN_FORMS),
+    ("POST /admin/agents/resume-all", ADMIN_FORMS),
+    ("POST /admin/agents/{id}/pause", ADMIN_FORMS),
+    ("POST /admin/agents/{id}/resume", ADMIN_FORMS),
+    ("POST /admin/agents/{id}/tokens", ADMIN_FORMS),
+    ("PUT /admin/agents/{id}", ADMIN_FORMS),
     ("POST /admin/assistant", PREVIEWS),
     ("POST /admin/assistant/stream", PREVIEWS),
     (
@@ -1064,7 +1082,11 @@ fn refusal(result: &Value) -> Value {
 }
 
 /// Every tool whose input is empty and that changes nothing.
-const READS: [&str; 13] = [
+const READS: [&str; 17] = [
+    "agent.list",
+    "agent.policy",
+    "import.status",
+    "import.messages",
     "maintenance.status",
     "site.doctor",
     "deploy.status",
@@ -1078,6 +1100,17 @@ const READS: [&str; 13] = [
     "jobs.list",
     "site.status",
     "routes.list",
+];
+
+/// The changes of an agent that no token makes, not even one a person approved: they widen what
+/// acts for an account, so they take that account itself or full authority, and a token has
+/// neither (ARCHITECTURE "Agents as principals").
+const FOR_NO_TOKEN: [&str; 5] = [
+    "agent.create",
+    "agent.set_budgets",
+    "agent.create_token",
+    "agent.resume",
+    "agent.resume_all",
 ];
 
 /// The `expect` of `content.prune`'s sample: replaced by the digest its dry run prints where the
@@ -1095,6 +1128,10 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
     );
     vec![
         ("cache.clear", json!({})),
+        ("import.run", import_input("sample", "post")),
+        ("import.status", json!({ "run": content.import })),
+        ("import.messages", json!({ "run": content.import })),
+        ("import.rollback", json!({ "run": content.import })),
         (
             "user.create",
             json!({ "username": "newcomer", "email": "newcomer@example.com", "password": PASSWORD, "roles": ["editor"] }),
@@ -1222,6 +1259,30 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         ("user.sign_in_link", json!({ "username": "leaver" })),
         ("user.delete", json!({ "username": "leaver" })),
         ("role.delete", json!({ "role": "leftover" })),
+        ("agent.list", json!({})),
+        ("agent.policy", json!({})),
+        ("agent.show", json!({ "agent": "helper" })),
+        (
+            "agent.create",
+            json!({ "agent": "second", "owner": "editor", "changes_per_day": 5 }),
+        ),
+        (
+            "agent.set_budgets",
+            json!({ "agent": "helper", "calls_per_minute": 5 }),
+        ),
+        (
+            "agent.create_token",
+            json!({ "agent": "helper", "name": "worker", "scopes": ["admin.access"] }),
+        ),
+        (
+            "agent.revoke_token",
+            json!({ "agent": "helper", "prefix": content.agent_token }),
+        ),
+        ("agent.pause", json!({ "agent": "helper" })),
+        ("agent.resume", json!({ "agent": "helper" })),
+        ("agent.pause_all", json!({})),
+        ("agent.resume_all", json!({})),
+        ("agent.delete", json!({ "agent": "helper" })),
         ("state.list", json!({ "namespace": "link_check" })),
         (
             "state.get",
@@ -1285,8 +1346,10 @@ fn file_uses_step() -> String {
 /// What the content, term and menu tools' samples act on: an unpublished article with an
 /// earlier unpublished revision, another to delete, a term set `tags` with two terms, and a link
 /// `existing` in the main menu; a page keyed `home`, a term keyed `news`, and the retired key
-/// `gone` of pages.
+/// `gone` of pages; an agent `helper` of the administrator's with one token.
 struct Samples {
+    /// The public prefix of the agent's token.
+    agent_token: String,
     article: Uuid,
     first_revision: Uuid,
     doomed: Uuid,
@@ -1294,6 +1357,26 @@ struct Samples {
     doomed_term: Uuid,
     /// A record of the audit log.
     record: Uuid,
+    /// An import that ran.
+    import: String,
+}
+
+/// The input of an import of one entry of `site`, of type `entry_type`.
+fn import_input(site: &str, entry_type: &str) -> Value {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("import-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let (file, map) = (dir.join("export.xml"), dir.join("map.yaml"));
+    let text = format!(
+        r#"<?xml version="1.0"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:wp="http://wordpress.org/export/1.2/"><channel><title>Old</title><link>https://{site}.example</link><wp:wxr_version>1.2</wp:wxr_version><wp:base_site_url>https://{site}.example</wp:base_site_url><wp:base_blog_url>https://{site}.example</wp:base_blog_url><item><title>From {site}</title><content:encoded>Text</content:encoded><wp:post_id>1</wp:post_id><wp:status>draft</wp:status><wp:post_type>{entry_type}</wp:post_type></item></channel></rss>"#
+    );
+    std::fs::write(&file, text).expect("a file");
+    std::fs::write(
+        &map,
+        "types:\n  post: { type: article, fields: { body: body } }\n  page: { type: page, fields: { body: body } }\n",
+    )
+    .expect("a file");
+    json!({ "export_file": file.display().to_string(), "map": map.display().to_string() })
 }
 
 impl Samples {
@@ -1404,8 +1487,21 @@ impl Samples {
             json!({ "namespace": "link_check", "key": "after", "value": "\"x\"" }),
         )
         .await;
+        keyed(
+            "agent.create",
+            json!({ "agent": "helper", "owner": site.root.username }),
+        )
+        .await;
+        let token = keyed(
+            "agent.create_token",
+            json!({ "agent": "helper", "name": "first", "scopes": ["admin.access"] }),
+        )
+        .await;
+        let import = keyed("import.run", import_input("before", "page")).await;
         let record = site.audit("role.create").await[0].id;
         Self {
+            agent_token: token.output["prefix"].as_str().expect("prefix").to_owned(),
+            import: import.output["run"].as_str().expect("a run").to_owned(),
             record,
             article: article.id,
             first_revision: first.revision_id,
@@ -2952,7 +3048,12 @@ async fn every_tools_plan_changes_nothing(db: Db) {
             );
             if described(name).dry_run {
                 let ran = tools::run(site.ctx(), invoker, name, input.clone(), DRY).await;
-                if *who != "a token" && offered {
+                if *who == "an approved token" && FOR_NO_TOKEN.contains(name) {
+                    assert!(
+                        matches!(ran, Err(Error::AccessDenied(_))),
+                        "{who}, {name}: refused"
+                    );
+                } else if *who != "a token" && offered {
                     ran.unwrap_or_else(|error| panic!("{who}, {name}: {error}"));
                 }
                 let after = site.snapshot().await;

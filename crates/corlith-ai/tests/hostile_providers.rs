@@ -11,15 +11,15 @@ use std::time::{Duration, Instant};
 use corlith_ai::anthropic::DEFAULT_MODEL;
 use corlith_ai::limits::{MAX_REPLY_BYTES, MAX_TOOL_CALLS};
 use corlith_ai::{
-    AnthropicProvider, CompletionRequest, ContentBlock, Message, ModelProvider,
+    AnthropicProvider, CheckedRequest, CompletionRequest, ContentBlock, Message, ModelProvider,
     OpenAiCompatibleProvider, ToolDefinition,
 };
 use corlith_core::settings::{AiProvider, AiSettings, AiToolCalling};
 use serde_json::{Value, json};
 use support::{MockApi, fast_retries, generated, reply, sse};
 
-fn request() -> CompletionRequest {
-    CompletionRequest {
+fn request() -> CheckedRequest {
+    CheckedRequest::testing(CompletionRequest {
         system: "s".into(),
         messages: vec![Message::user(vec![ContentBlock::text("go")])],
         tools: vec![ToolDefinition {
@@ -28,7 +28,8 @@ fn request() -> CompletionRequest {
             input_schema: json!({"type": "object"}),
         }],
         max_tokens: 64,
-    }
+        data: vec![],
+    })
 }
 
 fn openai(api: &MockApi) -> OpenAiCompatibleProvider {

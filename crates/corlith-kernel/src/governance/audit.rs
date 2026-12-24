@@ -386,11 +386,25 @@ impl GovernanceLock {
             ActorKind::System => (None, "system".to_owned()),
             ActorKind::TokenHolder => (None, "self-service".to_owned()),
         };
+        // An agent acts with its owner's account: the record names both, the agent first.
+        let (actor_id, actor_name) = match actor.origin.agent {
+            None => (actor_id, actor_name),
+            Some(agent) => {
+                let name = super::agents::name_of(&self.db(), agent)
+                    .await?
+                    .unwrap_or_else(|| agent.to_string());
+                (
+                    Some(agent.to_string()),
+                    format!("{name} (agent of {actor_name})"),
+                )
+            }
+        };
         self.actions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(action.to_owned());
         let actor_kind = match actor.kind {
+            _ if actor.origin.agent.is_some() => "agent",
             ActorKind::User(_) => "user",
             ActorKind::Anonymous => "anonymous",
             ActorKind::Operator => "operator",

@@ -13,6 +13,7 @@ import type { ContentRevisionsProps, Revision, RevisionBy } from "../../../types
 const KINDS: Record<RevisionBy["kind"], string> = {
   operator: "admin-content-by-operator",
   account: "admin-content-by-account",
+  agent: "admin-content-by-agent",
   unattended: "admin-content-by-unattended",
   system: "admin-content-by-system",
   plugin: "admin-content-by-plugin",
@@ -26,7 +27,7 @@ function MadeBy({ by }: { by: RevisionBy | null | undefined }) {
   if (by == null) {
     return <>{t("admin-content-by-unrecorded")}</>;
   }
-  const parts = [t(KINDS[by.kind])];
+  const parts = [by.agent != null ? t("admin-content-by-agent-named", { agent: by.agent }) : t(KINDS[by.kind])];
   if (by.front != null) parts.push(t("admin-content-by-front", { front: by.front }));
   if (by.tool != null) parts.push(t("admin-content-by-tool", { tool: by.tool }));
   if (by.token != null) parts.push(t("admin-content-by-token", { token: by.token }));

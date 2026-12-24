@@ -22,7 +22,7 @@ Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md)
   asks a running server), `plugin keygen`, `plugin pack`, `plugin verify`,
   `plugin ledger-key generate` and `ai draft`/`ai qualify`/`ai build`, which do not need the
   database for their work, `doctor`, which reports pending migrations and new modules and applies or installs none (it opens
-  the application only when neither waits), and the
+  the application only when neither waits), `targets`, `sync` and `scaffold`, and the
   `backup` commands, which leave migrations alone.
 - Changes made from the command line run as the **command-line operator**, which has full
   authority. They are audited like any other change. See [agents.md](agents.md#actors-and-authority).
@@ -226,6 +226,17 @@ Only the operator can run them: a link anywhere in the directory, a file outside
 file over 1 MiB or more than 10,000 files is refused. See the
 [site-builders guide](site-builders.md#content-files) for the format.
 
+### `corlith import`
+
+| Command | Purpose |
+|---|---|
+| `import run <FILE> [--dry-run] [--map <FILE>] [--limit <N>] [--fetch-media --media-host <HOST>…]` | Import posts, pages, terms, menus and old addresses from a WordPress export file. `--dry-run` prints what would come, what has no place here and which addresses clash, and changes nothing. Running it again goes on where a run ended and makes nothing twice. Files are fetched only with `--fetch-media`, and only from the hosts named. |
+| `import status [--run <ID>] [--limit <N>]` | The imports that ran, how each stands and what it counted. |
+| `import messages [--run <ID>] [--level not_imported\|changed\|note] [--after <ID>] [--limit <N>]` | What an import said of single things. |
+| `import rollback [--run <ID>] [--dry-run] [--yes]` | Delete what an import (the newest, unless named) made and nobody changed since; what is kept is listed. Asks for confirmation unless `--yes` is given. |
+
+`run` and `rollback` are the operator's only. See [Moving a site](moving-a-site.md).
+
 ## Jobs, cache and mail
 
 ### `corlith jobs`
@@ -359,6 +370,38 @@ migrations are pending, or there is no site, they say that nothing was recorded.
 Stop the server first. The command says first which backup it is (day, release, whether it is a
 copy without personal data). Everything is checked before anything is written, and a failure says
 what state the site is in. Audited as the operator.
+
+### `corlith @NAME`, `corlith targets`
+
+| Command | Purpose |
+|---|---|
+| `corlith @<NAME> <COMMAND> …` | Run a command at the site of a target from `corlith.targets.yml`, over `ssh` or in a container. Input, output and exit status are the command's own (`ssh` exits with 255 when it cannot connect). In PowerShell: `corlith --target <NAME> <COMMAND> …`. |
+| `corlith targets [NAME]… [--check]` | List the targets. `--check` connects to each, says which site answers, and fails when one does not or when it is production and the file does not say so. |
+
+`--settings` and `--log-format` may stand before the target; the file of targets is looked for beside the
+settings file. At a production target, a command that cannot be undone or changes who may do what asks
+for the target's name; `--yes=<NAME>` gives it, `--yes` alone does not (exit status 7). The file and the
+rest: [several environments](self-hosting.md#several-environments).
+
+### `corlith sync`
+
+`corlith sync <FROM> <TO>` puts a copy of one target's site in place of another's. From production it
+has no personal data. What it replaces is backed up first.
+
+| Option | Meaning |
+|---|---|
+| `--sanitise` | Take personal data out also when `FROM` is not production. |
+| `--with-personal-data` | Copy a production site as it is. Asks for its name. |
+| `--into-production` | Let `TO` be a production site. Asks for its name. |
+| `--while-running` | Also while the destination's server runs. Restart it afterwards. |
+| `--files-to <STORAGE>`, `--any-size` | As for `corlith restore`. |
+| `--yes[=<NAME>]` | Do not ask. Alone it covers replacing a site that is not production; the other questions want the name they are about. Repeatable. |
+
+```sh
+corlith @staging status --format json
+corlith sync @production @local
+corlith sync @production @staging --yes --while-running
+```
 
 ### `corlith api token`
 
@@ -503,6 +546,23 @@ corlith ai build drafts/save_logger --out save_logger.wasm
 
 See the [translators guide](translators.md#changing-the-wording-on-one-site).
 
+## Start something new
+
+| Command | Purpose |
+|---|---|
+| `scaffold theme <NAME> [--out <DIR>] [--label <TEXT>]` | A theme in a new directory, a copy of the default one under your name. It passes `corlith theme check`. |
+| `scaffold content-type <NAME> [--out <DIR>] [--label <TEXT>]` | A content type with a summary and a text, as `subtype.content.<NAME>.yml` in a directory of configuration files (`config` unless given). |
+| `scaffold plugin <NAME> [--out <DIR>] [--label <TEXT>]` | A plugin with a page, a form and a hook, in the form `corlith ai build` builds. |
+
+`NAME` has lower case letters, digits and `_`. No site, network or language model is needed. What exists is
+never written over. Each command says what to do next.
+
+```sh
+corlith scaffold content-type event
+corlith config import config --only subtype.content.event
+corlith scaffold theme quiet && corlith theme check quiet
+```
+
 ## Sample content
 
 `content describe [--type <TYPE>]` prints the content types and term sets with their fields, the
@@ -513,7 +573,8 @@ unless you add `--allow-production`.
 ## Shell completion
 
 `corlith completion bash|zsh|fish|powershell|elvish` prints a script that completes commands and
-options. It needs no site.
+options, and in bash, zsh, fish and PowerShell the names of your targets (in PowerShell without
+`@`, after `--target` and `sync`). It needs no site.
 
 ```sh
 corlith completion bash > ~/.local/share/bash-completion/completions/corlith

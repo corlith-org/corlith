@@ -247,6 +247,7 @@ pub(crate) enum Change<'a> {
         texts: &'a std::collections::BTreeMap<String, String>,
         replace: bool,
     },
+    Agent(&'a super::agents::AgentChange),
 }
 
 /// Carry out `change` as `actor` and roll it back where it would commit
@@ -306,5 +307,6 @@ async fn carry_out(ctx: &AppContext, actor: &Actor, change: Change<'_>) -> Resul
         } => crate::language::exchange::import(ctx, actor, language, texts, replace)
             .await
             .map(drop),
+        Change::Agent(change) => super::agents::change(ctx, actor, change).await.map(drop),
     }
 }

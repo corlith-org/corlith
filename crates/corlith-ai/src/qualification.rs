@@ -25,7 +25,8 @@ use corlith_core::Result;
 
 use crate::assistant::{AssistantConfig, PluginAssistant};
 use crate::draft::{DraftCheck, MANIFEST_FILE, PluginBrief, PluginDraft, PluginSource};
-use crate::provider::{Completion, CompletionRequest, ModelProvider, StreamSink, Usage};
+use crate::gateway::{CheckedRequest, ModelGateway};
+use crate::provider::{Completion, ModelProvider, StreamSink, Usage};
 
 /// How hard a task is. Every [`Difficulty::Basic`] task must pass for a model to qualify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -435,7 +436,7 @@ impl Metered {
 
 #[async_trait]
 impl ModelProvider for Metered {
-    async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
+    async fn complete(&self, request: CheckedRequest) -> Result<Completion> {
         let result = self.inner.complete(request).await;
         self.record(&result);
         result
@@ -443,7 +444,7 @@ impl ModelProvider for Metered {
 
     async fn complete_streaming(
         &self,
-        request: CompletionRequest,
+        request: CheckedRequest,
         sink: StreamSink<'_>,
     ) -> Result<Completion> {
         let result = self.inner.complete_streaming(request, sink).await;
@@ -452,18 +453,17 @@ impl ModelProvider for Metered {
     }
 }
 
-/// Run every task of `suite` against `provider` and report. Never fails: a task whose run
+/// Run every task of `suite` through `gateway` and report. Never fails: a task whose run
 /// errors (refusal, API failure, no acceptable draft) simply does not pass, with the error
 /// recorded.
-pub async fn qualify(
-    provider: Arc<dyn ModelProvider>,
-    suite: &QualificationSuite,
-) -> QualificationReport {
-    let metered = Arc::new(Metered {
-        inner: provider,
-        state: Mutex::default(),
+pub async fn qualify(gateway: &ModelGateway, suite: &QualificationSuite) -> QualificationReport {
+    let (gateway, metered) = gateway.wrapped(|inner| {
+        Arc::new(Metered {
+            inner,
+            state: Mutex::default(),
+        })
     });
-    let mut assistant = PluginAssistant::new(metered.clone(), suite.config.clone());
+    let mut assistant = PluginAssistant::new(gateway, suite.config.clone());
     for check in &suite.checks {
         assistant = assistant.with_shared_check(Arc::clone(check));
     }

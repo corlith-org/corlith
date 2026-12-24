@@ -371,6 +371,9 @@ See [agents.md](agents.md) for what these settings do.
 | `timeout_secs` | `CORLITH_AI__TIMEOUT_SECS` | provider default | Limit for one HTTP attempt. Must be above zero. |
 | `max_retries` | `CORLITH_AI__MAX_RETRIES` | provider default | Retries after a failed attempt. |
 | `allow_insecure_http` | `CORLITH_AI__ALLOW_INSECURE_HTTP` | `false` | Lets production use plain `http://` to a host that is not this machine. |
+| `self_hosted` | `CORLITH_AI__SELF_HOSTED` | `false` | Says that the provider is your own, so `data.self_hosted` holds for it and not `data.outside`. Needs `base_url`. |
+| `data.outside` | `CORLITH_AI__DATA__OUTSIDE` (e.g. `'["published_content"]'`) | `["published_content", "configuration", "package_source"]` | The kinds of the site's data an outside provider may be sent. A list replaces the default. See [which data a model may be sent](agent-identities.md#which-data-a-model-may-be-sent). |
+| `data.self_hosted` | `CORLITH_AI__DATA__SELF_HOSTED` | the same | The kinds a provider of your own may be sent. |
 
 ### `[text]`
 
@@ -1228,7 +1231,118 @@ corlith config export ./config-backup
 
 That is a good record of your structure, but it does not contain content, accounts or plugins.
 
+## Several environments
+
+> Written, awaiting independent verification.
+
+Name the places your site runs at, and run any `corlith` command there from your own machine:
+
+```sh
+corlith @staging status
+corlith sync @production @local
+```
+
+### The file of targets
+
+`corlith.targets.yml` stands beside `corlith.toml` and can go into your repository:
+
+```yaml
+targets:
+  production:
+    kind: ssh
+    host: www.example.org
+    user: deploy            # optional, as is `port`
+    path: /srv/site         # where its corlith.toml is; a relative path begins in the home directory
+    production: true
+  staging:
+    kind: container
+    container: corlith-staging
+    runtime: docker         # or podman; docker unless you say
+    host: test.example.org  # optional: the container is on this server
+    production: false
+  copy:
+    kind: local
+    path: ../copy
+    production: false
+```
+
+- `local` is always the site here. It needs no entry.
+- `production` has to be there. It decides what you are asked before a command runs.
+- **No secrets go into it.** Keys, passwords, jump hosts and everything else about the connection are
+  those of your `ssh` (`~/.ssh/config`, your agent) and your `docker` or `podman`.
+- At the target, `corlith` must be on the `PATH` of the account, and its login shell one that reads
+  what `sh` reads (`bash`, `dash`, `zsh`, `ksh`). Settings that only your service manager sets as
+  `CORLITH_…` variables are not there for a command run with `ssh`: put them into the target's
+  `corlith.toml`. For a `local` target the `CORLITH_…` variables of your own shell are left out.
+
+`corlith targets` lists them. `corlith targets --check` connects to each and says which site answers.
+
+**What such a file can do.** It says where a command goes, so take it as seriously as the rest of a
+repository that is not yours. Read it, or run `corlith targets`, before you use its names: somebody
+who may change it can point `@staging` at a server of their own, which then gets what you send there
+(the input of `--password-stdin`, say), and shows you what it likes. `ssh` asks you about a server it
+does not know. The file cannot start another program, pass options to `ssh`, turn off the check of host
+keys, or lend your `ssh` agent to the server: `corlith` starts `ssh` with `-a -x`.
+
+### Commands at a target
+
+`corlith @staging <command>` runs the command there, with its arguments, input, output, colours and exit
+status. File names in it are the target's. In PowerShell, where `@staging` means something else, write
+`--target staging` (or `'@staging'`).
+
+At a target with `production: true`, a command that cannot be undone, or that changes who may do what or
+what may run, asks you to type the target's name. `--yes` does not answer that, because it is
+in scripts and in your shell's history from the last time you did the same to staging. Say
+`--yes=production` instead:
+
+```sh
+corlith @production user delete bob --yes=production
+```
+
+### Copying one environment to another
+
+```sh
+corlith sync @production @local
+corlith sync @production @staging --yes --while-running
+```
+
+`sync` puts a copy of the first site in place of the second: database, uploaded files and plugins.
+Both must run the same version of Corlith, or the second a later one. The databases may be of different
+kinds.
+
+- **From production, personal data is taken out first**, at the production server, as `corlith backup
+  sanitise` does; [what stays in](#a-copy-for-development) is the same. That is so when
+  the file says `production: true` and also when the site itself does (`app.environment`).
+  `--with-personal-data` copies it as it is, after asking for the name of the source. For a source that is not
+  production, `--sanitise` takes personal data out.
+- **Never into production by mistake.** A destination that is production, by the file or by its own
+  `app.environment`, is refused unless you add `--into-production` and type its name
+  (`--yes=<name>` in a script). A staging server that runs in production mode needs it too.
+- **Stop the destination's server first.** `sync` refuses while something listens on its `http.bind`. A
+  container ends with its server, so there use `--while-running` and restart the container
+  right after: until then it answers from what it remembers.
+- **What the destination has is backed up first**, to `sync/before-<time>.corlith` beside its
+  `storage.files_dir`, encrypted if it has a `backup.key`. The command prints the `corlith
+  restore` that puts it back. These files are never deleted for you: they hold everything the site had, so
+  remove them when you no longer need them.
+- **If it is stopped or the connection breaks** before the copy has wholly arrived, the destination is as it
+  was. After that the destination finishes by itself, also when you press Ctrl-C or the connection
+  is gone. What a failed restore leaves is as described [above](#restore), and the printed command goes
+  back.
+- **The copies made on the way** are in the same directory, open only to the site's own account, and
+  are removed at the end. One left by a process that was killed is removed by the next `sync`. The
+  source needs room for two copies of the site for a while, the destination for two (its
+  backup and the copy). Your own machine keeps none.
+- **Plugins** come along, but a copy proves nothing about who published them: `corlith plugin list` may show them as
+  held until you run `corlith plugin ledger-adopt`, as after [restoring](#restore) a backup that is
+  not your own.
+- Files in a bucket go into one the destination has, or with `--files-to local` into its directory.
+
+Two names for the same server are not noticed: `sync` compares what the file says, and the paths here.
+
 ## Upgrade
+
+For a downloaded release, step by step: [Installing](installing.md#upgrade).
 
 To upgrade:
 

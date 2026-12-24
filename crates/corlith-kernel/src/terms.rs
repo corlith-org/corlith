@@ -200,7 +200,10 @@ impl Place {
 
 /// Every term of `set` as stored (up to [`MAX_TERMS`]), in pages, with the site's context
 /// (this is the hierarchy's own bookkeeping, never shown as such).
-async fn stored_places(entities: &EntityService, set: &Identifier) -> Result<Vec<Place>> {
+pub(crate) async fn stored_places(
+    entities: &EntityService,
+    set: &Identifier,
+) -> Result<Vec<Place>> {
     let mut places = Vec::new();
     let mut offset = 0_u64;
     loop {

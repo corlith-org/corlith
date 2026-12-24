@@ -38,14 +38,23 @@ use uuid::Uuid;
 /// development database verifies as changed.
 pub const REVISION_FORM: &str = "corlith.content-revision.2";
 
+/// The form of a revision an agent made: the second form's elements, then the agent. Used only
+/// when there is one, so a revision without one hashes as it always did, and one whose agent was
+/// taken away, changed or added after it was written no longer gives its stored hash.
+pub const AGENT_REVISION_FORM: &str = "corlith.content-revision.3";
+
 /// Who made a revision, as the save pipeline knew it — never from the input of the save
 /// (forty-first review, content tools, condition 1). Recorded beside the account
 /// (`author_id`) because an operator, the system or a plugin has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attribution {
-    /// `operator`, `account`, `unattended` (an account's authority with no one present),
-    /// `system`, `plugin`, `visitor` or `self_service`.
+    /// `operator`, `account`, `agent` (an agent, with its owner's authority narrowed: the
+    /// revision's account is the owner's), `unattended` (an account's authority with no one
+    /// present), `system`, `plugin`, `visitor` or `self_service`.
     pub kind: String,
+    /// The agent that made it, by its id, when an agent did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Uuid>,
     /// The API token the change was made with (its id, never its secret).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Uuid>,
@@ -64,6 +73,7 @@ impl Default for Attribution {
     fn default() -> Self {
         Self {
             kind: "system".to_owned(),
+            agent: None,
             token: None,
             front: None,
             source: "system".to_owned(),
@@ -92,12 +102,13 @@ pub struct Hashed<'a> {
     pub seq: Option<i64>,
 }
 
-/// SHA-256 (hex) of a revision's canonical form: [`REVISION_FORM`], then every field in a fixed
+/// SHA-256 (hex) of a revision's canonical form: [`REVISION_FORM`] (or
+/// [`AGENT_REVISION_FORM`], for one an agent made), then every field in a fixed
 /// order, object keys sorted and numbers written one way, so a database that reorders JSON keys
 /// or rewrites a number (`1.0` as `1`, `1e3` as `1000`) reads back the same hash.
 pub fn revision_hash(revision: &Hashed<'_>) -> String {
     let attribution = revision.attribution;
-    let canonical = json!([
+    let mut canonical = json!([
         REVISION_FORM,
         revision.id.to_string(),
         revision.entity_id.to_string(),
@@ -118,6 +129,12 @@ pub fn revision_hash(revision: &Hashed<'_>) -> String {
         revision.previous_hash,
         revision.seq,
     ]);
+    if let (Some(agent), Some(elements)) = (attribution.agent, canonical.as_array_mut()) {
+        if let Some(form) = elements.first_mut() {
+            *form = json!(AGENT_REVISION_FORM);
+        }
+        elements.push(json!(agent.to_string()));
+    }
     hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
 }
 
@@ -301,7 +318,32 @@ mod tests {
             front: Some("api".to_owned()),
             source: "api".to_owned(),
             tool: Some("content.update".to_owned()),
+            agent: None,
         }
+    }
+
+    /// An agent is part of what a revision's hash covers: one added, taken out or exchanged
+    /// changes it. A revision no agent made hashes under the form it always had, so none stored
+    /// before agents were known reads as changed.
+    #[test]
+    fn the_hash_covers_the_agent_and_is_the_old_one_without() {
+        let fields = serde_json::Map::new();
+        let nobody = attribution();
+        let hash = |agent: Option<Uuid>| {
+            let who = Attribution {
+                agent,
+                ..attribution()
+            };
+            revision_hash(&hashed(&fields, &who, None))
+        };
+        assert_eq!(
+            hash(None),
+            "f9ea770e97b846d3d31079fb01ad68d18dce49344e567695fd418ed2fd48b285",
+            "the hash stored before agents were known"
+        );
+        assert_eq!(hash(None), revision_hash(&hashed(&fields, &nobody, None)));
+        assert_ne!(hash(None), hash(Some(Uuid::nil())));
+        assert_ne!(hash(Some(Uuid::max())), hash(Some(Uuid::nil())));
     }
 
     fn hashed<'a>(

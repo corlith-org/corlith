@@ -166,6 +166,18 @@ export function apiTokenUrl(id: string): string {
   return `${API_TOKENS_URL}/${seg(id)}`;
 }
 
+export const AGENTS_URL = "/admin/agents";
+export const AGENTS_PAUSE_ALL_URL = "/admin/agents/pause-all";
+export const AGENTS_RESUME_ALL_URL = "/admin/agents/resume-all";
+
+export function agentUrl(id: string, action?: "pause" | "resume" | "tokens"): string {
+  return action === undefined ? `${AGENTS_URL}/${seg(id)}` : `${AGENTS_URL}/${seg(id)}/${action}`;
+}
+
+export function agentTokenUrl(id: string, token: string): string {
+  return `${agentUrl(id, "tokens")}/${seg(token)}`;
+}
+
 /** What a working copy, a preview or a schedule belongs to: an item, or a new item of a content type. */
 export type EditSubject = { entityType: string; id: string } | { entityType: string; subtype: string };
 

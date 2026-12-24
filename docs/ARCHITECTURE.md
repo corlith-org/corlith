@@ -31,7 +31,7 @@ Dependencies point downward only.
 | `corlith-plugin` | Plugin manifest, package format + signature verification, wasmtime sandbox, capability broker. Talks to the rest of the system only through the `Host` trait. |
 | `corlith-kernel` | `Module` trait, `AppBuilder`, wiring of every registry, the `Host` implementation that bridges plugins to entities/config/hooks. |
 | `corlith-admin` | The admin UI module: routes that render Inertia pages for content, structure, people, plugins, configuration. |
-| `corlith-ai` | Model-provider abstraction and the plugin-authoring assistant. |
+| `corlith-ai` | Model-provider abstraction, the one gateway every model request passes (data policy, token budgets), and the plugin-authoring assistant. |
 | `corlith-text` | Text formats: filters, Markdown, the allow-list sanitiser and `SafeHtml` (wired by the kernel's `text` module). |
 | `corlith-paths` | Aliases (slugs, patterns, canonical paths, reserved prefixes), redirects (open-redirect and loop guards), menus, sitemap, robots.txt and page metadata (wired by the kernel's `paths` module). |
 | `corlith-media` | Files and media: storage backends, the upload pipeline, images and derivatives, file records and usage, serving, upload slots (wired by the kernel's `media` module). |
@@ -42,6 +42,7 @@ Dependencies point downward only.
 | `corlith-search` | Site search: folding text into words and a query into terms (bounded, letters and digits only), bounded index documents, the `SearchIndex` trait with each database's own full-text facility and a bounded term table of its own, the check, score and snippet of a result from visible text, the search settings and the schema (wired by the kernel's `search` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
 | `corlith-backup` | Backups of a whole site: one archive for any supported database, restoring it, and copies without personal data. On top of the kernel; used by the command line only (see "Backups"). |
+| `corlith-import` | Reading what another site exported: the `Source` trait (a stream of items with stable foreign ids), the first source (a WordPress export file), the survey of a file, the mapping file, and the conversion of a body into parts or markup with what was lost. Pure (wired by the kernel's `imports` module and the `import.*` tools; see "Importers"). |
 | `corlith-tools` | Tools: one definition of an operation (name, typed input and output with a derived JSON Schema, permissions, authority, effect, idempotence, audit action, dry run, stability), the registry and the one executor, and what the fronts derive from a definition: output formats and fields, exit statuses, the OpenAPI paths, the agent interface's shapes and the marking of output as data. Pure (wired by the kernel's `tools` module; see "Tools"). |
 | `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `status`, `routes`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api`, `theme`, `search` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list; the tool commands are generated from the tool definitions, `corlith_cli::tool`). |
 | `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
@@ -3791,6 +3792,160 @@ one; every tool's permissions are declared by the site and its audit action is i
 table, and running every tool shows it records exactly what it declares; the served
 description carries each tool's input schema, and the command line can carry each field.
 
+## Agents as principals (`governance::agents`, `corlith_ai::gateway`)
+
+*First slice (2026-12-23); written, awaiting independent verification.* Guide:
+[guide/agent-identities.md](guide/agent-identities.md).
+
+**An agent is an identity, not an account.** It has a name, an **owner** (the account answerable
+for it), a state (active or paused), three budgets and API tokens of its own. It is a row of
+`agents`, not of `users`: it has no password, no session, no roles, no two-step sign-in and no
+way to sign in, so there is nothing about it to take over but a token.
+
+**One ceiling, the API token's.** An agent's token is an ordinary row of `api_tokens` whose
+`user_id` is the agent's owner and whose `agent_id` names the agent. Everything a token is held to
+already holds for it, in the same code: its request is the owner's authority **as resolved for that
+request**, cut to the token's scope, never the administrator flag; the gate reads the same ceiling
+under its lock (`Actor::within`). So a permission the owner loses, a block, a deletion or a change
+of the owner's credentials (the credential epoch) reaches the agent at its next request, and no
+second mechanism could disagree with the first. An agent's token must name its scope: "everything
+the owner may do" is not offered. The price of this choice: a new password or new roles of the
+owner end the agent's tokens as they end the owner's own, and new ones have to be made.
+
+**The actor is the owner's, narrowed, and names the agent.** `Actor::for_request` stays the one
+constructor. `Origin` carries the agent beside the token (`Origin::of_agent`, made only where the
+token was found), so every rule about tokens applies unchanged: no step-up, no "self", no person
+present, nothing destructive, nothing that changes authority. On top of that the gate refuses an
+actor that names an agent whatever its origin says of a step-up, wherever a credential or an agent
+is made or changed (`agents::refuse_agent`).
+
+**Attribution.** One actor, two names, everywhere:
+
+| Where | What it says |
+|---|---|
+| Audit log | `actor_kind` `agent`, `actor_id` the agent's id, `actor_name` `NAME (agent of OWNER)`, and the token as before. The hash covers those columns already |
+| Record of a content save | kind `agent`, the new column `actor_agent`, the token, front and tool; `author_id` stays the owner. The agent is hashed under a new form (`corlith.content-revision.3`) used only when there is one, so revisions stored before verify as they did, and an agent added to or taken from a row breaks its hash |
+| Revision history, `content.revisions`, `/api/v1/me` | the agent's name with its owner's (never the owner's address: `/me` answers `null`) |
+
+An agent is never removed from the table: deleting it ends it (`deleted_at`), revokes its tokens
+and keeps its name taken, so a record always resolves to the one agent it meant.
+
+**Budgets** are rows of `agent_use`: one per agent and kind (`calls` per minute, `changes` per day,
+`tokens` per day), with the window they count in. Taking from one is **one conditional statement**
+— add, or start the new window, only where the result stays within the limit; no row changed means
+refused — so any number of servers share a budget without a lock and none overshoots. Windows are
+fixed (the UTC minute and day, by the database's clock), which allows up to twice the rate across
+a boundary of a minute; in exchange it is one statement and one row. A call is counted where the
+API admits a request; a change where an operation that writes, or a tool that is not a read, is
+about to run (a dry run is not one), whether or not it then succeeds. A refusal is `429` with
+`Retry-After` set to the end of the window. The first refusal of a day is recorded in the audit log
+(`agent.budget.exhausted`), once per agent and budget: a conditional update of the day it was last
+told, in the record's own transaction. The buckets per process stay in front, unchanged.
+
+**Pausing.** One agent (`agents.state`), or all of them (one key/value entry, `agents_paused`).
+Both are read from the database, uncached, for every request an agent makes, so a pause holds from
+the next request on every server; a request already running ends. An entry that cannot be read is a
+pause. Answer: `403` naming the pause. Pausing only reduces, so it asks for no step-up; resuming
+does.
+
+**Who may.** The permission `agents.administer` (restricted) opens the page and the tools. Making an
+agent, its tokens or its budgets, and resuming it, needs it **and** being the owner, or full
+authority: a token for somebody else's agent is the power to act as them, the rule API tokens
+have. Anyone with the permission may pause or delete any agent and pause them all; resuming them
+all needs full authority. A pause somebody else made is not the owner's to end, also when the owner
+paused first. Every one of these functions is the gate's, with its audit record in the
+same transaction.
+
+**The data policy.** Every request to a model passes `corlith_ai::gateway::ModelGateway`, and the
+compiler sees to it: a `ModelProvider` takes a `CheckedRequest`, which nothing but the gateway can
+make. A request states the classes of site data in it (`CompletionRequest::data`, a required
+field): published content, unpublished content, personal data, configuration, package source. The
+gateway compares them with what the settings allow the provider's kind to receive:
+
+| Class | To an outside provider | To a self-hosted one |
+|---|---|---|
+| `published_content`, `configuration`, `package_source` | allowed | allowed |
+| `unpublished_content`, `personal_data` | **denied** | **denied** |
+
+Those are the defaults of `[ai.data] outside` and `self_hosted`, two lists of classes that replace
+the default when given. A provider is outside unless `ai.self_hosted = true` says otherwise: an
+address on this machine proves nothing, since what listens there may pass everything on. The policy
+is in the settings file and not in the site's configuration, so nobody who administers the site
+through the browser — nor an agent — can widen it. A refusal names the setting, the class and the
+provider, and nothing is sent. What the policy cannot do is recognise data: a caller that labels a
+request falsely, or a person who types a secret into the assistant's instructions, is not caught.
+
+**Model tokens.** The same gateway takes them from the acting agent's `tokens` budget, through a
+`TokenMeter` the kernel supplies. It reserves the most the call can cost (the request's bytes and
+its `max_tokens`) before sending, and gives back the difference once the provider reported its
+usage; a call that failed, was cancelled or reported nothing keeps its reservation. The agent is
+the one in the request's scope (`governance::request_actor`'s); with no scope the meter refuses,
+so work spawned from a request must carry it (`governance::agents::carried`). The operator's own commands
+have no meter. No operation lets an agent reach a model today; the budget is in place before one
+does.
+
+*What the holder of an agent's token can do*: what the token's scope and the owner's permissions
+both allow, through the web API and the tools that are neither destructive nor change authority,
+within the budgets, until someone pauses the agent. *It cannot* sign in, step up, make or widen a
+credential or an agent, change its budgets, resume itself, act without being named, or use up more
+than its budgets by spreading calls over servers.
+
+## Importers (`corlith-import`, `corlith_kernel::imports`, `tools/imports`)
+
+`corlith import run|status|messages|rollback` move a site here from a file it exported. Three
+layers, so that a later importer is one `Source` and nothing else:
+
+- **`corlith-import`** reads and converts, and does nothing else. A `Source` gives a stream of
+  `Item`s (site, authors, terms, files, entries, menus, links, and what was passed over), each with
+  a foreign id that is the same in every export of the site, naming others by theirs. `Survey` is
+  what a first pass keeps: everything but the bodies. `Mapping` is the operator's file. `Body` reads
+  an entry's markup once and gives it as the parts of a composition or as markup, each with its
+  `Loss`es. The crate knows no database and asks no server.
+- **`corlith_kernel::imports`** keeps the record, in three tables (system migration
+  `0011_imports`): the runs, one row per foreign id (unique by source, old site, kind and id) with
+  what it became, and the messages. It reads the file on a blocking thread that hands over a few
+  entries at a time.
+- **`tools/imports`** decides and saves, through the handles every tool writes with
+  (`Writes::import_item` is `create_item` with a date, an owner and a record): the entry form's
+  checks, hooks, revisions and the audit log apply as to any change. It writes no table itself.
+
+*Records.* The record of an item is written **in the save's own transaction** by a before-commit
+step (`imports::Records`, the way of a stable key): a run killed at any moment leaves no item
+without its record, and of two runs that make the same thing at once one fails. A file, a redirect
+and a menu link are written first and recorded after; each is recognised by what it is when a
+run goes on (a link by an id derived from the site and the link, an address by where it leads; a
+file fetched twice is collected as unused). A record holds the **digest** of what was written, so a
+file that says the same writes nothing, and the **revision** the import wrote last, so an item with
+a later one is known to be someone's own by now: neither updated nor rolled back.
+
+*A run* reads the file three times: the survey; the plan, which maps every entry with the function
+the run uses and so is the dry run; and the run. The file must read whole and every name in the
+mapping must exist before anything is written, and each pass ends by comparing the file's digest.
+Entries whose parent comes later in the file wait for another pass (at most sixteen). What the site
+refuses is a message, and the run goes on; a failure of the site ends it as `stopped`. An unfinished
+run over the same file (by digest) goes on under its own id. `import.run` and `import.rollback` are
+each recorded when they start and when they end.
+
+*What a rollback deletes*: what the run made, in the order links, redirects, entries, terms, files,
+menus, each held to the version the import wrote and to nothing else referring to it
+(`Writes::import_undo`). What is kept keeps its record, so a later import does not make it again.
+
+*Bodies.* Parts are used when they lose nothing markup would keep, markup otherwise, and what
+neither has (a short code, an unknown block) stays as text and is reported. Neither is trusted:
+parts pass `corlith_composition::check`, markup the format's sanitiser, and both again on save.
+
+*The file is hostile input.*
+
+| Threat | What stops it |
+|---|---|
+| Entities, external or expanding | A document type is refused; only the five predefined and numeric references are resolved; the reader opens nothing |
+| A file made to use memory | Streaming, one item at a time; limits on depth, one text, one item, the items, the terms, what the survey keeps, and the messages of a run. `tests/sample.rs` reads a long file and holds the reader to one entry at a time |
+| Markup with scripts | The existing sanitiser and part checks; an importer has no path around the save |
+| Control and direction characters shown in a terminal or the admin | `plain_line` on everything shown, and again as a message is stored |
+| Making the server ask an address of the file's choosing | Nothing is asked without `--fetch-media`; then only hosts named with `--media-host` (whole host and port), through the guarded client packages use (`plugin_outside::ask_web`: public addresses only, the checked address is the one connected to, no redirects, the upload limit), and the bytes pass the upload pipeline |
+| Taking over an account or an address | No account is made, an author is an account only by the operator's mapping; an address in use is never moved, and a redirect leads only to an item the run brought |
+| A web or agent caller naming a file on the server | `run` and `rollback` are on the command line only and refuse everyone but its operator; `status` and `messages` need the restricted `import.administer`, as they name unpublished items |
+
 ## Testing
 
 | Layer | Tooling |
@@ -4020,6 +4175,58 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
   again and removes both, as it removes what a restore that was killed left.
 - **Migrations.** The tables are those of the backup's own migrations. Later ones run at the next
   start, as in an upgrade. A backup with a migration this release does not know is refused.
+
+## Targets, sync and scaffolds (`corlith-cli`)
+
+*(Written, awaiting independent verification.)* `corlith @NAME <command>`, `corlith targets`,
+`corlith sync` and `corlith scaffold`. All of it is in the command line crate (`targets.rs`,
+`remote.rs`, `sync.rs`, `scaffold.rs`): nothing in the server knows of targets. For the operator:
+`docs/guide/self-hosting.md`, "Several environments".
+
+- **The file is data somebody else may have written.** `corlith.targets.yml` stands beside the
+  settings file and comes with the repository. It has a closed set of fields (kind, host, user,
+  port, path, container, runtime, production) and nothing else is read: no option of `ssh`, no
+  program, no secret. Host, user and container are held to letters, digits and a few signs, since a
+  user's own `ssh` configuration may put them into a command (`ProxyCommand … %h`); a path begins
+  with no dash and no tilde and has no control character. `local` is the site here and cannot be
+  given another meaning. What the file still decides is *where* a command goes, so whoever may write
+  it can point `@staging` at a server of their own: the questions name the place, and `ssh` asks
+  about a host it does not know.
+- **No local shell.** `ssh`, `docker` or `podman`, found on the `PATH`, is started with an argument
+  vector. With `ssh` the other side has a shell, so everything it gets is one string made by one
+  function (`remote::quote`). `ssh` runs with `-a -x` and without forwardings: a server that a command
+  is run on gets no use of the operator's agent. Host key checking is left to the user's
+  configuration, and no option about it is ever passed.
+- **A production target is named, not nodded at.** A command that cannot be undone or changes who may
+  do what asks for the target's name. `--yes` does not cover it, because it stands in scripts and
+  shell histories that were written for another target; `--yes=<target>` does. Which commands these are comes
+  from the tools' definitions, and for the other commands from one exhaustive `match`, so a new command does
+  not compile until somebody has decided. One that this version does not know is asked about.
+- **`sync` is `backup create`, `backup sanitise` and `restore`**, run by the sites themselves through a
+  hidden command, `corlith transfer about|send|receive`; the machine in the middle passes bytes on
+  and keeps none. The copy is made without personal data *at the source*, so that data never
+  leaves it. The destination reads the whole archive, checks it, backs up what it has, says how to go
+  back, and only then restores. It begins only on a word sent after the source ended well, so a sync
+  killed before that changed nothing. From there on the restore is not stopped by a lost connection
+  or by Ctrl-C.
+- **Whether a site is production** is said by the file *and* by the site (`app.environment`): either
+  is enough to ask for the copy without personal data, and to refuse the site as a destination without
+  `--into-production` and its name. A file that lies about it gains
+  nothing with `sync`. For any other command only the file is asked, so there a wrong `production:
+  false` takes the question for the name away; `targets --check` finds it.
+- **What the other side can do.** What it prints during a `sync` reaches the terminal without control
+  characters, and its archive is one nobody trusts (above, "Backups"): the content of the site that it
+  replaces is the source's to choose, and that a copy has no personal data is the source's word. A command
+  run at a target prints what it likes, as with `ssh` itself.
+- **Nothing sent vouches for itself.** An archive of `transfer` is never encrypted (the transport is),
+  so no `backup.key` opens it and `Archive::own_key` is false: the head of the plugins' ledger is
+  passed over and its adoption waits for the operator, also between two sites with the same key.
+- **Temporary archives** are in `sync/` beside `storage.files_dir` (0700), as private as the site's own
+  data and on a disk with room for it. A lock there lets one transfer at a time be at work; what a
+  killed one left is removed by the next, since the system gives the lock back.
+- **Scaffolds** are made from what is tested here anyway: the theme `themes/harbour`, the plugin
+  `examples/plugins/hello` (through the writer and the checks of `ai draft`), and for a content type
+  the types of the entity crate. A file or directory that exists is never written over.
 
 ## Databases
 

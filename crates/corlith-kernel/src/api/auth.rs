@@ -6,7 +6,8 @@
 //!   status or roles end it, as they end sessions). Its principal is the owner's **as
 //!   resolved now**, narrowed to the token's scope and without the administrator flag
 //!   ([`corlith_api::token::effective_principal`]). Every failure is the same 401. The session
-//!   is not consulted at all.
+//!   is not consulted at all. A token that names an agent must name one that is there, of the
+//!   token's own account, and must have a scope ([`crate::governance::agents`]).
 //! * **Session** (no `Authorization`). The site's own principal resolution
 //!   ([`crate::principal::resolve`]). A write (`POST`, `PATCH`, `DELETE`) must pass the site's
 //!   CSRF check: the session's `X-XSRF-TOKEN` and, when sent, the site's own `Origin`.
@@ -25,7 +26,7 @@ use uuid::Uuid;
 
 use super::{ApiState, framework_error};
 use crate::governance::api_tokens::{self, USE_TABLE};
-use crate::governance::{Actor, Origin, Source};
+use crate::governance::{Actor, Origin, Source, agents};
 
 /// How often a token's last use is written, at most.
 const TOUCH_EVERY_SECS: i64 = 60;
@@ -44,6 +45,9 @@ pub enum Credential {
     },
 }
 
+/// The agent a request's token was made for.
+pub(crate) type Agent = crate::governance::agents::Standing;
+
 /// The caller of an API request (in the request's extensions).
 #[derive(Debug, Clone)]
 pub struct Caller {
@@ -51,6 +55,8 @@ pub struct Caller {
     pub credential: Credential,
     /// Where it came from (the audit log records it for the changes it makes).
     pub origin: Origin,
+    /// The agent, when the token is an agent's.
+    pub(crate) agent: Option<Agent>,
 }
 
 impl Caller {
@@ -115,6 +121,16 @@ pub(crate) async fn authenticate(
             .principal_for_session(Some(found.owner), found.credential_epoch)
             .await
             .map_err(framework_error)?;
+        let agent = match found.agent {
+            None => None,
+            Some(id) => Some(
+                agents::standing(&ctx.db, id, found.owner)
+                    .await
+                    .map_err(framework_error)?
+                    .filter(|_| found.scopes.is_some())
+                    .ok_or_else(unauthenticated)?,
+            ),
+        };
         let declared: Vec<String> = ctx
             .permissions
             .all()
@@ -136,7 +152,11 @@ pub(crate) async fn authenticate(
                 scopes: found.scopes,
                 expires_at: found.expires_at,
             },
-            origin: Origin::of_token(ip, found.id),
+            origin: match &agent {
+                Some(agent) => Origin::of_agent(ip, found.id, agent.id),
+                None => Origin::of_token(ip, found.id),
+            },
+            agent,
         };
         return Ok((request, caller));
     }
@@ -177,6 +197,7 @@ pub(crate) async fn authenticate(
             principal,
             credential,
             origin,
+            agent: None,
         },
     ))
 }

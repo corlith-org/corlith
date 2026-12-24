@@ -116,7 +116,7 @@ content, by default). Operations that need an account answer `401`.
   | 412 / 428 | `precondition_failed` / `precondition_required` | stale `If-Match` / an update without `If-Match` |
   | 413 / 415 | `payload_too_large` / `unsupported_media_type` | body over `max_body_bytes`; body not `application/json` |
   | 422 | `validation_failed`, `idempotency_mismatch` | values break a rule; a reused `Idempotency-Key` with another body |
-  | 429 | `rate_limited` | over a budget; see `Retry-After` |
+  | 429 | `rate_limited` | over a budget, the token's or the agent's; see `Retry-After` |
   | 500 | `internal` | a fault (detail only in the server's log) |
   | 503 | `maintenance` | the site is in [maintenance mode](command-line.md#corlith-maintenance), for every token; see `Retry-After` |
 

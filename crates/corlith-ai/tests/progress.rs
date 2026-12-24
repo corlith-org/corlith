@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use corlith_ai::testing::{minimal_plugin_files, placeholder_config, submission};
 use corlith_ai::{
-    Completion, CompletionRequest, DraftProgress, ModelProvider, PluginAssistant, PluginBrief,
-    StreamEvent, StreamSink,
+    CheckedRequest, Completion, DraftProgress, ModelGateway, ModelProvider, PluginAssistant,
+    PluginBrief, StreamEvent, StreamSink,
 };
 use corlith_core::Result;
 use tokio::sync::mpsc;
@@ -24,13 +24,13 @@ struct Chatty {
 
 #[async_trait]
 impl ModelProvider for Chatty {
-    async fn complete(&self, _request: CompletionRequest) -> Result<Completion> {
+    async fn complete(&self, _request: CheckedRequest) -> Result<Completion> {
         unreachable!("only streamed")
     }
 
     async fn complete_streaming(
         &self,
-        _request: CompletionRequest,
+        _request: CheckedRequest,
         sink: StreamSink<'_>,
     ) -> Result<Completion> {
         for _ in 0..self.events {
@@ -59,10 +59,10 @@ fn brief() -> PluginBrief {
 async fn a_stalled_reader_pauses_the_model_stream() {
     let emitted = Arc::new(AtomicUsize::new(0));
     let assistant = Arc::new(PluginAssistant::new(
-        Arc::new(Chatty {
+        ModelGateway::testing(Arc::new(Chatty {
             events: 100_000,
             emitted: emitted.clone(),
-        }),
+        })),
         placeholder_config(),
     ));
     let (sender, mut receiver) = mpsc::channel(4);
@@ -99,10 +99,10 @@ async fn a_stalled_reader_pauses_the_model_stream() {
 async fn a_reader_that_goes_away_stops_the_draft() {
     let emitted = Arc::new(AtomicUsize::new(0));
     let assistant = PluginAssistant::new(
-        Arc::new(Chatty {
+        ModelGateway::testing(Arc::new(Chatty {
             events: 100_000,
             emitted: emitted.clone(),
-        }),
+        })),
         placeholder_config(),
     );
     let (sender, receiver) = mpsc::channel(4);
@@ -123,13 +123,13 @@ async fn the_whole_draft_is_time_boxed() {
     struct Silent;
     #[async_trait]
     impl ModelProvider for Silent {
-        async fn complete(&self, _request: CompletionRequest) -> Result<Completion> {
+        async fn complete(&self, _request: CheckedRequest) -> Result<Completion> {
             std::future::pending().await
         }
     }
     let mut config = placeholder_config();
     config.max_duration = Duration::from_millis(200);
-    let error = PluginAssistant::new(Arc::new(Silent), config)
+    let error = PluginAssistant::new(ModelGateway::testing(Arc::new(Silent)), config)
         .draft(brief())
         .await
         .expect_err("timed out");

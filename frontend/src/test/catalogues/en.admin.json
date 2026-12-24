@@ -130,6 +130,162 @@
     "admin-account-two-step": "Two-step sign-in",
     "admin-account-your-password": "Your current password",
     "admin-account-your-tokens": "Your tokens",
+    "admin-agents-all-paused-message": "All their requests are refused until an administrator resumes them.",
+    "admin-agents-all-paused-title": "Every agent is paused",
+    "admin-agents-api-off": "This site does not answer the web API at the moment, so agents cannot work.",
+    "admin-agents-budgets": "Budgets",
+    "admin-agents-budgets-save": "Save budgets",
+    "admin-agents-calls": "Requests a minute",
+    "admin-agents-changes": "Changes a day",
+    "admin-agents-changes-description": "Requests that change something. Days are counted in UTC.",
+    "admin-agents-class-configuration": "Configuration",
+    "admin-agents-class-package-source": "Package source",
+    "admin-agents-class-personal-data": "Personal data",
+    "admin-agents-class-published-content": "Published content",
+    "admin-agents-class-unpublished-content": "Unpublished content",
+    "admin-agents-delete": "Delete",
+    "admin-agents-delete-message": "Its tokens end at once. What it did keeps its name, and no other agent gets it. This cannot be undone.",
+    "admin-agents-delete-title": [
+      "Delete ",
+      {
+        "v": "name"
+      },
+      "?"
+    ],
+    "admin-agents-description": "An agent is a program that works on this site under its own name. An account answers for each one, and it never may do more than that account.",
+    "admin-agents-its-tokens": "Its tokens",
+    "admin-agents-list": "Agents of this site",
+    "admin-agents-made-message": "Copy it now: it is shown only this once. Anyone who has it can act as this agent until it expires or is revoked.",
+    "admin-agents-make": "Make an agent",
+    "admin-agents-make-submit": "Make agent",
+    "admin-agents-make-token": "Make a token",
+    "admin-agents-name": "Name",
+    "admin-agents-name-description": "Lower-case letters, digits, hyphens and underscores. The name is never given to another agent.",
+    "admin-agents-no-tokens": "It has no tokens, so it cannot do anything yet.",
+    "admin-agents-none": "There are no agents.",
+    "admin-agents-of": [
+      "Owner: ",
+      {
+        "v": "owner"
+      }
+    ],
+    "admin-agents-owner": "Owner",
+    "admin-agents-owner-description": "The username of the account that answers for it. Leave it empty for your own.",
+    "admin-agents-password-description": "The token acts for the owner: confirm it is you.",
+    "admin-agents-pause": "Pause",
+    "admin-agents-pause-all": "Pause all agents",
+    "admin-agents-pause-all-message": "Their next requests are refused, on every server. An administrator can resume them.",
+    "admin-agents-pause-all-title": "Pause every agent?",
+    "admin-agents-pause-message": "Its next request is refused, on every server.",
+    "admin-agents-pause-title": [
+      "Pause ",
+      {
+        "v": "name"
+      },
+      "?"
+    ],
+    "admin-agents-policy": "What a model may be sent",
+    "admin-agents-policy-allowed": "Allowed",
+    "admin-agents-policy-class": "Data",
+    "admin-agents-policy-no": "no",
+    "admin-agents-policy-none": [
+      "No model provider is configured. This is what the setting ",
+      {
+        "v": "setting"
+      },
+      " would let one receive."
+    ],
+    "admin-agents-policy-outside": [
+      {
+        "v": "provider"
+      },
+      " counts as an outside provider. The setting ",
+      {
+        "v": "setting"
+      },
+      " says what it may receive."
+    ],
+    "admin-agents-policy-self-hosted": [
+      {
+        "v": "provider"
+      },
+      " is the site’s own provider. The setting ",
+      {
+        "v": "setting"
+      },
+      " says what it may receive."
+    ],
+    "admin-agents-policy-yes": "yes",
+    "admin-agents-resume": "Resume",
+    "admin-agents-resume-all": "Resume all agents",
+    "admin-agents-resume-all-message": "Agents that were paused one by one stay paused.",
+    "admin-agents-resume-all-title": "Let agents work again?",
+    "admin-agents-resume-message": "Its tokens work again at once.",
+    "admin-agents-resume-title": [
+      "Let ",
+      {
+        "v": "name"
+      },
+      " work again?"
+    ],
+    "admin-agents-scope-description": "Choose what it needs and no more. It never does more than the owner’s account may at the time.",
+    "admin-agents-state": "State",
+    "admin-agents-state-active": "active",
+    "admin-agents-state-deleted": "deleted",
+    "admin-agents-state-paused": "paused",
+    "admin-agents-summary": [
+      {
+        "f": "NUMBER",
+        "p": [
+          {
+            "v": "calls"
+          }
+        ]
+      },
+      " requests a minute, ",
+      {
+        "f": "NUMBER",
+        "p": [
+          {
+            "v": "changes"
+          }
+        ]
+      },
+      " changes and ",
+      {
+        "f": "NUMBER",
+        "p": [
+          {
+            "v": "tokens"
+          }
+        ]
+      },
+      " model tokens a day"
+    ],
+    "admin-agents-title": "Agents",
+    "admin-agents-token-description": "What the token is for, such as the program that uses it.",
+    "admin-agents-tokens": "Model tokens a day",
+    "admin-agents-tokens-description": "What it may use of a language model through this site.",
+    "admin-agents-used": "Used so far",
+    "admin-agents-used-of": [
+      {
+        "f": "NUMBER",
+        "p": [
+          {
+            "v": "used"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "p": [
+          {
+            "v": "limit"
+          }
+        ]
+      }
+    ],
     "admin-assistant-added": "Added",
     "admin-assistant-cancelled-body": "Nothing was generated. Change the request and try again.",
     "admin-assistant-cancelled-title": "Generation cancelled",
@@ -681,6 +837,14 @@
       }
     ],
     "admin-content-by-account": "An account",
+    "admin-content-by-agent": "An agent, for its owner",
+    "admin-content-by-agent-named": [
+      "The agent ",
+      {
+        "v": "agent"
+      },
+      ", for its owner"
+    ],
     "admin-content-by-front": [
       "through ",
       {

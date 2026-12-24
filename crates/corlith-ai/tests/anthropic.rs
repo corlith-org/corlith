@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use corlith_ai::anthropic::{API_VERSION, DEFAULT_MODEL, REFUSAL_FALLBACK_BETA};
 use corlith_ai::{
-    AnthropicProvider, CompletionRequest, ContentBlock, Message, ModelProvider, StopReason,
-    StreamEvent, ToolDefinition,
+    AnthropicProvider, CheckedRequest, CompletionRequest, ContentBlock, Message, ModelProvider,
+    StopReason, StreamEvent, ToolDefinition,
 };
 use corlith_core::Error;
 use corlith_core::settings::AiSettings;
@@ -57,8 +57,8 @@ impl AnthropicMock for MockApi {
     }
 }
 
-fn request() -> CompletionRequest {
-    CompletionRequest {
+fn request() -> CheckedRequest {
+    CheckedRequest::testing(CompletionRequest {
         system: "You write plugins.".into(),
         messages: vec![Message::user(vec![ContentBlock::text(
             "Make a counter plugin.",
@@ -74,7 +74,8 @@ fn request() -> CompletionRequest {
             }),
         }],
         max_tokens: 1024,
-    }
+        data: vec![],
+    })
 }
 
 fn assert_no_secret(text: &str) {

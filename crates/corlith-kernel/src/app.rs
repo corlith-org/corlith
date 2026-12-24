@@ -67,10 +67,15 @@ fn model_provider_from_settings(settings: &Settings) -> Result<Option<Arc<dyn Mo
 }
 
 /// The plugin assistant as the application configures it from `ai` settings (default
-/// references), or `None` when no model provider is configured. Needs no database.
+/// references), or `None` when no model provider is configured. Needs no database, and counts no
+/// tokens: it is the operator's, on the command line.
 pub fn assistant_from_settings(settings: &Settings) -> Result<Option<PluginAssistant>> {
-    Ok(model_provider_from_settings(settings)?
-        .map(|provider| crate::assistant::plugin_assistant(provider, default_assistant_config())))
+    Ok(model_provider_from_settings(settings)?.map(|provider| {
+        crate::assistant::plugin_assistant(
+            corlith_ai::ModelGateway::new(provider, &settings.ai, Arc::new(corlith_ai::Unmetered)),
+            default_assistant_config(),
+        )
+    }))
 }
 
 /// Path of the health check: 200 when the database answers, 503 otherwise. Served outside
@@ -1027,6 +1032,7 @@ impl AppBuilder {
                 DbEntityStorage::recorded(db.clone(), Arc::new(file_uses.clone()))
                     .with_before_commit(Arc::new(content_records.clone()))
                     .with_before_commit(Arc::new(crate::keys::Keys))
+                    .with_before_commit(Arc::new(crate::imports::Records))
                     .with_commit_marker(crate::plugins::decision_epoch_bump()),
             ),
             Arc::clone(&hooks),
@@ -1141,8 +1147,10 @@ impl AppBuilder {
             .assistant_config
             .unwrap_or_else(default_assistant_config);
         let assistant = provider.map(|provider| {
+            let purse = crate::governance::agents::Purse::new(db.clone(), governance.clone());
+            let meter = Arc::new(crate::governance::agents::AgentMeter(purse));
             Arc::new(crate::assistant::plugin_assistant(
-                provider,
+                corlith_ai::ModelGateway::new(provider, &settings.ai, meter),
                 assistant_config,
             ))
         });

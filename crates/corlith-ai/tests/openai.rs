@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use corlith_ai::testing::{minimal_plugin_files, placeholder_config};
 use corlith_ai::{
-    CompletionRequest, ContentBlock, DraftProgress, Message, ModelProvider,
-    OpenAiCompatibleProvider, PluginAssistant, PluginBrief, StopReason, StreamEvent,
+    CheckedRequest, CompletionRequest, ContentBlock, DraftProgress, Message, ModelGateway,
+    ModelProvider, OpenAiCompatibleProvider, PluginAssistant, PluginBrief, StopReason, StreamEvent,
     ToolDefinition, provider_from_settings,
 };
 use corlith_core::Error;
@@ -36,8 +36,8 @@ fn provider(api: &MockApi) -> OpenAiCompatibleProvider {
         .with_retry_policy(fast_retries(2))
 }
 
-fn request() -> CompletionRequest {
-    CompletionRequest {
+fn request() -> CheckedRequest {
+    CheckedRequest::testing(CompletionRequest {
         system: "You write plugins.".into(),
         messages: vec![Message::user(vec![ContentBlock::text("Make a counter.")])],
         tools: vec![ToolDefinition {
@@ -46,7 +46,8 @@ fn request() -> CompletionRequest {
             input_schema: json!({"type": "object", "properties": {"n": {"type": "integer"}}}),
         }],
         max_tokens: 512,
-    }
+        data: vec![],
+    })
 }
 
 fn completion(message: Value, finish: &str) -> Reply {
@@ -286,7 +287,7 @@ async fn prompted_mode_repairs_bad_json_through_the_assistant() {
     let mut local = settings(&api, None);
     local.tool_calling = AiToolCalling::Prompted;
     let provider = provider_from_settings(&local).expect("configured");
-    let assistant = PluginAssistant::new(provider, placeholder_config());
+    let assistant = PluginAssistant::new(ModelGateway::testing(provider), placeholder_config());
     let mut progress = Vec::new();
     let draft = assistant
         .draft_with_progress(
@@ -344,7 +345,10 @@ async fn native_mode_validates_inputs_the_server_did_not() {
         completion(fixed, "tool_calls"),
     ])
     .await;
-    let assistant = PluginAssistant::new(Arc::new(provider(&api)), placeholder_config());
+    let assistant = PluginAssistant::new(
+        ModelGateway::testing(Arc::new(provider(&api))),
+        placeholder_config(),
+    );
     let draft = assistant
         .draft(PluginBrief {
             instructions: "Count saves.".into(),

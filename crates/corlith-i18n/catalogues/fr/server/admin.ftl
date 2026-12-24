@@ -97,6 +97,7 @@ admin-menu-search = Recherche
 admin-menu-languages = Langues
 admin-menu-security = Sécurité de connexion
 admin-menu-api-tokens = Jetons d’API
+admin-menu-agents = Agents
 admin-is-too-long = est trop long
 admin-not-a-revision = n’est pas une révision
 admin-display-name-invalid = doit commencer par une lettre minuscule et ne contenir que des lettres minuscules, des chiffres et des tirets bas
@@ -246,3 +247,12 @@ admin-browse-installed = { $name } { $version } récupérée. Voyez ce qu’elle
 admin-browse-looked = Cette liste est la plus récente.
 admin-browse-to-review = { $name } { $version } récupérée. Elle attend votre examen avant de remplacer la version active.
 admin-browse-waits = { $name } { $version } récupérée. Elle s’activera d’elle-même une fois assez ancienne, ou approuvez-la maintenant.
+
+# Agents.
+admin-agent-made = Agent { $name } créé. Donnez-lui maintenant un jeton.
+admin-agent-budgets-saved = Budgets de { $name } enregistrés.
+admin-agent-paused = { $name } est suspendu : sa prochaine requête sera refusée.
+admin-agent-resumed = { $name } peut de nouveau travailler.
+admin-agent-deleted = { $name } est supprimé ; ses jetons ont pris fin.
+admin-agents-all-paused = Tous les agents sont suspendus.
+admin-agents-all-resumed = Les agents peuvent de nouveau travailler, sauf ceux suspendus un par un.

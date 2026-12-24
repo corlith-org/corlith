@@ -1,7 +1,7 @@
 # Coverage-guided fuzzing of the untrusted-input parsers: the plugin crate's package and
 # manifest readers (crates/corlith-plugin/fuzz), the media crate's type sniffing, SVG check and
-# image metadata walk (crates/corlith-media/fuzz) and the text crate's renderer and sanitiser
-# (crates/corlith-text/fuzz). A short time box per target on every pull request, a long
+# image metadata walk (crates/corlith-media/fuzz), the text crate's renderer and sanitiser
+# (crates/corlith-text/fuzz), and the reader of export files (crates/corlith-import/fuzz). A short time box per target on every pull request, a long
 # one every night. The corpus is cached between runs (saved under a fresh key each run and
 # restored by prefix, since a cache key is write-once); crashes are uploaded as artefacts.
 # Locally: `cargo xtask fuzz [target] [--seconds N]` (Linux or macOS).
@@ -50,6 +50,8 @@ jobs:
             dir: crates/corlith-text/fuzz
           - target: sanitise
             dir: crates/corlith-text/fuzz
+          - target: wordpress_export
+            dir: crates/corlith-import/fuzz
     name: fuzz (${{ matrix.target }})
     env:
       # Pull requests: one minute per target. Nightly: thirty. Manual: as asked.

@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use corlith_ai::testing::{MockProvider, placeholder_config, submission};
-use corlith_ai::{PluginAssistant, PluginBrief, PluginDraft, WriteOptions, write_draft};
+use corlith_ai::{
+    ModelGateway, PluginAssistant, PluginBrief, PluginDraft, WriteOptions, write_draft,
+};
 use corlith_core::Error;
 
 const MANIFEST: &str = "id = \"hello\"\nversion = \"0.1.0\"\ncapabilities = [\"log\"]\n";
@@ -147,7 +149,7 @@ async fn t3_the_assistant_never_accepts_a_hostile_build_input() {
         let mut config = placeholder_config();
         config.max_rounds = 1;
         mock.push(Ok(submission(&files, &[], &[LOG], "hostile")));
-        let outcome = PluginAssistant::new(mock.clone(), config)
+        let outcome = PluginAssistant::new(ModelGateway::testing(mock.clone()), config)
             .draft(PluginBrief {
                 instructions: "Write a plugin.".into(),
                 existing: None,

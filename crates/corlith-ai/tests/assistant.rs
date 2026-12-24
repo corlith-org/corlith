@@ -12,9 +12,9 @@ use corlith_ai::testing::{
     placeholder_config, submission, submission_with_dependencies, text_reply, tool_call,
 };
 use corlith_ai::{
-    AssistantConfig, CompletionRequest, ContentBlock, Diagnostic, DraftCheck, PluginAssistant,
-    PluginBrief, PluginDraft, PluginSource, Role, SUBMIT_TOOL, StopReason, WriteOptions,
-    write_draft,
+    AssistantConfig, CompletionRequest, ContentBlock, Diagnostic, DraftCheck, ModelGateway,
+    PluginAssistant, PluginBrief, PluginDraft, PluginSource, Role, SUBMIT_TOOL, StopReason,
+    WriteOptions, write_draft,
 };
 use corlith_core::{Error, Result, ValidationErrors};
 use serde_json::json;
@@ -41,7 +41,7 @@ fn brief(instructions: &str) -> PluginBrief {
 }
 
 fn assistant(mock: &Arc<MockProvider>, config: AssistantConfig) -> PluginAssistant {
-    PluginAssistant::new(mock.clone(), config)
+    PluginAssistant::new(ModelGateway::testing(mock.clone()), config)
 }
 
 /// The tool result the assistant sent back in the user turn of `request`.
@@ -469,7 +469,7 @@ async fn custom_checks_take_part_in_the_loop() {
     assert!(format!("{assistant:?}").contains("checks: 6"));
 
     let mock = Arc::new(MockProvider::new().then(Ok(submission(&refs(&good), &[], &[LOG], "v1"))));
-    let error = PluginAssistant::new(mock, placeholder_config())
+    let error = PluginAssistant::new(ModelGateway::testing(mock), placeholder_config())
         .with_check(Broken)
         .draft(brief_ok())
         .await

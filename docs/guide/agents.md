@@ -7,8 +7,9 @@ provider is configured, and how generated plugin code is kept in a sandbox.
 > **Status: pre-release.** Corlith is meant to become a harness that agents work through:
 > typed tools, agent identities with scoped tokens, budgets, approval inboxes and preview
 > environments. **A first set of typed tools exists** ([Tools](#tools-the-typed-interface)),
-> reached with the web API's scoped tokens; agent identities, budgets, the approval inbox and
-> preview environments do not. This guide describes only what the code does today.
+> reached with the web API's scoped tokens, and so do
+> [agent identities with budgets](agent-identities.md); the approval inbox and preview
+> environments do not. This guide describes only what the code does today.
 > [docs/ROADMAP.md](../ROADMAP.md) (phase 3, "The harness") lists what is planned.
 
 Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md),
@@ -40,6 +41,7 @@ The change and its audit record commit together or not at all.
 | Actor | Who it is | Authority |
 |---|---|---|
 | User | A signed-in person, in the admin. | Full if they hold an administrator role. Otherwise limited (see below). |
+| Agent | A program with a token made for an agent ([agent identities](agent-identities.md)). | Its owner's at that moment, cut to the token's scope; never a change of authority. Audited as `agent`, with its owner's name. |
 | Operator | Whoever runs the `corlith` command line. | Full. Audited as `operator`, source `cli`. |
 | System | The installer and start-up repairs. | Full. Audited as `system`. |
 | Plugin | A sandboxed plugin. | **None.** No capability lets a plugin change authority. |

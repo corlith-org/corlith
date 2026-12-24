@@ -151,7 +151,7 @@ const ANY_ARCHIVE: u64 = 1024 * 1024 * 1024;
 /// Refuse an archive that would fill the disk out of all proportion to its own size (sixty-ninth
 /// review BJ2). What it says is compared with what it holds before anything is written, so nothing
 /// larger is written either.
-fn check_size(archive: &Archive) -> Result<()> {
+pub fn check_size(archive: &Archive) -> Result<()> {
     let manifest = archive.manifest();
     let tables = manifest.tables.iter().map(|table| table.bytes);
     let becomes = tables

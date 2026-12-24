@@ -1145,7 +1145,9 @@ pub(super) struct RevisionRow {
     log: String,
     /// The account that made it, if one did.
     author: Option<String>,
-    /// What made it: `account`, `operator`, `unattended`, `system`, `plugin`, …
+    /// The agent that made it, for its owner, the author.
+    agent: Option<String>,
+    /// What made it: `account`, `agent`, `operator`, `unattended`, `system`, `plugin`, …
     by: Option<String>,
     /// The front it came through: `cli`, `api`, `agent`, `admin`.
     front: Option<String>,
@@ -1179,6 +1181,11 @@ impl Tool<AppContext, Invoker> for ContentRevisions {
         revisions.sort_by_key(|revision| std::cmp::Reverse((revision.seq, revision.id)));
         let authors: Vec<Uuid> = revisions.iter().filter_map(|r| r.author_id).collect();
         let names = site.usernames(&authors).await?;
+        let agents: Vec<Uuid> = revisions
+            .iter()
+            .filter_map(|revision| revision.attribution.as_ref()?.agent)
+            .collect();
+        let agents = site.agent_names(&agents).await?;
         let tokens = site.holds(AUDIT_VIEW);
         let pending = stored.pending.as_ref().map(|pending| pending.revision_id);
         Ok(Revisions {
@@ -1195,6 +1202,7 @@ impl Tool<AppContext, Invoker> for ContentRevisions {
                         pending: Some(revision.id) == pending,
                         log: revision.log,
                         author: revision.author_id.and_then(|id| names.get(&id).cloned()),
+                        agent: by.as_ref().and_then(|by| agents.get(&by.agent?).cloned()),
                         by: by.as_ref().map(|by| by.kind.clone()),
                         front: by.as_ref().and_then(|by| by.front.clone()),
                         tool: by.as_ref().and_then(|by| by.tool.clone()),
@@ -1219,8 +1227,13 @@ impl Tool<AppContext, Invoker> for ContentRevisions {
             .iter()
             .map(|row| {
                 let mark = if row.current { " (current)" } else { "" };
+                let agent = row
+                    .agent
+                    .as_ref()
+                    .map(|agent| format!("{agent}, agent of "))
+                    .unwrap_or_default();
                 format!(
-                    "{}  {}  {}{mark}  by {} via {}{}",
+                    "{}  {}  {}{mark}  by {agent}{} via {}{}",
                     row.id,
                     row.created_at,
                     row.title,

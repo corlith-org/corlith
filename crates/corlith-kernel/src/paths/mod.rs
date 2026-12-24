@@ -72,6 +72,7 @@ pub use changes::{
     parse_form, prune_redirects, regenerate, regenerate_status, save_menu, save_menu_over,
     save_pattern, save_redirect, save_settings, set_alias,
 };
+pub(crate) use changes::{KeptAddress, address_clash, keep_address, stored_redirect};
 pub use follow_ups::{
     CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,
     StuckFollowUp, UnknownRecord, stuck as stuck_follow_ups,

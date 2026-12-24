@@ -202,6 +202,89 @@ pub async fn save_redirect(
     let target = redirect_target(ctx, target)?;
     let status = Status::from_code(status)
         .ok_or_else(|| Error::invalid("status", msg!("kernel-paths-status")))?;
+    write_redirect(ctx, actor, id, source, target, status).await
+}
+
+/// What [`keep_address`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptAddress {
+    /// A redirect was made.
+    Made(Uuid),
+    /// The address leads to the item already.
+    Leads,
+}
+
+/// Make the address `source`, which another site answered at, lead to item `item` of
+/// `entity_type` (301) as `actor` (`redirects.administer`): nothing when it is the item's own
+/// address or a redirect to it already; refused (keyed `source`) when it is anything else's.
+/// Audited `redirect.create`.
+pub(crate) async fn keep_address(
+    ctx: &AppContext,
+    actor: &Actor,
+    source: &str,
+    (entity_type, item): (&str, Uuid),
+) -> Result<KeptAddress> {
+    let source = redirect_source(ctx.paths.reserved(), source)?;
+    if let Some(prefix) = super::language_prefix(ctx, &source).await? {
+        return Err(Error::invalid(
+            "source",
+            msg!("paths-source-is-language", prefix = prefix),
+        ));
+    }
+    let target = StoredTarget::Item {
+        entity_type: entity_type.to_owned(),
+        id: item,
+    };
+    let store = PathStore::new(ctx.db.clone());
+    let alias = store.alias_at(NO_LANGUAGE, &source).await?;
+    let own = alias.is_some_and(|alias| alias.entity_id == item);
+    let redirect = store.redirect_at(NO_LANGUAGE, &source).await?;
+    if own || redirect.is_some_and(|redirect| redirect.target == target) {
+        return Ok(KeptAddress::Leads);
+    }
+    let saved = write_redirect(ctx, actor, None, source, target, Status::Moved).await?;
+    Ok(KeptAddress::Made(saved.id))
+}
+
+/// Why the address `source` cannot be made to lead to a new item, if it cannot, as far as
+/// reading tells ([`keep_address`] decides).
+pub(crate) async fn address_clash(ctx: &AppContext, source: &str) -> Result<Option<Text>> {
+    let source = match redirect_source(ctx.paths.reserved(), source) {
+        Ok(source) => source,
+        Err(Error::Validation(errors)) => {
+            return Ok(Some(Text::plain(errors.to_string())));
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(prefix) = super::language_prefix(ctx, &source).await? {
+        return Ok(Some(
+            msg!("paths-source-is-language", prefix = prefix).into(),
+        ));
+    }
+    let store = PathStore::new(ctx.db.clone());
+    if store.alias_at(NO_LANGUAGE, &source).await?.is_some() {
+        return Ok(Some(msg!("paths-source-is-alias").into()));
+    }
+    if store.redirect_at(NO_LANGUAGE, &source).await?.is_some() {
+        return Ok(Some(msg!("paths-source-redirects").into()));
+    }
+    Ok(None)
+}
+
+/// The redirect `id`, as stored.
+pub(crate) async fn stored_redirect(ctx: &AppContext, id: Uuid) -> Result<Option<Redirect>> {
+    PathStore::new(ctx.db.clone()).redirect(id).await
+}
+
+/// Write a redirect of checked parts through the gate ([`save_redirect`]).
+async fn write_redirect(
+    ctx: &AppContext,
+    actor: &Actor,
+    id: Option<Uuid>,
+    source: String,
+    target: StoredTarget,
+    status: Status,
+) -> Result<Redirect> {
     let lock = ctx.governance.lock().await?;
     lock.require(actor, REDIRECTS_ADMINISTER).await?;
     if matches!(target, StoredTarget::Url { .. }) {

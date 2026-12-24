@@ -37,6 +37,7 @@ const CONTENT: &str = "content or site configuration: the session's permission i
 const REDUCES: &str = "only takes something away (a revocation, a cancellation)";
 const READ: &str = "reads; changes nothing";
 const AUDIT: &str = "records who acted (audit, notice or event); changes no authority";
+const COUNTS: &str = "takes from the acting agent's own budget; changes no authority";
 const CHECK: &str = "an authority check other functions call; changes nothing";
 
 /// Every function with an `Actor` parameter, by file (crate directory without `corlith-`,
@@ -101,12 +102,55 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/editorial/schedule.rs", "record_with", Exempt(AUDIT)),
     // API tokens.
     ("kernel/governance/api_tokens.rs", "create", Held),
+    ("kernel/governance/api_tokens.rs", "create_for_agent", Held),
+    (
+        "kernel/governance/api_tokens.rs",
+        "make",
+        After(&[
+            "kernel/governance/api_tokens.rs::create",
+            "kernel/governance/api_tokens.rs::create_for_agent",
+        ]),
+    ),
     ("kernel/governance/api_tokens.rs", "revoke", Exempt(REDUCES)),
     (
         "kernel/governance/api_tokens.rs",
         "administers",
         Exempt(READ),
     ),
+    // Agents.
+    ("kernel/governance/agents.rs", "create", Held),
+    ("kernel/governance/agents.rs", "set_budgets", Held),
+    ("kernel/governance/agents.rs", "create_token", Held),
+    ("kernel/governance/agents.rs", "resume", Held),
+    ("kernel/governance/agents.rs", "resume_all", Held),
+    ("kernel/governance/agents.rs", "delete", Held),
+    ("kernel/governance/agents.rs", "pause", Exempt(REDUCES)),
+    ("kernel/governance/agents.rs", "pause_all", Exempt(REDUCES)),
+    (
+        "kernel/governance/agents.rs",
+        "change",
+        Exempt("hands the change to the function of this file that holds its rules"),
+    ),
+    ("kernel/governance/agents.rs", "refuse_agent", Exempt(CHECK)),
+    ("kernel/governance/agents.rs", "manages", Exempt(CHECK)),
+    ("kernel/governance/agents.rs", "token_holder", Exempt(CHECK)),
+    ("kernel/governance/agents.rs", "admit_call", Exempt(COUNTS)),
+    (
+        "kernel/governance/agents.rs",
+        "count_change",
+        Exempt(COUNTS),
+    ),
+    (
+        "kernel/governance/agents.rs",
+        "Purse::spend",
+        Exempt(COUNTS),
+    ),
+    (
+        "kernel/governance/agents.rs",
+        "Purse::charge",
+        Exempt(COUNTS),
+    ),
+    ("kernel/governance/agents.rs", "Purse::tell", Exempt(AUDIT)),
     // The gate.
     (
         "kernel/governance/audit.rs",
@@ -555,6 +599,9 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/listings.rs", "save", Exempt(CONTENT)),
     ("kernel/listings.rs", "delete", Exempt(CONTENT)),
     ("kernel/media.rs", "MediaService::upload", Exempt(CONTENT)),
+    // A file an import fetched, and what both share: `media.upload` under the gate's lock.
+    ("kernel/media.rs", "MediaService::bring_in", Exempt(CONTENT)),
+    ("kernel/media.rs", "MediaService::store", Exempt(CONTENT)),
     ("kernel/media.rs", "MediaService::delete", Exempt(CONTENT)),
     // Erasing a file whatever names it cannot be undone (thirty-second review Y1).
     ("kernel/media.rs", "MediaService::purge", Held),
@@ -575,6 +622,10 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/paths/changes.rs", "set_alias", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "delete_alias", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "save_redirect", Exempt(CONTENT)),
+    // An import's redirect from an old address to the item it brought, and the write both share
+    // (`redirects.administer`, under the gate's lock).
+    ("kernel/paths/changes.rs", "keep_address", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "write_redirect", Exempt(CONTENT)),
     (
         "kernel/paths/changes.rs",
         "delete_redirect",
@@ -636,6 +687,12 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/revisions.rs", "recording", Exempt(AUDIT)),
     ("kernel/revisions.rs", "record_import", Exempt(AUDIT)),
     ("kernel/revisions.rs", "record_export", Exempt(AUDIT)),
+    // The phases of an import and of its rollback (`import.administer`, the operator only by
+    // the handles that call them): records, and the run's own rows; no authority is changed.
+    ("kernel/imports.rs", "audited", Exempt(AUDIT)),
+    ("kernel/imports.rs", "begin", Exempt(AUDIT)),
+    ("kernel/imports.rs", "begin_rollback", Exempt(AUDIT)),
+    ("kernel/imports.rs", "end", Exempt(AUDIT)),
     ("kernel/revisions.rs", "record_content_files", Exempt(AUDIT)),
     // The operator's carry of a stuck content record (forty-fifth review AL10): the operator
     // only, recorded; it changes no authority.

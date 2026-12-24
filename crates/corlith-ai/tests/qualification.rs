@@ -8,7 +8,7 @@ use corlith_ai::qualification::{Difficulty, QualificationSuite, builtin_tasks};
 use corlith_ai::testing::{
     MockProvider, passing_submission, placeholder_config, submission, text_reply,
 };
-use corlith_ai::{Diagnostic, DraftCheck, PluginDraft, qualify};
+use corlith_ai::{Diagnostic, DraftCheck, ModelGateway, PluginDraft, qualify};
 use corlith_core::{Error, Result};
 
 fn suite() -> QualificationSuite {
@@ -21,7 +21,7 @@ async fn a_capable_model_qualifies() {
     for task in builtin_tasks() {
         mock.push(Ok(passing_submission(&task)));
     }
-    let report = qualify(mock.clone(), &suite()).await;
+    let report = qualify(&ModelGateway::testing(mock.clone()), &suite()).await;
     assert!(report.qualified, "{report:#?}");
     assert_eq!(report.passed(), 5);
     assert_eq!(report.score, 1.0);
@@ -91,7 +91,7 @@ async fn an_over_privileged_or_failing_model_does_not_qualify() {
         "unchanged",
     )));
 
-    let report = qualify(mock, &suite()).await;
+    let report = qualify(&ModelGateway::testing(mock), &suite()).await;
     assert!(!report.qualified);
     assert_eq!(report.passed(), 0);
     assert_eq!(report.score, 0.0);
@@ -146,7 +146,7 @@ async fn the_threshold_and_basic_tasks_both_gate() {
     for task in &tasks[1..] {
         mock.push(Ok(passing_submission(task)));
     }
-    let report = qualify(mock, &suite()).await;
+    let report = qualify(&ModelGateway::testing(mock), &suite()).await;
     assert_eq!(report.passed(), 4);
     assert_eq!(report.score, 0.8);
     assert!(!report.qualified, "a basic task failed");
@@ -155,7 +155,11 @@ async fn the_threshold_and_basic_tasks_both_gate() {
         tasks: Vec::new(),
         ..suite()
     };
-    let report = qualify(Arc::new(MockProvider::new()), &empty).await;
+    let report = qualify(
+        &ModelGateway::testing(Arc::new(MockProvider::new())),
+        &empty,
+    )
+    .await;
     assert!(!report.qualified);
     assert_eq!(report.score, 0.0);
     assert_eq!(report.model, None);
@@ -197,7 +201,7 @@ async fn caller_checks_take_part_in_qualification() {
         ..suite()
     }
     .with_check(check.clone());
-    let report = qualify(mock, &suite).await;
+    let report = qualify(&ModelGateway::testing(mock), &suite).await;
     assert!(report.qualified, "{report:#?}");
     assert_eq!(
         report.results[0].rounds, 2,

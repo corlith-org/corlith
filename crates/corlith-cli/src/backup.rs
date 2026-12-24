@@ -59,7 +59,9 @@ fn said(error: Error) -> Error {
         Error::Plugin(text) => Error::Plugin(render::printable(&text)),
         Error::Storage(text) => Error::Storage(render::printable(&text)),
         Error::Internal(text) => Error::Internal(render::printable(&text)),
-        Error::Validation(_) => Error::conflict(render::printable(&whole)),
+        Error::Validation(_) | Error::RateLimited { .. } => {
+            Error::conflict(render::printable(&whole))
+        }
         Error::Unauthenticated => Error::Unauthenticated,
     }
 }
@@ -94,6 +96,67 @@ pub async fn restore(
     run_restore(command, env, io, operator).await.map_err(said)
 }
 
+/// Write a backup of the site here to `file`, encrypted with `key`.
+pub(crate) async fn create(
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+    file: &Path,
+    key: Option<&Key>,
+) -> Result<()> {
+    env.settings.validate()?;
+    let migrations = env.builder().migrations()?;
+    let db = database(env, false).await?;
+    let site = Site {
+        settings: &env.settings,
+        db: &db,
+        migrations: &migrations,
+    };
+    let made = corlith_backup::create(&site, file, key).await?;
+    say(io, format!("Wrote {}", file.display()))?;
+    describe(io, &made.manifest, &made.digest, key.is_some())?;
+    if made.pending > 0 {
+        return say(
+            io,
+            format!(
+                "Not recorded in the audit log: {} migration(s) of this release are pending, \
+                 and a backup does not apply them.",
+                made.pending
+            ),
+        );
+    }
+    let detail = json!({
+        "digest": made.digest,
+        "encrypted": key.is_some(),
+        "rows": rows(&made.manifest),
+        "files": made.manifest.files.count,
+        "missing_files": made.manifest.missing_files,
+    });
+    record(env, operator, Act::Create, detail).await
+}
+
+/// Back up the site here to `file` as its settings say, if there is one: whether there was.
+pub(crate) async fn create_if_there(
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+    file: &Path,
+) -> Result<bool> {
+    let migrations = env.builder().migrations()?;
+    let db = database(env, false).await?;
+    let site = Site {
+        settings: &env.settings,
+        db: &db,
+        migrations: &migrations,
+    };
+    if site.applied().await?.is_none() {
+        return Ok(false);
+    }
+    let key = key(env, None)?;
+    create(env, io, operator, file, key.as_ref()).await?;
+    Ok(true)
+}
+
 async fn run_command(
     command: BackupCommand,
     env: &Environment,
@@ -102,18 +165,8 @@ async fn run_command(
 ) -> Result<()> {
     match command {
         BackupCommand::Create { file, key_file } => {
-            env.settings.validate()?;
             let key = key(env, key_file.as_deref())?;
-            let migrations = env.builder().migrations()?;
-            let db = database(env, false).await?;
-            let site = Site {
-                settings: &env.settings,
-                db: &db,
-                migrations: &migrations,
-            };
-            let made = corlith_backup::create(&site, &file, key.as_ref()).await?;
-            say(io, format!("Wrote {}", file.display()))?;
-            describe(io, &made.manifest, &made.digest, key.is_some())?;
+            create(env, io, operator, &file, key.as_ref()).await?;
             if key.is_none() {
                 say(
                     io,
@@ -121,24 +174,7 @@ async fn run_command(
                      hashes and private files too. Set backup.key to encrypt backups.",
                 )?;
             }
-            if made.pending > 0 {
-                return say(
-                    io,
-                    format!(
-                        "Not recorded in the audit log: {} migration(s) of this release are pending, \
-                     and a backup does not apply them.",
-                        made.pending
-                    ),
-                );
-            }
-            let detail = json!({
-                "digest": made.digest,
-                "encrypted": key.is_some(),
-                "rows": rows(&made.manifest),
-                "files": made.manifest.files.count,
-                "missing_files": made.manifest.missing_files,
-            });
-            record(env, operator, Act::Create, detail).await
+            Ok(())
         }
         BackupCommand::Verify { file, key } => {
             let mut archive = open(env, &file, &key)?;

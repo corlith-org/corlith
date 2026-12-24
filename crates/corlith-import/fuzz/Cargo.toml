@@ -1,0 +1,27 @@
+# cargo-fuzz target for the import crate's reader of export files. A workspace of its own
+# (outside the host workspace, like the other crates' fuzz targets). See README.md.
+[package]
+name = "corlith-import-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+corlith-import = { path = ".." }
+corlith-composition = { path = "../../corlith-composition" }
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+[[bin]]
+name = "wordpress_export"
+path = "fuzz_targets/wordpress_export.rs"
+test = false
+doc = false
+bench = false

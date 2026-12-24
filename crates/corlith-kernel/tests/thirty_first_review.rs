@@ -142,6 +142,11 @@ fn listing_work_never_leaves_its_task() {
              (thirty-ninth review AF6); it spawns nothing",
         ),
         (
+            "corlith-kernel/src/imports.rs",
+            3,
+            "reading the export file and the mapping file the operator named: no item is read there",
+        ),
+        (
             "corlith-kernel/src/app.rs",
             2,
             "the plugin watch and the cache's retry, started with the application",
@@ -234,6 +239,12 @@ fn listing_work_never_leaves_its_task() {
             1,
             "asking for the stored warnings of the health check, which reads no listing \
              (sixty-second review BC7)",
+        ),
+        (
+            "corlith-kernel/src/governance/agents.rs",
+            4,
+            "the tests of agents' budgets: requests at once, and model tokens counted in a \
+             spawned task",
         ),
         ("corlith-cache/src/cache.rs", 2, "the cache's own tests"),
         (

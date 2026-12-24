@@ -20,6 +20,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::gateway::CheckedRequest;
 use crate::limits::{
     DEFAULT_REPLY_DEADLINE, MAX_BLOCKS, MAX_REPLY_BYTES, MAX_TOOL_CALLS, MAX_WIRE_BYTES,
     ReplyBudget, check_reply, exceeded, within,
@@ -376,7 +377,7 @@ fn log_finished(completion: &Completion) {
 
 #[async_trait]
 impl ModelProvider for AnthropicProvider {
-    async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
+    async fn complete(&self, request: CheckedRequest) -> Result<Completion> {
         let body = self.request_body(&request, false);
         let mut retrier = Retrier::new(self.retry);
         within(self.reply_deadline, async {
@@ -396,7 +397,7 @@ impl ModelProvider for AnthropicProvider {
 
     async fn complete_streaming(
         &self,
-        request: CompletionRequest,
+        request: CheckedRequest,
         sink: StreamSink<'_>,
     ) -> Result<Completion> {
         let body = self.request_body(&request, true);
@@ -880,6 +881,7 @@ mod tests {
                 input_schema: json!({"type": "object"}),
             }],
             max_tokens: 10,
+            data: vec![],
         }
     }
 
@@ -915,6 +917,7 @@ mod tests {
                     messages: vec![],
                     tools: vec![],
                     max_tokens: 1,
+                    data: vec![],
                 },
                 false,
             );

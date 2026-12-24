@@ -7,7 +7,8 @@ stylesheets, images and fonts — and everything in it is checked before it is i
 whenever it is used. This is what lets a site install a theme written by someone it does not
 know.
 
-The default theme, `themes/harbour/`, is a complete example to copy.
+The default theme, `themes/harbour/`, is a complete example to copy. `corlith scaffold theme my_theme`
+makes such a copy under your own name.
 
 ## The package
 

@@ -32,6 +32,7 @@ use corlith_core::{Error, Result};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 
+use crate::gateway::CheckedRequest;
 use crate::limits::{
     DEFAULT_REPLY_DEADLINE, MAX_REPLY_BYTES, MAX_TOOL_CALLS, MAX_WIRE_BYTES, ReplyBudget,
     check_reply, exceeded, within,
@@ -354,7 +355,7 @@ fn log_finished(completion: &Completion) {
 
 #[async_trait]
 impl ModelProvider for OpenAiCompatibleProvider {
-    async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
+    async fn complete(&self, request: CheckedRequest) -> Result<Completion> {
         let body = self.request_body(&request, false);
         let mut retrier = Retrier::new(self.retry);
         within(self.reply_deadline, async {
@@ -374,7 +375,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
 
     async fn complete_streaming(
         &self,
-        request: CompletionRequest,
+        request: CheckedRequest,
         sink: StreamSink<'_>,
     ) -> Result<Completion> {
         let body = self.request_body(&request, true);
@@ -858,6 +859,7 @@ mod tests {
             ],
             tools: vec![tool()],
             max_tokens: 99,
+            data: vec![],
         }
     }
 
@@ -957,6 +959,7 @@ mod tests {
                     messages: vec![Message::assistant(vec![])],
                     tools: vec![],
                     max_tokens: 1,
+                    data: vec![],
                 },
                 false,
             );

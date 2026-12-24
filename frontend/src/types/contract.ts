@@ -261,13 +261,15 @@ export interface Revision {
 
 /** How a revision was made: set by the save itself, never from what was submitted. */
 export interface RevisionBy {
-  kind: "operator" | "account" | "unattended" | "system" | "plugin" | "visitor" | "self_service";
+  kind: "operator" | "account" | "agent" | "unattended" | "system" | "plugin" | "visitor" | "self_service";
   /** The front it came through: `cli`, `api`, `agent` or `admin`. */
   front: string | null;
   /** The tool that made it. */
   tool: string | null;
   /** The API token's id (never its secret); only for readers of the audit log. */
   token: string | null;
+  /** The agent's name, when one made it; the revision's author is its owner. */
+  agent?: string | null;
 }
 
 export type PluginStatus = "installed" | "enabled" | "disabled" | "needs_review";
@@ -2601,6 +2603,8 @@ export interface ApiTokenRow {
   expires_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  /** The agent it was made for; `null` for the account's own. */
+  agent: string | null;
   state: "active" | "expired" | "revoked";
 }
 
@@ -2618,6 +2622,77 @@ export interface ApiTokensProps {
   created: { token: string; record: ApiTokenRow } | null;
   /** The account has an authenticator: making a token also needs a code of it. */
   second_step: boolean;
+}
+
+/** What an agent may use (`Admin/Agents`); days are counted in UTC. */
+export interface AgentBudgets {
+  calls_per_minute: number;
+  changes_per_day: number;
+  tokens_per_day: number;
+}
+
+/** One agent of the site: an identity for a program, with an account that answers for it. */
+export interface AgentRow {
+  id: string;
+  name: string;
+  owner: string | null;
+  state: "active" | "paused" | "deleted";
+  budgets: AgentBudgets;
+  created_at: string;
+}
+
+/** A class of site data, as the data policy for models tells them apart. */
+export type DataClass = "published_content" | "unpublished_content" | "personal_data" | "configuration" | "package_source";
+
+/** `Admin/Agents/Index`. */
+export interface AgentsIndexProps {
+  agents: AgentRow[];
+  /** Every agent is paused, whatever its own state. */
+  all_paused: boolean;
+  /** `[api] enabled`: without it no agent can work. */
+  api_enabled: boolean;
+  budgets: { default: AgentBudgets; max: AgentBudgets };
+  /** What the settings let the model provider receive (to read only); `provider` is `null` without one. */
+  policy: {
+    provider: string | null;
+    self_hosted: boolean;
+    setting: string;
+    classes: { class: DataClass; allowed: boolean }[];
+  };
+}
+
+/** `Admin/Agents/Show`. */
+export interface AgentShowProps {
+  agent: AgentRow;
+  all_paused: boolean;
+  api_enabled: boolean;
+  /** Used in the window that runs: this minute, and today (UTC). */
+  used: { calls: number; changes: number; tokens: number };
+  max: AgentBudgets;
+  tokens: ApiTokenRow[];
+  /** The permissions the viewer holds; the server refuses one the agent's owner lacks. */
+  scopes: PermissionName[];
+  lifetime: { default_days: number; max_days: number };
+  /** The token just made: its text, shown this once. */
+  created: { token: string; record: ApiTokenRow } | null;
+  second_step: boolean;
+}
+
+/** An empty budget: the default for a new agent, unchanged for one that exists. */
+export type AgentBudgetsPayload = { [K in keyof AgentBudgets]: number | null };
+
+export type AgentPayload = AgentBudgetsPayload & {
+  name: string;
+  /** A username; empty for one's own account. */
+  owner: string;
+};
+
+export interface AgentTokenPayload {
+  name: string;
+  expires_in_days: number | null;
+  scopes: string[];
+  password: string;
+  otp?: string;
 }
 
 export interface ApiTokenPayload {

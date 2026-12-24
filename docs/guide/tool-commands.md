@@ -30,6 +30,253 @@ Every tool command takes:
 | 6 | It conflicts with the site's state. |
 | 7 | A change that cannot be undone was not confirmed. |
 
+## `corlith agent create`
+
+Make an agent: an identity with an owner answerable for it and budgets, and no way to sign in. It can do nothing until it has a token.
+
+| | |
+|---|---|
+| Tool | `agent.create` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `agent.create` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | Its name: lower-case letters, digits, `-` and `_`. It is never given to another agent. |
+| `--calls-per-minute` | Requests it may make each minute (60 unless given). |
+| `--changes-per-day` | Requests that change something it may make each day (200 unless given). |
+| `--owner` (required) | The username of the account answerable for it, whose permissions bound it. |
+| `--tokens-per-day` | Tokens of a model it may use each day (200000 unless given). |
+
+## `corlith agent create-token`
+
+Make a token for an agent, shown once. Its scope is named; it never does more than the agent's owner may at that moment.
+
+| | |
+|---|---|
+| Tool | `agent.create_token` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `api.token.create` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | The agent's name. |
+| `--expires-in-days` | How many days it lasts (90 unless given, 365 at most). |
+| `--name` (required) | What the token is for, for people. |
+| `--scopes` (required) | The permissions it may use, each one its owner holds. |
+
+## `corlith agent delete`
+
+Delete an agent and end its tokens. What it did keeps naming it, and its name stays taken.
+
+| | |
+|---|---|
+| Tool | `agent.delete` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `agent.delete` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | The agent's name, e.g. `release-notes`. |
+
+## `corlith agent list`
+
+List the site's agents by name, with their owners, states and budgets, and whether all are paused.
+
+| | |
+|---|---|
+| Tool | `agent.list` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+## `corlith agent pause`
+
+Pause an agent: its next request, on any server, is refused.
+
+| | |
+|---|---|
+| Tool | `agent.pause` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `agent.pause` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | The agent's name, e.g. `release-notes`. |
+
+## `corlith agent pause-all`
+
+Pause every agent, those made later included: their next requests, on any server, are refused.
+
+| | |
+|---|---|
+| Tool | `agent.pause_all` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `agent.pause_all` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+## `corlith agent policy`
+
+Show which classes of the site's data the configured model provider may be sent (set in the settings file).
+
+| | |
+|---|---|
+| Tool | `agent.policy` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+## `corlith agent resume`
+
+End an agent's pause (somebody else's pause: administrators only).
+
+| | |
+|---|---|
+| Tool | `agent.resume` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `agent.resume` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | The agent's name, e.g. `release-notes`. |
+
+## `corlith agent resume-all`
+
+End the pause of every agent (administrators only); one paused by itself stays paused.
+
+| | |
+|---|---|
+| Tool | `agent.resume_all` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `agent.resume_all` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+## `corlith agent revoke-token`
+
+End one token of an agent, named by its public prefix.
+
+| | |
+|---|---|
+| Tool | `agent.revoke_token` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `api.token.revoke` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | The agent's name. |
+| `PREFIX` (required) | The token's public prefix, as `agent show` lists it. |
+
+## `corlith agent set-budgets`
+
+Give an agent other limits, from its next request; one not named stays as it is.
+
+| | |
+|---|---|
+| Tool | `agent.set_budgets` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `agent.budgets` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | The agent's name. |
+| `--calls-per-minute` | Requests it may make each minute. |
+| `--changes-per-day` | Requests that change something it may make each day. |
+| `--tokens-per-day` | Tokens of a model it may use each day. |
+
+## `corlith agent show`
+
+Show one agent: its owner, state and budgets, what it used of them, and its tokens (never their secrets).
+
+| | |
+|---|---|
+| Tool | `agent.show` |
+| Needs | `agents.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `AGENT` (required) | The agent's name, e.g. `release-notes`. |
+
 ## `corlith cache bins`
 
 The bins of the cache with how many entries and bytes each holds (the memory tier: of the process that answers).
@@ -733,6 +980,100 @@ Check the site: pending migrations and one-time steps, plugins that do not run, 
 | Argument | |
 |---|---|
 | `--strict` | Count warnings as problems. |
+
+## `corlith import messages`
+
+What an import said of single things: those it did not bring and why, those that came otherwise than they were, and those it left as they are here.
+
+| | |
+|---|---|
+| Tool | `import.messages` |
+| Needs | `import.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--after` | Those after this message, by its id: the next page. |
+| `--level` | Only `not_imported`, `changed` or `note`. |
+| `--limit` | At most this many (default 100, at most 1000). |
+| `--run` | The run, by its id (default: the newest). |
+
+## `corlith import rollback`
+
+Delete what an import made: entries, terms, files, menus, links and redirects, each only while it is as the import left it and nothing else needs it. What was changed since is listed and kept; what was here before the import is not touched, and what the import changed of an earlier one's is not changed back. Run it with --dry-run first. The operator's only; each deletion recorded in the audit log. Destructive: confirmed.
+
+| | |
+|---|---|
+| Tool | `import.rollback` |
+| Needs | `import.administer` |
+| Changes authority (step-up) | no |
+| Effect | destructive (needs confirmation) |
+| Idempotent | yes |
+| Audit action | `import.rollback` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `--run` | The run, by its id (default: the newest that is not rolled back). |
+
+## `corlith import run`
+
+Import posts, pages, terms, menus and old addresses from a WordPress export file (the XML file its own export screen writes). Run it with --dry-run first: it says what would come, what has no place here and which addresses clash. Running it again goes on where a run ended, brings what is new or different in the file and never makes anything twice; what was changed here since is left as it is. Files of the old site are fetched only with --fetch-media, and only from the hosts named with --media-host. No accounts are made. The operator's only; recorded in the audit log.
+
+| | |
+|---|---|
+| Tool | `import.run` |
+| Needs | `import.administer`, `content.set_dates` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `import.run` |
+| Recorded as a revision | yes |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `EXPORT_FILE` (required) | The export file, on the machine the site runs on. |
+| `--fetch-media` | Fetch the files that entries show from the old site. |
+| `--limit` | Stop after this many entries were made or changed; the next run goes on from there. |
+| `--map` | A mapping file (YAML): which account an author is, and which type, field, term set and
+menu things go to. Without it, by the names the site uses. |
+| `--media-host` | A host files may be fetched from (`old.example.com`); repeat it for more. |
+| `--source` | What wrote the file (default: `wordpress-export`, the only one yet). |
+
+## `corlith import status`
+
+The imports that ran, newest first: what each read, how it stands and what it counted.
+
+| | |
+|---|---|
+| Tool | `import.status` |
+| Needs | `import.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--limit` | At most this many runs (default 20, at most 200). |
+| `--run` | One run, by its id. |
 
 ## `corlith jobs list`
 

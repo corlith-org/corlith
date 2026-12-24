@@ -45,6 +45,8 @@ kernel-system-permission-set-dates = Set creation dates on import
 kernel-system-permission-set-dates-description = Say when an item an import creates was made, as its content file gives it.
 kernel-system-permission-content-files = Load and write content files
 kernel-system-permission-content-files-description = Export the site's keyed content to a directory of files, and load such a directory into the site (`corlith content export`, `import`, `prune`): the tools read every item, unpublished and hidden ones included, past every item's access rules, and write any. They run for the command line's operator only, whoever else holds this permission (an administrator holds every one).
+kernel-system-permission-imports = Import a site and see what imports did
+kernel-system-permission-imports-description = Read the runs of `corlith import` and their messages, which name items of the old site, unpublished ones included. An import is run and rolled back on the command line only, by the site's operator, whoever else holds this permission.
 kernel-api-field-shared = is shared by every language: change it on the item itself, not in a translation
 kernel-api-language-unknown = `language` names none of this site's enabled languages
 kernel-api-page-with-cursor = page through the results with `cursor`
@@ -271,3 +273,22 @@ kernel-maintenance-text =
        *[other] This site is being worked on and is not available right now. Please try again in about { $minutes } minutes.
     }
 kernel-maintenance-sign-in = Sign in to manage the site
+
+## Agents: identities beside people, with an owner, tokens and budgets.
+kernel-agents-permission = Administer agents
+kernel-agents-permission-description = See every agent, pause and delete any, and make agents, tokens and budgets for oneself. For another account’s agents, making and resuming take an administrator.
+kernel-agents-not-by-one = An agent cannot make or change agents, tokens or budgets.
+kernel-agents-name-form = lowercase letters, digits, `-` and `_`, beginning with a letter or a digit; at most { $max } characters
+kernel-agents-name-taken = this name is taken; a deleted agent keeps its name
+kernel-agents-active-owner = the owner must be an active account
+kernel-agents-too-many = an account may own at most { $max } agents; delete one first
+kernel-agents-budget-range = between 0 and { $max }
+kernel-agents-owner-or-admin = Only the agent’s owner or an administrator can do this.
+kernel-agents-paused-by-another = Somebody else paused this agent: an administrator must resume it.
+kernel-agents-resume-all-admin = Only administrators can resume all agents.
+kernel-agents-paused = This agent is paused. The site’s administrators can resume it.
+kernel-agents-all-paused = Every agent of this site is paused. The site’s administrators can resume them.
+kernel-agents-calls-used-up = This agent has used up its calls for this minute.
+kernel-agents-changes-used-up = This agent has used up its changes for today.
+kernel-agents-tokens-used-up = This agent has too few model tokens left today for this request.
+kernel-agents-model-unattributed = This work does not say on whose behalf it asks a model, so it was refused.

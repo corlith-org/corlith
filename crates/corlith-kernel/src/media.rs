@@ -791,6 +791,41 @@ impl MediaService {
             client: ClientKey::from(client),
             visibility: upload.visibility,
         };
+        self.store(ctx, actor, &display, &request, body).await
+    }
+
+    /// Store `body`, a file an import fetched from the old site, as `actor`: the same pipeline,
+    /// permission and records as [`upload`](Self::upload), owned by `owner` (who sent no
+    /// request, so no upload slot is taken; the importer fetches one file at a time).
+    pub(crate) async fn bring_in(
+        &self,
+        ctx: &AppContext,
+        actor: &Actor,
+        owner: Option<Uuid>,
+        filename: String,
+        body: &[u8],
+    ) -> Result<FileRecord> {
+        let display = corlith_media::filename::sanitize(&filename);
+        let request = UploadRequest {
+            filename,
+            declared_type: None,
+            owner_id: owner,
+            client: ClientKey::Unknown,
+            visibility: Visibility::Public,
+        };
+        self.store(ctx, actor, &display, &request, body).await
+    }
+
+    /// Store `body` as `request` says, as `actor` (`media.upload`, under the gate's lock): the
+    /// attempt and its outcome are audited, and the renditions of a new file queued.
+    async fn store(
+        &self,
+        ctx: &AppContext,
+        actor: &Actor,
+        display: &str,
+        request: &UploadRequest,
+        body: impl AsyncRead + Send + Unpin,
+    ) -> Result<FileRecord> {
         let intent = json!({
             "filename": display,
             "declared_type": request.declared_type,
@@ -807,7 +842,7 @@ impl MediaService {
                 self.inner
                     .media
                     .service
-                    .upload(&request, body, &self.inner.policy)
+                    .upload(request, body, &self.inner.policy)
                     .await
             },
             |stored| {

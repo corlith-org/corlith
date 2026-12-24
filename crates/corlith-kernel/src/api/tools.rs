@@ -218,7 +218,15 @@ pub(super) async fn agent(State(state): State<ApiState>, request: Request) -> Re
             };
             match tools::run(&state.ctx, &invoker, &asked.name, asked.arguments, flags).await {
                 Ok(ran) => agent::result(&asked.name, &ran.output),
-                Err(error) => agent::refused(&asked.name, &framework_error(error).envelope()),
+                Err(error) => {
+                    let error = framework_error(error);
+                    let mut envelope = error.envelope();
+                    // This front answers 200, so when to come back is said in the refusal.
+                    if let Some(seconds) = error.retry_after {
+                        envelope["error"]["retry_after"] = json!(seconds);
+                    }
+                    agent::refused(&asked.name, &envelope)
+                }
             }
         }
         _ => {
