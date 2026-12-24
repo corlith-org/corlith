@@ -138,7 +138,7 @@ pub mod warnings;
 
 pub use crate::access::{EntityAccess, EntityEdit, HOOK_ENTITY_ACCESS, Operation, Target};
 pub use crate::app::{
-    ASSET_PATH, App, AppBuilder, FRONTEND_ENTRY, HEALTH_PATH, Setup, SetupReport,
+    ASSET_PATH, App, AppBuilder, FRONTEND_ENTRY, HEALTH_PATH, Setup, SetupReport, Waiting,
     assistant_from_settings, default_assistant_config,
 };
 pub use crate::context::{

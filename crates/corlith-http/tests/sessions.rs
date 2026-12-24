@@ -101,6 +101,37 @@ async fn a_request_that_a_sign_in_overtook_leaves_the_new_session_alone(db: Db) 
     assert_eq!(left_over.cookie(XSRF_COOKIE), None);
 }
 
+/// Sixty-ninth review BJ9: the same where somebody was signed in and the first step of another
+/// account's sign-in ended that.
+#[corlith_db::test]
+async fn a_request_that_a_first_step_overtook_leaves_the_pending_session_alone(db: Db) {
+    let store = session::store_for(&db).await.expect("store");
+    let (router, _) = app_with_store(Options::default(), store.clone());
+    let mut browser = TestClient::new(router);
+    browser.get("/items/new").await;
+    browser.post_form("/login", &[]).await;
+    let under_way = browser.clone();
+    browser.post_form("/login/first-step", &[]).await;
+    assert_ne!(
+        browser.cookie(SESSION_COOKIE),
+        under_way.cookie(SESSION_COOKIE)
+    );
+    for path in ["/plain", "/items/new", "/me", "/missing"] {
+        let answer = under_way.clone().get(path).await;
+        assert_eq!(
+            answer.header_all("set-cookie"),
+            Vec::<&str>::new(),
+            "{path}"
+        );
+    }
+    for mut client in [under_way, browser.clone()] {
+        let user = client.get("/me").await.json();
+        assert_eq!(user, json!({ "user": null }), "nobody is signed in");
+    }
+    // The pending session is there, and takes the next step's form.
+    assert_eq!(browser.post_form("/echo", &[]).await.status, StatusCode::OK);
+}
+
 #[corlith_db::test]
 async fn sessions_persist_in_the_database(db: Db) {
     let store = session::store_for(&db).await.expect("store");
@@ -164,6 +195,28 @@ async fn sessions_persist_in_the_database(db: Db) {
         .expect("deleting twice is fine");
 
     cleanup.abort();
+}
+
+/// Sixty-eighth review BI8: the sessions of an account are looked for among a bounded number of
+/// the site's, and whether those were all is said.
+#[corlith_db::test]
+async fn bi8_looking_for_an_accounts_sessions_is_bounded(db: Db) {
+    let store = session::store_for(&db).await.expect("store");
+    let user = uuid::Uuid::now_v7();
+    for _ in 0..3 {
+        let mut record = Record {
+            id: Id::default(),
+            data: [("corlith.user_id".to_owned(), json!(user))].into(),
+            expiry_date: OffsetDateTime::now_utc() + TimeDuration::minutes(5),
+        };
+        store.create(&mut record).await.expect("creates");
+    }
+    for (most, found, complete) in [(0, 0, false), (2, 2, false), (3, 3, true), (1000, 3, true)] {
+        let (sessions, all) = session::stored_sessions(&db, user, "marker", most)
+            .await
+            .expect("looked");
+        assert_eq!((sessions.len(), all), (found, complete), "{most}");
+    }
 }
 
 /// A new session never takes the place of one that has its id: it gets another, and says so.

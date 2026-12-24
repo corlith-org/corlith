@@ -201,8 +201,9 @@ pub async fn get(ctx: &AppContext, namespace: &str, key: &str) -> Result<Option<
 }
 
 /// Write `value` to (`None`: remove) `key` of `namespace`, as the operator alone, with its record
-/// (which says which entry, never what it held). Whether there was something to remove or not is
-/// answered; a removal of nothing records nothing.
+/// (which says which entry, never what it held). Whether that is a change is answered: a removal
+/// of nothing, and the value that is there already, write and record nothing. No decision and no
+/// cached page rests on an entry that is [`Open`](Access::Open), so none is forgotten.
 pub async fn put(
     ctx: &AppContext,
     actor: &Actor,
@@ -216,26 +217,38 @@ pub async fn put(
         ));
     }
     opened(namespace, key)?;
-    let lock = ctx.governance.lock().await?;
-    let store = ctx.kv.on(lock.db()).namespace(Identifier::new(namespace)?);
-    let (action, changed) = match value {
-        Some(value) => {
-            store.set(key, value).await?;
-            (actions::STATE_SET, true)
+    let lock = ctx.governance.lock_for_records().await?;
+    let written = async {
+        let store = lock.kv(&ctx.kv).namespace(Identifier::new(namespace)?);
+        let (action, changed) = match value {
+            Some(value) => {
+                let changed = store.get(key).await?.as_ref() != Some(value);
+                if changed {
+                    store.set(key, value).await?;
+                }
+                (actions::STATE_SET, changed)
+            }
+            None => (actions::STATE_DELETE, store.delete(key).await?),
+        };
+        if changed {
+            lock.record(
+                actor,
+                action,
+                Target::of("state", format!("{namespace}/{key}")),
+                json!({}),
+            )
+            .await?;
         }
-        None => (actions::STATE_DELETE, store.delete(key).await?),
-    };
-    if changed {
-        lock.record(
-            actor,
-            action,
-            Target::of("state", format!("{namespace}/{key}")),
-            json!({}),
-        )
-        .await?;
+        Ok(changed)
     }
-    lock.release().await?;
-    Ok(changed)
+    .await;
+    match written {
+        Ok(changed) => {
+            lock.release().await?;
+            Ok(changed)
+        }
+        Err(error) => Err(lock.abandon(error).await),
+    }
 }
 
 #[cfg(test)]

@@ -328,6 +328,10 @@ async fn signing_in_as_someone_else_ends_the_current_session_first(db: Db) {
         Value::Null,
         "bob is signed out"
     );
+    // Sixty-ninth review BJ9: what bob's tab asked for before the answer came takes nothing away
+    // from the sign-in that is under way.
+    let late = copy.get("/").await;
+    assert_eq!(late.header_all("set-cookie"), Vec::<&str>::new());
 }
 
 // ---------------------------------------------------------------------------------------

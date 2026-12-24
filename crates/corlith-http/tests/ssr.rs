@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -15,10 +16,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use corlith_http::headers::XSRF_COOKIE;
-use corlith_http::inertia::{HttpSsrRenderer, SsrRenderer};
+use corlith_http::inertia::{HttpSsrRenderer, Page, PageCatalogue, SsrOutput, SsrRenderer};
 use corlith_http::testing::{TestClient, page_from_html};
 use serde_json::{Value, json};
 use support::{Options, app_with};
+use tokio::sync::Semaphore;
 
 #[derive(Clone)]
 enum Behaviour {
@@ -266,4 +268,78 @@ async fn an_unreachable_service_trips_the_breaker() {
         assert_client_rendered(&client.get("/public").await.text());
     }
     assert_eq!(service.calls(), 2, "the open breaker skips the service");
+}
+
+/// Renders a page only when it is let go.
+struct Held {
+    under_way: Semaphore,
+    go: Semaphore,
+}
+
+#[async_trait]
+impl SsrRenderer for Held {
+    async fn render(&self, _: &Page, _: Option<&PageCatalogue>) -> corlith_core::Result<SsrOutput> {
+        self.under_way.add_permits(1);
+        self.go.acquire().await.expect("open").forget();
+        Ok(SsrOutput {
+            head: Vec::new(),
+            html: "<h1>Held</h1>".to_owned(),
+        })
+    }
+}
+
+impl Held {
+    /// Wait until `renders` more have begun.
+    async fn begun(&self, renders: u32) {
+        let begun = self.under_way.acquire_many(renders);
+        let begun = tokio::time::timeout(Duration::from_secs(20), begun).await;
+        begun.expect("they begin").expect("open").forget();
+    }
+}
+
+/// Sixty-ninth review BJ7: only so many renders are under way at once. A page above that is drawn
+/// in the browser without waiting, and error pages, which any made-up address asks for, long
+/// before the others. A visitor who goes away gives the place back.
+#[tokio::test]
+async fn renders_under_way_are_bounded_and_error_pages_go_without_first() {
+    let held = Arc::new(Held {
+        under_way: Semaphore::new(0),
+        go: Semaphore::new(0),
+    });
+    let client = client(held.clone());
+    let visit = |path: &'static str| {
+        let mut client = client.clone();
+        tokio::spawn(async move { client.get(path).await.text() })
+    };
+    // Nothing is let go meanwhile, so whoever is answered did not wait for a render.
+    let answered_at_once = async |path: &'static str| {
+        let html = tokio::time::timeout(Duration::from_secs(20), visit(path)).await;
+        assert_client_rendered(&html.expect("no waiting").expect("answered"));
+    };
+    let mut errors: Vec<_> = (0..4).map(|_| visit("/missing")).collect();
+    held.begun(4).await;
+    answered_at_once("/missing").await;
+    let mut pages: Vec<_> = (0..12).map(|_| visit("/public")).collect();
+    held.begun(12).await;
+    answered_at_once("/public").await;
+    answered_at_once("/missing").await;
+
+    // One visitor goes away: one page more, and no error page.
+    let gone = pages.pop().expect("a page");
+    gone.abort();
+    assert!(gone.await.expect_err("cut off").is_cancelled());
+    answered_at_once("/missing").await;
+    pages.push(visit("/public"));
+    held.begun(1).await;
+    answered_at_once("/public").await;
+
+    held.go.add_permits(16);
+    for visit in errors.drain(..).chain(pages) {
+        let html = visit.await.expect("answered");
+        assert!(html.contains("<h1>Held</h1>"), "{html}");
+    }
+    // Every place is free again.
+    held.go.add_permits(1);
+    let html = visit("/missing").await.expect("answered");
+    assert!(html.contains("<h1>Held</h1>"), "{html}");
 }

@@ -216,6 +216,16 @@ pub fn app_with_store<Store: SessionStore + Clone>(
             post(|inertia: Inertia| async move { inertia.back() }),
         )
         .route("/login", get(login_page).post(login))
+        // The first step of a sign-in that has a second one: nobody is signed in meanwhile.
+        .route(
+            "/login/first-step",
+            post(|inertia: Inertia, session: Session| async move {
+                session::start_over(&session).await?;
+                let kept = session.insert("pending", true).await;
+                kept.map_err(Error::internal)?;
+                Ok::<_, HttpError>(inertia.redirect("/login"))
+            }),
+        )
         .route("/logout", post(logout))
         .route("/sign-out", post(sign_out))
         // A page that finds its session's sign-in ended, and itself stores nothing.

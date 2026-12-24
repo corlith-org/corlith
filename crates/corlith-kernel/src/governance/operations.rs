@@ -42,19 +42,17 @@ impl<'a> Stored<'a> {
     fn of(lock: &'a RecordLock, kv: &KvStore) -> Result<Self> {
         Ok(Self {
             lock,
-            entries: kv
-                .on(lock.0.db())
+            entries: lock
+                .kv(kv)
                 .namespace(corlith_core::Identifier::new(maintenance::NAMESPACE)?),
         })
     }
 
+    /// An entry that cannot be read is on, a person's ([`maintenance::read`]): it can be written
+    /// anew or removed, and no deploy turns it off.
     async fn maintenance(&self) -> Result<Option<Maintenance>> {
-        self.entries
-            .get(maintenance::KEY)
-            .await?
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(Error::storage)
+        let entry = self.entries.get(maintenance::KEY).await?;
+        Ok(entry.map(maintenance::read))
     }
 
     /// Turn maintenance on with `state`, or off, and record it.
@@ -129,7 +127,8 @@ pub async fn maintenance_on(
         let state = Maintenance {
             since: known
                 .as_ref()
-                .map_or_else(|| at(ctx.clock.as_ref()), |known| known.since.clone()),
+                .and_then(|known| known.since.clone())
+                .or_else(|| Some(at(ctx.clock.as_ref()))),
             retry_after,
             deploy: None,
         };
@@ -151,6 +150,8 @@ pub async fn maintenance_off(ctx: &AppContext, actor: &Actor) -> Result<Option<M
     let changed = async {
         lock.0.require(actor, SITE_MAINTENANCE).await?;
         let stored = Stored::of(&lock, &ctx.kv)?;
+        // What is not even JSON is removed as well (sixty-eighth review BI3). When it is the
+        // database that fails, so does the removal.
         let known = stored.maintenance().await?;
         if known.is_some() {
             stored.set_maintenance(actor, None).await?;
@@ -179,7 +180,8 @@ pub(crate) async fn begin_deploy(
     let begun = async {
         lock.0.require(actor, SITE_DEPLOY).await?;
         let stored = Stored::of(&lock, kv)?;
-        if let Some(other) = stored.deploy().await?
+        let before = stored.deploy().await?;
+        if let Some(other) = &before
             && other.state == State::Running
             && !begin.take_over
         {
@@ -191,6 +193,15 @@ pub(crate) async fn begin_deploy(
         }
         let known = stored.maintenance().await?;
         let kept = known.as_ref().is_some_and(|known| known.deploy.is_none());
+        // What a deploy that did not end well installed is still to be told apart from what the
+        // site had (sixty-eighth review BI7).
+        let mut installed = begin.installed.clone();
+        installed.extend(
+            before
+                .filter(|before| before.state != State::Done)
+                .map(|before| before.installed)
+                .unwrap_or_default(),
+        );
         let deploy = Deploy {
             run: begin.run.clone(),
             started_at: at(clock),
@@ -199,10 +210,13 @@ pub(crate) async fn begin_deploy(
             phase: Phase::Migrations,
             error: None,
             maintenance: !kept,
+            installed,
         };
         if !kept {
             let state = Maintenance {
-                since: known.map_or_else(|| at(clock), |known| known.since),
+                since: known
+                    .and_then(|known| known.since)
+                    .or_else(|| Some(at(clock))),
                 retry_after: begin.retry_after,
                 deploy: Some(begin.run.clone()),
             };
@@ -222,8 +236,40 @@ pub(crate) async fn begin_deploy(
     settle(lock, begun).await
 }
 
+/// Keep with `deploy`, while it is the one that runs, the configuration documents that the
+/// installation of a module has just stored: also a later deploy, should this one stop, imports
+/// over them knowing whose they are.
+pub(crate) async fn deploy_installed(
+    governance: &Governance,
+    kv: &KvStore,
+    deploy: &Deploy,
+) -> Result<()> {
+    let lock = governance.lock_for_records().await?;
+    let kept = async {
+        let stored = Stored::of(&lock, kv)?;
+        if let Some(mut running) = stored.deploy().await?
+            && running.run == deploy.run
+        {
+            running.installed.clone_from(&deploy.installed);
+            stored.set_deploy(&running).await?;
+        }
+        Ok(())
+    }
+    .await;
+    settle(lock, kept).await
+}
+
+/// How maintenance stands once a deploy has ended ([`end_deploy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ended {
+    /// Whether it is on.
+    pub on: bool,
+    /// Whether the deploy had turned it on and someone turned it off while the deploy ran.
+    pub opened: bool,
+}
+
 /// End `deploy`: its record, its audit record and — when it succeeded and does not leave it on
-/// (`turn_off`) — its own maintenance off. Whether maintenance is on afterwards.
+/// (`turn_off`) — its own maintenance off.
 ///
 /// No permission is asked again: the deploy was gated when it began, and its end must be
 /// recorded whatever it changed.
@@ -235,7 +281,7 @@ pub(crate) async fn end_deploy(
     deploy: &Deploy,
     summary: Value,
     turn_off: bool,
-) -> Result<bool> {
+) -> Result<Ended> {
     require_step_up(actor)?;
     let lock = governance.lock_for_records().await?;
     let ended = async {
@@ -244,11 +290,16 @@ pub(crate) async fn end_deploy(
         let current = stored
             .deploy()
             .await?
-            .is_some_and(|stored| stored.run == deploy.run);
+            .filter(|stored| stored.run == deploy.run);
         let mut on = stored.maintenance().await?;
-        if current {
+        let opened = current.is_some() && deploy.maintenance && on.is_none();
+        if let Some(current) = current {
             let ended = Deploy {
                 ended_at: Some(at(clock)),
+                installed: match deploy.state {
+                    State::Done => std::collections::BTreeSet::new(),
+                    State::Running | State::Failed => current.installed,
+                },
                 ..deploy.clone()
             };
             stored.set_deploy(&ended).await?;
@@ -277,7 +328,10 @@ pub(crate) async fn end_deploy(
             record,
         )
         .await?;
-        Ok(on.is_some())
+        Ok(Ended {
+            on: on.is_some(),
+            opened,
+        })
     }
     .await;
     settle(lock, ended).await

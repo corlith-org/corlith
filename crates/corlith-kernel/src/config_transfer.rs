@@ -525,6 +525,17 @@ impl Documents {
     }
 }
 
+/// Refuse the names of documents no import takes: malformed ones, and those of no registered
+/// namespace or of a site-local one. It asks neither the site nor who imports, so a deploy can
+/// refuse them before it changes anything.
+pub fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let documents = names
+        .into_iter()
+        .map(|name| (name.to_owned(), Value::Null))
+        .collect();
+    check_namespaces(&Authority::Full, &Documents::from_values(documents)?)
+}
+
 /// Refuse documents of no registered namespace or of a site-local one (invalid), and of a
 /// namespace the actor does not administer (access denied, naming the permission).
 pub(crate) fn check_namespaces(authority: &Authority, documents: &Documents) -> Result<()> {

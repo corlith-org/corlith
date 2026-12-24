@@ -11,8 +11,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Actor, Plan, Target, USER_ADMINISTER, UserChange, actions, authority, guard_account,
-    no_authority, require_step_up, said, update_user_locked,
+    Actor, GovernanceLock, Plan, Target, USER_ADMINISTER, UserChange, actions, authority,
+    guard_account, no_authority, require_step_up, said, update_user_locked,
 };
 use crate::context::AppContext;
 
@@ -91,11 +91,7 @@ pub async fn end_sessions(
 ) -> Result<User> {
     require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
-    lock.require(actor, USER_ADMINISTER).await?;
-    let target = lock.users.get(id).await?;
-    let plan = Plan::current(&lock).await?;
-    let authority = authority(&lock, &plan, actor).await?;
-    guard_account(&lock, &plan, &authority, actor, id).await?;
+    let target = whose_sessions(&lock, actor, id).await?;
     match session {
         Some(key) => {
             if !corlith_http::session::end_stored(&lock.db(), id, key).await? {
@@ -115,6 +111,28 @@ pub async fn end_sessions(
     .await?;
     lock.release().await?;
     Ok(target)
+}
+
+/// The account `id`, if `actor` may end its sessions.
+async fn whose_sessions(lock: &GovernanceLock, actor: &Actor, id: Uuid) -> Result<User> {
+    lock.require(actor, USER_ADMINISTER).await?;
+    let target = lock.users.get(id).await?;
+    let plan = Plan::current(lock).await?;
+    let authority = authority(lock, &plan, actor).await?;
+    guard_account(lock, &plan, &authority, actor, id).await?;
+    Ok(target)
+}
+
+/// Whether `actor` may see where account `id` is signed in: who may end those sessions
+/// ([`end_sessions`]), by the same permission and takeover rule (sixty-eighth review BI8).
+/// Asked in the gate, and nothing is written.
+pub async fn may_see_sessions(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<()> {
+    let lock = ctx.governance.lock_for_records().await?;
+    let allowed = whose_sessions(&lock.0, actor, id).await;
+    match allowed {
+        Ok(_) => lock.let_go().await,
+        Err(error) => Err(lock.abandon(error).await),
+    }
 }
 
 /// What [`issue_sign_in_link`] made.

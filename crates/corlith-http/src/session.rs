@@ -459,28 +459,41 @@ pub struct StoredSession {
 const SESSION_BATCH: u64 = 500;
 
 /// The stored sessions with `user` signed in that have not run out, each with what it holds under
-/// `marker`. A session's row does not say whose it is outside its data, so every live one is read:
-/// for an administrator's question, not for a page.
-pub async fn stored_sessions(db: &Db, user: Uuid, marker: &str) -> Result<Vec<StoredSession>> {
+/// `marker`. A session's row does not say whose it is outside its data, so the live ones are read
+/// one after another, `most` at most (sixty-eighth review BI8), and whether that was all of them
+/// is answered too: for the operator's question, not for a page.
+pub async fn stored_sessions(
+    db: &Db,
+    user: Uuid,
+    marker: &str,
+    most: u64,
+) -> Result<(Vec<StoredSession>, bool)> {
     let now = expiry_value(time::OffsetDateTime::now_utc())
         .map_err(|error| Error::internal(error.to_string()))?;
     let mut found = Vec::new();
     let mut after: Option<String> = None;
+    let mut left = most;
     loop {
+        // One more than may be read says whether there are more.
+        let batch = Ord::min(left.saturating_add(1), SESSION_BATCH);
         let mut select = Query::select();
         select
             .columns(["id", "data"])
             .from(table(db))
             .and_where(Expr::col("expiry_date").gt(now.clone()))
             .order_by("id", sea_query::Order::Asc)
-            .limit(SESSION_BATCH);
+            .limit(batch);
         if let Some(after) = &after {
             select.and_where(Expr::col("id").gt(after.as_str()));
         }
         let rows: Vec<(String, Vec<u8>)> = db.fetch_all(&select).await?;
-        let more = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= SESSION_BATCH;
+        let more = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= batch;
         after = rows.last().map(|(key, _)| key.clone());
         for (key, data) in rows {
+            if left == 0 {
+                return Ok((found, false));
+            }
+            left -= 1;
             if let Some(record) = of_user(&data, user) {
                 found.push(StoredSession {
                     key,
@@ -494,7 +507,7 @@ pub async fn stored_sessions(db: &Db, user: Uuid, marker: &str) -> Result<Vec<St
             }
         }
         if !more {
-            return Ok(found);
+            return Ok((found, true));
         }
     }
 }
@@ -585,10 +598,26 @@ pub async fn end(session: &Session) -> Result<bool> {
 /// request of the browser that left before the new cookie came still names it, and its answer must
 /// not put a new, empty session in the place of this one (sixty-third review BD3).
 pub async fn change_id(session: &Session) -> Result<()> {
-    REPLACING.scope((), end(session)).await?;
+    end_replaced(session).await?;
     // Whatever this request named, what it gives the browser is this session.
     note_replaced(false);
     new_id(session).await
+}
+
+/// Begin again, with nobody signed in and nothing kept, for somebody else's sign-in in the same
+/// browser: what [`logout`] leaves, under a new id, but the old session is remembered as replaced
+/// ([`change_id`]), since a sign-in follows and not a sign-out (sixty-ninth review BJ9).
+pub async fn start_over(session: &Session) -> Result<()> {
+    end_replaced(session).await?;
+    note_replaced(false);
+    session.clear().await;
+    new_id(session).await?;
+    clear_history(session).await
+}
+
+/// [`end`] for a session that another one follows in the same browser: remembered as replaced.
+pub async fn end_replaced(session: &Session) -> Result<bool> {
+    REPLACING.scope((), end(session)).await
 }
 
 /// The second step, once [`end`] has deleted the stored session.
@@ -1026,6 +1055,25 @@ mod tests {
 
         ends(old).await;
         assert!(!read(old).await.1, "dead like any other");
+
+        // Sixty-ninth review BJ9: somebody signed in who gives way to another account's sign-in.
+        let first = Session::new(None, Arc::new(store.clone()), None);
+        login(&first, Uuid::now_v7()).await.expect("signs in");
+        first.save().await.expect("save");
+        let old = first.id().expect("an id");
+        let next = named(old);
+        let (done, left_alone) = overtaken(async {
+            start_over(&next).await?;
+            insert(&next, "pending", 1).await?;
+            next.save().await.map_err(session_error)
+        })
+        .await;
+        done.expect("starts over");
+        assert!(!left_alone, "its answer sets its cookies");
+        assert_eq!(current_user_id(&next).await.expect("reads"), None);
+        assert_ne!(next.id(), Some(old));
+        assert!(store.load(&old).await.expect("loads").is_none());
+        assert!(read(old).await.1, "replaced a moment ago");
         // One that is signed out of is not remembered: the browser is to drop it.
         logout(&signed_in).await.expect("logout");
         assert!(!read(new).await.1, "signed out");

@@ -5,18 +5,110 @@
 //! 8 of a number, 8 of a moment (microseconds since 1970), and for a text or a JSON document its
 //! length (`u32`) and UTF-8.
 
+use std::cell::Cell as Counter;
+use std::fmt;
 use std::io::{ErrorKind, Read};
 
 use corlith_core::Result;
 use corlith_db::Timestamp;
 use corlith_db::schema::Type;
 use corlith_db::transfer::{Cell, Row};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::damaged;
 
-/// The longest row in an archive.
+/// The longest row in an archive: above the two copies the database keeps of the largest document
+/// any setting lets in (`api.max_body_bytes`).
 pub(crate) const MAX_ROW: usize = 256 * 1024 * 1024;
+
+/// About how much memory the JSON of one row may take once it is read. A short text can become
+/// very much more than it is: `0,0,0` sixteen times (sixty-ninth review BJ2). Nothing is written
+/// that would not be read.
+const MAX_MEMORY: usize = 512 * 1024 * 1024;
+
+/// What one value takes, and an object beside it for its first members: it has room for eleven.
+const VALUE: usize = size_of::<Value>();
+const OBJECT: usize = 11 * (size_of::<String>() + VALUE);
+
+/// Takes about what a JSON document takes in memory from what is left of the memory, without
+/// building it, and fails when that is not enough.
+struct Weigh<'a>(&'a Counter<usize>);
+
+impl Weigh<'_> {
+    fn take<E: de::Error>(&self, bytes: usize) -> Result<(), E> {
+        let left = self.0.get().checked_sub(bytes);
+        self.0
+            .set(left.ok_or_else(|| E::custom("too much for the memory"))?);
+        Ok(())
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Weigh<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, document: D) -> Result<(), D::Error> {
+        self.take(VALUE)?;
+        document.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Weigh<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON document")
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<(), E> {
+        self.take(text.len())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut values: A) -> Result<(), A::Error> {
+        while values.next_element_seed(Weigh(self.0))?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut members: A) -> Result<(), A::Error> {
+        self.take(OBJECT)?;
+        while members.next_key_seed(Weigh(self.0))?.is_some() {
+            members.next_value_seed(Weigh(self.0))?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether the JSON document `text` may be read as far as its size in memory goes; what is no JSON
+/// is refused by whoever reads it.
+pub(crate) fn fits_in_memory(text: &[u8]) -> bool {
+    weighed(text, &Counter::new(MAX_MEMORY))
+}
+
+fn weighed(text: &[u8], left: &Counter<usize>) -> bool {
+    let read = Weigh(left).deserialize(&mut serde_json::Deserializer::from_slice(text));
+    !read.is_err_and(|error| error.is_data())
+}
 
 /// How the manifest names a column's type.
 pub(crate) fn type_name(ty: Type) -> String {
@@ -48,8 +140,13 @@ pub(crate) fn type_named(name: &str) -> Option<Type> {
     })
 }
 
-/// Append `row` to `out`; false when it is longer than an archive takes.
+/// Append `row` to `out`; false when it is longer, or takes more memory, than an archive's may.
 pub(crate) fn encode(row: &Row, out: &mut Vec<u8>) -> bool {
+    encode_within(row, out, MAX_MEMORY)
+}
+
+fn encode_within(row: &Row, out: &mut Vec<u8>, memory: usize) -> bool {
+    let memory = Counter::new(memory);
     fn counted(bytes: &[u8], out: &mut Vec<u8>) {
         // Longer than this is over `MAX_ROW` too, and refused below.
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
@@ -67,7 +164,13 @@ pub(crate) fn encode(row: &Row, out: &mut Vec<u8>) -> bool {
             Cell::Bool(on) => out.push(u8::from(*on)),
             Cell::Int(number) => out.extend_from_slice(&number.to_le_bytes()),
             Cell::BigInt(number) => out.extend_from_slice(&number.to_le_bytes()),
-            Cell::Json(value) => counted(value.to_string().as_bytes(), out),
+            Cell::Json(value) => {
+                let text = value.to_string();
+                if !weighed(text.as_bytes(), &memory) {
+                    return false;
+                }
+                counted(text.as_bytes(), out);
+            }
             Cell::Timestamp(at) => {
                 out.extend_from_slice(&at.as_datetime().timestamp_micros().to_le_bytes())
             }
@@ -88,6 +191,15 @@ pub(crate) fn decode(
     types: &[Type],
     buffer: &mut Vec<u8>,
 ) -> Result<Option<Row>> {
+    decode_within(input, types, buffer, MAX_MEMORY)
+}
+
+fn decode_within(
+    input: &mut impl Read,
+    types: &[Type],
+    buffer: &mut Vec<u8>,
+    memory: usize,
+) -> Result<Option<Row>> {
     let read = |error: std::io::Error| match error.kind() {
         ErrorKind::UnexpectedEof => damaged("a row ends too early"),
         _ => damaged(error.to_string()),
@@ -106,14 +218,16 @@ pub(crate) fn decode(
     if input.take(len as u64).read_to_end(buffer).map_err(read)? != len {
         return Err(damaged("a row ends too early"));
     }
+    let memory = Counter::new(memory);
     let mut rest = buffer.as_slice();
     let row = types
         .iter()
-        .map(|ty| value(&mut rest, *ty))
+        .map(|ty| value(&mut rest, *ty, &memory))
         .collect::<Option<Row>>()
         .filter(|_| rest.is_empty());
-    row.map(Some)
-        .ok_or_else(|| damaged("a row is not one of its table"))
+    row.map(Some).ok_or_else(|| {
+        damaged("a row is not one of its table, or holds more than any Corlith writes")
+    })
 }
 
 fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
@@ -139,7 +253,7 @@ fn flag(rest: &mut &[u8]) -> Option<bool> {
     }
 }
 
-fn value(rest: &mut &[u8], ty: Type) -> Option<Cell> {
+fn value(rest: &mut &[u8], ty: Type, memory: &Counter<usize>) -> Option<Cell> {
     if !flag(rest)? {
         return Some(Cell::Null);
     }
@@ -149,11 +263,62 @@ fn value(rest: &mut &[u8], ty: Type) -> Option<Cell> {
         Type::Bool => Cell::Bool(flag(rest)?),
         Type::Int => Cell::Int(i32::from_le_bytes(fixed(rest)?)),
         Type::BigInt => Cell::BigInt(i64::from_le_bytes(fixed(rest)?)),
-        Type::Json => Cell::Json(serde_json::from_slice(counted(rest)?).ok()?),
+        Type::Json => {
+            let text = counted(rest)?;
+            if !weighed(text, memory) {
+                return None;
+            }
+            Cell::Json(serde_json::from_slice(text).ok()?)
+        }
         Type::Timestamp => Cell::Timestamp(moment(i64::from_le_bytes(fixed(rest)?))?),
     })
 }
 
 fn moment(micros: i64) -> Option<Timestamp> {
     Timestamp::from_datetime(chrono::DateTime::from_timestamp_micros(micros)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Sixty-ninth review BJ2: a document is refused by what it would take in memory before it is
+    /// built, for all of a row together, and nothing is written that would not be read.
+    #[test]
+    fn a_row_that_would_fill_the_memory_is_neither_read_nor_written() {
+        let types = [Type::Json, Type::Json];
+        let documents = [
+            json!([0, -1, 1.5, true, null, "text"]),
+            json!([[], [], [[]]]),
+            json!({"a": {"b": 1}, "c": [{}, {}]}),
+        ];
+        for document in documents {
+            let left = Counter::new(MAX_MEMORY);
+            assert!(weighed(document.to_string().as_bytes(), &left));
+            let one = MAX_MEMORY - left.get();
+            let row = vec![Cell::Json(document.clone()), Cell::Json(document)];
+            for (memory, fits) in [(2 * one, true), (2 * one - 1, false)] {
+                let mut bytes = Vec::new();
+                assert_eq!(encode_within(&row, &mut bytes, memory), fits, "{row:?}");
+                bytes.clear();
+                assert!(encode(&row, &mut bytes));
+                let read = decode_within(&mut bytes.as_slice(), &types, &mut Vec::new(), memory);
+                assert_eq!(read.is_ok_and(|read| read == Some(row.clone())), fits);
+            }
+        }
+
+        // Forty megabytes of text that would be over six hundred.
+        let text = format!("[{}0]", "0,".repeat(20 * 1024 * 1024 - 1));
+        assert!(!fits_in_memory(text.as_bytes()));
+        let mut bytes = vec![0; 4];
+        bytes.push(1);
+        bytes.extend_from_slice(&u32::try_from(text.len()).expect("short").to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+        let len = u32::try_from(bytes.len() - 4).expect("short");
+        bytes[..4].copy_from_slice(&len.to_le_bytes());
+        let read = decode(&mut bytes.as_slice(), &[Type::Json], &mut Vec::new());
+        assert!(read.expect_err("refused").to_string().contains("more than"));
+    }
 }

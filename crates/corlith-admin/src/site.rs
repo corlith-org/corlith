@@ -380,7 +380,17 @@ pub async fn entity(
     if let Some(location) =
         corlith_kernel::language::translation::translation_page(&ctx, &principal, id).await?
     {
-        return Ok(paths::moved_to(&location));
+        // The home page's address is this item's only while the setting says so.
+        let original = ctx.entities.get_raw(id).await?.translation_of;
+        let home = match original {
+            Some(original) => corlith_kernel::home::is_item(&ctx, &principal, original).await?,
+            None => false,
+        };
+        return Ok(if home {
+            paths::found(&location)
+        } else {
+            paths::moved_to(&location)
+        });
     }
     let page = item_page(&ctx, &principal, id, false).await?;
     // While `/` shows this item it has no other address (only now, once the page showed the

@@ -7,7 +7,7 @@ pub const MAX_ROBOTS_BYTES: usize = 8 * 1024;
 
 /// The default: crawlers may read the public site but not the administration or the
 /// account pages.
-pub const DEFAULT: &str = "User-agent: *\nDisallow: /admin\nDisallow: /login\nDisallow: /register\nDisallow: /verify\nDisallow: /forgot-password\nDisallow: /reset-password\n";
+pub const DEFAULT: &str = "User-agent: *\nDisallow: /admin\nDisallow: /login\nDisallow: /register\nDisallow: /verify\nDisallow: /forgot-password\nDisallow: /reset-password\nDisallow: /sign-in-link\n";
 
 /// Why a `robots.txt` was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,18 @@ mod tests {
         assert_eq!(check("a\rb"), Err(RobotsError::Characters));
         assert_eq!(check(&"x".repeat(9000)), Err(RobotsError::TooLong));
         assert!(check(DEFAULT).is_ok());
+        // Every page that takes a sign-in, a sign-up or a link of a message or of the operator.
+        for page in [
+            "/admin",
+            "/login",
+            "/register",
+            "/verify",
+            "/forgot-password",
+            "/reset-password",
+            "/sign-in-link",
+        ] {
+            assert!(DEFAULT.contains(&format!("\nDisallow: {page}\n")), "{page}");
+        }
         let served = render(DEFAULT, Some("https://example.org/sitemap.xml"));
         assert!(served.ends_with("\nSitemap: https://example.org/sitemap.xml\n"));
         assert_eq!(render("x", None), "x\n");

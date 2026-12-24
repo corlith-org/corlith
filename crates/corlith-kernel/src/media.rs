@@ -289,6 +289,20 @@ pub struct MediaDerive {
     pub rendition: String,
 }
 
+impl MediaDerive {
+    /// The job as it is queued: one waits per file and rendition, whoever asks again meanwhile
+    /// (sixty-eighth review BI2).
+    fn queued(&self, producer: &corlith_jobs::Producer) -> Result<crate::jobs::NewJob> {
+        Ok(
+            crate::jobs::NewJob::new(producer, self)?.unique_key(format!(
+                "media.derive.{}.{}",
+                self.file_id.simple(),
+                self.rendition
+            )),
+        )
+    }
+}
+
 impl Job for MediaDerive {
     const TYPE: &'static str = "media.derive";
 
@@ -827,7 +841,7 @@ impl MediaService {
                 file_id: file.id,
                 rendition: rendition.name.to_string(),
             };
-            let queued = match crate::jobs::NewJob::new(producer, &job) {
+            let queued = match job.queued(producer) {
                 Ok(new) => ctx.jobs.jobs().enqueue(new).await.map(drop),
                 Err(error) => Err(error),
             };
@@ -839,7 +853,8 @@ impl MediaService {
 
     /// Queue the making of every rendition the site defines (or of `only` that one) that a raster
     /// image does not have as it would be made now: how many images there are, and how many
-    /// renditions were (or, unless `queue`, would be) queued.
+    /// renditions were queued — one that waits already is not queued again, nor counted — or,
+    /// unless `queue`, are not made yet.
     pub async fn build_renditions(
         &self,
         ctx: &AppContext,
@@ -883,17 +898,18 @@ impl MediaService {
                     if made.contains(&(file_id, name.clone(), digest.clone())) {
                         continue;
                     }
-                    report.renditions += 1;
-                    if let Some(producer) = producer {
-                        let job = MediaDerive {
-                            file_id,
-                            rendition: name.clone(),
-                        };
-                        ctx.jobs
-                            .jobs()
-                            .enqueue(crate::jobs::NewJob::new(producer, &job)?)
-                            .await?;
-                    }
+                    let waits = match producer {
+                        Some(producer) => {
+                            let job = MediaDerive {
+                                file_id,
+                                rendition: name.clone(),
+                            };
+                            let queued = ctx.jobs.jobs().enqueue(job.queued(producer)?).await?;
+                            queued.deduplicated
+                        }
+                        None => false,
+                    };
+                    report.renditions += u64::from(!waits);
                 }
             }
         }

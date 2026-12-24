@@ -118,6 +118,26 @@ async fn a_link_signs_in_once(db: Db) {
     assert!(ctx.roles.get("made").await.is_err(), "{}", response.text());
 }
 
+/// Sixty-ninth review BJ9: opened in a browser where somebody else is signed in, the link ends
+/// that session, and what a tab of theirs asked for before the answer came does not take the new
+/// one away.
+#[corlith_db::test]
+async fn a_link_used_where_somebody_is_signed_in_replaces_their_session(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let root = admin(ctx).await;
+    user(ctx, "bob", &[]).await;
+    let mut client = login(&app, "bob").await;
+    let mut under_way = client.clone();
+    let token = link(ctx, root.id, false).await.expect("made");
+    let response = use_up(&mut client, &token).await;
+    assert_redirect(&response, 302, "/admin");
+    let late = under_way.get("/").await;
+    assert_eq!(late.header_all("set-cookie"), Vec::<&str>::new());
+    assert_eq!(who(&mut under_way).await, Value::Null, "bob is signed out");
+    assert_eq!(who(&mut client).await["username"], json!(root.username));
+}
+
 #[corlith_db::test]
 async fn a_link_that_cannot_be_used_says_so_alike(db: Db) {
     let app = app(db.clone()).await;
@@ -167,6 +187,55 @@ async fn a_link_that_cannot_be_used_says_so_alike(db: Db) {
     let ran = link(ctx, ada.id, false).await;
     assert!(ran.is_err(), "none is made for a blocked account: {ran:?}");
     assert!(records(ctx, "user.sign_in_link.used").await.is_empty());
+}
+
+/// Sixty-eighth review BI5 and BI11: an address changed by an administrator is not confirmed and
+/// nothing can confirm it, which is no reason to refuse a link the operator hands over; and the
+/// sign-in it is used for is the account's last one.
+#[corlith_db::test]
+async fn bi5_an_account_whose_address_was_changed_gets_a_link(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let ada = user(ctx, "ada", &[]).await;
+    ctx.users
+        .update(
+            &corlith_auth::testing::authorized(),
+            ada.id,
+            UserUpdate {
+                email: Some("ada.new@example.com".to_owned()),
+                ..UserUpdate::default()
+            },
+        )
+        .await
+        .expect("changed");
+    let confirmed = ctx.users.email_verified_at(ada.id).await.expect("read");
+    assert_eq!(confirmed, None);
+    let token = link(ctx, ada.id, false).await.expect("made");
+    let signed_in = async || ctx.users.get(ada.id).await.expect("ada").last_login_at;
+    assert_eq!(signed_in().await, None, "making it is no sign-in");
+    let mut client = visitor(&app).await;
+    use_up(&mut client, &token).await;
+    assert_eq!(who(&mut client).await["username"], json!("ada"));
+    assert!(signed_in().await.is_some(), "BI11");
+}
+
+/// Sixty-eighth review BI6: a recovery link is one session. It takes no authenticator away, and
+/// the next sign-in with the password asks for the second step again.
+#[corlith_db::test]
+async fn bi6_a_recovery_link_leaves_the_second_step_as_it_is(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let root = admin(ctx).await;
+    enrol(ctx, root.id).await;
+    let token = link(ctx, root.id, true).await.expect("for recovery");
+    let mut client = visitor(&app).await;
+    use_up(&mut client, &token).await;
+    assert_eq!(who(&mut client).await["username"], json!("root"));
+    let status = ctx.users.two_step_status(root.id).await.expect("status");
+    assert!(status.enrolled());
+    let mut next = sign_in(&app, "root").await;
+    assert_eq!(who(&mut next).await, Value::Null, "the second step waits");
 }
 
 /// Exploit: a link stands for every step of the sign-in, so for an account with an authenticator

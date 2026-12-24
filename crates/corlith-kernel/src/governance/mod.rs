@@ -2708,10 +2708,10 @@ impl GovernanceLock {
 /// The gate held only to write audit records of what changes no authority
 /// ([`Governance::lock_for_records`]). It offers no authority service and no database handle:
 /// in the lock's transaction it reads (a select), removes carried-out follow-ups of address
-/// writes, and writes audit records — nothing else, so nothing made through it can be an
-/// authority change that would need the caches forgotten (twenty-fifth review R4). The gate's own
-/// [`operations`] write one thing more with their records: the state of maintenance mode and of
-/// deploys, on which no permission and no cached page depends.
+/// writes, writes the key/value store ([`RecordLock::kv`]: the state of maintenance mode and of
+/// deploys, and the entries open to the operator, on which no permission and no cached page
+/// depends), and writes audit records — nothing else, so nothing made through it can be an
+/// authority change that would need the caches forgotten (twenty-fifth review R4).
 #[derive(Debug)]
 pub(crate) struct RecordLock(GovernanceLock);
 
@@ -2722,6 +2722,13 @@ impl RecordLock {
         select: &corlith_db::sea_query::SelectStatement,
     ) -> Result<Vec<T>> {
         self.0.db().fetch_all(select).await
+    }
+
+    /// The key/value store `kv` in the lock's transaction, for the state no permission and no
+    /// cached page depends on: the gate's own [`operations`] and the entries the operator may
+    /// write by hand ([`crate::state`]).
+    pub(crate) fn kv(&self, kv: &corlith_entity::KvStore) -> corlith_entity::KvStore {
+        kv.on(self.0.db())
     }
 
     /// Remove the follow-ups `ids` of address writes, carried out, in the lock's transaction.
@@ -2771,6 +2778,12 @@ impl RecordLock {
         let rollback = scope.rollback().await;
         drop(_local);
         rolled_back(rollback, error)
+    }
+
+    /// Release the lock after a question that wrote nothing: not even the lock's own row changes.
+    pub(crate) async fn let_go(self) -> Result<()> {
+        let GovernanceLock { scope, _local, .. } = self.0;
+        scope.rollback().await
     }
 }
 
@@ -4533,12 +4546,25 @@ pub enum ImportScope {
     /// Import only the documents named — each must be among those given — and leave every other
     /// stored document as it is: nothing is deleted.
     Only(BTreeSet<String>),
+    /// As [`Everything`](Self::Everything), but the stored documents named stay when they are not
+    /// among those given: a deploy's import keeps what the same deploy installed (sixty-eighth
+    /// review BI7).
+    Keeping(BTreeSet<String>),
     /// Change the stored documents as said, and leave every other one as it is: no documents
     /// are given with it.
     Edit(crate::config_transfer::Edit),
 }
 
 impl ImportScope {
+    /// The only documents the import may change (none: any).
+    fn only(&self) -> Option<BTreeSet<String>> {
+        match self {
+            Self::Everything | Self::Keeping(_) => None,
+            Self::Only(names) => Some(names.clone()),
+            Self::Edit(edit) => Some(BTreeSet::from([edit.name.clone()])),
+        }
+    }
+
     /// What the store holds after `documents` are imported over `stored` by an actor holding
     /// `authority`.
     fn after(
@@ -4549,6 +4575,13 @@ impl ImportScope {
     ) -> BTreeMap<String, Value> {
         match self {
             Self::Everything => crate::config_transfer::staged(authority, documents, stored),
+            Self::Keeping(names) => {
+                let mut after = crate::config_transfer::staged(authority, documents, stored);
+                for (name, value) in stored.iter().filter(|(name, _)| names.contains(*name)) {
+                    after.entry(name.clone()).or_insert_with(|| value.clone());
+                }
+                after
+            }
             Self::Only(_) => crate::config_transfer::overlaid(documents, stored),
             Self::Edit(edit) => {
                 let mut after = crate::config_transfer::overlaid(documents, stored);
@@ -4617,11 +4650,7 @@ async fn check_import(
     // those given (changed as the check says) and, for an import of only some documents, the
     // stored ones whose original it changes, refused as a full import would refuse them.
     crate::language::configuration::check_import(ctx, authority, &mut documents.0, &after)?;
-    let changed = match scope {
-        ImportScope::Everything => None,
-        ImportScope::Only(names) => Some(names.clone()),
-        ImportScope::Edit(edit) => Some(BTreeSet::from([edit.name.clone()])),
-    };
+    let changed = scope.only();
     if let Some(names) = changed {
         let mut dependent: BTreeMap<String, Value> = stored
             .iter()
@@ -4834,11 +4863,7 @@ pub async fn import_config_in(
                 "created": summary.created,
                 "updated": summary.updated,
                 "deleted": summary.deleted,
-                "only": match scope {
-                    ImportScope::Everything => None,
-                    ImportScope::Only(names) => Some(names.clone()),
-                    ImportScope::Edit(edit) => Some(BTreeSet::from([edit.name.clone()])),
-                },
+                "only": scope.only(),
             }),
         )
         .await?;

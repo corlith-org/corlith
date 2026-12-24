@@ -18,10 +18,13 @@
 //! * any failure — down, slow, error status, oversized, malformed — falls back to client
 //!   rendering; a page never fails because rendering is unavailable. After
 //!   `failure_threshold` consecutive failures a circuit breaker skips the service for
-//!   `cooldown`, then lets one trial request through.
+//!   `cooldown`, then lets one trial request through;
+//! * so many renders at once and no more ([`Renders`]): a page above that is drawn in the
+//!   browser without waiting, error pages first.
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -49,6 +52,42 @@ pub trait SsrRenderer: Send + Sync {
     /// Render `page`, shown with `catalogue` (sent to the render service beside the page as
     /// `catalogue` and `catalogueHash`).
     async fn render(&self, page: &Page, catalogue: Option<&PageCatalogue>) -> Result<SsrOutput>;
+}
+
+/// How many pages are rendered at once. The render service draws one after the other, some
+/// fifteen milliseconds each, so the last of them still has most of its time left.
+const MOST_RENDERS: usize = 16;
+/// An error page is rendered only while fewer than this are under way: any address that does not
+/// exist asks for one, so they are the first to go without (sixty-ninth review BJ7).
+const MOST_BEFORE_ERRORS: usize = 4;
+
+/// The renders under way in this process.
+#[derive(Debug, Default)]
+pub(crate) struct Renders(AtomicUsize);
+
+/// A place among [`Renders`], free again when dropped, also when the visitor went away.
+#[derive(Debug)]
+pub(crate) struct Place<'a>(&'a AtomicUsize);
+
+impl Renders {
+    /// A place for a page, or `None`, at once, when it is to be drawn in the browser.
+    pub fn place(&self, error_page: bool) -> Option<Place<'_>> {
+        let most = if error_page {
+            MOST_BEFORE_ERRORS
+        } else {
+            MOST_RENDERS
+        };
+        let before = self.0.fetch_add(1, Ordering::Relaxed);
+        // Given back at once when it is one too many.
+        let place = Place(&self.0);
+        (before < most).then_some(place)
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// The root element the client hydrates, as the v3 render service writes it.

@@ -377,6 +377,13 @@ pub struct RestoreCommand {
     /// are cancelled (`jobs retry` runs one after all).
     #[arg(long)]
     keep_jobs: bool,
+    /// With --replace: also a copy without personal data (`backup sanitise`) in place of a site
+    /// in use.
+    #[arg(long)]
+    sanitised: bool,
+    /// Also a backup that says it becomes more than a hundred times as large as its file.
+    #[arg(long)]
+    any_size: bool,
     /// Put every file into this storage (`local` or `s3`), whichever it was in.
     #[arg(long, value_name = "STORAGE")]
     files_to: Option<String>,

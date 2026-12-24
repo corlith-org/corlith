@@ -9,6 +9,7 @@ use common::*;
 use corlith_db::Db;
 use corlith_kernel::cards::{self, CardSettings, Pages};
 use corlith_kernel::governance::{self, Actor};
+use corlith_kernel::language::{self, Direction, Language};
 use corlith_kernel::listings;
 use corlith_kernel::{AppContext, EntityEdit, SiteConfig};
 use corlith_listing::Listing;
@@ -137,19 +138,50 @@ async fn an_item_as_the_home_page_has_one_address_and_its_own_access(db: Db) {
     let draft = article(ctx, "Secret draft", false, Some(&root)).await;
     let mut editor = login(&app, "root").await;
     let form = format!("/admin/content/content/{}", about.id);
-    let body = json!({
-        "title": "About us", "published": true, "fields": about.fields,
-        "revision_id": about.revision_id, "path": { "alias": "/about", "manual": true },
+    // The first alias is a former address of it afterwards.
+    for alias in ["/about-us", "/about"] {
+        let stored = ctx.entities.get_raw(about.id).await.expect("stored");
+        let body = json!({
+            "title": "About us", "published": true, "fields": about.fields,
+            "revision_id": stored.revision_id, "path": { "alias": alias, "manual": true },
+        });
+        let response = send(
+            &mut editor,
+            Method::PUT,
+            &form,
+            body,
+            &format!("{form}/edit"),
+        )
+        .await;
+        assert!(response.status.is_redirection(), "{}", response.text());
+    }
+    let mut languages = ctx.languages.settings().await.expect("languages");
+    languages.languages.push(Language {
+        code: "fr".into(),
+        name: "Français".into(),
+        direction: Direction::Ltr,
+        enabled: true,
+        prefix: None,
+        domain: None,
     });
-    let response = send(
-        &mut editor,
-        Method::PUT,
-        &form,
-        body,
-        &format!("{form}/edit"),
+    language::save_settings(ctx, &Actor::testing_operator(), languages)
+        .await
+        .expect("languages");
+    let principal = ctx.access.principal_for(Some(root.id)).await.expect("root");
+    let french = language::translation::add(
+        ctx,
+        &principal,
+        about.id,
+        "fr",
+        None,
+        EntityEdit {
+            title: "À propos".into(),
+            published: true,
+            fields: serde_json::Map::new(),
+        },
     )
-    .await;
-    assert!(response.status.is_redirection(), "{}", response.text());
+    .await
+    .expect("translated");
     let mut anonymous = visitor(&app).await;
 
     // Only a published item or a listing with a page can be chosen.
@@ -167,6 +199,12 @@ async fn an_item_as_the_home_page_has_one_address_and_its_own_access(db: Db) {
     let before = page(&mut anonymous, "/", "Site/Home").await;
     assert!(before.props["items"].is_object());
     page(&mut anonymous, "/about", "Site/Entity").await;
+    let translated = format!("/content/{}", french.id);
+    for (path, to) in [("/about-us", "/about"), (&translated, "/fr/about")] {
+        let response = anonymous.get(path).await;
+        assert_eq!(response.status, StatusCode::MOVED_PERMANENTLY, "{path}");
+        assert_eq!(response.location(), Some(to), "{path}");
+    }
 
     home_is(ctx, format!("item:{}", about.id)).await;
     let home = page(&mut anonymous, "/", "Site/Home").await;
@@ -180,11 +218,17 @@ async fn an_item_as_the_home_page_has_one_address_and_its_own_access(db: Db) {
     assert_eq!(crumbs(&home.props["layout"]).len(), 1);
     assert_eq!(home.props["layout"]["meta"]["og"]["type"], json!("website"));
 
-    // Its other addresses go to `/`, temporarily.
-    for path in ["/about".to_owned(), format!("/content/{}", about.id)] {
+    // Its other addresses go to `/`, temporarily: its former ones and those of its translations
+    // too (sixty-ninth review BJ6).
+    for (path, to) in [
+        ("/about".to_owned(), "/"),
+        (format!("/content/{}", about.id), "/"),
+        ("/about-us".to_owned(), "/"),
+        (translated, "/fr"),
+    ] {
         let response = anonymous.get(&path).await;
         assert_eq!(response.status, StatusCode::FOUND, "{path}");
-        assert_eq!(response.location(), Some("/"), "{path}");
+        assert_eq!(response.location(), Some(to), "{path}");
     }
     // The sitemap lists it once, as the front page.
     let sitemap = anonymous.get("/sitemap/1.xml").await.text();

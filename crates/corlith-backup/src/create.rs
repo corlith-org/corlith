@@ -157,7 +157,7 @@ async fn write_rows(
             bytes.clear();
             if !rows::encode(&row, &mut bytes) {
                 return Err(Error::storage(format!(
-                    "a row of {} is too long for a backup",
+                    "a row of {} is too long, or holds too many values, for a backup",
                     shape.name
                 )));
             }

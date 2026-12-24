@@ -3,7 +3,8 @@
 //!
 //! 1. maintenance on ([`crate::maintenance`]), before anything of the site is changed;
 //! 2. the database migrations, and the installation of new modules;
-//! 3. the import of the configuration given, if any, through the gate's one import;
+//! 3. the import of the configuration given, if any, through the gate's one import, which keeps
+//!    the documents that phase 2 installed and the configuration given does not have;
 //! 4. the one-time steps modules declare ([`UpgradeStep`]) that this site has not done;
 //! 5. every cache cleared, then the pages most asked for warmed ([`warm`]);
 //! 6. maintenance off.
@@ -16,9 +17,11 @@
 //! warmed is rendered when it is asked for.
 //!
 //! Maintenance a person turned on before the deploy stays on after it, and a deploy never turns
-//! off another's. One deploy runs at a time: its record ([`Deploy`]) says `running` from its
+//! off another's. A person who turns the deploy's own off while it runs opens the site: the deploy
+//! goes on, and says so at its end. One deploy runs at a time: its record ([`Deploy`]) says `running` from its
 //! begin to its end, and a deploy that was killed is taken over from explicitly.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,6 +34,7 @@ use uuid::Uuid;
 
 use crate::config_transfer::Documents;
 use crate::context::AppContext;
+use crate::governance::operations::Ended;
 use crate::governance::{self, Actor, ImportScope, Source, operations};
 use crate::maintenance::NAMESPACE;
 use crate::module::Module;
@@ -108,6 +112,10 @@ pub struct Deploy {
     pub error: Option<String>,
     /// Whether it turned maintenance on (a person had not).
     pub maintenance: bool,
+    /// The configuration documents the installation of modules stored during this deploy, and
+    /// during those before it that did not end well. Nothing once it is done.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub installed: BTreeSet<String>,
 }
 
 /// How a deploy is to begin.
@@ -118,6 +126,8 @@ pub struct Begin {
     pub retry_after: u32,
     /// Begin although another deploy is recorded as running.
     pub take_over: bool,
+    /// The documents modules installed before the deploy could begin ([`Deploy::installed`]).
+    pub(crate) installed: BTreeSet<String>,
 }
 
 impl Begin {
@@ -127,6 +137,7 @@ impl Begin {
             run: Uuid::new_v4().simple().to_string(),
             retry_after,
             take_over,
+            installed: BTreeSet::new(),
         }
     }
 }
@@ -143,13 +154,50 @@ pub(crate) struct Begun {
 /// What of a deploy happened while the application was built, until the deploy goes on with it.
 #[derive(Debug, Default)]
 pub(crate) struct Deploying {
+    /// Whether the build is a deploy's.
+    pub asked: bool,
     pub begun: Mutex<Option<Begun>>,
     /// The migrations of a build that could not begin the deploy before them (a new site, or a
     /// change to the tables the gate itself needs).
     pub migrations: Mutex<Vec<String>>,
+    /// The documents modules installed in such a build.
+    pub installed: Mutex<BTreeSet<String>>,
 }
 
 impl Deploying {
+    /// What modules installed before the deploy could begin, handed over once.
+    fn installed_before(&self) -> BTreeSet<String> {
+        std::mem::take(
+            &mut *self
+                .installed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// Remember what the installation of a module has just stored (`names`), and answer the
+    /// deploy to keep it with, if one began.
+    fn installed(&self, names: BTreeSet<String>) -> Option<Deploy> {
+        match self
+            .begun
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            Some(begun) => {
+                begun.deploy.installed.extend(names);
+                Some(begun.deploy.clone())
+            }
+            None => {
+                self.installed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(names);
+                None
+            }
+        }
+    }
+
     /// Remember what the build applied, for the deploy's report.
     pub(crate) fn applied(&self, migrations: &[corlith_db::schema::Migration]) {
         let names: Vec<String> = migrations
@@ -368,8 +416,31 @@ pub fn knows_step(ctx: &AppContext, name: &str) -> bool {
     ctx.modules.steps().iter().any(|(known, _)| known == name)
 }
 
+/// The names of the configuration documents an import may replace or delete.
+pub(crate) async fn documents(ctx: &AppContext) -> Result<BTreeSet<String>> {
+    let mut names: BTreeSet<String> = ctx.config.list("").await?.into_keys().collect();
+    names.retain(|name| !crate::config_transfer::is_site_local(name));
+    Ok(names)
+}
+
+/// Keep with the deploy the documents a module's installation has just added to `known`, which
+/// they are then part of (sixty-eighth review BI7).
+pub(crate) async fn keep_installed(ctx: &AppContext, known: &mut BTreeSet<String>) -> Result<()> {
+    let now = documents(ctx).await?;
+    let new: BTreeSet<String> = now.difference(known).cloned().collect();
+    *known = now;
+    if new.is_empty() {
+        return Ok(());
+    }
+    match ctx.deploying.installed(new) {
+        Some(deploy) => operations::deploy_installed(&ctx.governance, &ctx.kv, &deploy).await,
+        None => Ok(()),
+    }
+}
+
 /// Record the steps of module `module`, just installed, as done: they are for sites that had it
-/// before.
+/// before. Part of the installation, like what the module itself stores: not a change of the
+/// gate's, and without a record in the audit log.
 pub(crate) async fn installed(ctx: &AppContext, module: &dyn Module) -> Result<()> {
     for step in module.upgrade_steps() {
         let done = StepDone {
@@ -490,7 +561,10 @@ pub async fn run(ctx: &AppContext, actor: &Actor, options: Options) -> Result<Re
                 &ctx.kv,
                 ctx.clock.as_ref(),
                 actor,
-                &Begin::new(options.retry_after, options.take_over),
+                &Begin {
+                    installed: ctx.deploying.installed_before(),
+                    ..Begin::new(options.retry_after, options.take_over)
+                },
             )
             .await?,
             migrations: std::mem::take(
@@ -554,14 +628,17 @@ pub async fn run(ctx: &AppContext, actor: &Actor, options: Options) -> Result<Re
             .await;
             ctx.maintenance.forget();
             // Nothing was committed: the record still says `running`, and maintenance is on.
-            let on = match ended {
-                Ok(on) => on,
+            let Ended { on, opened } = match ended {
+                Ok(ended) => ended,
                 Err(error) => {
                     deploy.state = State::Failed;
-                    fail(ctx, actor, &mut deploy, &error).await;
-                    return Err(stopped(&deploy, error));
+                    let ended = fail(ctx, actor, &mut deploy, &error).await;
+                    return Err(stopped(&deploy, ended, error));
                 }
             };
+            if opened {
+                report.warnings.push(OPENED.to_owned());
+            }
             report.maintenance = on;
             report.done.push(Done {
                 step: Phase::MaintenanceOff,
@@ -570,11 +647,15 @@ pub async fn run(ctx: &AppContext, actor: &Actor, options: Options) -> Result<Re
             Ok(report)
         }
         Err(error) => {
-            fail(ctx, actor, &mut deploy, &error).await;
-            Err(stopped(&deploy, error))
+            let ended = fail(ctx, actor, &mut deploy, &error).await;
+            Err(stopped(&deploy, ended, error))
         }
     }
 }
+
+/// What the report says when a person turned off the maintenance of a deploy that was running.
+const OPENED: &str = "somebody turned maintenance off while the deploy ran: visitors may have \
+                      seen the site half changed";
 
 /// `error`, with which a deploy that began before the build was refused before it went on: it is
 /// recorded as stopped. Any other error comes back as it is.
@@ -589,8 +670,8 @@ pub async fn stop_if_begun(ctx: &AppContext, error: Error) -> Error {
         return error;
     };
     begun.deploy.phase = Phase::Configuration;
-    fail(ctx, &begun.actor, &mut begun.deploy, &error).await;
-    stopped(&begun.deploy, error)
+    let ended = fail(ctx, &begun.actor, &mut begun.deploy, &error).await;
+    stopped(&begun.deploy, ended, error)
 }
 
 /// The parts between the migrations and the end.
@@ -606,14 +687,30 @@ async fn proceed(
         None => "none was given".to_owned(),
         Some(documents) => {
             let importer = actor.clone().via(Source::Import);
+            // What the files cannot know of, since this deploy has just installed it, is not
+            // deleted for their silence.
+            let mut unnamed = deploy.installed.clone();
+            for name in documents.names() {
+                unnamed.remove(name);
+            }
             let summary = governance::import_config_in(
                 ctx,
                 &importer,
                 documents,
                 false,
-                &ImportScope::Everything,
+                &ImportScope::Keeping(unnamed.clone()),
             )
             .await?;
+            let stored = self::documents(ctx).await?;
+            let kept: Vec<String> = unnamed.intersection(&stored).cloned().collect();
+            if !kept.is_empty() {
+                report.warnings.push(format!(
+                    "kept, though the files do not have them, because this deploy installed them: \
+                     {}. Export the configuration again (`corlith config export`): the next import \
+                     of these files deletes them",
+                    kept.join(", ")
+                ));
+            }
             report
                 .warnings
                 .extend(summary.warnings.iter().map(ToString::to_string));
@@ -680,8 +777,14 @@ async fn proceed(
     Ok(())
 }
 
-/// Record that `deploy` stopped with `error`, in the part it is in.
-async fn fail(ctx: &AppContext, actor: &Actor, deploy: &mut Deploy, error: &Error) {
+/// Record that `deploy` stopped with `error`, in the part it is in; how maintenance stands then,
+/// if it could be recorded.
+async fn fail(
+    ctx: &AppContext,
+    actor: &Actor,
+    deploy: &mut Deploy,
+    error: &Error,
+) -> Option<Ended> {
     record_failure(
         &ctx.governance,
         &ctx.kv,
@@ -690,7 +793,7 @@ async fn fail(ctx: &AppContext, actor: &Actor, deploy: &mut Deploy, error: &Erro
         deploy,
         error,
     )
-    .await;
+    .await
 }
 
 /// [`fail`] without an application (the build of it failed). A failure that cannot be recorded
@@ -702,12 +805,12 @@ pub(crate) async fn record_failure(
     actor: &Actor,
     deploy: &mut Deploy,
     error: &Error,
-) {
+) -> Option<Ended> {
     deploy.state = State::Failed;
     deploy.error = Some(error.code().to_owned());
     // On the heap without its type: the future of building an application waits for it, and every
     // command's is made of that one.
-    let recorded: Pin<Box<dyn Future<Output = Result<bool>> + Send + '_>> =
+    let recorded: Pin<Box<dyn Future<Output = Result<Ended>> + Send + '_>> =
         Box::pin(operations::end_deploy(
             governance,
             kv,
@@ -717,8 +820,12 @@ pub(crate) async fn record_failure(
             serde_json::Value::Null,
             false,
         ));
-    if let Err(error) = recorded.await {
-        tracing::error!(%error, run = deploy.run, "could not record that the deploy failed");
+    match recorded.await {
+        Ok(ended) => Some(ended),
+        Err(error) => {
+            tracing::error!(%error, run = deploy.run, "could not record that the deploy failed");
+            None
+        }
     }
 }
 
@@ -730,10 +837,12 @@ fn in_step(name: &str, error: Error) -> Error {
     }
 }
 
-/// `error` as the one who runs the deploy reads it: where it stopped and how to go on. A
-/// validation failure stays one.
-pub(crate) fn stopped(deploy: &Deploy, error: Error) -> Error {
-    let maintenance = if deploy.maintenance {
+/// `error` as the one who runs the deploy reads it: where it stopped, how maintenance stands
+/// (`ended`) and how to go on. A validation failure stays one.
+pub(crate) fn stopped(deploy: &Deploy, ended: Option<Ended>, error: Error) -> Error {
+    let maintenance = if ended.is_some_and(|ended| ended.opened) {
+        "maintenance is off, since somebody turned it off meanwhile"
+    } else if deploy.maintenance {
         "maintenance stays on"
     } else {
         "maintenance stays as it was"

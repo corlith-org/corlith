@@ -119,3 +119,48 @@ Nothing found breaks the gate, the takeover rules, the step-up or the last-admin
 - Whether any module of this release creates configuration documents at installation (BI7).
 
 End of review 68
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means fix written, awaiting independent verification. BI10 was not so as reported; what
+is behind it was. Tests are named with the finding's number unless said otherwise.
+
+| Finding | Status | Where | Test |
+|---|---|---|---|
+| BI1 | Fix written. Whether the address is confirmed, whether there is a second step and whether a role requires one are given only to an invoker that the gate finds to hold `user.administer`; the others get `null`. Decided where the facts are read, so no other tool gets them either | `tools/site.rs` `account_facts`, `tools/accounts.rs` | admin `tools_session.rs` `bi1_…`: the tool and the pages, asked by the same person in the same session |
+| BI2 | Fix written. One job waits per file and rendition, whoever queues it (an upload too); `queued` counts what was added. `idempotent: true` is so with that | `media.rs` `MediaDerive::queued` | cli `operator_tools.rs` `renditions_are_made_and_removed` |
+| BI3 | Fix written. An entry that cannot be read is on, as a person's: no deploy turns it off. A process that knows nothing and gets no answer is on too. `/healthz` and signing in do not ask, an administrator's session goes on, and `maintenance off` removes what it cannot read | `maintenance.rs`, `governance/operations.rs` | `maintenance.rs` (unit), admin `maintenance.rs`, cli `operations_cli.rs`, each `bi3_…` |
+| BI4 | Fix written. With an interval of zero every request asks for itself. Those that wait for a process's very first answer all go by it, however long it took | `maintenance.rs` `now`, `ask` | `maintenance.rs` (unit), two `bi4_…` |
+| BI5 | Fix written. The account must be active, no more. Messages (en, fr), guide and ARCHITECTURE say so | `corlith-auth/src/account.rs` `issue_sign_in` | admin `sign_in_link.rs` `bi5_…` |
+| BI6 | Corrected in the guide, the tool's summary and its option: one session, no step-up, the second step is asked again next time; `two-step-reset` is what recovers | `docs/guide/command-line.md`, `tools/accounts.rs` | admin `sign_in_link.rs` `bi6_…` holds the text to what happens |
+| BI7 | Fix written. The import of a deploy keeps the documents that modules stored at their installation in the same deploy, or in one before it that did not end well, and names them in a warning. It stays an import: what the files have is imported as they have it, and the next import of the same files deletes the others. Not covered: a deploy that could not begin before the migrations (of the gate's own tables) and whose build then failed leaves no record, so the next one does not know | `deploy.rs`, `governance/mod.rs` `ImportScope::Keeping`, `app.rs` | kernel `deploy.rs`, two `bi7_…` |
+| BI8 | Fix written. On the command line only; 100 000 sessions of the site are looked at, and the answer says when there are more; asked by who may end the sessions (the gate's own check) | `corlith-http/src/session.rs`, `governance/accounts.rs` `may_see_sessions`, `tools/site.rs` `account_sessions` | cli `operator_tools.rs` `bi8_…`, http `sessions.rs` `bi8_…` |
+| BI9 | Fix written in part, the rest said. The command looks for modules not installed as it does for migrations, reports them and builds nothing. A build that writes nothing at all is no small change (follow-ups, the reference index, grants no role may hold, the ledger's adoption, the jobs' schedules), so ARCHITECTURE, the module and the guide say what a doctor's start does. The test is now `the_doctor_reports_and_applies_no_migration` | `app.rs` `waiting`, `corlith-cli/src/tool.rs` | cli `operations_cli.rs` `bi9_…` |
+| BI10 | **Not so as reported**: the command reads the directory before it opens the database, and `Documents::from_dir` refuses a malformed name and invalid YAML there. A document of no namespace, or a site-local one, did get as far as the import. Fix written for those: refused before the application is built | `config_transfer.rs` `check_names`, `corlith-cli/src/tool.rs` | cli `operations_cli.rs` `bi10_…`, all four cases |
+| BI11 | Fix written | `corlith-auth/src/account.rs` `redeem_sign_in` | in `bi5_…` |
+| BI12 | Sentence corrected in ARCHITECTURE and in the function's documentation | `deploy.rs` `installed` | none (text) |
+| BI13 | Notice written: a warning in the report, and the error of a deploy that stops says that maintenance is off. Turned off and on again meanwhile is not noticed; the audit log has both | `governance/operations.rs` `end_deploy`, `deploy.rs` | kernel `deploy.rs` `bi13_…` |
+| BI14 | Open (ROADMAP): a check between two phases would be small, but not one that also holds for an import or a one-time step already running, which needs a lease that is renewed | | |
+| BI15 | Fix written: the record lock, and nothing written or recorded for the value that is there | `state.rs` `put` | cli `operator_tools.rs` `bi15_…` |
+| BI16 | Fix written, for sites that have not stored a `robots.txt` of their own | `corlith-paths/src/robots.rs` | `robots.rs` (unit) `robots_text` |
+| BI17 | Fix written: the rehearsal of a grant is a confirmed one; every other refusal is the dry run's too | `tools/defs.rs` | cli `operator_tools.rs` `bi17_…` |
+
+**What was run**, on SQLite only (Windows): the unit tests of `corlith-kernel` and its `deploy.rs`
+and `media.rs`; `operations_cli.rs`, `operator_tools.rs` and `tools.rs` of `corlith-cli`;
+`maintenance.rs`, `sign_in_link.rs` and `tools_session.rs` of `corlith-admin`; `sessions.rs` of
+`corlith-http`; `authority_gate.rs`, `authority_writers.rs` and `step_up.rs`; everything of
+`corlith-auth`, `corlith-paths` and `corlith-i18n`; clippy for the crates changed (without
+`corlith-i18n`, of which only texts changed). Not run: PostgreSQL and MySQL/MariaDB, the other tests
+of the kernel, the administration and the command line, the frontend.
+
+**Each guard was taken out** (behind a switch in a temporary build, one switch at a time) and its
+test failed; the second test of BI4 did not at first, and was corrected: the condition on
+`user.administer` (BI1), the job's key (BI2), an unreadable entry taken for on and a first read that
+fails (BI3), asking without the lock and going by the first answer (BI4), the condition on the
+address put back (BI5), keeping what was installed, taking it over from the deploy before, leaving
+it in a failed deploy's record and noting it when an installation fails half way (BI7), the takeover
+rule, the bound and the absence on the web (BI8; the last without a switch), looking for modules
+(BI9), the check of the names (BI10), the stamp (BI11), the notice (BI13), the comparison and the
+record lock (BI15), the line of `robots.txt` (BI16), the confirmed rehearsal (BI17).
+
+These fixes were written by an agent. The independent verification and a human review are outstanding.

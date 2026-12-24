@@ -24,7 +24,7 @@ auth-two-step-anonymous = visitors who are not signed in cannot be asked for two
 ### Sign-in links and codes.
 
 auth-token-invalid = is invalid or has expired
-auth-sign-in-link-inactive = Only an active account with a confirmed address can be given a sign-in link.
+auth-sign-in-link-inactive = Only an active account can be given a sign-in link.
 auth-sign-in-link-two-step = This account uses two-step sign-in, or must. A sign-in link skips the second step: issue it for recovery (`--recovery`), which the audit log records.
 auth-token-busy = is being used by another request; try again in a moment
 auth-token-throttled = has been tried too many times; wait a while and try again

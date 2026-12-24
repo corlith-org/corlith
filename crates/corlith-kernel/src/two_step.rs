@@ -154,9 +154,10 @@ pub async fn after_password(
     // the pending sign-in is stored under an id made now, never one known while someone was
     // signed in or before this password was accepted.
     if session::current_user_id(session).await?.is_some() {
-        session::logout(session).await?;
+        session::start_over(session).await?;
+    } else {
+        session::change_id(session).await?;
     }
-    session::change_id(session).await?;
     let mut pending = PendingSignIn {
         user,
         epoch,
@@ -189,7 +190,7 @@ pub async fn sign_in_with_link(
 ) -> Result<corlith_auth::User> {
     let (user, epoch) = governance::accounts::redeem_sign_in_link(ctx, token, ip).await?;
     if session::current_user_id(session).await?.is_some() {
-        session::logout(session).await?;
+        session::start_over(session).await?;
     }
     forget(session).await?;
     crate::sign_in(session, user.id, epoch).await?;
@@ -500,7 +501,7 @@ pub async fn remove(
 /// session of the account, this one included). Not when the person signed out in another request
 /// meanwhile: that stands (forty-eighth review AO1).
 async fn stay_signed_in(ctx: &AppContext, session: &Session, user: Uuid) -> Result<()> {
-    if !session::end(session).await? {
+    if !session::end_replaced(session).await? {
         session.clear().await;
         return Ok(());
     }

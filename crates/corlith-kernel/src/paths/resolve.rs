@@ -259,7 +259,8 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
                 Err(_) => not_found(),
             });
         }
-        let status = StatusCode::from_u16(stored.status.code())
+        let status = redirect_status(ctx, &principal, &stored).await?;
+        let status = StatusCode::from_u16(status)
             .map_err(|_| Error::internal("a stored redirect status is not a status"))?;
         return Ok(redirect(status, &location));
     }
@@ -341,6 +342,24 @@ pub(crate) async fn redirect_location(
             crate::language::translation::address(ctx, principal, entity_type, *id, code).await?
         }
     }))
+}
+
+/// The status redirect `stored` is answered with: its own, but 302 while it leads to the item the
+/// home page shows, which it does only as long as the setting says so (sixty-ninth review BJ6).
+pub(crate) async fn redirect_status(
+    ctx: &AppContext,
+    principal: &Principal,
+    stored: &corlith_paths::store::Redirect,
+) -> Result<u16> {
+    Ok(match &stored.target {
+        StoredTarget::Item { entity_type, id }
+            if entity_type == crate::CONTENT
+                && crate::home::is_item(ctx, principal, *id).await? =>
+        {
+            StatusCode::FOUND.as_u16()
+        }
+        _ => stored.status.code(),
+    })
 }
 
 /// A 301 to `location` (a path the site built: an item's address in a language).

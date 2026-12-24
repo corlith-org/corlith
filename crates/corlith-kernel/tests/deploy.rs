@@ -107,6 +107,36 @@ impl Module for Garden {
     }
 }
 
+/// A module a later version brings, which stores a menu when it is installed.
+struct Orchard {
+    /// Whether its installation fails once the menu is stored.
+    fails: bool,
+}
+
+const MENU: &str = "menu.orchard";
+
+#[async_trait]
+impl Module for Orchard {
+    fn name(&self) -> &'static str {
+        "orchard"
+    }
+
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+
+    async fn install(&self, ctx: &AppContext) -> Result<()> {
+        if ctx.config.get(MENU).await?.is_none() {
+            let operator = Actor::testing_operator();
+            corlith_kernel::paths::create_menu(ctx, &operator, "orchard", "Orchard").await?;
+        }
+        if self.fails {
+            return Err(Error::storage("the ladder is too short"));
+        }
+        Ok(())
+    }
+}
+
 const STEP: &str = "garden.count_beds";
 
 fn builder(db: &Db, notes: &Arc<Notes>, later: bool, broken: bool) -> AppBuilder {
@@ -272,6 +302,131 @@ async fn a_failing_step_leaves_maintenance_on_and_the_next_deploy_goes_on(db: Db
         .expect("goes on");
     assert!(!report.maintenance, "the failed deploy's maintenance ends");
     assert_eq!(step(ctx).await, StepState::Done);
+}
+
+/// The version that brings the orchard, deployed with `documents`.
+async fn deploy_orchard(db: &Db, documents: Documents, take_over: bool) -> Result<deploy::Report> {
+    let setup = builder(db, &Arc::default(), true, false)
+        .module(Orchard { fails: false })
+        .deploying(
+            Actor::testing_operator(),
+            Begin::new(DEFAULT_RETRY_AFTER, take_over),
+        )
+        .setup()
+        .await
+        .expect("starts");
+    deploy::run(
+        setup.context(),
+        &Actor::testing_operator(),
+        Options {
+            documents: Some(documents),
+            ..options()
+        },
+    )
+    .await
+}
+
+/// Exploit (sixty-eighth review BI7): files exported before the upgrade know nothing of what the
+/// new version's modules store when they are installed, and the same deploy deleted it. It is
+/// kept and named; the next deploy of the same files, which installs nothing, does as they say.
+#[corlith_db::test]
+async fn bi7_what_a_deploy_installs_outlives_its_import(db: Db) {
+    let (app, _notes) = site(&db).await;
+    let ctx = app.context();
+    let files = renamed(ctx, "Deployed").await;
+    let report = deploy_orchard(&db, files.clone(), false)
+        .await
+        .expect("deployed");
+    let site = ctx.config.get("system.site").await.expect("read");
+    assert_eq!(site.expect("imported")["name"], "Deployed");
+    assert!(ctx.config.get(MENU).await.expect("read").is_some());
+    let named = |report: &deploy::Report| {
+        report
+            .warnings
+            .iter()
+            .filter(|warning| warning.contains(MENU) && warning.contains("config export"))
+            .count()
+    };
+    assert_eq!(named(&report), 1, "{:?}", report.warnings);
+    let last = deploy::last(ctx).await.expect("read").expect("a deploy");
+    assert!(last.installed.is_empty(), "{last:?}");
+
+    let report = deploy_orchard(&db, files, false).await.expect("again");
+    assert_eq!(named(&report), 0, "{:?}", report.warnings);
+    assert_eq!(ctx.config.get(MENU).await.expect("read"), None);
+}
+
+/// The same when the deploy that installed it did not end: one whose installation failed half
+/// way, then one whose files were refused, then one that was killed.
+#[corlith_db::test]
+async fn bi7_what_a_stopped_deploy_installed_is_still_known(db: Db) {
+    let (app, _notes) = site(&db).await;
+    let ctx = app.context();
+    let files = renamed(ctx, "Deployed").await;
+    let operator = Actor::testing_operator();
+    builder(&db, &Arc::default(), true, false)
+        .module(Orchard { fails: true })
+        .deploying(operator.clone(), Begin::new(DEFAULT_RETRY_AFTER, false))
+        .setup()
+        .await
+        .expect_err("not installed");
+    assert!(ctx.config.get(MENU).await.expect("read").is_some());
+    let mut refused = files.clone().into_values();
+    refused.insert("no.such_document".to_owned(), json!({}));
+    let refused = Documents::from_values(refused).expect("documents");
+    deploy_orchard(&db, refused, false)
+        .await
+        .expect_err("refused");
+    builder(&db, &Arc::default(), true, false)
+        .module(Orchard { fails: false })
+        .deploying(operator, Begin::new(DEFAULT_RETRY_AFTER, false))
+        .setup()
+        .await
+        .expect("begun, and killed");
+    deploy_orchard(&db, files, true).await.expect("deployed");
+    assert!(ctx.config.get(MENU).await.expect("read").is_some());
+}
+
+/// Sixty-eighth review BI13: a person who turns maintenance off while a deploy runs opens a
+/// half-changed site. The deploy says so, when it ends well and when it stops.
+#[corlith_db::test]
+async fn bi13_a_deploy_says_that_somebody_opened_the_site(db: Db) {
+    let (app, notes) = site(&db).await;
+    let ctx = app.context();
+    let actor = Actor::testing_operator();
+    let begun = async || {
+        builder(&db, &notes, true, false)
+            .deploying(actor.clone(), Begin::new(DEFAULT_RETRY_AFTER, false))
+            .setup()
+            .await
+            .expect("begun")
+    };
+    let setup = begun().await;
+    maintenance_off(ctx, &actor).await.expect("opened");
+    notes.fails.store(true, Ordering::SeqCst);
+    let error = deploy::run(setup.context(), &actor, options())
+        .await
+        .expect_err("fails")
+        .to_string();
+    assert!(error.contains("maintenance is off"), "{error}");
+    assert!(!error.contains("stays on"), "{error}");
+
+    notes.fails.store(false, Ordering::SeqCst);
+    let setup = begun().await;
+    maintenance_off(ctx, &actor).await.expect("opened");
+    let report = deploy::run(setup.context(), &actor, options())
+        .await
+        .expect("deployed");
+    assert!(!report.maintenance);
+    let said = |report: &deploy::Report| {
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("turned maintenance off"))
+    };
+    assert!(said(&report), "{:?}", report.warnings);
+    let report = deploy::run(ctx, &actor, options()).await.expect("again");
+    assert!(!said(&report), "{:?}", report.warnings);
 }
 
 /// A refused import is the deploy's failure, with what was wrong where it was.

@@ -251,9 +251,10 @@ impl Tool<AppContext, Invoker> for StateSet {
     }
 
     async fn commit(&self, site: &Writes<'_>, change: StateChange) -> Result<StateChange> {
-        site.put_state(&change.namespace, &change.key, change.value.as_ref())
+        let changed = site
+            .put_state(&change.namespace, &change.key, change.value.as_ref())
             .await?;
-        Ok(change)
+        Ok(StateChange { changed, ..change })
     }
 
     fn text(&self, output: &StateChange) -> Vec<String> {
@@ -732,7 +733,7 @@ const MEDIA_FLUSH_TOOL: Definition = Definition {
 
 const MEDIA_BUILD_TOOL: Definition = Definition {
     name: "media.build_renditions",
-    summary: "Queue the making of the renditions images do not have yet, as background jobs.",
+    summary: "Queue the making of the renditions images do not have yet, as background jobs (one that waits already is not queued again).",
     audit: Some(actions::MEDIA_RENDITIONS_BUILD.name()),
     cli: CliShape::words(&["media", "renditions", "build"]),
     ..MEDIA_FLUSH_TOOL
@@ -817,7 +818,8 @@ pub(super) struct Built {
     rendition: Option<String>,
     /// How many images the library has.
     images: u64,
-    /// How many renditions were (in a dry run: would be) queued.
+    /// How many renditions were queued: those that waited already are not. In a dry run: how
+    /// many are not made yet, those that wait already included.
     queued: u64,
     /// Whether it was only a dry run: nothing was queued.
     dry_run: bool,

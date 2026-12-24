@@ -84,7 +84,9 @@ impl DbWatch {
 ///
 /// A statement in it that is cut off (its future dropped before it ended, as a time limit on it
 /// does) ends the transaction: every later statement and [`Tx::commit`] fail, and all of it is
-/// rolled back.
+/// rolled back. So does one that failed because the time of the work was over
+/// ([`corlith_core::deadline`]). Without such a time, a statement ended by a limit the operator set
+/// on the server is an error like any other: whoever began the transaction decides.
 #[derive(Debug)]
 pub struct Tx {
     pub(crate) inner: TxInner,

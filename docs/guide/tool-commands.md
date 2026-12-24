@@ -887,7 +887,7 @@ Whether the site is in maintenance mode, and since when.
 
 ## `corlith media renditions build`
 
-Queue the making of the renditions images do not have yet, as background jobs.
+Queue the making of the renditions images do not have yet, as background jobs (one that waits already is not queued again).
 
 | | |
 |---|---|
@@ -1101,7 +1101,8 @@ Grant permissions to a role, through the authority gate with the permission page
 | Argument | |
 |---|---|
 | `ROLE` (required) | The role's key, e.g. `editor`. |
-| `--confirm-restricted` | Grant a restricted permission to `authenticated`, knowing it gives it to everyone. |
+| `--confirm-restricted` | Grant a restricted permission to `authenticated`, knowing it gives it to everyone (a dry
+run does without). |
 | `--permission` (required) | The permissions, e.g. `content.view_published`. |
 
 ## `corlith role list`
@@ -1669,7 +1670,7 @@ List the sessions an account is signed in on.
 | Recorded as a revision | no |
 | Dry run | no |
 | Stability | experimental |
-| Fronts | cli, api, agent |
+| Fronts | cli |
 
 | Argument | |
 |---|---|
@@ -1677,7 +1678,7 @@ List the sessions an account is signed in on.
 
 ## `corlith user show`
 
-Show one account: its status, its roles, whether its address is confirmed and whether it uses two-step sign-in.
+Show one account: its status and its roles; to who administers accounts also whether its address is confirmed and whether it uses two-step sign-in.
 
 | | |
 |---|---|
@@ -1698,7 +1699,7 @@ Show one account: its status, its roles, whether its address is confirmed and wh
 
 ## `corlith user sign-in-link`
 
-Make a link that signs an account in once, within ten minutes (for an account that uses two-step sign-in, only with --recovery, which is recorded).
+Make a link that signs an active account in for one session, once, within ten minutes. It confirms no change that asks for the password and resets no second step: `user two-step-reset` does that. For an account that uses two-step sign-in it is made only with --recovery, which is recorded.
 
 | | |
 |---|---|
@@ -1716,8 +1717,8 @@ Make a link that signs an account in once, within ten minutes (for an account th
 | Argument | |
 |---|---|
 | `USERNAME` (required) |  |
-| `--recovery` | Also for an account that uses two-step sign-in, whose second step the link passes over:
-for who lost theirs. The record says so. |
+| `--recovery` | Also for an account that uses two-step sign-in, whose second step the link passes over
+this once: the next sign-in asks for it again. The record says so. |
 
 ## `corlith user unblock`
 

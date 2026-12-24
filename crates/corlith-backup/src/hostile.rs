@@ -265,6 +265,43 @@ async fn an_archive_with_impossible_contents_is_refused_before_anything_is_writt
     put_back(&fixture, &db, &good).await.expect("the good one");
 }
 
+/// Sixty-ninth review BJ2: an archive that says it becomes enormous is not even read through
+/// unless the operator says so, and one that says too little is found out before anything is
+/// written.
+#[corlith_db::test]
+async fn an_archive_out_of_all_proportion_is_asked_about(db: Db) {
+    let fixture = Fixture::new();
+    let good = empty(&fixture, &db).await;
+    let path = fixture.path("forged");
+    let claims: [&dyn Fn(&mut Manifest); 3] = [
+        &|manifest| manifest.files.bytes = 1 << 40,
+        &|manifest| manifest.plugins.bytes = u64::MAX,
+        &|manifest| manifest.tables[0].bytes = 1 << 40,
+    ];
+    for claim in claims {
+        let _ = std::fs::remove_file(&path);
+        let mut manifest = good.manifest.clone();
+        claim(&mut manifest);
+        let mut writer = ArchiveWriter::create(&path, None).expect("starts");
+        for (shape, _) in &good.tables {
+            writer.begin(Kind::Table, shape.name).expect("begins");
+            writer.end().expect("ends");
+        }
+        writer.finish(&manifest, &path).expect("finishes");
+        for any_size in [false, true] {
+            let mut archive = Archive::open(&path, None, false).expect("opens");
+            let options = Options {
+                any_size,
+                ..Options::default()
+            };
+            let done = restore(&fixture.site(&db), &mut archive, &options).await;
+            let error = done.expect_err("it is not what it says").to_string();
+            assert_eq!(error.contains("--any-size"), !any_size, "{error}");
+            assert_eq!(fixture.left(), Vec::<String>::new());
+        }
+    }
+}
+
 /// What only the database finds out: two rows with one key. Files are there by then.
 #[corlith_db::test]
 async fn a_restore_that_fails_half_way_leaves_nothing(db: Db) {

@@ -774,7 +774,7 @@ REST layer for the UI.
   one, or remove the cookies, and that answer would take the new session away again: somebody who had
   just signed in was signed out without a word (sixty-third review BD3). So a session that gets a
   new id because somebody signed in, reached the second step or changed their security settings
-  (`session::change_id`) is remembered as replaced for ten seconds (`REPLACED_FOR`): in the session
+  (`session::change_id`, and `session::start_over` where another account was signed in until then) is remembered as replaced for ten seconds (`REPLACED_FOR`): in the session
   table, so for every server, as a row of its own with nothing in it. It neither says what came
   instead nor can be used as a session. The old id names nobody, a request that needs a token is
   refused, and no answer to it says anything about a cookie. After a sign-out nothing is remembered:
@@ -2749,14 +2749,16 @@ published content item or a listing's page at `/`. Access is that of the thing s
 who may not see the item gets the list, and listing results are restricted as on the listing's
 page. One page has one address: `path_for` and `addresses_for`, through which links, canonical
 addresses and the sitemap are made, say `/` for the item while it is shown, and its other
-addresses (the listing's page path likewise) answer 302, never 301, since the setting may
-change. The page is cached as `CachedPage::Home` and tagged with the site settings, and every
+addresses (the listing's page path likewise, a translation's internal path, and former addresses,
+in the web API's answer too) answer 302, never 301, since the setting may change. The page is cached as `CachedPage::Home` and tagged with the site settings, and every
 change moves the decision epoch. The sitemap lists the front page and the listing pages that are
 indexable and need no address parameter before the items.
 
 Error pages outside the admin are rendered on the server like other public pages (never for a
 signed-in account) and start no session, except a failed CSRF check, which needs one for its
-retry. They carry the status and the public message only, so what exists is not told.
+retry. At most 16 pages are rendered at once by a server process, and an error page only while fewer
+than four are under way, since any made-up address asks for one; a page above that is drawn in the
+browser without waiting (`inertia::ssr::Renders`). They carry the status and the public message only, so what exists is not told.
 
 *Written, awaiting independent verification.* The crate holds the definition, its checks, the
 compilation of criteria and visitor input and the feed documents (pure); `corlith_kernel::listings`
@@ -2987,10 +2989,17 @@ accounts that hold the restricted permission `site.maintenance` (administrators 
   permission under the lock, write and audit record (`maintenance.set`) in one transaction. It
   is a record lock: turning maintenance on or off moves neither the decision epoch nor the
   authority tag, since no cached page depends on it.
+- *When in doubt it is on* (sixty-eighth review BI3). An entry that is there and cannot be read (a
+  newer version's during its deploy, or a damaged one) is maintenance that a person turned on: no
+  deploy turns it off, and `maintenance off` removes it without having to read it. A process that
+  has read nothing yet and gets no answer from the database answers 503 as well. `/healthz` and
+  signing in go on, and so does an administrator's session if the database answers for it.
 - *Several instances*: each process reads the entry again once what it knows is older than
   `cache.sync_interval_ms`, and never later than **one second**, whatever the cache backend. One
-  request at a time asks. While the database does not answer, a process keeps to what it last
-  read. Someone whose permissions cannot be read is let in no more than a visitor.
+  request at a time asks, and the others go by what was known; with an interval of `0` every
+  request asks for itself and none waits for another. While the database does not answer, a
+  process keeps to what it last read. Someone whose permissions cannot be read is let in no more
+  than a visitor.
 - *Caches in front of the site* may go on showing a page they stored before, for its `max-age`.
 
 **Deploys** (`corlith_kernel::deploy`; `corlith deploy`) bring a site to a new version in one fixed
@@ -2999,7 +3008,12 @@ order:
 1. **maintenance on**, before anything of the site changes; the deploy then waits the interval
    above, so that every instance has seen it;
 2. **migrations**, and the installation of new modules;
-3. **configuration**: the documents given, if any, through the gate's one import;
+3. **configuration**: the documents given, if any, through the gate's one import. Documents that
+   modules stored at their installation in phase 2, and that the files do not have, are kept and
+   named in a warning (`ImportScope::Keeping`; sixty-eighth review BI7): files exported before the
+   upgrade cannot know of them. They are remembered with the deploy's record until a deploy ends
+   well, so a deploy that goes on after a failed one still tells them apart. The next import of
+   the same files deletes them, so the configuration is to be exported again;
 4. **one-time steps**: what modules declare (`Module::upgrade_steps`) and this site has not done;
 5. **caches**: every cache cleared, then the pages visitors ask for most warmed (`Module::warm`:
    the administration module warms the first five pages of the front page's list and the items on
@@ -3016,18 +3030,26 @@ could not be warmed, and a one-time step that did what it could and says that so
 (it stays waiting, and the next deploy tries it again).
 
 - *Whose maintenance*: a deploy turns off only the maintenance it turned on. One a person turned on
-  before stays on; `maintenance on` during a deploy makes it the person's.
+  before stays on; `maintenance on` during a deploy makes it the person's. Someone who turns the
+  deploy's maintenance *off* while it runs opens a half-changed site: the deploy goes on, and says
+  so in its report, or in its error when it stops.
 - *One at a time*: the record of the last deploy (`kernel` / `deploy`) says `running` from its
   begin to its end, and another is refused meanwhile (a conflict). One that was killed stays
   recorded as running, with maintenance on: `--take-over` begins anyway, and the deploy taken over
   from changes neither the record nor maintenance any more.
+- *Before anything changes* the command refuses a missing confirmation, files that are not YAML,
+  and documents no site imports: malformed names, unknown namespaces, those that describe an
+  installation (`config_transfer::check_names`). What depends on this site is the import's to
+  refuse, after the migrations.
 - *Before the migrations* there is only the gate: `AppBuilder::deploying` begins the deploy before
   they are applied. Where that cannot be — a new database, or pending migrations of the tables
   the gate itself needs (accounts, entities, the kernel's own) — it begins right after them, and
   the output says so.
 - *One-time steps* are named `<module>.<id>`, must be safe to run again, and may say whether this
   site has the work at all (`UpgradeStep::needed`). A module installed new gets its steps recorded
-  as done with its installation. `deploy mark` records one as done without running it, or as to be
+  as done with its installation: that record is the installation's, not written by the gate and
+  not in the audit log. Every other one is the gate's. `deploy mark` records one as done without
+  running it, or as to be
   done again; both that and a step that ran are audited (`deploy.step`).
 - *Audit*: `deploy.run` as `attempted` before the migrations, then `completed` or `failed` with the
   step and the kind of the failure (never its text); `maintenance.set`; `config.import`;
@@ -3036,13 +3058,16 @@ could not be warmed, and a one-time step that did what it could and says that so
 - Only the command line deploys (`not_on` the web API and the agent interface): it begins before
   the application is started, with the new version's program.
 
-**`corlith doctor`** (`corlith_kernel::doctor`, the tool `site.doctor`) makes every check at once and
-only reads: the database, pending migrations, the last deploy and waiting one-time steps,
+**`corlith doctor`** (`corlith_kernel::doctor`, the tool `site.doctor`) makes every check at once, and
+the checks only read: the database, pending migrations, the last deploy and waiting one-time steps,
 maintenance, the standing warnings, plugins that should run and do not, both storages, mail, the
 cache, the search index, jobs. A check that cannot be made is a problem, not an error that hides
 the rest. The command exits with 1 when there is a problem (with `--strict`, a warning too:
-`CliShape::passes`). Starting a site applies its migrations, so the command looks for pending ones
-first and, when there are any, reports them alone and starts nothing.
+`CliShape::passes`). Starting a site applies its migrations and installs new modules, so the command
+looks for either first (`AppBuilder::waiting`) and, when one waits, reports that alone and starts
+nothing. Otherwise it starts the site as every command does, and that is not only reading:
+follow-ups left waiting are carried out, and grants no role may hold are revoked (sixty-eighth
+review BI9).
 
 ## Web API (`corlith-api`)
 
@@ -3471,13 +3496,13 @@ written, awaiting independent verification).
 
 | Tools | What is particular |
 |---|---|
-| `user.list`, `user.show` (`user.view`), `user.delete`, `user.assign_role`, `user.remove_role`, `user.sessions`, `user.end_sessions` (`user.administer`) | the people pages' operations through the same gate functions, takeover rules included. A session is named by the key its row is stored under, which is a digest of its cookie and cannot be used as one; ending all of them moves the account's credential epoch on, so its API tokens and sign-in links end too |
-| `user.sign_in_link` | **the command line's operator only**, refused by the gate itself to anyone else (`accounts::issue_sign_in_link`): whoever holds the link is the account. Ten minutes, one use, one link per account; the token is stored as a digest and never recorded. An account with an authenticator, or whose role requires one, gets one only with `recovery`, which the record says when it is made and when it is used; a link not made for recovery is refused if the account has two-step sign-in by the time it is used. Opening `/sign-in-link` uses nothing up, its button does. It is no step-up |
+| `user.list`, `user.show` (`user.view`), `user.delete`, `user.assign_role`, `user.remove_role`, `user.sessions`, `user.end_sessions` (`user.administer`) | the people pages' operations through the same gate functions, takeover rules included. `user.show` says whether the address is confirmed and whether there is a second step only to who holds `user.administer`, as the pages do. `user.sessions` is on the command line only, for whom may end the sessions, and looks at 100 000 of the site's sessions at most (it says when there are more). A session is named by the key its row is stored under, which is a digest of its cookie and cannot be used as one; ending all of them moves the account's credential epoch on, so its API tokens and sign-in links end too |
+| `user.sign_in_link` | **the command line's operator only**, refused by the gate itself to anyone else (`accounts::issue_sign_in_link`): whoever holds the link is the account. Ten minutes, one use, one link per account; the token is stored as a digest and never recorded. An account with an authenticator, or whose role requires one, gets one only with `recovery`, which the record says when it is made and when it is used; a link not made for recovery is refused if the account has two-step sign-in by the time it is used. Opening `/sign-in-link` uses nothing up, its button does. It is no step-up. The account must be active; whether its address is confirmed does not matter, since the operator hands the link over. Using it stamps the account's last sign-in |
 | `role.delete` (`role.administer`) | the role pages' rules (`GRANTS_KEEP`) |
 | `state.list`, `state.get`, `state.set`, `state.delete` | the operator only. `corlith_kernel::state::ENTRIES` says of every namespace of the key/value store what it holds and which keys may be read and written by hand; the site's keys, plugins' data and the media library's records are refused, to read as to write, and so is a namespace it does not know. A test reads the source of every crate for uses of the store and fails when one is not in the list |
 | `log.list`, `log.show` | the application log under its page's permission, the audit log under `audit.view`, each record as far as the reader may read it (`audit_log`'s own redaction) |
 | `jobs.run_due` | the operator's command, in its process: fires due schedules, then claims and runs due jobs one after another as a worker does, so it may run beside workers |
-| `media.flush_renditions`, `media.build_renditions` | removes made renditions (each is made again on demand), or queues the missing ones as jobs |
+| `media.flush_renditions`, `media.build_renditions` | removes made renditions (each is made again on demand), or queues the missing ones as jobs: one waits per file and rendition, so asking again adds nothing |
 | `translations.status`, `translations.export`, `translations.import` (`interface.override`) | the interface's wording in one language as one Fluent file, each message under its English text. An import is a change of authority (the wording of warnings and confirmations matters) and stores only what differs from the installed catalogues, as overrides, through the interface pages' checks; a site holds at most 2000 overrides per language, so a whole new language is a catalogue in a package or in Corlith, not an import |
 
 *Dry run.* Every content tool that changes something has a preview: its plan, reported. It says,
@@ -3958,18 +3983,34 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
   over the same, against damage only. Inside: parts (tables, files, plugin files) in zstd frames of
   at most 1 MiB, each part with its length and SHA-256, and the manifest last. Rows are values by
   the types of the schema DSL, so nothing in them belongs to one database. Nothing is held whole
-  in memory but one row, one frame and the manifest.
+  in memory but one row, one frame and the manifest. A row is at most 256 MiB, above what any
+  setting lets into one, and the JSON in it at most about 512 MiB once it is read (`rows.rs`): that
+  is estimated from the text before anything is built, since a short text can become very much
+  larger, and `create` refuses to write what would not be read. The manifest is at most 32 MiB, under
+  the same estimate. Text from an archive reaches the terminal without control characters.
 - **Every table is classified** (`tables.rs`): whether a backup carries it, and in a sanitised copy
   what becomes of each column. `crates/corlith-cli/tests/backup.rs` fails for a table or column
   nobody classified; at run time such a table is carried in a backup and emptied in a copy. **A new
   table, or a column added to one, needs a line there.**
 - **Restore trusts nothing in the archive.** Table and column names come from this release's
   migrations, never from the archive. The first pass reads all of it and checks digests, counts,
-  types, lengths, missing values, storage keys and plugin paths before anything is written.
+  types, lengths, missing values, storage keys and plugin paths before anything is written. An
+  archive whose manifest says it becomes more than 1 GiB and a hundred times its own size needs
+  `--any-size`; since the first pass holds the manifest against the contents, nothing larger than
+  it says is written. Free space is not looked at: no storage but a local disk could say. The first
+  pass, `verify` and `sanitise` read such an archive to its end, however long that takes.
+- **An archive does not vouch for itself.** The head of the plugins' ledger (`.ledger-head`) is what
+  a server's ledger key takes a ledger over by without asking (`adopt_ledger_key_at_startup`). It
+  comes from an archive only where the site's own `backup.key` opened it (`Options::own_key`; a key
+  named with `--key-file` that is another one does not count). Otherwise the server's head goes with
+  the ledger it belonged to, none takes its place, and the adoption waits for the operator.
 - **Order of a restore.** Check; add files that are not there; lay plugins ready in a hidden
   directory; end all sessions; write the database in one transaction (on MySQL and MariaDB tables
   are made before it, and a failure then leaves them empty); only then replace files and plugins
-  that were there. A failure takes back what was added and says what is left.
+  that were there. A failure takes back what was added and says what is left. Of the plugins, one
+  that cannot be moved stops no other one; the old and the new ones that are not in their places
+  are kept in `.replaced-…` and `.restore-…` until the next restore, which puts everything in place
+  again and removes both, as it removes what a restore that was killed left.
 - **Migrations.** The tables are those of the backup's own migrations. Later ones run at the next
   start, as in an upgrade. A backup with a migration this release does not know is refused.
 

@@ -201,6 +201,47 @@ async fn another_instance_follows(db: corlith_db::Db) {
     assert_turned_away(&on_two.get("/").await, "the other instance");
 }
 
+/// Exploit (sixty-eighth review BI3): an entry this version cannot read — written by a newer one
+/// during its deploy, or damaged — was taken for no maintenance at all. It turns visitors away;
+/// the health check, signing in and an administrator go on, and turning it off removes it.
+#[corlith_db::test]
+async fn bi3_an_entry_that_cannot_be_read_is_on_and_can_be_turned_off(db: corlith_db::Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let entries = ctx.kv.namespace(common::name("kernel"));
+    entries
+        .set("maintenance", &json!({ "mode": "read_only" }))
+        .await
+        .expect("a newer version's");
+    let mut anyone = TestClient::new(app.router());
+    let page = anyone.get("/").await;
+    assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header(&page, "retry-after"), "300");
+    for path in ["/healthz", "/login"] {
+        assert_eq!(anyone.get(path).await.status, StatusCode::OK, "{path}");
+    }
+    let mut administrator = login(&app, "root").await;
+    let page = administrator.get("/admin").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+
+    // It can be made a person's own, whose time is then known, and turned off.
+    let state = maintenance_on(ctx, &Actor::testing_operator(), 60)
+        .await
+        .expect("on");
+    assert!(state.since.is_some());
+    entries
+        .set("maintenance", &json!("all day"))
+        .await
+        .expect("damaged");
+    maintenance_off(ctx, &Actor::testing_operator())
+        .await
+        .expect("off")
+        .expect("it was on");
+    assert_eq!(entries.get("maintenance").await.expect("read"), None);
+    assert_eq!(anyone.get("/").await.status, StatusCode::OK);
+}
+
 async fn records(ctx: &AppContext) -> Vec<serde_json::Value> {
     governance::audit_log(
         ctx,

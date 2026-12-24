@@ -252,6 +252,16 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     ("kernel/governance/accounts.rs", "change_user_roles", Held),
     ("kernel/governance/accounts.rs", "end_sessions", Held),
+    (
+        "kernel/governance/accounts.rs",
+        "whose_sessions",
+        Exempt(CHECK),
+    ),
+    (
+        "kernel/governance/accounts.rs",
+        "may_see_sessions",
+        Exempt(READ),
+    ),
     ("kernel/governance/accounts.rs", "issue_sign_in_link", Held),
     (
         "kernel/governance/accounts.rs",

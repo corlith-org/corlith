@@ -240,6 +240,7 @@ pub struct InertiaConfig {
     pub encrypt_history: Option<&'static str>,
     /// Server-side renderer for routes that opt in; `None` renders every page in the browser.
     pub ssr: Option<Arc<dyn SsrRenderer>>,
+    renders: ssr::Renders,
     /// Extra stylesheets of full page loads (see [`PageStyles`]).
     pub styles: Option<Arc<dyn PageStyles>>,
 }
@@ -271,6 +272,7 @@ impl InertiaConfig {
             error_component: "Error".to_owned(),
             encrypt_history: None,
             ssr: None,
+            renders: ssr::Renders::default(),
             styles: None,
         }
     }
@@ -577,13 +579,25 @@ pub(crate) async fn render(
     let rendered = match (&config.ssr, options.server_render) {
         // Not for an account: its name would be in the markup, which the browser draws before
         // the client can tell whether the page may still be shown (fifty-eighth review AY1).
-        (Some(renderer), true) if !private => match renderer.render(&page, catalogue).await {
-            Ok(output) => Some(output),
-            Err(error) => {
-                tracing::warn!(%error, component, "rendering in the browser instead");
-                None
+        (Some(renderer), true) if !private => {
+            let error_page = status.is_client_error() || status.is_server_error();
+            match config.renders.place(error_page) {
+                Some(_place) => match renderer.render(&page, catalogue).await {
+                    Ok(output) => Some(output),
+                    Err(error) => {
+                        tracing::warn!(%error, component, "rendering in the browser instead");
+                        None
+                    }
+                },
+                None => {
+                    tracing::debug!(
+                        component,
+                        "enough renders under way: in the browser instead"
+                    );
+                    None
+                }
             }
-        },
+        }
         _ => None,
     };
     let template = match parts.extensions.get::<DocumentLanguage>() {

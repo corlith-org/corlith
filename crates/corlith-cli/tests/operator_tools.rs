@@ -453,6 +453,66 @@ async fn sessions_are_listed_and_ended_one_or_all(db: Db) {
     assert_eq!(audit(ctx, "user.sessions.end").await.len(), 2);
 }
 
+/// Sixty-eighth review BI8: the sessions of an account are listed on the command line only, and
+/// for whom may end them; listing ends none and records nothing.
+#[corlith_db::test]
+async fn bi8_sessions_are_listed_for_who_may_end_them(db: Db) {
+    let app = app(db.clone()).await;
+    let ctx = app.context();
+    let root = account(ctx, "root", &["administrator"]).await;
+    role(ctx, "viewer", &["admin.access", "user.view"]).await;
+    role(
+        ctx,
+        "manager",
+        &["admin.access", "user.view", "user.administer"],
+    )
+    .await;
+    let viewer = account(ctx, "viewer", &["viewer"]).await;
+    let manager = account(ctx, "manager", &["manager"]).await;
+    let ada = account(ctx, "ada", &[]).await;
+    stored_session(&db, ada.id).await;
+    stored_session(&db, root.id).await;
+    let before = audit_total(ctx).await;
+    let epoch = ctx.users.credential_epoch(ada.id).await.expect("epoch");
+    let list = async |user: &User, front: Front, whose: &str| {
+        let principal = ctx
+            .access
+            .principal_for(Some(user.id))
+            .await
+            .expect("principal");
+        let actor = Actor::for_request(
+            &principal,
+            Origin::testing(Bearer::Session, true).with_session("0123456789abcdef".to_owned()),
+            Source::Api,
+        );
+        let who = Invoker::of(principal, actor, front);
+        run(
+            ctx,
+            &who,
+            "user.sessions",
+            json!({ "username": whose }),
+            YES,
+        )
+        .await
+    };
+    for front in [Front::Api, Front::Agent] {
+        let ran = list(&root, front, "ada").await;
+        assert!(ran.is_err(), "{front:?}: {ran:?}");
+    }
+    for (user, whose) in [(&viewer, "ada"), (&manager, "root")] {
+        let ran = list(user, Front::Cli, whose).await;
+        assert!(denied(&ran), "{} of {whose}: {ran:?}", user.username);
+    }
+    let listed = list(&manager, Front::Cli, "ada").await.expect("listed");
+    assert_eq!(listed["complete"], true);
+    assert_eq!(listed["sessions"].as_array().expect("rows").len(), 1);
+    assert_eq!(audit_total(ctx).await, before);
+    assert_eq!(
+        ctx.users.credential_epoch(ada.id).await.expect("epoch"),
+        epoch
+    );
+}
+
 /// A sign-in link is made by the operator alone, never by an administrator, on any front; the
 /// log says it was made and never what it is; and ending the sessions voids it.
 #[corlith_db::test]
@@ -657,6 +717,72 @@ async fn the_state_is_the_operators_and_never_a_secret(db: Db) {
     assert_eq!(audit(ctx, "state.delete").await.len(), 1);
 }
 
+/// Sixty-eighth review BI15: an entry no decision rests on is no change of authority (the
+/// decision epoch stays where it is), and the value that is there already is no change at all.
+#[corlith_db::test]
+async fn bi15_a_state_already_so_is_neither_written_nor_recorded(db: Db) {
+    use corlith_db::sea_query::Query;
+    let app = app(db.clone()).await;
+    let ctx = app.context();
+    let epoch = async || {
+        let (epoch,): (i64,) = db
+            .fetch_one(
+                &Query::select()
+                    .column("epoch")
+                    .from("decision_epoch")
+                    .to_owned(),
+            )
+            .await
+            .expect("epoch");
+        epoch
+    };
+    let before = epoch().await;
+    let set = json!({ "namespace": "search", "key": "rebuild", "value": "{\"done\":1}" });
+    for changed in [true, false] {
+        let ran = run(ctx, &operator(), "state.set", set.clone(), YES)
+            .await
+            .expect("set");
+        assert_eq!(ran["changed"], changed);
+        assert_eq!(audit(ctx, "state.set").await.len(), 1);
+    }
+    // The gate's function itself, which may be called when the value has come to be there since.
+    let value = json!({ "done": 1 });
+    let actor = Actor::testing_operator();
+    let put = corlith_kernel::state::put(ctx, &actor, "search", "rebuild", Some(&value));
+    assert!(!put.await.expect("nothing to do"));
+    assert_eq!(audit(ctx, "state.set").await.len(), 1);
+    assert_eq!(epoch().await, before, "no authority changed");
+}
+
+/// Sixty-eighth review BI17: a dry run says what a grant would do without the confirmation the
+/// grant itself needs, as every dry run does.
+#[corlith_db::test]
+async fn bi17_a_dry_run_asks_for_no_confirmation(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    account(ctx, "root", &["administrator"]).await;
+    let grant = json!({ "role": "authenticated", "permissions": ["events.view"] });
+    let dry = run(ctx, &operator(), "role.grant", grant.clone(), DRY)
+        .await
+        .expect("reported");
+    assert_eq!(
+        (&dry["changed"], &dry["dry_run"]),
+        (&json!(true), &json!(true))
+    );
+    let ran = run(ctx, &operator(), "role.grant", grant, YES).await;
+    assert!(invalid(&ran, "confirm_restricted"), "{ran:?}");
+    let held = ctx
+        .roles
+        .permissions_of("authenticated")
+        .await
+        .expect("grants");
+    assert!(!held.contains(&"events.view".to_owned()), "{held:?}");
+    // Every other refusal is the dry run's too.
+    let never = json!({ "role": "anonymous", "permissions": ["events.view"] });
+    let ran = run(ctx, &operator(), "role.grant", never, DRY).await;
+    assert!(ran.is_err(), "{ran:?}");
+}
+
 /// Each log is read with its own permission; what a reader may not read of an audit record is
 /// left out of the list and of the record alike.
 #[corlith_db::test]
@@ -857,10 +983,22 @@ async fn renditions_are_made_and_removed(db: Db) {
         0,
         "a dry run made none"
     );
-    assert_eq!(
-        count("media.build_renditions", YES, "queued").await,
-        missing
-    );
+    // Sixty-eighth review BI2: a job that waits is not queued again, here the upload's own.
+    let waiting = async || {
+        ctx.jobs
+            .jobs()
+            .list(&corlith_kernel::jobs::JobFilter {
+                job_type: Some("media.derive".to_owned()),
+                state: Some(corlith_kernel::jobs::JobState::Pending),
+                ..Default::default()
+            })
+            .await
+            .expect("jobs")
+            .len() as u64
+    };
+    assert_eq!(waiting().await, missing, "queued by the upload");
+    assert_eq!(count("media.build_renditions", YES, "queued").await, 0);
+    assert_eq!(waiting().await, missing);
     run(ctx, &operator(), "jobs.run_due", json!({}), YES)
         .await
         .expect("made");
@@ -878,6 +1016,12 @@ async fn renditions_are_made_and_removed(db: Db) {
         missing,
         "each can be made again"
     );
+    // Exploit (BI2): every call queued all of them once more. However often it is asked, one job
+    // waits for each.
+    for queued in [missing, 0, 0] {
+        assert_eq!(count("media.build_renditions", YES, "queued").await, queued);
+        assert_eq!(waiting().await, missing);
+    }
     for name in ["media.flush_renditions", "media.build_renditions"] {
         let ran = run(
             ctx,

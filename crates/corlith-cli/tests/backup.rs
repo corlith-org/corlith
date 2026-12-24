@@ -443,6 +443,16 @@ async fn live(env: &Environment, db: &Db, dir: &Path) -> Lived {
         ("value", text("{\"name\":\"Bob of the members\"}")),
     ];
     insert(db, "plugin_records", &values).await;
+    for (name, data) in [
+        (
+            "contact.page",
+            json!({"text": "Write to bob@people.example"}),
+        ),
+        ("plugin.members.password", json!("hunter2")),
+    ] {
+        let values = [("name", text(name)), ("data", Cell::Json(data))];
+        insert(db, "config", &values).await;
+    }
     let kv = ctx.kv.namespace(name("plugin_members"));
     kv.set("secret", &json!("hunter2")).await.expect("set");
     Lived {
@@ -571,9 +581,16 @@ async fn a_site_is_backed_up_and_put_back_by_the_operator(db: Db) {
     assert!(chain.intact, "{:?}", chain.problem);
     drop(setup);
 
-    // Not over a site that is in use, unless told to.
-    let error = fails(&there, &["restore", file]).await;
+    // Not over a site that is in use, unless told to. What the backup is, is said before.
+    let (refused, out) = exec(&there, &["restore", file]).await;
+    let error = refused.expect_err("in use");
     assert!(error.to_string().contains("--replace"), "{error}");
+    let created: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(manifest["created"].clone()).expect("a time");
+    let taken = created.format("taken %Y-%m-%d %H:%M:%S UTC").to_string();
+    let release = format!("Corlith {}, ", env!("CARGO_PKG_VERSION"));
+    assert!(out.contains(&taken) && out.contains(&release), "{out}");
+    assert!(!out.contains("Restored"), "{out}");
     insert(
         &target_db,
         "config",
@@ -583,7 +600,20 @@ async fn a_site_is_backed_up_and_put_back_by_the_operator(db: Db) {
         ],
     )
     .await;
-    ok(&there, &["restore", file, "--replace", "--keep-api-tokens"]).await;
+    // Sixty-ninth review BJ5: when what comes after the database fails, the way out is said.
+    let revoked = two.join("plugins/.revoked-keys");
+    std::fs::create_dir_all(&revoked).expect("something in the way");
+    let (failed, out) = exec(&there, &["restore", file, "--replace"]).await;
+    failed.expect_err("not finished");
+    let said = out.split_once("NOT finished: ").expect("said").1;
+    assert!(said.contains("restore again with --replace"), "{out}");
+    std::fs::remove_dir(&revoked).expect("removed");
+
+    let out = ok(&there, &["restore", file, "--replace", "--keep-api-tokens"]).await;
+    assert!(
+        out.contains(&format!("Restored the backup {taken}")),
+        "{out}"
+    );
     let log = everything(&target_db).await;
     assert!(!log["config"].iter().any(|row| row.contains("theme.later")));
     assert_eq!(
@@ -622,7 +652,11 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
     let target_db = target.db();
     let there = environment(&target_db, &two);
     fails(&there, &["restore", copy]).await;
-    ok(&there, &["restore", copy, "--unencrypted"]).await;
+    let out = ok(&there, &["restore", copy, "--unencrypted"]).await;
+    assert!(
+        out.contains("Restored the copy without personal data taken"),
+        "{out}"
+    );
     let after = everything(&target_db).await;
     for (table, rows) in &after {
         for row in rows {
@@ -634,12 +668,16 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
                 "hunter2",
                 "private",
             ] {
-                // The names of the permissions have the word.
-                let named = *table == "role_permissions" || *table == "config";
+                // The names of the permissions have this one word (sixty-ninth review BJ8).
+                let named =
+                    word == "private" && (*table == "role_permissions" || *table == "config");
                 assert!(named || !row.contains(word), "{table} has {word}: {row}");
             }
         }
     }
+    let config = |word: &str| after["config"].iter().any(|row| row.contains(word));
+    assert!(config("contact.page") && config("@example.invalid"));
+    assert!(!config("plugin.members"));
     for table in ["plugin_records", "api_tokens", "two_step_methods"] {
         assert!(after[table].is_empty(), "{table}");
     }
@@ -654,6 +692,131 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
     assert_eq!(names, [lived.public.simple().to_string().as_str()]);
     let chain = verify_audit_chain(setup.context()).await.expect("reads");
     assert!(chain.intact, "{:?}", chain.problem);
-    drop((setup, target_db, there));
+    drop(setup);
+
+    // Sixty-ninth review BJ3: not in place of a site in use by mistake.
+    let again = ["restore", copy, "--unencrypted", "--replace"];
+    let before = everything(&target_db).await;
+    let (refused, out) = exec(&there, &again).await;
+    let error = refused.expect_err("a copy").to_string();
+    assert!(error.contains("--sanitised"), "{error}");
+    assert!(out.contains(", without personal data"), "{out}");
+    assert_eq!(everything(&target_db).await, before);
+    let again = [&again[..], &["--sanitised"]].concat();
+    ok(&there, &again).await;
+    drop((target_db, there));
     target.drop_database().await.expect("dropped");
+}
+
+/// Sixty-ninth review BJ1: a server's ledger key takes over a ledger written without one only as
+/// far as something outside the database vouches for it. A backup vouches for itself only where
+/// the site's own key opened it; otherwise the operator decides.
+#[corlith_db::test]
+async fn a_backup_does_not_vouch_for_its_own_ledger(db: Db) {
+    let dir = tempfile::tempdir().expect("dir");
+    let place = |name: &str| dir.path().join(name);
+    // A site without a ledger key: its plugins are not beside its files, so it makes none.
+    let mut from = environment(&db, &place("one"));
+    from.settings.plugins.dir = place("plugins");
+    let revoked = "ab".repeat(32);
+    ok(
+        &from,
+        &["plugin", "revoke-key", &revoked, "--reason", "old"],
+    )
+    .await;
+    assert!(place("plugins/.ledger-head").exists());
+    assert!(!place("plugins/.ledger-key").exists());
+    let [own, foreign, plain] = ["own", "foreign", "plain"].map(&place);
+    let [own_key, foreign_key] = ["own.key", "foreign.key"].map(&place);
+    std::fs::write(&own_key, KEY).expect("written");
+    std::fs::write(&foreign_key, "f".repeat(64)).expect("written");
+    let (own, foreign, plain) = (path(&own), path(&foreign), path(&plain));
+    let (own_key, foreign_key) = (path(&own_key), path(&foreign_key));
+    ok(&from, &["backup", "create", own]).await;
+    ok(
+        &from,
+        &["backup", "create", foreign, "--key-file", foreign_key],
+    )
+    .await;
+    from.settings.backup.key = None;
+    ok(&from, &["backup", "create", plain]).await;
+
+    let target = TestDatabase::create(&test_database_url().expect("a URL"))
+        .await
+        .expect("made");
+    let target_db = target.db();
+    let mut there = environment(&target_db, &place("two"));
+    there.settings.plugins.ledger_key = Some(SecretText::new("07".repeat(32)));
+    let restored: [(&[&str], bool); 5] = [
+        (&[plain, "--unencrypted"], false),
+        (&[foreign, "--key-file", foreign_key], false),
+        // A site that moves to another server with its own backup.
+        (&[own], true),
+        (&[own, "--key-file", own_key], true),
+        // The server has a head of its own by now, of another ledger.
+        (&[plain, "--unencrypted"], false),
+    ];
+    for (args, vouched) in restored {
+        let args = [&["restore", "--replace"], args].concat();
+        let out = ok(&there, &args).await;
+        assert_eq!(!out.contains("plugin ledger-adopt"), vouched, "{out}");
+        assert_eq!(!out.contains(".ledger-head was not"), vouched, "{out}");
+        let setup = there.setup().await.expect("opens");
+        let manager = setup.context().plugins.manager();
+        assert_eq!(!manager.ledger_adoption_pending(), vouched, "{args:?}");
+        assert_eq!(place("two/plugins/.ledger-head").exists(), vouched);
+    }
+    // The way out the command names.
+    let store = corlith_kernel::plugins::PluginStateTable::new(target_db.clone());
+    let entries = corlith_plugin::PluginStateStore::ledger(&store)
+        .await
+        .expect("reads")
+        .expect("a ledger");
+    let mut adopt = vec!["plugin", "ledger-adopt"];
+    let hashes: Vec<String> = entries.iter().map(corlith_plugin::entry_hash).collect();
+    for hash in &hashes {
+        adopt.extend(["--accept", hash]);
+    }
+    ok(&there, &adopt).await;
+    let setup = there.setup().await.expect("opens");
+    assert!(!setup.context().plugins.manager().ledger_adoption_pending());
+    drop((setup, store, target_db, there));
+    target.drop_database().await.expect("dropped");
+}
+
+/// Sixty-ninth review BJ4: whoever made an archive chose the names in it, and none of them
+/// reaches the terminal with a control character, in what is printed or in an error.
+#[corlith_db::test]
+async fn names_in_a_backup_cannot_steer_the_terminal(db: Db) {
+    let dir = tempfile::tempdir().expect("dir");
+    let env = environment(&db, &dir.path().join("one"));
+    ok(&env, &["migrate"]).await;
+    let quote = match db.dialect() {
+        corlith_db::Dialect::MySql => '`',
+        _ => '"',
+    };
+    let table = format!("CREATE TABLE {quote}x\u{1b}[2J\u{9b}2J{quote} (id INT)");
+    corlith_db::testing::execute_raw(&db, &table)
+        .await
+        .expect("made");
+    let file = dir.path().join("site.backup");
+    let file = path(&file);
+    let clean = |text: &str| !text.chars().any(|c| c.is_control() && c != '\n');
+    for args in [
+        &["backup", "create", file][..],
+        &["backup", "show", file],
+        &["backup", "verify", file],
+        &["backup", "show", file, "--json"],
+    ] {
+        let out = ok(&env, args).await;
+        assert!(clean(&out) && out.contains("[2J"), "{args:?}: {out:?}");
+        if args.contains(&"--json") {
+            let manifest: serde_json::Value = serde_json::from_str(&out).expect("JSON");
+            assert_eq!(manifest["unknown_tables"], json!(["x\u{1b}[2J\u{9b}2J"]));
+        }
+    }
+    // Errors go the same way: this one names a file.
+    let missing = ["backup", "verify", "no\u{1b}[2J\u{9b}2J.backup"];
+    let error = fails(&env, &missing).await.to_string();
+    assert!(clean(&error) && error.contains("[2J"), "{error:?}");
 }

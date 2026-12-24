@@ -67,6 +67,67 @@ async fn completed(app: &App, action: &str) -> Vec<governance::AuditEntry> {
     .collect()
 }
 
+/// Exploit (sixty-eighth review BI1): `user.show` told everyone who may see the list of accounts
+/// which of them have no second step, which the pages of accounts show only to who administers
+/// them. The tool is held here to what the pages show the same person.
+#[corlith_db::test]
+async fn bi1_the_tool_shows_of_an_account_what_the_pages_show(db: corlith_db::Db) {
+    let app = api_app(db).await;
+    let ctx = app.context();
+    let root = admin(ctx).await;
+    for (name, more) in [("viewer", None), ("manager", Some("user.administer"))] {
+        let mut grants = vec!["admin.access", "user.view"];
+        grants.extend(more);
+        common::role(ctx, name, &grants).await;
+        common::user(ctx, name, &[name]).await;
+    }
+    ctx.roles
+        .set_two_step_required(&corlith_auth::testing::authorized(), "administrator", true)
+        .await
+        .expect("role marked");
+    for (name, administers) in [("viewer", false), ("manager", true)] {
+        let mut client = login(&app, name).await;
+        let list = client.inertia_get("/admin/people").await.page();
+        let row = list.props["users"]["items"]
+            .as_array()
+            .expect("accounts")
+            .iter()
+            .find(|row| row["username"] == "root")
+            .expect("root")
+            .clone();
+        let form = client
+            .inertia_get(&format!("/admin/people/{}/edit", root.id))
+            .await;
+        assert_eq!(form.status == StatusCode::OK, administers, "{name}");
+        let page = if administers {
+            form.page().props["user"].clone()
+        } else {
+            row
+        };
+        let shown = client
+            .send(post(
+                "/api/v1/tools/user.show",
+                &json!({ "username": "root" }),
+            ))
+            .await;
+        assert_eq!(shown.status, StatusCode::OK, "{name}: {}", shown.text());
+        let shown = shown.json();
+        assert_eq!(shown["roles"], page["roles"], "{name}");
+        assert_eq!(shown["two_step"], page["two_step_enrolled"], "{name}");
+        for fact in ["two_step", "two_step_required", "email_confirmed"] {
+            assert_eq!(shown[fact].is_boolean(), administers, "{name}: {fact}");
+        }
+        assert_eq!(
+            shown["email_confirmed_at"].is_string(),
+            administers,
+            "{name}"
+        );
+        if administers {
+            assert_eq!(shown["two_step_required"], true);
+        }
+    }
+}
+
 /// A session's writes to the tool routes need the site's CSRF token, on both fronts; nothing
 /// runs without it.
 #[corlith_db::test]

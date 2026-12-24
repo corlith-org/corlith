@@ -22,7 +22,7 @@ use corlith_core::{Error, Result};
 use corlith_kernel::AppContext;
 use corlith_kernel::config_transfer::{self, Documents};
 use corlith_kernel::deploy::Begin;
-use corlith_kernel::doctor::{Check, Outcome, migrations_waiting};
+use corlith_kernel::doctor::{Check, Outcome, migrations_waiting, modules_waiting};
 use corlith_kernel::maintenance::DEFAULT_RETRY_AFTER;
 use corlith_kernel::tools::{self, Described, Effect, Files, Flags, Invoker, OperatorKey, Ran};
 use corlith_tools::render::{self, Filter, Format};
@@ -741,8 +741,12 @@ async fn deploy(
     io: &mut Io<'_>,
     invoker: &Invoker,
 ) -> Result<()> {
-    // What the executor would refuse is refused before anything changes.
+    // What the executor would refuse is refused before anything changes, and so is a document no
+    // site imports (sixty-eighth review BI10). What only this site can tell is the import's.
     corlith_tools::check_flags(&prepared.described, prepared.flags)?;
+    if let Some(documents) = prepared.input["documents"].as_object() {
+        config_transfer::check_names(documents.keys().map(String::as_str))?;
+    }
     let retry_after = match prepared.input.get("retry_after").and_then(Value::as_u64) {
         Some(seconds) => u32::try_from(seconds).unwrap_or(u32::MAX),
         None => DEFAULT_RETRY_AFTER,
@@ -760,8 +764,9 @@ async fn deploy(
     }
 }
 
-/// `doctor`: starting the site applies its pending migrations, so they are looked for first and
-/// reported instead; a site that does not start is a finding too.
+/// `doctor`: starting the site applies its pending migrations and installs new modules, so they
+/// are looked for first and reported instead (sixty-eighth review BI9); a site that does not start
+/// is a finding too.
 async fn doctor(
     command: &ToolCommand,
     prepared: Prepared,
@@ -770,17 +775,21 @@ async fn doctor(
     invoker: &Invoker,
 ) -> Result<()> {
     corlith_tools::check_flags(&prepared.described, prepared.flags)?;
-    let stopped = match env.builder().pending_migrations().await {
+    const NOT_MADE: &str = " (the other checks need them, and were not made)";
+    let stopped = match env.builder().waiting().await {
         Err(error) => Check::new(
             "database",
             Outcome::Problem,
             format!("does not answer: {error}"),
         ),
-        Ok(pending) if !pending.is_empty() => {
-            let mut check = migrations_waiting(&pending);
+        Ok(waiting) if !waiting.migrations.is_empty() => {
+            let mut check = migrations_waiting(&waiting.migrations);
+            check.detail.push_str(NOT_MADE);
             check
-                .detail
-                .push_str(" (the other checks need them, and were not made)");
+        }
+        Ok(waiting) if !waiting.modules.is_empty() => {
+            let mut check = modules_waiting(&waiting.modules);
+            check.detail.push_str(NOT_MADE);
             check
         }
         Ok(_) => match env.setup().await {

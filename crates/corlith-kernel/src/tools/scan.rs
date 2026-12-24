@@ -529,9 +529,12 @@ const READS: &[(&str, &str)] = &[
     ),
     (
         "account_facts",
-        "one stored account's roles, confirmation and two-step sign-in",
+        "one stored account's roles; its confirmation and two-step sign-in for who administers accounts",
     ),
-    ("account_sessions", "the stored sessions of one account"),
+    (
+        "account_sessions",
+        "a bounded number of the stored sessions, once `may_see_sessions` has said that the invoker may end them",
+    ),
     (
         "state_keys",
         "the keys of one namespace of the key/value store that are open (the operator's only)",

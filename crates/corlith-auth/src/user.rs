@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::account::SelfServiceConfig;
-use crate::db::{self, UniqueField, built, stamp};
+use crate::db::{self, UniqueField, built};
 use crate::fair::HashClaim;
 use crate::notify::AccountNotifier;
 use crate::password::{PasswordHashing, Verification, check_password};
@@ -1305,19 +1305,25 @@ impl UserService {
                 Err(error) => return Err(error),
             }
         }
-        self.db
-            .execute(
-                &Query::update()
-                    .table("users")
-                    .value("last_login_at", stamp(now))
-                    .and_where(Expr::col("id").eq(id))
-                    .to_owned(),
-            )
-            .await?;
+        self.signed_in(id, Timestamp::saturating(now)).await?;
         Ok(LoginOutcome::Success {
             user: self.get(id).await?,
             credential_epoch: found.credential_epoch,
         })
+    }
+
+    /// Stamp account `id` as last signed in at `now`.
+    pub(crate) async fn signed_in(&self, id: Uuid, now: Timestamp) -> Result<()> {
+        self.db
+            .execute(
+                &Query::update()
+                    .table("users")
+                    .value("last_login_at", now)
+                    .and_where(Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await
+            .map(drop)
     }
 
     /// The per-network budget of failures of `action` (ninth review Z4).

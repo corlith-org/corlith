@@ -150,31 +150,59 @@ pub(crate) fn any(dir: &Path) -> Result<bool> {
     Ok(!installed(dir)?.is_empty())
 }
 
+/// Where a restore lays the plugins of the archive ready, and where it puts those it replaces.
+const STAGED: &str = ".restore-";
+const REPLACED: &str = ".replaced-";
+
+/// Remove what a restore that was killed, or that could not finish, left in `dir`. What cannot be
+/// removed harms nothing and stops no restore.
+fn remove_left_over(dir: &Path) -> Result<()> {
+    for (name, path) in entries(dir)? {
+        if (name.starts_with(STAGED) || name.starts_with(REPLACED))
+            && is_dir(&path)?
+            && let Err(error) = std::fs::remove_dir_all(&path)
+        {
+            tracing::warn!(%error, path = %path.display(), "left over from an earlier restore");
+        }
+    }
+    Ok(())
+}
+
 /// The plugins of an archive in a directory of their own inside the plugin directory, until
 /// [`Self::settle`] puts them in their places. Dropped before that, they are gone.
 #[derive(Debug)]
 pub(crate) struct Staged {
     dir: PathBuf,
     new: tempfile::TempDir,
+    /// Whether the archive may bring the head of the ledger ([`crate::Options::own_key`]).
+    takes_head: bool,
 }
 
 impl Staged {
-    pub fn new(dir: &Path) -> Result<Self> {
+    pub fn new(dir: &Path, takes_head: bool) -> Result<Self> {
         std::fs::create_dir_all(dir).map_err(failed(dir))?;
+        remove_left_over(dir)?;
         let new = tempfile::Builder::new()
-            .prefix(".restore-")
+            .prefix(STAGED)
             .tempdir_in(dir)
             .map_err(failed(dir))?;
         Ok(Self {
             dir: dir.to_owned(),
             new,
+            takes_head,
         })
     }
 
-    /// Write the part `archive` is at, whose name is `path`.
+    /// Write the part `archive` is at, whose name is `path`. The head of the ledger is passed over
+    /// where it may not come from this archive: it is what a ledger in the database is held
+    /// against, so it must not come from whoever may have written that ledger (sixty-ninth review
+    /// BJ1).
     pub fn add(&self, archive: &mut Archive, path: &str) -> Result<Sum> {
         if !acceptable(path) {
             return Err(damaged(format!("{path} is no file of a plugin")));
+        }
+        if path == LEDGER_HEAD_FILE && !self.takes_head {
+            return archive.end_part();
         }
         let target = path
             .split('/')
@@ -191,30 +219,70 @@ impl Staged {
     }
 
     /// Put the plugins in place of those that are there. A key revoked here or there stays
-    /// revoked.
-    pub fn settle(self) -> Result<()> {
+    /// revoked. What fails is returned and stops nothing else; the plugins that did not get to
+    /// their places, old and new, are then kept beside them, and said where.
+    pub fn settle(self) -> Vec<String> {
         let old = tempfile::Builder::new()
-            .prefix(".replaced-")
+            .prefix(REPLACED)
             .tempdir_in(&self.dir)
-            .map_err(failed(&self.dir))?;
+            .map_err(failed(&self.dir));
+        match old {
+            Ok(old) => self.settle_beside(old),
+            Err(error) => {
+                let new = self.new.keep();
+                vec![format!(
+                    "{error}. The plugins of the backup are in {}",
+                    new.display()
+                )]
+            }
+        }
+    }
+
+    /// [`Self::settle`], with the plugins replaced put into `old`.
+    fn settle_beside(self, old: tempfile::TempDir) -> Vec<String> {
         let new = self.new.path();
-        for (id, path) in installed(&self.dir)? {
-            std::fs::rename(&path, old.path().join(id)).map_err(failed(&path))?;
+        let mut problems = Vec::new();
+        for (from, to) in [(self.dir.as_path(), old.path()), (new, self.dir.as_path())] {
+            let moved = installed(from).map(|plugins| {
+                for (id, path) in plugins {
+                    if let Err(error) = std::fs::rename(&path, to.join(id)) {
+                        problems.push(failed(&path)(error).to_string());
+                    }
+                }
+            });
+            problems.extend(moved.err().map(|error| error.to_string()));
         }
-        for (id, path) in installed(new)? {
-            std::fs::rename(&path, self.dir.join(id)).map_err(failed(&path))?;
+        for done in [self.settle_head(), self.settle_revocations()] {
+            problems.extend(done.err().map(|error| error.to_string()));
         }
+        if !problems.is_empty() {
+            let (old, new) = (old.keep(), self.new.keep());
+            problems.push(format!(
+                "until the next restore, the plugins that were replaced are in {}, and those of \
+                 the backup that are not in their places in {}",
+                old.display(),
+                new.display()
+            ));
+        }
+        problems
+    }
+
+    fn settle_head(&self) -> Result<()> {
         let head = self.dir.join(LEDGER_HEAD_FILE);
         if head.exists() {
             std::fs::remove_file(&head).map_err(failed(&head))?;
         }
-        let new_head = new.join(LEDGER_HEAD_FILE);
-        if new_head.exists() {
-            std::fs::rename(&new_head, &head).map_err(failed(&head))?;
+        let new = self.new.path().join(LEDGER_HEAD_FILE);
+        if new.exists() {
+            std::fs::rename(&new, &head).map_err(failed(&head))?;
         }
+        Ok(())
+    }
+
+    fn settle_revocations(&self) -> Result<()> {
         let revoked: BTreeSet<String> = mirrored_revocations(&self.dir)?.into_keys().collect();
         let mut lines = String::new();
-        for (key, reason) in mirrored_revocations(new)? {
+        for (key, reason) in mirrored_revocations(self.new.path())? {
             if !revoked.contains(&key) {
                 lines.push_str(&format!("{key}\t{reason}\n"));
             }
@@ -269,5 +337,72 @@ mod tests {
         ] {
             assert!(!acceptable(bad), "{bad}");
         }
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("made");
+        std::fs::write(path, text).expect("written");
+    }
+
+    /// The directories in `dir` whose names begin with `prefix`.
+    fn hidden(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+        let mut found = entries(dir).expect("reads");
+        found.retain(|(name, _)| name.starts_with(prefix));
+        found.into_iter().map(|(_, path)| path).collect()
+    }
+
+    /// Sixty-ninth review BJ5: a plugin that cannot be moved stops no other one, and neither what
+    /// was replaced nor what was to come is lost. The next restore clears it away.
+    #[test]
+    fn a_plugin_that_cannot_be_moved_costs_none() {
+        let dir = tempfile::tempdir().expect("dir");
+        let dir = dir.path();
+        // What a restore that was killed left, and files that only look like it.
+        write(&dir.join(".restore-1/events/1.0.0/a"), "left");
+        write(&dir.join(".replaced-1/events/1.0.0/a"), "left");
+        write(&dir.join(".replaced-file"), "a file");
+        write(&dir.join("events/1.0.0/a"), "old");
+        write(&dir.join("members/1.0.0/a"), "old");
+        write(&dir.join(".cache/x"), "cache");
+        let staged = Staged::new(dir, true).expect("stages");
+        assert_eq!(hidden(dir, REPLACED), [dir.join(".replaced-file")]);
+        let new = staged.new.path().to_owned();
+        assert_eq!(hidden(dir, STAGED), std::slice::from_ref(&new));
+        write(&new.join("events/2.0.0/a"), "new");
+        write(&new.join("members/2.0.0/a"), "new");
+        write(
+            &new.join(REVOCATION_FILE),
+            &format!("{}\told\n", "a".repeat(64)),
+        );
+
+        // Something stands where the old `events` is to go.
+        let old = tempfile::Builder::new()
+            .prefix(REPLACED)
+            .tempdir_in(dir)
+            .expect("made");
+        write(&old.path().join("events/in/the/way"), "x");
+        let beside = old.path().to_owned();
+        let problems = staged.settle_beside(old);
+        let said = problems.join("\n");
+        for path in [&dir.join("events"), &beside, &new] {
+            assert!(said.contains(&path.display().to_string()), "{said}");
+        }
+        let read = |path: PathBuf| std::fs::read_to_string(path).expect("there");
+        assert_eq!(read(dir.join("events/1.0.0/a")), "old");
+        assert_eq!(read(new.join("events/2.0.0/a")), "new");
+        assert_eq!(read(dir.join("members/2.0.0/a")), "new");
+        assert_eq!(read(beside.join("members/1.0.0/a")), "old");
+        assert!(read(dir.join(REVOCATION_FILE)).contains("aaaa"));
+
+        // The next one clears it away, and leaves nothing when all went well.
+        let staged = Staged::new(dir, true).expect("stages");
+        assert!(!beside.exists() && !new.exists());
+        write(&staged.new.path().join("events/2.0.0/a"), "new");
+        assert_eq!(staged.settle(), Vec::<String>::new());
+        assert_eq!(read(dir.join("events/2.0.0/a")), "new");
+        assert!(!dir.join("events/1.0.0").exists() && !dir.join("members").exists());
+        assert!(hidden(dir, STAGED).is_empty());
+        assert_eq!(hidden(dir, REPLACED), [dir.join(".replaced-file")]);
+        assert!(dir.join(".cache/x").exists());
     }
 }

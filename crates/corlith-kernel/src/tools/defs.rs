@@ -712,7 +712,8 @@ pub(super) struct GrantInput {
     role: String,
     /// The permissions, e.g. `content.view_published`.
     permissions: Vec<String>,
-    /// Grant a restricted permission to `authenticated`, knowing it gives it to everyone.
+    /// Grant a restricted permission to `authenticated`, knowing it gives it to everyone (a dry
+    /// run does without).
     #[serde(default)]
     confirm_restricted: bool,
 }
@@ -753,13 +754,14 @@ async fn grants_plan(
     Ok((role.name, held))
 }
 
-/// The change of grants `plan` would make, made and taken back by the gate.
+/// The change of grants `plan` would make, made and taken back by the gate. As for every tool, a
+/// dry run is not asked for the confirmation the change itself needs (sixty-eighth review BI17).
 async fn grants_rehearsal(site: &Reads<'_>, plan: &GrantsPlan) -> Result<()> {
     site.rehearse_change(Change::Grants {
         role: &plan.role,
         add: &plan.add,
         remove: &plan.remove,
-        confirmed: plan.confirmed,
+        confirmed: true,
     })
     .await
 }

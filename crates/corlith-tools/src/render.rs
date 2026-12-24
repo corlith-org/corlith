@@ -194,7 +194,7 @@ pub fn printable_text(text: &str) -> String {
 /// `json` with the characters that [`steers`] a terminal and JSON leaves as they are (DEL,
 /// C1, bidirectional formatting) escaped as `\uXXXX`: they occur only inside strings, where
 /// the escape reads back as the same character.
-fn printable_json(json: &str) -> String {
+pub fn printable_json(json: &str) -> String {
     json.chars()
         .map(|c| {
             if steers(c) && !matches!(c, '\n' | '\r' | '\t') {

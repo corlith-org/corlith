@@ -21,7 +21,8 @@ Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md)
   and installs new modules, exactly as `serve` does. The exceptions are `healthcheck` (it only
   asks a running server), `plugin keygen`, `plugin pack`, `plugin verify`,
   `plugin ledger-key generate` and `ai draft`/`ai qualify`/`ai build`, which do not need the
-  database for their work, `doctor`, which reports pending migrations and applies none, and the
+  database for their work, `doctor`, which reports pending migrations and new modules and applies or installs none (it opens
+  the application only when neither waits), and the
   `backup` commands, which leave migrations alone.
 - Changes made from the command line run as the **command-line operator**, which has full
   authority. They are audited like any other change. See [agents.md](agents.md#actors-and-authority).
@@ -58,7 +59,7 @@ The `RUST_LOG` environment variable sets the log level. `serve` and `jobs work` 
 | `corlith healthcheck` | Exit successfully only if the server on `http.bind` answers `GET /healthz` with 200. A wildcard bind address is tried on this machine. Gives up after 5 seconds. |
 | `corlith migrate` | Apply pending database migrations and install new modules, then say what changed, or that nothing was to do. |
 | `corlith status` | The site's version, database and its migrations (applied, pending), storage, mail, jobs by state, search and cache backend. |
-| `corlith doctor [--strict]` | Check the site: pending migrations and one-time steps, plugins that do not run, warnings, storage, mail, cache, search and jobs. Exits with 1 when it finds a problem, with `--strict` also for a warning. |
+| `corlith doctor [--strict]` | Check the site: pending migrations, modules not installed yet and one-time steps, plugins that do not run, warnings, storage, mail, cache, search and jobs. Exits with 1 when it finds a problem, with `--strict` also for a warning. |
 | `corlith routes` | Every route with what it needs: the modules' pages (their handlers decide), the web API's operations and the tools (their permissions). |
 
 ```sh
@@ -106,6 +107,12 @@ not stop it.
 - Maintenance that you turned on yourself before the deploy stays on after it.
 - A second deploy is refused while one is running. If one was killed, check that it is gone and give
   `--take-over`.
+- Files that no site imports (not YAML, a name that is not a document's, a document that describes
+  another installation) are refused before anything changes.
+- Documents that the new version's modules create when this deploy installs them are kept although
+  your files do not have them, and the deploy names them in a warning. Run `corlith config export`
+  afterwards: the next deploy of the old files deletes them.
+- If somebody turns maintenance mode off while a deploy runs, it goes on and says so at the end.
 - It asks for confirmation unless `--yes` is given. It has no dry run: use
   `config import <DIR> --dry-run` and `doctor` before it.
 
@@ -126,12 +133,12 @@ corlith deploy status
 | `user block <USERNAME>` | Block an account. It can no longer log in. |
 | `user unblock <USERNAME>` | Unblock an account. |
 | `user list [--search <TEXT>] [--status <STATUS>] [--limit <N>] [--offset <N>]` | List accounts by username, with their roles. `--filter roles=editor` keeps those with a role, of the accounts listed. |
-| `user show <USERNAME>` | One account: status, roles, confirmed address, two-step sign-in. |
+| `user show <USERNAME>` | One account: status, roles, confirmed address, two-step sign-in. (Over the web API, the last two only for someone who may administer accounts.) |
 | `user delete <USERNAME> [--yes]` | Delete an account; what it wrote stays. Never the last active administrator's. |
 | `user assign-role <USERNAME> <ROLE>`, `user remove-role <USERNAME> <ROLE>` | Give an account a role, or take one from it; its other roles stay. |
-| `user sessions <USERNAME>` | The sessions an account is signed in on. |
+| `user sessions <USERNAME>` | The sessions an account is signed in on. On the command line only. It looks through at most 100 000 sessions of the site and says when there are more. |
 | `user end-sessions <USERNAME> [--session <KEY>]` | Sign an account out of one session (`KEY` as `user sessions` prints it), or of every one, which also ends its API tokens and any sign-in link. |
-| `user sign-in-link <USERNAME> [--recovery]` | Print a link that signs the account in once, within ten minutes, without its password. A newer link replaces it. For an account with two-step sign-in it is refused unless you say `--recovery`, for someone who lost their second step. Audited when it is made and when it is used. Send it only to the account's owner: whoever opens it is signed in as them. |
+| `user sign-in-link <USERNAME> [--recovery]` | Print a link that signs the account in once, within ten minutes, without its password. A newer link replaces it. The account must be active; its address need not be confirmed. For an account with two-step sign-in it is refused unless you say `--recovery`: the link then passes over the second step **once**. It does not help someone who lost their authenticator for longer than that session: they cannot replace it without a code, and the next sign-in asks for one again. Use `user two-step-reset` for them. The link also confirms nothing: a change that asks for the password still asks. Audited when it is made and when it is used. Send it only to the account's owner: whoever opens it is signed in as them. |
 | `user two-step-reset <USERNAME>` | Remove an account's authenticator and recovery codes (lock-out recovery). The account then signs in with its password alone, or sets up a new authenticator if a role requires one. Audited; ends the account's sessions and API tokens. |
 | `user two-step-enrolment-code <USERNAME>` | Issue the account the enrolment code it enters at its next sign-in before it sets up the authenticator a role requires (for a site that sends no mail, or an account without a confirmed address). Printed once; works once, for 24 hours. Audited. |
 
@@ -254,7 +261,7 @@ Each change is audited as the operator.
 | Command | Purpose |
 |---|---|
 | `media renditions flush [--rendition <NAME>]` | Remove the made renditions (smaller versions) of images. Each is made again when a page shows it. |
-| `media renditions build [--rendition <NAME>]` | Queue the making of the renditions that images do not have yet, as background jobs. |
+| `media renditions build [--rendition <NAME>]` | Queue the making of the renditions that images do not have yet, as background jobs. One that waits already is not queued again. |
 
 ### `corlith log`
 
@@ -342,13 +349,16 @@ migrations are pending, or there is no site, they say that nothing was recorded.
 |---|---|
 | `<FILE>` | The backup. |
 | `--replace` | Also into a site that is not empty. Everything it has is replaced, for good. |
+| `--sanitised` | With `--replace`: also a copy without personal data in place of a site in use. |
+| `--any-size` | Also a backup that says it becomes more than a hundred times as large as its file. |
 | `--keep-api-tokens` | Keep the API tokens. Without it all are revoked. |
 | `--keep-jobs` | Let jobs that waited run, mail among them. Without it they are cancelled. |
 | `--files-to <STORAGE>` | Put every file into `local` or `s3`, whichever it was in. |
 | `--key-file <FILE>`, `--unencrypted` | As above. |
 
-Stop the server first. Everything is checked before anything is written, and a failure says what
-state the site is in. Audited as the operator.
+Stop the server first. The command says first which backup it is (day, release, whether it is a
+copy without personal data). Everything is checked before anything is written, and a failure says
+what state the site is in. Audited as the operator.
 
 ### `corlith api token`
 

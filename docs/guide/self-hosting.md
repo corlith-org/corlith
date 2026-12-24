@@ -341,7 +341,7 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 ### `[ssr]`
 
 Server-side rendering of public pages through a separate render service. It is optional. When
-it is down, pages render in the browser, as they always do for a signed-in account. Build the service with
+it is down, or already busy with sixteen pages (four for an error page), pages render in the browser, as they always do for a signed-in account. Build the service with
 `docker build --target ssr -t corlith-ssr .`. It listens on port 13714 and is unauthenticated,
 so never publish its port.
 
@@ -1061,6 +1061,10 @@ Without a key a backup is written as it is, and the command says so. Damage is s
 nothing proves who wrote the file. With a key set, a file that is not encrypted is refused unless
 you add `--unencrypted`.
 
+The key opens every backup made with it. Let only the server's own account read the file it is in,
+whether that is the settings file or one named with `--key-file`: the commands read it whatever
+its permissions are, and do not warn.
+
 ### What is in a backup
 
 | Part | Notes |
@@ -1113,12 +1117,24 @@ corlith restore /backups/site-2026-12-23.corlith
   site itself. A site whose server was started once and not used is empty. `--replace` restores into
   a site in use and **deletes all it has**; make a backup of it first. Files only the replaced site
   had stay in its storage.
+- **It says first what it puts in place**: the day the backup was made, the release, and whether it
+  is a copy without personal data. Such a copy does not replace a site in use unless you add
+  `--sanitised` to `--replace`.
 - Everything is checked before anything is written: every digest, every row against the tables of
   this release, every path. The release must know all migrations of the backup, so it is the one
   that made it or a later one. Later migrations are applied after the restore.
 - If it fails, it says what it leaves. The files it added are removed. On PostgreSQL and SQLite the
   database is written in one transaction and is as it was. MySQL and MariaDB cannot undo making
   tables: once that began, the tables are empty after a failure, and you run the restore again.
+- Files and plugins that were there are replaced last, after the database. If that fails, the site
+  is already the restored one, and the command names what is not in its place and says that the
+  restore is not finished. **Correct what stopped it, and run the same restore again with
+  `--replace`.** Until then the plugins that were replaced are kept in a directory `.replaced-…` in
+  the plugin directory, and those still to come in `.restore-…`; the next restore removes both.
+- A backup that says it becomes more than a hundred times as large as its file (and more than 1 GiB)
+  is refused, because a small file made to do harm can fill the disk. `--any-size` restores it all
+  the same. The command does not compare the size with the free space: `corlith backup show` tells
+  you how many bytes the files and plugins take.
 - Files go into the storage they were in (`local` or `s3`). If that is not configured here,
   `--files-to local` puts them all into another one.
 - With `database.owner_url` set, the restore uses that account.
@@ -1148,6 +1164,14 @@ its next record. A head you wrote down after the backup was made is not in it an
 Plugins need their ledger key: set the old site's `plugins.ledger_key`, or put its `.ledger-key` in
 the plugin directory. Until then they are held.
 
+**The record of trusted publishers.** If the old site had no ledger key and this server has one, the
+server takes the record over as far as the `.ledger-head` in the backup vouches for it. It does so
+only for a backup that this server's own `backup.key` opens: set the old site's key there when you
+move a site. From a backup that is not encrypted, or that only a key named with `--key-file` opens,
+the head is not taken, since whoever wrote the file could have written both. The plugins are then
+held, the restore says so, and you decide with
+[`corlith plugin ledger-adopt`](command-line.md#plugins) on each entry.
+
 ### A copy for development
 
 ```sh
@@ -1162,7 +1186,8 @@ with `--out-key-file`.
 - Gone: sign-in secrets, API tokens, the audit log, operational events, account cards, jobs, mail
   and its lists, everything plugins keep (records, messages, uploads, connections, links) and their
   settings, drafts being edited, the site's own keys.
-- Mail addresses in what is left, content and settings, are replaced.
+- Mail addresses in what is left, content and settings, are replaced where they are written with
+  `@` or, in links, `%40`. One written in another way (`&#64;`, "ann at example.org") stays.
 - Only files that are public and used by content keep their bytes. The others are left out, and
   their names too.
 - A table this release does not know is emptied and named.
@@ -1199,7 +1224,8 @@ To upgrade:
    migrations, imports the configuration, runs the one-time steps of the new version, clears and
    warms the caches, and turns maintenance mode off. If a step fails, it stops there and
    maintenance mode stays on: put it right and run it again. See the
-   [command-line reference](command-line.md#corlith-deploy).
+   [command-line reference](command-line.md#corlith-deploy). If it warns that it kept documents
+   your files do not have, export the configuration again with `corlith config export ./config`.
 4. Start the servers and workers.
 5. Run `corlith doctor`: it exits with a non-zero status if something is wrong.
 

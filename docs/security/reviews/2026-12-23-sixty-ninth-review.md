@@ -162,3 +162,48 @@ No Critical or High finding.
 - The account, state, maintenance and deploy tools, which the other reviewer has.
 
 End of review 69
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means fix written, awaiting independent verification. Each finding was checked
+against the code first; none was wrong. `backup.rs` in the last column is
+`crates/corlith-cli/tests/backup.rs`.
+
+| Finding | Status | Where | Test |
+|---|---|---|---|
+| BJ1 | Fix written. The head of the ledger comes from an archive only if the site's own `backup.key` opened it; another key named with `--key-file` does not count. Otherwise the server's own head goes too, the adoption waits for `corlith plugin ledger-adopt`, and the restore says both. A site that moves with its encrypted backup and its key is adopted as before | `restore.rs` (`Options::own_key`), `plugins.rs` (`Staged::add`), `corlith-cli/src/backup.rs` (`own_key`) | `a_backup_does_not_vouch_for_its_own_ledger` (`backup.rs`) |
+| BJ2 | Fix written. Memory: the JSON of one row, and the manifest, may take about 512 MiB once read, estimated from the text before anything is built; `create` refuses the same, so nothing is written that would not be read. The limit of 256 MiB for a row stays, since an item may hold two copies of a document of up to 64 MiB (`api.max_body_bytes`), longer once escaped. Disk: an archive that says it becomes more than 1 GiB and more than a hundred times its own size needs `--any-size`. Free space is not looked at (ROADMAP) | `rows.rs`, `archive.rs`, `restore.rs` (`check_size`) | `a_row_that_would_fill_the_memory_is_neither_read_nor_written` (`rows.rs`), `an_archive_out_of_all_proportion_is_asked_about` (`hostile.rs`) |
+| BJ3 | Fix written. What `backup show` says is printed before anything is written, and the day again in the result. A copy without personal data replaces a site in use only with `--sanitised` | `corlith-cli/src/backup.rs`, `restore.rs` | `a_site_is_backed_up_and_put_back_by_the_operator`, `a_sanitised_copy_has_no_personal_data` (`backup.rs`) |
+| BJ4 | Fix written. Every line and every error of these commands goes through `corlith_tools::render::printable`, `--json` through `printable_json` | `corlith-cli/src/backup.rs` (`say`, `said`) | `names_in_a_backup_cannot_steer_the_terminal` (`backup.rs`) |
+| BJ5 | Fix written. One plugin that cannot be moved stops no other one, nor the revoked keys; what is not in its place, old and new, is kept and said where; the command names the remedy. The next restore removes both directories, and those of one that was killed | `plugins.rs` (`settle_beside`, `remove_left_over`), `corlith-cli/src/backup.rs` | `a_plugin_that_cannot_be_moved_costs_none` (`plugins.rs`), `a_site_is_backed_up_and_put_back_by_the_operator` (`backup.rs`) |
+| BJ6 | Fix written, for the web API's answer about a path too | `corlith-admin/src/site.rs`, `corlith-kernel/src/paths/resolve.rs` (`redirect_status`), `api/handlers.rs` | `an_item_as_the_home_page_has_one_address_and_its_own_access` (`reference_site.rs`), `menus_paths_files_and_types_read_as_the_site_shows_them` (`api.rs`) |
+| BJ7 | Fix written. At most 16 renders at once in a process, an error page only while fewer than four are under way; above that the browser draws the page, without waiting. No setting | `corlith-http/src/inertia/ssr.rs` (`Renders`) | `renders_under_way_are_bounded_and_error_pages_go_without_first` (`corlith-http/tests/ssr.rs`) |
+| BJ8 | Test written as proposed: only the word "private" passes in the two tables, and the fixture's configuration has an address and a plugin's secret | `backup.rs` | `a_sanitised_copy_has_no_personal_data` |
+| BJ9 | Fix written. Both paths end the session as a replaced one (`session::start_over`). `stay_signed_in` does too, so the comment in the store is true | `corlith-http/src/session.rs`, `corlith-kernel/src/two_step.rs` | `a_session_replaced_in_memory_is_remembered` and `a_session_replaced_in_the_database_is_remembered` (`session.rs`), `a_request_that_a_first_step_overtook_leaves_the_pending_session_alone` (`sessions.rs`), `signing_in_as_someone_else_ends_the_current_session_first` (`two_step.rs`), `a_link_used_where_somebody_is_signed_in_replaces_their_session` (`sign_in_link.rs`). `stay_signed_in` has none: the moment lay between two statements |
+| BJ10 | Test written | `corlith-db/tests/cut_off.rs` | `a_statement_that_outlasts_its_time_is_ended_and_ends_the_transaction`, on the database of `TEST_DATABASE_URL` |
+| BJ11 | Key file, and what a copy does not find: said in the guide. The rest is in the ROADMAP | | |
+| BJ12 | The comment was right already in the tree the fixes began from. The cost of `key:` is in the ROADMAP | | |
+| BJ13 | BH4: the guard was removed and the test run (below). BG4: said in the guide for site builders. Server limits without a deadline: said at `Tx`. The test of the pool of one says what its rounds wait for. BH3, `move_aside` and 72223a2 are in the ROADMAP | | |
+
+Each guard was removed once and the test run (rule 11). The guards of BJ6 in the redirect and the
+web API, of BJ9 in the two paths and of BH4 were removed together in one build, since a different
+test covers each. On SQLite, except where a database is named.
+
+| Removed | Fails |
+|---|---|
+| BJ1: the head is taken from any archive | `a_backup_does_not_vouch_for_its_own_ledger` |
+| BJ1: any key named with `--key-file` counts as the site's own | the same |
+| BJ2: nothing is weighed when a row is read | `a_row_that_would_fill_the_memory_is_neither_read_nor_written` |
+| BJ2: nothing is weighed when a row is written | the same |
+| BJ2: the size of the whole is not looked at | `an_archive_out_of_all_proportion_is_asked_about` |
+| BJ3: a copy replaces a site without `--sanitised` | `a_sanitised_copy_has_no_personal_data` |
+| BJ4: lines are printed as they are; the same for errors (two runs) | `names_in_a_backup_cannot_steer_the_terminal`, both times |
+| BJ5: what was not moved is not kept; what an earlier restore left stays (two runs) | `a_plugin_that_cannot_be_moved_costs_none`, both times |
+| BJ6: 301 for the translation's internal address; for a former address (two runs) | `an_item_as_the_home_page_has_one_address_and_its_own_access`, both times |
+| BJ6: the web API gives the stored status | `menus_paths_files_and_types_read_as_the_site_shows_them` |
+| BJ7: no bound for pages; no lower one for error pages; places are not given back (three runs) | `renders_under_way_are_bounded_and_error_pages_go_without_first`, each time |
+| BJ9: `start_over` ends the session without the mark | `a_request_that_a_first_step_overtook_leaves_the_pending_session_alone`, `a_session_replaced_in_memory_is_remembered`, `a_session_replaced_in_the_database_is_remembered` |
+| BJ9: `logout` again in the password path; in the link path | `signing_in_as_someone_else_ends_the_current_session_first`; `a_link_used_where_somebody_is_signed_in_replaces_their_session` |
+| BJ10: the servers' codes for a statement ended for its time (57014, 1969, 3024) are not known | `a_statement_that_outlasts_its_time_is_ended_and_ends_the_transaction`, on PostgreSQL, MySQL and MariaDB |
+| BJ10: a statement out of time does not end its transaction | the same, on all four databases |
+| BH4 (sixty-seventh review): a record read again is not marked as naming files | `bh4_a_record_read_again_lets_go_of_its_file` |

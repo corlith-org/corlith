@@ -737,7 +737,8 @@ async fn sessions(other: &Db) -> i64 {
 /// Sixty-fourth review BE1: statements given up while they wait for a lock go on at the server,
 /// on the pool and in transactions alike. Each keeps its place in the pool until it has ended, so
 /// the server never has more sessions than the pool has places. Once the lock is free the same
-/// connections serve again.
+/// connections serve again. (With one place the first round alone waits for the lock; the others
+/// wait for the place it keeps.)
 #[tokio::test]
 async fn statements_given_up_while_they_wait_stay_within_the_pool() {
     let url = test_database_url().expect("a test database URL");
@@ -967,5 +968,59 @@ async fn a_statement_ended_by_the_server_costs_no_connection() {
         holder.rollback().await.expect("let go");
         other.close().await;
     }
+    database.drop_database().await.expect("dropped");
+}
+
+/// Sixty-ninth review BJ10: a statement that takes longer than the time of its work is ended by
+/// the database itself, each in its own way (PostgreSQL's `statement_timeout`, MariaDB's
+/// `max_statement_time`, MySQL's `max_execution_time`, SQLite's question whether to go on), and
+/// what the driver then says is recognised as that. The transaction or scope around it is given up.
+#[tokio::test]
+async fn a_statement_that_outlasts_its_time_is_ended_and_ends_the_transaction() {
+    let database = one_connection().await;
+    let db = database.db();
+    let other = database.reconnect().await.expect("a second pool");
+    // Twenty-five thousand million sums.
+    let slow = select(
+        &db,
+        "(SELECT COUNT(*) FROM numbers a, numbers b, numbers c, numbers d \
+          WHERE a.n + b.n + c.n + d.n < 0)",
+    );
+    let ended = |outcome: corlith_core::Result<(i64,)>| {
+        let error = outcome.expect_err("it is ended").to_string();
+        // SQLite has no server with a clock of its own: this process's says that the time is over.
+        let by_the_server = error.contains("the server ended the statement for its time");
+        assert_eq!(by_the_server, db.dialect() != Dialect::Sqlite, "{error}");
+    };
+    let given_up = |error: corlith_core::Error| {
+        assert!(error.to_string().contains("the time was over"), "{error}");
+    };
+    let [first, second] = [LONGEST, LONGEST + 1];
+    for scoped in [false, true] {
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let work = corlith_core::deadline::within(deadline, async {
+            if scoped {
+                let scope = Scope::begin(&db).await.expect("scope");
+                let inside = scope.db();
+                inside.execute(&insert(first)).await.expect("written");
+                ended(inside.fetch_one(&slow).await);
+                given_up(inside.execute(&insert(second)).await.expect_err("later"));
+                given_up(scope.commit().await.expect_err("commit"));
+            } else {
+                let mut tx = db.begin().await.expect("transaction");
+                tx.execute(&insert(first)).await.expect("written");
+                ended(tx.fetch_one(&slow).await);
+                given_up(tx.execute(&insert(second)).await.expect_err("later"));
+                given_up(tx.commit().await.expect_err("commit"));
+            }
+        });
+        tokio::time::timeout(PATIENCE, work)
+            .await
+            .expect("the statement was ended");
+        let kept = present(&other, [first, second]).await;
+        assert!(kept.is_empty(), "scoped: {scoped}: {kept:?}");
+        db.ping().await.expect("the connection is good");
+    }
+    other.close().await;
     database.drop_database().await.expect("dropped");
 }

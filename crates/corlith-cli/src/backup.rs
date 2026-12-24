@@ -11,6 +11,7 @@ use corlith_kernel::backup::{self as kernel, Act};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::search;
 use corlith_kernel::tools::OperatorKey;
+use corlith_tools::render;
 use serde_json::{Value, json};
 
 use crate::{BackupCommand, BackupKey, Environment, Io, RestoreCommand};
@@ -33,6 +34,43 @@ fn open(env: &Environment, file: &Path, options: &BackupKey) -> Result<Archive> 
     Archive::open(file, key.as_ref(), options.unencrypted)
 }
 
+/// Whether the site's own backup key opens `archive`, whichever one was named for it.
+fn own_key(env: &Environment, file: &Path, options: &BackupKey, archive: &Archive) -> Result<bool> {
+    if !archive.encrypted() {
+        return Ok(false);
+    }
+    if options.key_file.is_none() {
+        return Ok(true);
+    }
+    let own = key(env, None)?;
+    Ok(own.is_some_and(|own| Archive::open(file, Some(&own), false).is_ok()))
+}
+
+/// Print a line. What an archive says of itself is in most of them, so nothing in it reaches the
+/// terminal as a control character (sixty-ninth review BJ4).
+fn say(io: &mut Io<'_>, text: impl std::fmt::Display) -> Result<()> {
+    io.line(render::printable(&text.to_string()))
+}
+
+/// `error` as [`say`] would print it: names in an archive are in the texts of errors too.
+fn said(error: Error) -> Error {
+    let whole = error.to_string();
+    if render::printable(&whole) == whole {
+        return error;
+    }
+    match error {
+        Error::NotFound(text) => Error::NotFound(render::printable(&text)),
+        Error::AccessDenied(text) => Error::AccessDenied(render::printable(&text)),
+        Error::Conflict(text) => Error::Conflict(render::printable(&text)),
+        Error::Config(text) => Error::Config(render::printable(&text)),
+        Error::Plugin(text) => Error::Plugin(render::printable(&text)),
+        Error::Storage(text) => Error::Storage(render::printable(&text)),
+        Error::Internal(text) => Error::Internal(render::printable(&text)),
+        Error::Validation(_) => Error::conflict(render::printable(&whole)),
+        Error::Unauthenticated => Error::Unauthenticated,
+    }
+}
+
 /// The site's database, as the owner of its schema when `owner` asks for that.
 async fn database(env: &Environment, owner: bool) -> Result<Db> {
     if let Some(db) = &env.db {
@@ -51,6 +89,24 @@ pub async fn run(
     io: &mut Io<'_>,
     operator: &OperatorKey,
 ) -> Result<()> {
+    run_command(command, env, io, operator).await.map_err(said)
+}
+
+pub async fn restore(
+    command: RestoreCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
+    run_restore(command, env, io, operator).await.map_err(said)
+}
+
+async fn run_command(
+    command: BackupCommand,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
     match command {
         BackupCommand::Create { file, key_file } => {
             env.settings.validate()?;
@@ -63,20 +119,24 @@ pub async fn run(
                 migrations: &migrations,
             };
             let made = corlith_backup::create(&site, &file, key.as_ref()).await?;
-            io.line(format!("Wrote {}", file.display()))?;
+            say(io, format!("Wrote {}", file.display()))?;
             describe(io, &made.manifest, &made.digest, key.is_some())?;
             if key.is_none() {
-                io.line(
+                say(
+                    io,
                     "It is NOT encrypted: whoever has the file has the whole site, password \
                      hashes and private files too. Set backup.key to encrypt backups.",
                 )?;
             }
             if made.pending > 0 {
-                return io.line(format!(
-                    "Not recorded in the audit log: {} migration(s) of this release are pending, \
+                return say(
+                    io,
+                    format!(
+                        "Not recorded in the audit log: {} migration(s) of this release are pending, \
                      and a backup does not apply them.",
-                    made.pending
-                ));
+                        made.pending
+                    ),
+                );
             }
             let detail = json!({
                 "digest": made.digest,
@@ -90,10 +150,13 @@ pub async fn run(
         BackupCommand::Verify { file, key } => {
             let mut archive = open(env, &file, &key)?;
             corlith_backup::verify(&mut archive)?;
-            io.line(format!(
-                "{} is whole: nothing is damaged or missing.",
-                file.display()
-            ))?;
+            say(
+                io,
+                format!(
+                    "{} is whole: nothing is damaged or missing.",
+                    file.display()
+                ),
+            )?;
             describe(
                 io,
                 archive.manifest(),
@@ -105,7 +168,7 @@ pub async fn run(
             let archive = open(env, &file, &key)?;
             if json {
                 let text = serde_json::to_string_pretty(archive.manifest());
-                return io.line(text.map_err(Error::internal)?);
+                return io.line(render::printable_json(&text.map_err(Error::internal)?));
             }
             describe(
                 io,
@@ -113,7 +176,10 @@ pub async fn run(
                 archive.digest(),
                 archive.encrypted(),
             )?;
-            io.line("Only the manifest was read. corlith backup verify reads all of it.")
+            say(
+                io,
+                "Only the manifest was read. corlith backup verify reads all of it.",
+            )
         }
         BackupCommand::Sanitise {
             file,
@@ -130,14 +196,18 @@ pub async fn run(
             let migrations = env.builder().migrations()?;
             let copy =
                 corlith_backup::sanitise(&mut archive, &migrations, &out, out_key.as_ref()).await?;
-            io.line(format!("Wrote {}", out.display()))?;
+            say(io, format!("Wrote {}", out.display()))?;
             describe(io, &copy.manifest, &copy.digest, out_key.is_some())?;
             for table in &copy.unclassified {
-                io.line(format!(
-                    "{table} is empty in the copy: this release does not know what it holds."
-                ))?;
+                say(
+                    io,
+                    format!(
+                        "{table} is empty in the copy: this release does not know what it holds."
+                    ),
+                )?;
             }
-            io.line(
+            say(
+                io,
                 "Accounts have new names, addresses and passwords nobody knows: after restoring \
                  the copy, make yourself one with corlith user create. What people wrote into \
                  public content is still there: read docs/guide/self-hosting.md before you pass \
@@ -176,11 +246,12 @@ async fn record_if_there(
         Ok(Some(applied)) if applied.len() == migrations.len() => {
             record(env, operator, Act::Sanitise, detail).await
         }
-        Ok(None) => io.line("Not recorded in an audit log: there is no site here."),
-        Ok(Some(_)) => {
-            io.line("Not recorded in the audit log: the site here has pending migrations.")
-        }
-        Err(error) => io.line(format!("Not recorded in an audit log: {error}")),
+        Ok(None) => say(io, "Not recorded in an audit log: there is no site here."),
+        Ok(Some(_)) => say(
+            io,
+            "Not recorded in the audit log: the site here has pending migrations.",
+        ),
+        Err(error) => say(io, format!("Not recorded in an audit log: {error}")),
     }
 }
 
@@ -196,7 +267,7 @@ async fn record(env: &Environment, operator: &OperatorKey, act: Act, detail: Val
         .map_err(unrecorded)
 }
 
-pub async fn restore(
+async fn run_restore(
     command: RestoreCommand,
     env: &Environment,
     io: &mut Io<'_>,
@@ -216,24 +287,65 @@ pub async fn restore(
         keep_api_tokens: command.keep_api_tokens,
         keep_jobs: command.keep_jobs,
         files_to: command.files_to,
+        own_key: own_key(env, &command.file, &command.key, &archive)?,
+        sanitised: command.sanitised,
+        any_size: command.any_size,
     };
+    // Before anything is written: an older backup, or a copy, may stand under the name.
+    describe(
+        io,
+        archive.manifest(),
+        archive.digest(),
+        archive.encrypted(),
+    )?;
     let done = corlith_backup::restore(&site, &mut archive, &options).await?;
-    io.line(format!(
-        "Restored {} rows in {} tables, {} files and {} plugin files.",
-        done.rows, done.tables, done.files, done.plugin_files
-    ))?;
+    say(
+        io,
+        format!(
+            "Restored the {} taken {}: {} rows in {} tables, {} files and {} plugin files.",
+            if archive.manifest().sanitised {
+                "copy without personal data"
+            } else {
+                "backup"
+            },
+            taken(archive.manifest()),
+            done.rows,
+            done.tables,
+            done.files,
+            done.plugin_files
+        ),
+    )?;
     for problem in &done.unfinished {
-        io.line(format!("NOT finished: {problem}"))?;
+        say(io, format!("NOT finished: {problem}"))?;
+    }
+    // Said here already: opening the site may fail for the same reason.
+    if !done.unfinished.is_empty() {
+        say(
+            io,
+            "The database is the restored one. Correct what stopped the rest, then run the same \
+             restore again with --replace: it puts everything in its place.",
+        )?;
     }
     if done.needs_ledger_key {
-        io.line(
+        say(
+            io,
             "The backup has plugins, and this server has no key for their ledger: put the old \
              site's key in plugins.ledger_key, or its .ledger-key into the plugin directory. \
              Until then the plugins are held.",
         )?;
     }
+    if done.ledger_head_passed_over {
+        say(
+            io,
+            "The backup's .ledger-head was not taken: this site's own backup.key did not open the \
+             backup, so nothing proves who wrote the record of trusted plugin publishers in it.",
+        )?;
+    }
     if done.replaced {
-        io.line("Files only the replaced site had are still in its storage.")?;
+        say(
+            io,
+            "Files only the replaced site had are still in its storage.",
+        )?;
     }
 
     // The site opens as it does at every start: migrations since the backup are applied now.
@@ -252,33 +364,45 @@ pub async fn restore(
         });
         let actor = Actor::operator(operator);
         kernel::record(ctx, &actor, Act::Restore, detail).await?;
-        search::rebuild_as(ctx, &actor).await
+        let undecided = ctx.plugins.manager().ledger_adoption_pending();
+        Ok((search::rebuild_as(ctx, &actor).await?, undecided))
     };
-    let indexed = after.await.map_err(|error| {
+    let (indexed, undecided) = after.await.map_err(|error: Error| {
         Error::conflict(format!(
             "the backup is restored, but opening the site, recording the restore in the audit \
              log or rebuilding the search index failed: {error}. Correct that, then run corlith \
              search rebuild"
         ))
     })?;
-    io.line(format!(
-        "Everybody has to sign in again. {} {} Indexed {indexed} item row(s) for the search.",
-        if options.keep_api_tokens {
-            "API tokens still work."
-        } else {
-            "API tokens are revoked."
-        },
-        if options.keep_jobs {
-            "Waiting jobs will run."
-        } else {
-            "Waiting jobs are cancelled."
-        },
-    ))?;
+    say(
+        io,
+        format!(
+            "Everybody has to sign in again. {} {} Indexed {indexed} item row(s) for the search.",
+            if options.keep_api_tokens {
+                "API tokens still work."
+            } else {
+                "API tokens are revoked."
+            },
+            if options.keep_jobs {
+                "Waiting jobs will run."
+            } else {
+                "Waiting jobs are cancelled."
+            },
+        ),
+    )?;
+    if undecided {
+        say(
+            io,
+            "Plugins are HELD: nothing outside the backup vouches for its record of trusted plugin \
+             publishers. Run corlith plugin ledger-adopt, and decide on each entry.",
+        )?;
+    }
     if done.unfinished.is_empty() {
         Ok(())
     } else {
         Err(Error::conflict(
-            "the restore is not finished: see above what is left to do",
+            "the restore is not finished: correct what is named above, then run it again with \
+             --replace",
         ))
     }
 }
@@ -287,57 +411,76 @@ fn rows(manifest: &Manifest) -> u64 {
     manifest.tables.iter().map(|table| table.rows).sum()
 }
 
+fn taken(manifest: &Manifest) -> impl std::fmt::Display {
+    manifest.created.format("%Y-%m-%d %H:%M:%S UTC")
+}
+
 fn describe(io: &mut Io<'_>, manifest: &Manifest, digest: &str, encrypted: bool) -> Result<()> {
-    io.line(format!(
-        "Corlith {}, {}, taken {}{}{}",
-        manifest.corlith,
-        manifest.database,
-        manifest.created.format("%Y-%m-%d %H:%M:%S UTC"),
-        if encrypted {
-            ", encrypted"
-        } else {
-            ", not encrypted"
-        },
-        if manifest.sanitised {
-            ", without personal data"
-        } else {
-            ""
-        },
-    ))?;
-    io.line(format!(
-        "{} rows in {} tables, {} migrations; {} files ({} bytes); {} plugin files ({} bytes)",
-        rows(manifest),
-        manifest.tables.len(),
-        manifest.migrations.len(),
-        manifest.files.count,
-        manifest.files.bytes,
-        manifest.plugins.count,
-        manifest.plugins.bytes,
-    ))?;
-    io.line(format!("Digest: {digest}"))?;
-    if !manifest.left_out.is_empty() {
-        io.line(format!(
-            "Left out, made anew by the site: {}",
-            manifest.left_out.join(", ")
-        ))?;
-    }
-    if !manifest.unknown_tables.is_empty() {
-        io.line(format!(
-            "NOT in it, these tables are not Corlith's: {}",
-            manifest.unknown_tables.join(", ")
-        ))?;
-    }
-    if manifest.missing_files > 0 {
-        io.line(format!(
-            "{} files the database names were not in their storage: {}{}",
-            manifest.missing_files,
-            manifest.missing.join(", "),
-            if manifest.missing_files > manifest.missing.len() as u64 {
-                " and more"
+    say(
+        io,
+        format!(
+            "Corlith {}, {}, taken {}{}{}",
+            manifest.corlith,
+            manifest.database,
+            taken(manifest),
+            if encrypted {
+                ", encrypted"
+            } else {
+                ", not encrypted"
+            },
+            if manifest.sanitised {
+                ", without personal data"
             } else {
                 ""
-            }
-        ))?;
+            },
+        ),
+    )?;
+    say(
+        io,
+        format!(
+            "{} rows in {} tables, {} migrations; {} files ({} bytes); {} plugin files ({} bytes)",
+            rows(manifest),
+            manifest.tables.len(),
+            manifest.migrations.len(),
+            manifest.files.count,
+            manifest.files.bytes,
+            manifest.plugins.count,
+            manifest.plugins.bytes,
+        ),
+    )?;
+    say(io, format!("Digest: {digest}"))?;
+    if !manifest.left_out.is_empty() {
+        say(
+            io,
+            format!(
+                "Left out, made anew by the site: {}",
+                manifest.left_out.join(", ")
+            ),
+        )?;
+    }
+    if !manifest.unknown_tables.is_empty() {
+        say(
+            io,
+            format!(
+                "NOT in it, these tables are not Corlith's: {}",
+                manifest.unknown_tables.join(", ")
+            ),
+        )?;
+    }
+    if manifest.missing_files > 0 {
+        say(
+            io,
+            format!(
+                "{} files the database names were not in their storage: {}{}",
+                manifest.missing_files,
+                manifest.missing.join(", "),
+                if manifest.missing_files > manifest.missing.len() as u64 {
+                    " and more"
+                } else {
+                    ""
+                }
+            ),
+        )?;
     }
     Ok(())
 }

@@ -1762,6 +1762,9 @@ async fn resolve_path(call: &Call) -> Outcome {
             .await
             .map_err(framework_error)?
             .ok_or_else(ApiError::not_found)?;
+        let status = crate::paths::redirect_status(ctx, principal, &redirect)
+            .await
+            .map_err(framework_error)?;
         let location = match &redirect.target {
             StoredTarget::Path { .. } => corlith_paths::encode(&location),
             StoredTarget::Url { .. } | StoredTarget::Item { .. } => location,
@@ -1771,7 +1774,7 @@ async fn resolve_path(call: &Call) -> Outcome {
             &json!({
                 "kind": "redirect",
                 "path": canonical,
-                "status": redirect.status.code(),
+                "status": status,
                 "location": location,
             }),
         ));

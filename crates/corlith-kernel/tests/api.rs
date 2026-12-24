@@ -1712,6 +1712,34 @@ async fn menus_paths_files_and_types_read_as_the_site_shows_them(db: Db) {
     assert_eq!(moved["kind"], "redirect");
     assert_eq!(moved["location"], "/stories/shown");
     assert_eq!(moved["status"], 301);
+    // A former address of an item is a permanent redirect, but not while it leads to the home
+    // page, which another item may be tomorrow (sixty-ninth review BJ6).
+    let alias = ctx
+        .paths
+        .store()
+        .alias_of("content", shown, "und")
+        .await
+        .expect("reads")
+        .expect("an alias");
+    corlith_kernel::paths::set_alias(ctx, &Actor::testing_operator(), alias.id, "/shown-now")
+        .await
+        .expect("moved");
+    for (home_page, status, location) in [
+        (String::new(), 301, "/shown-now"),
+        (format!("item:{shown}"), 302, "/"),
+    ] {
+        ctx.save_site(corlith_kernel::SiteConfig {
+            home_page,
+            ..ctx.site().await.expect("site")
+        })
+        .await
+        .expect("saved");
+        let path = "/api/v1/paths/resolve?path=/stories/shown";
+        let moved = get(&app, path, Some(&text)).await.json();
+        assert_eq!(moved["kind"], "redirect", "{moved}");
+        assert_eq!(moved["status"], status, "{moved}");
+        assert_eq!(moved["location"], location, "{moved}");
+    }
     assert_code(
         &get(&app, "/api/v1/paths/resolve", Some(&text)).await,
         400,

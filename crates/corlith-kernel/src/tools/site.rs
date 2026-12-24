@@ -615,25 +615,37 @@ impl Reads<'_> {
         Ok((accounts, page.total))
     }
 
-    /// What is known of account `id` beside its row.
+    /// What is known of account `id` beside its row; how it signs in only for who administers
+    /// accounts, as the pages of accounts show it (sixty-eighth review BI1).
     pub async fn account_facts(&self, id: Uuid) -> Result<AccountFacts> {
         let users = &self.ctx.users;
+        let sign_in = match self.require(governance::USER_ADMINISTER).await {
+            Ok(()) => Some(SignInFacts {
+                confirmed_at: users.email_verified_at(id).await?,
+                two_step: users.two_step_status(id).await?.enrolled(),
+                two_step_required: users.two_step_required(id).await?,
+            }),
+            Err(Error::AccessDenied(_)) => None,
+            Err(error) => return Err(error),
+        };
         Ok(AccountFacts {
             roles: users.roles_of(id).await?,
-            confirmed_at: users.email_verified_at(id).await?,
-            two_step: users.two_step_status(id).await?.enrolled(),
-            two_step_required: users.two_step_required(id).await?,
+            sign_in,
         })
     }
 
     /// The sessions account `id` is signed in on: the key each is stored under (which is no
-    /// credential), and until when it lasts unless it is used.
-    pub async fn account_sessions(&self, id: Uuid) -> Result<Vec<(String, DateTime<Utc>)>> {
-        Ok(crate::principal::sessions_of(self.ctx, id)
-            .await?
+    /// credential), and until when it lasts unless it is used; and whether every session of the
+    /// site was looked at, which are too many to look at beyond a bound. For whom may end them
+    /// ([`accounts::may_see_sessions`]): the same permission and takeover rule.
+    pub async fn account_sessions(&self, id: Uuid) -> Result<(Vec<(String, DateTime<Utc>)>, bool)> {
+        accounts::may_see_sessions(self.ctx, self.invoker.actor(), id).await?;
+        let (sessions, complete) = crate::principal::sessions_of(self.ctx, id).await?;
+        let sessions = sessions
             .into_iter()
             .map(|session| (session.key, session.expires_at))
-            .collect())
+            .collect();
+        Ok((sessions, complete))
     }
 
     /// The keys of `namespace` of the site's own store that may be read by hand
@@ -736,6 +748,14 @@ impl Reads<'_> {
 #[derive(Debug, Clone)]
 pub struct AccountFacts {
     pub roles: Vec<String>,
+    /// None for an invoker who does not administer accounts.
+    pub sign_in: Option<SignInFacts>,
+}
+
+/// How an account signs in: which accounts have no second step is not for everyone who may see
+/// the list of accounts.
+#[derive(Debug, Clone)]
+pub struct SignInFacts {
     /// When its address was confirmed.
     pub confirmed_at: Option<DateTime<Utc>>,
     /// Whether it uses two-step sign-in.

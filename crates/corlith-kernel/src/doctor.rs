@@ -1,6 +1,10 @@
 //! **The site's health, checked at once** (`corlith doctor`, the tool `site.doctor`): what an
 //! operator would otherwise look for in several places. Every check only reads, and one that
-//! cannot be made is itself a problem, never an error that hides the others.
+//! cannot be made is itself a problem, never an error that hides the others. The command builds
+//! the application for them, which is more than a look: it applies migrations and installs
+//! modules, so when either waits the command says that alone and builds nothing
+//! ([`crate::AppBuilder::waiting`]); what else starting a site does, it does here as well
+//! (follow-ups left to do are carried out, grants no role may hold are revoked).
 //!
 //! A **problem** needs doing something about: the site, or a part of it, does not work or is not
 //! up to date. A **warning** is worth knowing. A script goes by the tool's `healthy`, which the
@@ -36,7 +40,7 @@ impl Outcome {
 /// One thing looked at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Check {
-    /// What was looked at: `database`, `migrations`, `deploy`, `maintenance`, `warnings`,
+    /// What was looked at: `database`, `migrations`, `modules`, `deploy`, `maintenance`, `warnings`,
     /// `plugins`, `storage`, `mail`, `cache`, `search` or `jobs`.
     pub check: String,
     pub outcome: Outcome,
@@ -112,6 +116,19 @@ pub fn migrations_waiting(pending: &[String]) -> Check {
     }
 }
 
+/// What to say when `modules` wait to be installed.
+pub fn modules_waiting(modules: &[String]) -> Check {
+    Check::new(
+        "modules",
+        Outcome::Problem,
+        format!(
+            "{} not installed yet ({}): run `corlith deploy`",
+            modules.len(),
+            modules.join(", ")
+        ),
+    )
+}
+
 async fn migrations(ctx: &AppContext) -> Result<Vec<Check>> {
     let pending = crate::app::pending(&ctx.db, &ctx.facts.migrations).await?;
     Ok(vec![migrations_waiting(&pending)])
@@ -169,7 +186,12 @@ async fn maintenance(ctx: &AppContext) -> Result<Vec<Check>> {
         Some(state) => Check::new(
             "maintenance",
             Outcome::Warning,
-            format!("on since {}: visitors are turned away", state.since),
+            match state.since {
+                Some(since) => format!("on since {since}: visitors are turned away"),
+                None => "on (what is stored of it cannot be read): visitors are turned away; \
+                         `corlith maintenance off` ends it"
+                    .to_owned(),
+            },
         ),
     }])
 }

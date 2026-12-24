@@ -16,6 +16,10 @@
 //!   [`interval`] (`cache.sync_interval_ms`, at most [`MAX_INTERVAL`]), whatever the cache
 //!   backend, so all of them follow within that time. While the database does not answer, a
 //!   process keeps to what it last read.
+//! * **When in doubt, it is on** (sixty-eighth review BI3): an entry that is there and cannot be
+//!   read (a newer version's, or a damaged one) is maintenance a person turned on ([`read`]),
+//!   and a process that has read nothing yet and gets no answer turns visitors away as well. An
+//!   administrator still signs in, and `corlith maintenance off` removes an entry it cannot read.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -29,7 +33,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use corlith_core::{Error, Identifier, Result, Text, msg};
+use corlith_core::{Identifier, Result, Text, msg};
 use corlith_entity::KvStore;
 use corlith_http::error::ErrorReport;
 use corlith_http::html::escape;
@@ -58,8 +62,8 @@ pub const MAX_INTERVAL: Duration = Duration::from_secs(1);
 /// The state while maintenance is on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Maintenance {
-    /// Since when, RFC 3339 (UTC).
-    pub since: String,
+    /// Since when, RFC 3339 (UTC); none when that is not known ([`Self::unknown`]).
+    pub since: Option<String>,
     /// What `Retry-After` says, in seconds.
     pub retry_after: u32,
     /// The deploy that turned it on ([`crate::deploy`]), which turns off no other maintenance
@@ -68,21 +72,37 @@ pub struct Maintenance {
     pub deploy: Option<String>,
 }
 
+impl Maintenance {
+    /// What is taken to be on when the state cannot be read: nobody knows since when, nor who
+    /// turned it on, so no deploy takes it for its own.
+    pub(crate) fn unknown() -> Self {
+        Self {
+            since: None,
+            retry_after: DEFAULT_RETRY_AFTER,
+            deploy: None,
+        }
+    }
+}
+
+/// The state in the stored entry `value`: an entry that is there and says something this code
+/// does not understand is on ([`Maintenance::unknown`]).
+pub(crate) fn read(value: serde_json::Value) -> Maintenance {
+    serde_json::from_value(value).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the stored maintenance state is unreadable: taken to be on");
+        Maintenance::unknown()
+    })
+}
+
 /// How long after a change another process may still go by the state before it.
 pub fn interval(settings: &corlith_core::Settings) -> Duration {
     Duration::from_millis(settings.cache.sync_interval_ms).min(MAX_INTERVAL)
 }
 
-/// The state as stored now (`None`: off).
+/// The state as stored now (`None`: off). An entry that cannot be read is on ([`read`]); an
+/// error means that the database did not answer.
 pub async fn stored(kv: &KvStore) -> Result<Option<Maintenance>> {
-    match kv.namespace(Identifier::new(NAMESPACE)?).get(KEY).await? {
-        None => Ok(None),
-        Some(value) => serde_json::from_value(value).map(Some).map_err(|error| {
-            Error::storage(format!(
-                "the stored maintenance state is unreadable: {error}"
-            ))
-        }),
-    }
+    let entry = kv.namespace(Identifier::new(NAMESPACE)?).get(KEY).await?;
+    Ok(entry.map(read))
 }
 
 /// What this process last read, and when.
@@ -127,31 +147,56 @@ impl MaintenanceMode {
     }
 
     /// The state, at most [`interval`] old: one request at a time asks the database, and the
-    /// others meanwhile go by what was known.
+    /// others meanwhile go by what was known. With an interval of zero every request asks for
+    /// itself, and none waits for another (sixty-eighth review BI4).
     pub async fn now(&self) -> Option<Maintenance> {
+        if self.interval.is_zero() {
+            return self.ask().await;
+        }
         if let Some(state) = self.fresh() {
             return state;
         }
-        let known = self.known();
-        let turn = match (self.asking.try_lock(), &known) {
+        let turn = match (self.asking.try_lock(), self.known()) {
             (Ok(turn), _) => turn,
-            (Err(_), Some((_, state))) if !self.interval.is_zero() => return state.clone(),
-            (Err(_), _) => self.asking.lock().await,
+            (Err(_), Some((_, state))) => return state,
+            // Nothing is known yet: what the one that asks finds out is known to all who waited,
+            // however long it took.
+            (Err(_), None) => {
+                let turn = self.asking.lock().await;
+                if let Some((_, state)) = self.known() {
+                    return state;
+                }
+                turn
+            }
         };
         if let Some(state) = self.fresh() {
             return state;
         }
+        let state = self.ask().await;
+        drop(turn);
+        state
+    }
+
+    /// Ask the database, and remember the answer. Without one, what was known goes on; if
+    /// nothing was, the site is taken to be in maintenance (sixty-eighth review BI3).
+    async fn ask(&self) -> Option<Maintenance> {
         // Read before the database is asked: what is found is at least this old.
         let at = self.clock.monotonic();
-        let state = match stored(&self.kv).await {
+        let found = stored(&self.kv).await;
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = match found {
             Ok(state) => state,
             Err(error) => {
                 tracing::warn!(%error, "could not read whether the site is in maintenance");
-                known.and_then(|(_, state)| state)
+                known
+                    .as_ref()
+                    .map_or_else(|| Some(Maintenance::unknown()), |(_, state)| state.clone())
             }
         };
-        *self.known.lock().unwrap_or_else(PoisonError::into_inner) = Some((at, state.clone()));
-        drop(turn);
+        // Of several that asked at once, the one that began last knows best.
+        if known.as_ref().is_none_or(|(before, _)| *before <= at) {
+            *known = Some((at, state.clone()));
+        }
         state
     }
 
@@ -297,7 +342,86 @@ fn page(message: &str, language: Option<&RequestLanguage>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use corlith_db::Db;
+
     use super::*;
+
+    fn mode(db: &Db, interval: Duration) -> MaintenanceMode {
+        MaintenanceMode::new(
+            KvStore::new(db.clone()),
+            Arc::new(corlith_cache::SystemClock),
+            interval,
+        )
+    }
+
+    /// Exploit (sixty-eighth review BI3): a process that has read nothing yet and gets no answer
+    /// took the site for open. A database without the table stands for one that does not answer.
+    /// What was read before goes on, on or off.
+    #[corlith_db::test]
+    async fn bi3_without_an_answer_it_is_on_unless_known_to_be_off(db: Db) {
+        for interval in [Duration::ZERO, MAX_INTERVAL] {
+            let mode = mode(&db, interval);
+            stored(&mode.kv).await.expect_err("no table");
+            assert_eq!(mode.now().await, Some(Maintenance::unknown()));
+            // Known to be off, long enough ago to ask again.
+            let mode = MaintenanceMode {
+                known: Arc::new(Mutex::new(Some((Duration::ZERO, None)))),
+                interval: Duration::ZERO,
+                ..mode
+            };
+            assert_eq!(mode.now().await, None);
+        }
+    }
+
+    #[test]
+    fn bi3_an_entry_that_is_not_understood_is_on() {
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({ "since": "2026-12-23T00:00:00Z", "mode": "all" }),
+            serde_json::json!({ "retry_after": "soon", "deploy": "x" }),
+            serde_json::json!("on"),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(read(value.clone()), Maintenance::unknown(), "{value}");
+        }
+    }
+
+    /// Whoever waits for a process's first answer goes by it, also when it took longer than the
+    /// interval, instead of asking in its turn.
+    #[corlith_db::test]
+    async fn bi4_the_first_answer_is_for_all_who_wait(db: Db) {
+        let mode = mode(&db, Duration::from_millis(1));
+        let answer = Some(Maintenance {
+            retry_after: 7,
+            ..Maintenance::unknown()
+        });
+        let turn = mode.asking.lock().await;
+        let mut waiting = Box::pin(mode.now());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+                .await
+                .is_err(),
+            "nothing is known yet"
+        );
+        *mode.known.lock().expect("lock") = Some((Duration::ZERO, answer.clone()));
+        drop(turn);
+        assert_eq!(waiting.await, answer);
+        let known = Some((Duration::ZERO, answer));
+        assert_eq!(mode.known(), known, "nobody asked once more");
+    }
+
+    /// Exploit (sixty-eighth review BI4): with an interval of zero every request waited for the
+    /// one that asked. Somebody holds the turn here and never gives it back.
+    #[corlith_db::test]
+    async fn bi4_with_no_interval_nobody_waits_for_another(db: Db) {
+        let mode = mode(&db, Duration::ZERO);
+        let _turn = mode.asking.lock().await;
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(20), mode.now())
+                .await
+                .expect("no queue");
+        }
+    }
 
     #[test]
     fn only_signing_in_and_out_stays_open() {

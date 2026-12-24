@@ -89,7 +89,8 @@ pub(super) struct ToTurnOn {
 pub(super) struct MaintenanceState {
     /// Whether the site is in maintenance mode.
     on: bool,
-    /// Since when (RFC 3339, UTC).
+    /// Since when (RFC 3339, UTC); none too when it is on and what is stored of it cannot be
+    /// read.
     since: Option<String>,
     /// What `Retry-After` says, in seconds.
     retry_after: Option<u32>,
@@ -103,24 +104,28 @@ impl From<Option<Maintenance>> for MaintenanceState {
             on: state.is_some(),
             by_deploy: state.as_ref().is_some_and(|state| state.deploy.is_some()),
             retry_after: state.as_ref().map(|state| state.retry_after),
-            since: state.map(|state| state.since),
+            since: state.and_then(|state| state.since),
         }
     }
 }
 
 fn maintenance_text(output: &MaintenanceState) -> Vec<String> {
-    match (&output.since, output.retry_after) {
-        (Some(since), Some(retry_after)) if output.on => vec![format!(
-            "Maintenance mode is on since {since}{}; visitors are told to come back in \
-             {retry_after} seconds.",
-            if output.by_deploy {
-                ", turned on by a deploy"
-            } else {
-                ""
-            }
-        )],
-        _ => vec!["Maintenance mode is off.".to_owned()],
+    if !output.on {
+        return vec!["Maintenance mode is off.".to_owned()];
     }
+    vec![format!(
+        "Maintenance mode is on {}{}; visitors are told to come back in {} seconds.",
+        output.since.as_ref().map_or_else(
+            || "(what is stored of it cannot be read)".to_owned(),
+            |since| format!("since {since}")
+        ),
+        if output.by_deploy {
+            ", turned on by a deploy"
+        } else {
+            ""
+        },
+        output.retry_after.unwrap_or(DEFAULT_RETRY_AFTER)
+    )]
 }
 
 struct MaintenanceOn;

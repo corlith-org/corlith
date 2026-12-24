@@ -11,7 +11,7 @@ use corlith_core::{Error, Result};
 use corlith_db::schema::{Migration, Type};
 use corlith_db::transfer::{self, Cell, Row, TableShape};
 use corlith_db::{Dialect, Timestamp, Tx};
-use corlith_kernel::plugins::LEDGER_KEY_FILE;
+use corlith_kernel::plugins::{LEDGER_HEAD_FILE, LEDGER_KEY_FILE};
 use corlith_media::storage::{ByteReader, Storage};
 use corlith_media::{StorageKey, StorageRegistry};
 use futures::SinkExt;
@@ -38,6 +38,13 @@ pub struct Options {
     pub keep_jobs: bool,
     /// Put every file into this storage, whichever it was in.
     pub files_to: Option<String>,
+    /// The site's own backup key opened the archive. Only then does the head of the plugins'
+    /// ledger come from it: it vouches for a ledger that anybody else could have written with it.
+    pub own_key: bool,
+    /// Also a copy without personal data in place of a site that is in use.
+    pub sanitised: bool,
+    /// Also an archive that says it becomes very many times as large as it is.
+    pub any_size: bool,
 }
 
 /// What a restore did.
@@ -51,8 +58,34 @@ pub struct Restored {
     pub replaced: bool,
     /// Whether the plugins' ledger was made with a key that is not here.
     pub needs_ledger_key: bool,
+    /// Whether the archive had a head of the ledger that was not taken ([`Options::own_key`]).
+    pub ledger_head_passed_over: bool,
     /// What could not be done after the database was written, if anything.
     pub unfinished: Vec<String>,
+}
+
+/// An archive may become this many times as large as it is, or this large, without being asked
+/// about. Rows shrink to about a tenth, and most files hardly at all.
+const MOST_TIMES: u64 = 100;
+const ANY_ARCHIVE: u64 = 1024 * 1024 * 1024;
+
+/// Refuse an archive that would fill the disk out of all proportion to its own size (sixty-ninth
+/// review BJ2). What it says is compared with what it holds before anything is written, so nothing
+/// larger is written either.
+fn check_size(archive: &Archive) -> Result<()> {
+    let manifest = archive.manifest();
+    let tables = manifest.tables.iter().map(|table| table.bytes);
+    let becomes = tables
+        .chain([manifest.files.bytes, manifest.plugins.bytes])
+        .fold(0, u64::saturating_add);
+    let stored = archive.stored();
+    if becomes <= ANY_ARCHIVE.max(stored.saturating_mul(MOST_TIMES)) {
+        return Ok(());
+    }
+    Err(Error::conflict(format!(
+        "the backup has {stored} bytes and says it becomes {becomes}: hardly a site's own. Nothing \
+         was changed. Add --any-size if you know where it comes from and have the space"
+    )))
 }
 
 /// Put what `archive` holds into `site`, whose server must not be running.
@@ -75,6 +108,16 @@ pub async fn restore(
              what people did. Nothing was changed. Add --replace to put the backup in place of all of it",
         ));
     }
+    if replaced && archive.manifest().sanitised && !options.sanitised {
+        return Err(Error::conflict(
+            "the backup is a copy without personal data: accounts, secrets and files that were not \
+             public are not in it. Nothing was changed. Add --sanitised to put it in place of a \
+             site that is in use all the same",
+        ));
+    }
+    if !options.any_size {
+        check_size(archive)?;
+    }
     plan.check(archive)?;
 
     let mut work = Work {
@@ -82,6 +125,7 @@ pub async fn restore(
         storages: &storages,
         options,
         added: Vec::new(),
+        ledger_head_passed_over: false,
     };
     let staged = match work.files_and_plugins(&site.settings.plugins.dir).await {
         Ok(staged) => staged,
@@ -120,6 +164,7 @@ pub async fn restore(
         needs_ledger_key: work.archive.manifest().plugins.count > 0
             && site.settings.plugins.ledger_key.is_none()
             && !site.settings.plugins.dir.join(LEDGER_KEY_FILE).exists(),
+        ledger_head_passed_over: work.ledger_head_passed_over,
         unfinished: Vec::new(),
     };
     if options.replace
@@ -129,10 +174,10 @@ pub async fn restore(
             .unfinished
             .push(format!("not every file was replaced: {error}"));
     }
-    if let Err(error) = staged.settle() {
+    for problem in staged.settle() {
         restored
             .unfinished
-            .push(format!("not every plugin was put in its place: {error}"));
+            .push(format!("not every plugin was put in its place: {problem}"));
     }
     Ok(restored)
 }
@@ -500,6 +545,7 @@ struct Work<'a> {
     options: &'a Options,
     /// For each file of the archive, in order, whether this restore added it.
     added: Vec<bool>,
+    ledger_head_passed_over: bool,
 }
 
 impl Work<'_> {
@@ -511,7 +557,7 @@ impl Work<'_> {
 
     /// Add the files that are not there, and lay the plugins ready in `dir`.
     async fn files_and_plugins(&mut self, dir: &std::path::Path) -> Result<plugins::Staged> {
-        let staged = plugins::Staged::new(dir)?;
+        let staged = plugins::Staged::new(dir, self.options.own_key)?;
         self.archive.rewind();
         while let Some((kind, name)) = self.archive.next_part()? {
             match kind {
@@ -536,6 +582,8 @@ impl Work<'_> {
                     self.added.push(!there);
                 }
                 Kind::Plugin => {
+                    self.ledger_head_passed_over |=
+                        name == LEDGER_HEAD_FILE && !self.options.own_key;
                     staged.add(self.archive, &name)?;
                 }
                 Kind::Table | Kind::Manifest => {

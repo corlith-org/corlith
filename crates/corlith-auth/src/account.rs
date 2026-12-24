@@ -667,8 +667,9 @@ impl UserService {
     }
 
     /// Issue a link that signs account `id` in once (raw: the authority gate runs it), good for
-    /// [`SIGN_IN_LINK_TTL`], replacing any earlier one of either kind. Only for an active account
-    /// with a confirmed address. An account that uses two-step sign-in, or must, gets one only
+    /// [`SIGN_IN_LINK_TTL`], replacing any earlier one of either kind. Only for an active account;
+    /// whether its address is confirmed says nothing here, since the operator hands the link over
+    /// (sixty-eighth review BI5). An account that uses two-step sign-in, or must, gets one only
     /// for `recovery`: the link then stands for the second step as well.
     pub async fn issue_sign_in(
         &self,
@@ -678,7 +679,7 @@ impl UserService {
     ) -> Result<(SecretToken, DateTime<Utc>)> {
         gate.admitted_by(self.mint.as_ref())?;
         let user = self.get(id).await?;
-        if !user.is_active() || self.email_verified_at(id).await?.is_none() {
+        if !user.is_active() {
             return Err(Error::conflict(
                 Text::from(msg!("auth-sign-in-link-inactive")).current(),
             ));
@@ -730,7 +731,8 @@ impl UserService {
     /// Use up sign-in link `token` (raw: the authority gate runs it): its account, the account's
     /// credential epoch, and whether it was issued for recovery. The account is looked at again
     /// now: one no longer active, or — unless the link was issued for recovery — one that uses
-    /// two-step sign-in since, is refused like a link that never was.
+    /// two-step sign-in since, is refused like a link that never was. A link that is used is a
+    /// sign-in: the account's last one is now.
     pub async fn redeem_sign_in(
         &self,
         gate: &crate::Authorized,
@@ -752,8 +754,9 @@ impl UserService {
         if !user.is_active() || (!recovery && self.uses_two_step(user.id).await?) {
             return Err(invalid_token());
         }
+        self.signed_in(user.id, now).await?;
         let epoch = self.credential_epoch(user.id).await?;
-        Ok((user, epoch, recovery))
+        Ok((self.get(user.id).await?, epoch, recovery))
     }
 
     /// Delete the unconfirmed sign-ups that are over ([`SelfServiceConfig::pending_lifetime`]

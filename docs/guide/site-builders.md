@@ -227,7 +227,7 @@ or roles into a card.
   Whoever sees a file only through a card is told neither the name it was uploaded under nor when
   it was uploaded; a card names it `file.png`, `file.pdf` and so on.
   **Portraits uploaded before this was so** are public files: anyone with the address can open
-  them. The card form says when a card has one. Remove it, upload it again and save. The old file
+  them, and is told the name they were uploaded under and when. The card form says when a card has one. Remove it, upload it again and save. The old file
   stays at its address while an earlier version of the card names it (see below), unless its
   uploader or someone with `media.administer` deletes it from the media library, which needs no
   waiting; caches may keep it for some minutes more.

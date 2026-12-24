@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::damaged;
+use crate::rows::fits_in_memory;
 use crate::seal::{FORMAT, Key, SealedReader, SealedWriter};
 
 /// The most contents in one frame.
@@ -370,6 +371,9 @@ impl Archive {
         if archive.input.position() != footer {
             return Err(damaged("something stands behind the manifest"));
         }
+        if !fits_in_memory(&text) {
+            return Err(damaged("the manifest holds too much"));
+        }
         archive.manifest = serde_json::from_slice(&text)
             .map_err(|error| damaged(format!("the manifest cannot be read: {error}")))?;
         if archive.manifest.format != FORMAT {
@@ -388,6 +392,11 @@ impl Archive {
     /// The digest of the manifest, which stands for everything in the archive.
     pub fn digest(&self) -> &str {
         &self.digest
+    }
+
+    /// How many bytes its parts take.
+    pub(crate) fn stored(&self) -> u64 {
+        self.end
     }
 
     pub fn encrypted(&self) -> bool {

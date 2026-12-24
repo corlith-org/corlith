@@ -98,9 +98,92 @@ async fn maintenance_is_switched_from_the_command_line(db: Db) {
     assert!(done(&env, &["maintenance", "off"]).await.contains("off"));
 }
 
-/// Healthy, then with migrations waiting: said, with the exit status, and not applied.
+/// Sixty-eighth review BI3: what is stored of maintenance and cannot be read (another version's
+/// entry) is on, and the command line ends it.
 #[corlith_db::test]
-async fn the_doctor_reports_and_changes_nothing(db: Db) {
+async fn bi3_the_command_line_ends_a_maintenance_it_cannot_read(db: Db) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let env = environment(&db, dir.path());
+    done(&env, &["migrate"]).await;
+    let entries = corlith_entity::KvStore::new(db.clone())
+        .namespace(corlith_core::Identifier::new("kernel").expect("name"));
+    let newer = serde_json::json!({ "mode": "read_only" });
+    entries.set("maintenance", &newer).await.expect("stored");
+    let out = done(&env, &["maintenance", "status"]).await;
+    assert!(
+        out.contains("is on") && out.contains("cannot be read"),
+        "{out}"
+    );
+    let (_, out) = exec(&env, &["doctor"]).await;
+    assert!(out.contains("visitors are turned away"), "{out}");
+    // A deploy does not take it for its own.
+    let out = done(&env, &["deploy", "--yes"]).await;
+    assert!(out.contains("still in maintenance"), "{out}");
+    assert_eq!(entries.get("maintenance").await.expect("read"), Some(newer));
+    assert!(done(&env, &["maintenance", "off"]).await.contains("off"));
+    assert_eq!(entries.get("maintenance").await.expect("read"), None);
+}
+
+/// Sixty-eighth review BI9: a module this version adds without a migration was installed by the
+/// check that was to come before the deploy. It is reported, and stays not installed.
+#[corlith_db::test]
+async fn bi9_the_doctor_installs_no_module(db: Db) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let env = environment(&db, dir.path());
+    done(&env, &["migrate"]).await;
+    // As before the version that brought it.
+    let config = corlith_entity::ConfigStore::new(db.clone());
+    let marker = "system.module.search";
+    assert!(config.get(marker).await.expect("read").is_some());
+    config.delete(marker).await.expect("removed");
+    let (result, out) = exec(&env, &["doctor"]).await;
+    result.expect_err("a module waits");
+    assert!(
+        out.contains("modules: ") && out.contains("search") && out.contains("corlith deploy"),
+        "{out}"
+    );
+    assert_eq!(config.get(marker).await.expect("read"), None);
+}
+
+/// Sixty-eighth review BI10: files no site imports are refused before maintenance goes on, a
+/// migration is applied or a deploy is recorded.
+#[corlith_db::test]
+async fn bi10_files_no_site_imports_stop_a_deploy_before_it_begins(db: Db) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let env = environment(&db, dir.path());
+    done(&env, &["migrate"]).await;
+    let waiting = forget_a_migration(&db).await;
+    let before = db.applied_steps().await.expect("steps");
+    for (at, file, text) in [
+        (0, "no.such_document.yml", "a: 1\n"),
+        (1, "system.module.search.yml", "version: 1\n"),
+        (2, "Not a name.yml", "a: 1\n"),
+        (3, "system.site.yml", "name: [\n"),
+    ] {
+        let config = dir.path().join(format!("config{at}"));
+        std::fs::create_dir(&config).expect("dir");
+        std::fs::write(config.join(file), text).expect("written");
+        let config = config.display().to_string();
+        let (status, error) = refused(&env, &["deploy", &config, "--yes"]).await;
+        assert_eq!(status, exit::INVALID, "{file}: {error}");
+        assert!(!error.contains("the deploy stopped"), "{file}: {error}");
+        assert_eq!(
+            db.applied_steps().await.expect("steps"),
+            before,
+            "{file}: {waiting} waits still"
+        );
+        let entries = corlith_entity::KvStore::new(db.clone())
+            .namespace(corlith_core::Identifier::new("kernel").expect("name"));
+        for key in ["maintenance", "deploy"] {
+            assert_eq!(entries.get(key).await.expect("read"), None, "{file}: {key}");
+        }
+    }
+}
+
+/// Healthy, then with migrations waiting: said, with the exit status, and not applied (nor is a
+/// module installed: `bi9_the_doctor_installs_no_module`).
+#[corlith_db::test]
+async fn the_doctor_reports_and_applies_no_migration(db: Db) {
     let dir = tempfile::tempdir().expect("temp dir");
     let env = environment(&db, dir.path());
     // A new database: everything waits, and looking does not make a site of it.
@@ -161,7 +244,8 @@ async fn the_doctor_reports_a_failed_deploy(db: Db) {
     done(&env, &["migrate"]).await;
     let config = dir.path().join("config");
     std::fs::create_dir(&config).expect("dir");
-    std::fs::write(config.join("no.such_document.yml"), "a: 1\n").expect("written");
+    // Only the site's own checks find it: a deploy refuses the name of a file before it begins.
+    std::fs::write(config.join("system.site.yml"), "name: [1]\n").expect("written");
     let config = config.display().to_string();
     let (result, _) = exec(&env, &["deploy", &config, "--yes"]).await;
     let error = result.expect_err("a refused import");

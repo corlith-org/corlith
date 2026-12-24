@@ -499,14 +499,14 @@ impl AppBuilder {
         self
     }
 
-    /// The migrations this application would apply to its database, `provider/name`, changing
-    /// nothing: what a check asks before it builds the application, which applies them.
-    pub async fn pending_migrations(self) -> Result<Vec<String>> {
-        let found: Erased<'_, Result<Vec<String>>> = Box::pin(self.find_pending_migrations());
+    /// What building this application would do to its database first, changing nothing: what a
+    /// check asks before it builds the application, which does it.
+    pub async fn waiting(self) -> Result<Waiting> {
+        let found: Erased<'_, Result<Waiting>> = Box::pin(self.find_waiting());
         found.await
     }
 
-    async fn find_pending_migrations(self) -> Result<Vec<String>> {
+    async fn find_waiting(self) -> Result<Waiting> {
         let settings = self.settings;
         settings.validate()?;
         let db = match self.db {
@@ -516,7 +516,24 @@ impl AppBuilder {
         let modules = built_in(&Producers::default(), self.modules)?;
         let migrations = migrations_of(&modules);
         db.pending(&migrations).await?;
-        pending(&db, &migrations).await
+        let mut waiting = Waiting {
+            migrations: pending(&db, &migrations).await?,
+            modules: Vec::new(),
+        };
+        // The table that says which modules are installed may be one of those that wait.
+        if waiting.migrations.is_empty() {
+            let config = ConfigStore::new(db);
+            for module in &modules {
+                if config
+                    .get(&installed_marker(module.name()))
+                    .await?
+                    .is_none()
+                {
+                    waiting.modules.push(module.name().to_owned());
+                }
+            }
+        }
+        Ok(waiting)
     }
 
     /// Adjust the settings before building.
@@ -866,7 +883,10 @@ impl AppBuilder {
         let kv = KvStore::new(db.clone());
         // A deploy begins before anything of the site is changed: with the gate alone, which reads
         // nothing until it is used.
-        let deploying = crate::deploy::Deploying::default();
+        let deploying = crate::deploy::Deploying {
+            asked: self.deploying.is_some(),
+            ..crate::deploy::Deploying::default()
+        };
         if let Some((actor, begin)) = self.deploying {
             let waiting = pending(&db, &migrations).await?;
             // The tables of the gate and of the key/value store are there as this code knows them.
@@ -1426,10 +1446,22 @@ impl AppBuilder {
         let reference_index = ensure_reference_index(&ctx).await?;
 
         let mut installed_modules = Vec::new();
+        // The documents there are, for a deploy: what an installation adds is told apart.
+        let mut documents = if ctx.deploying.asked {
+            crate::deploy::documents(&ctx).await?
+        } else {
+            std::collections::BTreeSet::new()
+        };
         for module in &modules {
-            let marker = format!("system.module.{}", module.name());
+            let marker = installed_marker(module.name());
             if config.get(&marker).await?.is_none() {
-                module.install(&ctx).await?;
+                let installed = module.install(&ctx).await;
+                if ctx.deploying.asked {
+                    // Also when it failed half way: the next deploy installs it again, over what
+                    // this one left.
+                    crate::deploy::keep_installed(&ctx, &mut documents).await?;
+                }
+                installed?;
                 crate::deploy::installed(&ctx, module.as_ref()).await?;
                 config
                     .set(&marker, &json!({ "version": module.version() }))
@@ -1528,7 +1560,7 @@ impl UnfinishedDeploy {
         let Some(mut unfinished) = self.0 else {
             return error;
         };
-        crate::deploy::record_failure(
+        let ended = crate::deploy::record_failure(
             &unfinished.governance,
             &unfinished.kv,
             unfinished.clock.as_ref(),
@@ -1537,7 +1569,7 @@ impl UnfinishedDeploy {
             &error,
         )
         .await;
-        crate::deploy::stopped(&unfinished.deploy, error)
+        crate::deploy::stopped(&unfinished.deploy, ended, error)
     }
 }
 
@@ -1582,6 +1614,20 @@ fn built_in(producers: &Producers, added: Vec<Arc<dyn Module>>) -> Result<Vec<Ar
     crate::module::reject_reserved(&added)?;
     modules.extend(added);
     order_modules(modules)
+}
+
+/// The document that says module `name` is installed.
+fn installed_marker(name: &str) -> String {
+    format!("system.module.{name}")
+}
+
+/// What building an application would do to its database first ([`AppBuilder::waiting`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waiting {
+    /// The migrations it would apply, `provider/name`.
+    pub migrations: Vec<String>,
+    /// The modules it would install; not looked for while a migration waits.
+    pub modules: Vec<String>,
 }
 
 fn migrations_of(modules: &[Arc<dyn Module>]) -> Vec<Migration> {
