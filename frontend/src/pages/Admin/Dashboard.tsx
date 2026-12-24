@@ -7,8 +7,8 @@ import { PageHeader } from "../../components/PageHeader";
 import { PluginNews } from "../../components/PluginNews";
 import { useBrowserZone } from "../../components/TimeZoneForm";
 import { useT } from "../../hooks/useMessages";
-import { contentUrl, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
-import type { DashboardProps, EntitySummary } from "../../types/contract";
+import { ACCOUNT_SECURITY_URL, contentUrl, MAIL_URL, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
+import type { DashboardProps, EntitySummary, FirstStep } from "../../types/contract";
 
 /** Asks whoever may choose the site's time zone for it: this browser's with one press, or another. */
 function NoTimeZone({ settings }: { settings: string }) {
@@ -33,7 +33,28 @@ function NoTimeZone({ settings }: { settings: string }) {
   );
 }
 
-export default function Dashboard({ stats, recent, warnings, cards = [], plugin_news, time_zone_settings }: DashboardProps) {
+/** What is left to do on a new site; each goes away once it is done. */
+function FirstSteps({ steps }: { steps: readonly FirstStep[] }) {
+  const t = useT();
+  const items: Record<FirstStep, { href: string; label: string; text: string }> = {
+    two_step: { href: ACCOUNT_SECURITY_URL, label: t("admin-dashboard-first-two-step"), text: t("admin-dashboard-first-two-step-text") },
+    mail: { href: MAIL_URL, label: t("admin-dashboard-first-mail"), text: t("admin-dashboard-first-mail-text") },
+    content: { href: contentUrl("content"), label: t("admin-dashboard-first-content"), text: t("admin-dashboard-first-content-text") },
+  };
+  return (
+    <Notice level="info" title={t("admin-dashboard-first")}>
+      <ul>
+        {steps.map((step) => (
+          <li key={step}>
+            <Link href={items[step].href}>{items[step].label}</Link> {items[step].text}
+          </li>
+        ))}
+      </ul>
+    </Notice>
+  );
+}
+
+export default function Dashboard({ stats, recent, warnings, cards = [], plugin_news, time_zone_settings, first_steps = [] }: DashboardProps) {
   const t = useT();
   return (
     <>
@@ -47,6 +68,7 @@ export default function Dashboard({ stats, recent, warnings, cards = [], plugin_
           </ul>
         </Notice>
       )}
+      {first_steps.length > 0 && <FirstSteps steps={first_steps} />}
       <PluginNews news={plugin_news} />
       {time_zone_settings && <NoTimeZone settings={time_zone_settings} />}
       <section aria-labelledby="stats-heading">

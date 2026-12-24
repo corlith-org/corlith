@@ -52,6 +52,12 @@ async fn the_page_of_agents_makes_limits_and_stops_them(db: corlith_db::Db) {
             .expect("classes")
             .contains(&json!({ "class": "personal_data", "allowed": false }))
     );
+    assert!(
+        props["policy"]["classes"]
+            .as_array()
+            .expect("classes")
+            .contains(&json!({ "class": "configuration", "allowed": false }))
+    );
 
     // A session alone makes none.
     let new = json!({ "name": "kims-helper", "changes_per_day": 7 });
@@ -97,11 +103,16 @@ async fn the_page_of_agents_makes_limits_and_stops_them(db: corlith_db::Db) {
     assert_eq!(known.json()["agent"]["name"], "kims-helper");
 
     let pause = format!("{path}/pause");
-    send(&mut client, Method::POST, &pause, &json!({})).await;
+    // Every answer under these addresses is kept by no cache, a redirect or a refusal too
+    // (seventy-second review BM13): the routes say so, and so does the HTTP layer's default.
+    let no_store = |answer: &TestResponse| {
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+    };
+    no_store(&send(&mut client, Method::POST, &pause, &json!({})).await);
     let known = program.send_without_xsrf(me()).await;
     assert_eq!(known.status, StatusCode::FORBIDDEN);
     let resume = format!("{path}/resume");
-    send(&mut client, Method::POST, &resume, &json!({})).await;
+    no_store(&send(&mut client, Method::POST, &resume, &json!({})).await);
     let budgets = json!({ "calls_per_minute": 0 });
     send(&mut client, Method::PUT, &path, &budgets).await;
     let known = program.send_without_xsrf(me()).await;
@@ -115,4 +126,7 @@ async fn the_page_of_agents_makes_limits_and_stops_them(db: corlith_db::Db) {
     let known = program.send_without_xsrf(me()).await;
     assert_eq!(known.status, StatusCode::UNAUTHORIZED);
     assert_eq!(page(&mut client, &path).await.status, StatusCode::NOT_FOUND);
+    for all in ["/admin/agents/pause-all", "/admin/agents/resume-all"] {
+        no_store(&send(&mut client, Method::POST, all, &json!({})).await);
+    }
 }

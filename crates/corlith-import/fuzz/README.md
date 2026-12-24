@@ -5,7 +5,7 @@ site exported. It checks invariants, not only "does not crash":
 
 | Target             | Input                     | Invariant                                                                                      |
 |--------------------|---------------------------|------------------------------------------------------------------------------------------------|
-| `wordpress_export` | the bytes of an export file | never panics; reads within the limits; the site comes first; every foreign key is short plain text; what is shown holds no control character; every body becomes parts the composition's own check takes, or markup |
+| `wordpress_export` | the bytes of an export file | never panics; reads within the limits; the site comes first; every foreign key is short plain text; what is shown holds no control character; every body that reads becomes parts the composition's own check takes, whose links lead to web, mail, telephone or local addresses, and markup with no script, form, embedded thing or handler (`invariants.rs`, which the unit tests assert too) |
 
 ## Running
 

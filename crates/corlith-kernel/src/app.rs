@@ -262,6 +262,8 @@ pub struct AppBuilder {
     mail_transport: Option<Arc<dyn corlith_mail::Transport>>,
     /// The deploy to begin before the migrations ([`Self::deploying`]).
     deploying: Option<(governance::Actor, crate::deploy::Begin)>,
+    /// A new site's `article` and `page` have a plain body ([`Self::testing`]).
+    plain_bodies: bool,
 }
 
 /// Adjusts the job worker's configuration before it starts.
@@ -311,12 +313,17 @@ impl AppBuilder {
             worker_adjust: None,
             mail_transport: None,
             deploying: None,
+            plain_bodies: false,
         }
     }
 
     /// The whole application on `db` (from `#[corlith_db::test]`, any backend): in-memory
     /// sessions, cheap password hashing, a temporary plugin directory, Vite in dev mode and
     /// no AI key. The single entry point of end-to-end tests.
+    ///
+    /// Its `article` and `page` have a **plain** body (`long_text`), as sites made before
+    /// 2026-12-24 have, and tests write strings into it; what a new site gets is
+    /// [`Self::new_site_types`].
     #[cfg(feature = "testing")]
     pub fn testing(db: Db) -> Self {
         let mut settings = Settings::default();
@@ -335,7 +342,15 @@ impl AppBuilder {
         // every cache read so another instance's invalidation is seen at once.
         builder.jobs_workers = false;
         builder.settings.cache.sync_interval_ms = 0;
+        builder.plain_bodies = true;
         builder
+    }
+
+    /// The content types a new site gets, in a test: their body holds formatted text.
+    #[cfg(feature = "testing")]
+    pub fn new_site_types(mut self) -> Self {
+        self.plain_bodies = false;
+        self
     }
 
     /// No runner of address and gate follow-ups: what is recorded waits until a test carries
@@ -518,7 +533,7 @@ impl AppBuilder {
             Some(db) => db,
             None => Db::connect(&settings.database).await?,
         };
-        let modules = built_in(&Producers::default(), self.modules)?;
+        let modules = built_in(&Producers::default(), self.plain_bodies, self.modules)?;
         let migrations = migrations_of(&modules);
         db.pending(&migrations).await?;
         let mut waiting = Waiting {
@@ -782,6 +797,7 @@ impl AppBuilder {
     pub fn migrations(self) -> Result<Vec<Migration>> {
         Ok(migrations_of(&built_in(
             &Producers::default(),
+            self.plain_bodies,
             self.modules,
         )?))
     }
@@ -851,7 +867,7 @@ impl AppBuilder {
             _ => None,
         };
         let producers = Producers::default();
-        let modules = built_in(&producers, self.modules)?;
+        let modules = built_in(&producers, self.plain_bodies, self.modules)?;
         let migrations = migrations_of(&modules);
         let permissions = Arc::new(PermissionRegistry::new());
         let hashing = if self.cheap_hashing {
@@ -1592,11 +1608,15 @@ struct Producers {
 }
 
 /// The kernel's own modules and `added`, in dependency order.
-fn built_in(producers: &Producers, added: Vec<Arc<dyn Module>>) -> Result<Vec<Arc<dyn Module>>> {
+fn built_in(
+    producers: &Producers,
+    plain_bodies: bool,
+    added: Vec<Arc<dyn Module>>,
+) -> Result<Vec<Arc<dyn Module>>> {
     let mut modules: Vec<Arc<dyn Module>> = vec![
         Arc::new(EntityModule),
         Arc::new(AuthModule),
-        Arc::new(SystemModule),
+        Arc::new(SystemModule { plain_bodies }),
         Arc::new(JobsModule),
         Arc::new(MailModule),
         Arc::new(CacheModule),

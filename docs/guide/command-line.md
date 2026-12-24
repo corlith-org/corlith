@@ -43,7 +43,7 @@ These go before or after the command.
 
 | Option | Environment variable | Default | Meaning |
 |---|---|---|---|
-| `--settings <FILE>` | none | `corlith.toml` | The settings file. The file may be absent. Environment variables override it. |
+| `--settings <FILE>` | `CORLITH_SETTINGS_FILE` | `corlith.toml` | The settings file. The file may be absent. Environment variables override it. |
 | `--log-format <text\|json>` | `CORLITH_LOG_FORMAT` | `text` | Log format. Logs go to standard error. |
 | `--version` | none | none | Print the version. |
 | `--help` | none | none | Print help for the command. |
@@ -56,6 +56,8 @@ The `RUST_LOG` environment variable sets the log level. `serve` and `jobs work` 
 | Command | Purpose |
 |---|---|
 | `corlith serve` | Run the web server on `http.bind` until Ctrl-C or SIGTERM. Applies migrations first and, unless `jobs.workers = false`, runs the job workers. In-flight requests finish before it stops. |
+| `corlith setup [--host <NAME>]… [--end-after <HOURS>]` | Set a new site up in the browser, with a one-time code from this command's output, and then run it. Ends by itself when nobody uses it for four hours (`--end-after`). Refused once the site has an account. See [Set up a new site](self-hosting.md#set-up-a-new-site). |
+| `corlith setup --non-interactive [--answers <FILE>]` | The same from a TOML file and `CORLITH_SETUP__…` variables, for scripts and containers; it ends when the site is there. When its database has an account already it changes nothing and succeeds. |
 | `corlith healthcheck` | Exit successfully only if the server on `http.bind` answers `GET /healthz` with 200. A wildcard bind address is tried on this machine. Gives up after 5 seconds. |
 | `corlith migrate` | Apply pending database migrations and install new modules, then say what changed, or that nothing was to do. |
 | `corlith status` | The site's version, database and its migrations (applied, pending), storage, mail, jobs by state, search and cache backend. |
@@ -380,7 +382,8 @@ what state the site is in. Audited as the operator.
 
 `--settings` and `--log-format` may stand before the target; the file of targets is looked for beside the
 settings file. At a production target, a command that cannot be undone or changes who may do what asks
-for the target's name; `--yes=<NAME>` gives it, `--yes` alone does not (exit status 7). The file and the
+for the target's name; `--yes=<NAME>` gives it, `--yes` alone does not (exit status 7). A site that says of
+itself that it is production refuses such a command also when the file does not (exit status 7). The file and the
 rest: [several environments](self-hosting.md#several-environments).
 
 ### `corlith sync`
@@ -394,7 +397,9 @@ has no personal data. What it replaces is backed up first.
 | `--with-personal-data` | Copy a production site as it is. Asks for its name. |
 | `--into-production` | Let `TO` be a production site. Asks for its name. |
 | `--while-running` | Also while the destination's server runs. Restart it afterwards. |
-| `--files-to <STORAGE>`, `--any-size` | As for `corlith restore`. |
+| `--files-to <STORAGE>` | As for `corlith restore`. |
+| `--any-size` | As for `corlith restore`; also a copy of more than 64 GiB, or one that leaves less than 1 GiB of the destination's disk free. |
+| `--keep-backups` | Keep every backup `sync` made of `TO`. Without it the newest three stay. |
 | `--yes[=<NAME>]` | Do not ask. Alone it covers replacing a site that is not production; the other questions want the name they are about. Repeatable. |
 
 ```sh

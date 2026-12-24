@@ -116,7 +116,7 @@ pub struct ImageRef {
 }
 
 /// A file of the old site that is here now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FoundFile {
     pub id: Uuid,
     /// The text that stands for it, by the old site's library.
@@ -1304,6 +1304,11 @@ impl Writer<'_> {
     }
 }
 
+/// What holds of every body, asserted by the fuzz target too.
+#[cfg(test)]
+#[path = "../fuzz/invariants.rs"]
+mod invariants;
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -1475,6 +1480,7 @@ mod tests {
             losses,
             [Loss::Link, Loss::Embedded, Loss::Script, Loss::Form]
         );
+        invariants::markup(&markup(text));
         let written = markup(text);
         assert!(
             !written.contains("onclick")
@@ -1482,6 +1488,33 @@ mod tests {
                 && !written.contains("<form"),
             "{written}"
         );
+    }
+
+    /// The invariants find what they are for.
+    #[test]
+    fn the_invariants_refuse_what_they_are_for() {
+        for bad in [
+            "<script>x</script>",
+            "<p onclick=\"x\">a</p>",
+            "<form>",
+            "<iframe src=\"x\">",
+            "<p>a < b</p>",
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| invariants::markup(bad)).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in [
+            json!(null),
+            json!({ "parts": [{ "kind": "paragraph", "text": [{ "text": "a", "link": "javascript:x" }] }] }),
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| invariants::parts(&bad)).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(std::panic::catch_unwind(|| invariants::text("a", "<a>")).is_err());
     }
 
     #[test]
@@ -1517,9 +1550,10 @@ mod tests {
         fn any_text_is_read(text in "(<[/!]?(p|b|ul|li|table|tr|td|img|a|pre|h1|blockquote|figure)( [a-z]+=\"[^\"]{0,9}\")?>|<!-- /?wp:[a-z]{0,6} /?-->|\\[[a-z]{0,4}|\\]|\n|.){0,60}") {
             if let Ok(body) = Body::read(&text) {
                 let _ = body.files(&Old);
-                let _ = body.markup(&Old);
-                let made = body.parts(&Old, &shape());
-                proptest::prop_assert!(made.value.is_some());
+                invariants::markup(&body.markup(&Old).value);
+                let made = body.parts(&Old, &shape()).value;
+                invariants::parts(&serde_json::to_value(made).expect("json"));
+                invariants::text(&text, &body.text());
                 let _ = plain_text(&text);
             }
         }

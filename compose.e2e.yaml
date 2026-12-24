@@ -163,3 +163,17 @@ services:
       CORLITH_JOBS__WORKERS: "false"
     ports:
       - "127.0.0.1:8081:8080"
+
+  # A server nobody has set up yet (`corlith setup`), on its own port and without a volume: the
+  # specs give it the code from its file and answer its steps. It is healthy only once a site is
+  # there, so nothing waits for it.
+  setup:
+    build:
+      context: .
+      target: runtime
+    image: corlith:latest
+    command: ["setup"]
+    healthcheck:
+      disable: true
+    ports:
+      - "127.0.0.1:18281:8080"

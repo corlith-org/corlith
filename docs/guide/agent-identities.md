@@ -20,7 +20,9 @@ data a language model may be sent.
 - It has **budgets**, and it can be **paused**.
 
 Whatever its owner may do, an agent can never make or change agents, tokens, budgets, accounts,
-roles or permissions, and no tool that destroys something is open to it.
+roles or permissions, and no tool that destroys something is open to it. (Through the web API it can
+delete content, if its owner may and its token names the permission.) It can read about itself, but
+not about other agents, and it sees e-mail addresses only if its token names `user.administer`.
 
 ## Make one
 
@@ -47,20 +49,24 @@ You can make agents for your own account. Making one for another account, or a t
 account's agent, takes an administrator, because it is the power to act as that person.
 
 A new password, a new email address or new roles of the owner end the agent's tokens, as they end
-the owner's own. Make new ones afterwards.
+the owner's own. Make new ones afterwards. The tokens of an account's agents count together with its
+own towards the number of active tokens it may have.
 
 ## Limit it
 
 | Budget | Counts | At first |
 |---|---|---|
 | Requests a minute | every request | 60 |
-| Changes a day | requests that change something, also when they fail | 200 |
+| Changes a day | requests that change something, also when they fail; not a repeat with the same `Idempotency-Key` | 200 |
 | Model tokens a day | what the agent uses of a language model through this site | 200000 |
 
 Days and minutes are counted in UTC, together for all servers of the site. An agent that has used
 one up is refused with status 429, and the answer says after how many seconds to come back
 (`Retry-After`). The audit log records it once a day (`agent.budget.exhausted`). `0` allows
 nothing.
+
+A budget protects you from a program that runs wild, not from its owner: the owner can raise it,
+after entering the password.
 
 ```sh
 corlith agent set-budgets release-notes --changes-per-day 20
@@ -72,7 +78,13 @@ corlith agent show release-notes
 **Pause** stops one agent: its next request is refused, on every server. Anyone who may administer
 agents can pause any agent. A pause that somebody else made can be ended only by an administrator,
 not by the agent's owner. **Pause all agents** stops every one, those made later included; only an
-administrator can end it. A request that is already running finishes.
+administrator can end it. A request that is already running finishes, and so does what an earlier
+one left to do in the background, such as following a changed address or bringing the search up to
+date.
+
+Pausing asks for no password, so that it is quick. An API token of a person can do it too, if it
+names `agents.administer`: a program that watches your site can stop its agents. Resuming always
+takes a person. No agent can pause an agent, not even itself.
 
 ```sh
 corlith agent pause release-notes
@@ -94,15 +106,19 @@ good. The records of what it did keep its name, and no other agent can take it.
 
 If your site uses a language model (the plugin assistant does; see
 [agents.md](agents.md)), the settings file says which kinds of data the model's provider may
-receive. Everything the site sends to a model passes this check, and what is not listed is not
+receive. Everything the site itself sends to a model passes this check, and what is not listed is not
 sent.
+
+**Plugins are not covered.** A plugin that connects to a service outside on its own, a language model
+included, is held by the permissions you give it when you install it, not by this list. Before you
+allow a plugin to connect to such a service, look at what it may read.
 
 | Name in the settings | What it is | At first |
 |---|---|---|
 | `published_content` | content every visitor may read | allowed |
 | `unpublished_content` | drafts, pending versions, content only some may read | **denied** |
 | `personal_data` | anything about a person: accounts, addresses, what visitors sent, the logs | **denied** |
-| `configuration` | the site's configuration, without its secrets | allowed |
+| `configuration` | the site's configuration, without its secrets | **denied** outside, allowed to a provider of your own |
 | `package_source` | the source code of installed packages | allowed |
 
 There is one list for an outside provider and one for a provider of your own:
@@ -131,6 +147,7 @@ types: whatever you write into the assistant's instructions is sent.
 
 ## What is not there yet
 
+- The list of data does not reach what plugins send out on their own.
 - No agent can use a language model through the site yet. The budget for it is counted from the day
   one can.
 - A site has one model provider at a time, so the policy applies to that one.

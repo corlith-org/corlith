@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use corlith_core::settings::DataClass;
 use corlith_core::{Error, Result, ValidationErrors};
 use serde::Deserialize;
 use serde_json::Value;
@@ -336,14 +335,9 @@ impl PluginAssistant {
         let fence_id = pick_fence_id(&brief, random_fence_ids())
             .ok_or_else(|| Error::internal("could not choose a fence id for untrusted input"))?;
         let system = system_prompt(&self.config);
-        // The one kind of site data a brief carries: the source of the package it starts from.
-        // What a person wrote as instructions is theirs to send.
-        let data = match &brief.existing {
-            Some(_) => vec![DataClass::PackageSource],
-            None => Vec::new(),
-        };
         let tools = vec![submit_tool()];
-        let messages_start = initial_message(&brief, &fence_id);
+        // Every later round builds on this message, so its label is every request's.
+        let (messages_start, data) = initial_message(&brief, &fence_id).into_parts();
         let mut messages = vec![Message::user(vec![ContentBlock::text(messages_start)])];
         // A customisation starts from the original's files, but only those a draft may
         // contain: its own Cargo files, build scripts or configuration never enter the draft.

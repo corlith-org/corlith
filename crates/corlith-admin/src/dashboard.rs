@@ -3,15 +3,45 @@
 use axum::extract::State;
 use axum::response::Response;
 use corlith_auth::UserQuery;
-use corlith_core::Identifier;
+use corlith_core::{Identifier, Result};
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::editorial::{self, PUBLISHING_ADMINISTER};
+use corlith_kernel::governance::first_run;
 use corlith_kernel::{AppContext, CONTENT, Principal};
 use serde_json::json;
 
 use crate::permissions::{ADMIN_ACCESS, CONFIG_ADMINISTER};
 use crate::view::entity_summaries;
+
+/// How long a new site is told what is left to do.
+const FIRST_DAYS: i64 = 30;
+
+/// What is left to do on a site `corlith setup` made lately, for `principal` if it administers it.
+async fn first_steps(ctx: &AppContext, principal: &Principal) -> Result<Vec<&'static str>> {
+    let mut steps = Vec::new();
+    let Some(user) = principal.user.as_ref().filter(|_| principal.is_admin) else {
+        return Ok(steps);
+    };
+    let lately = ctx.clock.now() - chrono::Duration::days(FIRST_DAYS);
+    if first_run::set_up_at(ctx)
+        .await?
+        .is_none_or(|at| at < lately)
+    {
+        return Ok(steps);
+    }
+    if !ctx.users.two_step_status(user.id).await?.enrolled() {
+        steps.push("two_step");
+    }
+    if !ctx.mail.is_configured() {
+        steps.push("mail");
+    }
+    let one = EntityQuery::new(Identifier::new(CONTENT)?).limit(1);
+    if ctx.entity_access.query(principal, one).await?.total == 0 {
+        steps.push("content");
+    }
+    Ok(steps)
+}
 
 /// Recently updated items shown.
 pub const RECENT: u32 = 10;
@@ -20,7 +50,7 @@ pub async fn index(
     State(ctx): State<AppContext>,
     principal: Principal,
     inertia: Inertia,
-) -> Result<Response, HttpError> {
+) -> std::result::Result<Response, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let content = Identifier::new(CONTENT)?;
     // Counts only what the principal may view, like every other list.
@@ -73,7 +103,8 @@ pub async fn index(
                 // Configuration the running site found unsafe (sixth review W6), and what holds the
                 // collection of unused files.
                 .value("warnings", corlith_kernel::warnings::standing(&ctx).await)
-                .value("time_zone_settings", time_zone_settings),
+                .value("time_zone_settings", time_zone_settings)
+                .value("first_steps", first_steps(&ctx, &principal).await?),
         )
         .await
 }

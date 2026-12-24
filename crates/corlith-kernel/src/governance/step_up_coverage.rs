@@ -9,6 +9,7 @@
 //! loop, a closure or a comment — with its refusal propagated (`?`, `return`, or the body's
 //! value), and no statement before that call may write anything.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use syn::visit::{self, Visit};
@@ -132,6 +133,12 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         Exempt("hands the change to the function of this file that holds its rules"),
     ),
     ("kernel/governance/agents.rs", "refuse_agent", Exempt(CHECK)),
+    ("kernel/governance/agents.rs", "may_read", Exempt(CHECK)),
+    (
+        "kernel/governance/accounts.rs",
+        "addresses_for",
+        Exempt(CHECK),
+    ),
     ("kernel/governance/agents.rs", "manages", Exempt(CHECK)),
     ("kernel/governance/agents.rs", "token_holder", Exempt(CHECK)),
     ("kernel/governance/agents.rs", "admit_call", Exempt(COUNTS)),
@@ -285,6 +292,27 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/backup.rs", "record", Exempt(AUDIT)),
     ("kernel/governance/mod.rs", "record_backup", Exempt(AUDIT)),
     ("kernel/governance/mod.rs", "create_user", Held),
+    (
+        "kernel/governance/mod.rs",
+        "create_user_locked",
+        After(&[
+            "kernel/governance/mod.rs::create_user",
+            "kernel/governance/first_run.rs::create_administrator",
+        ]),
+    ),
+    (
+        "kernel/governance/first_run.rs",
+        "operators_own",
+        Gate("refuses everyone but the operator, whose step-up it asks first"),
+    ),
+    ("kernel/governance/first_run.rs", "begin", Held),
+    // The command's own, as the operator, once `begin` has let it.
+    ("cli/setup/work.rs", "say_language", Exempt(CONTENT)),
+    (
+        "kernel/governance/first_run.rs",
+        "create_administrator",
+        Held,
+    ),
     ("kernel/governance/mod.rs", "update_user", Held),
     (
         "kernel/governance/mod.rs",
@@ -649,6 +677,12 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     ("kernel/keys.rs", "release", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "delete_menu", Exempt(CONTENT)),
+    // The same, of a menu as its caller read it: an import's rollback and `delete_menu`.
+    (
+        "kernel/paths/changes.rs",
+        "delete_menu_over",
+        Exempt(CONTENT),
+    ),
     (
         "kernel/paths/changes.rs",
         "check_new_targets",
@@ -690,6 +724,8 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     // The phases of an import and of its rollback (`import.administer`, the operator only by
     // the handles that call them): records, and the run's own rows; no authority is changed.
     ("kernel/imports.rs", "audited", Exempt(AUDIT)),
+    // The record itself, under the gate's lock its callers hold and have asked for the permission.
+    ("kernel/imports.rs", "audited_under", Exempt(AUDIT)),
     ("kernel/imports.rs", "begin", Exempt(AUDIT)),
     ("kernel/imports.rs", "begin_rollback", Exempt(AUDIT)),
     ("kernel/imports.rs", "end", Exempt(AUDIT)),
@@ -1103,6 +1139,234 @@ impl Collector<'_> {
             }
         }
     }
+}
+
+/// Every actor made from an account alone, by file and function, with why nothing is lost there.
+/// Such an actor names no token and no agent, so a record of what an agent did would name its
+/// owner alone (seventy-second review BM3). Code that follows somebody's write takes what was
+/// recorded with it instead (`author_of`, `Recorded`).
+const FROM_AN_ACCOUNT: &[(&str, &str, &str)] = &[
+    (
+        "kernel/editorial/schedule.rs",
+        "perform",
+        "a schedule's run, at its time: no agent sets one (`set` is reached from a page or a \
+         person's plugin route)",
+    ),
+    (
+        "kernel/editorial/schedule.rs",
+        "finish",
+        "the same run's outcome",
+    ),
+    (
+        "kernel/editorial/schedule.rs",
+        "cancel_on_unpublish",
+        "only for a revision from before revisions named who made them, and so before agents",
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "Actor::unattended",
+        "a constructor, whose own callers are listed here",
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "Actor::principal",
+        "a constructor, whose own callers are listed here",
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "Actor::detached",
+        "a constructor, whose own callers are listed here",
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "Actor::for_request",
+        "gives it the request's origin, which names the token and the agent",
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "request_actor",
+        "outside every request there is no more to name, and the record's source says so",
+    ),
+    (
+        "kernel/governance/two_step.rs",
+        "signing_in",
+        "a person halfway through signing in: a token does not sign in",
+    ),
+    (
+        "kernel/paths/follow_ups.rs",
+        "eviction_actor",
+        "only for a row an older version left waiting, which holds the account and no more",
+    ),
+];
+
+/// Every place in `source` that names a constructor of an actor from an account alone
+/// (`Actor::user`, `unattended`, `detached`, `principal`), called or handed on, by the function
+/// it is in; and every import or alias that would give `Actor` another name, by `alias`.
+fn made_from_an_account(source: &syn::File) -> Vec<String> {
+    struct Finder {
+        place: Vec<String>,
+        found: Vec<String>,
+    }
+    impl Finder {
+        fn within(
+            &mut self,
+            name: String,
+            attrs: &[syn::Attribute],
+            visit: impl FnOnce(&mut Self),
+        ) {
+            if !test_only(attrs) {
+                self.place.push(name);
+                visit(self);
+                self.place.pop();
+            }
+        }
+    }
+    fn last(ty: &syn::Type) -> Option<String> {
+        match ty {
+            syn::Type::Path(path) => path.path.segments.last().map(|s| s.ident.to_string()),
+            _ => None,
+        }
+    }
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            if !test_only(&item.attrs) {
+                visit::visit_item_mod(self, item);
+            }
+        }
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            self.within(item.sig.ident.to_string(), &item.attrs, |finder| {
+                visit::visit_item_fn(finder, item);
+            });
+        }
+        fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+            let owner = last(&item.self_ty).unwrap_or_default();
+            self.within(owner, &item.attrs, |finder| {
+                visit::visit_item_impl(finder, item)
+            });
+        }
+        fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+            self.within(item.sig.ident.to_string(), &item.attrs, |finder| {
+                visit::visit_impl_item_fn(finder, item);
+            });
+        }
+        fn visit_expr_path(&mut self, item: &'ast syn::ExprPath) {
+            let names: Vec<String> = item
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            if let [.., owner, made] = names.as_slice()
+                && (owner == "Actor"
+                    || owner == "Self" && self.place.first().is_some_and(|of| of == "Actor"))
+                && ["user", "unattended", "detached", "principal"].contains(&made.as_str())
+            {
+                // A function inside another belongs to the outer one.
+                let depth = if self
+                    .place
+                    .first()
+                    .is_some_and(|p| p.chars().next().is_some_and(char::is_uppercase))
+                {
+                    2
+                } else {
+                    1
+                };
+                self.found.push(
+                    self.place
+                        .iter()
+                        .take(depth)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("::"),
+                );
+            }
+            visit::visit_expr_path(self, item);
+        }
+        fn visit_use_rename(&mut self, item: &'ast syn::UseRename) {
+            if item.ident == "Actor" {
+                self.found.push("alias".to_owned());
+            }
+        }
+        fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+            if last(&item.ty).as_deref() == Some("Actor") {
+                self.found.push("alias".to_owned());
+            }
+        }
+    }
+    let mut finder = Finder {
+        place: Vec::new(),
+        found: Vec::new(),
+    };
+    finder.visit_file(source);
+    finder.found
+}
+
+/// Seventy-second review BM3: no actor is made from an account alone but where it is listed with
+/// a reason. The check reads names: it does not see one made inside a macro's arguments, nor an
+/// account's id that is recorded as such beside an actor (a summary's own fields).
+#[test]
+fn no_actor_is_made_from_an_account_alone_unless_listed() {
+    let root = workspace();
+    let mut found = BTreeSet::new();
+    let crates = std::fs::read_dir(root.join("crates")).expect("reads the crates directory");
+    for krate in crates.flatten().map(|entry| entry.path()) {
+        let src = krate.join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let krate = krate
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+        for path in files {
+            let source = std::fs::read_to_string(&path).expect("reads a source file");
+            let parsed = syn::parse_file(&source).expect("parses");
+            let inside: Vec<String> = path
+                .strip_prefix(&src)
+                .expect("under src")
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let file = format!(
+                "{}/{}",
+                krate.trim_start_matches("corlith-"),
+                inside.join("/")
+            );
+            found.extend(
+                made_from_an_account(&parsed)
+                    .into_iter()
+                    .map(|function| (file.clone(), function)),
+            );
+        }
+    }
+    let listed: BTreeSet<(String, String)> = FROM_AN_ACCOUNT
+        .iter()
+        .map(|(file, function, _)| ((*file).to_owned(), (*function).to_owned()))
+        .collect();
+    let unlisted: Vec<_> = found.difference(&listed).collect();
+    assert!(
+        unlisted.is_empty(),
+        "an actor made from an account alone names no token and no agent. Record what the write \
+         was recorded with (`author_of`, `Recorded`), or say in FROM_AN_ACCOUNT why nothing is \
+         lost: {unlisted:?}"
+    );
+    let gone: Vec<_> = listed.difference(&found).collect();
+    assert!(gone.is_empty(), "no longer there: {gone:?}");
+    // It finds a call, one handed on, one in a method, and another name for the type; not a test's.
+    let probe = syn::parse_file(
+        "use crate::governance::Actor as Who;\n\
+         fn a(id: Uuid) { let x = async { crate::governance::Actor::unattended(id) }; }\n\
+         fn b(id: Option<Uuid>) { id.map(Actor::user); }\n\
+         impl Thing { fn c(&self) { Actor::detached(self.id, &none()); } }\n\
+         impl Actor { fn d(id: Uuid) -> Self { Self::user(id) } }\n\
+         fn e() { Actor::system(); Other::user(1); }\n\
+         #[cfg(test)] mod tests { fn f(id: Uuid) { Actor::user(id); } }",
+    )
+    .expect("parses");
+    assert_eq!(
+        made_from_an_account(&probe),
+        ["alias", "a", "b", "Thing::c", "Actor::d"]
+    );
 }
 
 /// Every function in the server crates.

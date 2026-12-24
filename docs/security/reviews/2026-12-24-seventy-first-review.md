@@ -231,3 +231,78 @@ All by reading; I ran none of the tests.
 7. `docs/guide/installing.md` lines 60-100: what each check proves.
 8. `crates/corlith-db/src/exec.rs` lines 89-99 and 449-513: the one ordering change of the faster compile.
 9. The result of one full run on `71fb144`, and of one optimised build of the command line.
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means fix written, awaiting independent verification. Each finding was checked against the
+code first; none was wrong. In the last column `targets.rs`, `import.rs`, `tools.rs` and `backup.rs` are
+files of `crates/corlith-cli/tests`; a name without a file is a unit test beside the code.
+
+| Finding | Status | Where | Test |
+|---|---|---|---|
+| BL1 | Fix written. A commit that fails is a state of its own, "not known": the ledger key and the files that were added stay, and the message says to run the restore again with `--replace`. Any failure before the commit was sent is as before | `corlith-backup/src/restore.rs` (`State`, `commit`) | `a_restore_whose_commit_got_no_answer_keeps_what_the_rows_need` (`hostile.rs`). The lost answer is made up by the test: the commit goes through, and its result is replaced |
+| BL2 | Fix written: a restore that finds a `.ledger-key` in use says each time that it must be kept. A `.ledger-key-…` left by a kill inside `make_ledger_key` is still not cleared: that is the plugin side's code, and in the ROADMAP | `corlith-cli/src/backup.rs` (`run_restore`) | `a_server_without_a_ledger_key_holds_what_nothing_vouches_for` (`backup.rs`) |
+| BL3 | Guide corrected | `docs/guide/self-hosting.md` | |
+| BL4 | Built: `cargo build --release -p corlith-cli`, 26 minutes on Windows, with no `recursion_limit`. Not built on Linux | | |
+| Ordering in `exec.rs` | Said in the module's documentation | `corlith-db/src/exec.rs` | |
+| BL5 | Fix written. More than 64 GiB, or so much that less than 1 GiB of the disk stays free, is refused before a byte is written. `--any-size` takes it. The free space is asked of the crate `fs4` (new); where it cannot be read, the ceiling alone holds | `corlith-cli/src/sync.rs` (`has_room`) | `what_a_source_says_it_sends_is_held_against_a_ceiling_and_the_disk`, `a_hostile_site_fills_no_disk_and_steers_no_terminal` (`targets.rs`) |
+| BL6 | Fix written. There is no queue: what the other side says is printed as it comes, a thousand lines of each kind, while a thread of its own sends the copy | `sync.rs` (`pass_on`, `Shown`) | `what_the_other_side_says_is_shown_up_to_a_bound`. A destination that never reads and never stops talking was not played through |
+| BL7 | Fix written. A stop and the start of the restore claim one atomic state. The backup of what was there is written in the work directory and gets its name once it is whole and the restore has the claim; if nobody can be told of it, it goes again | `sync.rs` (`Point`, `receive`) | `a_stop_and_the_replacing_never_both_go_on`, `a_sync_keeps_its_newest_three_backups` (`targets.rs`). A real signal at that moment is not tested |
+| BL8 | Fix written. The printed way back says that the plugins will be held if the site has no `backup.key`; the guide says so too, and that every sync leaves the destination's held | `sync.rs` (`way_back`), `docs/guide/self-hosting.md` | `a_way_back_says_when_the_plugins_will_be_held` |
+| BL9 | Tests written. The stand-in sends escape, C1 and bidirectional characters in all it says. Where there is no `sh`, or no bash for the completion, the tests fail and say what is not tested; `CORLITH_TEST_WITHOUT_SH=1` passes over them. On Windows Git's own are found | `tests/support/stand_in.rs`, `corlith-cli/src/remote.rs` | `a_hostile_site_fills_no_disk_and_steers_no_terminal`, `a_shell_completes_names` (`targets.rs`), `a_shell_reads_back_what_was_quoted` |
+| BL10 | Fix written. A grave command goes to a target the file does not call production with the hidden option `--unless-production=<TARGET>`, and a site that is production by its own settings refuses it (exit status 7). A site of an earlier version does not know the option and refuses the command. `backup create -` and `personal export` still count as no harm: in the ROADMAP | `remote.rs` (`agreed`, `not_at_production`), `corlith-cli/src/lib.rs` | `a_production_target_is_named_before_harm_is_done` and one end to end in `targets.rs` |
+| Backups that `sync` keeps (ROADMAP) | Written. After a sync that ended well the newest three that `sync` made there stay. Which those are is in a list beside them, with size and time: a file that is not in it, or was changed, is never removed. `--keep-backups` keeps all. Files of earlier versions are not in the list and stay | `sync.rs` (`Backups`) | `only_backups_that_sync_made_are_removed`, `a_sync_keeps_its_newest_three_backups` (`targets.rs`) |
+| BL11 | Fix written. Of the runs and rollbacks over one old site one works. It moves the row's `updated_at` every five seconds, only from the value it wrote last; a row whose sign is younger than thirty seconds is refused beside, an older one may be taken over. Asked and written under the gate's lock. A run that lost its place ends. No new column | `corlith-kernel/src/imports.rs` (`Lease`, `refuse_beside`) | `one_run_works_at_a_time`, `a_run_that_lost_its_place_ends`, `a_run_that_ended_early_goes_on` (`import.rs`), `a_sign_of_life_is_one_of_now` |
+| BL12 | Fix written: such a file is counted as used and recorded as not made by the import | `corlith-kernel/src/media.rs` (`bring_in`), `tools/imports/run.rs` (`file`) | `a_persons_own_file_and_a_deleted_one_are_left` (`import.rs`) |
+| BL13 | Fix written: it is left deleted, counted as kept, and said. A rollback forgets the record, so that a later import brings it again | `tools/imports/run.rs`, `plan.rs`, `entry.rs` (`files_gone`) | the same |
+| BL14 | Fix written. The rollback waits for files that nothing uses and only the two minutes still hold, no longer than those, and then ends `rolled_back`. The guide says that it can take so long | `tools/imports/undo.rs`, `corlith-media/src/files.rs` (`just_released`) | `a_rollback_takes_files_redirects_and_menus_along` (`import.rs`), which makes the time pass at once |
+| BL15 | Fix written. Whether the link is as it was and has none below is asked in the closure that changes the menu; a menu is deleted only if it is still the one that was read, for the administration too | `imports.rs` (`without_link`), `paths/changes.rs` (`delete_menu_over`), `tools/site.rs` | `a_link_goes_only_while_it_is_as_the_import_left_it`, `a_menu_goes_only_as_it_was_read` |
+| BL16 | Fix written: every text that is kept counts | `corlith-import/src/survey.rs` | `every_text_that_is_kept_counts` |
+| BL17 | Tests written for all that is named. The invariants of a body are in one file, asserted by the unit tests and the fuzz target. The fuzz target has still not been run | `corlith-import/fuzz/invariants.rs` | `a_rollback_takes_files_redirects_and_menus_along`, `only_what_was_public_is_published`, `one_run_works_at_a_time`, `a_file_is_data` (`import.rs`), `any_text_is_read` |
+| Importers, notes without a number | The guide says that fetched files are public, and that which site a file is from is the file's claim. Dates before the year 1000, which MySQL does not hold, are left out as those ahead are. Term ids with a `/` are in the ROADMAP | `docs/guide/moving-a-site.md`, `tools/imports/run.rs` | `a_date_long_ago_is_one_every_database_holds` (`import.rs`) |
+| `import.status`, `import.messages` | Taken off the agent interface, with the reason in their definitions | `corlith-kernel/src/tools/imports.rs` | `the_same_call_through_each_front_gives_the_same_result_and_record` (`tools.rs`) |
+| New sites | `article` and `page` of a new site have a `formatted_text` body. Sites that have the types keep them. The shared test application keeps plain ones | `corlith-kernel/src/system.rs`, `app.rs` | `a_new_site_takes_bodies_with_their_formatting` (`import.rs`) |
+| BL18 | Fix written: said again where the release is published | `.github/workflows/release.yml` | `a_release_is_a_draft_until_everything_is_there` (`xtask`) |
+| BL19 | Fix written: draft, signatures, images, attestations, then publishing. A draft of a run that failed gives way, a published release never does. RELEASING says that a version is spent once `publish` has begun | the same, `docs/RELEASING.md` | the same. The workflow has never run |
+| BL20 | Guide corrected | `docs/guide/installing.md` | |
+| BL21 | Said in RELEASING: the ruleset of the tags is the control, and a token of the reviewer's account can approve | `docs/RELEASING.md` | |
+| BL22 | The guide runs the image by its digest. RELEASING names what is not pinned. Dependabot watches the fuzz crates of the import, media and text crates. ARCHITECTURE names `Opaque` and `Boxed` | | |
+
+Each guard was taken out once, on SQLite, and its test seen to fail:
+
+| Removed | Fails |
+|---|---|
+| An unanswered commit counts as unknown (BL1) | `a_restore_whose_commit_got_no_answer_keeps_what_the_rows_need` |
+| The line about a key that is in use (BL2) | `a_server_without_a_ledger_key_holds_what_nothing_vouches_for` |
+| The call that asks for room (BL5) | `a_hostile_site_fills_no_disk_and_steers_no_terminal` |
+| Making the other side's lines printable; their number (BL6, BL9) | `what_the_other_side_says_is_shown_up_to_a_bound` (each alone) |
+| The one claim (BL7) | `a_stop_and_the_replacing_never_both_go_on` |
+| The sentence about held plugins (BL8) | `a_way_back_says_when_the_plugins_will_be_held` |
+| The refusal of a site that is production (BL10) | `a_production_site_is_not_replaced_by_mistake_or_by_a_lying_file` |
+| Only names that `sync` gives; only files as they are in the list | `only_backups_that_sync_made_are_removed` (each alone) |
+| The sign of life (BL11) | `a_sign_of_life_is_one_of_now`, `one_run_works_at_a_time` |
+| Moving the sign only from its own value (BL11) | `a_run_that_lost_its_place_ends` |
+| Both refusals of a rollback beside a run (BL11), together | `one_run_works_at_a_time` |
+| Recording who made the file (BL12); what was deleted here (BL13) | `a_persons_own_file_and_a_deleted_one_are_left` (each alone) |
+| Waiting for released files (BL14) | `a_rollback_takes_files_redirects_and_menus_along` |
+| The link as it was; none below it (BL15) | `a_link_goes_only_while_it_is_as_the_import_left_it` (each alone) |
+| The menu as it was read (BL15) | `a_menu_goes_only_as_it_was_read` |
+| Counting two of the texts (BL16) | `every_text_that_is_kept_counts` |
+| The earliest year | `a_date_long_ago_is_one_every_database_holds` |
+| `import.status` kept from agents | `the_same_call_through_each_front_gives_the_same_result_and_record` |
+| Formatted bodies of new sites | `a_new_site_takes_bodies_with_their_formatting` |
+| "Latest" where the release is published (BL18) | `a_release_is_a_draft_until_everything_is_there` |
+
+One was taken out and **no test failed**: `sync` removes the backup it just made when the line that names it
+cannot be printed (BL7). It is in the ROADMAP.
+
+**What was run**, on Windows: on SQLite the unit tests of the backup, import, media, kernel and command
+line crates and of `xtask`; `backup`, `import`, `targets`, `tools`, `cli` and `operations_cli` of the
+command line; `file_uses`, `kernel`, `media`, `seventeenth_review` and `thirty_first_review` of the kernel;
+`cache_surfaces` and `paths` of the admin; `trust_boundary` of the database crate. `import` also on
+PostgreSQL, MySQL and MariaDB, and the hostile archives on PostgreSQL and MySQL. Clippy 1.100.1 for the
+crates that changed. The fuzz target was compiled.
+
+**Not run:** the tests of `cli` that build or qualify plugins (they start containers), all other test
+programs, the browser tests (whose site now has formatted bodies), the fuzz target, the release workflow,
+and anything on Linux.

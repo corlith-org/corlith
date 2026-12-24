@@ -791,12 +791,15 @@ impl MediaService {
             client: ClientKey::from(client),
             visibility: upload.visibility,
         };
-        self.store(ctx, actor, &display, &request, body).await
+        let stored = self.store(ctx, actor, &display, &request, body).await?;
+        Ok(stored.file)
     }
 
     /// Store `body`, a file an import fetched from the old site, as `actor`: the same pipeline,
     /// permission and records as [`upload`](Self::upload), owned by `owner` (who sent no
-    /// request, so no upload slot is taken; the importer fetches one file at a time).
+    /// request, so no upload slot is taken; the importer fetches one file at a time). It may be
+    /// a file `owner` has already ([`corlith_media::Upload::duplicate`]): then it is not the
+    /// import's.
     pub(crate) async fn bring_in(
         &self,
         ctx: &AppContext,
@@ -804,7 +807,7 @@ impl MediaService {
         owner: Option<Uuid>,
         filename: String,
         body: &[u8],
-    ) -> Result<FileRecord> {
+    ) -> Result<corlith_media::Upload> {
         let display = corlith_media::filename::sanitize(&filename);
         let request = UploadRequest {
             filename,
@@ -825,7 +828,7 @@ impl MediaService {
         display: &str,
         request: &UploadRequest,
         body: impl AsyncRead + Send + Unpin,
-    ) -> Result<FileRecord> {
+    ) -> Result<corlith_media::Upload> {
         let intent = json!({
             "filename": display,
             "declared_type": request.declared_type,
@@ -859,7 +862,7 @@ impl MediaService {
         if !stored.duplicate {
             self.queue_renditions(ctx, &stored.file).await;
         }
-        Ok(stored.file)
+        Ok(stored)
     }
 
     /// Queue the configured renditions of a new raster image (each generated once, by the

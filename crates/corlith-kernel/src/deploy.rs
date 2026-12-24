@@ -693,14 +693,13 @@ async fn proceed(
             for name in documents.names() {
                 unnamed.remove(name);
             }
-            let summary = governance::import_config_in(
-                ctx,
-                &importer,
-                documents,
-                false,
-                &ImportScope::Keeping(unnamed.clone()),
-            )
-            .await?;
+            let scope = ImportScope::Keeping(unnamed.clone());
+            // On the heap without its type: an import and a deploy are each a long chain, and one
+            // inside the other is deeper than the compiler follows in a release build.
+            let import: crate::boxed::Boxed<'_, _> = Box::pin(governance::import_config_in(
+                ctx, &importer, documents, false, &scope,
+            ));
+            let summary = import.await?;
             let stored = self::documents(ctx).await?;
             let kept: Vec<String> = unnamed.intersection(&stored).cloned().collect();
             if !kept.is_empty() {

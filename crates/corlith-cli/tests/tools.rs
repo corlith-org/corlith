@@ -51,6 +51,10 @@ const CATALOGUE: &str = "works on a folder of whoever runs a catalogue; no site"
 const CLI_NOT_TOOLS: &[(&str, &str)] = &[
     ("serve", "runs the server; not an operation on the site"),
     (
+        "setup",
+        "makes the site, before there is one to operate on; refused ever after",
+    ),
+    (
         "healthcheck",
         "asks a running server over HTTP; not an operation on the site",
     ),
@@ -1104,7 +1108,8 @@ const READS: [&str; 17] = [
 
 /// The changes of an agent that no token makes, not even one a person approved: they widen what
 /// acts for an account, so they take that account itself or full authority, and a token has
-/// neither (ARCHITECTURE "Agents as principals").
+/// neither (ARCHITECTURE "Agents as principals"). The pauses are not among them: they only take
+/// away, so a person's token makes them without an approval.
 const FOR_NO_TOKEN: [&str; 5] = [
     "agent.create",
     "agent.set_budgets",
@@ -1573,13 +1578,29 @@ async fn the_same_call_through_each_front_gives_the_same_result_and_record(db: D
     for name in READS.into_iter().chain(["config.export"]) {
         let api = site.api(&token, name, &json!({}), "").await;
         assert_eq!(api.status, StatusCode::OK, "{name}: {}", api.text());
-        let agent = site.agent_call(&token, name, json!({}), json!({})).await;
-        assert_eq!(agent["isError"], false, "{name}: {agent}");
+        // What says that no agent has it is not there for one (seventy-first review).
+        let for_agents = described(name)
+            .definition
+            .not_on
+            .iter()
+            .all(|(front, _)| *front != Front::Agent);
         assert_eq!(
-            data_of(&agent).as_ref(),
-            Some(&agent["structuredContent"]),
-            "{name}: the text block carries the same data"
+            for_agents,
+            !["import.status", "import.messages"].contains(&name),
+            "{name}"
         );
+        let agent = if for_agents {
+            let agent = site.agent_call(&token, name, json!({}), json!({})).await;
+            assert_eq!(agent["isError"], false, "{name}: {agent}");
+            assert_eq!(
+                data_of(&agent).as_ref(),
+                Some(&agent["structuredContent"]),
+                "{name}: the text block carries the same data"
+            );
+            agent["structuredContent"].clone()
+        } else {
+            api.json()
+        };
         let words = described(name).definition.cli.command;
         let dir = tempfile::tempdir().expect("tempdir");
         let mut args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
@@ -1591,11 +1612,7 @@ async fn the_same_call_through_each_front_gives_the_same_result_and_record(db: D
         let (ran, out) = site.cli(&operator, &args, "").await;
         ran.unwrap_or_else(|error| panic!("{name}: {error}"));
         let cli: Value = serde_json::from_str(&out).expect("JSON output");
-        assert_eq!(
-            api.json(),
-            agent["structuredContent"],
-            "{name}: the agent's result"
-        );
+        assert_eq!(api.json(), agent, "{name}: the agent's result");
         if name == "config.export" {
             // The command line writes the documents to files and prints how many: the same
             // documents an administrator's unscoped token reads (secrets revealed to the

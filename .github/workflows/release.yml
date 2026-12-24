@@ -242,6 +242,32 @@ jobs:
           expected+=("corlith-$version-windows-x86_64.zip" "corlith-$version-windows-x86_64.cdx.json")
           diff <(printf '%s\n' "${expected[@]}" | sort) <(ls | sort)
           sha256sum "${expected[@]}" > SHA256SUMS
+      - name: Version of this release
+        id: version
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      # Before anything is signed or pushed, which cannot be taken back: a draft that cannot be made
+      # leaves nothing behind. One of a run before this that failed gives way; a published release
+      # never does.
+      - name: A draft of the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LATEST: ${{ needs.check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"; then
+            if [ "$draft" != true ]; then
+              echo "::error::$GITHUB_REF_NAME is published already."
+              exit 1
+            fi
+            gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          kind=("--latest=$LATEST")
+          case "$VERSION" in *-*) kind=(--prerelease --latest=false) ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Corlith $VERSION" --notes-file notes/notes.md "${kind[@]}" release/*
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.7
@@ -251,10 +277,6 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: release/SHA256SUMS
-      - name: Version of this release
-        id: version
-        shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Bill of materials, Linux x86-64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -313,7 +335,8 @@ jobs:
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
-      # A draft first: a release that may not be changed once published then has all its files.
+      # Last: a release that may not be changed once published then has all its files. GitHub picks
+      # the latest one again as it publishes, so it is told again which that is.
       - name: Publish the release
         shell: bash
         env:
@@ -324,6 +347,5 @@ jobs:
           set -euo pipefail
           kind=("--latest=$LATEST")
           case "$VERSION" in *-*) kind=(--prerelease --latest=false) ;; esac
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Corlith $VERSION" --notes-file notes/notes.md "${kind[@]}" release/*
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" release/SHA256SUMS.sigstore.json
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false "${kind[@]}"

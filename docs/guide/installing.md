@@ -96,7 +96,7 @@ Each archive holds the list of the licences of the software inside it
 their versions, for security scanners (a CycloneDX software bill of materials). It is signed too:
 
 ```sh
-gh attestation verify YOUR-FILE --repo corlith-org/corlith --predicate-type https://cyclonedx.org/bom
+gh attestation verify YOUR-FILE --repo corlith-org/corlith --signer-workflow corlith-org/corlith/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z --predicate-type https://cyclonedx.org/bom
 ```
 
 ## Install
@@ -140,59 +140,42 @@ Rename-Item "$HOME\corlith\corlith-X.Y.Z-windows-x86_64" program
 Windows may still warn about an unknown publisher: the program carries no Windows code
 signature yet.
 
-### Settings
-
-In the `site` folder, make a text file named `corlith.toml` with these two lines. They tell the
-program where the files of the administration are:
-
-```toml
-[assets]
-build_dir = "../program/public/build"
-```
-
-That is enough to try Corlith on your own computer: it keeps its data in `site/storage`, in an
-SQLite database, so there is no database to set up. For a site that others visit, add at least
-this, with your own address, and read
-[Start-up checks in production](self-hosting.md#start-up-checks-in-production):
-
-```toml
-[app]
-environment = "production"
-base_url = "https://cms.example.com"
-
-[http]
-# Is there a web server or load balancer in front of Corlith that handles https?
-# If so, set true and list its address in trusted_proxies.
-behind_proxy = true
-trusted_proxies = ["127.0.0.1"]
-```
-
-A table such as `[assets]` or `[app]` appears once in the file.
-
 ### First start
 
-Always run `corlith` from the `site` folder. Make the administrator account, then start the
-server. After the first command, type a password of at least 12 characters and press Enter (it
-shows as you type). Put your own e-mail address and time zone.
+Always run `corlith` from the `site` folder. `corlith setup` makes the site in your browser.
 
 Linux and macOS:
 
 ```sh
 cd ~/corlith/site
-../program/corlith user create admin you@example.com --role administrator --password-stdin --time-zone Europe/Berlin
-../program/corlith serve
+../program/corlith setup
 ```
 
 Windows:
 
 ```powershell
 cd $HOME\corlith\site
-..\program\corlith.exe user create admin you@example.com --role administrator --password-stdin --time-zone Europe/Berlin
-..\program\corlith.exe serve
+..\program\corlith.exe setup
 ```
 
-Open <http://localhost:8080> and sign in as `admin`. Ctrl-C stops the server. In a second window,
-`../program/corlith doctor` says whether anything is wrong.
+1. Open <http://localhost:8080/setup> and give the **setup code** that the command prints.
+2. Answer the steps: language, database, name and address, mail, a starting point, and your own
+   account. The suggestions are right for a try on your own computer: the data is kept in an SQLite
+   file in `site/storage`, so there is no database to set up.
+3. At the end you are signed in, and the same command goes on as the site's server. Ctrl-C stops it.
+
+From then on start the site with `../program/corlith serve` (Windows: `..\program\corlith.exe serve`).
+In a second window, `../program/corlith doctor` says whether anything is wrong.
+
+On a server you reach over the network, open an SSH tunnel first and give the site's real address in
+the step "Site". That, setup from a script, and what to do when it stops half way are in
+[Set up a new site](self-hosting.md#set-up-a-new-site).
+
+### Settings
+
+Setup writes them to `corlith.toml` in the `site` folder. It holds secrets: keep it to yourself, and
+restart the server after you change it. For a site that others visit read
+[Start-up checks in production](self-hosting.md#start-up-checks-in-production).
 
 ### Keep it running (Linux)
 
@@ -226,9 +209,18 @@ a permanent site there.
 The image holds the program and everything it needs; your data lives in a volume.
 
 ```sh
-docker run -d --name corlith --restart unless-stopped -p 8080:8080 -v corlith-data:/app/storage -e CORLITH_APP__BASE_URL=https://cms.example.com -e CORLITH_HTTP__BEHIND_PROXY=false ghcr.io/corlith-org/corlith:X.Y.Z
-docker exec -it corlith corlith user create admin you@example.com --role administrator --password-stdin --time-zone Europe/Berlin
+docker run --rm -it -p 127.0.0.1:8080:8080 -v corlith-data:/app/storage ghcr.io/corlith-org/corlith:X.Y.Z setup
 ```
+
+Open <http://localhost:8080/setup> and go through the steps as above. Then stop it with Ctrl-C and let
+the site run:
+
+```sh
+docker run -d --name corlith --restart unless-stopped -p 8080:8080 -v corlith-data:/app/storage ghcr.io/corlith-org/corlith:X.Y.Z
+```
+
+The settings are in the volume too, in `corlith.toml`. See
+[In a container](self-hosting.md#in-a-container).
 
 Name a version, not `latest`, so that you choose when to upgrade. To check the image before you
 run it:
@@ -236,6 +228,10 @@ run it:
 ```sh
 cosign verify ghcr.io/corlith-org/corlith:X.Y.Z --certificate-identity https://github.com/corlith-org/corlith/.github/workflows/release.yml@refs/tags/vX.Y.Z --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+It prints the digest of what it checked (`docker-manifest-digest`, `sha256:…`). Run exactly that:
+put `ghcr.io/corlith-org/corlith@sha256:…` in the place of `ghcr.io/corlith-org/corlith:X.Y.Z` above. A
+version's name is looked up again at each pull, a digest names one image for good.
 
 ## Upgrade
 

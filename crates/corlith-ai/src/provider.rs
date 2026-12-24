@@ -4,11 +4,11 @@
 //! hosted provider or a local model can be added without touching the assistant.
 
 use async_trait::async_trait;
-use corlith_core::settings::DataClass;
 use corlith_core::{Error, Result};
 use serde_json::Value;
 
 use crate::gateway::CheckedRequest;
+use crate::site_data::SiteData;
 
 /// Who authored a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,9 +96,9 @@ pub struct CompletionRequest {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,
     pub max_tokens: u32,
-    /// Every class of site data in it (empty: none, which its maker states by writing so). What
-    /// the data policy judges it by ([`crate::gateway`]).
-    pub data: Vec<DataClass>,
+    /// What it holds of the site: what the data policy judges it by ([`crate::gateway`]).
+    /// Unstated ([`SiteData::default`]), it is refused.
+    pub data: SiteData,
 }
 
 /// Why the model stopped generating.
@@ -327,7 +327,7 @@ mod tests {
             messages: vec![],
             tools: vec![],
             max_tokens: 1,
-            data: vec![],
+            data: SiteData::nothing(),
         });
         let reply = provider
             .complete_streaming(request.clone(), &mut |event| events.push(event))

@@ -25,6 +25,16 @@ pub(super) struct Known {
     /// With the content type.
     pub entries: BTreeMap<String, (String, Uuid)>,
     pub files: BTreeMap<String, Uuid>,
+    /// Those an import brought and somebody deleted here since: they do not come again.
+    pub files_gone: BTreeSet<String>,
+}
+
+impl Known {
+    /// Whether file `id` of the old library is not here, and was never.
+    pub(super) fn may_come(&self, id: &str) -> bool {
+        let key = foreign_key(id);
+        !self.files.contains_key(&key) && !self.files_gone.contains(&key)
+    }
 }
 
 /// The old site as a body is read against it.
@@ -41,7 +51,7 @@ impl Old<'_> {
     fn found(&self, file: &corlith_import::File) -> Option<FoundFile> {
         let id = self.known.files.get(&foreign_key(&file.id)).copied();
         let id = id.or_else(|| {
-            let hosts = self.coming?;
+            let hosts = self.coming.filter(|_| self.known.may_come(&file.id))?;
             let host = crate::imports::web_host(&file.address)?;
             hosts.contains(&host).then(|| {
                 self.stood_in.set(true);

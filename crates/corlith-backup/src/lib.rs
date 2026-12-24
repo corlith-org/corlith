@@ -90,6 +90,22 @@ impl Site<'_> {
     }
 }
 
+/// Whether the database of `db` is in use as a site: it has accounts, content, files, or a record
+/// of something somebody did there.
+pub async fn in_use(db: &Db) -> Result<bool> {
+    for table in tables::TELL_OF_USE {
+        if db.table_exists(table).await? && tables::has_rows(db, table).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether anybody has an account on the site in the database of `db`.
+pub async fn has_account(db: &Db) -> Result<bool> {
+    Ok(db.table_exists("users").await? && tables::has_rows(db, "users").await?)
+}
+
 /// What is wrong with an archive.
 fn damaged(why: impl Into<String>) -> Error {
     Error::invalid("backup", why.into())

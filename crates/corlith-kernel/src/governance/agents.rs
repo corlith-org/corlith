@@ -14,8 +14,8 @@
 //!   [`AGENTS_ADMINISTER`] and being the agent's owner, or full authority: a token for somebody
 //!   else's agent is the power to act as them. It needs the step-up.
 //! * **Taking away.** Whoever holds [`AGENTS_ADMINISTER`] may pause any agent, all of them, and
-//!   delete one. A pause somebody else made is ended by them or with full authority, never by the
-//!   agent's owner alone.
+//!   delete one. A pause somebody else than the owner made is ended with full authority alone:
+//!   not by the owner, nor by whoever made it without that authority.
 //! * **Deleting** ends an agent and its tokens; its row stays and its name stays taken, so what
 //!   the audit log and the revisions say of it goes on naming it and nothing else. An account's
 //!   deletion ends its agents ([`owner_deleted`]).
@@ -405,6 +405,19 @@ pub(super) fn refuse_agent(actor: &Actor) -> Result<()> {
         Err(Error::access_denied(said(msg!("kernel-agents-not-by-one"))))
     } else {
         Ok(())
+    }
+}
+
+/// Refuse `actor` what the tools read about agents, when it is an agent itself and what is read is
+/// not `of` itself: who else works here, with which owners, budgets, tokens and rules, is for
+/// people (seventy-second review BM6). One answer for every other agent and for a name nobody
+/// has.
+pub(crate) fn may_read(actor: &Actor, of: Option<Uuid>) -> Result<()> {
+    match actor.origin.agent {
+        Some(own) if of != Some(own) => Err(Error::access_denied(said(msg!(
+            "kernel-agents-only-itself"
+        )))),
+        _ => Ok(()),
     }
 }
 
@@ -1015,15 +1028,33 @@ pub(crate) async fn admit_call(ctx: &AppContext, actor: &Actor, agent: &Standing
         .map(drop)
 }
 
-/// A request of `actor`'s is about to change something: count it, when `actor` names an agent.
-pub(crate) async fn count_change(ctx: &AppContext, actor: &Actor) -> Result<()> {
-    match actor.origin.agent {
-        None => Ok(()),
-        Some(id) => Purse::of(ctx)
-            .spend(actor, id, Budget::Changes, 1)
-            .await
-            .map(drop),
+/// A change an agent was counted for: the agent, and the window it was counted in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CountedChange {
+    agent: Uuid,
+    window: i64,
+}
+
+impl CountedChange {
+    /// Give the change back: the request turned out to change nothing (a repeat, answered from
+    /// the first). Nothing is given back once another window began.
+    pub(crate) async fn give_back(self, ctx: &AppContext) {
+        let given = give_back(&ctx.db, self.agent, Budget::Changes, 1, self.window).await;
+        if let Err(error) = given {
+            tracing::warn!(%error, agent = %self.agent, "could not give back a change");
+        }
     }
+}
+
+/// A request of `actor`'s is about to change something: count it, when `actor` names an agent.
+pub(crate) async fn count_change(ctx: &AppContext, actor: &Actor) -> Result<Option<CountedChange>> {
+    let Some(agent) = actor.origin.agent else {
+        return Ok(None);
+    };
+    let window = Purse::of(ctx)
+        .spend(actor, agent, Budget::Changes, 1)
+        .await?;
+    Ok(Some(CountedChange { agent, window }))
 }
 
 /// What taking from a budget needs.
@@ -1422,7 +1453,7 @@ mod tests {
         let mut passed = 0;
         while let Some(done) = tasks.join_next().await {
             match done.expect("joined") {
-                Ok(()) => passed += 1,
+                Ok(_) => passed += 1,
                 Err(Error::RateLimited { retry_after, .. }) => assert!(retry_after >= 1),
                 Err(error) => panic!("{error}"),
             }

@@ -225,7 +225,7 @@ fn is_safe(method: &Method) -> bool {
 }
 
 /// Constant-time comparison (the length is not secret).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

@@ -361,6 +361,43 @@ async fn a_restore_that_fails_half_way_leaves_nothing(db: Db) {
     assert!(error.contains("no ledger key") && error.contains("Nothing was changed"));
 }
 
+/// Seventy-first review BL1: the commit was sent, and its answer is lost. The rows are there, so
+/// what they need stays: the files, and the key that holds the ledger among them.
+#[corlith_db::test]
+async fn a_restore_whose_commit_got_no_answer_keeps_what_the_rows_need(db: Db) {
+    let fixture = Fixture::new();
+    let mut forged = empty(&fixture, &db).await;
+    let config = fixture.shape("config");
+    forged
+        .rows("config")
+        .push(row(&config, &[("name", text("after"))]));
+    forged
+        .files
+        .push(("local/files/aa/one".to_owned(), b"one".to_vec()));
+    forged
+        .plugins
+        .push(("events/1.0.0/plugin.toml".to_owned(), b"x".to_vec()));
+    let lost = crate::restore::ANSWER_LOST
+        .scope((), put_back(&fixture, &db, &forged))
+        .await;
+    let error = lost.expect_err("no answer").to_string();
+    assert!(error.contains("is not known"), "{error}");
+    assert!(tables::has_rows(&db, "config").await.expect("reads"));
+    let key = fixture.settings.plugins.dir.join(".ledger-key");
+    assert!(key.exists(), "{:?}", fixture.left());
+    assert_eq!(fixture.left().len(), 2, "{:?}", fixture.left());
+
+    // As it says: again, over what may be there.
+    let mut archive = Archive::open(&fixture.path("forged"), None, false).expect("opens");
+    let options = Options {
+        replace: true,
+        ..Options::default()
+    };
+    let done = restore(&fixture.site(&db), &mut archive, &options).await;
+    assert_eq!(done.expect("restores").ledger, crate::Ledger::Settled);
+    assert_eq!(fixture.left().len(), 3, "{:?}", fixture.left());
+}
+
 /// The manifest is held against what is there, also when every digest is right.
 #[corlith_db::test]
 async fn a_manifest_that_says_something_else_is_found(db: Db) {

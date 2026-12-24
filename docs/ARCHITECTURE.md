@@ -23,7 +23,7 @@ Dependencies point downward only.
 
 | Crate | Responsibility |
 |---|---|
-| `corlith-core` | `Error`/`Result`, `Settings`, `Identifier`, `ValidationErrors`, `HookBus`, `PermissionRegistry`, brand constants. No I/O. |
+| `corlith-core` | `Error`/`Result`, `Settings`, `Identifier`, `ValidationErrors`, `HookBus`, `PermissionRegistry`, brand constants; `Opaque` (a shared value) and `boxed::Boxed` (work on the heap), whose types do not say what is in them, so that the compiler does not look through all of the application for each function that holds or awaits it. No I/O. |
 | `corlith-db` | `Db`/`Tx` over Postgres, MySQL/MariaDB and SQLite, `sqlx` → `Error` mapping (`.storage()`), the schema DSL and migrator, per-provider `Migration`s. |
 | `corlith-entity` | Entity types, subtypes, field types and definitions, validation, revisions, storage, queries, key/value config store. |
 | `corlith-auth` | Users, roles, role↔permission grants, password hashing, `Principal`, access checks. |
@@ -1609,6 +1609,11 @@ SQLite or several instances against one server behave the same.
 ## Text formats (`corlith-text`)
 
 *Wired (kernel `text` module, admin, frontend); awaiting independent verification.*
+
+- **New sites.** The `article` and `page` a new site begins with have a `formatted_text` body. Sites
+  made before 2026-12-24 have a `long_text` one and keep it: `SystemModule` creates the types only where
+  they are missing. `AppBuilder::testing` still makes plain ones, because most tests write strings into
+  them; `AppBuilder::new_site_types` gives a test the types of a new site.
 
 - **Formats.** A `TextFormat` is configuration: key, label, version, an ordered
   list of filters (`escape_text`, `line_breaks`, `auto_link`, `markdown`, `heading_ids`, or
@@ -3817,7 +3822,9 @@ constructor. `Origin` carries the agent beside the token (`Origin::of_agent`, ma
 token was found), so every rule about tokens applies unchanged: no step-up, no "self", no person
 present, nothing destructive, nothing that changes authority. On top of that the gate refuses an
 actor that names an agent whatever its origin says of a step-up, wherever a credential or an agent
-is made or changed (`agents::refuse_agent`).
+is made or changed (`agents::refuse_agent`). About agents, tokens and the data policy it reads
+only what is its own (`agents::may_read`, asked by the read handles of the tools), whatever its
+scope names; every other name, taken or not, is refused alike.
 
 **Attribution.** One actor, two names, everywhere:
 
@@ -3825,7 +3832,17 @@ is made or changed (`agents::refuse_agent`).
 |---|---|
 | Audit log | `actor_kind` `agent`, `actor_id` the agent's id, `actor_name` `NAME (agent of OWNER)`, and the token as before. The hash covers those columns already |
 | Record of a content save | kind `agent`, the new column `actor_agent`, the token, front and tool; `author_id` stays the owner. The agent is hashed under a new form (`corlith.content-revision.3`) used only when there is one, so revisions stored before verify as they did, and an agent added to or taken from a row breaks its hash |
+| What follows from a save later: an address pushed out of an item's history, a schedule called off | as the save itself. The write keeps the whole recorded actor for the job that writes the record (`paths::cause`), or the record is made from the revision's attribution |
 | Revision history, `content.revisions`, `/api/v1/me` | the agent's name with its owner's (never the owner's address: `/me` answers `null`) |
+
+An actor built from an account's id alone would drop the agent, so a source check
+(`no_actor_is_made_from_an_account_alone_unless_listed`) lists every place that makes one, with why
+nothing is lost there. An agent's save does not take its owner's publish schedule along: the
+schedule stays at what the owner saw.
+
+**Addresses.** Who may see an account's e-mail address is one function for the web API and the
+tools (`governance::accounts::addresses_for`): everyone's with `user.administer`, else a person
+their own and an agent none. A search of accounts looks into addresses, so it needs the former.
 
 An agent is never removed from the table: deleting it ends it (`deleted_at`), revokes its tokens
 and keeps its name taken, so a record always resolves to the one agent it meant.
@@ -3837,7 +3854,8 @@ refused — so any number of servers share a budget without a lock and none over
 fixed (the UTC minute and day, by the database's clock), which allows up to twice the rate across
 a boundary of a minute; in exchange it is one statement and one row. A call is counted where the
 API admits a request; a change where an operation that writes, or a tool that is not a read, is
-about to run (a dry run is not one), whether or not it then succeeds. A refusal is `429` with
+about to run (a dry run is not one), whether or not it then succeeds; a repeat answered from the
+first request with the same `Idempotency-Key` gives its change back. A refusal is `429` with
 `Retry-After` set to the end of the window. The first refusal of a day is recorded in the audit log
 (`agent.budget.exhausted`), once per agent and budget: a conditional update of the day it was last
 told, in the record's own transaction. The buckets per process stay in front, unchanged.
@@ -3845,8 +3863,11 @@ told, in the record's own transaction. The buckets per process stay in front, un
 **Pausing.** One agent (`agents.state`), or all of them (one key/value entry, `agents_paused`).
 Both are read from the database, uncached, for every request an agent makes, so a pause holds from
 the next request on every server; a request already running ends. An entry that cannot be read is a
-pause. Answer: `403` naming the pause. Pausing only reduces, so it asks for no step-up; resuming
-does.
+pause. Answer: `403` naming the pause. Pausing only reduces, so it asks for no step-up and is open
+to whoever holds the permission, a person's API token whose scope names it included: something that
+watches a site can stop its agents. No agent pauses anything, itself included. Resuming takes the
+step-up, so no token does it. What a save already queued (following addresses, the search index)
+is the system's work and goes on after a pause.
 
 **Who may.** The permission `agents.administer` (restricted) opens the page and the tools. Making an
 agent, its tokens or its budgets, and resuming it, needs it **and** being the owner, or full
@@ -3856,15 +3877,22 @@ all needs full authority. A pause somebody else made is not the owner's to end, 
 paused first. Every one of these functions is the gate's, with its audit record in the
 same transaction.
 
-**The data policy.** Every request to a model passes `corlith_ai::gateway::ModelGateway`, and the
-compiler sees to it: a `ModelProvider` takes a `CheckedRequest`, which nothing but the gateway can
-make. A request states the classes of site data in it (`CompletionRequest::data`, a required
-field): published content, unpublished content, personal data, configuration, package source. The
-gateway compares them with what the settings allow the provider's kind to receive:
+**The data policy.** Every request **the site itself** makes to a model passes
+`corlith_ai::gateway::ModelGateway`, and the compiler sees to it: a `ModelProvider` takes a
+`CheckedRequest`, which nothing but the gateway can make. What a **plugin** sends out through an
+outside connection of its own (`ctx.outbound.fetch`) does not pass it, also when a model answers
+there: that is held by the plugin's capabilities and the consent to them, and `[ai.data]` says
+nothing about it. A request states the classes of site data in it (`CompletionRequest::data`):
+published content, unpublished content, personal data, configuration, package source. The statement
+comes with the data (`corlith_ai::SiteData`): each source of data has a constructor that puts it
+into words and labels it, a request that holds nothing of the site says so, and one that states
+nothing is refused. The gateway compares the classes with what the settings allow the provider's
+kind to receive:
 
 | Class | To an outside provider | To a self-hosted one |
 |---|---|---|
-| `published_content`, `configuration`, `package_source` | allowed | allowed |
+| `published_content`, `package_source` | allowed | allowed |
+| `configuration` | **denied** | allowed |
 | `unpublished_content`, `personal_data` | **denied** | **denied** |
 
 Those are the defaults of `[ai.data] outside` and `self_hosted`, two lists of classes that replace
@@ -3872,13 +3900,18 @@ the default when given. A provider is outside unless `ai.self_hosted = true` say
 address on this machine proves nothing, since what listens there may pass everything on. The policy
 is in the settings file and not in the site's configuration, so nobody who administers the site
 through the browser — nor an agent — can widen it. A refusal names the setting, the class and the
-provider, and nothing is sent. What the policy cannot do is recognise data: a caller that labels a
-request falsely, or a person who types a secret into the assistant's instructions, is not caught.
+provider, and nothing is sent. The providers' HTTP client follows no redirect, which would carry
+the prompt and the key to a host the policy never judged: a redirect is a provider error, and
+`ai.base_url` has to name the address itself. What the policy cannot do is recognise data: a caller
+that labels a request falsely, or a person who types a secret into the assistant's instructions, is
+not caught.
 
 **Model tokens.** The same gateway takes them from the acting agent's `tokens` budget, through a
 `TokenMeter` the kernel supplies. It reserves the most the call can cost (the request's bytes and
 its `max_tokens`) before sending, and gives back the difference once the provider reported its
-usage; a call that failed, was cancelled or reported nothing keeps its reservation. The agent is
+usage; a call that failed, was cancelled or reported nothing keeps its reservation. It believes what
+the provider reports, and a provider that repeats a refused turn on another model within one call
+can cost more than was reserved. The agent is
 the one in the request's scope (`governance::request_actor`'s); with no scope the meter refuses,
 so work spawned from a request must carry it (`governance::agents::carried`). The operator's own commands
 have no meter. No operation lets an agent reach a model today; the budget is in place before one
@@ -3914,7 +3947,10 @@ step (`imports::Records`, the way of a stable key): a run killed at any moment l
 without its record, and of two runs that make the same thing at once one fails. A file, a redirect
 and a menu link are written first and recorded after; each is recognised by what it is when a
 run goes on (a link by an id derived from the site and the link, an address by where it leads; a
-file fetched twice is collected as unused). A record holds the **digest** of what was written, so a
+file fetched twice is collected as unused). A file that its owner had already is recorded as used, not as
+made; one that was fetched and not recorded, because the run was killed in between, counts as such too.
+A record whose file, item, menu or link is gone means that somebody deleted it here, and it does not come
+again. A record holds the **digest** of what was written, so a
 file that says the same writes nothing, and the **revision** the import wrote last, so an item with
 a later one is known to be someone's own by now: neither updated nor rolled back.
 
@@ -3923,12 +3959,22 @@ the run uses and so is the dry run; and the run. The file must read whole and ev
 mapping must exist before anything is written, and each pass ends by comparing the file's digest.
 Entries whose parent comes later in the file wait for another pass (at most sixteen). What the site
 refuses is a message, and the run goes on; a failure of the site ends it as `stopped`. An unfinished
-run over the same file (by digest) goes on under its own id. `import.run` and `import.rollback` are
+run over the same file (by digest) goes on under its own id.
+
+*One at a time.* Of the runs and rollbacks over one old site, one works (`imports::Lease`). It begins under
+the gate's lock and moves `updated_at` of its row every five seconds, each time only from the value it
+wrote last. A row that says `running` or `rolling_back` is refused beside while that sign is younger than
+thirty seconds; an older one is of a run that was killed, and its place may be taken. A run that slept
+through that time finds its row changed and ends before it writes another thing. The sign compares the
+clocks of the machines: two whose clocks are half a minute apart must not import at once.
+ `import.run` and `import.rollback` are
 each recorded when they start and when they end.
 
 *What a rollback deletes*: what the run made, in the order links, redirects, entries, terms, files,
 menus, each held to the version the import wrote and to nothing else referring to it
-(`Writes::import_undo`). What is kept keeps its record, so a later import does not make it again.
+(`Writes::import_undo`). A link and a menu are asked again within the change that removes them. A file
+is kept for `corlith_media::RECENT_CLAIM` after what showed it went, so the rollback waits that long for
+those nothing else uses. What is kept keeps its record, so a later import does not make it again.
 
 *Bodies.* Parts are used when they lose nothing markup would keep, markup otherwise, and what
 neither has (a short code, an unknown block) stays as text and is reported. Neither is trusted:
@@ -3944,7 +3990,7 @@ parts pass `corlith_composition::check`, markup the format's sanitiser, and both
 | Control and direction characters shown in a terminal or the admin | `plain_line` on everything shown, and again as a message is stored |
 | Making the server ask an address of the file's choosing | Nothing is asked without `--fetch-media`; then only hosts named with `--media-host` (whole host and port), through the guarded client packages use (`plugin_outside::ask_web`: public addresses only, the checked address is the one connected to, no redirects, the upload limit), and the bytes pass the upload pipeline |
 | Taking over an account or an address | No account is made, an author is an account only by the operator's mapping; an address in use is never moved, and a redirect leads only to an item the run brought |
-| A web or agent caller naming a file on the server | `run` and `rollback` are on the command line only and refuse everyone but its operator; `status` and `messages` need the restricted `import.administer`, as they name unpublished items |
+| A web or agent caller naming a file on the server | `run` and `rollback` are on the command line only and refuse everyone but its operator; `status` and `messages` name unpublished items: they need the restricted `import.administer`, and no agent has them |
 
 ## Testing
 
@@ -4110,15 +4156,106 @@ container image, each published with checksums and signatures. A self-hosted sit
 complete on its own — the package registry, update checks and agent-driven improvements
 are opt-in services, and nothing contacts the project's infrastructure by default.
 
-A first-run installer in the browser collects the database connection, site name and
-administrator account. Upgrading replaces the binary and applies pending migrations after
-taking a backup. *(Installer, release artefacts and upgrade tooling are planned; today
-setup is by command line and container, and the backup is the operator's `corlith backup
-create`.)*
+A new site is set up in the browser or from a script by `corlith setup` (below). Upgrading replaces
+the binary and applies pending migrations after taking a backup. *(Release artefacts and upgrade
+tooling are planned; today the backup is the operator's `corlith backup create`.)*
 
 The simplest install is one container whose database is a SQLite file in its data volume
 (the default `database.url`, `sqlite://storage/corlith.db`); Postgres, MySQL and MariaDB are
 selected by setting `database.url` (see "Databases").
+
+### Setting up a new site (`corlith setup`, `corlith_cli::setup`)
+
+*(Written, awaiting independent verification.)* For a moment a site belongs to nobody: whoever is
+first at its port could make themselves its administrator. So there is no such moment on a running
+site.
+
+**A command of its own.** `corlith serve` never offers setup, whatever it finds: no settings, an empty
+database, one that does not answer. Setup is open only while somebody runs `corlith setup` on the
+server, so no state a site can fall into (a restart, a lost settings file, an unreachable database)
+opens it, and an attacker who can bring about such a state gains nothing. The command looks before it
+listens, and refuses when
+
+- the record of a finished setup is there (`.set-up` in the plugin directory; a server that finds an
+  account on its site writes it too, so sites made on the command line have it);
+- the database the settings name, or the default SQLite file, has an account, or content, files or an
+  audit trail (`corlith_backup::in_use`, the question a restore asks). Where nobody has an account
+  it says so, and how to make one;
+- the database the settings name has tables of something else (in the default file the step
+  "Database" refuses them);
+- the database the settings name does not answer: nobody can say then whether it is a site's;
+- a settings file is there that this setup did not write.
+
+**Who may use it.** Whoever proves that they run the server, by a code of 80 random bits that is
+written to the log and to `.setup-code` in the plugin directory (mode 0600 where the system has
+modes). Until it is given, the port answers with one small page that asks for it (plain HTML, no
+script) and, at every other address, `503` and "This site is not set up yet.": no version, no assets,
+no settings, no hint of the database. Giving the code uses it up. It makes the browser the one that
+sets the site up (a random cookie, `HttpOnly`, `SameSite=Strict`). From then on there is no code,
+in the log or on the disk, until another browser is to take over: when the first asks for that
+(`POST /setup/take-over`), or when somebody opens the page and the first has been silent for 15
+minutes. Such a code works for 15 minutes; one nobody asked for goes as soon as the first browser is
+back. A setup that nobody enters, or whose browser does nothing, ends by itself after four hours
+(`--end-after`); requests of others do not keep it open.
+
+| Threat | What stops it |
+|---|---|
+| A stranger reaches the port first | The code. Five wrong ones from one address (an IPv6 /64) close it to that address for 15 minutes, twenty from all of them replace the code, once in 15 minutes at most. The comparison takes the same time whatever is sent. Of wrong codes the log gets five lines in 15 minutes and then their number |
+| A stranger behind the same proxy uses up the attempts | They can keep everybody who comes through that proxy out for as long as they go on. Not whoever is on the server: the right code counts from a loopback connection without a forwarding header (an SSH tunnel), whoever else is shut out. `http.trusted_proxies` tells the visitors apart. In a container the published port is not a loopback connection: there only the proxy setting or another way in helps |
+| Somebody reads the log or the plugin directory later | There is a code in them only until it is used, and for 15 minutes while another browser may take over. Until the first browser is in, whoever can read them can be first |
+| Another service under the same host name | It gets the holder's cookie, since cookies know no ports. Setup under a name of its own, or an SSH tunnel to a machine without others, avoids that |
+| A page in the operator's browser posts to the setup (CSRF) | Every request that changes something needs an `Origin` that is the address in numbers (or `localhost`) it was sent to, or, under a name, one of the origins the setup has there: that of `app.base_url`, `https://` for a `--host`, and both at the port it listens on. Past the code the session's CSRF token as well, as on every page. An unknown origin is named in the log, five at most, with the option that allows it |
+| A name that is made to point at the server (DNS rebinding) | The `Host` must be an address, `localhost`, the host of `app.base_url` or one given with `--host`. A page under another name gets the 503 and nothing else |
+| The page is framed, or its answers are kept by a cache | The security headers of every page (`frame-ancestors 'none'`), `no-store` |
+| Requests that never end, or fill the memory | A body of at most 64 KiB (the code: 1 KiB), paced as everywhere; no session before the code; the counts of attempts are bounded |
+| A second setup in the same database | The gate: `governance::first_run` lets one run claim the site, and creates the first administrator only for that run and only while there is no account, under the site-wide lock |
+| Setup opened again later | The refusals above; and when setup ends its router is dropped, not switched off |
+| Secrets in the log or in the page | The code is the only one ever logged. Driver errors are put into plain words and logged without the password; the pages say only *that* a password was given; the administrator's password comes with the last step and is never kept |
+
+What a stranger can do: see that a Corlith site is being set up there and whether somebody is at it,
+and guess at 80 bits a few times. What the browser with the code can make the server do, by design:
+connect to any host and port as a database (with answers that tell a refused login from silence),
+read a configuration error of Corlith's own, and put the SQLite file wherever the server's account
+can write. An operator who gives a public address (`http.bind`) over plain HTTP sends the code and the
+passwords readable to whoever is on the way: setup says so. The default address is this machine's own.
+
+**Authority.** The pages hold none: they collect answers, look into the database that is named without
+changing it (`Db::connect_to_look`: an SQLite file is opened read-only, and a folder that is missing
+is made by the last step only), and hand everything to the command, which acts as
+the operator (`OperatorKey`) through the same function as `--non-interactive`
+(`setup::work::perform`). One piece of work runs at a time.
+
+**The order**, so that whatever stops it leaves nothing that looks finished:
+
+1. every answer is checked, and the settings they make with the environment's are validated as
+   `serve` will; that the settings file can be written is tried;
+2. the database is opened and must be empty, a Corlith one nobody has used, or this setup's own from
+   before (`.setup-run` in the plugin directory holds a random id, the database the same one);
+3. migrations and modules; the claim; language, time zone, example items;
+4. the settings file: whole or not at all, never over one that is there, owner-only, with a new
+   `plugins.ledger_key` (kept in `.setup-run` until then, so that it is the same one after a stop).
+   It always says `environment = "production"`, unless the environment names another kind; plain
+   http is allowed in it where somebody accepted it, or where only this machine reaches the address.
+   Settings the environment gives are not repeated in it, since it wins anyway;
+5. the first administrator. **This is the moment the site exists**: from here on there is an account,
+   and setup is over for good. The record of it follows. The gate refuses a setup that has ended also
+   when all accounts are gone.
+
+`--non-interactive` reports success on a site that is set up already only when the database its
+answers (or the settings) name has an account. Its answers from the environment are text as it
+stands there.
+
+A failure before 5 leaves setup open: the person sees what to put right and tries again, or comes back
+after a restart; the run's id lets it go on in the database it began. The answers live in the
+command's memory: after a restart they are asked again, except those the settings file holds.
+
+**Signing in.** The application is built, a one-time sign-in link is made for the new account by the
+gate and used up inside the process through the site's own `/sign-in-link`, and the browser gets the
+cookies that answer sets; setup has no sign-in of its own. When the site's address is not the one the
+browser used, no link is made and it is sent to `/login` there: a token would end up in its history
+and in the log of whatever answers. The same process goes on as `corlith serve`, on the
+same socket. The dashboard then lists what is left (`first_steps`): two-step sign-in, mail, a first
+item. Each goes away once it is done, and all of them after thirty days.
 
 ## Backups (`corlith-backup`)
 
@@ -4208,14 +4345,22 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
   leaves it. The destination reads the whole archive, checks it, backs up what it has, says how to go
   back, and only then restores. It begins only on a word sent after the source ended well, so a sync
   killed before that changed nothing. From there on the restore is not stopped by a lost connection
-  or by Ctrl-C.
+  or by Ctrl-C: being told to stop and beginning to restore claim one atomic state, and whichever is
+  second gives way.
+- **The backups `sync` makes** get their name (`before-<time>.corlith`) once they are whole and the restore is
+  about to begin. A list beside them (`made.json`: name, size, time) says which are `sync`'s; after a sync
+  that ended well all but the newest three of those go, and nothing else ever does.
 - **Whether a site is production** is said by the file *and* by the site (`app.environment`): either
   is enough to ask for the copy without personal data, and to refuse the site as a destination without
   `--into-production` and its name. A file that lies about it gains
-  nothing with `sync`. For any other command only the file is asked, so there a wrong `production:
-  false` takes the question for the name away; `targets --check` finds it.
+  nothing with `sync`. For any other command only the file is asked here. Where it does not say production, a
+  grave command goes with a hidden option that names the target, and the site there refuses it if it is
+  production after all: so a wrong `production: false` takes nothing away. `targets --check` finds it.
+  This rests on the site's own answer: it guards against a wrong file, not against a hostile site.
 - **What the other side can do.** What it prints during a `sync` reaches the terminal without control
-  characters, and its archive is one nobody trusts (above, "Backups"): the content of the site that it
+  characters, up to a thousand lines of each kind, printed as they come and never collected. How much it says it
+  sends is held against a ceiling and the free space of the destination's disk before the first byte is
+  written. Its archive is one nobody trusts (above, "Backups"): the content of the site that it
   replaces is the source's to choose, and that a copy has no personal data is the source's word. A command
   run at a target prints what it likes, as with `ssh` itself.
 - **Nothing sent vouches for itself.** An archive of `transfer` is never encrypted (the transport is),

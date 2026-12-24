@@ -30,7 +30,10 @@ None of this can be done from the sources. Do all of it before you push the firs
      GitHub made by itself releases nothing. Set it only here, never for the whole repository or
      the organisation.
 2. **A ruleset for tags** (Settings, Rules, Rulesets, New tag ruleset): target `v*`, restrict
-   creations, updates and deletions, and let only yourself bypass it.
+   creations, updates and deletions, and let only yourself bypass it. **This is the control that
+   everything else rests on.** The approval, the rights and the check of the environment stand in the
+   workflow file of the commit that is tagged: whoever may push a `v…` tag can tag a commit whose
+   workflow asks for none of them, and what it signs carries the name of this workflow and that tag.
 3. **A ruleset for `main`** that blocks force pushes and deletion, if there is none.
 4. **Actions** (Settings, Actions, General): workflow permissions "Read repository contents";
    require approval for workflows of outside contributors.
@@ -38,7 +41,9 @@ None of this can be done from the sources. Do all of it before you push the firs
    tag then cannot be changed, and GitHub attests the release.
 6. **Private vulnerability reporting** (Settings, Security), which [SECURITY.md](../SECURITY.md)
    relies on.
-7. **Your account**: two-step sign-in with a security key. Whoever holds it can release.
+7. **Your account**: two-step sign-in with a security key. Whoever holds it can release. So can
+   whoever holds an access token of it that may write to this repository: it can push the tag and
+   approve the environment, without a second step. Make none, or one that expires soon.
 
 After the first release, once: open the package `corlith` of the organisation (Packages), set its
 visibility to **public** and check that it is linked to the repository. Until then
@@ -98,10 +103,17 @@ visibility to **public** and check that it is linked to the repository. Until th
 
 The workflow refuses a tag that is not on `main`, or whose version the workspace or the changelog
 does not name. If it refuses, delete the tag (`git push origin :vX.Y.Z`, `git tag -d vX.Y.Z`; the
-ruleset lets you), correct, and tag again. That is allowed only while nothing was published.
+ruleset lets you), correct, and tag again.
 
-If **publish** fails half way, delete the draft release if there is one, and use "Re-run failed
-jobs": it uses what was built. The image may already be pushed; pushing it again is harmless.
+**That is allowed only until `publish` has begun.** From then on the version is spent, whatever became
+of it: signatures of its files may be in the public log, and its image pushed. Another build under the
+same tag would verify as well as the first. To correct something, release the next version.
+
+`publish` makes a draft of the release first, then signs, pushes the image and attests, and publishes
+the draft last. If it fails half way, use "Re-run failed jobs": it uses what was built, puts a new
+draft in the place of the old one, and pushing the image again is harmless. If it cannot be made to
+end, the tag stays, the draft is deleted, and `latest` of the image may have to be moved back
+([below](#take-a-bad-release-back)).
 
 ## Take a bad release back
 
@@ -137,13 +149,18 @@ the version that made it.
 `cargo test -p xtask` fails if the workflow loses one of these: actions pinned to commits; started
 by a version tag or by hand only, never by a pull request; no cache from another run; only
 `publish` may write, it needs the environment `release` and a tag, and it runs nothing from the
-sources; builds from the lock files, with the release keys required.
+sources; it makes a draft first and publishes it last; builds from the lock files, with the release
+keys required. They hold the workflow of this commit in, not one somebody else tags: that is for the
+ruleset of the tags.
 
 Pinned by hand, to be moved now and then: the compiler (`RUST_TOOLCHAIN` in the workflow, with the
 image of the `Dockerfile`), the AlmaLinux image the Linux programs are built in (it sets the oldest
 glibc they run on: 2.34), cosign, and cargo-chef in the `Dockerfile`. Dependabot moves the actions
-and the Dockerfile's images; it does not move the AlmaLinux image.
+and the Dockerfile's images; it does not move the AlmaLinux image. Not pinned: the packages AlmaLinux
+and Debian serve that day, cargo-deny, and the patch level of Node. They are used only in jobs that
+may write nothing.
 
 **Not reproducible yet.** Two builds of one commit give different bytes: the compiler writes paths
-into the program, and the system packages of the image are whatever Debian serves that day. The
+into the program, and the system packages (of the image, and of the container the Linux programs are
+built in) are whatever Debian and AlmaLinux serve that day. The
 provenance says which run built a file; it does not let someone else rebuild it.

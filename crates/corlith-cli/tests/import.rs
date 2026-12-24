@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use corlith_auth::NewUser;
 use corlith_core::{Error, Identifier, Result};
-use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
+use corlith_db::{Db, Timestamp};
 use corlith_entity::{Entity, EntityQuery, FieldDefinition};
 use corlith_kernel::governance::{self, Actor, AuditQuery, Bearer, Origin, Source};
 use corlith_kernel::plugin_outside::Outbound;
@@ -54,6 +54,8 @@ fn operator() -> Invoker {
 struct Web {
     answers: Mutex<BTreeMap<String, Vec<u8>>>,
     asked: Mutex<Vec<String>>,
+    /// Done once, while it is asked.
+    meanwhile: Mutex<Option<(Db, corlith_db::sea_query::UpdateStatement)>>,
 }
 
 impl Web {
@@ -78,6 +80,10 @@ impl Outbound for Web {
             .get(&request.url)
             .cloned();
         self.asked.lock().expect("lock").push(request.url);
+        let meanwhile = self.meanwhile.lock().expect("lock").take();
+        if let Some((db, update)) = meanwhile {
+            db.execute(&update).await?;
+        }
         Ok(OutboundResponse {
             status: if body.is_some() { 200 } else { 404 },
             headers: Vec::new(),
@@ -186,6 +192,70 @@ impl Site {
             .await
             .expect("messages");
         ran.output["messages"].as_array().expect("rows").clone()
+    }
+
+    /// Every run stands as `state`, and gave its last sign of life `seconds` ago.
+    async fn runs_stand(&self, state: &str, seconds: i64) {
+        let at = chrono::Utc::now() - chrono::TimeDelta::seconds(seconds);
+        let set = Query::update()
+            .table("import_runs")
+            .value("state", state)
+            .value("updated_at", Timestamp::saturating(at))
+            .to_owned();
+        self.ctx().db.execute(&set).await.expect("set");
+    }
+
+    async fn state(&self, run: &Value) -> String {
+        let ran = self
+            .call("import.status", json!({ "run": run }), DO)
+            .await
+            .expect("status");
+        ran.output["runs"][0]["state"]
+            .as_str()
+            .expect("a state")
+            .to_owned()
+    }
+
+    /// Roll run `run` back while the time a file is kept after its last use passes at once.
+    async fn roll_back(&self, run: &Value) -> Value {
+        let released = Query::update()
+            .table("files")
+            .value(
+                "updated_at",
+                Timestamp::saturating(chrono::Utc::now() - chrono::TimeDelta::seconds(180)),
+            )
+            .to_owned();
+        let time = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                // Not before what showed the files is gone: that is when it begins.
+                if self.items("article").await.is_empty() && self.items("page").await.is_empty() {
+                    self.ctx().db.execute(&released).await.expect("aged");
+                }
+            }
+        };
+        tokio::select! {
+            done = self.call("import.rollback", json!({ "run": run }), DO) => {
+                done.expect("rolled back").output
+            }
+            () = time => unreachable!("it never ends"),
+        }
+    }
+
+    fn answer(&self, address: &str, bytes: Vec<u8>) {
+        let mut answers = self.web.answers.lock().expect("lock");
+        answers.insert(address.to_owned(), bytes);
+    }
+
+    async fn account(&self, username: &str) -> uuid::Uuid {
+        let email = format!("{username}@example.com");
+        let new = NewUser::new(username, &email, "correct horse battery staple");
+        let made = self
+            .ctx()
+            .users
+            .create(&corlith_auth::testing::authorized(), new)
+            .await;
+        made.expect("an account").id
     }
 
     async fn update(&self, item: &Entity, title: &str) {
@@ -492,12 +562,9 @@ async fn a_run_that_ended_early_goes_on(db: Db) {
     assert_eq!(first["state"], "limited");
     let made = site.items("article").await.len() + site.items("page").await.len();
     assert_eq!(made, 2);
-    // A run that was killed stands as `running`; it goes on under the same id.
-    let running = Query::update()
-        .table("import_runs")
-        .value("state", "running")
-        .to_owned();
-    site.ctx().db.execute(&running).await.expect("killed");
+    // A run that was killed stands as `running` and gives no sign of life; it goes on under the
+    // same id.
+    site.runs_stand("running", 31).await;
     let rest = site.import(SAMPLE, json!({})).await.expect("the rest");
     assert_eq!(rest["run"], first["run"]);
     assert_eq!(rest["state"], "completed");
@@ -661,7 +728,10 @@ async fn a_file_is_data(db: Db) {
         .expect("the page");
     let text = bad.fields["text"]["value"].as_str().expect("markup");
     assert!(
-        text.contains("there") && !text.contains("script") && !text.contains("onclick"),
+        text.contains("there")
+            && text.contains("go")
+            && !text.contains("script")
+            && !text.contains("onclick"),
         "{text}"
     );
     for tool in ["import.status", "import.messages"] {
@@ -729,4 +799,381 @@ async fn only_the_operator_imports(db: Db) {
         }
     }
     assert_eq!(site.all_counts().await, before);
+}
+
+const FETCH: &str = "harbour.example";
+
+fn fetching(host: &str) -> Value {
+    json!({ "fetch_media": true, "media_hosts": [host] })
+}
+
+/// Seventy-first review BL11: of the runs and rollbacks over one site, one works. One that was
+/// killed gives no sign of life, and makes room.
+#[corlith_db::test]
+async fn one_run_works_at_a_time(db: Db) {
+    let site = site(db).await;
+    let first = site
+        .import(SAMPLE, json!({ "limit": 1 }))
+        .await
+        .expect("limited");
+    let run = json!({ "run": first["run"] });
+    for state in ["running", "rolling_back"] {
+        site.runs_stand(state, 20).await;
+        let before = site.all_counts().await;
+        // The same file, and another of the same site.
+        let later = SAMPLE.replace("An old post", "A newer post");
+        for text in [SAMPLE, &later] {
+            let refused = site.import(text, json!({})).await.expect_err("refused");
+            assert!(matches!(refused, Error::Conflict(_)), "{refused}");
+            assert!(refused.to_string().contains("at work"), "{refused}");
+        }
+        for (input, flags) in [(&run, DO), (&run, DRY), (&json!({}), DO)] {
+            let refused = site
+                .call("import.rollback", input.clone(), flags)
+                .await
+                .expect_err("refused");
+            assert!(matches!(refused, Error::Conflict(_)), "{refused}");
+        }
+        assert_eq!(site.all_counts().await, before);
+        assert_eq!(site.state(&first["run"]).await, state);
+        // A run over what came from another site is none of its business.
+        let host = format!("{}.example", state.replace('_', "-"));
+        let other = export(&page(1, state, 0, "<p>x</p>")).replace("old.example", &host);
+        site.import(&other, json!({})).await.expect("another site");
+        site.runs_stand("completed", 0).await;
+    }
+    // A rollback that was killed can be done again.
+    site.runs_stand("rolling_back", 31).await;
+    let done = site.call("import.rollback", run, DO).await.expect("again");
+    assert_eq!(done.output["kept_count"], 0);
+    assert_eq!(site.state(&first["run"]).await, "rolled_back");
+
+    // Two that begin together: what each holds is asked under one lock.
+    let (one, other) = tokio::join!(
+        site.import(SAMPLE, json!({})),
+        site.call(
+            "import.run",
+            json!({ "export_file": site.file("same.xml", SAMPLE) }),
+            DO
+        ),
+    );
+    assert!(one.is_ok() || other.is_ok());
+    for error in [one.err(), other.err()].into_iter().flatten() {
+        assert!(matches!(error, Error::Conflict(_)), "{error}");
+    }
+    assert_eq!(site.items("article").await.len(), 3);
+}
+
+/// BL11: a run that lost its place, because it gave no sign of life for too long, ends and leaves
+/// the row to whoever has it.
+#[corlith_db::test]
+async fn a_run_that_lost_its_place_ends(db: Db) {
+    let site = site(db).await;
+    let taken = Query::update()
+        .table("import_runs")
+        .value("counts", json!({ "of": "another" }))
+        .value(
+            "updated_at",
+            Timestamp::saturating(chrono::Utc::now() + chrono::TimeDelta::seconds(9)),
+        )
+        .to_owned();
+    *site.web.meanwhile.lock().expect("lock") = Some((site.ctx().db.clone(), taken));
+    site.answer(PIER, png());
+    let error = site
+        .import(SAMPLE, fetching(FETCH))
+        .await
+        .expect_err("it lost its place");
+    assert!(error.to_string().contains("sign of life"), "{error}");
+    let status = site
+        .call("import.status", json!({}), DO)
+        .await
+        .expect("status")
+        .output;
+    assert_eq!(status["runs"][0]["counts"], json!({ "of": "another" }));
+    assert_eq!(status["runs"][0]["state"], "running");
+}
+
+/// BL14, and what BL17 names: files, redirects and menus go too, and the run ends rolled back
+/// whole, although the files were in use a moment before.
+#[corlith_db::test]
+async fn a_rollback_takes_files_redirects_and_menus_along(db: Db) {
+    let site = site(db).await;
+    site.answer(PIER, png());
+    let before = site.count("entities").await;
+    let run = site.import(SAMPLE, fetching(FETCH)).await.expect("run");
+    assert_eq!(site.count("files").await, 1);
+    assert_eq!(site.count("path_redirects").await, 4);
+    assert!(site.ctx().paths.menu("main_menu").await.is_ok());
+    let did = site.roll_back(&run["run"]).await;
+    assert_eq!(did["kept_count"], 0, "{did:#}");
+    for (kind, count) in [
+        ("file", 1),
+        ("address", 4),
+        ("menu", 1),
+        ("menu_link", 3),
+        ("entry", 5),
+    ] {
+        assert_eq!(did["deleted"][kind], count, "{kind}: {did:#}");
+    }
+    assert_eq!(site.state(&run["run"]).await, "rolled_back");
+    for table in ["files", "path_redirects", "import_records"] {
+        assert_eq!(site.count(table).await, 0, "{table}");
+    }
+    assert_eq!(site.count("entities").await, before);
+    assert!(site.ctx().paths.menu("main_menu").await.is_err());
+    // There is none left to roll back, and everything can come again.
+    let none = site.call("import.rollback", json!({}), DO).await;
+    assert!(matches!(none, Err(Error::NotFound(_))));
+    let again = site.import(SAMPLE, fetching(FETCH)).await.expect("again");
+    assert_eq!(again["counts"]["files"]["new"], 1);
+
+    // A link somebody put below one of the import's keeps that one, and the menu.
+    let menu = site.ctx().paths.menu("main_menu").await.expect("a menu");
+    site.call(
+        "menu.add",
+        json!({ "menu": "main_menu", "id": "ours", "title": "Ours", "path": "/ours", "parent": menu.links[1].id }),
+        DO,
+    )
+    .await
+    .expect("added");
+    let did = site.roll_back(&again["run"]).await;
+    let kept: Vec<&str> = did["kept"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|left| left["kind"].as_str())
+        .collect();
+    assert_eq!(kept, ["menu_link", "menu"], "{did:#}");
+    let menu = site.ctx().paths.menu("main_menu").await.expect("a menu");
+    assert_eq!(menu.links.len(), 1, "{menu:?}");
+    assert_eq!(menu.links[0].children[0].id, "ours");
+    assert_eq!(site.state(&again["run"]).await, "partly_rolled_back");
+}
+
+/// BL12: a file its owner had is used, and is not the import's to delete. BL13: one that somebody
+/// deleted here does not come again.
+#[corlith_db::test]
+async fn a_persons_own_file_and_a_deleted_one_are_left(db: Db) {
+    let site = site(db).await;
+    site.account("ann_here").await;
+    let map = site.file("map.yaml", "default_author: ann_here\n");
+    let picture = |host: &str| {
+        let address = format!("https://{host}/u/a.png");
+        site.answer(&address, png());
+        let file = format!(
+            "<item><title>f</title><wp:post_id>1</wp:post_id><wp:status>inherit</wp:status><wp:post_type>attachment</wp:post_type><wp:attachment_url>{address}</wp:attachment_url></item>"
+        );
+        let shows = page(
+            2,
+            host,
+            0,
+            &format!("<p>x<img src=\"{address}\" alt=\"x\"></p>"),
+        );
+        export(&(file + &shows)).replace("https://old.example", &format!("https://{host}"))
+    };
+    let with = |host: &str| json!({ "map": map, "fetch_media": true, "media_hosts": [host] });
+    // What the first brought is, for the second, a file its owner has.
+    let first = picture("one.example");
+    let did = site.import(&first, with("one.example")).await.expect("run");
+    assert_eq!(did["counts"]["files"]["new"], 1, "{did:#}");
+    let second = picture("two.example");
+    let did = site
+        .import(&second, with("two.example"))
+        .await
+        .expect("run");
+    let count = &did["counts"]["files"];
+    assert_eq!((&count["new"], &count["used"]), (&json!(0), &json!(1)));
+    assert_eq!(count["not_imported"], 0, "{did:#}");
+    assert_eq!(site.count("files").await, 1);
+    let undone = site
+        .call("import.rollback", json!({ "run": did["run"] }), DO)
+        .await
+        .expect("rolled back")
+        .output;
+    assert_eq!(undone["kept_count"], 0, "{undone:#}");
+    // Its address was taken: that of the first site's page.
+    assert_eq!(undone["deleted"], json!({ "entry": 1 }));
+    assert_eq!(site.count("files").await, 1);
+
+    site.web.asked();
+    for table in ["file_references", "files"] {
+        let delete = Query::delete().from_table(table).to_owned();
+        site.ctx().db.execute(&delete).await.expect("deleted");
+    }
+    let dry = site
+        .import_as(&first, with("one.example"), DRY)
+        .await
+        .expect("dry");
+    let did = site.import(&first, with("one.example")).await.expect("run");
+    for said in [&dry, &did] {
+        let count = &said["counts"]["files"];
+        assert_eq!((&count["new"], &count["kept"]), (&json!(0), &json!(1)));
+        assert_eq!(count["not_imported"], 0, "{said:#}");
+    }
+    assert!(site.web.asked().is_empty());
+    assert_eq!(site.count("files").await, 0);
+    let notes = site.messages().await;
+    assert!(
+        notes
+            .iter()
+            .any(|note| note["kind"] == "file" && note["level"] == "note"),
+        "{notes:#?}"
+    );
+}
+
+/// What BL17 names: what is published here, and what is not.
+#[corlith_db::test]
+async fn only_what_was_public_is_published(db: Db) {
+    let site = site(db).await;
+    let draft = |id: u32, title: &str| {
+        page(id, title, 0, "<p>x</p>").replace(
+            "<wp:status>publish</wp:status>",
+            "<wp:status>draft</wp:status>",
+        )
+    };
+    let protected = page(1, "Protected", 0, "<p>x</p>").replace(
+        "<wp:status>",
+        "<wp:post_password>hunter2</wp:post_password><wp:status>",
+    );
+    let text = export(&(protected.clone() + &draft(2, "Draft") + &draft(3, "Edited here")));
+    site.import(&text, json!({})).await.expect("run");
+    let pages = site.items("page").await;
+    assert_eq!(pages.len(), 3);
+    assert!(pages.values().all(|page| !page.status));
+    assert_eq!(site.count("path_redirects").await, 0);
+    assert!(!format!("{pages:?}").contains("hunter2"));
+
+    // Published there since: published here, unless somebody changed it here.
+    site.update(&pages["Edited here"], "Ours").await;
+    let text = export(
+        &(protected + &page(2, "Draft", 0, "<p>x</p>") + &page(3, "Edited here", 0, "<p>x</p>")),
+    );
+    let did = site.import(&text, json!({})).await.expect("run");
+    let count = &did["counts"]["entries of type page"];
+    assert_eq!((&count["updated"], &count["kept"]), (&json!(1), &json!(1)));
+    let pages = site.items("page").await;
+    assert!(pages["Draft"].status);
+    assert!(!pages["Protected"].status && !pages["Ours"].status);
+    assert!(
+        site.ctx()
+            .paths
+            .redirect_at("/p2")
+            .await
+            .expect("read")
+            .is_some()
+    );
+    assert!(
+        site.ctx()
+            .paths
+            .redirect_at("/p1")
+            .await
+            .expect("read")
+            .is_none()
+    );
+
+    // A type that goes through review: nothing of it is published by an import.
+    let set: corlith_kernel::stages::StageSet = serde_json::from_value(json!({
+        "name": "editorial", "label": "Editorial",
+        "stages": [
+            { "name": "draft", "label": "Draft" },
+            { "name": "published", "label": "Published", "live": true }
+        ],
+        "start": "draft",
+        "moves": [
+            { "name": "publish", "label": "Publish", "from": ["draft"], "to": "published" },
+            { "name": "back", "label": "Back", "from": ["published"], "to": "draft" }
+        ],
+        "subtypes": ["article"]
+    }))
+    .expect("a stage set");
+    corlith_kernel::stages::config::save(site.ctx(), &Actor::testing_operator(), set, true)
+        .await
+        .expect("saved");
+    let post = page(9, "Staged", 0, "<p>x</p>").replace(
+        "<wp:post_type>page</wp:post_type>",
+        "<wp:post_type>post</wp:post_type>",
+    );
+    let did = site.import(&export(&post), json!({})).await.expect("run");
+    assert!(did["without"].to_string().contains("review"), "{did:#}");
+    assert!(!site.items("article").await["Staged"].status);
+    assert!(
+        site.ctx()
+            .paths
+            .redirect_at("/p9")
+            .await
+            .expect("read")
+            .is_none()
+    );
+}
+
+/// Dates no calendar here begins with: every database keeps what it is given, or the date of the
+/// import stands.
+#[corlith_db::test]
+async fn a_date_long_ago_is_one_every_database_holds(db: Db) {
+    let site = site(db).await;
+    let dated = |id: u32, title: &str, at: &str| {
+        page(id, title, 0, "<p>x</p>").replace("2020-01-01 00:00:00", at)
+    };
+    let items = dated(1, "Old", "1000-01-01 00:00:00")
+        + &dated(2, "First", "0001-01-01 00:00:00")
+        + &dated(3, "Before", "-0044-03-15 12:00:00")
+        + &dated(4, "Ahead", "9999-12-31 23:59:59");
+    site.import(&export(&items), json!({})).await.expect("run");
+    let pages = site.items("page").await;
+    assert_eq!(pages.len(), 4);
+    assert_eq!(
+        pages["Old"].created_at.to_rfc3339(),
+        "1000-01-01T00:00:00+00:00"
+    );
+    for title in ["First", "Before", "Ahead"] {
+        let age = chrono::Utc::now() - pages[title].created_at;
+        assert!(age.num_minutes().abs() < 10, "{title}: {age}");
+    }
+}
+
+/// A new site's articles and pages hold formatted text, so an import into it keeps what a body
+/// says with its markup; a site that has the types keeps them as they are.
+#[corlith_db::test]
+async fn a_new_site_takes_bodies_with_their_formatting(db: Db) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let types = |app: &App| {
+        let subtypes = app.context().subtypes.clone();
+        async move {
+            let mut found = Vec::new();
+            for of in ["article", "page"] {
+                let subtype = subtypes
+                    .get(&name("content"), &name(of))
+                    .await
+                    .expect("the type");
+                let body = subtype.fields.iter().find(|f| f.name.as_str() == "body");
+                found.push(body.expect("a body").field_type.to_string());
+            }
+            found
+        }
+    };
+    let app = AppBuilder::testing(db.clone())
+        .new_site_types()
+        .build()
+        .await
+        .expect("builds");
+    assert_eq!(types(&app).await, ["formatted_text", "formatted_text"]);
+    let site = Site {
+        app,
+        web: Arc::default(),
+        dir,
+    };
+    let body =
+        "<h2>Head</h2><p>A <strong>word</strong> and <a href=\"https://a.example/\">more</a></p>";
+    site.import(&export(&page(1, "Kept", 0, body)), json!({}))
+        .await
+        .expect("run");
+    let page = &site.items("page").await["Kept"];
+    let text = page.fields["body"]["value"].as_str().expect("markup");
+    for held in ["<strong>word</strong>", "https://a.example/"] {
+        assert!(text.contains(held), "{held}: {text}");
+    }
+    drop(site);
+    // The same database, by a program that would make plain ones: nothing is touched.
+    let later = AppBuilder::testing(db).build().await.expect("builds");
+    assert_eq!(types(&later).await, ["formatted_text", "formatted_text"]);
 }

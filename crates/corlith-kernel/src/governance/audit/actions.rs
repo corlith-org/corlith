@@ -133,6 +133,8 @@ audit_actions! {
     ROLE_TWO_STEP = "role.two_step", Auditors;
     // The site and its configuration.
     SITE_KEY_RESET = "site.key_reset", Auditors;
+    /// A new site set up with `corlith setup`: `begun`, then `completed` with its first account.
+    SITE_SETUP = "site.setup", Auditors;
     /// The record of which stored files are named marked for this code after a rollback
     /// (`corlith db record-file-uses --as-this-version --yes`; thirty-fourth review AA10).
     FILE_USES_MARK = "site.file_uses.mark", Auditors;
@@ -500,6 +502,7 @@ mod tests {
         ),
         ("role.grants.retire", "permission names and why"),
         ("role.two_step", "whether the role requires two steps"),
+        ("site.setup", "the word begun or completed"),
         ("site.key_reset", "which key and how many sessions"),
         ("site.file_uses.mark", "two version numbers"),
         (

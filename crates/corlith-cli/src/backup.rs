@@ -3,12 +3,13 @@
 
 use std::path::Path;
 
-use corlith_backup::{Archive, Key, Ledger, Manifest, Options, Site};
+use corlith_backup::{Archive, Created, Key, Ledger, Manifest, Options, Site};
 use corlith_core::{Error, Result};
 use corlith_db::Db;
 use corlith_db::schema::Migration;
 use corlith_kernel::backup::{self as kernel, Act};
 use corlith_kernel::governance::Actor;
+use corlith_kernel::plugins::{LEDGER_KEY_FILE, kept_ledger_key};
 use corlith_kernel::search;
 use corlith_kernel::tools::OperatorKey;
 use corlith_plugin::PluginManager;
@@ -96,14 +97,15 @@ pub async fn restore(
     run_restore(command, env, io, operator).await.map_err(said)
 }
 
-/// Write a backup of the site here to `file`, encrypted with `key`.
+/// Write a backup of the site here to `file`, encrypted with `key`. It is told as `named`, the
+/// place it is to have in the end.
 pub(crate) async fn create(
     env: &Environment,
     io: &mut Io<'_>,
     operator: &OperatorKey,
-    file: &Path,
+    (file, named): (&Path, &Path),
     key: Option<&Key>,
-) -> Result<()> {
+) -> Result<Created> {
     env.settings.validate()?;
     let migrations = env.builder().migrations()?;
     let db = database(env, false).await?;
@@ -113,17 +115,18 @@ pub(crate) async fn create(
         migrations: &migrations,
     };
     let made = corlith_backup::create(&site, file, key).await?;
-    say(io, format!("Wrote {}", file.display()))?;
+    say(io, format!("Wrote {}", named.display()))?;
     describe(io, &made.manifest, &made.digest, key.is_some())?;
     if made.pending > 0 {
-        return say(
+        say(
             io,
             format!(
                 "Not recorded in the audit log: {} migration(s) of this release are pending, \
                  and a backup does not apply them.",
                 made.pending
             ),
-        );
+        )?;
+        return Ok(made);
     }
     let detail = json!({
         "digest": made.digest,
@@ -132,16 +135,25 @@ pub(crate) async fn create(
         "files": made.manifest.files.count,
         "missing_files": made.manifest.missing_files,
     });
-    record(env, operator, Act::Create, detail).await
+    record(env, operator, Act::Create, detail).await?;
+    Ok(made)
 }
 
-/// Back up the site here to `file` as its settings say, if there is one: whether there was.
+/// A backup [`create_if_there`] made.
+pub(crate) struct Before {
+    /// The site's own key encrypted it: only then does it vouch for its plugins when it is put
+    /// back.
+    pub encrypted: bool,
+    pub has_plugins: bool,
+}
+
+/// Back up the site here to a file as its settings say, if there is one ([`create`]).
 pub(crate) async fn create_if_there(
     env: &Environment,
     io: &mut Io<'_>,
     operator: &OperatorKey,
-    file: &Path,
-) -> Result<bool> {
+    file: (&Path, &Path),
+) -> Result<Option<Before>> {
     let migrations = env.builder().migrations()?;
     let db = database(env, false).await?;
     let site = Site {
@@ -150,11 +162,14 @@ pub(crate) async fn create_if_there(
         migrations: &migrations,
     };
     if site.applied().await?.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let key = key(env, None)?;
-    create(env, io, operator, file, key.as_ref()).await?;
-    Ok(true)
+    let made = create(env, io, operator, file, key.as_ref()).await?;
+    Ok(Some(Before {
+        encrypted: key.is_some(),
+        has_plugins: made.manifest.plugins.count > 0,
+    }))
 }
 
 async fn run_command(
@@ -166,7 +181,7 @@ async fn run_command(
     match command {
         BackupCommand::Create { file, key_file } => {
             let key = key(env, key_file.as_deref())?;
-            create(env, io, operator, &file, key.as_ref()).await?;
+            create(env, io, operator, (&file, &file), key.as_ref()).await?;
             if key.is_none() {
                 say(
                     io,
@@ -355,7 +370,22 @@ async fn run_restore(
         )?;
     }
     match &done.ledger {
-        Ledger::Settled => {}
+        Ledger::Settled => {
+            // Made by a restore that was killed, it may never have been told of (seventy-first
+            // review BL2).
+            let plugins = &env.settings.plugins;
+            if plugins.ledger_key.is_none() && matches!(kept_ledger_key(&plugins.dir), Ok(Some(_)))
+            {
+                say(
+                    io,
+                    format!(
+                        "This server's ledger key, which protects the record of trusted plugin \
+                         publishers, is in {}. Keep a copy of it apart from the database.",
+                        plugins.dir.join(LEDGER_KEY_FILE).display()
+                    ),
+                )?;
+            }
+        }
         Ledger::KeyMissing if env.settings.plugins.allow_unauthenticated_ledger => say(
             io,
             "The record of trusted plugin publishers was written with a ledger key that this \

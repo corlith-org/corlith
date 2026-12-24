@@ -1,8 +1,13 @@
 //! Agents (ARCHITECTURE "Agents as principals"): made, listed, shown, given budgets and tokens,
 //! paused, resumed and deleted; and what the data policy lets the site's model provider receive.
 //! Every change is the gate's own, by the rules of the page of agents, and each has a dry run:
-//! the gate makes the change and takes it back ([`Preview::rehearse`]). All of them change
-//! authority, so none is open to an API token, an agent's own included.
+//! the gate makes the change and takes it back ([`Preview::rehearse`]). All of them but the two
+//! pauses change authority, so none of those is open to an API token. **Pausing** only takes
+//! away: whoever holds [`AGENTS_ADMINISTER`] may do it without a step-up, a person's API token
+//! whose scope names it included, so that an agent gone wrong is stopped at once (seventy-second
+//! review BM5). An agent pauses none, itself included: the gate refuses it.
+//!
+//! What the reading tools show, an agent is shown of itself alone ([`Reads::agent`]).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -297,6 +302,7 @@ impl Preview<AppContext, Invoker> for AgentSetBudgets {
 const AGENT_PAUSE_TOOL: Definition = Definition {
     name: "agent.pause",
     summary: "Pause an agent: its next request, on any server, is refused.",
+    authority: false,
     idempotent: true,
     audit: Some(actions::AGENT_PAUSE.name()),
     cli: CliShape {
@@ -309,6 +315,7 @@ const AGENT_PAUSE_TOOL: Definition = Definition {
 const AGENT_RESUME_TOOL: Definition = Definition {
     name: "agent.resume",
     summary: "End an agent's pause (somebody else's pause: administrators only).",
+    authority: true,
     audit: Some(actions::AGENT_RESUME.name()),
     cli: CliShape {
         positional: &["agent"],
@@ -389,6 +396,7 @@ const AGENT_PAUSE_ALL_TOOL: Definition = Definition {
 const AGENT_RESUME_ALL_TOOL: Definition = Definition {
     name: "agent.resume_all",
     summary: "End the pause of every agent (administrators only); one paused by itself stays paused.",
+    authority: true,
     audit: Some(actions::AGENT_RESUME_ALL.name()),
     cli: CliShape::words(&["agent", "resume-all"]),
     ..AGENT_PAUSE_TOOL
@@ -674,7 +682,7 @@ impl Tool<AppContext, Invoker> for AgentPolicy {
     }
 
     async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<Policy> {
-        let policy = site.data_policy();
+        let policy = site.data_policy()?;
         Ok(Policy {
             provider: policy.destination.name.clone(),
             configured: policy.configured,

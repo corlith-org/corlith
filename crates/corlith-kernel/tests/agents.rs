@@ -12,11 +12,13 @@ use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{FieldDefinition, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
+use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, schedule};
 use corlith_kernel::governance::agents::{
     self, AGENTS_ADMINISTER, Agent, Budgets, NewAgent, NewAgentToken,
 };
 use corlith_kernel::governance::api_tokens::{self, NewToken};
 use corlith_kernel::governance::{self, Actor, AuditQuery, Bearer, Origin, two_step};
+use corlith_kernel::paths;
 use corlith_kernel::{App, AppBuilder, AppContext};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -269,6 +271,11 @@ async fn an_agent_mints_nothing_changes_no_authority_and_has_no_persons_rights(d
     .await;
     let agents_before = agents::list(ctx).await.expect("list").len();
     for (tool, input) in [
+        ("agent.pause", json!({ "agent": "root-helper" })),
+        (
+            "agent.pause?dry_run=true",
+            json!({ "agent": "root-helper" }),
+        ),
         (
             "agent.create",
             json!({ "agent": "second", "owner": "root" }),
@@ -623,4 +630,314 @@ async fn a_token_whose_agent_does_not_stand_is_nobodys(db: Db) {
         .to_owned();
     db.execute(&unscoped).await.expect("changed");
     assert_eq!(status(&me(&app, &held).await), 401, "no scope");
+}
+
+/// Call tool `name` through the web API with `token`.
+async fn tool(app: &App, token: &str, name: &str, input: &Value) -> TestResponse {
+    call(app, Method::POST, &format!("/tools/{name}"), token, input).await
+}
+
+/// A token of `owner`'s own, with this scope.
+async fn own_token(ctx: &AppContext, owner: &User, scopes: &[&str]) -> String {
+    let new = NewToken {
+        owner: owner.id,
+        name: "own".to_owned(),
+        scopes: Some(scopes.iter().map(|scope| (*scope).to_owned()).collect()),
+        expires_in_days: None,
+    };
+    let made = api_tokens::create(ctx, &Actor::testing_operator(), new).await;
+    made.expect("token").token.expose().to_owned()
+}
+
+/// Exploit (seventy-second review BM4): the tools showed an agent every address, its owner's
+/// included, that `/users` hid from it, and a search told them to anybody piece by piece. The
+/// tools and the web API answer alike: all with `user.administer`, a person their own, an agent
+/// none.
+#[corlith_db::test]
+async fn bm4_the_tools_show_no_address_the_web_api_hides(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let sees = ["admin.access", "user.view"];
+    let administers = ["admin.access", "user.view", "user.administer"];
+    role(ctx, "keeper", &administers).await;
+    let kim = user(ctx, "kim", &["keeper"]).await;
+    user(ctx, "bob", &[]).await;
+    let helper = agent(ctx, &kim, Budgets::default()).await;
+    for (held, own, all) in [
+        (token(ctx, &helper, &sees).await, false, false),
+        (token(ctx, &helper, &administers).await, true, true),
+        (own_token(ctx, &kim, &sees).await, true, false),
+        (own_token(ctx, &kim, &administers).await, true, true),
+    ] {
+        let users = call(&app, Method::GET, "/users", &held, &Value::Null).await;
+        assert_eq!(status(&users), 200, "{}", users.text());
+        let listed = tool(&app, &held, "user.list", &json!({})).await;
+        assert_eq!(status(&listed), 200, "{}", listed.text());
+        for (name, seen) in [("kim", own), ("bob", all)] {
+            let shown = tool(&app, &held, "user.show", &json!({ "username": name })).await;
+            let rows = |of: &Value| {
+                let row = of.as_array().expect("rows").iter();
+                let row = row.clone().find(|row| row["username"] == name);
+                row.expect("the account")["email"].clone()
+            };
+            let expected = if seen {
+                json!(format!("{name}@example.com"))
+            } else {
+                Value::Null
+            };
+            assert_eq!(rows(&users.json()["items"]), expected, "{name}");
+            assert_eq!(rows(&listed.json()["users"]), expected, "{name}");
+            assert_eq!(shown.json()["email"], expected, "{name}");
+        }
+        let searched = tool(&app, &held, "user.list", &json!({ "search": "bob@" })).await;
+        let asked = call(&app, Method::GET, "/users?q=bob@", &held, &Value::Null).await;
+        let expected = if all { 200 } else { 403 };
+        assert_eq!(status(&searched), expected, "{}", searched.text());
+        assert_eq!(status(&asked), expected, "{}", asked.text());
+    }
+}
+
+/// Seventy-second review BM5: stopping an agent only takes away, so whoever holds the permission
+/// does it at once, with a session that has not stepped up or a token whose scope names it, on
+/// both fronts; ending a pause stays with an account that has shown it is itself.
+#[corlith_db::test]
+async fn bm5_a_persons_token_pauses_and_does_not_resume(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = ada(ctx).await;
+    let eve = user(ctx, "eve", &["writer"]).await;
+    let helper = agent(ctx, &ada, Budgets::default()).await;
+    let held = token(ctx, &helper, &SCOPE).await;
+    let own = own_token(ctx, &eve, &["admin.access", AGENTS_ADMINISTER]).await;
+    let narrow = own_token(ctx, &eve, &["admin.access"]).await;
+    let one = json!({ "agent": "ada-helper" });
+    let refused = tool(&app, &narrow, "agent.pause", &one).await;
+    assert_eq!(status(&refused), 403, "not in its scope");
+    assert_eq!(status(&me(&app, &held).await), 200);
+
+    let paused = tool(&app, &own, "agent.pause", &one).await;
+    assert_eq!(status(&paused), 200, "{}", paused.text());
+    assert_eq!(paused.json()["state"], "paused");
+    assert_eq!(status(&me(&app, &held).await), 403);
+    let resumed = tool(&app, &own, "agent.resume", &one).await;
+    assert_eq!(status(&resumed), 403, "{}", resumed.text());
+    let operator = Actor::testing_operator();
+    agents::resume(ctx, &operator, helper.id).await.expect("on");
+
+    // Every agent, through the agent interface with a person's token.
+    let asked = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "agent.pause_all", "arguments": {} },
+    });
+    let all = call(&app, Method::POST, "/agent", &own, &asked).await;
+    assert_eq!(all.json()["result"]["isError"], false, "{}", all.text());
+    assert!(agents::all_paused(ctx).await.expect("read"));
+    assert_eq!(status(&me(&app, &held).await), 403);
+    let resumed = tool(&app, &own, "agent.resume_all", &json!({})).await;
+    assert_eq!(status(&resumed), 403, "{}", resumed.text());
+    assert!(agents::all_paused(ctx).await.expect("read"));
+    agents::resume_all(ctx, &operator).await.expect("on");
+
+    let session = Actor::user(eve.id).from_origin(Origin::testing(Bearer::Session, false));
+    agents::pause(ctx, &session, helper.id).await.expect("one");
+    agents::pause_all(ctx, &session).await.expect("all");
+}
+
+/// Exploit (seventy-second review BM6): an agent with `agents.administer` in its scope read who
+/// the others are, whose, with which budgets and tokens. It reads about itself alone, and is told
+/// the same of another agent as of a name nobody has.
+#[corlith_db::test]
+async fn bm6_an_agent_reads_about_itself_alone(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = ada(ctx).await;
+    let eve = user(ctx, "eve", &["writer"]).await;
+    let helper = agent(ctx, &ada, Budgets::default()).await;
+    agent(ctx, &eve, Budgets::default()).await;
+    let held = token(ctx, &helper, &["admin.access", AGENTS_ADMINISTER]).await;
+    let itself = tool(&app, &held, "agent.show", &json!({ "agent": "ada-helper" })).await;
+    assert_eq!(status(&itself), 200, "{}", itself.text());
+    assert_eq!(itself.json()["owner"], "ada");
+    let refused = |name: &'static str, input: Value| {
+        let (app, held) = (&app, &held);
+        async move {
+            let answer = tool(app, held, name, &input).await;
+            assert_eq!(status(&answer), 403, "{name}: {}", answer.text());
+            answer.json()["error"].clone()
+        }
+    };
+    let another = refused("agent.show", json!({ "agent": "eve-helper" })).await;
+    let nobody = refused("agent.show", json!({ "agent": "no-such-agent" })).await;
+    assert_eq!(another, nobody);
+    refused("agent.list", json!({})).await;
+    refused("agent.policy", json!({})).await;
+    // A person with the same scope reads about all of them.
+    let own = own_token(ctx, &ada, &["admin.access", AGENTS_ADMINISTER]).await;
+    for (name, input) in [
+        ("agent.show", json!({ "agent": "eve-helper" })),
+        ("agent.list", json!({})),
+        ("agent.policy", json!({})),
+    ] {
+        assert_eq!(status(&tool(&app, &own, name, &input).await), 200, "{name}");
+    }
+}
+
+/// Seventy-second review BM8: a repeat under the same `Idempotency-Key` changes nothing and costs
+/// none of the day's changes.
+#[corlith_db::test]
+async fn bm8_a_repeat_gives_its_change_back(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = ada(ctx).await;
+    let few = Budgets {
+        changes_per_day: 2,
+        ..Budgets::default()
+    };
+    let helper = agent(ctx, &ada, few).await;
+    let held = token(ctx, &helper, &SCOPE).await;
+    let keyed = || async {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/types/note/items")
+            .header("authorization", format!("Bearer {held}"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", "one")
+            .body(Body::from(json!({ "title": "One" }).to_string()))
+            .expect("request");
+        TestClient::new(app.router())
+            .send_without_xsrf(request)
+            .await
+    };
+    for repeat in 0..4 {
+        let answer = keyed().await;
+        assert_eq!(status(&answer), 201, "{repeat}: {}", answer.text());
+        let replayed = answer.headers.contains_key("idempotent-replayed");
+        assert_eq!(replayed, repeat > 0);
+        let used = agents::used(ctx, helper.id).await.expect("used");
+        assert_eq!(used.changes, 1, "after {repeat} repeats");
+    }
+    assert_eq!(status(&write(&app, &held, "Two").await), 201);
+    assert_eq!(status(&write(&app, &held, "Three").await), 429);
+}
+
+/// The one record of `action` once it is there: the follow-ups of a write are carried out after
+/// it.
+async fn eventually(ctx: &AppContext, action: &str) -> governance::AuditEntry {
+    for _ in 0..400 {
+        if let Some(record) = records(ctx, action).await.into_iter().next() {
+            return record;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no record of {action}");
+}
+
+/// Exploit (seventy-second review BM3): what follows from an agent's save was recorded as its
+/// owner's own doing: an address pushed out of an item's history, and a publication called off.
+/// And its save took the owner's schedule along, so that what the owner never saw was published.
+#[corlith_db::test]
+async fn bm3_what_follows_from_an_agents_save_names_the_agent(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = ada(ctx).await;
+    let operator = Actor::testing_operator();
+    let mut settings = ctx.paths.settings().await.expect("settings");
+    settings.redirects_per_item = 1;
+    paths::save_settings(ctx, &operator, settings)
+        .await
+        .expect("saved");
+    paths::save_pattern(ctx, &operator, "content", "note", "{title}", "", "")
+        .await
+        .expect("pattern");
+    role(ctx, "planner", &[PUBLISHING_SCHEDULE]).await;
+    ctx.users
+        .assign_roles(
+            &corlith_auth::testing::authorized(),
+            ada.id,
+            ["writer", "planner"],
+        )
+        .await
+        .expect("roles");
+    let helper = agent(ctx, &ada, Budgets::default()).await;
+    let held = token(ctx, &helper, &SCOPE).await;
+    let update = |id: Uuid, title: &'static str| {
+        let (app, held) = (&app, &held);
+        async move {
+            let input = json!({ "type": "note", "id": id, "title": title });
+            let answer = tool(app, held, "content.update", &input).await;
+            assert_eq!(status(&answer), 200, "{}", answer.text());
+        }
+    };
+    let made = |title: &'static str| {
+        let (app, held) = (&app, &held);
+        async move {
+            let made = write(app, held, title).await;
+            assert_eq!(status(&made), 201, "{}", made.text());
+            Uuid::try_parse(made.json()["item"]["id"].as_str().expect("id")).expect("uuid")
+        }
+    };
+    let by_the_agent = |record: &governance::AuditEntry| {
+        assert_eq!(record.actor_kind, "agent", "{record:?}");
+        assert_eq!(record.actor_id, Some(helper.id.to_string()));
+        assert_eq!(record.actor_name, "ada-helper (agent of ada)");
+    };
+
+    // Two renames of a published note, one old address kept: the first is pushed out.
+    let note = made("First").await;
+    let id = json!({ "type": "note", "id": note });
+    let answer = tool(&app, &held, "content.publish", &id).await;
+    assert_eq!(status(&answer), 200, "{}", answer.text());
+    update(note, "Second").await;
+    update(note, "Third").await;
+    let evicted = eventually(ctx, "paths.alias.evict").await;
+    by_the_agent(&evicted);
+    assert_eq!(evicted.summary["by"], json!(ada.id), "for whom");
+    assert!(evicted.summary.get("actor").is_none(), "in its columns");
+
+    // Ada's schedule: the agent's save leaves it at what Ada saw; its unpublishing calls it off.
+    let plan = |id: Uuid| async move {
+        let ada = ctx.access.principal_for(Some(ada.id)).await.expect("ada");
+        let owner = Actor::unattended(ada.user_id().expect("an account"));
+        let seen = ctx.entities.get_raw(id).await.expect("item").revision_id;
+        let at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        let action = schedule::Action::Publish;
+        let content = name("content");
+        schedule::set(
+            ctx,
+            &ada,
+            &owner,
+            &content,
+            id,
+            action,
+            Some(at),
+            Some(seen),
+        )
+        .await
+        .expect("set");
+        seen
+    };
+    let base = |id: Uuid| async move {
+        let pending = schedule::pending_for(ctx, id).await.expect("read");
+        pending.first().and_then(|schedule| schedule.base_revision)
+    };
+    let draft = made("Draft").await;
+    let seen = plan(draft).await;
+    update(draft, "Draft, by the agent").await;
+    assert_eq!(base(draft).await, Some(seen), "not taken along");
+    plan(note).await;
+    let stored = ctx.entities.get_raw(note).await.expect("item").revision_id;
+    let request = Request::builder()
+        .method(Method::PATCH)
+        .uri(format!("/api/v1/types/note/items/{note}"))
+        .header("authorization", format!("Bearer {held}"))
+        .header("content-type", "application/json")
+        .header("if-match", format!("\"{}\"", stored.simple()))
+        .body(Body::from(json!({ "published": false }).to_string()))
+        .expect("request");
+    let answer = TestClient::new(app.router())
+        .send_without_xsrf(request)
+        .await;
+    assert_eq!(status(&answer), 200, "{}", answer.text());
+    assert_eq!(base(note).await, None, "called off");
+    by_the_agent(&eventually(ctx, "content.schedule.cancel").await);
 }

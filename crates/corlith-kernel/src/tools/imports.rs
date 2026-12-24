@@ -37,6 +37,8 @@ use plan::{Count, Tally};
 /// Why the tools that write are the command line's only.
 const ON_THE_SERVER: &str =
     "it reads a file on the server, which only the site's operator names on the command line";
+/// Why no agent asks what imports did.
+const NAMES_UNPUBLISHED: &str = "it names what is not published by its title and says what became of it, and is of use only beside a run, which no agent begins";
 const BY_THE_OPERATOR: &str =
     "it deletes much at once, which only the site's operator does, on the command line";
 
@@ -246,7 +248,7 @@ const STATUS_TOOL: Definition = Definition {
         rows: Some("runs"),
         ..CliShape::words(&["import", "status"])
     },
-    not_on: &[],
+    not_on: &[(Front::Agent, NAMES_UNPUBLISHED)],
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -263,8 +265,9 @@ struct StatusInput {
 #[derive(Debug, Serialize, JsonSchema)]
 struct RunRow {
     id: String,
-    /// `running` (it works, or it was killed), `stopped` (by an error), `limited`, `completed`,
-    /// `rolled_back` or `partly_rolled_back`.
+    /// `running` and `rolling_back` (it works, or was killed: at work, `updated` is never more
+    /// than some seconds old), `stopped` (by an error), `limited`, `completed`, `rolled_back` or
+    /// `partly_rolled_back`.
     state: String,
     source: String,
     site: String,
@@ -379,7 +382,7 @@ const MESSAGES_TOOL: Definition = Definition {
         rows: Some("messages"),
         ..CliShape::words(&["import", "messages"])
     },
-    not_on: &[],
+    not_on: &[(Front::Agent, NAMES_UNPUBLISHED)],
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -529,7 +532,7 @@ impl Tool<AppContext, Invoker> for ImportMessages {
 
 const ROLLBACK_TOOL: Definition = Definition {
     name: "import.rollback",
-    summary: "Delete what an import made: entries, terms, files, menus, links and redirects, each only while it is as the import left it and nothing else needs it. What was changed since is listed and kept; what was here before the import is not touched, and what the import changed of an earlier one's is not changed back. Run it with --dry-run first. The operator's only; each deletion recorded in the audit log. Destructive: confirmed.",
+    summary: "Delete what an import made: entries, terms, files, menus, links and redirects, each only while it is as the import left it and nothing else needs it. What was changed since is listed and kept; what was here before the import is not touched, and what the import changed of an earlier one's is not changed back. Files go two minutes after the entries that showed them, so it may wait that long. Run it with --dry-run first. The operator's only; each deletion recorded in the audit log. Destructive: confirmed.",
     permissions: &[IMPORT_ADMINISTER],
     authority: false,
     effect: Effect::Destructive,

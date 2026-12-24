@@ -158,7 +158,7 @@ impl World {
                     .to_string_lossy()
                     .into_owned()
             })
-            .filter(|name| name != "lock")
+            .filter(|name| name != "lock" && name != "made.json")
             .collect();
         names.sort();
         names
@@ -531,6 +531,18 @@ fn a_production_site_is_not_replaced_by_mistake_or_by_a_lying_file() {
         all(&out)
     );
 
+    // So it does for a command that does harm (seventy-first review BL10): only its name, or a
+    // file that says what it is, lets one through.
+    let there = world.run(&["@production", "user", "delete", "bob", "--yes"]);
+    assert_eq!(there.status.code(), Some(7), "{}", all(&there));
+    assert!(
+        text(&there.stderr).contains("--yes=production"),
+        "{}",
+        all(&there)
+    );
+    assert_eq!(world.users(site), before);
+    world.ok(&["@production", "user", "list"]);
+
     // From it, the copy has nobody's data although the file calls it harmless.
     world.ok(&["sync", "@production", "@local", "--yes"]);
     assert!(!world.users("here").contains("bob"));
@@ -540,6 +552,140 @@ fn a_production_site_is_not_replaced_by_mistake_or_by_a_lying_file() {
     assert_eq!(world.users(site), here);
     let out = world.run(&["sync", "@local", "@local", "--yes"]);
     assert!(text(&out.stderr).contains("itself"), "{}", all(&out));
+}
+
+/// Seventy-first review BL5, BL6 and BL9: a source that says it sends more than there is room for,
+/// and sites whose words would steer the terminal, at each of the three times they speak.
+#[test]
+fn a_hostile_site_fills_no_disk_and_steers_no_terminal() {
+    let world = World::new(TARGETS);
+    world.site("stage", "development", "");
+    world.site("copy", "development", "");
+    world.user("stage", "sue");
+    world.user("here", "mia");
+    let before = world.users("here");
+    let sync = |to: &str, var: (&str, &str), more: &[&str]| {
+        world
+            .command(&[&["sync", "@staging", to, "--yes"], more].concat())
+            .env(var.0, var.1)
+            .output()
+            .expect("starts")
+    };
+
+    let much = ("STAND_IN_SAYS_BYTES", "1000000000000000");
+    let out = sync("@local", much, &[]);
+    assert!(!out.status.success(), "{}", all(&out));
+    assert!(text(&out.stderr).contains("--any-size"), "{}", all(&out));
+    assert_eq!(world.left("here"), Vec::<String>::new());
+    assert_eq!(world.users("here"), before);
+    // With it, what comes is taken, and is not as much as was said.
+    let out = sync("@local", much, &["--any-size"]);
+    assert!(!out.status.success(), "{}", all(&out));
+    assert!(text(&out.stderr).contains("bytes came"), "{}", all(&out));
+    assert_eq!(world.users("here"), before);
+
+    let steers = |c: char| {
+        (c.is_control() && c != '\n' && c != '\r')
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    world.site("www/my site", "development", "");
+    std::fs::write(
+        world.path("here/corlith.targets.yml"),
+        TARGETS.replace("production: true", "production: false"),
+    )
+    .expect("writes");
+    let out = sync("@production", ("STAND_IN_STEERS", "1"), &[]);
+    let said = all(&out);
+    assert!(out.status.success(), "{said}");
+    // What the source, and what the destination said, is there: made harmless.
+    for whose in [
+        "[@staging]",
+        "[@production]",
+        "From @staging: ",
+        "To @production: ",
+    ] {
+        assert!(
+            said.lines()
+                .any(|line| line.starts_with(whose) && line.contains("cleared")),
+            "{whose}: {said}"
+        );
+    }
+    assert!(!said.contains(steers), "{said:?}");
+    let out = world
+        .command(&["targets", "--check", "staging"])
+        .env("STAND_IN_STEERS", "1")
+        .output()
+        .expect("starts");
+    let said = all(&out);
+    assert!(
+        said.contains("cleared") && !said.contains(steers),
+        "{said:?}"
+    );
+}
+
+/// Of the backups `sync` makes of a destination the newest three stay, once the copy is in place,
+/// and what somebody else put beside them.
+#[test]
+fn a_sync_keeps_its_newest_three_backups() {
+    let world = World::new("");
+    world.user("here", "mia");
+    let copy = world
+        .command(&["transfer", "send", "--whole"])
+        .output()
+        .expect("starts");
+    let end = copy
+        .stdout
+        .iter()
+        .position(|b| *b == b'\n')
+        .expect("a line");
+    let archive = &copy.stdout[end + 1..];
+    let bytes = format!("--bytes={}", archive.len());
+    let whole = [archive, b"+"].concat();
+    let receive = |more: &[&str], input: &[u8], listened_to: bool| {
+        let mut child = world
+            .command(&[&["transfer", "receive", bytes.as_str()], more].concat())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("starts");
+        if !listened_to {
+            drop(child.stdout.take());
+        }
+        let mut to = child.stdin.take().expect("input");
+        std::io::Write::write_all(&mut to, input).expect("writes");
+        drop(to);
+        child.wait_with_output().expect("ends")
+    };
+    // Nobody could be told the way back: nothing is changed, and no backup is left.
+    let out = receive(&[], &whole, false);
+    assert!(!out.status.success(), "{}", all(&out));
+    assert_eq!(world.left("here"), Vec::<String>::new());
+
+    let own = "before-20200101T000000Z.corlith";
+    std::fs::write(world.path("here/storage/sync").join(own), "mine").expect("writes");
+    for _ in 0..4 {
+        let out = receive(&["--keep-backups"], &whole, true);
+        assert!(out.status.success(), "{}", all(&out));
+        assert!(!text(&out.stdout).contains("Removed: "), "{}", all(&out));
+    }
+    let four = world.left("here");
+    assert_eq!(four.len(), 5, "{four:?}");
+    // One that fails takes none away.
+    let out = receive(&[], &whole[..whole.len() - 1], true);
+    assert!(!out.status.success());
+    assert_eq!(world.left("here"), four);
+    let out = receive(&[], &whole, true);
+    assert!(out.status.success(), "{}", all(&out));
+    let left = world.left("here");
+    assert_eq!(left.len(), 4, "{left:?}");
+    assert_eq!(left[0], own);
+    assert_eq!(left[1..3], four[3..]);
+    let said = text(&out.stdout);
+    assert!(
+        said.contains(&format!("Removed: {}, {}.", four[1], four[2])),
+        "{said}"
+    );
 }
 
 /// Seventieth review: only a site's own backup vouches for the record of publishers. What a sync
@@ -594,6 +740,11 @@ fn a_sync_vouches_for_no_plugin() {
             "{said}"
         );
         assert!(said.contains("Plugins are HELD"), "{said}");
+        // Backups here are encrypted with the site's own key, which vouches for them.
+        assert!(
+            !said.contains("nothing vouches for the plugins in that"),
+            "{said}"
+        );
         assert!(!world.path("here/storage/plugins/.ledger-head").exists());
     }
 }
@@ -692,7 +843,11 @@ fn a_shell_completes_names() {
     let bash = match (cfg!(windows), git.exists()) {
         (true, true) => git,
         (true, false) => {
-            eprintln!("no bash here");
+            assert!(
+                std::env::var_os("CORLITH_TEST_WITHOUT_SH").is_some(),
+                "NOT TESTED: the completion of targets. There is no bash here: install Git for \
+                 Windows, or set CORLITH_TEST_WITHOUT_SH=1 to go on without"
+            );
             return;
         }
         (false, _) => Path::new("bash"),

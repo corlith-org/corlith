@@ -224,6 +224,27 @@ struct Author {
     /// The entity nesting depth the author was set at: only the operation started there
     /// (one level deeper) is theirs, not saves its hook handlers make.
     depth: u32,
+    /// The account of a [`AuthorKind::Principal`] and all that is recorded of it.
+    by: Option<ActingAccount>,
+}
+
+/// An account that acts, with the whole of what a record names of it: the front, the token and
+/// the agent it acts through (seventy-second review BM3: a record derived from the account's id
+/// alone called an agent's change its owner's own).
+#[derive(Debug, Clone)]
+pub(crate) struct ActingAccount {
+    pub id: uuid::Uuid,
+    pub recorded: crate::governance::Recorded,
+}
+
+impl ActingAccount {
+    /// Of `principal`, as the save or request in progress names it; none without an account.
+    pub(crate) fn of(principal: &Principal) -> Option<Self> {
+        principal.user_id().map(|id| Self {
+            id,
+            recorded: crate::governance::author_of(principal).recorded(),
+        })
+    }
 }
 
 tokio::task_local! {
@@ -237,6 +258,7 @@ pub async fn as_author<F: Future>(principal: &Principal, work: F) -> F::Output {
             Author {
                 kind: AuthorKind::Principal(Box::new(principal.clone())),
                 depth: hook_depth(),
+                by: ActingAccount::of(principal),
             },
             work,
         )
@@ -250,6 +272,7 @@ pub async fn as_site<F: Future>(work: F) -> F::Output {
             Author {
                 kind: AuthorKind::Site,
                 depth: hook_depth(),
+                by: None,
             },
             work,
         )
@@ -265,6 +288,7 @@ pub(crate) async fn as_package<F: Future>(format: Option<&str>, work: F) -> F::O
             Author {
                 kind: AuthorKind::Package(format.map(str::to_owned)),
                 depth: hook_depth(),
+                by: None,
             },
             work,
         )
@@ -281,24 +305,15 @@ pub(crate) fn current_author() -> Option<AuthorKind> {
 
 /// The account of the entity operation running in this task, at any depth: the operation
 /// that what runs here was caused within; `None` for the site and outside any operation.
-pub(crate) fn acting_account() -> Option<uuid::Uuid> {
-    AUTHOR
-        .try_with(|author| match &author.kind {
-            AuthorKind::Principal(principal) => principal.user_id(),
-            AuthorKind::Site | AuthorKind::Package(_) => None,
-        })
-        .ok()
-        .flatten()
+pub(crate) fn acting_account() -> Option<ActingAccount> {
+    AUTHOR.try_with(|author| author.by.clone()).ok().flatten()
 }
 
 /// The account that authored the entity operation running at this very depth (as
 /// [`current_author`]: not an operation further out whose hook handler made this one); `None`
 /// for the site, a hook handler's own save and outside any operation (twenty-sixth review S3).
-pub(crate) fn author_account() -> Option<uuid::Uuid> {
-    match current_author() {
-        Some(AuthorKind::Principal(principal)) => principal.user_id(),
-        _ => None,
-    }
+pub(crate) fn author_account() -> Option<ActingAccount> {
+    current_author().and_then(|_| acting_account())
 }
 
 pub(crate) fn may_use(author: &AuthorKind, format: &TextFormat) -> bool {

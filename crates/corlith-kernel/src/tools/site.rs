@@ -605,17 +605,21 @@ impl Reads<'_> {
         accounts::rehearse(self.ctx, self.invoker.actor(), change).await
     }
 
-    /// The site's agents, and whether all of them are paused.
+    /// The site's agents, and whether all of them are paused. Not for an agent.
     pub async fn agents(&self) -> Result<(Vec<agents::Agent>, bool)> {
+        agents::may_read(self.invoker.actor(), None)?;
         Ok((
             agents::list(self.ctx).await?,
             agents::all_paused(self.ctx).await?,
         ))
     }
 
-    /// The agent named `name`, a deleted one included.
+    /// The agent named `name`, a deleted one included. An agent finds itself; any other name,
+    /// taken or not, is refused it alike.
     pub async fn agent(&self, name: &str) -> Result<Option<agents::Agent>> {
-        agents::named(self.ctx, name).await
+        let found = agents::named(self.ctx, name).await?;
+        agents::may_read(self.invoker.actor(), found.as_ref().map(|agent| agent.id))?;
+        Ok(found)
     }
 
     /// The names of the agents `ids` (who made an item's revisions).
@@ -623,18 +627,40 @@ impl Reads<'_> {
         agents::names(self.ctx, ids).await
     }
 
-    /// What agent `id` used of its budgets, and its tokens without their secrets.
+    /// What agent `id` used of its budgets, and its tokens without their secrets. An agent reads
+    /// its own.
     pub async fn agent_facts(&self, id: Uuid) -> Result<agents::Facts> {
+        agents::may_read(self.invoker.actor(), Some(id))?;
         agents::facts(self.ctx, id).await
     }
 
-    /// What the settings let the model provider receive.
-    pub fn data_policy(&self) -> agents::DataPolicy {
-        agents::data_policy(self.ctx)
+    /// What the settings let the model provider receive. Not for an agent.
+    pub fn data_policy(&self) -> Result<agents::DataPolicy> {
+        agents::may_read(self.invoker.actor(), None)?;
+        Ok(agents::data_policy(self.ctx))
     }
 
-    /// One page of the accounts `query` selects, each with its roles, and how many match.
+    /// Whose e-mail addresses the invoker may see: the rule the web API has too.
+    fn addresses(&self) -> accounts::Addresses {
+        accounts::addresses_for(self.invoker.actor(), self.invoker.principal())
+    }
+
+    /// `user`'s e-mail address, if the invoker may see it.
+    pub fn address_of(&self, user: &User) -> Option<String> {
+        let seen = self.addresses().of(user.id, &user.email);
+        seen.map(str::to_owned)
+    }
+
+    /// One page of the accounts `query` selects, each with its roles, and how many match. A
+    /// search looks into addresses, so it is refused whoever may not see them.
     pub async fn accounts(&self, query: &UserQuery) -> Result<(Vec<(User, Vec<String>)>, i64)> {
+        if query
+            .search
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            self.addresses().may_search()?;
+        }
         let page = self.ctx.users.list(query).await?;
         let ids: Vec<Uuid> = page.users.iter().map(|user| user.id).collect();
         let mut roles = self.ctx.users.roles_of_many(&ids).await?;
@@ -1078,8 +1104,13 @@ impl Writes<'_> {
         documents: Documents,
         scope: &governance::ImportScope,
     ) -> Result<corlith_entity::ImportSummary> {
-        governance::import_config_in(self.ctx, &importer(self.invoker), documents, false, scope)
-            .await
+        let importer = importer(self.invoker);
+        // On the heap without its type ([`corlith_core::boxed`]): the tools that change
+        // configuration end here, close to the depth a release build follows.
+        let import: crate::boxed::Boxed<'_, _> = Box::pin(governance::import_config_in(
+            self.ctx, &importer, documents, false, scope,
+        ));
+        import.await
     }
 
     /// Grant `add` to and revoke `remove` from role `role` (the gate's `change_grants`, recorded
@@ -1740,13 +1771,13 @@ impl Writes<'_> {
         &self,
         new: &crate::imports::NewRun,
         summary: Value,
-    ) -> Result<Uuid> {
+    ) -> Result<crate::imports::Lease> {
         let actor = self.importing()?;
         crate::imports::begin(self.ctx, actor, actions::IMPORT_RUN, new, summary).await
     }
 
     /// Begin to roll run `run` back.
-    pub(crate) async fn begin_import_rollback(&self, run: Uuid) -> Result<()> {
+    pub(crate) async fn begin_import_rollback(&self, run: Uuid) -> Result<crate::imports::Lease> {
         let actor = self.importing()?;
         crate::imports::begin_rollback(self.ctx, actor, actions::IMPORT_ROLLBACK, run).await
     }
@@ -1755,28 +1786,24 @@ impl Writes<'_> {
     pub(crate) async fn end_import(
         &self,
         action: crate::governance::AuditAction,
-        run: Uuid,
+        lease: &crate::imports::Lease,
         state: crate::imports::State,
         counts: Option<&Value>,
         summary: Value,
     ) -> Result<()> {
         let actor = self.importing()?;
-        crate::imports::end(self.ctx, actor, action, run, state, counts, summary).await
+        crate::imports::end(self.ctx, actor, action, lease, state, counts, summary).await
     }
 
-    /// Keep what run `run` counted so far, and `messages`.
+    /// Keep what the run `lease` holds counted so far, and `messages`.
     pub(crate) async fn note_import(
         &self,
-        run: Uuid,
-        counts: Option<&Value>,
+        lease: &crate::imports::Lease,
+        counts: &Value,
         messages: &[crate::imports::Message],
     ) -> Result<()> {
         self.importing()?;
-        if counts.is_some() {
-            crate::imports::stand(&self.ctx.db, run, crate::imports::State::Running, counts)
-                .await?;
-        }
-        crate::imports::say(&self.ctx.db, run, messages).await
+        crate::imports::note(&self.ctx.db, lease, counts, messages).await
     }
 
     /// Create the item `request` describes, made at `created_at` and owned by `owner`, with
@@ -1889,22 +1916,23 @@ impl Writes<'_> {
     }
 
     /// Fetch the file at `address`, from one of `hosts` only, and put it into the library under
-    /// `name`, owned by `owner` (`crate::imports::fetch`, `MediaService::bring_in`).
+    /// `name`, owned by `owner` (`crate::imports::fetch`, `MediaService::bring_in`): its id, and
+    /// whether the import made it — else it is one `owner` had.
     pub(crate) async fn import_file(
         &self,
         address: &str,
         hosts: &[String],
         name: String,
         owner: Option<Uuid>,
-    ) -> Result<Uuid> {
+    ) -> Result<(Uuid, bool)> {
         let actor = self.importing()?;
         let bytes = crate::imports::fetch(self.ctx, address, hosts).await?;
-        let file = self
+        let stored = self
             .ctx
             .media
             .bring_in(self.ctx, actor, owner, name, &bytes)
             .await?;
-        Ok(file.id)
+        Ok((stored.file.id, !stored.duplicate))
     }
 
     /// Make the old address `path` lead to the content item `item`
@@ -1953,14 +1981,16 @@ impl Writes<'_> {
                 crate::imports::REDIRECT => {
                     crate::paths::delete_redirect(self.ctx, actor, id()?).await
                 }
-                crate::imports::MENU => {
-                    crate::paths::delete_menu(self.ctx, actor, &record.target).await
-                }
+                crate::imports::MENU => match self.ctx.paths.menu(&record.target).await {
+                    Ok(menu) if menu.links.is_empty() => {
+                        crate::paths::delete_menu_over(self.ctx, actor, menu).await
+                    }
+                    Ok(_) => Err(Error::conflict("it holds links")),
+                    Err(error) => Err(error),
+                },
                 crate::imports::MENU_LINK => self
                     .change_menu(&record.target_type, &|menu| {
-                        let mut links = menu.links.clone();
-                        without_link(&mut links, &record.target);
-                        Ok(links)
+                        crate::imports::without_link(&menu.links, record)
                     })
                     .await
                     .map(drop),
@@ -1976,14 +2006,6 @@ impl Writes<'_> {
         }
         crate::imports::forget(&self.ctx.db, record.id).await?;
         Ok(fate)
-    }
-}
-
-/// `links` without the link `id`.
-fn without_link(links: &mut Vec<MenuLink>, id: &str) {
-    links.retain(|link| link.id != id);
-    for link in links {
-        without_link(&mut link.children, id);
     }
 }
 

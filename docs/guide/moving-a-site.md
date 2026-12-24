@@ -39,7 +39,9 @@ something you care about.
    | which terms a post has | the first reference field to that term set |
    | menus | the menu of the same name, made if there is none |
 
-   A type needs a field that holds a body with its formatting. The best is **both**: a composition,
+   A type needs a field that holds a body with its formatting. On a new site the field `body` of
+   `article` and `page` does. A site made before 2026-12-24 has a plain text there: add a formatted
+   text field to both. The best is **both**: a composition,
    for bodies whose blocks Corlith has (paragraphs, headings, lists, quotes, images, code, tables),
    and a formatted text for the others. Which one an item uses is decided item by item, so that
    nothing is lost that one of them would keep.
@@ -105,6 +107,10 @@ Only files that an imported entry shows are fetched, only from the hosts you nam
 passes the same checks as an upload: allowed types, sizes, contents. If you forgot, run the import
 again with these options: the items get their images then, unless someone changed them meanwhile.
 
+**Fetched files are public**, as they were on the old site: also those that only a draft or a protected
+entry shows. Nobody is led to them, but whoever has a file's address can open it. If the owner an entry
+gets already has the same public file here, that one is used, and it stays when the import is taken back.
+
 ## Running it again
 
 Every item of the old site is remembered with what it became. Running the import again, with the
@@ -113,8 +119,15 @@ same file or a newer export of the same site:
 - makes nothing twice;
 - brings what is new, and updates what changed in the file;
 - leaves alone what someone changed here since, and says so if the file changed too;
-- does not bring back what someone deleted here, menus and menu links included;
+- does not bring back what someone deleted here: entries, files, menus and menu links;
 - never unpublishes and never deletes.
+
+Which site a file is from is what the file says. So import only files you trust to be from that site:
+one that names another site's address and ids updates, and can publish, what was brought from there and
+nobody changed since.
+
+One import or rollback of a site works at a time; a second is refused. If an import was killed, wait
+half a minute and run it again: it goes on.
 
 Links of a menu that were brought once are not changed by a later run.
 
@@ -129,8 +142,12 @@ files, and those with a query (`/?p=12`) are not kept: add redirects by hand for
 
 `corlith import rollback` deletes what a run made (the newest, or the one you name), after asking.
 Something that was changed since, or that something else refers to, is kept and listed. Terms that
-were here before stay. What a run *updated* is not changed back. A file is kept for as long as it
-was in use a moment ago; the library removes unused files by itself later.
+were here before stay. What a run *updated* is not changed back.
+
+If the import brought files, this can take about two minutes longer: a file is kept that long after the
+last thing that showed it is gone, and the rollback waits for it. A run that ends as
+`partly_rolled_back` left something, and says what and why. Run the rollback again when the reason is
+gone, or leave it: what stays is yours. What was rolled back wholly can be imported again.
 
 ## What does not come over
 

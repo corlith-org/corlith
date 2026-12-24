@@ -5,7 +5,7 @@
 //! (`https://bucket.host/key`) addressing are both supported. Uploads stream through a
 //! bounded buffer: small objects are one `PUT`, larger ones a multipart upload, which S3
 //! publishes atomically on completion. Plain `http://` endpoints must be allowed
-//! explicitly.
+//! explicitly. Redirects are never followed ([`NoRedirects`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +15,7 @@ use corlith_core::{Error, Result};
 use futures::TryStreamExt;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::buffered::BufWriter;
-use object_store::client::HttpConnector;
+use object_store::client::{HttpClient, HttpConnector};
 use object_store::path::Path as ObjectPath;
 use object_store::{ClientOptions, GetOptions, GetRange, ObjectStore, ObjectStoreExt, RetryConfig};
 use serde::{Deserialize, Serialize};
@@ -86,18 +86,47 @@ fn s3_error(error: object_store::Error) -> Error {
     }
 }
 
+/// The transport of [`S3Storage::new`]: the library's own client follows redirects, and a 307
+/// or 308 sends an upload's bytes again, so whoever answers for the endpoint could have a
+/// private file sent to a host nobody configured. Here a redirect is an error of the store.
+#[derive(Debug)]
+struct NoRedirects {
+    allow_http: bool,
+    timeout: Duration,
+}
+
+impl HttpConnector for NoRedirects {
+    fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
+        // The library's own defaults otherwise; its options cannot be read back, so what
+        // `S3Storage` sets among them is set here again.
+        reqwest::Client::builder()
+            .user_agent("corlith")
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(!self.allow_http)
+            .timeout(self.timeout)
+            .connect_timeout(Duration::from_secs(5))
+            .http1_only()
+            .build()
+            .map(HttpClient::new)
+            .map_err(|error| object_store::Error::Generic {
+                store: "S3",
+                source: Box::new(error),
+            })
+    }
+}
+
 impl S3Storage {
     pub fn new(settings: &S3Settings) -> Result<Self> {
-        Self::build(settings, None::<object_store::client::ReqwestConnector>)
+        let connector = NoRedirects {
+            allow_http: settings.allow_http,
+            timeout: Duration::from_secs(settings.timeout_secs.max(1)),
+        };
+        Self::with_connector(settings, connector)
     }
 
     /// [`new`](Self::new) with a custom HTTP transport (e.g. a client that resolves a
     /// test host name to a local address).
     pub fn with_connector(settings: &S3Settings, connector: impl HttpConnector) -> Result<Self> {
-        Self::build(settings, Some(connector))
-    }
-
-    fn build(settings: &S3Settings, connector: Option<impl HttpConnector>) -> Result<Self> {
         let endpoint = settings.endpoint.trim_end_matches('/');
         let insecure = endpoint.starts_with("http://");
         if !insecure && !endpoint.starts_with("https://") {
@@ -115,7 +144,7 @@ impl S3Storage {
             StorageKey::parse(&prefix)
                 .map_err(|_| Error::config("the object storage prefix must be a valid key"))?;
         }
-        let mut builder = AmazonS3Builder::new()
+        let builder = AmazonS3Builder::new()
             .with_endpoint(endpoint)
             .with_region(&settings.region)
             .with_bucket_name(&settings.bucket)
@@ -134,10 +163,8 @@ impl S3Storage {
                 max_retries: 2,
                 retry_timeout: Duration::from_secs(settings.timeout_secs.max(1)),
                 ..RetryConfig::default()
-            });
-        if let Some(connector) = connector {
-            builder = builder.with_http_connector(connector);
-        }
+            })
+            .with_http_connector(connector);
         let store: AmazonS3 = builder
             .build()
             .map_err(|error| Error::config(format!("object storage: {error}")))?;
@@ -278,5 +305,54 @@ mod tests {
         .expect("parses");
         assert_eq!(parsed.timeout_secs, 30);
         assert!(!parsed.virtual_hosted_style);
+    }
+
+    /// A server that answers every request with `status` and `location`, counting them.
+    async fn redirecting(
+        status: u16,
+        location: String,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::http::{StatusCode, header::LOCATION};
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        let app = axum::Router::new().fallback(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let status = StatusCode::from_u16(status).expect("a status");
+            let location = location.clone();
+            async move { (status, [(LOCATION, location)]) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("binds");
+        let address = listener.local_addr().expect("an address");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serves") });
+        (format!("http://{address}"), asked)
+    }
+
+    /// Exploit (found with seventy-second review BM1): an endpoint that answers with a
+    /// redirect had the bytes of an upload sent to the host it named.
+    #[tokio::test]
+    async fn no_request_follows_a_redirect_to_another_host() {
+        for status in [301, 302, 303, 307, 308] {
+            let (elsewhere, taken) = redirecting(200, "/".to_owned()).await;
+            let (endpoint, asked) = redirecting(status, format!("{elsewhere}/taken")).await;
+            let storage = S3Storage::new(&S3Settings {
+                endpoint,
+                allow_http: true,
+                ..settings()
+            })
+            .expect("configured");
+            let key = StorageKey::parse("files/ab/c").expect("valid");
+            let put = storage.put(&key, Box::pin(&b"private"[..])).await;
+            assert!(matches!(put, Err(Error::Storage(_))), "{status}: {put:?}");
+            let got = storage.get(&key, None).await.map(drop);
+            assert!(matches!(got, Err(Error::Storage(_))), "{status}: {got:?}");
+            storage.metadata(&key).await.expect_err("no answer");
+            storage.delete(&key).await.expect_err("not deleted");
+            let count =
+                |of: &std::sync::atomic::AtomicUsize| of.load(std::sync::atomic::Ordering::SeqCst);
+            assert!(count(&asked) >= 4, "{status}");
+            assert_eq!(count(&taken), 0, "{status}: the other host was asked");
+        }
     }
 }

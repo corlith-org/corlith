@@ -5,13 +5,13 @@
 //! Personal data is taken out where it is, before anything leaves the source.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::JoinHandle;
 
 use corlith_backup::Archive;
@@ -33,6 +33,15 @@ const MAX_GREETING: u64 = 64 * 1024;
 const GO: u8 = b'+';
 /// The longest line of the other side shown as one.
 const MAX_LINE: u64 = 8 * 1024;
+/// How many lines of the other side are shown.
+const MAX_LINES: usize = 1_000;
+/// The most bytes a source may say it sends without `--any-size`.
+const MOST_SENT: u64 = 64 * GIB;
+/// What stays free on the destination's disk once they are there, without `--any-size`.
+const SPARE: u64 = GIB;
+const GIB: u64 = 1024 * 1024 * 1024;
+/// How many of the backups `sync` made of a destination are kept there.
+const KEPT: usize = 3;
 
 /// `corlith sync`.
 #[derive(Debug, clap::Args)]
@@ -67,9 +76,14 @@ pub struct Receiving {
     /// then it answers from what it remembers.
     #[arg(long)]
     while_running: bool,
-    /// Also a copy that says it becomes more than a hundred times as large as it is.
+    /// Also a copy of more than 64 GiB, one that leaves less than 1 GiB of the destination's disk
+    /// free, and one that says it becomes more than a hundred times as large as it is.
     #[arg(long)]
     any_size: bool,
+    /// Keep every backup `sync` makes of the destination. Without it, once a copy is in place, only
+    /// the newest three of them stay.
+    #[arg(long)]
+    keep_backups: bool,
     /// Put every file into this storage of the destination (`local` or `s3`).
     #[arg(long, value_name = "STORAGE")]
     files_to: Option<String>,
@@ -194,6 +208,22 @@ fn lines(from: impl Read, mut each: impl FnMut(String) -> bool) {
     }
 }
 
+/// What the other side says, as far as it is shown: safe to print, and no more than [`MAX_LINES`]
+/// lines, however much it says (seventy-first review BL6).
+struct Shown(usize);
+
+impl Shown {
+    /// `line` as it is to be printed, if it is.
+    fn line(&mut self, line: &str) -> Option<String> {
+        self.0 = self.0.saturating_add(1);
+        match self.0.cmp(&(MAX_LINES + 1)) {
+            std::cmp::Ordering::Less => Some(render::printable(line)),
+            std::cmp::Ordering::Equal => Some("(it says more, which is not shown)".to_owned()),
+            std::cmp::Ordering::Greater => None,
+        }
+    }
+}
+
 /// `corlith transfer …` at a target. Ended with this value, if it has not ended by itself.
 struct Running {
     name: String,
@@ -219,9 +249,11 @@ impl Running {
         let messages = child.stderr.take().map(|stderr| {
             let name = name.clone();
             std::thread::spawn(move || {
+                let mut shown = Shown(0);
                 lines(stderr, |line| {
-                    let line = render::printable(&line);
-                    writeln!(std::io::stderr(), "[@{name}] {line}").is_ok()
+                    shown
+                        .line(&line)
+                        .is_none_or(|line| writeln!(std::io::stderr(), "[@{name}] {line}").is_ok())
                 });
             })
         });
@@ -439,6 +471,7 @@ fn pass_on(
         (into_production, "--into-production"),
         (how.while_running, "--while-running"),
         (how.any_size, "--any-size"),
+        (how.keep_backups, "--keep-backups"),
     ] {
         if asked {
             args.push(flag.to_owned());
@@ -450,31 +483,37 @@ fn pass_on(
     let mut destination = Running::start(to, settings, &args, Stdio::piped())?;
     let mut input = destination.input()?;
     let said = destination.output()?;
-    let (sender, receiver) = mpsc::channel();
-    let listener = std::thread::spawn(move || lines(said, |line| sender.send(line).is_ok()));
-
-    // What goes wrong here ends the destination's input before the word it waits for.
-    let sent = copy(&mut archive, &mut input, header.bytes).and_then(|()| {
-        drop(archive);
-        if source.end()?.success() {
-            input
-                .write_all(&[GO])
-                .and_then(|()| input.flush())
-                .map_err(|error| Error::conflict(format!("the connection broke: {error}")))
-        } else {
-            Err(Error::conflict("it did not end well"))
-        }
-    });
-    drop(input);
     let mut done = false;
-    for line in receiver {
-        match line.strip_prefix(MARK) {
-            Some(text) => done |= serde_json::from_str::<Done>(text).is_ok_and(|done| done.done),
-            // Whether or not this can be printed, the other side is not to be ended half way.
-            None => drop(io.line(format!("[@{}] {}", to.name, render::printable(&line)))),
-        }
-    }
-    let _ = listener.join();
+    let sent = std::thread::scope(|scope| {
+        let source = &mut source;
+        // What goes wrong here ends the destination's input before the word it waits for.
+        let sending = scope.spawn(move || {
+            copy(&mut archive, &mut input, header.bytes)?;
+            drop(archive);
+            if source.end()?.success() {
+                input
+                    .write_all(&[GO])
+                    .and_then(|()| input.flush())
+                    .map_err(|error| Error::conflict(format!("the connection broke: {error}")))
+            } else {
+                Err(Error::conflict("it did not end well"))
+            }
+        });
+        // Printed as it is said: nothing of it is kept.
+        let mut shown = Shown(0);
+        lines(said, |line| {
+            if let Some(text) = line.strip_prefix(MARK) {
+                done |= serde_json::from_str::<Done>(text).is_ok_and(|done| done.done);
+            } else if let Some(line) = shown.line(&line) {
+                // Whether or not this can be printed, the other side is not to be ended half way.
+                drop(io.line(format!("[@{}] {line}", to.name)));
+            }
+            true
+        });
+        sending
+            .join()
+            .unwrap_or_else(|_| Err(Error::internal("sending the copy failed")))
+    });
     let status = destination.end()?;
     match sent {
         Ok(()) if done && status.success() => {
@@ -569,7 +608,7 @@ async fn send(
     if whole {
         // Not encrypted: the destination need not have this site's key, and the key would vouch
         // for more than that the copy is one.
-        backup::create(env, &mut said, operator, &file, None).await?;
+        backup::create(env, &mut said, operator, (&file, &file), None).await?;
     } else {
         let first = work.dir().join("whole.corlith");
         let create = BackupCommand::Create {
@@ -596,6 +635,24 @@ async fn send(
     copy(&mut archive, &mut *io.out, header.bytes)
 }
 
+/// Refuse to take `bytes` bytes, which is only what their source says, where `free` are free:
+/// asked before the first of them is written (seventy-first review BL5).
+fn has_room(bytes: u64, free: Option<u64>) -> Result<()> {
+    let why = if bytes > MOST_SENT {
+        "more than the 64 GiB taken unasked".to_owned()
+    } else if let Some(free) = free
+        && bytes.saturating_add(SPARE) > free
+    {
+        format!("and {free} are free on the disk it would go to, of which 1 GiB is to stay free")
+    } else {
+        return Ok(());
+    };
+    Err(Error::conflict(format!(
+        "the copy is said to have {bytes} bytes, {why}. Nothing was changed. Add --any-size if that \
+         is right"
+    )))
+}
+
 async fn receive(
     bytes: u64,
     sanitised: bool,
@@ -606,6 +663,9 @@ async fn receive(
     operator: &OperatorKey,
 ) -> Result<()> {
     let unchanged = |error: Error| Error::conflict(format!("{error}. Nothing was changed"));
+    if !how.any_size {
+        has_room(bytes, fs4::available_space(work.dir()).ok())?;
+    }
     let mut spool = tempfile::NamedTempFile::new_in(work.dir()).map_err(Error::storage)?;
     copy(&mut *io.input, &mut spool, bytes).map_err(unchanged)?;
     let file = spool.into_temp_path();
@@ -630,23 +690,33 @@ async fn receive(
         corlith_backup::verify(&mut archive).map_err(unchanged)?;
     }
 
-    let name = format!(
-        "before-{}.corlith",
-        chrono::Utc::now().format("%Y%m%dT%H%M%SZ")
-    );
-    let before = work.place.join(name);
-    if backup::create_if_there(env, io, operator, &before)
+    let backups = Backups(&work.place);
+    let before = backups.free_name();
+    // Under its name only when it is whole, and the site is about to be replaced.
+    let made = work.dir().join("before.corlith");
+    let there = backup::create_if_there(env, io, operator, (&made, &before))
         .await
-        .map_err(unchanged)?
-    {
-        io.line(format!(
-            "Backed up what is here. To go back to it, whatever happens from now on, run here: \
-             corlith restore {} --replace --keep-api-tokens",
-            crate::remote::quote(&before.display().to_string())?
-        ))?;
-        io.out.flush().map_err(output)?;
+        .map_err(unchanged)?;
+    if !work.point.claim(Point::REPLACING) {
+        // Told to stop in this very moment: that removes the work, and ends this process.
+        std::future::pending::<()>().await;
     }
-    work.restoring.store(true, Ordering::SeqCst);
+    if let Some(there) = there {
+        std::fs::rename(&made, &before).map_err(|error| unchanged(Error::storage(error)))?;
+        let said = crate::remote::quote(&before.display().to_string())
+            .and_then(|file| io.line(way_back(&file, &there)))
+            .and_then(|()| io.out.flush().map_err(output));
+        if let Err(error) = said {
+            // Nobody knows of it, and nothing was changed.
+            let _ = std::fs::remove_file(&before);
+            return Err(unchanged(error));
+        }
+        if let Err(error) = backups.remember(&before) {
+            io.line(format!(
+                "That backup will never be removed for you: {error}"
+            ))?;
+        }
+    }
     let restore = RestoreCommand {
         file: file.to_path_buf(),
         key: BackupKey {
@@ -666,12 +736,146 @@ async fn receive(
         input: &mut *io.input,
     };
     backup::restore(restore, env, &mut said, operator).await?;
+    if !how.keep_backups {
+        backups.keep_the_newest(&mut said)?;
+    }
     said.line(if how.while_running {
         "Restart the server now: it still answers from what it remembers of the old site."
     } else {
         "The server can be started again."
     })?;
     marked(&mut said, &Done { done: true })
+}
+
+/// How to put `file`, the backup of what was here, back.
+fn way_back(file: &str, there: &backup::Before) -> String {
+    let mut text = format!(
+        "Backed up what is here. To go back to it, whatever happens from now on, run here: corlith \
+         restore {file} --replace --keep-api-tokens"
+    );
+    if there.has_plugins && !there.encrypted {
+        let _ = write!(
+            text,
+            "\nThis site has no backup.key, so nothing vouches for the plugins in that backup: once \
+             it is put back they are held until you run corlith plugin ledger-adopt."
+        );
+    }
+    text
+}
+
+/// The backups `sync` made of the site here, in its own directory. Which they are is in a list
+/// beside them, with the size and the time each had: a file of another name, one put there under
+/// such a name, and one changed since are somebody's own, and are never removed.
+struct Backups<'a>(&'a Path);
+
+/// One of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Made {
+    file: String,
+    bytes: u64,
+    /// Nanoseconds since 1970, as text: more than a JSON number holds everywhere.
+    modified: String,
+}
+
+/// The list of [`Backups`].
+const LIST: &str = "made.json";
+
+impl Backups<'_> {
+    /// `before-<time>.corlith`, a name nothing has yet: one transfer at a time asks.
+    fn free_name(&self) -> PathBuf {
+        let time = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let mut name = self.0.join(format!("before-{time}.corlith"));
+        let mut number = 2;
+        while name.symlink_metadata().is_ok() {
+            name = self.0.join(format!("before-{time}-{number}.corlith"));
+            number += 1;
+        }
+        name
+    }
+
+    /// Whether `file` is a name [`Self::free_name`] gives: the list names no other place.
+    fn is_ours(file: &str) -> bool {
+        file.strip_prefix("before-")
+            .and_then(|rest| rest.strip_suffix(".corlith"))
+            .is_some_and(|time| {
+                let plain = |c: char| c.is_ascii_digit() || matches!(c, 'T' | 'Z' | '-');
+                !time.is_empty() && time.chars().all(plain)
+            })
+    }
+
+    /// `file` as it is now, if it is a file.
+    fn look(&self, file: &str) -> Option<Made> {
+        let there = self.0.join(file).symlink_metadata().ok()?;
+        let modified = there.modified().ok()?;
+        let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        there.is_file().then(|| Made {
+            file: file.to_owned(),
+            bytes: there.len(),
+            modified: since.as_nanos().to_string(),
+        })
+    }
+
+    /// Those in the list that are there still as they were made, oldest first.
+    fn list(&self) -> Vec<Made> {
+        let text = std::fs::read(self.0.join(LIST)).unwrap_or_default();
+        let listed: Vec<Made> = serde_json::from_slice(&text).unwrap_or_default();
+        listed
+            .into_iter()
+            .filter(|made| {
+                Self::is_ours(&made.file) && self.look(&made.file).as_ref() == Some(made)
+            })
+            .collect()
+    }
+
+    fn write(&self, list: &[Made]) -> Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(self.0).map_err(Error::storage)?;
+        serde_json::to_writer(&mut file, list).map_err(Error::internal)?;
+        file.persist(self.0.join(LIST))
+            .map(drop)
+            .map_err(|error| Error::storage(error.error))
+    }
+
+    /// Note `file`, made just now.
+    fn remember(&self, file: &Path) -> Result<()> {
+        let name = file.file_name().and_then(|name| name.to_str());
+        let made = name
+            .and_then(|name| self.look(name))
+            .ok_or_else(|| Error::storage(format!("{} is not there", file.display())))?;
+        let mut list = self.list();
+        list.push(made);
+        self.write(&list)
+    }
+
+    /// Remove all but the newest [`KEPT`], and say which.
+    fn keep_the_newest(&self, io: &mut Io<'_>) -> Result<()> {
+        let mut list = self.list();
+        let newest = list.split_off(list.len().saturating_sub(KEPT));
+        if list.is_empty() {
+            return Ok(());
+        }
+        let (mut removed, mut left) = (Vec::new(), Vec::new());
+        for made in list {
+            match std::fs::remove_file(self.0.join(&made.file)) {
+                Ok(()) => removed.push(made.file),
+                Err(error) => {
+                    io.line(format!("{} could not be removed: {error}", made.file))?;
+                    left.push(made);
+                }
+            }
+        }
+        left.extend(newest);
+        if let Err(error) = self.write(&left) {
+            io.line(format!("The list of backups was not written: {error}"))?;
+        }
+        if removed.is_empty() {
+            return Ok(());
+        }
+        io.line(format!(
+            "Of the backups sync made here, the newest {KEPT} are kept. Removed: {}. \
+             --keep-backups keeps all.",
+            removed.join(", ")
+        ))
+    }
 }
 
 /// An output that may go away: a restore that began is finished whether or not anybody still
@@ -705,8 +909,25 @@ struct Work {
     dir: Option<tempfile::TempDir>,
     /// Given back by the system when this process ends, however that happens.
     _lock: File,
-    /// Whether the site is being replaced: then nothing stops it any more.
-    restoring: Arc<AtomicBool>,
+    point: Point,
+}
+
+/// Which came first: that the replacing of the site began, after which nothing stops it, or that
+/// somebody stopped the transfer. Only one of them does (seventy-first review BL7).
+#[derive(Clone, Default)]
+struct Point(Arc<AtomicU8>);
+
+impl Point {
+    const NEITHER: u8 = 0;
+    const REPLACING: u8 = 1;
+    const STOPPED: u8 = 2;
+
+    /// Whether `what` came first.
+    fn claim(&self, what: u8) -> bool {
+        self.0
+            .compare_exchange(Self::NEITHER, what, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
 }
 
 const WORK: &str = "work-";
@@ -747,13 +968,13 @@ impl Work {
             .tempdir_in(&place)
             .map_err(failed)?;
         private(dir.path()).map_err(failed)?;
-        let restoring = Arc::new(AtomicBool::new(false));
-        tokio::spawn(stop(dir.path().to_owned(), Arc::clone(&restoring)));
+        let point = Point::default();
+        tokio::spawn(stop(dir.path().to_owned(), point.clone()));
         Ok(Self {
             place,
             dir: Some(dir),
             _lock: lock,
-            restoring,
+            point,
         })
     }
 
@@ -792,13 +1013,13 @@ fn private(_: &Path) -> std::io::Result<()> {
 }
 
 /// When this process is told to stop: remove `dir` and stop, unless the site is being replaced.
-async fn stop(dir: PathBuf, restoring: Arc<AtomicBool>) {
+async fn stop(dir: PathBuf, point: Point) {
     loop {
         if !told_to_stop().await {
             return;
         }
         let mut out = std::io::stderr();
-        if restoring.load(Ordering::SeqCst) {
+        if !point.claim(Point::STOPPED) {
             let _ = writeln!(
                 out,
                 "The site is being replaced, which is not stopped half way. Wait for its end."
@@ -855,6 +1076,149 @@ mod tests {
         copy(&mut "abcdef".as_bytes(), &mut out, 4).expect("enough");
         assert_eq!(out, b"abcd");
         copy(&mut "ab".as_bytes(), &mut out, 4).expect_err("too little");
+    }
+
+    #[test]
+    fn what_a_source_says_it_sends_is_held_against_a_ceiling_and_the_disk() {
+        has_room(5 * GIB, Some(6 * GIB)).expect("fits");
+        has_room(5 * GIB, None).expect("nobody knows");
+        for (bytes, free) in [
+            (5 * GIB, Some(6 * GIB - 1)),
+            (MOST_SENT + 1, None),
+            (MOST_SENT + 1, Some(u64::MAX)),
+            (u64::MAX, Some(u64::MAX)),
+        ] {
+            let error = has_room(bytes, free).expect_err("too much").to_string();
+            assert!(error.contains("--any-size"), "{error}");
+        }
+    }
+
+    #[test]
+    fn what_the_other_side_says_is_shown_up_to_a_bound() {
+        let mut shown = Shown(0);
+        assert_eq!(
+            shown.line("a\u{1b}[2J").as_deref(),
+            Some(render::printable("a\u{1b}[2J").as_str())
+        );
+        let printed = (1..5 * MAX_LINES).filter_map(|_| shown.line("x")).count();
+        assert_eq!(printed, MAX_LINES);
+    }
+
+    /// Seventy-first review BL7: of a stop and the start of the replacing, one wins.
+    #[test]
+    fn a_stop_and_the_replacing_never_both_go_on() {
+        for _ in 0..200 {
+            let point = Point::default();
+            let won = std::thread::scope(|scope| {
+                [Point::REPLACING, Point::STOPPED]
+                    .map(|what| {
+                        scope.spawn({
+                            let point = point.clone();
+                            move || point.claim(what)
+                        })
+                    })
+                    .map(|claim| claim.join().expect("ends"))
+            });
+            assert!(won[0] != won[1], "{won:?}");
+        }
+        // And whichever did stays.
+        let point = Point::default();
+        assert!(point.claim(Point::REPLACING));
+        assert!(!point.claim(Point::STOPPED) && !point.claim(Point::REPLACING));
+    }
+
+    #[test]
+    fn a_way_back_says_when_the_plugins_will_be_held() {
+        let said = |encrypted, has_plugins| {
+            way_back(
+                "f",
+                &backup::Before {
+                    encrypted,
+                    has_plugins,
+                },
+            )
+            .contains("ledger-adopt")
+        };
+        assert_eq!(
+            [said(false, true), said(true, true), said(false, false)],
+            [true, false, false]
+        );
+    }
+
+    #[test]
+    fn only_backups_that_sync_made_are_removed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let backups = Backups(dir.path());
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(dir.path())
+                .expect("reads")
+                .map(|entry| {
+                    entry
+                        .expect("reads")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .filter(|name| name != LIST)
+                .collect();
+            names.sort();
+            names
+        };
+        let mut said = Vec::new();
+        let mut keep = || {
+            said.clear();
+            let mut io = Io {
+                out: &mut said,
+                input: &mut std::io::empty(),
+            };
+            backups.keep_the_newest(&mut io).expect("keeps");
+            String::from_utf8(said.clone()).expect("text")
+        };
+        let make = |name: &str, text: &str| {
+            let file = dir.path().join(name);
+            std::fs::write(&file, text).expect("writes");
+            file
+        };
+        // A person's, by such a name and by another.
+        make("before-20200101T000000Z.corlith", "mine");
+        make("mine.corlith", "mine");
+        let ours: Vec<String> = (1..=6)
+            .map(|day| format!("before-2026010{day}T000000Z.corlith"))
+            .collect();
+        for name in &ours {
+            backups.remember(&make(name, "ours")).expect("noted");
+        }
+        // Somebody put another in the place of the second.
+        make(&ours[1], "somebody else's");
+        let text = keep();
+        assert!(
+            text.contains(&ours[0]) && text.contains(&ours[2]) && !text.contains(&ours[1]),
+            "{text}"
+        );
+        let mut left = vec![
+            "before-20200101T000000Z.corlith".to_owned(),
+            ours[1].clone(),
+        ];
+        left.extend_from_slice(&ours[3..]);
+        left.push("mine.corlith".to_owned());
+        assert_eq!(names(), left);
+        assert_eq!(keep(), "");
+
+        // A list that somebody wrote names no other place.
+        let outside = dir.path().join("sub");
+        std::fs::create_dir(&outside).expect("dir");
+        std::fs::write(outside.join("x.corlith"), "x").expect("writes");
+        let mut list: Vec<Made> = ["sub/x.corlith", "mine.corlith"]
+            .into_iter()
+            .map(|name| backups.look(name).expect("there"))
+            .collect();
+        list.extend(backups.list());
+        backups.write(&list).expect("writes");
+        assert_eq!(keep(), "");
+        assert!(outside.join("x.corlith").exists() && dir.path().join("mine.corlith").exists());
+        std::fs::write(dir.path().join(LIST), "no list").expect("writes");
+        assert_eq!(keep(), "");
+        assert!(backups.free_name().symlink_metadata().is_err());
     }
 
     #[test]

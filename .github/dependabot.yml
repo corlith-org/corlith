@@ -1,13 +1,15 @@
-# Dependency update pull requests. Every update still has to pass CI, including the
-# `cargo deny` and `npm audit` gates (`cargo xtask audit`).
+# Dependency update pull requests, once a month (security updates do not wait for it, where the
+# repository has them turned on). Each has to pass the quick jobs of CI and the `cargo deny` and
+# `npm audit` gates (`cargo xtask audit`); the other databases and the browser tests see an update
+# with the next nightly run.
 version: 2
 updates:
   # The host workspace (Cargo.toml / Cargo.lock at the root).
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 10
+      interval: monthly
+    open-pull-requests-limit: 5
     groups:
       cargo-minor:
         update-types: [minor, patch]
@@ -17,16 +19,19 @@ updates:
       - /examples/plugins
       - /sdk/corlith-plugin-sdk
       - /crates/corlith-plugin/fuzz
+      - /crates/corlith-import/fuzz
+      - /crates/corlith-media/fuzz
+      - /crates/corlith-text/fuzz
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       guests-minor:
         update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /frontend
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 10
+      interval: monthly
+    open-pull-requests-limit: 5
     groups:
       npm-minor:
         update-types: [minor, patch]
@@ -34,16 +39,16 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
   - package-ecosystem: docker
     directories:
       - /
       - /docker
     schedule:
-      interval: weekly
+      interval: monthly
   # Compose service images (tag and digest). The update tool does not read
   # compose.e2e.sqlite.yaml: `cargo test -p xtask` fails until it names the same digests.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly

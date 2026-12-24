@@ -128,6 +128,10 @@ pub const ENTRIES: &[Entry] = &[
         "the pause of every agent (`corlith agent resume-all`)",
     ),
     refused_key(
+        Keys::Named(crate::governance::first_run::KEY),
+        "which setup the site belongs to (`corlith setup`)",
+    ),
+    refused_key(
         Keys::Named(crate::deploy::KEY),
         "the last deploy, which decides whether another may begin (`corlith deploy status`)",
     ),
@@ -271,6 +275,7 @@ mod tests {
         ("corlith-kernel/src/file_uses.rs", 7, &["media"]),
         // The entry that pauses every agent, read for each request of one.
         ("corlith-kernel/src/governance/agents.rs", 1, &["kernel"]),
+        ("corlith-kernel/src/governance/first_run.rs", 3, &["kernel"]),
         // The site's keys: `site_key` and `reset_site_key`.
         (
             "corlith-kernel/src/governance/mod.rs",
@@ -393,6 +398,7 @@ mod tests {
             ("nowhere", "anything"),
             ("kernel", "maintenance"),
             ("kernel", "deploy"),
+            ("kernel", "setup"),
             ("kernel", "upgrade_step:media.record_file_uses_5"),
             ("kernel", "other"),
             ("language", "other"),

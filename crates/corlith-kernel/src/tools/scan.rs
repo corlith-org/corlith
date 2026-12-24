@@ -536,21 +536,32 @@ const READS: &[(&str, &str)] = &[
     ),
     (
         "agents",
-        "the stored agents, their owners' names, and the entry that pauses all of them",
+        "the stored agents, their owners' names, and the entry that pauses all of them; refused an agent",
     ),
-    ("agent", "one stored agent and its owner's name"),
+    (
+        "agent",
+        "one stored agent and its owner's name; an agent is refused every other",
+    ),
     ("agent_names", "stored agents' names"),
     (
         "agent_facts",
-        "one agent's counters and the public parts of its tokens",
+        "one agent's counters and the public parts of its tokens; an agent is refused every other's",
     ),
     (
         "data_policy",
-        "the settings: the model provider's name and which classes of data it may receive",
+        "the settings: the model provider's name and which classes of data it may receive; refused an agent",
+    ),
+    (
+        "addresses",
+        "nothing stored: whose addresses the invoker may see, by its principal and its actor",
+    ),
+    (
+        "address_of",
+        "nothing stored: the address of an account already read, if the invoker may see it",
     ),
     (
         "accounts",
-        "the stored accounts and their roles, narrowed as the accounts page is",
+        "the stored accounts and their roles; a search, which looks into addresses, only for who may see them",
     ),
     (
         "account_facts",

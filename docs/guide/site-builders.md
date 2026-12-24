@@ -942,7 +942,9 @@ every other stored document as it is (nothing is deleted).
 
 Content, terms and menus have commands of their own, with the same checks as the content form:
 `corlith content types`, `corlith content list article`, `corlith content show article <ID>`,
-`corlith content create article "A title" --values '{"body": "Words."}'` (made unpublished),
+`corlith content create article "A title" --values '{"body": {"value": "Words.",
+"format": "plain"}}'` (made unpublished; on a site made before 2026-12-24 the body is plain text,
+`"body": "Words."`),
 `corlith content update article <ID> --title "Another"`, `corlith content publish article <ID>`,
 `corlith content unpublish article <ID>`, `corlith content delete article <ID>` (both of these
 ask for confirmation), `corlith content revisions article <ID>`, `corlith content revert article

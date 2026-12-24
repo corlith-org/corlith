@@ -785,7 +785,7 @@ pub struct AiSettings {
 }
 
 /// A class of site data, as the data policy for models tells them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataClass {
     /// Content every visitor may read.
@@ -832,16 +832,17 @@ pub struct AiDataSettings {
 }
 
 impl Default for AiDataSettings {
-    /// Neither unpublished content nor personal data, to anyone.
+    /// Neither unpublished content nor personal data, to anyone; the site's configuration, which
+    /// tells how it is built and guarded, to its own provider alone. The source of packages goes
+    /// to either: the package assistant works on it.
     fn default() -> Self {
-        let allowed = vec![
-            DataClass::PublishedContent,
-            DataClass::Configuration,
-            DataClass::PackageSource,
-        ];
         Self {
-            outside: allowed.clone(),
-            self_hosted: allowed,
+            outside: vec![DataClass::PublishedContent, DataClass::PackageSource],
+            self_hosted: vec![
+                DataClass::PublishedContent,
+                DataClass::Configuration,
+                DataClass::PackageSource,
+            ],
         }
     }
 }
@@ -1566,10 +1567,24 @@ impl Default for PluginSettings {
     }
 }
 
+/// Where the frontend's files are when no setting says so: under the working directory, else beside
+/// the program, as a release archive has them.
+fn default_build_dir() -> PathBuf {
+    let usual = PathBuf::from("public/build");
+    if usual.is_dir() {
+        return usual;
+    }
+    let program = std::env::current_exe().and_then(std::fs::canonicalize);
+    let beside = program
+        .ok()
+        .and_then(|program| Some(program.parent()?.join(&usual)));
+    beside.filter(|dir| dir.is_dir()).unwrap_or(usual)
+}
+
 impl Default for AssetSettings {
     fn default() -> Self {
         Self {
-            build_dir: PathBuf::from("public/build"),
+            build_dir: default_build_dir(),
             dev_server_url: None,
         }
     }
@@ -1600,13 +1615,7 @@ impl Settings {
 
     /// Load from a specific file (which may be absent) and the environment.
     pub fn load_from(file: &Path) -> Result<Self> {
-        Self::figment(file)
-            .merge(Env::prefixed(brand::ENV_PREFIX).split("__"))
-            .extract_checked()
-    }
-
-    fn figment(file: &Path) -> Figment {
-        Figment::from(Serialized::defaults(Settings::default())).merge(Toml::file(file))
+        checked(Figment::from(Toml::file(file)).merge(Env::prefixed(brand::ENV_PREFIX).split("__")))
     }
 
     /// Reject configurations that are unsafe or unusable.
@@ -1664,11 +1673,10 @@ impl Settings {
             // The built-in defaults describe a developer machine; production must say
             // where it runs and which database it uses.
             let defaults = Settings::default();
-            if self.app.base_url == defaults.app.base_url {
-                return Err(Error::config(
-                    "app.base_url must be set in production (CORLITH_APP__BASE_URL): the \
-                     public URL of the site",
-                ));
+            // With the allowance for plain http the default may be what somebody chose; whether it
+            // was given at all is asked where the settings are read (`checked`).
+            if self.app.base_url == defaults.app.base_url && !self.app.allow_insecure_base_url {
+                return Err(no_base_url());
             }
             if self.database.is_memory_sqlite() {
                 return Err(Error::config(
@@ -1722,18 +1730,80 @@ fn is_placeholder_key(key: &str) -> bool {
         .any(|published| published.eq_ignore_ascii_case(key))
 }
 
-trait ExtractChecked {
-    fn extract_checked(self) -> Result<Settings>;
+/// What the settings of a site that is still to be set up are given already, by the environment or
+/// a settings file: `corlith setup` asks only for the rest.
+#[derive(Debug, Clone)]
+pub struct Given(Figment);
+
+impl Given {
+    /// The settings file `file`, if it is there, and the environment.
+    pub fn read(file: &Path) -> Self {
+        let env = Env::prefixed(brand::ENV_PREFIX).split("__");
+        Self(Figment::from(Toml::file(file)).merge(env))
+    }
+
+    /// The settings `text` (TOML) alone.
+    pub fn text(text: &str) -> Self {
+        Self(Figment::from(Toml::string(text)))
+    }
+
+    /// Whether `key` (`database.url`) is given.
+    pub fn has(&self, key: &str) -> bool {
+        self.0.find_value(key).is_ok()
+    }
+
+    /// The defaults with what is given. Not checked: something may still be missing.
+    pub fn draft(&self) -> Result<Settings> {
+        Figment::from(Serialized::defaults(Settings::default()))
+            .merge(self.0.clone())
+            .extract()
+            .map_err(|error| Error::config(error.to_string()))
+    }
+
+    /// The settings a site has whose settings file holds `written`, checked as at its start: what
+    /// is given wins, as the environment does.
+    pub fn with(&self, written: &str) -> Result<Settings> {
+        checked(Figment::from(Toml::string(written)).merge(self.0.clone()))
+    }
 }
 
-impl ExtractChecked for Figment {
-    fn extract_checked(self) -> Result<Settings> {
-        let settings: Settings = self
-            .extract()
-            .map_err(|error| Error::config(error.to_string()))?;
-        settings.validate()?;
-        Ok(settings)
+/// Answers of the type `T` from `file` (TOML), if one is named, and the environment variables
+/// that begin with `prefix` (`__` between levels), which win. What a variable holds is text, as it
+/// stands there: `0123`, `[a]` and `2024.10` are nothing else.
+pub fn answers<T: serde::de::DeserializeOwned>(file: Option<&Path>, prefix: &str) -> Result<T> {
+    let mut found = Figment::new();
+    if let Some(file) = file {
+        if !file.is_file() {
+            return Err(Error::config(format!("{} is not a file", file.display())));
+        }
+        found = found.merge(Toml::file_exact(file));
     }
+    for (key, answer) in Env::prefixed(prefix).split("__").iter() {
+        found = found.merge((key.as_str(), answer));
+    }
+    found
+        .extract()
+        .map_err(|error| Error::config(error.to_string()))
+}
+
+fn no_base_url() -> Error {
+    Error::config(
+        "app.base_url must be set in production (CORLITH_APP__BASE_URL): the public URL of the site",
+    )
+}
+
+/// The defaults with what is `given`, checked.
+fn checked(given: Figment) -> Result<Settings> {
+    let has_address = given.find_value("app.base_url").is_ok();
+    let settings: Settings = Figment::from(Serialized::defaults(Settings::default()))
+        .merge(given)
+        .extract()
+        .map_err(|error| Error::config(error.to_string()))?;
+    settings.validate()?;
+    if settings.app.environment.is_production() && !has_address {
+        return Err(no_base_url());
+    }
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -1741,9 +1811,21 @@ mod tests {
     use super::*;
 
     fn from_toml(toml: &str) -> Result<Settings> {
-        Figment::from(Serialized::defaults(Settings::default()))
-            .merge(Toml::string(toml))
-            .extract_checked()
+        checked(Figment::from(Toml::string(toml)))
+    }
+
+    /// Somebody may choose the address that is the default; not saying any stays refused.
+    #[test]
+    fn production_is_told_its_address_even_if_it_is_the_default() {
+        let production = "[app]\nenvironment = \"production\"\nallow_insecure_base_url = true\n";
+        let rest = "[http]\nbehind_proxy = false\n";
+        let error = from_toml(&format!("{production}{rest}")).expect_err("no address");
+        assert!(error.to_string().contains("app.base_url must be set"));
+        let default = Settings::default().app.base_url;
+        let chosen = format!("{production}base_url = \"{default}\"\n{rest}");
+        from_toml(&chosen).expect("chosen");
+        let plain = chosen.replace("allow_insecure_base_url = true\n", "");
+        from_toml(&plain).expect_err("plain http is not accepted by itself");
     }
 
     #[test]
@@ -1875,9 +1957,7 @@ mod tests {
 
     #[test]
     fn missing_file_falls_back_to_defaults() {
-        let settings = Settings::figment(Path::new("does-not-exist.toml"))
-            .extract_checked()
-            .expect("loads");
+        let settings = checked(Figment::from(Toml::file("does-not-exist.toml"))).expect("loads");
         assert_eq!(settings.storage, StorageSettings::default());
         assert_eq!(settings.assets, AssetSettings::default());
     }
@@ -1940,9 +2020,10 @@ mod tests {
         let default = AiDataSettings::default();
         assert!(!AiSettings::default().self_hosted);
         for class in DataClass::ALL {
-            let allowed = !denied.contains(&class);
-            assert_eq!(default.outside.contains(&class), allowed);
-            assert_eq!(default.self_hosted.contains(&class), allowed);
+            let own = !denied.contains(&class);
+            let outside = own && class != DataClass::Configuration;
+            assert_eq!(default.outside.contains(&class), outside, "{class:?}");
+            assert_eq!(default.self_hosted.contains(&class), own, "{class:?}");
             assert_eq!(serde_json::json!(class), class.as_str());
         }
         let settings = from_toml(

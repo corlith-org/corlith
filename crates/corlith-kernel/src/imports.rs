@@ -11,13 +11,18 @@
 //!   at all. A run killed at any moment leaves no item without its record, and of two runs that
 //!   make the same thing at once one fails. A menu link, a redirect and a file are written first
 //!   and recorded after; each is found again by what it is (the link's id, the address, the
-//!   bytes), so a run killed in between records it on its next time.
+//!   bytes), so a run killed in between records it on its next time (a file of its owner as one
+//!   that was here: whether the import or the owner brought it is not known any more).
+//! * **One at a time** ([`Lease`]): of the runs and rollbacks over what came from one site, one
+//!   works. It gives a sign of life every few seconds; one that gave none for [`SIGN_LASTS`] was
+//!   killed, and its place may be taken. Nothing else tells a killed run from one at work.
 //! * **What was written is held to its revision**: a record names the revision the import wrote
 //!   last. An item with a later one was changed by someone since: it is neither updated nor
 //!   rolled back.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use corlith_core::{Error, Result};
@@ -30,7 +35,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppContext;
-use crate::governance::{Actor, AuditAction, Target};
+use crate::governance::{Actor, AuditAction, GovernanceLock, Target};
 
 pub const RUNS_TABLE: &str = "import_runs";
 pub const RECORDS_TABLE: &str = "import_records";
@@ -48,8 +53,10 @@ const MAX_MESSAGE: usize = 1_000;
 /// How a run stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum State {
-    /// It works, or it was killed.
+    /// It works, or it was killed ([`Lease`]).
     Running,
+    /// Its rollback works, or was killed.
+    RollingBack,
     /// It ended with an error.
     Stopped,
     /// It ended at its `--limit`.
@@ -65,6 +72,7 @@ impl State {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::RollingBack => "rolling_back",
             Self::Stopped => "stopped",
             Self::Limited => "limited",
             Self::Completed => "completed",
@@ -85,6 +93,136 @@ pub(crate) struct Run {
     pub counts: Value,
     pub started_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl Run {
+    /// Refuse to begin beside this run while it works.
+    pub(crate) fn refuse_if_alive(&self) -> Result<()> {
+        let works = [State::Running, State::RollingBack]
+            .into_iter()
+            .find(|state| state.name() == self.state);
+        match works {
+            Some(state) if age(self.updated_at) < SIGN_LASTS => Err(Error::conflict(format!(
+                "{} {} of the same site is at work, or was killed less than {} seconds ago. \
+                 Nothing was changed. If it was killed, wait that long and try again",
+                if state == State::Running {
+                    "import"
+                } else {
+                    "the rollback of import"
+                },
+                self.id,
+                SIGN_LASTS.as_secs()
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// How often what works gives a sign of life.
+const SIGN_EVERY: Duration = Duration::from_secs(5);
+/// How long one lasts: whoever gave none for so long does not work any more.
+pub(crate) const SIGN_LASTS: Duration = Duration::from_secs(30);
+
+/// How long ago `at` is, or how far ahead: the clocks of two machines differ a little, and a time
+/// far from now is no sign of life.
+fn age(at: Timestamp) -> Duration {
+    let away = chrono::Utc::now() - at.as_datetime();
+    away.abs().to_std().unwrap_or(Duration::MAX)
+}
+
+/// The right of one run, or one rollback, to work on what came from its site (seventy-first review
+/// BL11). It is held by the run's row: whoever holds it moves the row's `updated_at` on every
+/// [`SIGN_EVERY`], and only from the value it wrote last, so one that slept through
+/// [`SIGN_LASTS`] and lost its place finds that out and ends.
+#[derive(Debug)]
+pub(crate) struct Lease {
+    held: Arc<Held>,
+    signs: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Debug)]
+struct Held {
+    db: Db,
+    run: Uuid,
+    state: State,
+    /// The last sign, as the row has it; `None` once the place is lost or given up.
+    sign: tokio::sync::Mutex<Option<Timestamp>>,
+}
+
+impl Held {
+    /// Give a sign, with `counts` when they are given. With `end`, the last one.
+    async fn give(&self, counts: Option<&Value>, end: Option<State>) -> Result<()> {
+        let mut sign = self.sign.lock().await;
+        let Some(last) = *sign else {
+            return Err(taken());
+        };
+        let now = Timestamp::now();
+        let mut update = Query::update()
+            .table(RUNS_TABLE)
+            .value("state", end.unwrap_or(self.state).name())
+            .value("updated_at", now)
+            .and_where(Expr::col("id").eq(self.run))
+            .and_where(Expr::col("updated_at").eq(last))
+            .to_owned();
+        if let Some(counts) = counts {
+            update.value("counts", counts.clone());
+        }
+        let ours = self.db.execute(&update).await? > 0;
+        *sign = (ours && end.is_none()).then_some(now);
+        if ours { Ok(()) } else { Err(taken()) }
+    }
+}
+
+fn taken() -> Error {
+    Error::conflict(format!(
+        "this import gave no sign of life for {} seconds, and another took its place: it ends \
+         here. What it brought is recorded",
+        SIGN_LASTS.as_secs()
+    ))
+}
+
+impl Lease {
+    /// Hold run `run`, whose row says `state` since `sign`.
+    fn hold(db: Db, run: Uuid, state: State, sign: Timestamp) -> Self {
+        let held = Arc::new(Held {
+            db,
+            run,
+            state,
+            sign: tokio::sync::Mutex::new(Some(sign)),
+        });
+        let giving = Arc::clone(&held);
+        let signs = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SIGN_EVERY).await;
+                match giving.give(None, None).await {
+                    Ok(()) => {}
+                    Err(Error::Conflict(_)) => return,
+                    Err(error) => tracing::warn!(%error, "an import could not give a sign of life"),
+                }
+            }
+        });
+        Self { held, signs }
+    }
+
+    pub(crate) fn run(&self) -> Uuid {
+        self.held.run
+    }
+
+    /// Whether the place is held still: asked before each thing that is written.
+    pub(crate) async fn check(&self) -> Result<()> {
+        let sign = *self.held.sign.lock().await;
+        match sign {
+            None => Err(taken()),
+            Some(sign) if age(sign) > SIGN_LASTS / 2 => self.held.give(None, None).await,
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.signs.abort();
+    }
 }
 
 /// What begins a run.
@@ -470,13 +608,24 @@ async fn audited(
     actor: &Actor,
     action: AuditAction,
     run: Uuid,
+    summary: Value,
+) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, IMPORT_ADMINISTER).await?;
+    audited_under(lock, actor, action, run, summary).await
+}
+
+/// [`audited`] under `lock`, which it releases: what was written under it is there with it.
+async fn audited_under(
+    lock: GovernanceLock,
+    actor: &Actor,
+    action: AuditAction,
+    run: Uuid,
     mut summary: Value,
 ) -> Result<()> {
     if let Some(fields) = summary.as_object_mut() {
         fields.insert("run".to_owned(), json!(run));
     }
-    let lock = ctx.governance.lock().await?;
-    lock.require(actor, IMPORT_ADMINISTER).await?;
     lock.record(
         actor,
         action,
@@ -487,39 +636,61 @@ async fn audited(
     lock.release().await
 }
 
+/// Refuse while a run or a rollback over what came from `site` works: what each did is in the same
+/// records, whichever file it read.
+async fn refuse_beside(db: &Db, source: &str, site: &str) -> Result<()> {
+    let rows: Vec<RunRow> = db
+        .fetch_all(
+            &Query::select()
+                .columns(RUN_COLUMNS)
+                .from(RUNS_TABLE)
+                .and_where(Expr::col("source").eq(source))
+                .and_where(Expr::col("site").eq(site))
+                .and_where(
+                    Expr::col("state").is_in([State::Running.name(), State::RollingBack.name()]),
+                )
+                .to_owned(),
+        )
+        .await?;
+    rows.into_iter()
+        .map(run_of)
+        .try_for_each(|run| run.refuse_if_alive())
+}
+
 /// Begin a run, or go on with the unfinished one over the same file: recorded as `started`
-/// before anything is written.
+/// before anything is written, and refused while another works ([`Lease`]). Asked and written
+/// under the gate's lock, so of two that begin at once one does.
 pub(crate) async fn begin(
     ctx: &AppContext,
     actor: &Actor,
     action: AuditAction,
     new: &NewRun,
     summary: Value,
-) -> Result<Uuid> {
-    let resumed = unfinished(&ctx.db, new).await?;
+) -> Result<Lease> {
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, IMPORT_ADMINISTER).await?;
+    let db = lock.db();
+    refuse_beside(&db, &new.source, &new.site).await?;
+    let resumed = unfinished(&db, new).await?;
     let id = resumed.unwrap_or_else(Uuid::now_v7);
     let mut summary = summary;
     if let Some(fields) = summary.as_object_mut() {
         fields.insert("phase".to_owned(), json!("started"));
         fields.insert("resumed".to_owned(), json!(resumed.is_some()));
     }
-    audited(ctx, actor, action, id, summary).await?;
     let now = Timestamp::now();
     if resumed.is_some() {
         // What it said before is said again where it still holds.
-        ctx.db
-            .execute(
-                &Query::delete()
-                    .from_table(MESSAGES_TABLE)
-                    .and_where(Expr::col("run_id").eq(id))
-                    .to_owned(),
-            )
-            .await?;
-        stand(&ctx.db, id, State::Running, None).await?;
-        return Ok(id);
-    }
-    ctx.db
-        .execute(
+        db.execute(
+            &Query::delete()
+                .from_table(MESSAGES_TABLE)
+                .and_where(Expr::col("run_id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+        take(&db, id, State::Running, now).await?;
+    } else {
+        db.execute(
             &Query::insert()
                 .into_table(RUNS_TABLE)
                 .columns([
@@ -548,21 +719,24 @@ pub(crate) async fn begin(
                 .to_owned(),
         )
         .await?;
-    Ok(id)
+    }
+    drop(db);
+    audited_under(lock, actor, action, id, summary).await?;
+    Ok(Lease::hold(ctx.db.clone(), id, State::Running, now))
 }
 
-/// Run `run` stands as `state`, with `counts` when they are given.
-pub(crate) async fn stand(db: &Db, run: Uuid, state: State, counts: Option<&Value>) -> Result<()> {
-    let mut update = Query::update()
-        .table(RUNS_TABLE)
-        .value("state", state.name())
-        .value("updated_at", Timestamp::now())
-        .and_where(Expr::col("id").eq(run))
-        .to_owned();
-    if let Some(counts) = counts {
-        update.value("counts", counts.clone());
-    }
-    db.execute(&update).await.map(drop)
+/// Run `run` stands as `state` from `now` on, whoever held it before.
+async fn take(db: &Db, run: Uuid, state: State, now: Timestamp) -> Result<()> {
+    db.execute(
+        &Query::update()
+            .table(RUNS_TABLE)
+            .value("state", state.name())
+            .value("updated_at", now)
+            .and_where(Expr::col("id").eq(run))
+            .to_owned(),
+    )
+    .await
+    .map(drop)
 }
 
 /// The end of a run or of its rollback: how it stands, recorded as `completed` through the gate.
@@ -570,27 +744,36 @@ pub(crate) async fn end(
     ctx: &AppContext,
     actor: &Actor,
     action: AuditAction,
-    run: Uuid,
+    lease: &Lease,
     state: State,
     counts: Option<&Value>,
     mut summary: Value,
 ) -> Result<()> {
-    stand(&ctx.db, run, state, counts).await?;
+    lease.held.give(counts, Some(state)).await?;
     if let Some(fields) = summary.as_object_mut() {
         fields.insert("phase".to_owned(), json!("completed"));
         fields.insert("state".to_owned(), json!(state.name()));
     }
-    audited(ctx, actor, action, run, summary).await
+    audited(ctx, actor, action, lease.run(), summary).await
 }
 
-/// The beginning of a rollback, recorded before anything is deleted.
+/// The beginning of a rollback, recorded before anything is deleted; refused as [`begin`] is.
 pub(crate) async fn begin_rollback(
     ctx: &AppContext,
     actor: &Actor,
     action: AuditAction,
-    run: Uuid,
-) -> Result<()> {
-    audited(ctx, actor, action, run, json!({ "phase": "started" })).await
+    id: Uuid,
+) -> Result<Lease> {
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, IMPORT_ADMINISTER).await?;
+    let db = lock.db();
+    let undone = run(&db, id).await?;
+    refuse_beside(&db, &undone.source, &undone.site).await?;
+    let now = Timestamp::now();
+    take(&db, id, State::RollingBack, now).await?;
+    drop(db);
+    audited_under(lock, actor, action, id, json!({ "phase": "started" })).await?;
+    Ok(Lease::hold(ctx.db.clone(), id, State::RollingBack, now))
 }
 
 /// What a run says of one thing.
@@ -615,8 +798,18 @@ pub(crate) struct StoredMessage {
     pub text: String,
 }
 
-/// Keep `messages` of run `run`.
-pub(crate) async fn say(db: &Db, run: Uuid, messages: &[Message]) -> Result<()> {
+/// Keep `messages` of the run `lease` holds, and what it counted so far.
+pub(crate) async fn note(
+    db: &Db,
+    lease: &Lease,
+    counts: &Value,
+    messages: &[Message],
+) -> Result<()> {
+    lease.held.give(Some(counts), None).await?;
+    say(db, lease.run(), messages).await
+}
+
+async fn say(db: &Db, run: Uuid, messages: &[Message]) -> Result<()> {
     for chunk in messages.chunks(100) {
         let mut insert = Query::insert()
             .into_table(MESSAGES_TABLE)
@@ -703,6 +896,8 @@ pub(crate) enum Fate {
 }
 
 const CHANGED: &str = "it was changed since";
+/// Why a file is kept that only [`corlith_media::RECENT_CLAIM`] still holds: it passes.
+pub(crate) const RELEASED: &str = "what showed it went a moment ago, and a file is kept two minutes longer: roll back once more then";
 
 /// What a rollback of `record`'s run does with it now. `rehearsing`: nothing is deleted before
 /// it, so what the same run made and nobody changed is counted as gone.
@@ -716,11 +911,20 @@ pub(crate) async fn fate(ctx: &AppContext, record: &Record, rehearsing: bool) ->
     };
     match record.target_kind.as_str() {
         ITEM => item_fate(ctx, record, id()?, rehearsing).await,
-        FILE => Ok(if ctx.media.files().find(&[id()?]).await?.is_empty() {
-            Fate::Gone
-        } else {
-            Fate::Other
-        }),
+        FILE => {
+            let (files, id) = (ctx.media.files(), id()?);
+            Ok(if files.find(&[id]).await?.is_empty() {
+                Fate::Gone
+            } else if rehearsing {
+                Fate::Other
+            } else if !files.just_released(&[id]).await?.is_empty() {
+                Fate::Needed(RELEASED)
+            } else if !files.reference_counts(&[id]).await?.is_empty() {
+                Fate::Needed("something here uses it")
+            } else {
+                Fate::Other
+            })
+        }
         REDIRECT => Ok(match crate::paths::stored_redirect(ctx, id()?).await? {
             None => Fate::Gone,
             Some(redirect) if redirect.updated_at != redirect.created_at => Fate::Kept(CHANGED),
@@ -756,14 +960,36 @@ pub(crate) async fn fate(ctx: &AppContext, record: &Record, rehearsing: bool) ->
             Ok(match link {
                 None => Fate::Gone,
                 Some(link) if link_digest(&link) != record.digest => Fate::Kept(CHANGED),
-                Some(link) if !link.children.is_empty() && !rehearsing => {
-                    Fate::Needed("it has links below it")
-                }
+                Some(link) if !link.children.is_empty() && !rehearsing => Fate::Needed(BELOW),
                 Some(_) => Fate::Other,
             })
         }
         _ => Ok(Fate::Kept("this version does not know what it is")),
     }
+}
+
+const BELOW: &str = "it has links below it";
+
+/// `links` without the link `record` names, if it is still as the import left it and has none
+/// below it: asked of the menu the change is made on (seventy-first review BL15).
+pub(crate) fn without_link(
+    links: &[corlith_paths::menu::MenuLink],
+    record: &Record,
+) -> Result<Vec<corlith_paths::menu::MenuLink>> {
+    let mut left = Vec::with_capacity(links.len());
+    for link in links {
+        if link.id != record.target {
+            left.push(corlith_paths::menu::MenuLink {
+                children: without_link(&link.children, record)?,
+                ..link.clone()
+            });
+        } else if link_digest(link) != record.digest {
+            return Err(Error::conflict(CHANGED));
+        } else if !link.children.is_empty() {
+            return Err(Error::conflict(BELOW));
+        }
+    }
+    Ok(left)
 }
 
 /// Whether `id` is that of a link an import made.
@@ -1024,6 +1250,76 @@ mod tests {
         // A reader nobody listens to any more ends.
         let left = entries(source, path.clone());
         assert!(left.end(&found.digest).await.is_err());
+    }
+
+    /// Seventy-first review BL15: what is taken out of a menu is asked of the menu it is taken out
+    /// of, not of the one read before.
+    #[test]
+    fn a_link_goes_only_while_it_is_as_the_import_left_it() {
+        use corlith_paths::menu::{LinkTarget, MenuLink};
+        let link = |id: &str, children| MenuLink {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            target: LinkTarget::Path {
+                path: "/a".to_owned(),
+            },
+            position: 0,
+            enabled: true,
+            children,
+        };
+        let ours = link("import-1", Vec::new());
+        let record = Record {
+            id: Uuid::now_v7(),
+            kind: "menu_link".to_owned(),
+            foreign_id: "1".to_owned(),
+            target_kind: MENU_LINK.to_owned(),
+            target_type: "main".to_owned(),
+            target: ours.id.clone(),
+            digest: link_digest(&ours),
+            revision: None,
+            run: Uuid::now_v7(),
+            made: true,
+        };
+        let below = |ours: MenuLink| vec![link("top", vec![ours])];
+        let left = without_link(&below(ours.clone()), &record).expect("as it was");
+        assert_eq!(left, below_none(link("top", Vec::new())));
+        let changed = MenuLink {
+            title: "Edited".to_owned(),
+            ..ours.clone()
+        };
+        let with_child = link("import-1", vec![link("theirs", Vec::new())]);
+        for other in [changed, with_child] {
+            assert!(matches!(
+                without_link(&below(other), &record),
+                Err(Error::Conflict(_))
+            ));
+        }
+        assert_eq!(without_link(&[], &record).expect("gone"), Vec::new());
+    }
+
+    fn below_none(link: corlith_paths::menu::MenuLink) -> Vec<corlith_paths::menu::MenuLink> {
+        vec![link]
+    }
+
+    #[test]
+    fn a_sign_of_life_is_one_of_now() {
+        let at = |seconds: i64| {
+            let run = Run {
+                id: Uuid::now_v7(),
+                source: String::new(),
+                site: String::new(),
+                file: String::new(),
+                state: "running".to_owned(),
+                counts: json!({}),
+                started_at: Timestamp::now(),
+                updated_at: Timestamp::saturating(
+                    chrono::Utc::now() + chrono::TimeDelta::seconds(seconds),
+                ),
+            };
+            run.refuse_if_alive().is_err()
+        };
+        assert!(at(0) && at(-20) && at(20));
+        assert!(!at(-31) && !at(3_600));
     }
 
     #[test]

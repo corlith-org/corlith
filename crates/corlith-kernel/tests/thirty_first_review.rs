@@ -143,8 +143,9 @@ fn listing_work_never_leaves_its_task() {
         ),
         (
             "corlith-kernel/src/imports.rs",
-            3,
-            "reading the export file and the mapping file the operator named: no item is read there",
+            4,
+            "reading the export file and the mapping file the operator named: no item is read there; \
+             and the sign of life of a run, which writes one row and reads no listing",
         ),
         (
             "corlith-kernel/src/app.rs",

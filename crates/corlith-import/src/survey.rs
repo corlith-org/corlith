@@ -9,8 +9,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Author, Entry, EntryState, File, ImageRef, Item, Limits, Menu, MenuLink, ReadError, SiteInfo,
-    Source, Term,
+    Author, Entry, EntryState, File, ImageRef, Item, Limits, LinkTo, Menu, MenuLink, ReadError,
+    SiteInfo, Source, Term,
 };
 
 /// What a survey keeps of an entry.
@@ -49,13 +49,18 @@ pub struct Survey {
 /// About what one thing costs beside its texts.
 const EACH: usize = 200;
 
+fn some(text: Option<&String>) -> usize {
+    text.map_or(0, String::len)
+}
+
 impl Survey {
-    /// Note `item`; `false` when the survey would hold more than `most` bytes.
+    /// Note `item`; `false` when the survey would hold more than `most` bytes. Every text that is
+    /// kept counts, as often as it is kept: each of them is as long as the file says.
     fn note(&mut self, item: &Item, most: usize) -> bool {
         let held = match item {
             Item::Site(site) => {
                 self.site = site.clone();
-                0
+                site.address.len() + site.title.len()
             }
             Item::Author(author) => {
                 self.authors.insert(author.id.clone(), author.clone());
@@ -63,7 +68,11 @@ impl Survey {
             }
             Item::Term(term) => {
                 self.terms.insert(term.id(), term.clone());
-                4 * term.slug.len() + term.name.len() + term.description.len()
+                2 * (term.set.len() + term.slug.len())
+                    + term.name.len()
+                    + term.description.len()
+                    + some(term.parent.as_ref())
+                    + some(term.number.as_ref())
             }
             Item::Menu(menu) => {
                 self.menus.insert(menu.id.clone(), menu.clone());
@@ -79,18 +88,32 @@ impl Survey {
             Item::Entry(entry) => self.note_entry(entry),
             Item::MenuLink(link) => {
                 self.menu_links.push(link.clone());
-                link.id.len() + link.title.len() + 100
+                let to = match &link.to {
+                    LinkTo::Entry(text) | LinkTo::Address(text) | LinkTo::Unknown(text) => {
+                        text.len()
+                    }
+                    LinkTo::Term(set, number) => set.len() + number.len(),
+                };
+                link.id.len()
+                    + link.title.len()
+                    + to
+                    + some(link.menu.as_ref())
+                    + some(link.parent.as_ref())
             }
             Item::Passed(passed) => {
-                let known = self.passed.contains_key(&passed.what);
+                if let Some(count) = self.passed.get_mut(&passed.what) {
+                    *count += 1;
+                    return true;
+                }
                 // The names come from the file: past a hundred of them, the rest are one.
-                let what = if known || self.passed.len() < 100 {
+                let what = if self.passed.len() < 100 {
                     passed.what.clone()
                 } else {
                     "something else".to_owned()
                 };
+                let held = what.len();
                 *self.passed.entry(what).or_default() += 1;
-                return true;
+                held
             }
         };
         self.held = self.held.saturating_add(held + EACH);
@@ -102,7 +125,7 @@ impl Survey {
         for named in &entry.terms {
             let id = named.id();
             if let Slot::Vacant(slot) = self.terms.entry(id) {
-                held += 4 * slot.key().len() + named.name.len() + EACH;
+                held += 2 * slot.key().len() + named.name.len() + EACH;
                 slot.insert(Term {
                     set: named.set.clone(),
                     slug: named.slug.clone(),
@@ -123,10 +146,13 @@ impl Survey {
             path: entry.path.clone(),
             comments: entry.comments,
         });
-        held + entry.title.len()
+        held + entry.id.len()
+            + entry.title.len()
             + entry.entry_type.len()
-            + entry.path.as_ref().map_or(0, String::len)
-            + entry.author.as_ref().map_or(0, String::len)
+            + [&entry.path, &entry.author, &entry.parent]
+                .into_iter()
+                .map(|text| some(text.as_ref()))
+                .sum::<usize>()
     }
 
     /// The file of the old site's library `named` is: by its number, else by its address, which
@@ -259,6 +285,100 @@ mod tests {
         assert!(at(Some("9"), "https://cdn.example/else.jpg"));
         assert!(!at(None, "https://old.example/u/cat-1-large.jpg"));
         assert!(!at(Some("8"), "https://old.example/u/dog.jpg"));
+    }
+
+    /// Seventy-first review BL16: a text that is kept and not counted is one a file can make as
+    /// long, and name as often, as it likes.
+    #[test]
+    fn every_text_that_is_kept_counts() {
+        const LONG: usize = 100_000;
+        let long = || "x".repeat(LONG);
+        let short = String::new;
+        let site = |address, title| Item::Site(SiteInfo { address, title });
+        let author = |id, name| Item::Author(Author { id, name });
+        let menu = |id, name| Item::Menu(Menu { id, name });
+        let file = |id, address, title, alt| {
+            Item::File(File {
+                id,
+                address,
+                title,
+                alt,
+            })
+        };
+        let term = |field: usize| {
+            let at = |own: usize| if own == field { long() } else { short() };
+            Item::Term(Term {
+                set: at(0),
+                slug: at(1),
+                name: at(2),
+                description: at(3),
+                parent: Some(at(4)),
+                number: Some(at(5)),
+            })
+        };
+        let entry = |field: usize| {
+            let at = |own: usize| if own == field { long() } else { short() };
+            Item::Entry(Box::new(Entry {
+                id: at(0),
+                entry_type: at(1),
+                title: at(2),
+                state: EntryState::Published,
+                author: Some(at(3)),
+                created: None,
+                excerpt: short(),
+                body: short(),
+                parent: Some(at(4)),
+                terms: vec![crate::TermRef {
+                    set: at(5),
+                    slug: at(6),
+                    name: at(7),
+                }],
+                image: None,
+                path: Some(at(8)),
+                password: false,
+                comments: 0,
+                own_values: 0,
+            }))
+        };
+        let link = |field: usize, to: LinkTo| {
+            let at = |own: usize| if own == field { long() } else { short() };
+            Item::MenuLink(MenuLink {
+                id: at(0),
+                menu: Some(at(1)),
+                title: at(2),
+                to,
+                parent: Some(at(3)),
+                position: 0,
+            })
+        };
+        let nowhere = || LinkTo::Address(short());
+        let mut items = vec![
+            site(long(), short()),
+            site(short(), long()),
+            author(long(), short()),
+            author(short(), long()),
+            menu(long(), short()),
+            menu(short(), long()),
+            file(long(), short(), short(), short()),
+            file(short(), long(), short(), short()),
+            file(short(), short(), long(), short()),
+            file(short(), short(), short(), long()),
+            Item::Passed(crate::Passed { what: long() }),
+            link(9, LinkTo::Entry(long())),
+            link(9, LinkTo::Address(long())),
+            link(9, LinkTo::Unknown(long())),
+            link(9, LinkTo::Term(long(), short())),
+            link(9, LinkTo::Term(short(), long())),
+        ];
+        items.extend((0..6).map(term));
+        items.extend((0..9).map(entry));
+        items.extend((0..4).map(|field| link(field, nowhere())));
+        for (number, item) in items.iter().enumerate() {
+            let mut survey = Survey::default();
+            survey.note(item, usize::MAX);
+            assert!(survey.held >= LONG, "{number}: {}", survey.held);
+            assert!(!Survey::default().note(item, LONG), "{number}");
+        }
     }
 
     #[test]

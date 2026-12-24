@@ -1822,6 +1822,33 @@ impl FileStore {
         Ok(counts)
     }
 
+    /// Which of `ids` nothing uses live, and only [`RECENT_CLAIM`] still keeps from
+    /// [`delete_unused`](Self::delete_unused): a save claimed or released them within it.
+    pub async fn just_released(&self, ids: &[Uuid]) -> Result<BTreeSet<Uuid>> {
+        let since = Timestamp::saturating(
+            self.clock.now()
+                - chrono::TimeDelta::from_std(RECENT_CLAIM).unwrap_or(chrono::TimeDelta::MAX),
+        );
+        let mut found = BTreeSet::new();
+        for chunk in in_chunks(ids) {
+            let rows: Vec<(Uuid,)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .column("id")
+                        .from("files")
+                        .and_where(Expr::col("id").is_in(chunk.iter().copied()))
+                        .and_where(not_in_live_use())
+                        .and_where(Expr::col("updated_at").gte(since))
+                        .and_where(Expr::col("updated_at").not_equals("created_at"))
+                        .to_owned(),
+                )
+                .await?;
+            found.extend(rows.into_iter().map(|(id,)| id));
+        }
+        Ok(found)
+    }
+
     /// Which of `ids` a field of an entity of `entity_type` shows ([`FileReference::shows`]).
     pub async fn shown_by(&self, ids: &[Uuid], entity_type: &str) -> Result<BTreeSet<Uuid>> {
         let mut shown = BTreeSet::new();

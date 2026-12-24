@@ -443,12 +443,12 @@ fn archive_readme(version: &str, system: &str) -> String {
          contains ({THIRD_PARTY}).\n\n\
          Try it on your own computer\n\
          {first}\n\n\
-         1. {program} user create admin you@example.com --role administrator --password-stdin --time-zone Europe/Berlin\n\
-         \x20  Then type a password of at least 12 characters and press Enter. It shows as you type.\n\
-         \x20  Name your own time zone.\n\
-         2. {program} serve\n\
-         3. Open http://localhost:8080 and sign in as admin. Ctrl-C stops the server.\n\n\
-         The site is kept in the folder storage, beside the program. For a real site, and before\n\
+         1. {program} setup\n\
+         2. Open http://localhost:8080/setup and give the setup code that the program prints.\n\
+         \x20  Answer the steps; at the end you are signed in. Ctrl-C stops the server.\n\
+         3. From then on start the site with: {program} serve\n\n\
+         The site is kept in the folder storage, beside the program, and its settings in\n\
+         corlith.toml. For a real site, and before\n\
          you replace this folder with a newer version, read the guide:\n\
          https://github.com/corlith-org/corlith/blob/v{version}/docs/guide/installing.md\n\
          It also says how to check that this download is the one that was published.\n"
@@ -820,7 +820,16 @@ mod tests {
             assert_eq!(host_system(&rustc), Ok((triple, system)));
         }
         assert!(host_system("host: riscv64gc-unknown-linux-gnu\n").is_err());
-        assert!(archive_readme("1.2.3", "windows-x86_64").contains(".\\corlith.exe serve"));
-        assert!(archive_readme("1.2.3", "linux-arm64").contains("./corlith serve"));
+        for (system, program) in [
+            ("windows-x86_64", ".\\corlith.exe"),
+            ("linux-arm64", "./corlith"),
+        ] {
+            let readme = archive_readme("1.2.3", system);
+            let at = |command: &str| readme.find(&format!("{program} {command}\n"));
+            assert!(
+                at("setup").is_some() && at("setup") < at("serve"),
+                "{readme}"
+            );
+        }
     }
 }

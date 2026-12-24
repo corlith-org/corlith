@@ -31,7 +31,7 @@ use crate::provider::{
 };
 pub use crate::retry::RetryPolicy;
 use crate::retry::{
-    Failure, Retrier, finish, read_capped, sanitize, status_failure, transport_failure,
+    Failure, Retrier, finish, http_client, read_capped, sanitize, status_failure, transport_failure,
 };
 use crate::sse::SseDecoder;
 
@@ -358,12 +358,6 @@ impl AnthropicProvider {
         check_reply(&completion)?;
         Ok(completion)
     }
-}
-
-fn http_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .build()
-        .map_err(|error| Error::internal(format!("cannot build HTTP client: {error}")))
 }
 
 fn log_finished(completion: &Completion) {
@@ -881,7 +875,7 @@ mod tests {
                 input_schema: json!({"type": "object"}),
             }],
             max_tokens: 10,
-            data: vec![],
+            data: crate::SiteData::nothing(),
         }
     }
 
@@ -917,7 +911,7 @@ mod tests {
                     messages: vec![],
                     tools: vec![],
                     max_tokens: 1,
-                    data: vec![],
+                    data: crate::SiteData::nothing(),
                 },
                 false,
             );

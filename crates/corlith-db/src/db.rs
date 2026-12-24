@@ -268,6 +268,38 @@ impl Db {
         }
     }
 
+    /// [`Self::connect`] for whoever only looks: an SQLite file is opened read-only and must be
+    /// there. It keeps its journal mode, its rights and its bytes, and no file appears beside it.
+    /// Only where one that was left open has its `-wal` already may SQLite add the `-shm` it reads
+    /// that by. A database server decides by the user's rights.
+    pub async fn connect_to_look(settings: &DatabaseSettings) -> Result<Self> {
+        let url = settings.url.as_str();
+        if !matches!(backend::scheme(url)?, Scheme::Sqlite) {
+            return Self::connect(settings).await;
+        }
+        let options = SqliteConnectOptions::from_str(url).storage()?;
+        // What was not written into the file yet stands beside it, and has to be read as well.
+        // Without that nothing is missing in the file, and SQLite needs no file of its own.
+        let beside = |suffix: &str| {
+            let mut name = options.get_filename().as_os_str().to_owned();
+            name.push(suffix);
+            std::path::Path::new(&name).exists()
+        };
+        let whole = !beside("-wal") && !beside("-journal");
+        let options = options
+            .read_only(true)
+            .create_if_missing(false)
+            .immutable(whole)
+            .busy_timeout(SQLITE_BUSY_TIMEOUT);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(settings.max_connections)
+            .acquire_timeout(Duration::from_secs(settings.connect_timeout_secs.max(1)))
+            .connect_with(options)
+            .await
+            .storage()?;
+        Ok(Self::new(Kind::Sqlite(pool)))
+    }
+
     pub(crate) async fn connect_postgres(
         options: PgConnectOptions,
         pool: PoolConfig,
@@ -344,6 +376,7 @@ impl Db {
     ) -> Result<Self> {
         let path = options.get_filename();
         if !path.as_os_str().is_empty() && path != std::path::Path::new(":memory:") {
+            has_folder(path)?;
             owner_only(path)?;
         }
         let pool = SqlitePoolOptions::new()
@@ -758,6 +791,21 @@ pub(crate) fn is_busy(error: &sqlx::Error) -> bool {
     }
 }
 
+/// Say which folder of the SQLite database file `path` is missing: SQLite says only that it cannot
+/// open the file. It is not made: a wrong path would become a new, empty site.
+fn has_folder(path: &std::path::Path) -> Result<()> {
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() && !folder.exists() => folder,
+        _ => return Ok(()),
+    };
+    let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+    Err(Error::config(format!(
+        "the folder {} of the SQLite database is not there: make it, or name another file in \
+         database.url",
+        folder.display()
+    )))
+}
+
 /// Make the SQLite database file readable by its owner only (third review T11): create it
 /// with mode `0600` if it does not exist (SQLite gives its `-wal` and `-shm` files the
 /// database file's mode), and narrow an existing file and its `-wal`/`-shm` files that
@@ -858,6 +906,96 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn files(folder: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+        let entries = std::fs::read_dir(folder).expect("the folder");
+        let mut files: Vec<_> = entries
+            .map(|entry| {
+                let entry = entry.expect("an entry");
+                // The one SQLite locks cannot be read while somebody has it open (Windows).
+                (
+                    entry.file_name(),
+                    std::fs::read(entry.path()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Seventy-third review BN6: of another program's database nothing changes, neither its journal
+    /// mode nor what lies beside it, and what is only in its log yet is seen.
+    #[tokio::test]
+    async fn looking_changes_nothing_of_an_sqlite_file() {
+        for mode in ["DELETE", "WAL"] {
+            let dir = tempfile::tempdir().expect("a folder");
+            let file = dir.path().join("theirs.db");
+            let url = format!("sqlite://{}", file.display().to_string().replace('\\', "/"));
+            let settings = DatabaseSettings {
+                url: url.clone(),
+                ..DatabaseSettings::default()
+            };
+            Db::connect_to_look(&settings)
+                .await
+                .expect_err("nothing is made");
+            assert!(files(dir.path()).is_empty());
+
+            let theirs = SqliteConnectOptions::from_str(&url).expect("a URL");
+            let theirs = theirs.create_if_missing(true);
+            let mut conn = sqlx::ConnectOptions::connect(&theirs).await.expect("opens");
+            for statement in [
+                &format!("PRAGMA journal_mode = {mode}"),
+                "CREATE TABLE a (id INT)",
+            ] {
+                let statement = trusted(statement.to_owned());
+                conn.execute(statement).await.expect("theirs");
+            }
+            let look = async || {
+                let before = files(dir.path());
+                let db = Db::connect_to_look(&settings).await.expect("opens");
+                assert_eq!(db.table_names().await.expect("reads"), ["a"], "{mode}");
+                let write = sqlx::query(trusted("CREATE TABLE b (id INT)".to_owned()));
+                let Some(SqlxPool::Sqlite(pool)) = db.sqlx_pool() else {
+                    panic!("an SQLite pool");
+                };
+                write.execute(pool).await.expect_err("read-only");
+                pool.close().await;
+                let names = |files: &[(std::ffi::OsString, Vec<u8>)]| {
+                    files
+                        .iter()
+                        .map(|(name, _)| name.clone())
+                        .collect::<Vec<_>>()
+                };
+                let after = files(dir.path());
+                assert_eq!(names(&after), names(&before), "{mode}");
+                assert_eq!(after.first(), before.first(), "{mode}: the file itself");
+            };
+            look().await;
+            sqlx::Connection::close(conn).await.expect("closes");
+            assert_eq!(files(dir.path()).len(), 1, "{mode}");
+            look().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_folder_is_named() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let folder = dir.path().join("storage");
+        let file = folder.join("site.db").display().to_string();
+        let settings = DatabaseSettings {
+            url: format!("sqlite://{}", file.replace('\\', "/")),
+            ..DatabaseSettings::default()
+        };
+        let error = Db::connect(&settings).await.expect_err("no folder");
+        let Error::Config(said) = error else {
+            panic!("{error}");
+        };
+        assert!(
+            said.contains("storage") && said.contains("is not there"),
+            "{said}"
+        );
+        assert!(!folder.exists(), "nor is it made");
+    }
 
     #[test]
     fn only_sqlite_busy_and_locked_are_busy() {

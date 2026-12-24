@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
+use chrono::{Datelike, Utc};
 use corlith_core::{Error, Result};
 use corlith_import::{Entry, Kind, LinkTo, foreign_key, plain_line};
 use corlith_paths::menu::{LinkTarget, MAX_DEPTH, MAX_POSITION, MAX_TITLE_CHARS, Menu, MenuLink};
@@ -21,7 +21,7 @@ use super::plan::{
     records_of, term_title, terms_here, terms_of,
 };
 use crate::governance::actions;
-use crate::imports::{self, Foreign, Message, NewRun, Record, State};
+use crate::imports::{self, Foreign, Lease, Message, NewRun, Record, State};
 use crate::paths::KeptAddress;
 use crate::terms::TERM;
 
@@ -29,6 +29,10 @@ use crate::terms::TERM;
 const MAX_PASSES: usize = 16;
 /// How many messages wait to be stored.
 const MESSAGES_AT_ONCE: usize = 50;
+
+/// The first year every database holds dates of (MySQL's `DATETIME` begins with it). An entry of an
+/// earlier one, as a program writes when it has none, is made with the date of the import.
+const EARLIEST_YEAR: i32 = 1000;
 
 const NOT_IMPORTED: &str = "not_imported";
 const CHANGED: &str = "changed";
@@ -56,7 +60,7 @@ struct Engine<'a> {
     site: &'a Writes<'a>,
     reads: Reads<'a>,
     plan: &'a Plan,
-    run: Uuid,
+    lease: Lease,
     known: Known,
     tally: Tally,
     waiting: Vec<Message>,
@@ -87,12 +91,12 @@ pub(super) async fn run(site: &Writes<'_>, plan: &Plan) -> Result<Done> {
         "fetch_media": plan.hosts.is_some(),
         "limit": plan.limit,
     });
-    let run = site.begin_import(&new, summary).await?;
+    let lease = site.begin_import(&new, summary).await?;
     let mut engine = Engine {
         site,
         reads: site.reading(),
         plan,
-        run,
+        lease,
         known: Known::default(),
         tally: Tally::default(),
         waiting: Vec::new(),
@@ -110,7 +114,7 @@ pub(super) async fn run(site: &Writes<'_>, plan: &Plan) -> Result<Done> {
     let ended = site
         .end_import(
             actions::IMPORT_RUN,
-            run,
+            &engine.lease,
             state,
             Some(&counts),
             json!({ "counts": counts, "messages": engine.said }),
@@ -121,7 +125,7 @@ pub(super) async fn run(site: &Writes<'_>, plan: &Plan) -> Result<Done> {
     kept?;
     ended?;
     Ok(Done {
-        run,
+        run: engine.lease.run(),
         state,
         tally: engine.tally,
         messages: engine.said,
@@ -146,8 +150,7 @@ impl Engine<'_> {
             return Ok(State::Limited);
         }
         Box::pin(self.menus()).await?;
-        let files = self.tally.of(FILES);
-        files.not_imported = files.found.saturating_sub(files.unchanged + files.new);
+        self.tally.of(FILES).rest_not_imported();
         Ok(State::Completed)
     }
 
@@ -181,7 +184,7 @@ impl Engine<'_> {
             target: String::new(),
             digest: String::new(),
             revision: None,
-            run: self.run,
+            run: self.lease.run(),
             made: true,
         }
     }
@@ -202,9 +205,7 @@ impl Engine<'_> {
     async fn keep(&mut self) -> Result<()> {
         let messages = std::mem::take(&mut self.waiting);
         let counts = json!(self.tally.counts);
-        self.site
-            .note_import(self.run, Some(&counts), &messages)
-            .await
+        self.site.note_import(&self.lease, &counts, &messages).await
     }
 
     async fn say(
@@ -249,6 +250,7 @@ impl Engine<'_> {
             let Some(place) = plan.places.sets.get(&term.set) else {
                 continue;
             };
+            self.lease.check().await?;
             let id = term.id();
             let title = term_title(term);
             let what = terms_of(&term.set);
@@ -314,10 +316,15 @@ impl Engine<'_> {
     /// What is needed at hand before entries are mapped.
     async fn prepare(&mut self) -> Result<()> {
         let plan = self.plan;
-        self.known.files = files_here(&self.reads, plan.from(), &plan.survey).await?;
-        let files = self.tally.of(FILES);
-        files.found = plan.survey.files.len() as u64;
-        files.unchanged = self.known.files.len() as u64;
+        files_here(&self.reads, plan.from(), &plan.survey, &mut self.known).await?;
+        self.tally.of(FILES).files(&plan.survey, &self.known);
+        for (id, file) in &plan.survey.files {
+            if self.known.files_gone.contains(&foreign_key(id)) {
+                let why = "it was deleted here since an import brought it: it is not fetched again";
+                self.say(NOTE, (Kind::File, id, &file.title), why.to_owned())
+                    .await?;
+            }
+        }
         let named = plan.named_entries();
         let records =
             records_of(&self.reads, plan.from(), Kind::Entry, named.iter().copied()).await?;
@@ -448,6 +455,7 @@ impl Engine<'_> {
 
     async fn entry(&mut self, place: &TypePlace, entry: &Entry) -> Result<()> {
         let plan = self.plan;
+        self.lease.check().await?;
         let what = entries_of(&entry.entry_type);
         let named = (Kind::Entry, entry.id.as_str(), entry.title.as_str());
         let owner = self.owner(entry).cloned();
@@ -488,7 +496,9 @@ impl Engine<'_> {
             fields,
             published,
             digest,
-            created: entry.created.filter(|at| *at <= Utc::now()),
+            created: entry
+                .created
+                .filter(|at| *at <= Utc::now() && at.year() >= EARLIEST_YEAR),
             owner,
         };
         let done = Box::pin(self.item(named, &foreign, stored, item)).await?;
@@ -516,9 +526,13 @@ impl Engine<'_> {
         let (Some(file), Some(hosts)) = (plan.survey.files.get(id), &plan.hosts) else {
             return Ok(());
         };
-        if self.known.files.contains_key(&foreign.id) || self.unfetched.contains(id) {
+        if self.known.files.contains_key(&foreign.id)
+            || self.known.files_gone.contains(&foreign.id)
+            || self.unfetched.contains(id)
+        {
             return Ok(());
         }
+        self.lease.check().await?;
         let name = file
             .address
             .split(['?', '#'])
@@ -533,15 +547,19 @@ impl Engine<'_> {
             )
             .await;
         match fetched {
-            Ok(stored) => {
-                let mut record = match self.recorded(&foreign).await? {
-                    Some(record) => record,
-                    None => self.record(&foreign, imports::FILE, String::new()),
-                };
+            Ok((stored, made)) => {
+                let mut record = self.record(&foreign, imports::FILE, String::new());
                 record.target = stored.to_string();
+                // One its owner had is not the import's to roll back (seventy-first review BL12).
+                record.made = made;
                 self.site.import_remember(&foreign, &record).await?;
                 self.known.files.insert(foreign.id, stored);
-                self.tally.of(FILES).new += 1;
+                let count = self.tally.of(FILES);
+                *(if made {
+                    &mut count.new
+                } else {
+                    &mut count.used
+                }) += 1;
                 Ok(())
             }
             Err(error) => {
@@ -708,6 +726,7 @@ impl Engine<'_> {
             }
         }
         for menu in plan.survey.menus.values() {
+            self.lease.check().await?;
             self.tally.of(MENUS).found += 1;
             if plan.places.menus.contains_key(&menu.id) {
                 Box::pin(self.menu(menu)).await?;

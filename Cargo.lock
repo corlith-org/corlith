@@ -792,6 +792,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "chrono",
  "clap",
  "clap_complete",
@@ -814,6 +815,7 @@ dependencies = [
  "corlith-theme",
  "corlith-tools",
  "ed25519-dalek",
+ "fs4",
  "hex",
  "iana-time-zone",
  "image",
@@ -823,9 +825,13 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2 0.11.3",
  "sqlx",
  "tempfile",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tower",
+ "tower-sessions",
  "tracing",
  "tracing-subscriber",
  "unicode-properties",
@@ -1922,6 +1928,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fs4"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e72ed92b67c146290f88e9c89d60ca163ea417a446f61ffd7b72df3e7f1dfd5"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

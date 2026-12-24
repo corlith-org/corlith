@@ -220,3 +220,51 @@ Nothing Critical or High. One Medium (BM1), six Low, eight Info.
 7. `crates/corlith-kernel/src/paths/follow_ups.rs:557-570` and `crates/corlith-kernel/src/editorial/schedule.rs:941-954` (BM3).
 8. `crates/corlith-backup/src/tables.rs:396-414` (BM7).
 9. `docs/guide/agent-identities.md`, the sections "Stop it" and "Which data a model may be sent", against BM2, BM5 and BM14.
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means fix written, awaiting independent verification. Each finding was checked
+against the code first. All hold but BM13, which had no effect: see there. `agents.rs` in the last column is
+`crates/corlith-kernel/tests/agents.rs`.
+
+| Finding | Status | Where | Test |
+|---|---|---|---|
+| BM1 | Fix written. Both providers share one client that follows no redirect. A 3xx is a configuration error that names `ai.base_url` and neither the key, nor the body, nor where it points, and it is not repeated | `corlith-ai/src/retry.rs` (`http_client`, `status_failure`) | `bm1_no_provider_is_followed_to_another_host` (`corlith-ai/tests/hostile_providers.rs`), written first and seen to fail: both providers, 301, 302, 303, 307 and 308, streamed and not |
+| BM1, the other clients | One more was wrong and is fixed: the client of the object storage followed redirects, so an upload could be sent on to a host nobody configured. Right as they were, by reading: server rendering (`corlith-http`, two places) and the plugins' outside connections, which also serve the catalogue, the link check and the import of media, follow none; mail speaks SMTP, which has no redirects; the health check speaks to a socket. Site to site and Docker go through other programs | `corlith-media/src/storage/s3.rs` (`NoRedirects`) | `no_request_follows_a_redirect_to_another_host` (`s3.rs`) |
+| BM2 | Documented: the guide and ARCHITECTURE say that the policy does not cover what a plugin sends out itself. Open in the ROADMAP | | none: nothing was built |
+| BM3 | Fix written. An address write keeps the whole recorded actor for the job that writes the record, and a schedule called off is recorded from the revision's attribution. Found beside it: an agent's save took its owner's publish schedule along, so the schedule published what the owner had not seen; now it stays behind. A source check lists every actor made from an account's id alone, with a reason each. It reads names: it does not see one made inside a macro, nor an id recorded without an actor | `corlith-kernel/src/paths/mod.rs` (`cause`), `paths/follow_ups.rs`, `text.rs`, `editorial/schedule.rs` | `bm3_what_follows_from_an_agents_save_names_the_agent` (`agents.rs`), `no_actor_is_made_from_an_account_alone_unless_listed` (`step_up_coverage.rs`) |
+| BM4 | Fix written. One function says whose addresses somebody sees, for the web API and the tools. It holds for people too: without `user.administer` the tools show a person their own address only. Found beside it: the search of `user.list` told addresses piece by piece; it needs `user.administer` now, as on `/users`. The audit log hides the records of accounts from who may not administer them already | `corlith-kernel/src/governance/accounts.rs` (`addresses_for`) | `bm4_the_tools_show_no_address_the_web_api_hides` (`agents.rs`) |
+| BM5 | Fix written. `agent.pause` and `agent.pause_all` declare no change of authority: no step-up, and open to a person's token whose scope names the permission. The gate still refuses an agent. Resuming is as it was. The reference is corrected | `corlith-kernel/src/tools/agents.rs` | `bm5_a_persons_token_pauses_and_does_not_resume`, `an_agent_mints_nothing_changes_no_authority_and_has_no_persons_rights` (`agents.rs`) |
+| BM6 | Fix written. The read handles refuse an agent all but itself, with one answer for another agent and for a name nobody has | `corlith-kernel/src/governance/agents.rs` (`may_read`), `tools/site.rs` | `bm6_an_agent_reads_about_itself_alone` (`agents.rs`) |
+| BM7 | Fix written: `agent-<id>` | `corlith-backup/src/tables.rs`, `sanitise.rs` | `a_sanitised_copy_has_no_personal_data` (`corlith-cli/tests/backup.rs`) |
+| BM8 | Fix written. An answer repeated from the first request gives its change back, for items and translations alike. An agent with no change left is still refused before the repeat is recognised | `corlith-kernel/src/api/handlers.rs` (`run`), `governance/agents.rs` (`CountedChange`) | `bm8_a_repeat_gives_its_change_back` (`agents.rs`), for an item; a translation takes the same way and has no test of its own |
+| BM9 | Comment corrected | `corlith-kernel/src/governance/agents.rs` | |
+| BM10, BM11, BM15 | In the guide and the ROADMAP | | |
+| BM12 | In the gateway's documentation, ARCHITECTURE and the ROADMAP | | |
+| BM13 | The contract held already: an answer nobody gave a policy gets `no-store` from the HTTP layer (`default_cache_control`), which the finding missed by reading the routes alone. The four routes now say it themselves too, so it no longer hangs on that default | `corlith-admin/src/lib.rs` | `the_page_of_agents_makes_limits_and_stops_them` (`corlith-admin/tests/agents.rs`) holds the header; it passes without the four entries too |
+| BM14 | Fix written. What a request holds of the site is a type of its own, made by a constructor per source of data: the source of a package, the one there is. A request that holds nothing says so; one that states nothing is refused | `corlith-ai/src/site_data.rs`, `gateway.rs`, `prompt.rs` | `a_request_that_does_not_state_its_data_is_refused`, `the_assistant_labels_the_package_it_starts_from` (`gateway.rs`) |
+
+With them the default of the policy changed: an outside provider is not sent the site's
+configuration unless the settings say so. A provider of the site's own still is; package source
+goes to both (`what_the_defaults_deny_is_not_sent`, `ai_data_policy_settings`).
+
+Each guard was removed once and the test run (rule 11), on SQLite; some in one build, where their
+tests are separate. The agent tests pass on SQLite, PostgreSQL and MySQL.
+
+| Removed | Fails |
+|---|---|
+| The refusal of redirects in the client of the model providers | `bm1_no_provider_is_followed_to_another_host` |
+| The refusal of redirects in the client of the object storage | `no_request_follows_a_redirect_to_another_host` |
+| The recorded actor in what an address write leaves for its job | `bm3_what_follows_from_an_agents_save_names_the_agent` |
+| The agent and the token in the record of a schedule called off | the same |
+| The schedule that stays behind at an agent's save | the same |
+| Nothing removed: a new actor made from an account's id | `no_actor_is_made_from_an_account_alone_unless_listed` |
+| The agent's exception from "one's own address" | `bm4_the_tools_show_no_address_the_web_api_hides`, `an_agent_never_has_more_than_its_owner_now_nor_than_its_scope` |
+| The refusal of the search | `bm4_the_tools_show_no_address_the_web_api_hides` |
+| Pausing without a step-up | `bm5_a_persons_token_pauses_and_does_not_resume` |
+| The refusal to an agent that reads about others | `bm6_an_agent_reads_about_itself_alone` |
+| The treatment of an agent's name in a copy | `a_sanitised_copy_has_no_personal_data` |
+| The change given back | `bm8_a_repeat_gives_its_change_back` |
+| `no-store` of the route of a pause | nothing: the default of the HTTP layer gives it (BM13) |
+| The refusal of a request that states nothing | `a_request_that_does_not_state_its_data_is_refused` |
+| `configuration` left out of the default for outside | `what_the_defaults_deny_is_not_sent`, `ai_data_policy_settings` |

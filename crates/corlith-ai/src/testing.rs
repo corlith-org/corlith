@@ -250,7 +250,7 @@ mod tests {
             messages: vec![],
             tools: vec![],
             max_tokens: 1,
-            data: vec![],
+            data: crate::SiteData::nothing(),
         })
     }
 

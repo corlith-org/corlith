@@ -4,7 +4,7 @@ This guide is for the person who runs a Corlith site: it covers installing, conf
 starting, protecting and upgrading it.
 
 > **Status: pre-release.** Corlith is under construction and the README says not to deploy it.
-> This guide describes what the code does today. Prebuilt binaries, a browser installer and
+> This guide describes what the code does today. Prebuilt binaries and
 > upgrade tooling do not exist yet; see [docs/ROADMAP.md](../ROADMAP.md) for what
 > is planned.
 
@@ -24,6 +24,122 @@ Other guides: [site builders](site-builders.md), [command line](command-line.md)
 
 The container runs as a non-root user (uid 10001), listens on port 8080 and keeps its data
 in `/app/storage`.
+
+## Set up a new site
+
+`corlith setup` makes a site in the browser: language, database, name and address, mail, a starting
+point and the first administrator. When it is done you are signed in, and the same command goes on as
+the site's server. It works once: a site that has an account is never set up again, whatever happens to
+its settings file or its database. `corlith serve` never shows a setup page.
+
+1. Build Corlith (see [What you need](#what-you-need)), go to the folder the site is to live in, and run
+
+   ```sh
+   corlith setup
+   ```
+
+   It listens on `http.bind`, `127.0.0.1:8080` unless you say otherwise (`CORLITH_HTTP__BIND`).
+2. Open the address it prints and give the **setup code**. The code is in the command's output and in
+   the file `.setup-code` in the plugin directory (`storage/plugins`). It proves that you run the
+   server, works once, and is replaced after twenty wrong attempts; an address that sends five wrong
+   ones waits 15 minutes. Until somebody gives it, every other address answers "This site is not set up
+   yet." **Whoever can read the output or that file can use the code**, so give it soon.
+3. Answer the steps. The database is tried at once. SQLite needs nothing prepared; for the other
+   databases create an empty database and a user first. Nothing is final before the last step.
+4. The settings are written to `corlith.toml`, readable by the server's account only. Next time start
+   the site with `corlith serve`. The site is one for production, also at an address of your own
+   computer; set `CORLITH_APP__ENVIRONMENT=development` before setup if you want to develop on it.
+
+To go on in another browser, choose "Go on in another browser" on any step: a new code is written, for
+15 minutes. If the first browser is gone, open the page in the other one 15 minutes after the first
+was last used, or start the command again. A setup that nobody uses ends by itself after four hours;
+`--end-after <HOURS>` changes that. If something starts the command again by itself, as a container's
+restart policy does, it is open again, with a new code.
+
+What is left to do is on the first page of the administration: two-step sign-in, mail, a first item.
+Back up the plugin ledger's key, which is in the settings file, and set a key for backups
+([Backups](#backups)): setup makes none, because it must be kept away from the server.
+
+**On a server far away** use an SSH tunnel, so that nobody else can reach the setup or read what you
+type: `ssh -L 8080:127.0.0.1:8080 server`, then open <http://127.0.0.1:8080/setup>. Give the site's real
+address in the step "Site"; you are sent to its login page at the end. Through the tunnel the right
+code is accepted even while strangers use up the attempts of everybody else. (Not in a container, which
+does not see that you come from its own machine: publish the port on `127.0.0.1` only, as
+[below](#in-a-container), and no stranger reaches it.)
+
+**Under a name.** Setup answers to addresses in numbers, `localhost` and the address in
+`app.base_url`. If you reach it under another name, start it with `corlith setup --host
+cms.example.com`; that means `https://`, or the port the setup listens on. For anything else give all
+of it: `--host http://cms.example.com:8000`. This holds for every proxy, whether it passes the name on
+or puts another one in its place. When setup refuses a name or a page, its output says which option
+allows it.
+
+**Behind a proxy** also set `CORLITH_HTTP__TRUSTED_PROXIES`: otherwise all visitors look like one, and a
+stranger who keeps sending wrong codes keeps you out as long as they like (a tunnel still works).
+
+**If it stops half way**, start `corlith setup` again: it goes on in the database it began. It never
+writes over a settings file it did not write, and it refuses a database that is in use.
+
+**Settings you give as environment variables** are not asked for and not written to the file.
+
+### Without a browser
+
+```sh
+corlith setup --non-interactive --answers answers.toml
+```
+
+```toml
+language = "en"                        # or "fr"
+start = "empty"                        # or "example"
+
+[database]
+kind = "postgres"                      # "sqlite" (the default, with `path`), "mysql", "mariadb"
+host = "db.internal"
+name = "corlith"
+user = "corlith"
+
+[site]
+name = "Harbour"
+address = "https://cms.example.com"
+time_zone = "Europe/Berlin"
+reached = "proxy"                      # or "direct" (the default)
+proxy = "10.0.0.5"
+
+[mail]
+transport = "later"                    # or "smtp", with host, port, tls ("start_tls" or
+                                       # "implicit"), username, password and from
+[administrator]
+username = "admin"
+email = "admin@example.com"
+```
+
+Every answer can also be an environment variable, `CORLITH_SETUP__SITE__NAME` for `site.name`; it wins
+over the file and is taken as it stands, without quotes. Give passwords that way:
+`CORLITH_SETUP__DATABASE__PASSWORD` and `CORLITH_SETUP__ADMINISTRATOR__PASSWORD` (or
+`CORLITH_PASSWORD`). The command sets the site up and ends; then run `corlith serve`. When the database
+has an account already it changes nothing and succeeds, so a container can run it at every start. A
+database in use without an account is an error: make one with `corlith user create`.
+
+**Afterwards take the passwords away.** The variables of a container stay readable for as long as it
+exists, and nobody deletes an answers file but you. Remove `CORLITH_SETUP__ADMINISTRATOR__PASSWORD` (or
+`CORLITH_PASSWORD`) and the file, sign in, and change the password.
+
+### In a container
+
+```sh
+docker run --rm -it -p 127.0.0.1:8080:8080 -v corlith-data:/app/storage corlith setup
+docker run -d --name corlith -p 8080:8080 -v corlith-data:/app/storage corlith
+```
+
+The first command sets the site up and serves it until you press Ctrl-C; the second runs it from then
+on. The settings are in the volume, in `/app/storage/corlith.toml`: the image names that file
+(`CORLITH_SETTINGS_FILE`). It holds secrets, so whoever copies the volume has them.
+
+- The image is one for production. Plain `http://` needs the tick in the step "Site", except for an
+  address of your own computer.
+- A container you run by environment variables alone needs no such file and starts as before. One with
+  its own `/app/corlith.toml` goes on reading that as long as there is none in the volume.
+- The image's health check fails while the setup is open: there is no site yet.
 
 ## Start with Docker Compose
 
@@ -69,7 +185,9 @@ Stop everything with `docker compose down` (add `-v` to delete the volumes `db-d
 
 ### Run one container with SQLite
 
-This is the simplest install. The database is a file in the data volume.
+This is an install by settings alone, for those who keep all settings in the environment. The usual
+first start is [setup](#set-up-a-new-site). The database is a file in the
+data volume.
 
 ```sh
 docker build -t corlith .
@@ -94,7 +212,7 @@ name your own.
 
 | Database | `database.url` | Notes |
 |---|---|---|
-| SQLite | `sqlite://storage/corlith.db` (the default) | No server. The file is created if missing; its directory is not. Uses a write-ahead log, and writers take turns. Good for one container and small sites. It has no database roles, so `corlith db harden` does not apply. |
+| SQLite | `sqlite://storage/corlith.db` (the default) | No server. The file is created if missing; its folder only by `corlith setup`, and the other commands say which one is missing. Uses a write-ahead log, and writers take turns. Good for one container and small sites. It has no database roles, so `corlith db harden` does not apply. |
 | Postgres | `postgres://user:password@host:5432/dbname` (`postgresql://` also works) | Version 15 or later. The recommendation for larger sites. |
 | MySQL | `mysql://user:password@host:3306/dbname` | Version 8.4 or later. |
 | MariaDB | `mariadb://user:password@host:3306/dbname` | Version 10.11 or later. `mysql://` also reaches MariaDB; the server's version string tells the two apart. |
@@ -134,8 +252,9 @@ Notes:
 Settings come from three places, later ones winning:
 
 1. The built-in defaults.
-2. A TOML file named `corlith.toml` in the working directory. Use `--settings <FILE>` to name
-   another file.
+2. A TOML file named `corlith.toml` in the working directory. Use `--settings <FILE>` or
+   `CORLITH_SETTINGS_FILE` to name another file (the image names `/app/storage/corlith.toml`). When
+   the one the variable names is not there, `corlith.toml` in the working directory is read.
 3. Environment variables named `CORLITH_<SECTION>__<KEY>`, with two underscores between the
    section and the key. For example, `database.url` is `CORLITH_DATABASE__URL`, and
    `plugins.release_age.minimum_hours` is `CORLITH_PLUGINS__RELEASE_AGE__MINIMUM_HOURS`.
@@ -366,14 +485,14 @@ See [agents.md](agents.md) for what these settings do.
 | `provider` | `CORLITH_AI__PROVIDER` | `anthropic` | `anthropic` or `openai_compatible`. |
 | `api_key` | `CORLITH_AI__API_KEY` | unset | API key. Required for `anthropic`. Optional for `openai_compatible`. |
 | `model` | `CORLITH_AI__MODEL` | provider default | Model name. Required for `openai_compatible`. |
-| `base_url` | `CORLITH_AI__BASE_URL` | unset | API origin. Required for `openai_compatible`. |
+| `base_url` | `CORLITH_AI__BASE_URL` | unset | API origin. Required for `openai_compatible`. Give the address the model is served at: redirects are not followed. |
 | `tool_calling` | `CORLITH_AI__TOOL_CALLING` | `native` | `native` or `prompted`. |
 | `timeout_secs` | `CORLITH_AI__TIMEOUT_SECS` | provider default | Limit for one HTTP attempt. Must be above zero. |
 | `max_retries` | `CORLITH_AI__MAX_RETRIES` | provider default | Retries after a failed attempt. |
 | `allow_insecure_http` | `CORLITH_AI__ALLOW_INSECURE_HTTP` | `false` | Lets production use plain `http://` to a host that is not this machine. |
 | `self_hosted` | `CORLITH_AI__SELF_HOSTED` | `false` | Says that the provider is your own, so `data.self_hosted` holds for it and not `data.outside`. Needs `base_url`. |
-| `data.outside` | `CORLITH_AI__DATA__OUTSIDE` (e.g. `'["published_content"]'`) | `["published_content", "configuration", "package_source"]` | The kinds of the site's data an outside provider may be sent. A list replaces the default. See [which data a model may be sent](agent-identities.md#which-data-a-model-may-be-sent). |
-| `data.self_hosted` | `CORLITH_AI__DATA__SELF_HOSTED` | the same | The kinds a provider of your own may be sent. |
+| `data.outside` | `CORLITH_AI__DATA__OUTSIDE` (e.g. `'["published_content"]'`) | `["published_content", "package_source"]` | The kinds of the site's data an outside provider may be sent. A list replaces the default. See [which data a model may be sent](agent-identities.md#which-data-a-model-may-be-sent). |
+| `data.self_hosted` | `CORLITH_AI__DATA__SELF_HOSTED` | `["published_content", "configuration", "package_source"]` | The kinds a provider of your own may be sent. |
 
 ### `[text]`
 
@@ -391,7 +510,7 @@ format (or the setting) and start again. No looser format is used instead.
 
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
-| `assets.build_dir` | `CORLITH_ASSETS__BUILD_DIR` | `public/build` | Where the compiled frontend lives. The image sets `/app/public/build`. |
+| `assets.build_dir` | `CORLITH_ASSETS__BUILD_DIR` | `public/build` | Where the compiled frontend lives. When the working directory has no `public/build`, the one beside the program is used, as a release has it. The image sets `/app/public/build`. |
 | `assets.dev_server_url` | `CORLITH_ASSETS__DEV_SERVER_URL` | unset | Serve assets from a Vite development server. Refused in production. |
 | `storage.files_dir` | `CORLITH_STORAGE__FILES_DIR` | `storage/files` | Directory of uploaded files (the media library's local storage). Keep it outside `assets.build_dir`: the start is refused if it is inside it, because everything there is served without checks. The image sets `/app/storage/files`. The user the server runs as must own it and everything in it (on Unix the server sets the directories it writes to to mode `0750`, which only their owner may do): after restoring it as another user, change the owner. |
 
@@ -405,7 +524,7 @@ is `storage.files_dir` (`media.local_root` is refused).
 | Key | Default | Meaning |
 |---|---|---|
 | `public_backend`, `private_backend` | `local` | Where new public and private files go: `local` (the files directory) or `s3` (below). |
-| `s3.endpoint`, `s3.region`, `s3.bucket`, `s3.access_key_id`, `s3.secret_access_key` | unset | An S3-compatible object store (Amazon S3, MinIO, Garage, Ceph, R2, …). The secret is never shown in logs or debug output. |
+| `s3.endpoint`, `s3.region`, `s3.bucket`, `s3.access_key_id`, `s3.secret_access_key` | unset | An S3-compatible object store (Amazon S3, MinIO, Garage, Ceph, R2, …). The secret is never shown in logs or debug output. Give the endpoint that answers itself: redirects are not followed. |
 | `s3.virtual_hosted_style` | `false` | Address the bucket as a host name instead of the first path segment. |
 | `s3.allow_http` | `false` | Allow a plain `http://` endpoint (a local test server or a private network). |
 | `s3.prefix`, `s3.timeout_secs` | `""`, `30` | A key prefix such as `site-a/`, and the per-request timeout. |
@@ -1166,6 +1285,10 @@ anyway. A backup made while `corlith deploy` ran also says that a deploy runs; t
 needs `--take-over`. The one-time steps a site has done are in the backup too: after you go back,
 the next deploy does again those that were done since.
 
+If the connection to the database is lost in the very last step, it is not known whether the backup is
+in. The restore then says so and leaves the files and the ledger key it added: run it again with
+`--replace`.
+
 The audit log is restored with its chain, so `corlith audit verify` still holds, and the restore is
 its next record. A head you wrote down after the backup was made is not in it any more.
 
@@ -1199,7 +1322,8 @@ corlith backup sanitise /backups/site-2026-12-23.corlith --out dev.corlith
 
 This writes a second file without personal data. It is not encrypted unless you name a key for it
 with `--out-key-file`. Nothing proves who wrote one that is not encrypted, so its plugins are held
-where you restore it until you decide ([above](#restore)).
+where you restore it until you decide ([above](#restore)), unless that server's own ledger key wrote
+the record of them.
 
 - Accounts stay, with their roles, as `user-…` with an address that reaches nobody and a password
   nobody knows. Make yourself an account after restoring (`corlith user create`).
@@ -1299,6 +1423,11 @@ in scripts and in your shell's history from the last time you did the same to st
 corlith @production user delete bob --yes=production
 ```
 
+If the file says `production: false` and the site there says of itself that it is production
+(`app.environment`), it refuses such a command, does nothing, and says so. Correct the file, or give the
+name. A site of an earlier version does not know this question and refuses every such command: upgrade
+it first, or give the name.
+
 ### Copying one environment to another
 
 ```sh
@@ -1323,8 +1452,10 @@ kinds.
   right after: until then it answers from what it remembers.
 - **What the destination has is backed up first**, to `sync/before-<time>.corlith` beside its
   `storage.files_dir`, encrypted if it has a `backup.key`. The command prints the `corlith
-  restore` that puts it back. These files are never deleted for you: they hold everything the site had, so
-  remove them when you no longer need them.
+  restore` that puts it back. They hold everything the site had, so once a copy is in place only the
+  newest three that `sync` made there are kept, and the output names those it removed.
+  `--keep-backups` keeps all. A file you put there, or changed, is never removed; nor are those made by a
+  version before this one.
 - **If it is stopped or the connection breaks** before the copy has wholly arrived, the destination is as it
   was. After that the destination finishes by itself, also when you press Ctrl-C or the connection
   is gone. What a failed restore leaves is as described [above](#restore), and the printed command goes
@@ -1333,9 +1464,13 @@ kinds.
   are removed at the end. One left by a process that was killed is removed by the next `sync`. The
   source needs room for two copies of the site for a while, the destination for two (its
   backup and the copy). Your own machine keeps none.
+- **What the source says it sends is not believed**: more than 64 GiB, or so much that less than 1 GiB
+  of the destination's disk would stay free, is refused before the first byte is kept. `--any-size`
+  takes it.
 - **Plugins** come along, but a copy proves nothing about who published them: `corlith plugin list` may show them as
   held until you run `corlith plugin ledger-adopt`, as after [restoring](#restore) a backup that is
-  not your own.
+  not your own. That is so after every `sync`. Going back holds the destination's own plugins
+  too if it has no `backup.key`: nothing vouches for them in a backup that is not encrypted.
 - Files in a bucket go into one the destination has, or with `--files-to local` into its directory.
 
 Two names for the same server are not noticed: `sync` compares what the file says, and the paths here.

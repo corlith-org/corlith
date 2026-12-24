@@ -273,8 +273,12 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
   - [ ] A change of owner, and budgets per tool or per kind of content
   - [ ] Budgets over a sliding window: fixed ones let up to twice a minute's calls through around
         its turn
-  - [ ] A request running when its agent is paused finishes; and a provider's own retries of one
-        model request may cost more than was reserved for it
+  - [ ] A request running when its agent is paused finishes, and so does what a save of it queued
+        (following addresses, the search index); and a provider's own retries of one model request,
+        or its repeat of a refused one on another model, may cost more than was reserved for it.
+        The meter believes the usage a provider reports
+  - [ ] The owner raises an agent's budgets alone, up to the most there is; and an account's agents
+        share its allowance of active tokens
   - [ ] The holder of `agents.administer` who is neither the owner nor holds
         `api.tokens.administer` can pause or delete another's agent, but not revoke one token
 - [ ] System-wide audit log with attribution and undo
@@ -287,6 +291,9 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
       **First slice written, awaiting independent verification**: `[ai.data]`, held at the one way
       to a model (`corlith_ai::gateway`). Left out:
   - [ ] A policy per provider, once a site can have more than one
+  - [ ] What a plugin sends out through a connection of its own (BM2): a class of data on outside
+        connections, or a host call to a model that passes the gateway. Until then the plugin's
+        capabilities and the consent to them hold it, and the guide says so
   - [ ] Recognising data that a caller labels wrongly or a person types into instructions
   - [ ] An audit record of each refusal (today a log line)
 - [ ] Per-package objectives, backlog and feedback signals
@@ -314,8 +321,9 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 - [ ] Prebuilt binaries and signed releases: written (2026-12-23), never run on GitHub and no
       release made ([releasing](RELEASING.md), [installing](guide/installing.md))
-- [ ] Browser first-run installer; upgrade tooling (backups: written, awaiting independent
-      verification; see `backup` and `restore` in Phase 3)
+- [ ] Browser first-run installer (`corlith setup`, also without a browser): **written
+      (2026-12-24), awaiting independent verification.** Upgrade tooling (backups: written, awaiting
+      independent verification; see `backup` and `restore` in Phase 3)
 - [ ] Importers from other content management systems: the framework and the first importer, for a
       WordPress export file, are **written (2026-12-23), awaiting independent verification**
       (`crates/corlith-import`, guide `docs/guide/moving-a-site.md`); others are not begun
@@ -503,7 +511,7 @@ only when it is fixed and covered by a test.
 - [ ] Text formats: plugins cannot write new formatted text (a host `entity-save` has no author, so a new or changed `formatted_text` value is refused; a stored one is kept); decide which formats a plugin with `entity:write` may use (a grant per plugin, or the formats granted to `authenticated`) before plugins author text
 - [ ] Text formats: the preview's rate limit (`text::PREVIEW_BURST`, one every `PREVIEW_INTERVAL_MS`) is a token bucket per account per process, so N instances allow N times the rate, and it is not a setting
 - [ ] Text formats: same-site images (relative URLs) are kept, so an author can make every viewer's browser send a `GET` with its cookies to a path of the site of the author's choosing (eighth review Y13 residual); the site's `GET` routes change nothing, but restricting image paths to the media routes (`/files/…`, now wired) would close it — a change to `corlith-text`'s image policy (same-site media images are tested: `crates/corlith-kernel/tests/media.rs` `rich_text_shows_same_site_media_images`)
-- [ ] Text formats: the default `article` and `page` subtypes still have a `long_text` body (changing them would change existing sites' content); offer a migration of a `long_text` field to `formatted_text` (`plain`) in the structure page
+- [ ] Text formats: new sites have a `formatted_text` body in `article` and `page` (written 2026-12-24, awaiting independent verification; `system.rs`, test cli `import.rs` `a_new_site_takes_bodies_with_their_formatting`). Sites made before keep their `long_text` one; offer a migration of a `long_text` field to `formatted_text` (`plain`) in the structure page. The shared test application still has plain bodies (`AppBuilder::testing`), as about eighty test files write strings into them: move them over a crate at a time
 - [ ] Text formats: a format deleted by a configuration import leaves its text shown escaped as plain text (it is kept as stored when the item is saved; changing it needs another format); an import that deletes a format still in use is not warned about in its dry run
 - [ ] No downgrade tooling: `corlith migrate` only moves forward, and nothing takes a backup before an upgrade's migrations run by itself. The way back is `corlith restore --replace` of a backup made before the upgrade, with the release that made it (written, awaiting independent verification); no test upgrades and goes back between two releases
 - [ ] Backups (`corlith-backup`; written, awaiting independent verification), not done: backups on a schedule with old ones deleted; writing to a bucket or to standard output; only what changed since the last one; deleting the files only a replaced site had (a storage cannot list its objects); a package saying which of its values and settings are free of personal data, so that a sanitised copy could keep them
@@ -512,7 +520,7 @@ only when it is fixed and covered by a test.
   - [ ] Two names for one server are not noticed, so a site could be replaced with its own copy without personal data (backed up first). A mark of its own that each site keeps would show it
   - [ ] What the site there runs with in its service manager's environment is not seen by a command over `ssh`; a site set up that way answers with the defaults (another database) and `targets --check` shows only its address
   - [ ] A running server is noticed by its `http.bind` alone: workers in a process of their own (`jobs work`) are not
-  - [ ] The backups `sync` makes of a destination are never deleted, and nothing says how much room they take
+  - [ ] A site refuses a grave command sent to it by mistake only when `corlith @NAME` sent it (`--unless-production`); somebody signed in on the server is not asked for a name. `backup create -` and `personal export`, which take personal data out, do not count as grave
   - [ ] The scripts for completion are run in a test for bash only (PowerShell was tried by hand, zsh and fish were not); behind a target fish and PowerShell do not complete the command; elvish does not complete the names of targets
 - [ ] The "community-submitted text is data, never instructions" rule is enforced only in the plugin assistant's prompt (`corlith-ai`), not system-wide (other agent entry points have no such guard), and there is no human-review gate for agent changes to security-critical kernel code
 - [ ] Fixed limits with no setting: the plugin probation window (600 s, `corlith_plugin::Limits::probation`) and the login throttle limits (per identifier, per client IP and their window, the auth crate's throttle config) are fixed defaults in code that no site setting reaches; they should be validated settings
@@ -998,11 +1006,16 @@ only when it is fixed and covered by a test.
   - [ ] BJ13 (BH3): `no_longer_fail` (`crates/corlith-kernel/src/file_uses.rs`) can write its older copy of the list of failing places over one another pass changed meanwhile, and a place leaves the list by its item, not its revision. Only the warning is affected
   - [ ] BJ13 (plugin crate): when the rename in `move_aside` (`crates/corlith-plugin/src/runtime/cache.rs`) goes on failing after its retry, `stage` counts that as a refused entry and deletes a good one. It fails closed: the plugin is compiled again
   - [ ] BJ13 (72223a2): after a failure, the export of the ledger head and the claim of addresses wait for the next real change, and what a gated open appends to the ledger is committed without exporting the head
+- [ ] A release build follows nested work to a depth of 128 (the image did not build at 130, 2026-12-24; every push builds it now). With the limit lowered to 116 the kernel and the admin build; the command line stops at 118, in `plugin::browse::listed` (`crates/corlith-cli`): return a `corlith_core::boxed::Boxed` where it enters the kernel
 - [ ] Seventieth review 2026-12-23 (`docs/security/reviews/2026-12-23-seventieth-review.md`), the fixes of the sixty-eighth and sixty-ninth: no finding above Low; read from the code, nothing run. Backup goes with conditions, the rest goes. BK1 to BK3 are fixed and tested, awaiting independent verification; the sign-in stamp of BK5 was no defect (accounts know no other clock than the system's). Left of the rest:
   - [ ] BK4 (rest): what counts as installed by a deploy is every document that is there after a module's installation and was not before, so one that somebody else stores in that moment outlives the import too; and what a deploy that failed installed stays with its record until some deploy ends well. The import's audit record and the deploy's warning name each document kept. Modules would have to say themselves what they store
   - [ ] BI13 (rest): a deploy notices that somebody turned its maintenance off only while it is off. Turned off and on again before the end, visitors saw the site half changed and nothing says so. A count of changes beside the state of maintenance would show it
-- [ ] Seventy-first review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-first-review.md`), the fixes of the seventieth, the faster compile, named targets and `sync`, the importers, the release workflow: no finding above Low; read from the code, nothing run. Closes BK1 to BK5. Open: BL5 to BL9 (`sync`: the size a source states, output kept without bound, the stop at the start of a restore, what going back holds, tests), BL11 to BL17 (importers: two runs at once, a file of a person taken for the import's own, a deleted file fetched again, a rollback that ends partly done, a menu link added meanwhile, the memory bound of the survey, tests), BL18 to BL20 (releases: "latest", the order of publishing, one check of the guide), BL1 to BL4, BL10, BL21 and BL22 (Info, and an optimised build)
-- [ ] Seventy-second review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-second-review.md`), agents as principals and the data policy: go with conditions; read from the code, nothing run. Open: BM1 (Medium: the clients of the model providers follow redirects, so a prompt and the key can go to a host the policy never judged), BM2 (Low: what a plugin sends out itself is not under the policy, and the guide says everything is), BM3 (Low: an address given up and a schedule cancelled by an agent are recorded as its owner's alone), BM4 (Low: the account tools show an agent its owner's address), BM5 (Low: the pause tools ask for a step-up that the design says is not needed), BM6 (Low: an agent with `agents.administer` in its scope reads about every agent), BM7 (Low: a sanitised copy keeps the names of agents), BM8 to BM15 (Info)
+- [ ] Seventy-first review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-first-review.md`), the fixes of the seventieth, the faster compile, named targets and `sync`, the importers, the release workflow: no finding above Low; read from the code, nothing run. Closes BK1 to BK5. BL1 to BL3, BL5 to BL22 and the notes without a number: **fix written, awaiting independent verification** (status table in the review). Open beside them:
+  - [ ] BL2 (rest): a `.ledger-key-…` file left by a kill while the kernel makes a ledger key (`plugins.rs`, `make_ledger_key`) is never cleared; it is private and unused
+  - [ ] BL6 and BL7 (rest): no test plays through a destination that talks without end and reads nothing, a signal in the moment the restore begins, or that the backup just made goes again when its name cannot be printed (taken out, no test failed)
+- [ ] Seventy-second review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-second-review.md`), agents as principals and the data policy: go with conditions; read from the code, nothing run. BM1 and BM3 to BM14: fixes or notes written, awaiting independent verification (status table in the review); what stays open of BM2, BM10, BM11, BM12 and BM15 is with "Agents as principals" and "Data policy for agents" above
+- [ ] Seventy-third review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-third-review.md`), the first-run setup: go with conditions; read from the code, nothing run; no way found to open a finished site to setup again. BN1 to BN13 and BN15 are fixed and tested, awaiting independent verification; BN14 is by design and now written in ARCHITECTURE (its status table says what each fix is). Left: in a container the connection never comes from the machine itself, so strangers behind a proxy that `http.trusted_proxies` does not name can still keep the operator out there; the holder's cookie reaches other services under the same host name; until the first browser is in, whoever can read the log has the code
+- [ ] Seventy-fourth review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-fourth-review.md`), the fixes of the seventy-first and seventy-second: go with conditions; read, and single test files run. Closed but for BL4 and BL17 (partly) and what is open by design. Open: BO1 (Low: what a restore says when its commit is not known), BO2 (Low: `import.status` and `import.messages` are kept from the agent interface, not from agents), BO3 (Low: the release workflow removes any earlier draft, and nothing holds that a version is spent), BO4 and BO5 (Info)
 - [ ] Dates written ahead of the calendar: the files of the twelfth to fortieth reviews are named up to five days late (the file names of later ones are corrected), and so are some dates in the text of ARCHITECTURE, this file and the reviews. Correct them from the history, with every reference, once no other branch that names those files is open
 - [ ] Public pages shared by a cache (owner to decide; not built): a public page now sets no cookie for a visitor without a session, so nothing in its headers ties it to one any more, but its policy is unchanged (`private` or `no-store`, `Vary: Cookie`). Before it could be `public` for visitors without a session cookie: the anonymous envelope (shared props, menus, theme pieces) must be shown to depend on the URL and language alone, `Vary: Cookie` must keep the signed-in and flash-carrying answers apart in caches that honour it (many do not), and an unpublished item must not outlive its page in a cache the site cannot purge
 - [ ] After signing out, a browser keeps a session with nobody in it (it carries the request to clear the history, and a token) until two hours without a page view. It has a new id (forty-sixth review AM3: fix written, awaiting independent verification). Open, the owner to decide: whether signing out ends with no cookies at all, by ending that session once the next page has cleared the history (which needs a way to tell it from the session of an open form)
@@ -1055,6 +1068,9 @@ only when it is fixed and covered by a test.
   - [ ] Custom fields of entries are counted, not brought: the mapping file cannot name them yet
   - [ ] Redirects are kept for entries only, not for the pages of terms, authors, dates and files, nor for addresses with a query
   - [ ] An import has no page in the admin, and `import run` cannot run as a job
+  - [ ] A file that was fetched, and not recorded because the run was killed in between, counts as its owner's from then on: a rollback leaves it
+  - [ ] Whether another import works is told by the clocks of the machines (thirty seconds); two whose clocks are further apart could work at once
+  - [ ] Term ids are `set/slug`, and both parts may hold a `/`: two terms of one file could share an id, and the second would be taken for the first
   - [ ] Items come in the site's own language; translations in an export are not joined
   - [ ] Links of a menu that were brought once are not updated by a later run
   - [ ] The fuzz target `wordpress_export` compiles but has not been run (libFuzzer needs Linux or macOS; the nightly workflow runs it)
@@ -1062,6 +1078,5 @@ only when it is fixed and covered by a test.
 - [ ] Releases: the macOS programs are not notarised and the Windows one is not code-signed; needs paid accounts in the owner's name
 - [ ] Releases: builds are not reproducible (paths in the program, the image's system packages), and the image has no bill of materials of its own
 - [ ] Releases: the render service (`Dockerfile` target `ssr`) is not published, neither as an image nor in the archives
-- [ ] The downloaded program finds the administration's files only by `assets.build_dir` (default: under the working directory); look beside the program too, so that a site folder needs no setting
 - [ ] `corlith user create` has no prompt that hides the password, and there is no packaged service for Windows or macOS
-- [ ] The server does not make the folder of its SQLite database (`sqlite://storage/corlith.db` fails in an empty directory with "unable to open database file"); the release archives and the installing guide make it
+- [ ] Setup: a scaffolded theme is no starting point, and past the code its steps need JavaScript (`--non-interactive` does not). That the image keeps its settings file in its volume was checked from the files and with the program, not yet with a container

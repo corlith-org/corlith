@@ -26,6 +26,7 @@ pub mod remote;
 pub mod scaffold;
 pub mod search;
 pub mod serve;
+pub mod setup;
 pub mod sync;
 pub mod targets;
 pub mod theme;
@@ -50,6 +51,9 @@ pub use crate::logging::LogFormat;
 /// Environment variable holding a password for `user create` / `user password`.
 pub const PASSWORD_ENV: &str = corlith_kernel::tools::PASSWORD_ENV;
 
+/// Environment variable naming the settings file.
+const SETTINGS_FILE_ENV: &str = "CORLITH_SETTINGS_FILE";
+
 #[derive(Debug, Parser)]
 #[command(
     name = brand::SLUG,
@@ -60,11 +64,15 @@ pub const PASSWORD_ENV: &str = corlith_kernel::tools::PASSWORD_ENV;
 )]
 pub struct Cli {
     /// Settings file; `CORLITH_SECTION__KEY` environment variables override it.
-    #[arg(long, global = true, value_name = "FILE", default_value = brand::SETTINGS_FILE)]
+    #[arg(long, global = true, value_name = "FILE", default_value = brand::SETTINGS_FILE, env = SETTINGS_FILE_ENV)]
     pub settings: PathBuf,
     /// Log format (logs go to standard error; `RUST_LOG` sets the level).
     #[arg(long, global = true, value_enum, default_value_t = LogFormat::Text, env = "CORLITH_LOG_FORMAT")]
     pub log_format: LogFormat,
+    /// `corlith @TARGET` sends it with a command that does harm, when the file of targets does not
+    /// call the target production and its name was not given: refused if this site is.
+    #[arg(long, hide = true, value_name = "TARGET", require_equals = true)]
+    pub unless_production: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -73,6 +81,9 @@ pub struct Cli {
 pub enum Command {
     /// Run the web server on `http.bind` until Ctrl-C or SIGTERM.
     Serve,
+    /// Set a new site up in the browser, with a code from this command's log, and then run it;
+    /// or from a file of answers.
+    Setup(setup::SetupArgs),
     /// Exit successfully only if the server on `http.bind` reports itself healthy.
     Healthcheck,
     /// Apply pending database migrations and install new modules.
@@ -978,8 +989,18 @@ impl std::fmt::Debug for Environment {
 impl Environment {
     /// Settings from `file` and the environment, plus [`PASSWORD_ENV`].
     pub fn load(file: &Path) -> Result<Self> {
-        Ok(Self {
-            settings: Settings::load_from(file)?,
+        Ok(Self::of(Settings::load_from(file)?, file))
+    }
+
+    /// [`Self::load`] for a site still to be set up: its settings are not checked.
+    fn unfinished(file: &Path) -> Result<Self> {
+        let settings = corlith_core::settings::Given::read(file).draft()?;
+        Ok(Self::of(settings, file))
+    }
+
+    fn of(settings: Settings, file: &Path) -> Self {
+        Self {
+            settings,
             password_env: std::env::var(PASSWORD_ENV).ok(),
             keep_ledger_key: true,
             settings_from: file.to_owned(),
@@ -989,7 +1010,7 @@ impl Environment {
                 .filter(|zone| !zone.is_empty())
                 .or_else(|| iana_time_zone::get_timezone().ok()),
             ..Self::default()
-        })
+        }
     }
 
     /// The settings file, there or not. The targets stand beside it.
@@ -1064,6 +1085,23 @@ impl Environment {
     }
 }
 
+/// The settings file to use when `asked` is asked for and the environment names `named`: the usual
+/// one in the working directory where the environment's is not there. The image names one in its
+/// volume; a site that has run in it with `/app/corlith.toml` keeps its settings.
+fn settings_file(asked: PathBuf, named: Option<&std::ffi::OsStr>) -> PathBuf {
+    let usual = Path::new(brand::SETTINGS_FILE);
+    let missing = named == Some(asked.as_os_str()) && matches!(asked.try_exists(), Ok(false));
+    if missing && usual.is_file() {
+        tracing::info!(
+            "{SETTINGS_FILE_ENV} names a file that is not there: {} in the working directory is \
+             used",
+            usual.display()
+        );
+        return usual.to_owned();
+    }
+    asked
+}
+
 /// Standard output and input of a command.
 pub struct Io<'a> {
     pub out: &'a mut dyn Write,
@@ -1093,6 +1131,7 @@ pub async fn run(
 ) -> Result<()> {
     match command {
         Command::Serve => boxed(|| serve::run(env, serve::shutdown_signal())).await,
+        Command::Setup(args) => boxed(|| setup::run(args, env, io, operator)).await,
         Command::Healthcheck => boxed(|| serve::healthcheck(env, io)).await,
         Command::Migrate => boxed(|| migrate(env, io)).await,
         Command::Tool(tool::TopTools(command))
@@ -1256,11 +1295,11 @@ fn run_main() -> ExitCode {
     }
     let cli = Cli::parse();
     let default_level = match cli.command {
-        Command::Serve | Command::Jobs(JobsCommand::Work) => "info",
+        Command::Serve | Command::Setup(_) | Command::Jobs(JobsCommand::Work) => "info",
         _ => "warn",
     };
     logging::init(cli.log_format, default_level);
-    let is_tool = cli.command.tool().is_some();
+    let told_apart = cli.command.tool().is_some() || cli.unless_production.is_some();
     let runtime = match runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -1281,14 +1320,23 @@ fn run_main() -> ExitCode {
         if let Command::Completion { shell } = cli.command {
             return completion(shell, &mut io);
         }
-        let env = Environment::load(&cli.settings)?;
+        let named = std::env::var_os(SETTINGS_FILE_ENV);
+        let settings = settings_file(cli.settings, named.as_deref());
+        let env = match cli.command {
+            // What is still missing is what it asks for.
+            Command::Setup(_) => Environment::unfinished(&settings)?,
+            _ => Environment::load(&settings)?,
+        };
+        if let Some(target) = &cli.unless_production {
+            remote::not_at_production(target, env.settings.app.environment.is_production())?;
+        }
         run(cli.command, &env, &mut io, &operator).await
     }));
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {error}");
-            if is_tool {
+            if told_apart {
                 ExitCode::from(tool::exit_status(&error))
             } else {
                 ExitCode::FAILURE
@@ -1386,7 +1434,7 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, completion, status, routes, doctor, deploy(2: status, mark), maintenance(3: on, off, status), user(14: with list,
+        // corlith, serve, setup, healthcheck, migrate, completion, status, routes, doctor, deploy(2: status, mark), maintenance(3: on, off, status), user(14: with list,
         // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(4: create, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(6: work, list, run-due,
         // retry, cancel, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
@@ -1400,7 +1448,7 @@ mod tests {
         // resume-all, create-token, revoke-token, policy) and their groups.
         assert_eq!(
             seen,
-            1 + 7
+            1 + 8
                 // targets, sync; transfer (hidden): about, send, receive; scaffold: theme,
                 // content-type, plugin
                 + 2 + (1 + 3) + (1 + 3)

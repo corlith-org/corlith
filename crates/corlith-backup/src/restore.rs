@@ -225,18 +225,29 @@ pub async fn restore(
     // table is that of another library, and nobody is worse off for signing in again.
     let written = match corlith_http::session::end_all(site.db).await {
         Ok(()) => plan.fill(site, &mut work).await,
-        Err(error) => Err((error, false)),
+        Err(error) => Err((error, State::AsItWas)),
     };
     let rows = match written {
         Ok(rows) => rows,
-        Err((error, emptied)) => {
+        // The rows may be there, and need the files; and the ledger among them, which only the
+        // key holds back (seventy-first review BL1). Too much of either harms nobody.
+        Err((error, State::Unknown)) => {
+            return Err(explained(
+                error,
+                "Whether the database was written is not known: the answer to the last step is \
+                 missing. The backup's files are in the storage. Run the restore again with \
+                 --replace.",
+                &[],
+            ));
+        }
+        Err((error, state)) => {
             let mut left = work.take_back().await;
             if let Ledger::KeyMade(file) = &ledger
                 && std::fs::remove_file(file).is_err()
             {
                 left.push(file.display().to_string());
             }
-            let state = if emptied {
+            let state = if state == State::Emptied {
                 "The database's tables were made anew and may be empty now (MySQL and MariaDB \
                  cannot take that back): run the restore again."
             } else {
@@ -270,6 +281,31 @@ pub async fn restore(
             .push(format!("not every plugin was put in its place: {problem}"));
     }
     Ok(restored)
+}
+
+/// The state a restore that failed left the database in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    AsItWas,
+    /// Its tables were made anew and may be empty.
+    Emptied,
+    /// The commit was sent, and no answer came that says what became of it.
+    Unknown,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Set: the answer to the commit is lost.
+    pub(crate) static ANSWER_LOST: ();
+}
+
+async fn commit(tx: Tx) -> Result<()> {
+    let done = tx.commit().await;
+    #[cfg(test)]
+    if ANSWER_LOST.try_with(|()| ()).is_ok() {
+        return Err(Error::storage("the connection was lost"));
+    }
+    done
 }
 
 /// `error`, with what it left behind.
@@ -306,10 +342,8 @@ async fn is_empty(site: &Site<'_>) -> Result<bool> {
             )));
         }
     }
-    for table in tables::TELL_OF_USE {
-        if site.db.table_exists(table).await? && tables::has_rows(site.db, table).await? {
-            return Ok(false);
-        }
+    if crate::in_use(site.db).await? {
+        return Ok(false);
     }
     Ok(!plugins::any(&site.settings.plugins.dir)?)
 }
@@ -493,12 +527,12 @@ impl<'a> Plan<'a> {
         Ok(key)
     }
 
-    /// Write the database. The error comes with whether its tables may be empty now.
+    /// Write the database. The error comes with the state it left it in.
     async fn fill(
         &self,
         site: &Site<'_>,
         work: &mut Work<'_>,
-    ) -> std::result::Result<u64, (Error, bool)> {
+    ) -> std::result::Result<u64, (Error, State)> {
         let carried: Vec<TableShape> = self
             .shapes
             .iter()
@@ -513,12 +547,16 @@ impl<'a> Plan<'a> {
             })
             .cloned()
             .collect();
-        let emptied = !site.db.replaces_atomically();
+        let failed = if site.db.replaces_atomically() {
+            State::AsItWas
+        } else {
+            State::Emptied
+        };
         let mut tx = site
             .db
             .begin_replacement(site.migrations, tables::UNDO, &self.migrations, &carried)
             .await
-            .map_err(|error| (error, emptied))?;
+            .map_err(|error| (error, failed))?;
         let mut rows = 0;
         work.archive.rewind();
         loop {
@@ -529,11 +567,11 @@ impl<'a> Plan<'a> {
                 Err(error) => {
                     // What failed is the news; a transaction that is not committed is undone.
                     let _ = tx.rollback().await;
-                    return Err((error, emptied));
+                    return Err((error, failed));
                 }
             }
         }
-        tx.commit().await.map_err(|error| (error, emptied))?;
+        commit(tx).await.map_err(|error| (error, State::Unknown))?;
         Ok(rows)
     }
 

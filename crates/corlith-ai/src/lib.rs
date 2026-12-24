@@ -36,6 +36,7 @@ pub mod qualification;
 mod read;
 pub mod retry;
 mod schema;
+mod site_data;
 pub mod source;
 mod sse;
 mod write;
@@ -65,4 +66,5 @@ pub use crate::provider::{
 pub use crate::qualification::{QualificationReport, qualify};
 pub use crate::read::read_draft_dir;
 pub use crate::retry::RetryPolicy;
+pub use crate::site_data::SiteData;
 pub use crate::write::{WriteOptions, write_draft, write_draft_async};

@@ -77,7 +77,7 @@ const USER_LIST_TOOL: Definition = Definition {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UsersInput {
-    /// Only accounts with this in their username or email address.
+    /// Only accounts with this in their username or email address (needs `user.administer`).
     search: Option<String>,
     /// Only accounts of this status: active, blocked or pending.
     status: Option<String>,
@@ -91,18 +91,19 @@ pub(super) struct UsersInput {
 pub(super) struct UserRow {
     id: String,
     username: String,
-    email: String,
+    /// None (`null`) for a caller without `user.administer`, but for a person's own account.
+    email: Option<String>,
     status: String,
     roles: Vec<String>,
     created_at: String,
     last_login_at: Option<String>,
 }
 
-fn user_row((user, roles): (User, Vec<String>)) -> UserRow {
+fn user_row(site: &Reads<'_>, (user, roles): (User, Vec<String>)) -> UserRow {
     UserRow {
         id: user.id.to_string(),
+        email: site.address_of(&user),
         username: user.username,
-        email: user.email,
         status: user.status.as_str().to_owned(),
         roles,
         created_at: time(user.created_at),
@@ -141,7 +142,10 @@ impl Tool<AppContext, Invoker> for UserList {
             })
             .await?;
         Ok(Users {
-            users: found.into_iter().map(user_row).collect(),
+            users: found
+                .into_iter()
+                .map(|account| user_row(site, account))
+                .collect(),
             total,
         })
     }
@@ -155,10 +159,13 @@ impl Tool<AppContext, Invoker> for UserList {
             .users
             .iter()
             .map(|user| {
+                let address = user
+                    .email
+                    .as_ref()
+                    .map_or_else(String::new, |email| format!(" <{email}>"));
                 format!(
-                    "{} <{}> {}: {}",
+                    "{}{address} {}: {}",
                     user.username,
-                    user.email,
                     user.status,
                     roles_line(&user.roles)
                 )
@@ -182,7 +189,8 @@ const USER_SHOW_TOOL: Definition = Definition {
 pub(super) struct UserDetail {
     id: String,
     username: String,
-    email: String,
+    /// None (`null`) for a caller without `user.administer`, but for a person's own account.
+    email: Option<String>,
     /// Whether the address was confirmed. This and the next three are none (`null`) for a caller
     /// without `user.administer`, whom the pages of accounts do not show them either.
     email_confirmed: Option<bool>,
@@ -217,8 +225,8 @@ impl Tool<AppContext, Invoker> for UserShow {
         let sign_in = facts.sign_in.as_ref();
         Ok(UserDetail {
             id: user.id.to_string(),
+            email: site.address_of(&user),
             username: user.username,
-            email: user.email,
             email_confirmed: sign_in.map(|facts| facts.confirmed_at.is_some()),
             email_confirmed_at: sign_in.and_then(|facts| facts.confirmed_at).map(time),
             status: user.status.as_str().to_owned(),
@@ -246,8 +254,10 @@ impl Tool<AppContext, Invoker> for UserShow {
             format!("{} ({})", output.username, output.id),
             format!("Status: {}", output.status),
             format!("Roles: {}", roles_line(&output.roles)),
-            format!("Email: {}{confirmed}", output.email),
         ];
+        if let Some(email) = &output.email {
+            lines.push(format!("Email: {email}{confirmed}"));
+        }
         if let Some(two_step) = output.two_step {
             lines.push(format!(
                 "Two-step sign-in: {}",

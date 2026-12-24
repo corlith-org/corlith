@@ -552,14 +552,20 @@ async fn follow_batch(
 }
 
 /// The actor of an eviction's audit record, from what the write recorded ([`super::cause`]):
-/// the plugin whose host call caused it (`by_plugin`), else the account (`by`), else the system
-/// (a job, a start, the site, a hook handler's own save).
+/// the plugin whose host call caused it (`by_plugin`), else the account with the token and the
+/// agent it acted through (`actor`; `by` alone in what an older version left waiting), else the
+/// system (a job, a start, the site, a hook handler's own save).
 fn eviction_actor(summary: &Value) -> Actor {
     if let Some(plugin) = summary["by_plugin"]
         .as_str()
         .and_then(|id| Identifier::new(id).ok())
     {
         return Actor::plugin(plugin);
+    }
+    if let Ok(recorded) =
+        serde_json::from_value::<crate::governance::Recorded>(summary["actor"].clone())
+    {
+        return Actor::from_recorded(&recorded);
     }
     summary["by"]
         .as_str()
@@ -607,6 +613,8 @@ async fn eviction_batch(lock: &crate::governance::RecordLock) -> Result<bool> {
         );
         let actor = eviction_actor(&summary);
         if let Some(fields) = summary.as_object_mut() {
+            // In the record's own columns.
+            fields.remove("actor");
             fields.insert("at".to_owned(), json!(at.to_text()));
         }
         lock.record(

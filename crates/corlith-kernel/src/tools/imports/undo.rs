@@ -3,18 +3,20 @@
 //! is listed; its record stays too, so a later import does not make it a second time.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use corlith_core::{Error, Result, Text};
 use corlith_import::Kind;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::json;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::super::{Reads, Writes};
 use super::places::shown;
 use crate::governance::actions;
-use crate::imports::{Fate, Record, State};
+use crate::imports::{Fate, Lease, RELEASED, Record, Run, State};
 
 /// What goes first is what names other things.
 const ORDER: [Kind; 6] = [
@@ -71,16 +73,18 @@ pub(super) struct Plan {
     pub would: Undone,
 }
 
+/// How often it is asked whether files may go that were in use a moment ago.
+const ASKED_EVERY: Duration = Duration::from_secs(3);
+
 /// The run `named`, or the newest that is not rolled back yet.
-async fn run_of(site: &Reads<'_>, named: Option<Uuid>) -> Result<Uuid> {
+async fn run_of(site: &Reads<'_>, named: Option<Uuid>) -> Result<Run> {
     if let Some(id) = named {
-        return Ok(site.import_run(id).await?.id);
+        return site.import_run(id).await;
     }
     site.import_runs(100)
         .await?
         .into_iter()
         .find(|run| run.state != State::RolledBack.name())
-        .map(|run| run.id)
         .ok_or_else(|| Error::not_found("import run to roll back"))
 }
 
@@ -89,6 +93,8 @@ pub(super) async fn plan(site: &Reads<'_>, named: Option<Uuid>) -> Result<Plan> 
         return Err(Error::access_denied(super::ON_THE_SERVER));
     }
     let run = run_of(site, named).await?;
+    run.refuse_if_alive()?;
+    let run = run.id;
     let mut would = Undone::default();
     for kind in ORDER {
         let mut after = None;
@@ -111,9 +117,9 @@ pub(super) async fn plan(site: &Reads<'_>, named: Option<Uuid>) -> Result<Plan> 
 }
 
 pub(super) async fn undo(site: &Writes<'_>, run: Uuid) -> Result<Undone> {
-    site.begin_import_rollback(run).await?;
+    let lease = site.begin_import_rollback(run).await?;
     let mut done = Undone::default();
-    let worked = Box::pin(work(site, run, &mut done)).await;
+    let worked = Box::pin(work(site, &lease, &mut done)).await;
     let state = if worked.is_ok() && done.kept_count == 0 {
         State::RolledBack
     } else {
@@ -121,41 +127,46 @@ pub(super) async fn undo(site: &Writes<'_>, run: Uuid) -> Result<Undone> {
     };
     let summary = json!({ "deleted": done.deleted, "kept": done.kept_count });
     let ended = site
-        .end_import(actions::IMPORT_ROLLBACK, run, state, None, summary)
+        .end_import(actions::IMPORT_ROLLBACK, &lease, state, None, summary)
         .await;
     worked?;
     ended?;
     Ok(done)
 }
 
-async fn work(site: &Writes<'_>, run: Uuid, done: &mut Undone) -> Result<()> {
+async fn work(site: &Writes<'_>, lease: &Lease, done: &mut Undone) -> Result<()> {
     let reads = site.reading();
     for kind in ORDER {
         // What was needed when it was asked may be free once the others have gone.
         let mut needed: Vec<(Record, &'static str)> = Vec::new();
         let mut after = None;
         loop {
-            let records = reads.import_made(run, kind.name(), after).await?;
+            let records = reads.import_made(lease.run(), kind.name(), after).await?;
             let Some(last) = records.last() else {
                 break;
             };
             after = Some(last.id);
             for record in records {
-                if let Some(why) = one(site, &record, done).await? {
+                if let Some(why) = one(site, lease, &record, done).await? {
                     needed.push((record, why));
                 }
             }
         }
+        // A file is kept a while longer than what showed it, which went just now: this waits that
+        // long and no longer, so that a rollback ends whole (seventy-first review BL14).
+        let until = Instant::now() + corlith_media::RECENT_CLAIM + ASKED_EVERY;
         loop {
             let before = needed.len();
             let mut still = Vec::new();
             for (record, _) in std::mem::take(&mut needed) {
-                if let Some(why) = one(site, &record, done).await? {
+                if let Some(why) = one(site, lease, &record, done).await? {
                     still.push((record, why));
                 }
             }
             needed = still;
-            if needed.len() == before || needed.is_empty() {
+            if needed.iter().any(|(_, why)| *why == RELEASED) && Instant::now() < until {
+                tokio::time::sleep(ASKED_EVERY).await;
+            } else if needed.len() == before || needed.is_empty() {
                 break;
             }
         }
@@ -169,9 +180,11 @@ async fn work(site: &Writes<'_>, run: Uuid, done: &mut Undone) -> Result<()> {
 /// Undo one thing; why it is needed still, if it is.
 async fn one(
     site: &Writes<'_>,
+    lease: &Lease,
     record: &Record,
     done: &mut Undone,
 ) -> Result<Option<&'static str>> {
+    lease.check().await?;
     match Box::pin(site.import_undo(record)).await? {
         Fate::Gone => {}
         Fate::Kept(why) => done.kept(record, why),

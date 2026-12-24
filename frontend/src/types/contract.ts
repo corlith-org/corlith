@@ -555,7 +555,80 @@ export interface DashboardProps {
   plugin_news?: PluginNews | null;
   /** Where to choose the site's time zone, for whoever may, until one is chosen. */
   time_zone_settings?: string | null;
+  /** What is left to do on a site set up a short while ago, for its administrators. */
+  first_steps?: FirstStep[];
 }
+
+export type FirstStep = "two_step" | "mail" | "content";
+
+export type SetupStepName = "language" | "database" | "site" | "mail" | "start" | "administrator";
+
+export interface SetupLanguage {
+  language: string;
+}
+
+export interface SetupDatabase {
+  kind: string;
+  path: string;
+  host: string;
+  port: string;
+  name: string;
+  user: string;
+  /** A password was given before; it is never sent back. */
+  has_password: boolean;
+}
+
+export interface SetupSite {
+  name: string;
+  address: string;
+  /** Plain http is accepted. */
+  insecure: boolean;
+  time_zone: string;
+  /** `direct` or `proxy`. */
+  reached: string;
+  proxy: string;
+  /** What is not given by the server's environment already. */
+  asks: { name: boolean; address: boolean; proxy: boolean };
+}
+
+export interface SetupMail {
+  /** `later` or `smtp`. */
+  transport: string;
+  host: string;
+  port: string;
+  tls: string;
+  username: string;
+  from: string;
+  has_password: boolean;
+}
+
+export interface SetupStart {
+  /** `empty` or `example`. */
+  start: string;
+}
+
+export interface SetupAdministrator {
+  username: string;
+  email: string;
+}
+
+/** `Setup/Index`: one step of `corlith setup`, with its answers so far. */
+export type SetupProps = {
+  steps: { name: SetupStepName; done: boolean }[];
+  /** The site is being set up at this moment. */
+  busy: boolean;
+  /** The page came over plain http from another machine. */
+  exposed: boolean;
+  /** A code this browser asked for lets another one take over. */
+  take_over: boolean;
+} & (
+  | { step: "language"; answers: SetupLanguage }
+  | { step: "database"; answers: SetupDatabase }
+  | { step: "site"; answers: SetupSite }
+  | { step: "mail"; answers: SetupMail }
+  | { step: "start"; answers: SetupStart }
+  | { step: "administrator"; answers: SetupAdministrator }
+);
 
 export interface ContentIndexProps {
   /** Columns and actions of packages for this list. */

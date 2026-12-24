@@ -105,9 +105,12 @@ COPY --from=notices / /usr/share/doc/corlith/
 # and refuses unsafe settings. The database defaults to a SQLite file in the data volume
 # (/app/storage/corlith.db), so one container is a complete site; set CORLITH_DATABASE__URL
 # for Postgres, MySQL or MariaDB. Development use says so explicitly (compose.yaml sets
-# CORLITH_APP__ENVIRONMENT=development).
+# CORLITH_APP__ENVIRONMENT=development). The settings file is in the volume too, so that what
+# `corlith setup` writes, the ledger key with it, outlives the container; a site without the file
+# runs by its environment, or by /app/corlith.toml if that is there.
 ENV CORLITH_APP__ENVIRONMENT=production \
     CORLITH_HTTP__BIND=0.0.0.0:8080 \
+    CORLITH_SETTINGS_FILE=/app/storage/corlith.toml \
     CORLITH_ASSETS__BUILD_DIR=/app/public/build \
     CORLITH_PLUGINS__DIR=/app/storage/plugins \
     CORLITH_STORAGE__FILES_DIR=/app/storage/files

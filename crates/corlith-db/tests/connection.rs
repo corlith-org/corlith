@@ -280,11 +280,17 @@ async fn connect_refuses_unknown_schemes_and_bad_urls() {
     for url in [
         "postgres://nobody:x@127.0.0.1:99999/none",
         "mysql://nobody:x@127.0.0.1:99999/none",
-        "sqlite:///definitely/not/a/dir/x.db",
     ] {
         let result = Db::connect(&settings(url)).await;
         assert!(matches!(result, Err(Error::Storage(_))), "{url}");
     }
+    // SQLite itself says only that it cannot open the file: the folder is named, and not made.
+    let missing = Db::connect(&settings("sqlite:///definitely/not/a/dir/x.db")).await;
+    assert!(
+        matches!(&missing, Err(Error::Config(m)) if m.contains("definitely") && m.contains("make it")),
+        "{missing:?}"
+    );
+    assert!(!std::path::Path::new("/definitely").exists());
 }
 
 #[tokio::test]

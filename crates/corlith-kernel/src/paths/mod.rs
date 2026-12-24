@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use corlith_auth::Principal;
 use corlith_cache::{Cache, CacheBin, Computed, Tag};
 use corlith_core::{Error, Identifier, Permission, Result, ValidationErrors, msg};
 use corlith_db::{Db, Tx};
@@ -65,6 +66,7 @@ use crate::context::AppContext;
 use crate::jobs::{Job, JobError};
 use crate::module::{Module, Registrar};
 use crate::routes::Routes;
+use crate::text::ActingAccount;
 
 pub use changes::{
     FormPaths, MenuPlacement, RegenerateAliases, apply_form, check_held, create_menu, delete_alias,
@@ -72,7 +74,9 @@ pub use changes::{
     parse_form, prune_redirects, regenerate, regenerate_status, save_menu, save_menu_over,
     save_pattern, save_redirect, save_settings, set_alias,
 };
-pub(crate) use changes::{KeptAddress, address_clash, keep_address, stored_redirect};
+pub(crate) use changes::{
+    KeptAddress, address_clash, delete_menu_over, keep_address, stored_redirect,
+};
 pub use follow_ups::{
     CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,
     StuckFollowUp, UnknownRecord, stuck as stuck_follow_ups,
@@ -407,17 +411,20 @@ fn saved_by_form() -> bool {
 tokio::task_local! {
     /// The account whose request writes addresses in this task, and the entity nesting depth it
     /// was set at ([`acting_for`]).
-    static ACTING: (Option<Uuid>, u32);
+    static ACTING: (Option<ActingAccount>, u32);
     /// The plugin whose host call saves or deletes in this task, and the depth it was set at
     /// ([`as_plugin`]).
     static PLUGIN: (Identifier, u32);
 }
 
-/// Run `work` (address writes of a request) as `account`'s: what they push out is audited as
-/// that account's (twenty-fifth review R3) — what they write themselves and the entity
-/// operations they start, not the saves those operations' hook handlers make.
-pub(crate) async fn acting_for<F: Future>(account: Option<Uuid>, work: F) -> F::Output {
-    ACTING.scope((account, hook_depth()), work).await
+/// Run `work` (address writes of a request) as `principal`'s: what they push out is audited as
+/// its account's (twenty-fifth review R3), with the token and the agent it acts through — what
+/// they write themselves and the entity operations they start, not the saves those operations'
+/// hook handlers make.
+pub(crate) async fn acting_for<F: Future>(principal: &Principal, work: F) -> F::Output {
+    ACTING
+        .scope((ActingAccount::of(principal), hook_depth()), work)
+        .await
 }
 
 /// Run `work` (a plugin's host call that saves or deletes) as plugin `plugin`'s: what its
@@ -430,8 +437,10 @@ pub(crate) async fn as_plugin<F: Future>(plugin: &Identifier, work: F) -> F::Out
 
 /// Who an address write in this task is by, for the audit record of what it pushes out:
 /// the summary fields `by` (an account) or `by_plugin` (a plugin), and `within` (the account
-/// whose operation it ran inside, when that is not who it is by). Decided at the current entity
-/// nesting depth:
+/// whose operation it ran inside, when that is not who it is by; `within_agent` when an agent of
+/// that account ran it). `actor` is the whole of what is recorded of the account, for the
+/// record's own columns: it does not stay in the summary ([`follow_ups`]). Decided at the
+/// current entity nesting depth:
 ///
 /// * under a plugin's host call ([`as_plugin`]), at any depth below it: the plugin;
 /// * else the request's account ([`acting_for`]), for its own writes and the operations it
@@ -445,19 +454,30 @@ pub(crate) fn cause() -> Value {
         .try_with(|(plugin, at)| (depth > *at).then(|| plugin.clone()))
         .ok()
         .flatten();
-    let request = ACTING.try_with(|(account, at)| (*account, *at)).ok();
+    let request = ACTING.try_with(Clone::clone).ok();
     let account = match &plugin {
         Some(_) => None,
         None => request
+            .clone()
             .filter(|(_, at)| depth <= at + 1)
             .and_then(|(account, _)| account)
             .or_else(crate::text::author_account),
     };
+    let by = account.as_ref().map(|account| account.id);
     let within = request
         .and_then(|(account, _)| account)
         .or_else(crate::text::acting_account)
-        .filter(|outer| Some(*outer) != account);
-    json!({ "by": account, "by_plugin": plugin, "within": within })
+        .filter(|outer| Some(outer.id) != by);
+    let mut cause = json!({
+        "by": by, "by_plugin": plugin, "within": within.as_ref().map(|outer| outer.id),
+    });
+    if let Some(account) = account {
+        cause["actor"] = json!(account.recorded);
+    }
+    if let Some(agent) = within.and_then(|outer| outer.recorded.agent) {
+        cause["within_agent"] = json!(agent);
+    }
+    cause
 }
 
 // ---------------------------------------------------------------------------------------

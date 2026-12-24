@@ -46,7 +46,7 @@ fn request() -> CheckedRequest {
             input_schema: json!({"type": "object", "properties": {"n": {"type": "integer"}}}),
         }],
         max_tokens: 512,
-        data: vec![],
+        data: corlith_ai::SiteData::nothing(),
     })
 }
 

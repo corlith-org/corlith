@@ -540,8 +540,33 @@ async fn ae8_stripping_or_altering_the_token_or_front_breaks_the_chain(db: Db) {
 // AE6: one constructor of a request's actor
 // ---------------------------------------------------------------------------------------
 
+/// Scans of the sources that are test modules in files of their own, with the module that has them
+/// and their name there: their samples are exploits.
+const SCANS: [(&str, &str, &str); 2] = [
+    (
+        "corlith-kernel/src/tools/scan.rs",
+        "src/tools/mod.rs",
+        "scan",
+    ),
+    (
+        "corlith-kernel/src/governance/step_up_coverage.rs",
+        "src/governance/mod.rs",
+        "step_up_coverage",
+    ),
+];
+
 /// The server crates' sources outside tests: each file's path (from `crates/`) and text.
 fn server_sources() -> Vec<(String, String)> {
+    for (scan, parent, name) in SCANS {
+        let parent = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(parent);
+        let parent = std::fs::read_to_string(parent).expect("source");
+        assert!(
+            parent
+                .replace("\r\n", "\n")
+                .contains(&format!("#[cfg(test)]\nmod {name};\n")),
+            "{scan} is server code"
+        );
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the crates")
@@ -563,8 +588,7 @@ fn server_sources() -> Vec<(String, String)> {
                     .display()
                     .to_string()
                     .replace('\\', "/");
-                // The tools' scans are a test module of their own: their samples are exploits.
-                if relative == "corlith-kernel/src/tools/scan.rs" {
+                if SCANS.iter().any(|(scan, ..)| relative == *scan) {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).expect("source");

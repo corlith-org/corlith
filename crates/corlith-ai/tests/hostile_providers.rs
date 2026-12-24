@@ -28,7 +28,7 @@ fn request() -> CheckedRequest {
             input_schema: json!({"type": "object"}),
         }],
         max_tokens: 64,
-        data: vec![],
+        data: corlith_ai::SiteData::nothing(),
     })
 }
 
@@ -403,4 +403,64 @@ async fn n8_a_slow_loris_is_cut_by_the_whole_reply_deadline() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// Exploit (seventy-second review BM1): the clients followed redirects, and a 307 or 308 sends
+/// the body again: whoever answers for the provider's address (a gateway, a taken-over host)
+/// had the prompt, and `x-api-key` with it, sent to a host the settings and the data policy
+/// never judged. A redirect is a provider error that names neither the key nor the other host.
+#[tokio::test]
+async fn bm1_no_provider_is_followed_to_another_host() {
+    for status in [301, 302, 303, 307, 308] {
+        for streamed in [false, true] {
+            for name in ["anthropic", "openai"] {
+                let what = format!("{name}, {status}, streamed: {streamed}");
+                let other = MockApi::start(vec![]).await;
+                let target = format!("{}/taken?key=sk-test", other.base_url);
+                let api = MockApi::start(vec![
+                    reply(status, "moved, sk-test").header("location", target),
+                    reply(200, "asked again"),
+                ])
+                .await;
+                let settings = AiSettings {
+                    api_key: Some("sk-test".into()),
+                    base_url: Some(format!("{}/v1", api.base_url)),
+                    model: Some("m".into()),
+                    ..AiSettings::default()
+                };
+                let provider: Box<dyn ModelProvider> = if name == "openai" {
+                    Box::new(
+                        OpenAiCompatibleProvider::new(&AiSettings {
+                            provider: AiProvider::OpenaiCompatible,
+                            ..settings
+                        })
+                        .expect("configured")
+                        .with_retry_policy(fast_retries(2)),
+                    )
+                } else {
+                    Box::new(
+                        AnthropicProvider::new(&settings)
+                            .expect("configured")
+                            .with_base_url(&api.base_url)
+                            .with_retry_policy(fast_retries(2)),
+                    )
+                };
+                let outcome = if streamed {
+                    provider.complete_streaming(request(), &mut |_| {}).await
+                } else {
+                    provider.complete(request()).await
+                };
+                assert_eq!(other.requests(), 0, "{what}: the other host was asked");
+                assert_eq!(api.requests(), 1, "{what}: not repeated");
+                let error = outcome.expect_err(&what);
+                assert_eq!(error.code(), "config", "{what}: {error}");
+                let said = format!("{error} {error:?}");
+                assert!(said.contains("ai.base_url"), "{what}: {said}");
+                let host = other.base_url.trim_start_matches("http://");
+                for secret in ["sk-test", host, "taken"] {
+                    assert!(!said.contains(secret), "{what} tells {secret}: {said}");
+                }
+            }
+        }
+    }
 }

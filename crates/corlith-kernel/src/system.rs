@@ -58,7 +58,11 @@ impl Module for AuthModule {
 /// Default content structure (`article` and `page` subtypes of `content`) and grants
 /// (`content.view_published` for anonymous and authenticated users).
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SystemModule;
+pub struct SystemModule {
+    /// The first content types have a plain body, as those of sites made before 2026-12-24
+    /// ([`crate::AppBuilder::testing`]).
+    pub(crate) plain_bodies: bool,
+}
 
 /// Name of the built-in system module.
 pub const SYSTEM: &str = "system";
@@ -499,14 +503,17 @@ fn name(value: &str) -> Result<Identifier> {
     Identifier::new(value)
 }
 
-fn default_subtypes() -> Result<Vec<Subtype>> {
+/// The content types a new site begins with. Their body holds formatted text, so that what is
+/// written or imported keeps its headings, links and lists.
+fn default_subtypes(plain_bodies: bool) -> Result<Vec<Subtype>> {
+    let of_body = if plain_bodies {
+        "long_text"
+    } else {
+        corlith_entity::FORMATTED_TEXT
+    };
     let content = name(crate::CONTENT)?;
     let body = || -> Result<FieldDefinition> {
-        Ok(FieldDefinition::new(
-            name("body")?,
-            "Body",
-            name("long_text")?,
-        ))
+        Ok(FieldDefinition::new(name("body")?, "Body", name(of_body)?))
     };
     Ok(vec![
         Subtype::new(content.clone(), name("article")?, "Article")
@@ -635,7 +642,7 @@ impl Module for SystemModule {
     }
 
     async fn install(&self, ctx: &AppContext) -> Result<()> {
-        for subtype in default_subtypes()? {
+        for subtype in default_subtypes(self.plain_bodies)? {
             let system = crate::governance::Actor::system();
             match ctx.entity_access.create_subtype(&system, subtype).await {
                 // Only with the type itself: a site that has it keeps how it is shown.

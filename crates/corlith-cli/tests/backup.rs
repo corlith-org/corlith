@@ -209,7 +209,9 @@ fn every_table_and_column_is_classified() {
             let fits = match treat {
                 Treat::Keep | Treat::Blank => true,
                 Treat::Addresses => is_text || column.ty == Type::Json,
-                Treat::AccountName | Treat::AccountAddress | Treat::Password => is_text,
+                Treat::AccountName | Treat::AccountAddress | Treat::AgentName | Treat::Password => {
+                    is_text
+                }
             };
             assert!(fits, "{}.{name} cannot be treated so", shape.name);
         }
@@ -394,6 +396,16 @@ async fn live(env: &Environment, db: &Db, dir: &Path) -> Lived {
         )
         .await
         .expect("ann");
+    let agent = [
+        ("id", Cell::Uuid(Uuid::new_v4())),
+        ("name", text("bobby-helper")),
+        ("owner_id", Cell::Uuid(ann.0)),
+        ("calls_per_minute", Cell::BigInt(1)),
+        ("changes_per_day", Cell::BigInt(1)),
+        ("tokens_per_day", Cell::BigInt(1)),
+        ("created_by", Cell::Uuid(ann.0)),
+    ];
+    insert(db, "agents", &agent).await;
     let [public, private] = [("public", true), ("private", false)].map(|(name, public)| {
         let id = Uuid::new_v4();
         (id, name, public)
@@ -668,6 +680,7 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
                 "people.example",
                 "\"ann\"",
                 "of ann",
+                "bobby-helper",
                 "Bob",
                 "hunter2",
                 "private",
@@ -691,6 +704,22 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
     assert!(title.starts_with("Write to person-") && title.ends_with("@example.invalid"));
     assert_eq!(after["users"].len(), 1);
     assert_eq!(after["user_roles"].len(), 1);
+    // Seventy-second review BM7: an agent's name is what its owner called it.
+    let agent = |db| async move {
+        match (
+            only(db, "agents", "id").await,
+            only(db, "agents", "name").await,
+        ) {
+            (Cell::Uuid(id), Cell::Text(name)) => (id, name),
+            other => panic!("no agent: {other:?}"),
+        }
+    };
+    let (id, name) = agent(&db).await;
+    assert_eq!(name, "bobby-helper");
+    assert_eq!(
+        agent(&target_db).await,
+        (id, format!("agent-{}", id.simple()))
+    );
     let files = std::fs::read_dir(two.join("files/files/aa")).expect("there");
     let names: Vec<_> = files.map(|file| file.expect("there").file_name()).collect();
     assert_eq!(names, [lived.public.simple().to_string().as_str()]);
@@ -893,6 +922,11 @@ async fn a_server_without_a_ledger_key_holds_what_nothing_vouches_for(db: Db) {
         let create = ["backup", "create", path(&keyed_foreign)];
         let with_key = ["--key-file", path(&foreign_key)];
         ok(&there, &[&create[..], &with_key].concat()).await;
+        // Whoever restores hears of the key each time: the one that made it may have been killed
+        // before it said so (seventy-first review BL2).
+        let out = ok(&there, &["restore", path(&keyed), "--replace"]).await;
+        assert!(!out.contains("Made a ledger key"), "{out}");
+        assert!(out.contains("This server's ledger key"), "{out}");
         let two = name("two");
         let (second, there) = server(&two).await;
         let out = ok(&there, &["restore", path(&keyed)]).await;

@@ -38,6 +38,21 @@ pub(super) struct Count {
     pub not_imported: u64,
 }
 
+impl Count {
+    /// Of the old library's files: what the file holds, and what is known of it before any comes.
+    pub(super) fn files(&mut self, survey: &Survey, known: &Known) {
+        self.found = survey.files.len() as u64;
+        self.unchanged = known.files.len() as u64;
+        self.kept = known.files_gone.len() as u64;
+    }
+
+    /// What nothing else was said of was not imported.
+    pub(super) fn rest_not_imported(&mut self) {
+        let told = self.new + self.updated + self.unchanged + self.used + self.kept;
+        self.not_imported = self.found.saturating_sub(told);
+    }
+}
+
 /// What a run counts and tells.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Tally {
@@ -192,22 +207,24 @@ pub(super) async fn item_here(site: &Reads<'_>, record: &Record) -> Result<Optio
     Ok(site.import_stands(id).await?.map(|_| id))
 }
 
-/// The files brought already that are here still, by foreign key.
+/// The files brought already: those that are here still, and those deleted here since.
 pub(super) async fn files_here(
     site: &Reads<'_>,
     from: (&str, &str),
     survey: &Survey,
-) -> Result<BTreeMap<String, Uuid>> {
+    known: &mut Known,
+) -> Result<()> {
     let ids = survey.files.keys().map(String::as_str);
-    let mut files = BTreeMap::new();
     for (key, record) in records_of(site, from, Kind::File, ids).await? {
         if let Ok(id) = Uuid::try_parse(&record.target)
             && site.import_file_is_here(id).await?
         {
-            files.insert(key, id);
+            known.files.insert(key, id);
+        } else {
+            known.files_gone.insert(key);
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 /// The terms of sets that have a place, each after the one it is below. Those below one another
@@ -400,7 +417,7 @@ async fn entries(
     known: &mut Known,
     tally: &mut Tally,
 ) -> Result<BTreeSet<String>> {
-    known.files = files_here(site, plan.from(), &plan.survey).await?;
+    files_here(site, plan.from(), &plan.survey, known).await?;
     let named = plan.named_entries();
     let records = records_of(site, plan.from(), Kind::Entry, named.iter().copied()).await?;
     for facts in &plan.survey.entries {
@@ -482,17 +499,16 @@ async fn entries(
     }
     reading.end(&plan.survey.digest).await?;
     let files = tally.of(FILES);
-    files.found = plan.survey.files.len() as u64;
-    files.unchanged = known.files.len() as u64;
+    files.files(&plan.survey, known);
     if let Some(hosts) = &plan.hosts {
         files.new = used
             .iter()
-            .filter(|id| !known.files.contains_key(&foreign_key(id)))
+            .filter(|id| known.may_come(id))
             .filter_map(|id| crate::imports::web_host(&plan.survey.files.get(id)?.address))
             .filter(|host| hosts.contains(host))
             .count() as u64;
     }
-    files.not_imported = files.found.saturating_sub(files.unchanged + files.new);
+    files.rest_not_imported();
     Ok(used)
 }
 
@@ -590,10 +606,7 @@ fn without(plan: &Plan, used: &BTreeSet<String>, known: &Known) -> Vec<String> {
             "{comments} comments: Corlith has no comments to put them in"
         ));
     }
-    let missing = used
-        .iter()
-        .filter(|id| !known.files.contains_key(&foreign_key(id)))
-        .count();
+    let missing = used.iter().filter(|id| known.may_come(id)).count();
     if missing > 0 && plan.hosts.is_none() {
         lines.push(format!(
             "{missing} files that entries show: fetch them with --fetch-media --media-host {}",

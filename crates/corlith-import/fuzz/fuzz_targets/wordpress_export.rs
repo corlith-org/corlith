@@ -1,6 +1,9 @@
 //! The bytes of an export file, read within small limits, and every body in it converted.
 #![no_main]
 
+#[path = "../invariants.rs"]
+mod invariants;
+
 use std::ops::ControlFlow;
 
 use corlith_composition::CompositionSettings;
@@ -11,17 +14,17 @@ use corlith_import::{
 };
 use libfuzzer_sys::fuzz_target;
 
-struct Nothing;
+struct Old;
 
-impl Site for Nothing {
+impl Site for Old {
     fn host(&self) -> &str {
         "old.example"
     }
-    fn brought(&self, _: &ImageRef) -> Option<FoundFile> {
-        None
+    fn brought(&self, file: &ImageRef) -> Option<FoundFile> {
+        file.address.ends_with("/cat.jpg").then(FoundFile::default)
     }
-    fn is_file(&self, _: &str) -> bool {
-        false
+    fn is_file(&self, address: &str) -> bool {
+        address.contains("/uploads/")
     }
 }
 
@@ -50,9 +53,10 @@ fuzz_target!(|data: &[u8]| {
                         .expect("the defaults"),
                     rules: InlineRules::all(),
                 };
-                let _ = body.parts(&Nothing, &shape);
-                let _ = body.markup(&Nothing);
-                let _ = body.text();
+                let made = body.parts(&Old, &shape).value;
+                invariants::parts(&serde_json::to_value(made).expect("json"));
+                invariants::markup(&body.markup(&Old).value);
+                invariants::text(&entry.body, &body.text());
             }
         }
         ControlFlow::Continue(())

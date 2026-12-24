@@ -24,6 +24,7 @@ and still await independent security review; [docs/ROADMAP.md](docs/ROADMAP.md) 
   and media.
 - A web API with scoped tokens, and an assistant that drafts plugins with a model you choose.
 - A command line for operators, encrypted backup and restore, deploys and maintenance mode,
-  and copying between environments.
+  copying between environments, and an importer for WordPress export files.
+- Articles and pages of a new site hold formatted text. A site that exists keeps its fields.
 - Downloads for Linux, macOS and Windows and a container image, with checksums, signatures,
   build provenance and a software bill of materials.

@@ -62,6 +62,8 @@ clap_complete = "4"
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 flate2 = "1"
 hex = "0.4"
+# How much room a disk has, which the standard library does not say. Its locks are not used.
+fs4 = "1.1"
 # Unicode's character data (scripts, joining, emoji), for what a display name may hold; the
 # version idna already brings.
 icu_properties = "2.2"

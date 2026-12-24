@@ -125,14 +125,14 @@ Pause an agent: its next request, on any server, is refused.
 |---|---|
 | Tool | `agent.pause` |
 | Needs | `agents.administer` |
-| Changes authority (step-up) | yes |
+| Changes authority (step-up) | no |
 | Effect | write |
 | Idempotent | yes |
 | Audit action | `agent.pause` |
 | Recorded as a revision | no |
 | Dry run | yes |
 | Stability | experimental |
-| Fronts | cli, api |
+| Fronts | cli, api, agent |
 
 | Argument | |
 |---|---|
@@ -146,14 +146,14 @@ Pause every agent, those made later included: their next requests, on any server
 |---|---|
 | Tool | `agent.pause_all` |
 | Needs | `agents.administer` |
-| Changes authority (step-up) | yes |
+| Changes authority (step-up) | no |
 | Effect | write |
 | Idempotent | yes |
 | Audit action | `agent.pause_all` |
 | Recorded as a revision | no |
 | Dry run | yes |
 | Stability | experimental |
-| Fronts | cli, api |
+| Fronts | cli, api, agent |
 
 ## `corlith agent policy`
 
@@ -996,7 +996,7 @@ What an import said of single things: those it did not bring and why, those that
 | Recorded as a revision | no |
 | Dry run | no |
 | Stability | experimental |
-| Fronts | cli, api, agent |
+| Fronts | cli, api |
 
 | Argument | |
 |---|---|
@@ -1007,7 +1007,7 @@ What an import said of single things: those it did not bring and why, those that
 
 ## `corlith import rollback`
 
-Delete what an import made: entries, terms, files, menus, links and redirects, each only while it is as the import left it and nothing else needs it. What was changed since is listed and kept; what was here before the import is not touched, and what the import changed of an earlier one's is not changed back. Run it with --dry-run first. The operator's only; each deletion recorded in the audit log. Destructive: confirmed.
+Delete what an import made: entries, terms, files, menus, links and redirects, each only while it is as the import left it and nothing else needs it. What was changed since is listed and kept; what was here before the import is not touched, and what the import changed of an earlier one's is not changed back. Files go two minutes after the entries that showed them, so it may wait that long. Run it with --dry-run first. The operator's only; each deletion recorded in the audit log. Destructive: confirmed.
 
 | | |
 |---|---|
@@ -1068,7 +1068,7 @@ The imports that ran, newest first: what each read, how it stands and what it co
 | Recorded as a revision | no |
 | Dry run | no |
 | Stability | experimental |
-| Fronts | cli, api, agent |
+| Fronts | cli, api |
 
 | Argument | |
 |---|---|
@@ -1971,7 +1971,7 @@ List accounts by username, with their roles.
 |---|---|
 | `--limit` | At most this many (50 unless given, 500 at most). |
 | `--offset` | Pass over this many first. |
-| `--search` | Only accounts with this in their username or email address. |
+| `--search` | Only accounts with this in their username or email address (needs `user.administer`). |
 | `--status` | Only accounts of this status: active, blocked or pending. |
 
 ## `corlith user remove-role`

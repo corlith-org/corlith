@@ -1,5 +1,6 @@
-# A push to main runs the quick jobs, the image checks and the audit. Everything runs once a
-# night, for a pull request, and when started by hand (Actions, CI, "Run workflow").
+# A push to main and the pull requests of the update tool run the quick jobs, the image checks and
+# the audit. Everything runs once a night, for any other pull request, and when started by hand
+# (Actions, CI, "Run workflow").
 name: CI
 
 on:
@@ -7,7 +8,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "37 8 * * *"
+    # GitHub starts these late, by up to some hours.
+    - cron: "37 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -28,9 +30,9 @@ env:
 
 jobs:
   # A push to main: lints and the frontend's tests here, every crate's database tests on SQLite,
-  # the image checks and the audit.
+  # whether the image builds, the image checks and the audit.
   quick:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -58,7 +60,7 @@ jobs:
       - run: cargo xtask test-frontend
 
   quick-db:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 100
     name: quick-db (sqlite)
@@ -74,8 +76,19 @@ jobs:
       - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask test-db sqlite
 
+  # Whether the image builds: a release build is the only one that meets the compiler's limit on
+  # how deep work may be nested, and the only one with nothing but what the Dockerfile copies.
+  quick-image:
+    if: github.event_name == 'push' || github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: bash .github/make-room.sh
+      - run: bash .github/fenced.sh docker build --target runtime .
+
   ci:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     # Every suite, a release build and the browser tests, then every suite again for coverage.
     timeout-minutes: 150
@@ -116,7 +129,7 @@ jobs:
   # backend. The `ci` job runs them on Postgres.
   # Locally: `cargo xtask test-db` runs all four in turn (compiled once).
   db:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 100
     strategy:
@@ -192,7 +205,7 @@ jobs:
   # (compose.e2e.sqlite.yaml: no database service, the data on a volume). The `ci` job runs
   # it against Postgres.
   e2e-sqlite:
-    if: github.event_name != 'push'
+    if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

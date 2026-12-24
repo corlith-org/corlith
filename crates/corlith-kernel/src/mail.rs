@@ -141,6 +141,11 @@ pub(crate) fn redact_values(message: &str) -> String {
 /// The validated `[mail]` settings and whether mail really leaves the site (`has_transport`: the
 /// builder supplies one). Refuses a site that opens registration without a way to send the
 /// verification links. Checked before anything starts.
+/// Whether the site could start with the `[mail]` of `settings`: what is wrong with it.
+pub fn check(settings: &Settings) -> Result<()> {
+    plan(settings, false).map(drop)
+}
+
 pub(crate) fn plan(settings: &Settings, has_transport: bool) -> Result<(MailSettings, bool)> {
     let mail = mail_settings(settings)?;
     let configured = has_transport || mail.transport == TransportKind::Smtp;

@@ -5,6 +5,13 @@
 ## Tableau de bord.
 admin-dashboard-title = Tableau de bord
 admin-dashboard-warning = Avertissement de configuration
+admin-dashboard-first = Votre site est installé. Ce qui reste à faire
+admin-dashboard-first-two-step = Activer la connexion en deux étapes
+admin-dashboard-first-two-step-text = pour que votre mot de passe seul n’ouvre pas le site.
+admin-dashboard-first-mail = Configurer le courrier
+admin-dashboard-first-mail-text = dans le fichier de réglages, pour que l’on puisse s’inscrire et demander un nouveau mot de passe.
+admin-dashboard-first-content = Rédiger un premier élément
+admin-dashboard-first-content-text = Le site n’a pas encore de contenu.
 admin-dashboard-zone-title = Votre site n'a pas encore de fuseau horaire
 admin-dashboard-zone = Les heures sont affichées dans le fuseau de chaque lecteur.
 admin-dashboard-zone-use = Utiliser { $zone }

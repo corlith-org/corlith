@@ -74,7 +74,7 @@ fn request() -> CheckedRequest {
             }),
         }],
         max_tokens: 1024,
-        data: vec![],
+        data: corlith_ai::SiteData::nothing(),
     })
 }
 

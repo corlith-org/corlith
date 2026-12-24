@@ -457,6 +457,7 @@ const E2E_UP: Step = step(
         "--wait",
         "app",
         "app-closed",
+        "setup",
     ],
 );
 const E2E_SQLITE_COMPOSE: &str = "compose.e2e.sqlite.yaml";
@@ -473,6 +474,7 @@ const E2E_SQLITE_UP: Step = step(
         "--wait",
         "app",
         "app-closed",
+        "setup",
     ],
 );
 const E2E_SQLITE_DOWN: Step = step(
@@ -1899,6 +1901,23 @@ mod tests {
         assert!(image.contains("CORLITH_RELEASE=\"$CORLITH_RELEASE\" cargo build --release"));
     }
 
+    /// What `corlith setup` writes outlives the container, and no compose file of ours loses the
+    /// settings it gives: it gives all of them by the environment.
+    #[test]
+    fn the_image_keeps_its_settings_file_in_its_volume() {
+        let image = include_str!("../../Dockerfile");
+        let (_, runtime) = image
+            .split_once(" AS runtime\n")
+            .expect("the runtime stage");
+        assert!(runtime.contains("CORLITH_SETTINGS_FILE=/app/storage/corlith.toml"));
+        assert!(runtime.contains("VOLUME [\"/app/storage\"]"));
+        for file in ["compose.yaml", E2E_COMPOSE, E2E_SQLITE_COMPOSE] {
+            let compose = std::fs::read_to_string(repo_root().join(file)).expect("compose");
+            assert!(!compose.contains("corlith.toml"), "{file}");
+            assert!(!compose.contains("CORLITH_SETTINGS_FILE"), "{file}");
+        }
+    }
+
     fn position(steps: &[Step], wanted: &Step) -> usize {
         steps
             .iter()
@@ -2024,6 +2043,11 @@ mod tests {
             assert!(
                 up.args.contains(&"app-closed"),
                 "{file}: the closed site is started"
+            );
+            assert!(text.contains("\"127.0.0.1:18281:8080\""), "{file}");
+            assert!(
+                up.args.contains(&"setup"),
+                "{file}: the new site is started"
             );
         }
     }
@@ -2496,8 +2520,9 @@ mod tests {
         jobs
     }
 
-    /// A push runs the quick jobs alone; every night, and for a pull request, everything runs, in a
-    /// queue of its own: a run waiting for its turn gives way to the next of its queue.
+    /// A push runs the quick jobs alone, and so does a pull request of the update tool; every
+    /// night, and for any other pull request, everything runs, in a queue of its own: a run
+    /// waiting for its turn gives way to the next of its queue.
     #[test]
     fn everything_runs_every_night_and_a_push_runs_the_quick_jobs() {
         let workflow =
@@ -2521,11 +2546,17 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            when(Some("github.event_name == 'push'")),
-            ["quick", "quick-db"]
+            when(Some(
+                "github.event_name == 'push' || github.event.pull_request.user.login == \
+                 'dependabot[bot]'"
+            )),
+            ["quick", "quick-db", "quick-image"]
         );
         assert_eq!(
-            when(Some("github.event_name != 'push'")),
+            when(Some(
+                "github.event_name != 'push' && github.event.pull_request.user.login != \
+                 'dependabot[bot]'"
+            )),
             ["ci", "db", "e2e-sqlite"]
         );
         assert_eq!(when(None), ["hostile-images", "audit"]);
@@ -2540,6 +2571,7 @@ mod tests {
                 "{run}"
             );
         }
+        assert!(quick.contains("docker build --target runtime .\n"));
     }
 
     /// Fifty-second review AS1: `actions/setup-node` registers three problem matchers, with which
@@ -2946,6 +2978,39 @@ mod tests {
         for (_, system) in release::SYSTEMS {
             assert_eq!(publish.matches(&format!("-{system}.cdx.json\n")).count(), 1);
         }
+    }
+
+    /// The draft is made before anything is signed or pushed, and published after all of it; both
+    /// say which release is the latest (seventy-first review BL18, BL19).
+    #[test]
+    fn a_release_is_a_draft_until_everything_is_there() {
+        let jobs = jobs("release.yml");
+        let publish = &jobs[3].1;
+        let at = |part: &str| {
+            assert_eq!(publish.matches(part).count(), 1, "{part}");
+            publish.find(part).expect("found")
+        };
+        let (draft, published) = (at("gh release create "), at("--draft=false"));
+        for part in [
+            "cosign sign-blob ",
+            "docker push ",
+            "imagetools create ",
+            "cosign sign --yes",
+            "gh release upload ",
+            "subject-checksums: ",
+            "subject-digest: ",
+        ] {
+            assert!(draft < at(part) && at(part) < published, "{part}");
+        }
+        let commands = publish.replace("\\\n", " ");
+        for command in ["gh release create ", "gh release edit "] {
+            let line = commands.lines().find(|line| line.contains(command));
+            assert!(
+                line.is_some_and(|line| line.contains("\"${kind[@]}\"")),
+                "{command}"
+            );
+        }
+        assert_eq!(publish.matches("kind=(\"--latest=$LATEST\")\n").count(), 2);
     }
 
     /// The workflow releases only what `cargo xtask` says may be released, and builds it as

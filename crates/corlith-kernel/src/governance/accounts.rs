@@ -23,6 +23,54 @@ pub const SIGN_IN_LINK_PATH: &str = "/sign-in-link";
 /// need to be reached and used. One constant for the page and the tools.
 pub const ROLES_KEEP: [&str; 2] = [super::ADMIN_ACCESS, USER_ADMINISTER];
 
+/// Whose e-mail addresses somebody may see ([`addresses_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Addresses {
+    /// Every account's.
+    All,
+    /// One's own.
+    Own(Uuid),
+    Nobodys,
+}
+
+impl Addresses {
+    /// `email`, the address of `account`, if it may be seen.
+    pub(crate) fn of(self, account: Uuid, email: &str) -> Option<&str> {
+        let seen = match self {
+            Self::All => true,
+            Self::Own(id) => id == account,
+            Self::Nobodys => false,
+        };
+        seen.then_some(email)
+    }
+
+    /// Refused unless every address may be seen: a search of the accounts looks into addresses
+    /// too, so its answer would tell them piece by piece.
+    pub(crate) fn may_search(self) -> Result<()> {
+        if self == Self::All {
+            Ok(())
+        } else {
+            Err(Error::access_denied(said(msg!(
+                "kernel-api-search-accounts-permission"
+            ))))
+        }
+    }
+}
+
+/// Whose addresses `actor`, with `principal`'s permissions, may see: every one with
+/// [`USER_ADMINISTER`] (within a token's scope) or with full authority; else a person their own.
+/// An agent has none, and its owner's is not its own. **The one rule**, for the web API and the
+/// tools (seventy-second review BM4: the tools showed an agent what `/users` hid from it).
+pub(crate) fn addresses_for(actor: &Actor, principal: &corlith_auth::Principal) -> Addresses {
+    if actor.is_unlimited() || principal.can(USER_ADMINISTER) {
+        return Addresses::All;
+    }
+    match principal.user_id() {
+        Some(id) if actor.origin.agent().is_none() => Addresses::Own(id),
+        _ => Addresses::Nobodys,
+    }
+}
+
 /// Assign `add` to and take `remove` from account `id`, everything else about it unchanged: its
 /// roles are read under the lock, so a change made meanwhile is neither lost nor undone. The
 /// rules and the record are [`super::update_user`]'s (`user.update`). The account's roles after,

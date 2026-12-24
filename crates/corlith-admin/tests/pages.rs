@@ -28,11 +28,14 @@ async fn dashboard(db: Db) {
             "recent",
             "warnings",
             "time_zone_settings",
+            "first_steps",
             "cards",
             "plugin_news",
         ],
     );
     assert_eq!(page.props["warnings"], json!([]));
+    // Not a site `corlith setup` made.
+    assert_eq!(page.props["first_steps"], json!([]));
     assert_eq!(
         page.props["stats"],
         json!({ "content": 2, "users": 1, "plugins": 0 })

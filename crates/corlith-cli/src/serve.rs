@@ -27,6 +27,19 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let app = env.builder().build().await?;
+    if env.keep_ledger_key && !crate::setup::note(app.context(), env.settings_file()).await {
+        let advice = Box::pin(crate::setup::advice(app.context(), env.settings_file())).await;
+        tracing::warn!("{advice}");
+    }
+    serve_app(app, listener, shutdown).await
+}
+
+/// Serve `app` on `listener` until `shutdown` completes.
+pub(crate) async fn serve_app(
+    app: corlith_kernel::App,
+    listener: TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
     for migration in &app.report().migrations {
         tracing::info!(
             provider = migration.provider,

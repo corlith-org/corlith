@@ -43,7 +43,8 @@ use crate::provider::{
     StreamEvent, StreamSink, ToolDefinition, Usage, report_completion,
 };
 use crate::retry::{
-    Failure, Retrier, RetryPolicy, finish, read_capped, sanitize, status_failure, transport_failure,
+    Failure, Retrier, RetryPolicy, finish, http_client, read_capped, sanitize, status_failure,
+    transport_failure,
 };
 use crate::sse::SseDecoder;
 
@@ -111,9 +112,7 @@ impl OpenAiCompatibleProvider {
         if let Some(max_retries) = settings.max_retries {
             retry.max_retries = max_retries;
         }
-        let client = reqwest::Client::builder()
-            .build()
-            .map_err(|error| Error::internal(format!("cannot build HTTP client: {error}")))?;
+        let client = http_client()?;
         Ok(Self {
             client,
             api_key: settings.api_key().map(str::to_owned),
@@ -859,7 +858,7 @@ mod tests {
             ],
             tools: vec![tool()],
             max_tokens: 99,
-            data: vec![],
+            data: crate::SiteData::nothing(),
         }
     }
 
@@ -959,7 +958,7 @@ mod tests {
                     messages: vec![Message::assistant(vec![])],
                     tools: vec![],
                     max_tokens: 1,
-                    data: vec![],
+                    data: crate::SiteData::nothing(),
                 },
                 false,
             );

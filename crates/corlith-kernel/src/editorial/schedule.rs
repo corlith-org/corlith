@@ -20,7 +20,8 @@
 //! refused when the item has changed since; the schedule records it (`base_revision`). When
 //! the scheduling account itself saves the item afterwards, the schedule follows its save
 //! (`entity.updated`, a compare-and-swap from the revision the save replaced): their own later
-//! edits are theirs to publish. When due, it publishes only if the item's current revision is
+//! edits are theirs to publish. An agent's save for that account is not one of these: its owner
+//! did not see it. When due, it publishes only if the item's current revision is
 //! still the recorded one — any save by anyone else, and any save whose follow-up did not
 //! happen, leaves it behind. No clock decides this: revision ids are compared, never times.
 //! Otherwise it is skipped ("changed since it was scheduled") and audited; to publish the
@@ -56,7 +57,8 @@
 //! and stays down). When an item goes from published to unpublished by any save other than a
 //! schedule's own run (the content form, the web API, a revert, a plugin), its pending (and
 //! running) publish schedules, and those of its translations, are cancelled and the
-//! cancellation is audited (`content.schedule.cancel`, as the account that unpublished it).
+//! cancellation is audited (`content.schedule.cancel`, as who unpublished it: the account, with
+//! the token and the agent it acted through).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,7 +74,7 @@ use uuid::Uuid;
 use super::{PUBLISHING_SCHEDULE, SCHEDULES, db_now};
 use crate::access::EntityEdit;
 use crate::context::AppContext;
-use crate::governance::{Actor, Governance, Source, Target as AuditTarget};
+use crate::governance::{Actor, Governance, Recorded, Source, Target as AuditTarget};
 use corlith_core::{HookBus, handler_fn};
 use corlith_db::Db;
 use corlith_entity::{Entity, EntityHook, EntityService};
@@ -824,7 +826,9 @@ fn unconfirmed_change(schedule: &Scheduled, stored: &Entity) -> Option<String> {
 
 /// After a save by the account that scheduled an item's publish, the schedule follows that
 /// save: a compare-and-swap from the revision the save replaced to the one it wrote, so a
-/// schedule moves only along its scheduler's own saves (see the module documentation).
+/// schedule moves only along its scheduler's own saves (see the module documentation). Not along
+/// an agent's, though its revision has its owner as the author: a decision about what the owner
+/// saw would publish what the owner did not (found with seventy-second review BM3).
 async fn follow_own_save(
     db: &Db,
     entities: &EntityService,
@@ -838,9 +842,13 @@ async fn follow_own_save(
     ) else {
         return Ok(());
     };
-    let Some(author) = entities.get_revision(revision).await?.author_id else {
+    let written = entities.get_revision(revision).await?;
+    let Some(author) = written.author_id else {
         return Ok(());
     };
+    if written.attribution.is_some_and(|by| by.agent.is_some()) {
+        return Ok(());
+    }
     db.execute(
         &Query::update()
             .table(SCHEDULES)
@@ -858,7 +866,7 @@ async fn follow_own_save(
 
 /// Register the handler that cancels an item's pending publish schedules when it is
 /// unpublished by anything but a schedule's own run (`entity.updated`; see the module
-/// documentation). Audited as the account whose save unpublished it.
+/// documentation). Audited as who made the save that unpublished it.
 pub(crate) fn register_hooks(
     hooks: &HookBus,
     db: Db,
@@ -938,7 +946,10 @@ async fn cancel_on_unpublish(
     if cancelled == 0 {
         return Ok(());
     }
-    let author = match payload["revision_id"]
+    // An event handled after the unpublishing that caused it: recorded as the revision names who
+    // made it (thirty-ninth review AF5), its token and its agent included (seventy-second review
+    // BM3); one from before revisions said so names its account, detached from any request.
+    let actor = match payload["revision_id"]
         .as_str()
         .and_then(|revision| Uuid::parse_str(revision).ok())
     {
@@ -946,12 +957,18 @@ async fn cancel_on_unpublish(
             .get_revision(revision)
             .await
             .ok()
-            .and_then(|revision| revision.author_id),
+            .and_then(
+                |revision| match (&revision.attribution, revision.author_id) {
+                    (Some(by), author) => {
+                        Some(Actor::from_recorded(&Recorded::of_revision(by, author)))
+                    }
+                    (None, Some(id)) => Some(Actor::detached(id, &BTreeSet::new())),
+                    (None, None) => None,
+                },
+            ),
         None => None,
-    };
-    // An event handled after the unpublishing that caused it: recorded as its author's account,
-    // detached from any request (thirty-ninth review AF5).
-    let actor = author.map_or_else(Actor::system, |id| Actor::detached(id, &BTreeSet::new()));
+    }
+    .unwrap_or_else(Actor::system);
     record_with(
         governance,
         &actor,

@@ -51,6 +51,7 @@ use super::{ApiState, error_response, framework_error};
 use crate::access::{Operation as Access, Target};
 use crate::context::AppContext;
 use crate::governance::Source;
+use crate::governance::accounts::{Addresses, addresses_for};
 use crate::governance::api_tokens::{self, IDEMPOTENCY_TABLE};
 use crate::items;
 use crate::media::ViewRight;
@@ -61,8 +62,6 @@ type Outcome = std::result::Result<Response, ApiError>;
 pub const MAX_EXPANDED: usize = 50;
 /// How long an `Idempotency-Key` is remembered.
 pub const IDEMPOTENCY_HOURS: i64 = 24;
-/// Who may see every account's e-mail address and search by it (declared by `corlith-auth`).
-const USER_ADMINISTER: &str = "user.administer";
 
 /// One call of an operation.
 pub(super) struct Call {
@@ -263,41 +262,58 @@ fn changes(op: &Operation) -> bool {
 }
 
 async fn run(call: Call) -> Outcome {
-    if changes(call.op) {
+    let counted = if changes(call.op) {
         let actor = call.caller.actor(Source::Api);
         crate::governance::agents::count_change(call.ctx(), &actor)
             .await
-            .map_err(framework_error)?;
+            .map_err(framework_error)?
+    } else {
+        None
+    };
+    let outcome = carry_out(&call).await;
+    // A repeat under the same `Idempotency-Key` is answered from the first and changes nothing:
+    // it costs an agent none of its changes (seventy-second review BM8).
+    if let (Some(counted), Ok(response)) = (counted, &outcome)
+        && response.headers().contains_key(REPLAYED)
+    {
+        counted.give_back(call.ctx()).await;
     }
+    outcome
+}
+
+/// The header of an answer that repeats an earlier one (`Idempotency-Key`).
+const REPLAYED: &str = "idempotent-replayed";
+
+async fn carry_out(call: &Call) -> Outcome {
     match call.op.id {
-        OperationId::Index => index(&call),
-        OperationId::OpenApi => openapi(&call),
-        OperationId::Me => me(&call).await,
-        OperationId::ListTokens => list_tokens(&call).await,
-        OperationId::RevokeCurrentToken => revoke_current_token(&call).await,
-        OperationId::ListUsers => list_users(&call).await,
-        OperationId::GetUser => get_user(&call).await,
-        OperationId::GetCard => get_card(&call).await,
-        OperationId::ListTypes => list_types(&call).await,
-        OperationId::GetType => get_type(&call).await,
-        OperationId::ListItems => list_items(&call).await,
-        OperationId::CreateItem => create_item(&call).await,
-        OperationId::GetItem => get_item(&call).await,
-        OperationId::UpdateItem => update_item(&call).await,
-        OperationId::DeleteItem => delete_item(&call).await,
-        OperationId::ListRevisions => list_revisions(&call).await,
-        OperationId::GetRevision => get_revision(&call).await,
-        OperationId::MoveItem => move_item(&call).await,
-        OperationId::ListTranslations => super::translations::list(&call).await,
-        OperationId::GetTranslation => super::translations::get(&call).await,
-        OperationId::PutTranslation => super::translations::put(&call).await,
-        OperationId::DeleteTranslation => super::translations::delete(&call).await,
-        OperationId::GetFile => get_file(&call).await,
-        OperationId::ListMenus => list_menus(&call).await,
-        OperationId::GetMenu => get_menu(&call).await,
-        OperationId::ResolvePath => resolve_path(&call).await,
-        OperationId::ListListingItems => list_listing_items(&call).await,
-        OperationId::Search => search(&call).await,
+        OperationId::Index => index(call),
+        OperationId::OpenApi => openapi(call),
+        OperationId::Me => me(call).await,
+        OperationId::ListTokens => list_tokens(call).await,
+        OperationId::RevokeCurrentToken => revoke_current_token(call).await,
+        OperationId::ListUsers => list_users(call).await,
+        OperationId::GetUser => get_user(call).await,
+        OperationId::GetCard => get_card(call).await,
+        OperationId::ListTypes => list_types(call).await,
+        OperationId::GetType => get_type(call).await,
+        OperationId::ListItems => list_items(call).await,
+        OperationId::CreateItem => create_item(call).await,
+        OperationId::GetItem => get_item(call).await,
+        OperationId::UpdateItem => update_item(call).await,
+        OperationId::DeleteItem => delete_item(call).await,
+        OperationId::ListRevisions => list_revisions(call).await,
+        OperationId::GetRevision => get_revision(call).await,
+        OperationId::MoveItem => move_item(call).await,
+        OperationId::ListTranslations => super::translations::list(call).await,
+        OperationId::GetTranslation => super::translations::get(call).await,
+        OperationId::PutTranslation => super::translations::put(call).await,
+        OperationId::DeleteTranslation => super::translations::delete(call).await,
+        OperationId::GetFile => get_file(call).await,
+        OperationId::ListMenus => list_menus(call).await,
+        OperationId::GetMenu => get_menu(call).await,
+        OperationId::ResolvePath => resolve_path(call).await,
+        OperationId::ListListingItems => list_listing_items(call).await,
+        OperationId::Search => search(call).await,
     }
 }
 
@@ -383,7 +399,7 @@ async fn me(call: &Call) -> Outcome {
         &json!({
             "id": user.id,
             "username": user.username,
-            "email": agent.is_none().then_some(&user.email),
+            "email": addresses(call).of(user.id, &user.email),
             "agent": agent,
             "roles": principal.roles,
             "permissions": effective_permissions(ctx, principal),
@@ -442,18 +458,15 @@ async fn user_json(call: &Call, user: &corlith_auth::User) -> std::result::Resul
     Ok(shape::user(
         user.id,
         &user.username,
-        may_see_email(call, user.id).then_some(user.email.as_str()),
+        addresses(call).of(user.id, &user.email),
         user.status.as_str(),
         &roles,
     ))
 }
 
-/// Whether the caller may see `user`'s e-mail address: their own (an agent has none, and its
-/// owner's is not its own), or as someone who administers accounts.
-fn may_see_email(call: &Call, user: Uuid) -> bool {
-    let principal = call.principal();
-    (call.caller.agent.is_none() && principal.user_id() == Some(user))
-        || principal.can(USER_ADMINISTER)
+/// Whose e-mail addresses the caller may see: the rule the tools have too.
+fn addresses(call: &Call) -> Addresses {
+    addresses_for(&call.caller.actor(Source::Api), call.principal())
 }
 
 async fn list_users(call: &Call) -> Outcome {
@@ -470,11 +483,9 @@ async fn list_users(call: &Call) -> Outcome {
         .filter(|value| !value.is_empty());
     // `q` matches e-mail addresses too: only for those who may see them (no address
     // oracle).
-    if search.is_some() && !principal.can(USER_ADMINISTER) {
-        return Err(ApiError::with_message(
-            Code::Forbidden,
-            msg!("kernel-api-search-accounts-permission"),
-        ));
+    let addresses = addresses(call);
+    if search.is_some() {
+        addresses.may_search().map_err(framework_error)?;
     }
     if search
         .as_ref()
@@ -507,7 +518,7 @@ async fn list_users(call: &Call) -> Outcome {
             shape::user(
                 user.id,
                 &user.username,
-                may_see_email(call, user.id).then_some(user.email.as_str()),
+                addresses.of(user.id, &user.email),
                 user.status.as_str(),
                 roles.get(&user.id).map_or(&[][..], Vec::as_slice),
             )
@@ -1348,7 +1359,7 @@ async fn replay(call: &Call, subtype: &Subtype, id: Uuid) -> Outcome {
     with_location(&mut response, subtype, id);
     response
         .headers_mut()
-        .insert("idempotent-replayed", HeaderValue::from_static("true"));
+        .insert(REPLAYED, HeaderValue::from_static("true"));
     Ok(response)
 }
 

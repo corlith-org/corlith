@@ -4,6 +4,13 @@
 ## Dashboard.
 admin-dashboard-title = Dashboard
 admin-dashboard-warning = Configuration warning
+admin-dashboard-first = Your site is set up. What is left to do
+admin-dashboard-first-two-step = Turn on two-step sign-in
+admin-dashboard-first-two-step-text = so that your password alone does not open the site.
+admin-dashboard-first-mail = Set up mail
+admin-dashboard-first-mail-text = in the settings file, so that people can sign up and ask for a new password.
+admin-dashboard-first-content = Write a first item
+admin-dashboard-first-content-text = The site has no content yet.
 admin-dashboard-zone-title = Your site has no time zone yet
 admin-dashboard-zone = Times are shown in each reader's own.
 admin-dashboard-zone-use = Use { $zone }

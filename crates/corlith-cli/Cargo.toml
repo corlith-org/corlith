@@ -23,12 +23,21 @@ corlith-backup.workspace = true
 corlith-plugin.workspace = true
 corlith-theme.workspace = true
 corlith-ai.workspace = true
+corlith-http.workspace = true
 corlith-kernel.workspace = true
 corlith-mail.workspace = true
 corlith-paths.workspace = true
 corlith-i18n.workspace = true
 corlith-admin.workspace = true
 corlith-tools.workspace = true
+# The setup of a new site in the browser.
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+sha2.workspace = true
+toml.workspace = true
+tower.workspace = true
+tower-sessions.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The pages and notes a catalogue is made from.
@@ -41,6 +50,7 @@ clap_complete.workspace = true
 # The keys of a catalogue.
 ed25519-dalek.workspace = true
 hex.workspace = true
+fs4.workspace = true
 iana-time-zone.workspace = true
 rand.workspace = true
 tempfile.workspace = true
@@ -53,9 +63,7 @@ unicode-properties.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 schemars.workspace = true
-axum.workspace = true
 corlith-api.workspace = true
 corlith-http = { workspace = true, features = ["testing"] }
 corlith-auth = { workspace = true, features = ["testing"] }

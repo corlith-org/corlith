@@ -114,6 +114,7 @@ pub mod agents;
 pub mod api_tokens;
 pub mod audit;
 pub mod browse;
+pub mod first_run;
 pub(crate) mod loans;
 pub mod operations;
 pub mod plugins;
@@ -354,6 +355,7 @@ const USER_BATCH: i64 = 500;
 /// manager's lifecycle. `tests/authority_writers.rs` enforces it over the workspace sources.
 pub const WRITERS: &[&str] = &[
     "governance::create_user",
+    "governance::first_run::{begin, create_administrator} (the first administrator of a new site)",
     "governance::update_user",
     "governance::accounts::change_user_roles (GovernanceLock: update_user_locked)",
     "governance::accounts::end_sessions",
@@ -3499,7 +3501,18 @@ pub async fn create_user(ctx: &AppContext, actor: &Actor, change: UserChange) ->
         None => None,
     };
     let lock = ctx.governance.lock().await?;
-    let g = &lock;
+    let user = create_user_locked(&lock, actor, change, prepared).await?;
+    lock.release().await?;
+    Ok(user)
+}
+
+/// [`create_user`] in the transaction of `g`: every check, the account, its roles and the record.
+async fn create_user_locked(
+    g: &GovernanceLock,
+    actor: &Actor,
+    change: UserChange,
+    prepared: Option<corlith_auth::PreparedPassword>,
+) -> Result<User> {
     let plan = Plan::current(g).await?;
     let authority = authority(g, &plan, actor).await?;
     refuse_nothing(&authority)?;
@@ -3530,7 +3543,6 @@ pub async fn create_user(ctx: &AppContext, actor: &Actor, change: UserChange) ->
         json!({ "after": account_summary(&user, &change.roles) }),
     )
     .await?;
-    lock.release().await?;
     Ok(user)
 }
 

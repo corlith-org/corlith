@@ -282,6 +282,7 @@ impl Cleaner {
                 Treat::Addresses => self.addresses.replace(cell),
                 Treat::Blank => *cell = blank(column.ty, column.nullable),
                 Treat::AccountName => *cell = Cell::Text(format!("user-{}", id.simple())),
+                Treat::AgentName => *cell = Cell::Text(format!("agent-{}", id.simple())),
                 Treat::AccountAddress => {
                     *cell = Cell::Text(format!("user-{}@example.invalid", id.simple()));
                 }

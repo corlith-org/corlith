@@ -5,6 +5,7 @@
 //!   [`RetryPolicy::max_backoff`].
 //! * [`Retrier`] — the loop state each provider drives (`should_retry` sleeps when another
 //!   attempt is worthwhile).
+//! * [`http_client`] — the one HTTP client, which follows no redirect.
 //! * [`Failure`], [`status_failure`], [`transport_failure`] — how a failed attempt becomes a
 //!   framework [`Error`], in one place, without ever echoing the API key.
 
@@ -15,6 +16,16 @@ use reqwest::header::HeaderMap;
 
 /// Longest API error message carried into an [`Error`]; the rest is dropped.
 pub(crate) const MAX_ERROR_MESSAGE_CHARS: usize = 300;
+
+/// The HTTP client of every provider. It follows no redirect: a 307 or 308 sends the body again,
+/// so a prompt — and an `x-api-key` header, which is not dropped on the way to another host —
+/// would go where neither the settings nor the data policy said (seventy-second review BM1).
+pub(crate) fn http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| Error::internal(format!("cannot build HTTP client: {error}")))
+}
 
 /// Bounded exponential backoff for retryable failures (429, 408, 409, 5xx, 529, timeouts and
 /// connection errors). A `retry-after` header from the server takes precedence, capped at
@@ -233,6 +244,13 @@ pub(crate) fn status_failure(
     detail: &str,
     message: &str,
 ) -> Failure {
+    if (300..400).contains(&status) {
+        // What the answer says, and where it points, is not repeated: it is a stranger's text and
+        // may hold what the request carried.
+        return Failure::fatal(Error::config(format!(
+            "the model API answered with a redirect (HTTP {status}), which is never followed; set ai.base_url to the address the model is served at"
+        )));
+    }
     let error = match status {
         401..=403 => Error::config(format!(
             "the model API rejected the configured credentials or account (HTTP {status} {detail}); check ai.api_key: {message}"
@@ -465,6 +483,10 @@ mod tests {
         assert!(!status_failure(529, &overrides, "k", "m").retryable);
         overrides.insert("x-should-retry", HeaderValue::from_static("true"));
         assert!(status_failure(400, &overrides, "k", "m").retryable);
+        // Never repeated, whatever the server says.
+        let redirect = status_failure(307, &overrides, "k", "the message");
+        assert!(!redirect.retryable && redirect.error.code() == "config");
+        assert!(!redirect.error.to_string().contains("the message"));
         assert!(finish::<()>(Err(Failure::fatal(Error::internal("x")))).is_err());
     }
 }

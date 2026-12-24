@@ -53,6 +53,14 @@ async function vi_waitForEmpty(element: HTMLElement) {
 }
 
 describe("Admin/Dashboard", () => {
+  it("says what is left to do on a new site", () => {
+    const stats = { content: 0, users: 1, plugins: 0 };
+    renderPage(Dashboard, { stats, recent: [], warnings: [], first_steps: ["two_step", "mail", "content"] });
+    expect(screen.getByRole("link", { name: "Turn on two-step sign-in" })).toHaveAttribute("href", "/admin/account/security");
+    expect(screen.getByRole("link", { name: "Set up mail" })).toHaveAttribute("href", "/admin/mail");
+    expect(screen.getByRole("link", { name: "Write a first item" })).toHaveAttribute("href", "/admin/content/content");
+  });
+
   it("shows stats and recent content", () => {
     renderPage(Dashboard, { stats: { content: 12, users: 3, plugins: 1 }, recent: [summary()], warnings: [] });
     expect(document.title).toBe("Dashboard");

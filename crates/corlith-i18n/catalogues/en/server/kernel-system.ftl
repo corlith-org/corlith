@@ -278,6 +278,7 @@ kernel-maintenance-sign-in = Sign in to manage the site
 kernel-agents-permission = Administer agents
 kernel-agents-permission-description = See every agent, pause and delete any, and make agents, tokens and budgets for oneself. For another account’s agents, making and resuming take an administrator.
 kernel-agents-not-by-one = An agent cannot make or change agents, tokens or budgets.
+kernel-agents-only-itself = An agent can read about itself, and about no other agent.
 kernel-agents-name-form = lowercase letters, digits, `-` and `_`, beginning with a letter or a digit; at most { $max } characters
 kernel-agents-name-taken = this name is taken; a deleted agent keeps its name
 kernel-agents-active-owner = the owner must be an active account
@@ -292,3 +293,8 @@ kernel-agents-calls-used-up = This agent has used up its calls for this minute.
 kernel-agents-changes-used-up = This agent has used up its changes for today.
 kernel-agents-tokens-used-up = This agent has too few model tokens left today for this request.
 kernel-agents-model-unattributed = This work does not say on whose behalf it asks a model, so it was refused.
+
+# The first administrator of a new site.
+kernel-first-run-taken = This site has an account already: it is set up.
+kernel-first-run-another = Another setup has begun with this database. Go on with that one, or use an empty database.
+kernel-first-run-ended = This site was set up before. Make an account with `corlith user create`.

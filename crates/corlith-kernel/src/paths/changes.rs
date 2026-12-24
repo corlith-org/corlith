@@ -787,11 +787,18 @@ pub async fn delete_menu(ctx: &AppContext, actor: &Actor, name: &str) -> Result<
         ));
     }
     let menu = ctx.paths.menu(name).await?;
+    delete_menu_over(ctx, actor, menu).await
+}
+
+/// [`delete_menu`] of `menu`, a menu of the site as the caller read it: refused as a conflict when
+/// the stored menu is no longer that under the gate's lock, so a link added meanwhile does not go
+/// with it (seventy-first review BL15).
+pub(crate) async fn delete_menu_over(ctx: &AppContext, actor: &Actor, menu: Menu) -> Result<()> {
     let document = menus::document(menu.name.as_str());
-    write_documents(
+    write_documents_over(
         ctx,
         actor,
-        MENUS_ADMINISTER,
+        (MENUS_ADMINISTER, Some((document.as_str(), &menu))),
         vec![(document.clone(), None)],
         MENU_DELETE,
         Target::config(&document),
@@ -1184,11 +1191,7 @@ pub async fn apply_form(
     entity: &Entity,
     form: FormPaths,
 ) -> Result<Option<String>> {
-    super::acting_for(
-        principal.user_id(),
-        apply_form_now(ctx, principal, entity, form),
-    )
-    .await
+    super::acting_for(principal, apply_form_now(ctx, principal, entity, form)).await
 }
 
 /// [`apply_form`], in the principal's name.
@@ -1497,6 +1500,25 @@ pub async fn regenerate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seventy-first review BL15: a menu that changed since it was read is not deleted with what
+    /// somebody put into it in between.
+    #[corlith_db::test]
+    async fn a_menu_goes_only_as_it_was_read(db: corlith_db::Db) {
+        let app = crate::AppBuilder::testing(db).build().await.expect("built");
+        let (ctx, system) = (app.context(), Actor::system());
+        let read = create_menu(ctx, &system, "extra", "Extra")
+            .await
+            .expect("made");
+        let now = save_menu(ctx, &system, "extra", "Theirs", Vec::new())
+            .await
+            .expect("changed");
+        let refused = delete_menu_over(ctx, &system, read).await;
+        assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+        assert!(ctx.paths.menu("extra").await.is_ok());
+        delete_menu_over(ctx, &system, now).await.expect("deleted");
+        assert!(ctx.paths.menu("extra").await.is_err());
+    }
 
     #[test]
     fn a_subtype_named_alone_regenerates_content_only() {

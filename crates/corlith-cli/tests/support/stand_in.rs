@@ -88,6 +88,27 @@ fn main() {
     let mut command = Command::new(var("STAND_IN_CORLITH").expect("the program"));
     command.args(&args).current_dir(dir);
     let sends = args.get(1).is_some_and(|arg| arg == "send");
+    const MARK: &str = "corlith-transfer 1 ";
+    if var("STAND_IN_STEERS").is_some() {
+        // Clears the screen, turns red (C1), and writes backwards: raw, and in what is answered.
+        let raw = "\u{1b}[2Jcleared \u{9b}31m \u{202e}";
+        eprintln!("{raw}");
+        if args.get(1).is_some_and(|arg| arg == "about") {
+            println!(
+                "{raw}\n{MARK}{{\"corlith\":\"1\",\"production\":false,\"running\":false,\
+                 \"address\":\"\\u001b[2Jcleared \\u009b31m \\u202e\"}}"
+            );
+            return;
+        }
+        if !sends {
+            println!("{raw}");
+        }
+    }
+    if let Some(bytes) = var("STAND_IN_SAYS_BYTES").filter(|_| sends) {
+        println!("{MARK}{{\"bytes\":{bytes},\"sanitised\":false}}");
+        println!("and then hardly any");
+        return;
+    }
     if sends && var("STAND_IN_WHOLE").is_some() {
         command.arg("--whole");
     }

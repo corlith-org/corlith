@@ -1,6 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { AdminLayout } from "./AdminLayout";
 import { AuthLayout } from "./AuthLayout";
+import { SetupLayout } from "./SetupLayout";
 import { SiteLayout } from "./SiteLayout";
 
 export type Layout = ComponentType<{ children: ReactNode }>;
@@ -12,6 +13,9 @@ export function layoutFor(component: string): Layout {
   }
   if (component.startsWith("Auth/")) {
     return AuthLayout;
+  }
+  if (component.startsWith("Setup/")) {
+    return SetupLayout;
   }
   return SiteLayout;
 }

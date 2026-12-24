@@ -47,6 +47,15 @@ export function rolesUrl(name?: string, ...rest: string[]): string {
   return ["/admin/people/roles", ...(name === undefined ? [] : [seg(name)]), ...rest.map(seg)].join("/");
 }
 
+export const SETUP_URL = "/setup";
+export const SETUP_STATE_URL = "/setup/state";
+export const SETUP_TAKE_OVER_URL = "/setup/take-over";
+
+/** Where the answers of one step of the setup go (`POST`). */
+export function setupStepUrl(step: string): string {
+  return `${SETUP_URL}/${seg(step)}`;
+}
+
 export const PLUGIN_KEY_REVOKE_URL = "/admin/plugins/keys/revoke";
 export const AUDIT_URL = "/admin/audit";
 export const JOBS_URL = "/admin/jobs";

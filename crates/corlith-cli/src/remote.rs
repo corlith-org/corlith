@@ -24,6 +24,9 @@ use crate::{
 /// The option that names a target where a shell gives `@` a meaning of its own (PowerShell).
 const TARGET: &str = "--target";
 const YES: &str = "--yes";
+/// The option (hidden, [`Cli::unless_production`]) that goes with a grave command to a target the
+/// file does not call production.
+const UNLESS_PRODUCTION: &str = "--unless-production";
 
 /// `word` as a POSIX shell reads it back: itself where no shell would see anything in it, else in
 /// single quotes, inside which only the single quote means something.
@@ -311,14 +314,14 @@ fn agreed(
             ));
         }
     }
-    let grave = if target.production {
-        grave(&rest)
-    } else {
-        None
-    };
-    if let Some(why) = grave
-        && names.is_empty()
-    {
+    let grave = grave(&rest).filter(|_| names.is_empty());
+    if grave.is_some() && !target.production {
+        // The file may be wrong, and somebody else may have written it: the site has a say too
+        // (seventy-first review BL10).
+        rest.insert(0, format!("{UNLESS_PRODUCTION}={}", target.name));
+        return Ok(rest);
+    }
+    if let Some(why) = grave {
         let question = format!(
             "This {why}, at @{}: {}, a production site.",
             target.name, target.place
@@ -336,6 +339,22 @@ fn agreed(
     } else {
         rest
     })
+}
+
+/// Refuse a grave command that was sent to `target` without its name, as to a site that is not
+/// production, where the site itself says that it is.
+pub(crate) fn not_at_production(target: &str, production: bool) -> Result<()> {
+    if !production {
+        return Ok(());
+    }
+    let name = render::printable(target);
+    Err(Error::invalid(
+        corlith_tools::CONFIRM_FIELD,
+        format!(
+            "this site is production (its own app.environment says so), and the file of targets \
+             does not say it of @{name}. Nothing was done. Correct the file, or add --yes={name}"
+        ),
+    ))
 }
 
 /// Have `name` typed, after `question`.
@@ -408,7 +427,7 @@ fn weigh(command: &Command) -> Option<&'static str> {
         | Command::Completion { .. }
         | Command::Targets(_)
         | Command::Scaffold(_) => None,
-        Command::Serve => Some(STARTS),
+        Command::Serve | Command::Setup(_) => Some(STARTS),
         Command::Migrate => Some(LOSES),
         Command::Restore(_) | Command::Sync(_) => Some(LOSES),
         Command::Transfer(command) => command.changes().then_some(LOSES),
@@ -569,8 +588,30 @@ mod tests {
         args.iter().map(|arg| (*arg).to_owned()).collect()
     }
 
-    /// What a real shell makes of it. Where there is none (Windows without Git's), the vectors
-    /// below and the stand-in of `tests/targets.rs` still read it.
+    /// The `sh` of this machine. Without one the test fails, rather than prove nothing in silence
+    /// (seventy-first review BL9); whoever cannot have one says so with `CORLITH_TEST_WITHOUT_SH`.
+    fn sh() -> Option<PathBuf> {
+        let runs = |shell: &Path| {
+            Process::new(shell)
+                .args(["-c", "exit 7"])
+                .status()
+                .is_ok_and(|status| status.code() == Some(7))
+        };
+        // Git's, which does not put its own on the `PATH` of Windows.
+        let found = ["sh", "C:/Program Files/Git/bin/sh.exe"]
+            .map(PathBuf::from)
+            .into_iter()
+            .find(|shell| runs(shell));
+        assert!(
+            found.is_some() || std::env::var_os("CORLITH_TEST_WITHOUT_SH").is_some(),
+            "NOT TESTED: how a shell reads what `corlith @NAME` sends over ssh. There is no `sh` \
+             here: install Git for Windows, or set CORLITH_TEST_WITHOUT_SH=1 to go on without"
+        );
+        found
+    }
+
+    /// What a real shell makes of it. The vectors below and the stand-in of `tests/targets.rs`
+    /// read it too, but as this program understands a shell.
     #[test]
     fn a_shell_reads_back_what_was_quoted() {
         let mut script = String::from("printf '%s\\0'");
@@ -578,18 +619,14 @@ mod tests {
             script.push(' ');
             script.push_str(&quote(word).expect("can be quoted"));
         }
-        let started = Process::new("sh")
+        let Some(shell) = sh() else {
+            return;
+        };
+        let mut shell = Process::new(shell)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .spawn();
-        let mut shell = match started {
-            Ok(shell) => shell,
-            Err(error) if cfg!(windows) => {
-                eprintln!("no sh here: {error}");
-                return;
-            }
-            Err(error) => panic!("sh: {error}"),
-        };
+            .spawn()
+            .expect("sh starts");
         // As a script on its input: how this machine passes arguments is not what is tested.
         shell
             .stdin
@@ -793,8 +830,17 @@ mod tests {
             unconfirmed(args, Some("yes\n"));
             unconfirmed(args, Some(""));
             agree(true, args, Some("there\n")).expect("its name");
-            // At another target nothing is asked, and nothing is changed about the command.
-            assert_eq!(agree(false, args, None).expect("goes on"), owned(args));
+            // At another target nothing is asked here, and the site there is told to refuse if it
+            // is production after all (seventy-first review BL10).
+            let sent = agree(false, args, None).expect("goes on");
+            assert_eq!(sent[0], "--unless-production=there");
+            assert_eq!(sent[1..], owned(args));
+            let named = [args, &["--yes=there"]].concat();
+            let sent = agree(false, &named, None).expect("goes on");
+            assert!(
+                !sent.iter().any(|arg| arg.contains("production")),
+                "{sent:?}"
+            );
         }
         for args in [
             ["status"].as_slice(),
@@ -806,6 +852,7 @@ mod tests {
             &["user", "delete", "--help"],
         ] {
             assert_eq!(agree(true, args, None).expect("no harm"), owned(args));
+            assert_eq!(agree(false, args, None).expect("no harm"), owned(args));
         }
     }
 

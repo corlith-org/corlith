@@ -4,7 +4,8 @@
 //! and only this module can make one, so a caller that would go round the gateway does not build.
 //!
 //! * **The policy.** A request states which classes of site data are in it
-//!   ([`CompletionRequest::data`]). `ai.self_hosted` says whether the provider is the site's own;
+//!   ([`CompletionRequest::data`]), by the constructor its data came through
+//!   ([`crate::SiteData`]); one that states nothing is refused. `ai.self_hosted` says whether the provider is the site's own;
 //!   `ai.data.outside` and `ai.data.self_hosted` say which classes each kind may receive. One
 //!   class that is not allowed refuses the whole request, before anything is sent, naming the
 //!   setting, the class and the provider. The gateway cannot recognise data: a request is judged
@@ -12,7 +13,10 @@
 //! * **The tokens.** Before a request is sent, the most it can cost is reserved with the
 //!   [`TokenMeter`]; what the provider reports as unused is given back. A request that failed, was
 //!   dropped half way or whose provider reported no usage keeps its reservation: what it cost is
-//!   not known, and it is never counted as nothing.
+//!   not known, and it is never counted as nothing. The meter believes the provider: one that
+//!   reports less than a turn cost has the rest given back, and where a provider runs a refused
+//!   turn again on another model inside one request, a turn can cost more than was reserved. The
+//!   reservation bounds what an agent asks for; what is paid is bounded with the provider.
 
 use std::fmt;
 use std::ops::Deref;
@@ -227,7 +231,16 @@ impl ModelGateway {
 
     async fn admit(&self, request: CompletionRequest) -> Result<(CheckedRequest, Reservation)> {
         let allowed = self.destination.allowed(&self.policy);
-        if let Some(refused) = request.data.iter().find(|class| !allowed.contains(class)) {
+        let Some(classes) = request.data.classes() else {
+            tracing::warn!(
+                provider = %self.destination.name,
+                "a model request that does not state its data was refused"
+            );
+            return Err(Error::access_denied(
+                Text::from(msg!("core-model-data-unstated")).current(),
+            ));
+        };
+        if let Some(refused) = classes.iter().find(|class| !allowed.contains(class)) {
             tracing::warn!(
                 class = refused.as_str(),
                 provider = %self.destination.name,
@@ -305,6 +318,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::SiteData;
     use crate::provider::{Message, Usage};
     use crate::testing::{MockProvider, text_reply};
 
@@ -314,7 +328,7 @@ mod tests {
             messages: vec![Message::user(vec![ContentBlock::text("t".repeat(200))])],
             tools: vec![],
             max_tokens: 50,
-            data,
+            data: SiteData::testing(data),
         }
     }
 
@@ -331,20 +345,21 @@ mod tests {
         ModelGateway::new(mock.clone(), settings, Arc::new(Unmetered))
     }
 
-    /// By default unpublished content and personal data go to no provider, on either way of
-    /// asking, and nothing is sent; an address on this machine is no proof that a provider is the
-    /// site's own.
+    /// By default unpublished content and personal data go to no provider and configuration to
+    /// none outside, on either way of asking, and nothing is sent; an address on this machine is
+    /// no proof that a provider is the site's own.
     #[tokio::test]
-    async fn unpublished_content_and_personal_data_are_denied_by_default() {
+    async fn what_the_defaults_deny_is_not_sent() {
         for self_hosted in [false, true] {
             let settings = settings(self_hosted);
             for class in DataClass::ALL {
                 let mock = Arc::new(MockProvider::new().then(Ok(text_reply("a"))));
                 let way = gateway(&mock, &settings);
-                let denied = matches!(
-                    class,
-                    DataClass::UnpublishedContent | DataClass::PersonalData
-                );
+                let denied = match class {
+                    DataClass::UnpublishedContent | DataClass::PersonalData => true,
+                    DataClass::Configuration => !self_hosted,
+                    DataClass::PublishedContent | DataClass::PackageSource => false,
+                };
                 // Beside a class that is allowed: one denied refuses the whole.
                 let asked = request(vec![DataClass::PublishedContent, class]);
                 let streamed = way
@@ -439,6 +454,32 @@ mod tests {
         let refused = way.complete(request(vec![])).await.expect_err("used up");
         assert!(matches!(refused, Error::RateLimited { retry_after: 7, .. }));
         assert_eq!(mock.requests().len(), 3, "nothing is sent");
+    }
+
+    /// A request whose maker does not say what it holds of the site is refused, whatever the
+    /// settings allow; one that says it holds nothing goes where nothing is allowed (seventy-second
+    /// review BM14).
+    #[tokio::test]
+    async fn a_request_that_does_not_state_its_data_is_refused() {
+        let mut settings = settings(false);
+        settings.data.outside = DataClass::ALL.to_vec();
+        let mock = Arc::new(MockProvider::new().then(Ok(text_reply("fine"))));
+        let unstated = CompletionRequest {
+            data: SiteData::default(),
+            ..request(vec![])
+        };
+        let way = gateway(&mock, &settings);
+        let refused = way.complete(unstated.clone()).await.expect_err("unstated");
+        assert!(matches!(refused, Error::AccessDenied(_)), "{refused}");
+        way.complete_streaming(unstated, &mut |_| {})
+            .await
+            .expect_err("unstated");
+        assert!(mock.requests().is_empty(), "nothing is sent");
+        settings.data.outside = vec![];
+        gateway(&mock, &settings)
+            .complete(request(vec![]))
+            .await
+            .expect("holds nothing of the site");
     }
 
     /// The assistant says what it sends: the source of the package a draft starts from is package

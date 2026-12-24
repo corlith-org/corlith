@@ -13,7 +13,7 @@ use corlith_kernel::governance::AUDIT_TABLE;
 use corlith_media::StorageKey;
 
 use Table::{Anew, Copied, Emptied};
-use Treat::{AccountAddress, AccountName, Addresses, Blank, Keep, Password};
+use Treat::{AccountAddress, AccountName, Addresses, AgentName, Blank, Keep, Password};
 
 /// What becomes of a column in a copy without personal data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +29,8 @@ pub enum Treat {
     AccountName,
     /// `user-<id>@example.invalid`.
     AccountAddress,
+    /// `agent-<id>`: people name agents, often after somebody.
+    AgentName,
     /// The hash of a password nobody knows.
     Password,
 }
@@ -398,7 +400,7 @@ pub const TABLES: &[(&str, Table)] = &[
         "agents",
         Copied(&[
             ("id", Keep),
-            ("name", Keep),
+            ("name", AgentName),
             ("owner_id", Keep),
             ("state", Keep),
             ("calls_per_minute", Keep),

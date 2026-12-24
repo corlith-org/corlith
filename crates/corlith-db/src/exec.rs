@@ -9,7 +9,10 @@
 //!
 //! A statement and the type its rows become are seen only at the edge: [`render`] and [`Rows`].
 //! What lies between, with three drivers, pools, transactions and savepoints, is compiled once, in
-//! this crate, and not again for every kind of row in every crate that reads one.
+//! this crate, and not again for every kind of row in every crate that reads one. So a statement is
+//! built, and held against the handle's guard, before its deadline is looked at and before a
+//! savepoint is opened for it: one that cannot be built or is forbidden has reached no server, and
+//! neither opens a savepoint nor marks its scope as cut off.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
