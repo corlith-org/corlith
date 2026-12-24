@@ -4,12 +4,14 @@
 //! rest of the system speaks: [`Error`], [`Settings`], [`Identifier`], the [`HookBus`]
 //! extension mechanism, the [`PermissionRegistry`] and [`ValidationErrors`].
 
+pub mod boxed;
 pub mod brand;
 pub mod deadline;
 mod error;
 pub mod hooks;
 mod identifier;
 pub mod official;
+mod opaque;
 pub mod permission;
 pub mod settings;
 mod validation;
@@ -17,6 +19,7 @@ mod validation;
 pub use error::{Error, Result};
 pub use hooks::{HookBus, HookHandler, handler_fn};
 pub use identifier::Identifier;
+pub use opaque::{Opaque, WeakOpaque};
 pub use permission::{Permission, PermissionRegistry};
 pub use settings::{Environment, Settings};
 pub use validation::ValidationErrors;

@@ -111,6 +111,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::boxed::Boxed;
 use async_trait::async_trait;
 use corlith_core::{Error, Identifier, Result};
 use corlith_db::sea_query::{Cond, Expr, ExprTrait, Func, Order, Query, SelectStatement};
@@ -860,7 +861,13 @@ impl<'a> Pass<'a> {
     /// cannot be recorded never stops the others, and is counted in `failed` (thirty-third review
     /// Z4). What failed is stored at once: the run may be stopped before it ends (fifty-ninth
     /// review AZ2).
-    async fn record(&mut self, tx: Tx, places: &[Stored]) -> Result<()> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    fn record<'p>(&'p mut self, tx: Tx, places: &'p [Stored]) -> Boxed<'p, Result<()>> {
+        Box::pin(self.record_now(tx, places))
+    }
+
+    async fn record_now(&mut self, tx: Tx, places: &[Stored]) -> Result<()> {
         let ctx = self.ctx;
         let mut tx = tx;
         let mut whole = Ok(());

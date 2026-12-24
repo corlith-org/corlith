@@ -42,6 +42,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
+use crate::boxed::Boxed;
 use corlith_auth::Principal;
 use corlith_core::{Error, Identifier, Result};
 use corlith_entity::{Entity, EntityHook};
@@ -304,7 +305,17 @@ const WRITE_ATTEMPTS: usize = 5;
 /// and removed when the pattern gives nothing; otherwise a manual alias is kept. Written only
 /// from versions that are still what is stored ([`Generated::read`]). Types that are not
 /// routed have none.
-pub(crate) async fn follow_pattern(
+///
+/// Boxed ([`corlith_core::boxed`]).
+pub(crate) fn follow_pattern<'a>(
+    ctx: &'a AppContext,
+    version: &'a Entity,
+    replace_manual: bool,
+) -> Boxed<'a, Result<Refreshed>> {
+    Box::pin(follow_pattern_now(ctx, version, replace_manual))
+}
+
+async fn follow_pattern_now(
     ctx: &AppContext,
     version: &Entity,
     replace_manual: bool,

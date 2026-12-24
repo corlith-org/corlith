@@ -212,7 +212,7 @@ impl Db {
     /// Begin a transaction that only reads, and sees every table as of one moment, whatever is
     /// written meanwhile. Not on a scoped handle.
     pub async fn begin_snapshot(&self) -> Result<Tx> {
-        let base = match &self.kind {
+        let base = match &*self.kind {
             Kind::Postgres(pool) => BaseTx::Postgres(
                 pool.begin_with("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                     .await

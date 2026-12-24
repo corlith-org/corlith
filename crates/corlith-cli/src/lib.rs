@@ -7,9 +7,6 @@
 //! Secrets are never taken from plain arguments: passwords come from standard input
 //! (`--password-stdin`) or `CORLITH_PASSWORD`, signing keys from files.
 
-// The futures of the commands nest deeper than the default allows, as in the kernel.
-#![recursion_limit = "256"]
-
 pub mod ai;
 pub mod api;
 pub mod audit;

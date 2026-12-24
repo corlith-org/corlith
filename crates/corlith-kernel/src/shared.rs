@@ -8,6 +8,7 @@ use corlith_core::Result;
 use corlith_http::SharedProps;
 use serde_json::{Map, Value, json};
 
+use crate::boxed::Boxed;
 use crate::context::AppContext;
 use crate::principal;
 
@@ -128,7 +129,21 @@ impl SharedProps for KernelSharedProps {
 
 impl KernelSharedProps {
     /// The shared props of a page of `component` (when known).
-    async fn build(&self, parts: &Parts, component: Option<&str>) -> Result<Map<String, Value>> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    fn build<'a>(
+        &'a self,
+        parts: &'a Parts,
+        component: Option<&'a str>,
+    ) -> Boxed<'a, Result<Map<String, Value>>> {
+        Box::pin(self.build_now(parts, component))
+    }
+
+    async fn build_now(
+        &self,
+        parts: &Parts,
+        component: Option<&str>,
+    ) -> Result<Map<String, Value>> {
         let principal = principal::resolve(&self.ctx, parts).await?;
         let site = self.ctx.site_shown().await?;
         let mut core = Map::new();

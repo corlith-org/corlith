@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::boxed::Boxed;
 use corlith_api::query::Selection;
 use corlith_api::shape::{self, ItemView};
 use corlith_auth::Principal;
@@ -170,7 +171,19 @@ pub async fn offered_fields(
 /// on the stored entity, hooks included); and the items with only the fields the principal
 /// may see, which everything else in an answer is built from (`expand` included: eleventh
 /// review B2).
-pub async fn present(
+///
+/// Boxed ([`corlith_core::boxed`]).
+pub fn present<'a>(
+    ctx: &'a AppContext,
+    principal: &'a Principal,
+    subtypes: &'a BTreeMap<(String, String), Subtype>,
+    items: &'a [Entity],
+    select: Option<&'a Selection>,
+) -> Boxed<'a, Result<(Vec<Value>, Vec<Entity>)>> {
+    Box::pin(present_now(ctx, principal, subtypes, items, select))
+}
+
+async fn present_now(
     ctx: &AppContext,
     principal: &Principal,
     subtypes: &BTreeMap<(String, String), Subtype>,

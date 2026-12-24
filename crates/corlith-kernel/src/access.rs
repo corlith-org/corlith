@@ -71,12 +71,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::boxed::Boxed;
 use crate::governance::{Actor, Governance, STRUCTURE_ADMINISTER, Target as AuditTarget};
 use crate::plugins::Plugins;
 use corlith_auth::Principal;
 use corlith_core::{
-    Error, HookBus, Identifier, Permission, PermissionRegistry, Result, Text, ValidationErrors,
-    handler_fn, msg,
+    Error, HookBus, Identifier, Opaque, Permission, PermissionRegistry, Result, Text,
+    ValidationErrors, handler_fn, msg,
 };
 use corlith_entity::{
     Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef, NewEntity, Page,
@@ -625,7 +626,7 @@ pub struct EntityEdit {
 /// Permission-checked entity operations and the subtype lifecycle.
 #[derive(Debug, Clone)]
 pub struct EntityAccess {
-    inner: Arc<Inner>,
+    inner: Opaque<Inner>,
 }
 
 #[derive(Debug)]
@@ -656,7 +657,7 @@ impl EntityAccess {
         entities: EntityService,
     ) -> Self {
         Self {
-            inner: Arc::new(Inner {
+            inner: Opaque::new(Inner {
                 hooks,
                 registry,
                 governance,
@@ -791,7 +792,17 @@ impl EntityAccess {
         self.staged(entity_type, subtype).await
     }
 
-    async fn staged(
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    fn staged<'a>(
+        &'a self,
+        entity_type: &'a Identifier,
+        subtype: &'a Identifier,
+    ) -> Boxed<'a, Result<Option<crate::stages::StageSet>>> {
+        Box::pin(self.staged_now(entity_type, subtype))
+    }
+
+    async fn staged_now(
         &self,
         entity_type: &Identifier,
         subtype: &Identifier,
@@ -1222,7 +1233,18 @@ impl EntityAccess {
     /// The full decision: permissions, for viewing the restricted query, then the
     /// deny-wins access hooks. `target.entity` must be the stored entity. A translation is
     /// decided on its original as well (see the module documentation).
-    pub async fn allows(
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub fn allows<'a>(
+        &'a self,
+        principal: &'a Principal,
+        operation: Operation,
+        target: &'a Target<'a>,
+    ) -> Boxed<'a, Result<bool>> {
+        Box::pin(self.allows_now(principal, operation, target))
+    }
+
+    async fn allows_now(
         &self,
         principal: &Principal,
         operation: Operation,
@@ -1616,9 +1638,7 @@ impl EntityAccess {
         request: Option<&crate::stages::items::MoveRequest>,
         log: &str,
     ) -> Result<Entity> {
-        // Boxed: the compiler follows only so many futures inside one another, and a caller's own
-        // are around this one.
-        Box::pin(self.create_made(principal, entity_type, subtype, edit, request, (log, None)))
+        self.create_made(principal, entity_type, subtype, edit, request, (log, None))
             .await
     }
 

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use corlith_core::boxed::Boxed;
 use corlith_core::{Error, HookBus, Identifier, Message, Result, Text, ValidationErrors, msg};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1301,7 +1302,13 @@ impl EntityService {
 
     /// One entity, after the `load` filters (which may change only its presentation: title,
     /// language and fields).
-    pub async fn get(&self, id: Uuid) -> Result<Entity> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub fn get(&self, id: Uuid) -> Boxed<'_, Result<Entity>> {
+        Box::pin(self.get_now(id))
+    }
+
+    async fn get_now(&self, id: Uuid) -> Result<Entity> {
         let entity = self.load_raw(id).await?;
         self.loaded(vec![entity])
             .await?
@@ -1400,7 +1407,13 @@ impl EntityService {
 
     /// Run a query after `restrict_query` handlers have narrowed it; items pass through
     /// the `load` filters as one batch.
-    pub async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub fn query<'a>(&'a self, query: &'a EntityQuery) -> Boxed<'a, Result<Page<Entity>>> {
+        Box::pin(self.query_now(query))
+    }
+
+    async fn query_now(&self, query: &EntityQuery) -> Result<Page<Entity>> {
         let restricted = self.restrict(query).await?;
         let mut page = self.storage.query(&restricted).await?;
         page.items = self.loaded(std::mem::take(&mut page.items)).await?;

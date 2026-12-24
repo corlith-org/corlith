@@ -85,7 +85,7 @@ impl Db {
         for (table, columns, name) in &plan.uniques {
             register_unique(table, columns, name);
         }
-        match &self.kind {
+        match &*self.kind {
             Kind::Postgres(pool) => {
                 let mut tx = pool.begin().await.storage()?;
                 sqlx::query("SELECT pg_advisory_xact_lock($1)")

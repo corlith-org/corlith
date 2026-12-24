@@ -256,12 +256,8 @@ pub(crate) enum Change<'a> {
 /// mailed, drafts discarded, caches forgotten) does not run, since its release fails.
 pub(crate) async fn rehearse(ctx: &AppContext, actor: &Actor, change: Change<'_>) -> Result<()> {
     let reached = Arc::new(Mutex::new(false));
-    let done = REHEARSAL
-        .scope(
-            Arc::clone(&reached),
-            Box::pin(carry_out(ctx, actor, change)),
-        )
-        .await;
+    let work: crate::boxed::Boxed<'_, _> = Box::pin(carry_out(ctx, actor, change));
+    let done = REHEARSAL.scope(Arc::clone(&reached), work).await;
     if *reached.lock().unwrap_or_else(PoisonError::into_inner) {
         return Ok(());
     }

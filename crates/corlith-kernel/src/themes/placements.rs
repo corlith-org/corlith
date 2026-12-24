@@ -66,7 +66,19 @@ pub async fn stored(ctx: &AppContext) -> Result<Placements> {
 }
 
 /// Problems with what `placements` name, on top of their shape (`Placements::check`).
-async fn check_references(ctx: &AppContext, placements: &Placements) -> Result<ValidationErrors> {
+///
+/// Boxed ([`corlith_core::boxed`]).
+fn check_references<'a>(
+    ctx: &'a AppContext,
+    placements: &'a Placements,
+) -> Boxed<'a, Result<ValidationErrors>> {
+    Box::pin(check_references_now(ctx, placements))
+}
+
+async fn check_references_now(
+    ctx: &AppContext,
+    placements: &Placements,
+) -> Result<ValidationErrors> {
     let mut errors = placements.check();
     let languages = ctx.languages.settings().await?;
     let menus: Vec<String> = ctx
@@ -504,58 +516,66 @@ async fn computed(
 
 /// The pieces of every zone for `page` and `principal` (see the module documentation for what
 /// is cached). Never fails a page: a problem is logged and the zones show their defaults.
-pub async fn pieces(ctx: &AppContext, principal: &Principal, page: &PageContext<'_>) -> Value {
-    let result = async {
-        // Error pages answer any address: their pieces are never cached per path (a flood of
-        // unknown addresses must not fill the cache).
-        if page.kind == PageKind::Error || ctx.pages.bypass_reason(principal).is_some() {
-            return Ok::<Value, Error>(Value::Object(compute(ctx, principal, page).await?.0));
-        }
-        let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
-        let key = format!(
-            "pieces:anonymous:e{epoch}:{}:{}:{}:{}",
-            page.kind.name(),
-            page.subtype.unwrap_or_default(),
-            page.language,
-            page.path
-        );
-        let tags = vec![
-            Tag::config(PLACEMENTS_DOCUMENT)?,
-            crate::pages::authority_tag()?,
-        ];
-        let cached = ctx
-            .paths
-            .bin()
-            .get_or_compute_json(&key, || async {
-                let (zones, shareable) = compute(ctx, principal, page).await?;
-                Ok(Computed {
-                    // Not shareable (a private file): not stored, computed again next time.
-                    value: shareable.then_some(Value::Object(zones)),
-                    ttl: Some(PIECES_TTL),
-                    tags,
+///
+/// Boxed ([`corlith_core::boxed`]), in one function: a check follows its callers by its name.
+pub fn pieces<'a>(
+    ctx: &'a AppContext,
+    principal: &'a Principal,
+    page: &'a PageContext<'a>,
+) -> Boxed<'a, Value> {
+    Box::pin(async move {
+        let result = async {
+            // Error pages answer any address: their pieces are never cached per path (a flood of
+            // unknown addresses must not fill the cache).
+            if page.kind == PageKind::Error || ctx.pages.bypass_reason(principal).is_some() {
+                return Ok::<Value, Error>(Value::Object(compute(ctx, principal, page).await?.0));
+            }
+            let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
+            let key = format!(
+                "pieces:anonymous:e{epoch}:{}:{}:{}:{}",
+                page.kind.name(),
+                page.subtype.unwrap_or_default(),
+                page.language,
+                page.path
+            );
+            let tags = vec![
+                Tag::config(PLACEMENTS_DOCUMENT)?,
+                crate::pages::authority_tag()?,
+            ];
+            let cached = ctx
+                .paths
+                .bin()
+                .get_or_compute_json(&key, || async {
+                    let (zones, shareable) = compute(ctx, principal, page).await?;
+                    Ok(Computed {
+                        // Not shareable (a private file): not stored, computed again next time.
+                        value: shareable.then_some(Value::Object(zones)),
+                        ttl: Some(PIECES_TTL),
+                        tags,
+                    })
                 })
-            })
-            .await;
-        match cached {
-            Ok(Some(value)) => Ok(value),
-            Ok(None) => Ok(Value::Object(compute(ctx, principal, page).await?.0)),
-            Err(error) => {
-                tracing::warn!(%error, "the pieces cache failed; resolving directly");
-                Ok(Value::Object(compute(ctx, principal, page).await?.0))
+                .await;
+            match cached {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => Ok(Value::Object(compute(ctx, principal, page).await?.0)),
+                Err(error) => {
+                    tracing::warn!(%error, "the pieces cache failed; resolving directly");
+                    Ok(Value::Object(compute(ctx, principal, page).await?.0))
+                }
             }
         }
-    }
-    .await;
-    match result {
-        Ok(mut zones) => {
-            crate::plugin_public::pieces::fill(ctx, principal, page, &mut zones).await;
-            zones
+        .await;
+        match result {
+            Ok(mut zones) => {
+                crate::plugin_public::pieces::fill(ctx, principal, page, &mut zones).await;
+                zones
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the pieces of this page could not be resolved; the zones show their defaults");
+                json!({})
+            }
         }
-        Err(error) => {
-            tracing::warn!(%error, "the pieces of this page could not be resolved; the zones show their defaults");
-            json!({})
-        }
-    }
+    })
 }
 
 /// A page context for `kind` at `path` (lower case, without query and without the language's

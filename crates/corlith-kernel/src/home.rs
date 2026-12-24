@@ -94,13 +94,13 @@ pub async fn item(ctx: &AppContext, principal: &Principal) -> Result<Option<Uuid
     })
 }
 
-/// Boxed: every address made of an item asks this, deep inside the work around it, and the
-/// compiler follows only so many futures inside one another.
+/// Boxed ([`crate::boxed`]): every address made of an item asks this, deep inside the work around
+/// it.
 fn shown<'a>(
     ctx: &'a AppContext,
     principal: &'a Principal,
     id: Uuid,
-) -> std::pin::Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
+) -> crate::boxed::Boxed<'a, Result<bool>> {
     Box::pin(shown_now(ctx, principal, id))
 }
 
@@ -148,7 +148,7 @@ pub async fn listing(ctx: &AppContext) -> Result<Option<Listing>> {
     let Some(Named::Listing(name)) = Named::parse(&site.home_page) else {
         return Ok(None);
     };
-    match Box::pin(crate::listings::get(ctx, name.as_str())).await {
+    match crate::listings::get(ctx, name.as_str()).await {
         Ok(listing) => Ok(Some(listing).filter(can_be_home)),
         Err(Error::NotFound(_)) => Ok(None),
         Err(error) => Err(error),

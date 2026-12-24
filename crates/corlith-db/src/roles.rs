@@ -96,7 +96,7 @@ impl Db {
     }
 
     async fn postgres_statements(&self, role: &RuntimeRole<'_>) -> Result<Vec<(String, String)>> {
-        let Kind::Postgres(pool) = &self.kind else {
+        let Kind::Postgres(pool) = &*self.kind else {
             return Err(Error::internal("not a Postgres pool"));
         };
         let (database, schema): (String, String) =
@@ -155,7 +155,7 @@ impl Db {
     }
 
     async fn mysql_statements(&self, role: &RuntimeRole<'_>) -> Result<Vec<(String, String)>> {
-        let Kind::MySql { places, .. } = &self.kind else {
+        let Kind::MySql { places, .. } = &*self.kind else {
             return Err(Error::internal("not a MySQL pool"));
         };
         let pool = &places.pool;
@@ -201,7 +201,7 @@ impl Db {
     /// Run one statement rendered by this module (role management is not expressible as a
     /// sea-query tree).
     pub(crate) async fn run_admin(&self, sql: String) -> Result<()> {
-        match &self.kind {
+        match &*self.kind {
             Kind::Postgres(pool) => sqlx::raw_sql(trusted(sql))
                 .execute(pool)
                 .await

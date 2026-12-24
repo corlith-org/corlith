@@ -6,7 +6,15 @@
 //! sea-query from a statement tree, DDL rendered by the schema DSL from validated
 //! identifiers, or the role statements of `roles.rs` (a validated role name, catalogue
 //! names quoted, the password as an escaped literal). Values always travel as bind parameters.
+//!
+//! A statement and the type its rows become are seen only at the edge: [`render`] and [`Rows`].
+//! What lies between, with three drivers, pools, transactions and savepoints, is compiled once, in
+//! this crate, and not again for every kind of row in every crate that reads one.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::TryStreamExt;
+use futures::stream::BoxStream;
 use sea_query::{MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder, Value};
 use sea_query_sqlx::{SqlxBinder, SqlxValues};
 use sqlx::mysql::MySqlRow;
@@ -14,6 +22,7 @@ use sqlx::postgres::{PgConnection, PgPool, PgRow};
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 use sqlx::{FromRow, SqlSafeStr, SqlStr};
 
+use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Result};
 
 use crate::backend::Dialect;
@@ -65,6 +74,99 @@ pub(crate) fn build(statement: &impl Statement, dialect: Dialect) -> Result<(Sql
         Dialect::Sqlite => statement.build_sqlx(SqliteQueryBuilder),
     };
     Ok((trusted(sql), bind_values(values, dialect)?))
+}
+
+/// A statement as it is sent.
+struct Rendered {
+    sql: SqlStr,
+    values: SqlxValues,
+}
+
+/// `statement` as it is sent, refused if a guard forbids what it writes ([`Db::guarded`]).
+fn render(
+    guard: Option<&crate::guard::Guard>,
+    statement: &impl Statement,
+    dialect: Dialect,
+) -> Result<Rendered> {
+    let (sql, values) = build(statement, dialect)?;
+    if let Some(guard) = guard {
+        guard.check(sql.as_str())?;
+    }
+    Ok(Rendered { sql, values })
+}
+
+/// A row as a driver hands it out.
+enum AnyRow<'r> {
+    Postgres(&'r PgRow),
+    MySql(&'r MySqlRow),
+    Sqlite(&'r SqliteRow),
+}
+
+impl<'r> From<&'r PgRow> for AnyRow<'r> {
+    fn from(row: &'r PgRow) -> Self {
+        Self::Postgres(row)
+    }
+}
+
+impl<'r> From<&'r MySqlRow> for AnyRow<'r> {
+    fn from(row: &'r MySqlRow) -> Self {
+        Self::MySql(row)
+    }
+}
+
+impl<'r> From<&'r SqliteRow> for AnyRow<'r> {
+    fn from(row: &'r SqliteRow) -> Self {
+        Self::Sqlite(row)
+    }
+}
+
+/// Takes the rows of a statement one after the other, each as it comes.
+type Reader = Box<dyn FnMut(AnyRow<'_>) -> sqlx::Result<()> + Send>;
+
+/// The rows a statement returned, decoded. Shared with the [`Reader`] that fills it, which on
+/// MySQL and MariaDB goes to another task ([`MySqlConn`]) and so owns what it uses.
+struct Rows<T>(Arc<Mutex<Vec<T>>>);
+
+impl<T: FromAnyRow> Rows<T> {
+    fn new() -> (Self, Reader) {
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let filled = Arc::clone(&rows);
+        let read = move |row: AnyRow<'_>| {
+            let row = match row {
+                AnyRow::Postgres(row) => T::from_row(row),
+                AnyRow::MySql(row) => T::from_row(row),
+                AnyRow::Sqlite(row) => T::from_row(row),
+            }?;
+            filled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(row);
+            Ok(())
+        };
+        (Self(rows), Box::new(read))
+    }
+
+    fn taken(self) -> Vec<T> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// How many rows of a statement are wanted.
+#[derive(Clone, Copy)]
+enum Wanted {
+    All,
+    First,
+}
+
+/// Hand every row to `read`.
+async fn feed<R>(mut rows: BoxStream<'_, sqlx::Result<R>>, mut read: Reader) -> sqlx::Result<()>
+where
+    for<'r> AnyRow<'r>: From<&'r R>,
+{
+    while let Some(row) = rows.try_next().await? {
+        read(AnyRow::from(&row))?;
+    }
+    Ok(())
 }
 
 /// Adjust values before sea-query-sqlx binds them:
@@ -217,35 +319,38 @@ impl<'a> Target<'a, '_> {
         }
     }
 
-    async fn execute(self, statement: &impl Statement) -> Result<u64> {
+    async fn execute(self, Rendered { sql, values }: Rendered) -> Result<u64> {
         tally();
-        let (sql, values) = build(statement, self.dialect())?;
         per_backend!(self, exec => sqlx::query_with(sql, values)
             .execute(exec)
             .await
             .map(|done| done.rows_affected()))
     }
 
-    async fn fetch_all<T: FromAnyRow>(self, statement: &impl Statement) -> Result<Vec<T>> {
+    async fn read(
+        self,
+        Rendered { sql, values }: Rendered,
+        wanted: Wanted,
+        mut read: Reader,
+    ) -> Result<()> {
         tally();
-        let (sql, values) = build(statement, self.dialect())?;
-        per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_all(exec).await)
-    }
-
-    async fn fetch_optional<T: FromAnyRow>(self, statement: &impl Statement) -> Result<Option<T>> {
-        tally();
-        let (sql, values) = build(statement, self.dialect())?;
-        per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_optional(exec).await)
+        match wanted {
+            Wanted::All => per_backend!(self, exec => feed(
+                sqlx::query_with(sql, values).fetch(exec), read).await),
+            Wanted::First => per_backend!(self, exec => sqlx::query_with(sql, values)
+                .fetch_optional(exec)
+                .await
+                .and_then(|row| row.map_or(Ok(()), |row| read(AnyRow::from(&row))))),
+        }
     }
 
     async fn stream(
         self,
-        statement: &impl Statement,
+        Rendered { sql, values }: Rendered,
         types: Vec<crate::schema::Type>,
         to: tokio::sync::mpsc::Sender<Vec<crate::transfer::Row>>,
     ) -> Result<()> {
         tally();
-        let (sql, values) = build(statement, self.dialect())?;
         per_backend!(self, exec => crate::transfer::pump(
             sqlx::query_with(sql, values).fetch(exec), types, to).await)
     }
@@ -282,7 +387,7 @@ impl<'a> Target<'a, '_> {
 /// transaction of a scoped handle (where, on Postgres, the statement gets a savepoint).
 macro_rules! on_db {
     ($db:expr, $target:ident => $call:expr) => {
-        match &$db.kind {
+        match &*$db.kind {
             Kind::Scoped(shared) => {
                 let mut guard = shared.enter().await?;
                 let mark = guard.mark(shared).await?;
@@ -326,32 +431,32 @@ macro_rules! on_tx {
     };
 }
 
-/// Refuse `statement` if a guard forbids what it writes ([`Db::guarded`]).
-fn check_guard(
-    guard: Option<&crate::guard::Guard>,
-    statement: &impl Statement,
-    dialect: Dialect,
-) -> Result<()> {
-    match guard {
-        Some(guard) => {
-            let (sql, _) = build(statement, dialect)?;
-            guard.check(sql.as_str())
-        }
-        None => Ok(()),
-    }
-}
-
 impl Db {
+    fn rendered(&self, statement: &impl Statement) -> Result<Rendered> {
+        render(self.guard.as_deref(), statement, self.dialect())
+    }
+
+    /// Boxed ([`corlith_core::boxed`]): every statement of the program goes through here.
+    fn write(&self, statement: Rendered) -> Boxed<'_, Result<u64>> {
+        Box::pin(async move { on_db!(self, target => target.execute(statement).await) })
+    }
+
+    /// Boxed, as [`write`](Self::write).
+    fn read(&self, statement: Rendered, wanted: Wanted, read: Reader) -> Boxed<'_, Result<()>> {
+        Box::pin(async move { on_db!(self, target => target.read(statement, wanted, read).await) })
+    }
+
     /// Run an `INSERT`, `UPDATE` or `DELETE`; returns the number of rows it matched.
     pub async fn execute(&self, statement: &impl Statement) -> Result<u64> {
-        check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        on_db!(self, target => target.execute(statement).await)
+        self.write(self.rendered(statement)?).await
     }
 
     /// Every row the statement returns.
     pub async fn fetch_all<T: FromAnyRow>(&self, statement: &impl Statement) -> Result<Vec<T>> {
-        check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        on_db!(self, target => target.fetch_all(statement).await)
+        let (rows, read) = Rows::new();
+        self.read(self.rendered(statement)?, Wanted::All, read)
+            .await?;
+        Ok(rows.taken())
     }
 
     /// The first row, or `None`.
@@ -359,8 +464,10 @@ impl Db {
         &self,
         statement: &impl Statement,
     ) -> Result<Option<T>> {
-        check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        on_db!(self, target => target.fetch_optional(statement).await)
+        let (rows, read) = Rows::new();
+        self.read(self.rendered(statement)?, Wanted::First, read)
+            .await?;
+        Ok(rows.taken().pop())
     }
 
     /// The first row; [`Error::NotFound`] when there is none.
@@ -380,22 +487,42 @@ impl Db {
 }
 
 impl Tx {
+    fn rendered(&self, statement: &impl Statement) -> Result<Rendered> {
+        render(self.guard.as_deref(), statement, self.dialect())
+    }
+
+    /// Boxed ([`corlith_core::boxed`]).
+    fn write(&mut self, statement: Rendered) -> Boxed<'_, Result<u64>> {
+        Box::pin(async move {
+            self.check_time()?;
+            let outcome = on_tx!(self, target => target.execute(statement).await);
+            self.note(&outcome);
+            outcome
+        })
+    }
+
+    /// Boxed ([`corlith_core::boxed`]).
+    fn read(&mut self, statement: Rendered, wanted: Wanted, read: Reader) -> Boxed<'_, Result<()>> {
+        Box::pin(async move {
+            self.check_time()?;
+            let outcome = on_tx!(self, target => target.read(statement, wanted, read).await);
+            self.note(&outcome);
+            outcome
+        })
+    }
+
     /// Run an `INSERT`, `UPDATE` or `DELETE`; returns the number of rows it matched.
     pub async fn execute(&mut self, statement: &impl Statement) -> Result<u64> {
-        check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        self.check_time()?;
-        let outcome = on_tx!(self, target => target.execute(statement).await);
-        self.note(&outcome);
-        outcome
+        let statement = self.rendered(statement)?;
+        self.write(statement).await
     }
 
     /// Every row the statement returns.
     pub async fn fetch_all<T: FromAnyRow>(&mut self, statement: &impl Statement) -> Result<Vec<T>> {
-        check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        self.check_time()?;
-        let outcome = on_tx!(self, target => target.fetch_all(statement).await);
-        self.note(&outcome);
-        outcome
+        let (rows, read) = Rows::new();
+        let statement = self.rendered(statement)?;
+        self.read(statement, Wanted::All, read).await?;
+        Ok(rows.taken())
     }
 
     /// The first row, or `None`.
@@ -403,11 +530,10 @@ impl Tx {
         &mut self,
         statement: &impl Statement,
     ) -> Result<Option<T>> {
-        check_guard(self.guard.as_deref(), statement, self.dialect())?;
-        self.check_time()?;
-        let outcome = on_tx!(self, target => target.fetch_optional(statement).await);
-        self.note(&outcome);
-        outcome
+        let (rows, read) = Rows::new();
+        let statement = self.rendered(statement)?;
+        self.read(statement, Wanted::First, read).await?;
+        Ok(rows.taken().pop())
     }
 
     /// The rows of `statement` into `to` ([`Tx::stream_rows`](crate::Tx::stream_rows)).
@@ -417,6 +543,7 @@ impl Tx {
         types: Vec<crate::schema::Type>,
         to: tokio::sync::mpsc::Sender<Vec<crate::transfer::Row>>,
     ) -> Result<()> {
+        let statement = render(None, statement, self.dialect())?;
         on_tx!(self, target => target.stream(statement, types, to).await)
     }
 
@@ -431,7 +558,16 @@ fn required<T>(row: Option<T>) -> Result<T> {
 }
 
 impl Conn<'_> {
+    fn dialect(&self) -> Dialect {
+        match self {
+            Self::Postgres(..) => Dialect::Postgres,
+            Self::MySql(..) => Dialect::MySql,
+            Self::Sqlite(..) => Dialect::Sqlite,
+        }
+    }
+
     pub(crate) async fn execute(&mut self, statement: &impl Statement) -> Result<u64> {
+        let statement = render(None, statement, self.dialect())?;
         Target::Conn(self).execute(statement).await
     }
 
@@ -439,14 +575,24 @@ impl Conn<'_> {
         &mut self,
         statement: &impl Statement,
     ) -> Result<Vec<T>> {
-        Target::Conn(self).fetch_all(statement).await
+        let (rows, read) = Rows::new();
+        let statement = render(None, statement, self.dialect())?;
+        Target::Conn(self)
+            .read(statement, Wanted::All, read)
+            .await?;
+        Ok(rows.taken())
     }
 
     pub(crate) async fn fetch_optional<T: FromAnyRow>(
         &mut self,
         statement: &impl Statement,
     ) -> Result<Option<T>> {
-        Target::Conn(self).fetch_optional(statement).await
+        let (rows, read) = Rows::new();
+        let statement = render(None, statement, self.dialect())?;
+        Target::Conn(self)
+            .read(statement, Wanted::First, read)
+            .await?;
+        Ok(rows.taken().pop())
     }
 
     /// Run SQL text the crate rendered itself (DDL from the schema DSL).

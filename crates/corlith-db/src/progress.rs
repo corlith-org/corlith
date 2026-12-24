@@ -383,6 +383,7 @@ mod tests {
     use crate::db::{Kind, PoolConfig};
     use crate::testing::{TestDatabase, execute_raw, test_database_url};
     use crate::{Db, SqlxPool};
+    use corlith_core::Opaque;
 
     #[test]
     fn only_a_statement_that_ran_to_its_end_lets_another_run() {
@@ -461,10 +462,12 @@ mod tests {
         let mut db = Db::connect_mysql(options, PoolConfig::sized(1))
             .await
             .expect("connects");
-        let Kind::MySql { places, .. } = &mut db.kind else {
+        let Kind::MySql { places, flavor } = &*db.kind else {
             panic!("a MySQL pool");
         };
+        let (mut places, flavor) = (places.clone(), *flavor);
         places.limit = limit;
+        db.kind = Opaque::new(Kind::MySql { places, flavor });
         execute_raw(&db, "CREATE TABLE numbers (n BIGINT PRIMARY KEY)")
             .await
             .expect("table");
@@ -522,7 +525,7 @@ mod tests {
         let Some(Behind { database, db, .. }) = behind(Duration::from_secs(1)).await else {
             return;
         };
-        let Kind::MySql { places, .. } = &db.kind else {
+        let Kind::MySql { places, .. } = &*db.kind else {
             panic!("a MySQL pool");
         };
         let limit = |conn: &MySqlConn| conn.held.as_ref().expect("held").limit.as_secs();

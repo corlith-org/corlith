@@ -6,7 +6,8 @@ use std::sync::Arc;
 use corlith_ai::PluginAssistant;
 use corlith_auth::{AccessService, RoleService, UserService};
 use corlith_core::{
-    Error, HookBus, Identifier, PermissionRegistry, Result, Settings, ValidationErrors, msg,
+    Error, HookBus, Identifier, Opaque, PermissionRegistry, Result, Settings, ValidationErrors,
+    WeakOpaque, msg,
 };
 use corlith_db::Db;
 use corlith_entity::{
@@ -179,7 +180,7 @@ pub struct AppContext(Arc<Handle>);
 
 #[derive(Debug)]
 struct Handle {
-    services: Arc<Services>,
+    services: Opaque<Services>,
     owner: Owner,
 }
 
@@ -219,11 +220,11 @@ impl Drop for HookOwner {
 
 /// Reports whether an application's services still exist (see [`AppContext::watch`]).
 #[derive(Debug, Clone)]
-pub struct ContextWatch(std::sync::Weak<Services>);
+pub struct ContextWatch(WeakOpaque<Services>);
 
 impl ContextWatch {
     pub fn alive(&self) -> bool {
-        self.0.strong_count() > 0
+        self.0.alive()
     }
 }
 
@@ -231,7 +232,7 @@ impl ContextWatch {
 /// (the jobs system lives inside the services, so a strong reference would be a cycle).
 #[derive(Debug, Clone)]
 pub struct WeakContext {
-    services: std::sync::Weak<Services>,
+    services: WeakOpaque<Services>,
     owner: std::sync::Weak<HookOwner>,
 }
 
@@ -254,7 +255,7 @@ impl WeakContext {
     #[cfg(test)]
     pub(crate) fn gone() -> Self {
         Self {
-            services: std::sync::Weak::new(),
+            services: WeakOpaque::gone(),
             owner: std::sync::Weak::new(),
         }
     }
@@ -263,7 +264,7 @@ impl WeakContext {
 impl AppContext {
     pub(crate) fn new(services: Services, hooks: HookOwner) -> Self {
         Self(Arc::new(Handle {
-            services: Arc::new(services),
+            services: Opaque::new(services),
             owner: Owner::Owning(Arc::new(hooks)),
         }))
     }
@@ -271,14 +272,14 @@ impl AppContext {
     /// A reference that does not keep the application alive ([`WeakContext`]).
     pub fn downgrade(&self) -> WeakContext {
         WeakContext {
-            services: Arc::downgrade(&self.0.services),
+            services: self.0.services.downgrade(),
             owner: self.0.owner.weak(),
         }
     }
 
     /// Watch for the services being freed (tests prove dropped applications are freed).
     pub fn watch(&self) -> ContextWatch {
-        ContextWatch(Arc::downgrade(&self.0.services))
+        ContextWatch(self.0.services.downgrade())
     }
 
     /// The site settings (cached until the document is invalidated: [`save_site`](Self::save_site)
@@ -370,7 +371,7 @@ impl AppContext {
         if !site.home_page.is_empty()
             && site.home_page != self.load_site().await?.home_page
             && errors.get("home_page").is_empty()
-            && let Some(problem) = Box::pin(crate::home::problem(self, &site.home_page)).await?
+            && let Some(problem) = crate::home::problem(self, &site.home_page).await?
         {
             errors.add("home_page", problem);
         }

@@ -2,8 +2,9 @@ use std::str::FromStr;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use corlith_core::boxed::Boxed;
 use corlith_core::settings::DatabaseSettings;
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Opaque, Result};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, Postgres};
 use sqlx::sqlite::{
@@ -38,7 +39,7 @@ pub const TRANSIENT_ATTEMPTS: u32 = 3;
 /// become savepoints), so services written against `Db` compose into one atomic change.
 #[derive(Debug, Clone)]
 pub struct Db {
-    pub(crate) kind: Kind,
+    pub(crate) kind: Opaque<Kind>,
     /// One strong count per handle: [`Db::watch`] reports when every handle is gone.
     live: Arc<()>,
     /// Tables this handle may not write ([`Db::guarded`]); kept by every handle,
@@ -55,7 +56,7 @@ pub(crate) enum Kind {
     },
     Sqlite(SqlitePool),
     /// Statements run in one shared transaction ([`Scope`]).
-    Scoped(Arc<Shared>),
+    Scoped(Opaque<Shared>),
 }
 
 /// The underlying sqlx pool, for third-party libraries built on sqlx (creating the session
@@ -223,15 +224,15 @@ async fn sqlite_time(conn: &mut SqliteConnection) -> std::result::Result<(), sql
 impl Db {
     fn new(kind: Kind) -> Self {
         Self {
-            kind,
+            kind: Opaque::new(kind),
             live: Arc::new(()),
             guard: None,
         }
     }
 
-    pub(crate) fn scoped(&self, shared: Arc<Shared>) -> Self {
+    pub(crate) fn scoped(&self, shared: Opaque<Shared>) -> Self {
         Self {
-            kind: Kind::Scoped(shared),
+            kind: Opaque::new(Kind::Scoped(shared)),
             live: Arc::clone(&self.live),
             guard: self.guard.clone(),
         }
@@ -360,7 +361,7 @@ impl Db {
     }
 
     pub fn backend(&self) -> Backend {
-        match &self.kind {
+        match &*self.kind {
             Kind::Postgres(_) => Backend::Postgres,
             Kind::MySql {
                 flavor: MySqlFlavor::MySql,
@@ -391,7 +392,7 @@ impl Db {
 
     /// The pool behind this handle, guarded or not (for this crate's own execution).
     pub(crate) fn pool(&self) -> Option<SqlxPool<'_>> {
-        match &self.kind {
+        match &*self.kind {
             Kind::Postgres(pool) => Some(SqlxPool::Postgres(pool)),
             Kind::MySql { places, .. } => Some(SqlxPool::MySql(&places.pool)),
             Kind::Sqlite(pool) => Some(SqlxPool::Sqlite(pool)),
@@ -424,7 +425,7 @@ impl Db {
 
     /// Whether this handle runs in a [`Scope`]'s transaction.
     pub fn is_scoped(&self) -> bool {
-        matches!(self.kind, Kind::Scoped(_))
+        matches!(*self.kind, Kind::Scoped(_))
     }
 
     /// Watch for every handle of this pool being dropped.
@@ -434,8 +435,14 @@ impl Db {
 
     /// Start a transaction for reads, or for writes that do not read first. On a scoped
     /// handle this is a savepoint in the scope's transaction.
-    pub async fn begin(&self) -> Result<Tx> {
-        let inner = match &self.kind {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub fn begin(&self) -> Boxed<'_, Result<Tx>> {
+        Box::pin(self.begin_now())
+    }
+
+    async fn begin_now(&self) -> Result<Tx> {
+        let inner = match &*self.kind {
             Kind::Postgres(pool) => TxInner::Base(BaseTx::Postgres(
                 pool.begin().await.storage()?,
                 Progress::default(),
@@ -460,8 +467,14 @@ impl Db {
     /// Start a transaction that will write. On SQLite this is `BEGIN IMMEDIATE`: it takes the
     /// write lock up front (waiting up to [`SQLITE_BUSY_TIMEOUT`]), so a read followed by a
     /// write cannot fail half way with `SQLITE_BUSY`. Elsewhere it is [`Db::begin`].
-    pub async fn begin_write(&self) -> Result<Tx> {
-        match &self.kind {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub fn begin_write(&self) -> Boxed<'_, Result<Tx>> {
+        Box::pin(self.begin_write_now())
+    }
+
+    async fn begin_write_now(&self) -> Result<Tx> {
+        match &*self.kind {
             Kind::Sqlite(pool) => Ok(Tx {
                 inner: TxInner::Base(BaseTx::Sqlite(
                     pool.begin_with("BEGIN IMMEDIATE").await.storage()?,
@@ -470,7 +483,7 @@ impl Db {
                 guard: self.guard.clone(),
                 cut_off: false,
             }),
-            _ => self.begin().await,
+            _ => self.begin_now().await,
         }
     }
 
@@ -483,9 +496,15 @@ impl Db {
 
     /// [`Db::begin_locked`], retrying SQLite's write lock for `limit` only (one try at least,
     /// which itself waits up to [`SQLITE_BUSY_TIMEOUT`]); elsewhere it is [`Db::begin`].
-    pub async fn begin_locked_within(&self, limit: Duration) -> Result<Tx> {
-        let Kind::Sqlite(pool) = &self.kind else {
-            return self.begin().await;
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub fn begin_locked_within(&self, limit: Duration) -> Boxed<'_, Result<Tx>> {
+        Box::pin(self.begin_locked_within_now(limit))
+    }
+
+    async fn begin_locked_within_now(&self, limit: Duration) -> Result<Tx> {
+        let Kind::Sqlite(pool) = &*self.kind else {
+            return self.begin_now().await;
         };
         let left = corlith_core::deadline::time_left();
         let deadline = Instant::now() + left.map_or(limit, |left| left.min(limit));
@@ -523,7 +542,7 @@ impl Db {
     /// its end: it went on for too long after its caller had gone, or the connection failed under
     /// it. Always 0 on PostgreSQL and SQLite, whose drivers see to it, and on a scoped handle.
     pub fn closed_connections(&self) -> u64 {
-        match &self.kind {
+        match &*self.kind {
             Kind::MySql { places, .. } => places.closed(),
             Kind::Postgres(_) | Kind::Sqlite(_) | Kind::Scoped(_) => 0,
         }
@@ -532,7 +551,7 @@ impl Db {
     /// Close every connection, waiting for checked-out ones to come back. Does nothing on
     /// a scoped handle.
     pub async fn close(&self) {
-        match &self.kind {
+        match &*self.kind {
             Kind::Postgres(pool) => pool.close().await,
             Kind::MySql { places, .. } => places.pool.close().await,
             Kind::Sqlite(pool) => pool.close().await,
@@ -583,7 +602,13 @@ impl BaseTx {
 
     /// Commit; a transaction with a statement that did not run to its end is dropped instead,
     /// which rolls it back, and the reason returned.
-    pub(crate) async fn commit(self) -> Result<()> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub(crate) fn commit(self) -> Boxed<'static, Result<()>> {
+        Box::pin(self.commit_now())
+    }
+
+    async fn commit_now(self) -> Result<()> {
         self.check()?;
         match self {
             Self::Postgres(tx, _) => tx.commit().await.storage(),
@@ -594,7 +619,13 @@ impl BaseTx {
 
     /// Roll back. After a statement that did not run to its end dropping the transaction does it,
     /// and is not waited for: the server may still be busy with that statement.
-    pub(crate) async fn rollback(self) -> Result<()> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub(crate) fn rollback(self) -> Boxed<'static, Result<()>> {
+        Box::pin(self.rollback_now())
+    }
+
+    async fn rollback_now(self) -> Result<()> {
         if self.check().is_err() {
             return Ok(());
         }

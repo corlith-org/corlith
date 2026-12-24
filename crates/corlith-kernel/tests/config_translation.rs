@@ -3,9 +3,6 @@
 //! the rest of the configuration, and applied at read time by the one function every reader
 //! goes through. The adversarial tests come first.
 
-// The futures of the kernel are deep, and a test's own are around them.
-#![recursion_limit = "256"]
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

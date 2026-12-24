@@ -9,6 +9,7 @@
 //! values). Usage is kept in `kv_namespaces`, whose row every write locks, so the quota
 //! holds under concurrent writers on every backend; deleting frees quota.
 
+use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Identifier, Result};
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
 use corlith_db::sqlx::types::Json;
@@ -183,7 +184,13 @@ impl KvNamespace {
 
     /// Store `value` under `key`. Refused when the value is too large or the namespace
     /// would exceed its quota (see [`KvLimits`]); nothing is written then.
-    pub async fn set(&self, key: &str, value: &Value) -> Result<()> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub fn set<'a>(&'a self, key: &'a str, value: &'a Value) -> Boxed<'a, Result<()>> {
+        Box::pin(self.set_now(key, value))
+    }
+
+    async fn set_now(&self, key: &str, value: &Value) -> Result<()> {
         self.check_key(key)?;
         let size = serde_json::to_vec(value).map_err(Error::internal)?.len();
         let max = self.store.limits.max_value_bytes;

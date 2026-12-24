@@ -93,6 +93,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::boxed::Boxed;
 use corlith_auth::{
     ANONYMOUS_ROLE, AUTHENTICATED_ROLE, AccessService, Authorized, GateMint, NewRole, NewUser,
     Role, RoleService, RoleUpdate, User, UserService, UserStatus, UserUpdate,
@@ -966,7 +967,8 @@ where
     )
     .await?;
     lock.release().await?;
-    let done = operation().await;
+    // On the heap: this function's own depth is not added to the work's.
+    let done = Box::pin(operation()).await;
     // The operation has happened (or failed): its result is recorded without asking for the
     // permission again, which would leave the record out for an actor who lost it meanwhile.
     let lock = ctx.governance.lock().await?;
@@ -2545,7 +2547,13 @@ impl GovernanceLock {
 
     /// Commit, and when `authority` (anything but [`RecordLock`]) forget every cached
     /// authority-dependent entry and move the decision epoch.
-    async fn commit(self, authority: bool) -> Result<()> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    fn commit(self, authority: bool) -> Boxed<'static, Result<()>> {
+        Box::pin(self.commit_now(authority))
+    }
+
+    async fn commit_now(self, authority: bool) -> Result<()> {
         let Self {
             users,
             roles,
@@ -2887,8 +2895,7 @@ impl Governance {
 
     /// Wait for the lock; the services are rebound to its transaction.
     pub async fn lock(&self) -> Result<GovernanceLock> {
-        // Boxed: callers' futures stay shallow (the type checker's depth limit).
-        Box::pin(self.take(None)).await
+        self.take(None).await
     }
 
     /// [`Self::lock`] for work that may be put off (what follows address writes and authority
@@ -2900,10 +2907,15 @@ impl Governance {
     /// connection nobody uses, holding back the changes after it — a revocation among them
     /// (twenty-sixth review S2).
     pub(crate) async fn lock_within(&self, limit: Duration) -> Result<GovernanceLock> {
-        Box::pin(self.take(Some(limit))).await
+        self.take(Some(limit)).await
     }
 
-    async fn take(&self, limit: Option<Duration>) -> Result<GovernanceLock> {
+    /// Boxed ([`corlith_core::boxed`]).
+    fn take(&self, limit: Option<Duration>) -> Boxed<'_, Result<GovernanceLock>> {
+        Box::pin(self.take_now(limit))
+    }
+
+    async fn take_now(&self, limit: Option<Duration>) -> Result<GovernanceLock> {
         let local = match limit {
             // Waiting for this process's own mutex holds nothing: giving up on it is safe.
             Some(limit) => tokio::time::timeout(limit, Arc::clone(&self.local).lock_owned())
@@ -3070,7 +3082,11 @@ struct Plan {
 }
 
 impl Plan {
-    async fn current(g: &GovernanceLock) -> Result<Self> {
+    fn current(g: &GovernanceLock) -> Boxed<'_, Result<Self>> {
+        Box::pin(Self::current_now(g))
+    }
+
+    async fn current_now(g: &GovernanceLock) -> Result<Self> {
         let matrix = g.roles.matrix().await?;
         Ok(Self {
             roles: matrix.roles,

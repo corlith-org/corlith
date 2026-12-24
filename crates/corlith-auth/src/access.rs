@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Result};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Db, FromAnyRow, Statement, Tx};
@@ -131,7 +132,13 @@ impl AccessService {
         resolve(On::Tx(tx), user_id, None).await
     }
 
-    async fn resolve(&self, user_id: Option<Uuid>, epoch: Option<i64>) -> Result<Principal> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    fn resolve(&self, user_id: Option<Uuid>, epoch: Option<i64>) -> Boxed<'_, Result<Principal>> {
+        Box::pin(self.resolve_now(user_id, epoch))
+    }
+
+    async fn resolve_now(&self, user_id: Option<Uuid>, epoch: Option<i64>) -> Result<Principal> {
         resolve(On::Db(&self.db), user_id, epoch).await
     }
 }

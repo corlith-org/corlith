@@ -26,6 +26,7 @@ pub mod translation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use crate::boxed::Boxed;
 use async_trait::async_trait;
 use corlith_cache::CacheBin;
 use corlith_core::{Error, Permission, PermissionRegistry, Result, ValidationErrors, msg};
@@ -448,7 +449,16 @@ impl LanguageService {
 
     /// The settings through `bin` (see [`settings`](Self::settings)), for readers that hold the
     /// store and the bin but not the service.
-    pub(crate) async fn cached(config: &ConfigStore, bin: &CacheBin) -> Result<LanguageSettings> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    pub(crate) fn cached<'a>(
+        config: &'a ConfigStore,
+        bin: &'a CacheBin,
+    ) -> Boxed<'a, Result<LanguageSettings>> {
+        Box::pin(Self::cached_now(config, bin))
+    }
+
+    async fn cached_now(config: &ConfigStore, bin: &CacheBin) -> Result<LanguageSettings> {
         let tags = || -> Result<Vec<corlith_cache::Tag>> {
             Ok(vec![
                 corlith_cache::Tag::config(SETTINGS_DOCUMENT)?,

@@ -68,6 +68,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Identifier, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -516,7 +517,11 @@ impl CacheBin {
         })
     }
 
-    pub async fn get(&self, key: &str) -> Result<Option<Cached>> {
+    pub fn get<'a>(&'a self, key: &'a str) -> Boxed<'a, Result<Option<Cached>>> {
+        Box::pin(self.get_now(key))
+    }
+
+    async fn get_now(&self, key: &str) -> Result<Option<Cached>> {
         Self::check_key(key)?;
         let found = self.read(&plain_key(key)).await?;
         if found.is_some() {

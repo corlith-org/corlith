@@ -19,6 +19,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::boxed::Boxed;
 use corlith_cache::{CacheBin, Computed, Tag};
 use corlith_core::{Error, Result, ValidationErrors, msg};
 use corlith_entity::config_translation::{OVERLAY_PREFIX, Original, Overlay, overlay_target};
@@ -103,31 +104,35 @@ impl ConfigTranslations {
     /// passes the gate, which moves that tag in its transaction). Empty for the site language
     /// and for a language the site does not have: configuration is written in the one, and the
     /// other's translators were retired with it (seventeenth review H11).
-    pub async fn overlay(&self, code: &str, original: &str) -> Result<Overlay> {
-        if !super::LanguageService::cached(&self.config, &self.bin)
-            .await?
-            .translated(code)
-        {
-            return Ok(Overlay::default());
-        }
-        let document = overlay_document(code, original);
-        let cached = self
-            .bin
-            .get_or_compute_json(&format!("config_translation:{document}"), || async {
-                Ok(Computed::value(
-                    self.load(&document).await?,
-                    vec![Tag::config(&document)?, crate::pages::authority_tag()?],
-                ))
-            })
-            .await;
-        match cached {
-            Ok(Some(overlay)) => Ok(overlay),
-            Ok(None) => self.load(&document).await,
-            Err(error) => {
-                tracing::warn!(%error, "the cache failed; reading an overlay directly");
-                self.load(&document).await
+    ///
+    /// Boxed ([`corlith_core::boxed`]), in one function: a check follows its callers by its name.
+    pub fn overlay<'a>(&'a self, code: &'a str, original: &'a str) -> Boxed<'a, Result<Overlay>> {
+        Box::pin(async move {
+            if !super::LanguageService::cached(&self.config, &self.bin)
+                .await?
+                .translated(code)
+            {
+                return Ok(Overlay::default());
             }
-        }
+            let document = overlay_document(code, original);
+            let cached = self
+                .bin
+                .get_or_compute_json(&format!("config_translation:{document}"), || async {
+                    Ok(Computed::value(
+                        self.load(&document).await?,
+                        vec![Tag::config(&document)?, crate::pages::authority_tag()?],
+                    ))
+                })
+                .await;
+            match cached {
+                Ok(Some(overlay)) => Ok(overlay),
+                Ok(None) => self.load(&document).await,
+                Err(error) => {
+                    tracing::warn!(%error, "the cache failed; reading an overlay directly");
+                    self.load(&document).await
+                }
+            }
+        })
     }
 
     /// `data` (document `name`) in language `code` (`None`: as it is).

@@ -23,10 +23,11 @@
 //! statement's turn cuts nothing off. And it holds for a statement that failed once the time of the
 //! work was over ([`corlith_core::deadline`]).
 
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
 
-use corlith_core::{Error, Result};
+use corlith_core::boxed::Boxed;
+use corlith_core::{Error, Opaque, Result};
 
 use crate::backend::Backend;
 use crate::db::{BaseTx, CUT_OFF, cut_off_by_time};
@@ -39,7 +40,7 @@ use crate::{Db, Tx};
 /// running on it).
 #[derive(Debug)]
 pub struct Scope {
-    shared: Arc<Shared>,
+    shared: Opaque<Shared>,
     db: Db,
 }
 
@@ -93,7 +94,7 @@ impl Scope {
     }
 
     pub(crate) fn new(db: &Db, tx: BaseTx) -> Self {
-        let shared = Arc::new(Shared {
+        let shared = Opaque::new(Shared {
             backend: tx.backend(),
             state: tokio::sync::Mutex::new(State {
                 tx: Some(tx),
@@ -104,7 +105,7 @@ impl Scope {
             next: AtomicU64::new(1),
         });
         Self {
-            db: db.scoped(Arc::clone(&shared)),
+            db: db.scoped(shared.clone()),
             shared,
         }
     }
@@ -221,7 +222,13 @@ impl Guard<'_> {
     /// Run savepoint bookkeeping. A failure means the savepoints are gone — the backend
     /// rolled the whole transaction back (a MySQL deadlock, a full SQLite disk) or the
     /// connection broke — so the scope is poisoned.
-    async fn run(&mut self, sql: String) -> Result<()> {
+    ///
+    /// Boxed ([`corlith_core::boxed`]).
+    fn run(&mut self, sql: String) -> Boxed<'_, Result<()>> {
+        Box::pin(self.run_now(sql))
+    }
+
+    async fn run_now(&mut self, sql: String) -> Result<()> {
         let outcome = self.conn()?.run_rendered(sql).await;
         if let Err(error) = &outcome {
             self.state.poisoned = Some(error.to_string());
@@ -277,19 +284,23 @@ fn name(id: u64) -> String {
 /// A transaction begun on a scoped handle: a savepoint.
 #[derive(Debug)]
 pub(crate) struct Nested {
-    shared: Arc<Shared>,
+    shared: Opaque<Shared>,
     id: u64,
     done: bool,
 }
 
 impl Nested {
-    pub(crate) async fn begin(shared: &Arc<Shared>) -> Result<Self> {
+    pub(crate) fn begin(shared: &Opaque<Shared>) -> Boxed<'_, Result<Self>> {
+        Box::pin(Self::begin_now(shared))
+    }
+
+    async fn begin_now(shared: &Opaque<Shared>) -> Result<Self> {
         let mut guard = shared.enter().await?;
         let id = shared.next.fetch_add(1, Ordering::Relaxed);
         guard.run(format!("SAVEPOINT {}", name(id))).await?;
         guard.state.live.push(id);
         Ok(Self {
-            shared: Arc::clone(shared),
+            shared: shared.clone(),
             id,
             done: false,
         })
@@ -309,7 +320,11 @@ impl Nested {
         Ok(guard)
     }
 
-    pub(crate) async fn release(mut self) -> Result<()> {
+    pub(crate) fn release(self) -> Boxed<'static, Result<()>> {
+        Box::pin(self.release_now())
+    }
+
+    async fn release_now(mut self) -> Result<()> {
         self.done = true;
         let mut guard = self.enter().await?;
         guard
@@ -320,7 +335,11 @@ impl Nested {
         Ok(())
     }
 
-    pub(crate) async fn rollback(mut self) -> Result<()> {
+    pub(crate) fn rollback(self) -> Boxed<'static, Result<()>> {
+        Box::pin(self.rollback_now())
+    }
+
+    async fn rollback_now(mut self) -> Result<()> {
         self.done = true;
         let mut guard = self.shared.enter().await?;
         if guard.state.live.contains(&self.id) {

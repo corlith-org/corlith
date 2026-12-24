@@ -3,6 +3,7 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
+use crate::boxed::Boxed;
 use axum::extract::{FromRef, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::middleware::Next;
@@ -208,7 +209,16 @@ pub(crate) async fn account_of(ctx: &AppContext, session: &Session) -> Result<Op
 /// `AccessService::principal_for_session` with the credential epoch stored at sign-in,
 /// cached for the rest of the request. A session whose user no longer resolves (blocked,
 /// deleted, or signed in before the password last changed) is ended on the spot.
-pub async fn resolve(ctx: &AppContext, parts: &Parts) -> Result<corlith_auth::Principal> {
+///
+/// Boxed ([`corlith_core::boxed`]).
+pub fn resolve<'a>(
+    ctx: &'a AppContext,
+    parts: &'a Parts,
+) -> Boxed<'a, Result<corlith_auth::Principal>> {
+    Box::pin(resolve_now(ctx, parts))
+}
+
+async fn resolve_now(ctx: &AppContext, parts: &Parts) -> Result<corlith_auth::Principal> {
     let lookup = async {
         let session = parts.extensions.get::<Session>();
         let user_id = match session {
