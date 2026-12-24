@@ -288,12 +288,21 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/agents/{id}/pause", ADMIN_FORMS),
     ("POST /admin/agents/{id}/resume", ADMIN_FORMS),
     ("POST /admin/agents/{id}/tokens", ADMIN_FORMS),
+    ("POST /admin/approvals/disable", ADMIN_FORMS),
+    ("POST /admin/approvals/enable", ADMIN_FORMS),
+    ("POST /admin/approvals/{id}/approve", ADMIN_FORMS),
+    ("POST /admin/approvals/{id}/refuse", ADMIN_FORMS),
+    ("POST /admin/audit/{id}/undo", ADMIN_FORMS),
     ("PUT /admin/agents/{id}", ADMIN_FORMS),
     ("POST /admin/assistant", PREVIEWS),
     ("POST /admin/assistant/stream", PREVIEWS),
     (
         "POST /admin/caches/clear",
         "the admin's form of the tool `cache.clear`: it calls the same gate operation directly, with its own handler checks",
+    ),
+    (
+        "POST /admin/imports/{id}/rollback",
+        "the admin's form of the tool `import.rollback`, which the web fronts do not have: it asks for a step-up, and each deletion has the rights of the account",
     ),
     (
         "POST /admin/config/import",
@@ -1086,9 +1095,10 @@ fn refusal(result: &Value) -> Value {
 }
 
 /// Every tool whose input is empty and that changes nothing.
-const READS: [&str; 17] = [
+const READS: [&str; 18] = [
     "agent.list",
     "agent.policy",
+    "approval.tools",
     "import.status",
     "import.messages",
     "maintenance.status",
@@ -1118,6 +1128,10 @@ const FOR_NO_TOKEN: [&str; 5] = [
     "agent.resume_all",
 ];
 
+/// The tools for API tokens alone, which no person calls: the tests that run every tool as a person
+/// find them refused, and `what_a_token_asks_is_recorded_and_changes_nothing_else` runs them.
+const TOKENS_OWN: [&str; 2] = ["approval.ask", "approval.mine"];
+
 /// The `expect` of `content.prune`'s sample: replaced by the digest its dry run prints where the
 /// sample's commit runs (forty-fifth review AL2: a digest of the set, not a count).
 const PRUNE_DIGEST_SAMPLE: &str = "the digest the dry run prints";
@@ -1126,6 +1140,7 @@ const PRUNE_DIGEST_SAMPLE: &str = "the digest the dry run prints";
 /// them: add it). Run in this order, each one's input is valid after the ones before it.
 async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
     let content = Samples::new(site).await;
+    let asked = Asked::new(site).await;
     let mut documents = config_documents(site).await;
     documents.insert(
         "system.site".to_owned(),
@@ -1134,6 +1149,10 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
     vec![
         ("cache.clear", json!({})),
         ("import.run", import_input("sample", "post")),
+        (
+            "import.inspect",
+            json!({ "export_file": import_input("inspected", "post")["export_file"] }),
+        ),
         ("import.status", json!({ "run": content.import })),
         ("import.messages", json!({ "run": content.import })),
         ("import.rollback", json!({ "run": content.import })),
@@ -1288,6 +1307,22 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         ("agent.pause_all", json!({})),
         ("agent.resume_all", json!({})),
         ("agent.delete", json!({ "agent": "helper" })),
+        ("approval.tools", json!({})),
+        ("approval.ask", asked.deletion.clone()),
+        ("approval.mine", json!({})),
+        ("approval.list", json!({ "all": true })),
+        ("approval.show", json!({ "request": asked.wanted.0 })),
+        (
+            "approval.approve",
+            json!({ "request": asked.wanted.0, "plan": asked.wanted.1 }),
+        ),
+        (
+            "approval.refuse",
+            json!({ "request": asked.unwanted, "note": "Not now" }),
+        ),
+        ("approval.enable", json!({})),
+        ("approval.disable", json!({})),
+        ("log.undo", json!({ "id": asked.granted })),
         ("state.list", json!({ "namespace": "link_check" })),
         (
             "state.get",
@@ -1517,6 +1552,85 @@ impl Samples {
     }
 }
 
+/// What the samples of the approval inbox and of undoing act on.
+struct Asked {
+    /// The input of `approval.ask` for the deletion of an article.
+    deletion: Value,
+    /// Two requests that wait for a person: the first with its plan's digest.
+    wanted: (String, String),
+    unwanted: String,
+    /// The audit record of a change of a role's grants.
+    granted: Uuid,
+}
+
+impl Asked {
+    async fn new(site: &Site) -> Self {
+        let ctx = site.ctx();
+        let keyed = |name: &'static str, input: Value| async move {
+            tools::run(ctx, &operator(), name, input, CONFIRMED)
+                .await
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+        };
+        let root = operator();
+        let item = |title: &'static str| {
+            let principal = root.principal();
+            async move {
+                ctx.entity_access
+                    .create(
+                        principal,
+                        corlith_core::Identifier::new("content").expect("a type"),
+                        corlith_core::Identifier::new("article").expect("a subtype"),
+                        corlith_kernel::EntityEdit {
+                            title: title.to_owned(),
+                            published: false,
+                            fields: serde_json::Map::new(),
+                        },
+                    )
+                    .await
+                    .expect("created")
+            }
+        };
+        keyed("approval.enable", json!({})).await;
+        let asker = site.token(&site.root, None).await;
+        let asks = |input: Value| {
+            let asker = asker.clone();
+            async move {
+                let asked = site.api(&asker, "approval.ask", &input, "").await;
+                assert_eq!(asked.status, StatusCode::OK, "{}", asked.text());
+                let own = site.api(&asker, "approval.mine", &json!({}), "").await;
+                own.json()["requests"][0]["request"]
+                    .as_str()
+                    .expect("an id")
+                    .to_owned()
+            }
+        };
+        let deletion = |id: Uuid| json!({ "tool": "content.delete", "input": { "type": "article", "id": id } });
+        let unasked = item("Not asked for").await;
+        let wanted = item("Asked for").await;
+        let kept = item("Kept").await;
+        let wanted = asks(deletion(wanted.id)).await;
+        let unwanted = asks(deletion(kept.id)).await;
+        let plan = keyed("approval.show", json!({ "request": wanted }))
+            .await
+            .output["plan"]
+            .as_str()
+            .expect("a plan")
+            .to_owned();
+        keyed(
+            "role.create",
+            json!({ "name": "lent", "label": "Lent", "grants": ["admin.access"] }),
+        )
+        .await;
+        let granted = site.audit("role.grants").await[0].id;
+        Self {
+            deletion: deletion(unasked.id),
+            wanted: (wanted, plan),
+            unwanted,
+            granted,
+        }
+    }
+}
+
 /// Store the site's own document (`system.site`, which `config.administer` owns: a fresh site
 /// has it only as its defaults), as the operator imports it.
 async fn store_site_document(site: &Site, name: &str) {
@@ -1578,29 +1692,14 @@ async fn the_same_call_through_each_front_gives_the_same_result_and_record(db: D
     for name in READS.into_iter().chain(["config.export"]) {
         let api = site.api(&token, name, &json!({}), "").await;
         assert_eq!(api.status, StatusCode::OK, "{name}: {}", api.text());
-        // What says that no agent has it is not there for one (seventy-first review).
-        let for_agents = described(name)
-            .definition
-            .not_on
-            .iter()
-            .all(|(front, _)| *front != Front::Agent);
+        let agent = site.agent_call(&token, name, json!({}), json!({})).await;
+        assert_eq!(agent["isError"], false, "{name}: {agent}");
         assert_eq!(
-            for_agents,
-            !["import.status", "import.messages"].contains(&name),
-            "{name}"
+            data_of(&agent).as_ref(),
+            Some(&agent["structuredContent"]),
+            "{name}: the text block carries the same data"
         );
-        let agent = if for_agents {
-            let agent = site.agent_call(&token, name, json!({}), json!({})).await;
-            assert_eq!(agent["isError"], false, "{name}: {agent}");
-            assert_eq!(
-                data_of(&agent).as_ref(),
-                Some(&agent["structuredContent"]),
-                "{name}: the text block carries the same data"
-            );
-            agent["structuredContent"].clone()
-        } else {
-            api.json()
-        };
+        let agent = agent["structuredContent"].clone();
         let words = described(name).definition.cli.command;
         let dir = tempfile::tempdir().expect("tempdir");
         let mut args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
@@ -1706,6 +1805,8 @@ async fn a_principal_without_the_permission_is_refused_identically_everywhere(db
     let site = Site::new(db).await;
     let token = site.token(&site.editor, None).await;
     let invoker = site.cli_invoker(&site.editor, None).await;
+    let nobody = account(site.ctx(), "no_rights", &[]).await;
+    let powerless = site.token(&nobody, None).await;
     let before = site.audit_count().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let editor = site.token_principal(&site.editor, None).await;
@@ -1718,6 +1819,11 @@ async fn a_principal_without_the_permission_is_refused_identically_everywhere(db
     assert_eq!(
         held,
         [
+            // An API token's own, whoever's it is: what it asks for is held to its rights, and
+            // while requests are off, as here, asking is refused (tried below).
+            "approval.ask",
+            "approval.mine",
+            "approval.tools",
             "content.create",
             "content.delete",
             "content.describe",
@@ -1769,6 +1875,30 @@ async fn a_principal_without_the_permission_is_refused_identically_everywhere(db
         );
         if described.definition.on(Front::Api) {
             assert_eq!(envelope(error), api.json(), "{name}: the same refusal");
+        }
+    }
+    // The three tools of the approval inbox that every token with the admin's permission has:
+    // asking is refused alike on both of a token's fronts while requests are off, and somebody
+    // without that permission is refused all three.
+    let ask = json!({ "tool": "content.delete", "input": { "type": "article", "id": "x" } });
+    for (tool, input) in [
+        ("approval.ask", ask),
+        ("approval.mine", json!({})),
+        ("approval.tools", json!({})),
+    ] {
+        let api = site.api(&powerless, tool, &input, "").await;
+        assert_eq!(api.status, StatusCode::FORBIDDEN, "{tool}: {}", api.text());
+        let agent = refusal(
+            &site
+                .agent_call(&powerless, tool, input.clone(), json!({}))
+                .await,
+        );
+        assert_eq!(agent, api.json(), "{tool}: the same refusal");
+        if tool == "approval.ask" {
+            let api = site.api(&token, tool, &input, "").await;
+            assert_eq!(api.status, StatusCode::FORBIDDEN, "{tool}: {}", api.text());
+            let agent = refusal(&site.agent_call(&token, tool, input, json!({})).await);
+            assert_eq!(agent, api.json(), "{tool}: the same refusal while off");
         }
     }
     assert_eq!(site.audit_count().await, before, "nothing was recorded");
@@ -3044,7 +3174,13 @@ async fn every_tools_plan_changes_nothing(db: Db) {
             let offered = described(name)
                 .definition
                 .on(corlith_tools::Invoker::front(invoker));
-            if *who != "a token" && offered {
+            if TOKENS_OWN.contains(name) {
+                assert_eq!(
+                    planned.is_ok(),
+                    *who == "a token",
+                    "{who}, {name}: {planned:?}"
+                );
+            } else if *who != "a token" && offered {
                 planned.unwrap_or_else(|error| panic!("{who}, {name}: {error}"));
             }
             let after = site.snapshot().await;
@@ -3070,7 +3206,7 @@ async fn every_tools_plan_changes_nothing(db: Db) {
                         matches!(ran, Err(Error::AccessDenied(_))),
                         "{who}, {name}: refused"
                     );
-                } else if *who != "a token" && offered {
+                } else if *who != "a token" && offered && !TOKENS_OWN.contains(name) {
                     ran.unwrap_or_else(|error| panic!("{who}, {name}: {error}"));
                 }
                 let after = site.snapshot().await;
@@ -3104,6 +3240,11 @@ async fn every_tool_records_what_its_definition_declares(db: Db) {
     let operator = operator();
     for (name, mut input) in sample_inputs(&site).await {
         let definition = described(name).definition;
+        if TOKENS_OWN.contains(&name) {
+            let refused = tools::run(site.ctx(), &operator, name, input, CONFIRMED).await;
+            assert!(refused.is_err(), "{name}: a person makes the call");
+            continue;
+        }
         if input["expect"] == PRUNE_DIGEST_SAMPLE {
             let dry = tools::run(
                 site.ctx(),
@@ -3189,6 +3330,53 @@ async fn every_tool_records_what_its_definition_declares(db: Db) {
             }
         }
     }
+}
+
+/// The tools for tokens alone, with a stored token on both web fronts: a dry run stores nothing, an
+/// asking records itself once and writes its request and nothing else, looking records nothing.
+#[corlith_db::test]
+async fn what_a_token_asks_is_recorded_and_changes_nothing_else(db: Db) {
+    let site = Site::new(db).await;
+    let content = Asked::new(&site).await;
+    let (token, token_id) = site.token_with_id(&site.root, None).await;
+    // A first call notes when the token was used.
+    site.api(&token, "approval.mine", &json!({}), "").await;
+    let before = site.snapshot().await;
+    let dry = site
+        .api(&token, "approval.ask", &content.deletion, "?dry_run=true")
+        .await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.text());
+    let mine = site
+        .agent_call(&token, "approval.mine", json!({}), json!({}))
+        .await;
+    assert_eq!(mine["structuredContent"]["requests"], json!([]), "{mine}");
+    let after = site.snapshot().await;
+    assert!(
+        changed(&before, &after).is_empty(),
+        "{:#?}",
+        changed(&before, &after)
+    );
+    let asked = site
+        .agent_call(&token, "approval.ask", content.deletion.clone(), json!({}))
+        .await;
+    assert_eq!(asked["isError"], false, "{asked}");
+    let records = site.audit("approval.ask").await;
+    let own: Vec<&AuditEntry> = records
+        .iter()
+        .filter(|record| record.token == Some(token_id.to_string()))
+        .collect();
+    assert_eq!(own.len(), 1, "{records:?}");
+    assert!(
+        site.ctx()
+            .entities
+            .get_raw(
+                Uuid::try_parse(content.deletion["input"]["id"].as_str().expect("an id"))
+                    .expect("a uuid")
+            )
+            .await
+            .is_ok(),
+        "nothing ran"
+    );
 }
 
 /// Strict decoding of a real tool through each web front: an unknown field, a wrong type, an

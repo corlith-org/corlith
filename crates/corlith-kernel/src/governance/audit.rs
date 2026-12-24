@@ -339,6 +339,19 @@ impl Content<'_> {
     }
 }
 
+/// `summary` naming `approval`, the approval request the actor's call was asked for in, if it was
+/// (seventy-fifth review BP7). A part of the summary, which every form of the hash covers: a
+/// record without one is what it always was.
+fn with_approval(summary: Value, approval: Option<Uuid>) -> Value {
+    match (summary, approval) {
+        (Value::Object(mut summary), Some(approval)) => {
+            summary.insert("approval".to_owned(), json!(approval));
+            Value::Object(summary)
+        }
+        (summary, _) => summary,
+    }
+}
+
 /// `value` with every object's keys in sorted order.
 fn sorted(value: &Value) -> Value {
     match value {
@@ -357,8 +370,32 @@ fn sorted(value: &Value) -> Value {
 }
 
 impl GovernanceLock {
-    /// Write an audit record in the lock's transaction, chained to the record before it.
+    /// Write an audit record in the lock's transaction, chained to the record before it; for a
+    /// change that undoes a recorded one, a second beside it that names that record
+    /// ([`super::undo`]).
     pub(crate) async fn record(
+        &self,
+        actor: &Actor,
+        action: AuditAction,
+        target: Target,
+        summary: Value,
+    ) -> Result<()> {
+        self.write_record(actor, action, target, summary).await?;
+        match super::undo::undone() {
+            None => Ok(()),
+            Some((id, undone)) => {
+                self.write_record(
+                    actor,
+                    actions::AUDIT_UNDO,
+                    Target::of("audit", id.to_string()),
+                    serde_json::json!({ "undoes": id, "action": undone }),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn write_record(
         &self,
         actor: &Actor,
         action: AuditAction,
@@ -372,6 +409,7 @@ impl GovernanceLock {
             actor.refuse_read_only()?;
         }
         let action = action.name();
+        let summary = with_approval(summary, actor.approval());
         let (actor_id, actor_name) = match &actor.kind {
             ActorKind::User(id) => (
                 Some(id.to_string()),

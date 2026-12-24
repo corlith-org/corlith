@@ -1151,6 +1151,21 @@ export interface AuditEntry {
   session: string | null;
 }
 
+/** One record, and what undoing it would change (`Admin/Audit/Show`). */
+export interface AuditShowProps {
+  record: AuditEntry;
+  undo: {
+    /** This kind of change can be undone from its record. */
+    possible: boolean;
+    /** Nothing is in the way. */
+    ready: boolean;
+    /** Why it cannot be undone, or what is in the way (localised). */
+    problem: string | null;
+    now: unknown;
+    then: unknown;
+  };
+}
+
 /** The verification of the audit log's hash chain (`Admin/Audit/Index`). */
 export interface AuditChain {
   intact: boolean;
@@ -2751,6 +2766,68 @@ export interface AgentShowProps {
   second_step: boolean;
 }
 
+/** Where an API token's request for a person stands. */
+export type ApprovalState = "waiting" | "approved" | "done" | "failed" | "unknown" | "refused" | "expired" | "ended";
+
+export interface ApprovalRow {
+  id: string;
+  /** The tool asked for, e.g. `content.delete`. */
+  tool: string;
+  state: ApprovalState;
+  /** The account whose token asks (`null`: deleted). */
+  account: string | null;
+  /** The agent that asks, if the token is an agent's. */
+  agent: string | null;
+  created_at: string;
+  expires_at: string;
+  ended_at: string | null;
+  decided_by: string | null;
+}
+
+/** `Admin/Approvals/Index`. */
+export interface ApprovalsIndexProps {
+  requests: ApprovalRow[];
+  /** Those that ended are listed too. */
+  all: boolean;
+  /** API tokens may ask at all. */
+  enabled: boolean;
+  can_enable: boolean;
+  /** The tools that may be asked for. */
+  tools: string[];
+}
+
+/** What the site itself says a request is about and would do, as the viewer may see it. */
+export interface ApprovalDescription {
+  /** The id of what it is about. */
+  target: string;
+  facts: { name: string; value: string }[];
+  /** What else is deleted. */
+  removes: string[];
+  /** What else is changed. */
+  changes: string[];
+  /** What of that the viewer may not see, by number and kind: they cannot approve it then. */
+  unseen: string[];
+  touches: number;
+}
+
+/** `Admin/Approvals/Show`: everything but `request` is empty unless `readable`. */
+export interface ApprovalShowProps {
+  request: ApprovalRow;
+  /** The viewer could make the call, so what is asked is shown. */
+  readable: boolean;
+  /** The call as the asker sent it. */
+  input: unknown;
+  /** The asker's words. */
+  reason: string;
+  /** The site's words, while the request waits. */
+  about: ApprovalDescription | null;
+  /** Why the site has none: the call would be refused as things are now. */
+  refused_now: string | null;
+  /** The digest of what is shown: sent back to approve exactly that. */
+  plan: string | null;
+  note: string | null;
+}
+
 /** An empty budget: the default for a new agent, unchanged for one that exists. */
 export type AgentBudgetsPayload = { [K in keyof AgentBudgets]: number | null };
 
@@ -3103,6 +3180,65 @@ export interface EventsIndexProps {
 export interface EventShowProps {
   event: StoredEvent;
   audit_url: string;
+}
+
+// ---------------------------------------------------------------------------------------
+// Imports (docs/PAGES.md, "Imports")
+// ---------------------------------------------------------------------------------------
+
+export type ImportState =
+  "running" | "rolling_back" | "interrupted" | "stopped" | "limited" | "completed" | "rolled_back" | "partly_rolled_back";
+
+/** What a run counted of one kind of thing. */
+export interface ImportCount {
+  found: number;
+  new: number;
+  updated: number;
+  unchanged: number;
+  used: number;
+  kept: number;
+  not_imported: number;
+}
+
+/** A run of an import. Its names come from another site's file: untrusted text. */
+export interface ImportRun {
+  id: string;
+  state: ImportState;
+  /** It works now: it can be neither rolled back nor begun beside. */
+  works: boolean;
+  source: string;
+  site: string;
+  file: string;
+  started_at: string;
+  updated_at: string;
+  counts: Record<string, ImportCount>;
+}
+
+/** What a run said of one thing, or (`foreign_id` empty) of the whole file. */
+export interface ImportMessage {
+  id: string;
+  level: string;
+  kind: string;
+  foreign_id: string;
+  title: string;
+  message: string;
+}
+
+/** `Admin/Imports/Index`. */
+export interface ImportsIndexProps {
+  runs: ImportRun[];
+}
+
+/** `Admin/Imports/Show`. */
+export interface ImportShowProps {
+  run: ImportRun;
+  messages: ImportMessage[];
+  filters: { level: string };
+  levels: string[];
+  /** Whether this is the first page of messages. */
+  first: boolean;
+  /** What `after` takes for the next page, when there is one. */
+  next: string | null;
 }
 
 // ---------------------------------------------------------------------------------------

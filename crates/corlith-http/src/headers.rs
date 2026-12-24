@@ -33,6 +33,10 @@ pub const X_INERTIA_ERROR_BAG: HeaderName = HeaderName::from_static("x-inertia-e
 /// used a form or button. Anyone can send it, so it may only ever take something away from a
 /// request.
 pub const X_CORLITH_REGION: HeaderName = HeaderName::from_static("x-corlith-region");
+/// The path and query of the page a form of the site is sent from, as the site's own frontend says
+/// it: a page whose policy is to send no `Referer` still gets its visitor back
+/// ([`local_path`](crate::url::local_path) alone is believed).
+pub const X_CORLITH_FROM: HeaderName = HeaderName::from_static("x-corlith-from");
 /// The CSRF token echoed by the client on unsafe requests.
 pub const X_XSRF_TOKEN: HeaderName = HeaderName::from_static("x-xsrf-token");
 /// Where a request comes from, as the browser says it (`same-origin`, `cross-site`, …).

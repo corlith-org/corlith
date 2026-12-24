@@ -26,16 +26,15 @@
 //! do; it is never a way to learn what it may not):
 //!
 //! 1. the tool exists and is offered on the invoker's front ([`Definition::off`]: its own
-//!    `not_on`, and — until a person's approval can be recorded — no tool that destroys
-//!    something or changes authority on the agent front) ([`Error::NotFound`]);
+//!    `not_on`, and no tool that destroys something or changes authority on the agent
+//!    front) ([`Error::NotFound`]);
 //! 2. the invoker holds every permission the tool declares ([`Error::AccessDenied`]; a web or
 //!    agent caller's permissions are already narrowed to its token's scope);
 //! 3. a dry run is asked only of a tool that can report honestly ([`DRY_RUN_FIELD`]);
 //! 4. a tool that destroys something or changes authority is run, or previewed, only for an
 //!    invoker a person is present for ([`Invoker::person_present`]): never for an API token,
-//!    on any front, until a person's approval can be recorded ([`Error::AccessDenied`],
-//!    [`TOKEN_NEEDS_APPROVAL`]; thirty-eighth review AE1: the credential decides, not the
-//!    route it took);
+//!    on any front ([`Error::AccessDenied`], [`TOKEN_NEEDS_APPROVAL`]; thirty-eighth review
+//!    AE1: the credential decides, not the route it took);
 //! 5. a destructive tool is confirmed ([`CONFIRM_FIELD`]) — a dry run, which changes nothing,
 //!    needs no confirmation;
 //! 6. a tool that changes authority is run, or previewed, only by an invoker that may change
@@ -46,6 +45,10 @@
 //!    ([`Invoker::bound`]): it can change authority only if it declares `authority`, write
 //!    only if it is not a read; its own operation writes the audit record and attribution
 //!    through the site's authority gate (the registry writes no second record).
+//!
+//! What a token may not run it may have planned for a person ([`Registry::propose`]: the plan
+//! and its rehearsal, never a commit); [`Registry::run_approved`] is that person's own call, held
+//! to every point above and committed only while its plan is the one they approved.
 //!
 //! The fronts derive everything else from the definition: arguments and output formats
 //! ([`render`]), routes and the OpenAPI description ([`openapi`]), the agent tool list and
@@ -76,18 +79,19 @@ pub const DRY_RUN_FIELD: &str = "dry_run";
 pub const INPUT_FIELD: &str = "input";
 
 /// Why no tool that destroys something or changes authority is offered on the agent front
-/// (thirty-seventh review AD4): there an agent's own word would be the only approval. Lifted
-/// only by the approval inbox (ROADMAP Phase 3), which records a person's decision.
+/// (thirty-seventh review AD4): there an agent's own word would be the only approval. What an
+/// agent may do is ask ([`Registry::propose`], the approval inbox): a person then makes the call.
 pub const AGENT_NEEDS_APPROVAL: &str = "it destroys something or changes authority, which needs \
-     a person's approval; the agent interface cannot take one until the approval inbox exists";
+     a person: an agent may only ask for it through the approval inbox (`approval.ask`), where \
+     the site takes requests";
 
 /// Why an API token is refused every tool that destroys something or changes authority, on
 /// every front (thirty-eighth review AE1): an agent may hold the token, and whatever it sends —
-/// `confirm=true` included — is its own word, not a person's. Lifted only by the approval
-/// inbox (ROADMAP Phase 3).
+/// `confirm=true` included — is its own word, not a person's. It holds with the approval inbox
+/// too: what a token asks for there is run as a call of the person who approves it.
 pub const TOKEN_NEEDS_APPROVAL: &str = "it destroys something or changes authority, which needs \
-     a person's approval: an API token cannot give one until the approval inbox exists; sign in \
-     or use the command line";
+     a person: an API token may only ask for it through the approval inbox (`approval.ask`), \
+     where the site takes requests; sign in or use the command line";
 
 /// What a tool does to the site.
 ///
@@ -422,6 +426,61 @@ pub trait Preview<C: Site<I>, I: Invoker>: Tool<C, I> {
         let _ = (site, plan);
         Ok(())
     }
+
+    /// What the plan stands on, for a call that a person approves later ([`Registry::propose`]):
+    /// the revision of the item it would change, a digest of the document. It is another one
+    /// whenever anything the call depends on changed, also where the preview would read the same,
+    /// and the commit is held to it. `None` (the default): the tool cannot be asked for.
+    fn basis(&self, plan: &Self::Plan) -> Option<String> {
+        let _ = plan;
+        None
+    }
+
+    /// What the site says of the call to the person who decides it, as the planning invoker may
+    /// see it ([`Registry::describe`]): what the thing is, and everything else the call removes
+    /// or changes. Refused when the invoker could not carry the whole call out. Default: the
+    /// tool cannot be asked for.
+    async fn describe(&self, site: &C::Reads<'_>, plan: &Self::Plan) -> Result<Description> {
+        let _ = (site, plan);
+        Err(cannot_be_asked_for(self.definition().name))
+    }
+}
+
+/// One thing the site says of a call: what it is, and how it stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Fact {
+    pub name: String,
+    pub value: String,
+}
+
+/// A call as the site describes it to one person ([`Preview::describe`]): the site's own words,
+/// with the names and titles in them bounded and cleaned by whoever made it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Description {
+    /// What the call is about, by its id: never text anyone wrote.
+    pub target: String,
+    pub facts: Vec<Fact>,
+    /// What else goes with it.
+    pub removes: Vec<String>,
+    /// What else is changed by it.
+    pub changes: Vec<String>,
+    /// What of that this person may not see, by number and kind.
+    pub unseen: Vec<String>,
+    /// How many things the call removes or changes, those not seen among them.
+    pub touches: usize,
+}
+
+impl Description {
+    /// The description as lines.
+    pub fn lines(&self) -> Vec<String> {
+        self.facts
+            .iter()
+            .map(|fact| format!("{}: {}", fact.name, fact.value))
+            .chain(self.removes.iter().cloned())
+            .chain(self.changes.iter().cloned())
+            .chain(self.unseen.iter().cloned())
+            .collect()
+    }
 }
 
 /// Asked of the registry: whether to confirm and whether to only report.
@@ -439,6 +498,32 @@ pub struct Ran {
     pub output: Value,
     /// The output as lines for a person.
     pub text: Vec<String>,
+}
+
+/// What a call would do, as [`Registry::propose`] found it: what a person approves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposal {
+    /// The tool's preview of its plan, as JSON of its output type.
+    pub output: Value,
+    /// The same as lines for a person.
+    pub text: Vec<String>,
+    /// What the plan stands on ([`Preview::basis`]).
+    pub basis: String,
+}
+
+impl Proposal {
+    /// Whether `other` is the same plan on the same basis (the lines follow from the output).
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.output == other.output && self.basis == other.basis
+    }
+}
+
+/// How an approved call ended ([`Registry::run_approved`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Approved {
+    Ran(Ran),
+    /// Its plan is no longer the approved one: nothing was run.
+    Changed(Proposal),
 }
 
 /// A tool as the fronts describe it.
@@ -467,6 +552,26 @@ trait Erased<C: Site<I>, I: Invoker>: Send + Sync {
         input: Value,
         dry_run: bool,
     ) -> Result<Ran>;
+    /// Decode `input`, plan as `planner` and rehearse it: what the call would do, committed
+    /// never.
+    async fn propose_value(&self, site: &C, planner: &I, input: Value) -> Result<Proposal>;
+    /// [`propose_value`](Self::propose_value), and the same plan described.
+    async fn describe_value(
+        &self,
+        site: &C,
+        planner: &I,
+        input: Value,
+    ) -> Result<(Proposal, Description)>;
+    /// Decode `input`, plan as `planner` and, if the plan is `approved`, commit it as
+    /// `committer`.
+    async fn run_approved_value(
+        &self,
+        site: &C,
+        planner: &I,
+        committer: &I,
+        input: Value,
+        approved: &Proposal,
+    ) -> Result<Approved>;
     /// Decode `input` and plan as `planner`, nothing else (the purity test).
     #[cfg(any(test, feature = "testing"))]
     async fn plan_value(&self, site: &C, planner: &I, input: Value) -> Result<()>;
@@ -493,6 +598,9 @@ fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
 /// The output of tool `T` previewed from its plan.
 type PreviewFn<C, I, T> = fn(&T, &<T as Tool<C, I>>::Plan) -> <T as Tool<C, I>>::Output;
 
+/// What tool `T`'s plan stands on ([`Preview::basis`]).
+type BasisFn<C, I, T> = fn(&T, &<T as Tool<C, I>>::Plan) -> Option<String>;
+
 /// The rehearsal of tool `T`'s plan ([`Preview::rehearse`]).
 type RehearseFn<C, I, T> =
     for<'a> fn(&'a T, &'a C, &'a I, &'a <T as Tool<C, I>>::Plan) -> Half<'a, Result<()>>;
@@ -510,10 +618,29 @@ fn rehearse<'a, C: Site<I>, I: Invoker, T: Preview<C, I>>(
     })
 }
 
+/// The description of tool `T`'s plan ([`Preview::describe`]).
+type DescribeFn<C, I, T> =
+    for<'a> fn(&'a T, &'a C, &'a I, &'a <T as Tool<C, I>>::Plan) -> Half<'a, Result<Description>>;
+
+/// [`Preview::describe`] of `tool`, given the read view as `planner`.
+fn describe<'a, C: Site<I>, I: Invoker, T: Preview<C, I>>(
+    tool: &'a T,
+    site: &'a C,
+    planner: &'a I,
+    plan: &'a T::Plan,
+) -> Half<'a, Result<Description>> {
+    Box::pin(async move {
+        tool.describe(&site.reads(planner, Admitted(())), plan)
+            .await
+    })
+}
+
 /// How a tool that offers a dry run makes one.
 struct DryRun<C: Site<I>, I: Invoker, T: Tool<C, I>> {
+    describe: DescribeFn<C, I, T>,
     rehearse: RehearseFn<C, I, T>,
     preview: PreviewFn<C, I, T>,
+    basis: BasisFn<C, I, T>,
 }
 
 impl<C: Site<I>, I: Invoker, T: Tool<C, I>> Clone for DryRun<C, I, T> {
@@ -529,6 +656,38 @@ struct Holder<C: Site<I>, I: Invoker, T: Tool<C, I>> {
     tool: T,
     preview: Option<DryRun<C, I, T>>,
     types: PhantomData<fn(&C, &I)>,
+}
+
+impl<C: Site<I>, I: Invoker, T: Tool<C, I>> Holder<C, I, T> {
+    /// The plan of `input` as `planner`, rehearsed, and the proposal it makes.
+    async fn proposed(&self, site: &C, planner: &I, input: Value) -> Result<(T::Plan, Proposal)> {
+        let input: T::Input = decode(input)?;
+        let tool = &self.tool;
+        let name = tool.definition().name;
+        let Some(dry_run) = self.preview else {
+            return Err(cannot_be_asked_for(name));
+        };
+        let plan = site
+            .acting(
+                planner,
+                Box::pin(async move { tool.plan(&site.reads(planner, Admitted(())), input).await }),
+            )
+            .await?;
+        site.acting(planner, (dry_run.rehearse)(tool, site, planner, &plan))
+            .await?;
+        let basis = (dry_run.basis)(tool, &plan).ok_or_else(|| cannot_be_asked_for(name))?;
+        let output = (dry_run.preview)(tool, &plan);
+        let proposal = Proposal {
+            text: tool.text(&output),
+            output: serde_json::to_value(&output).map_err(Error::internal)?,
+            basis,
+        };
+        Ok((plan, proposal))
+    }
+}
+
+fn cannot_be_asked_for(name: &str) -> Error {
+    Error::access_denied(format!("the tool `{name}` cannot be asked for"))
 }
 
 #[async_trait]
@@ -595,6 +754,58 @@ where
         let text = self.tool.text(&output);
         let output = serde_json::to_value(&output).map_err(Error::internal)?;
         Ok(Ran { output, text })
+    }
+
+    async fn propose_value(&self, site: &C, planner: &I, input: Value) -> Result<Proposal> {
+        self.proposed(site, planner, input)
+            .await
+            .map(|(_, proposal)| proposal)
+    }
+
+    async fn describe_value(
+        &self,
+        site: &C,
+        planner: &I,
+        input: Value,
+    ) -> Result<(Proposal, Description)> {
+        let (plan, proposal) = self.proposed(site, planner, input).await?;
+        let Some(dry_run) = self.preview else {
+            return Err(cannot_be_asked_for(self.tool.definition().name));
+        };
+        let description = site
+            .acting(
+                planner,
+                (dry_run.describe)(&self.tool, site, planner, &plan),
+            )
+            .await?;
+        Ok((proposal, description))
+    }
+
+    async fn run_approved_value(
+        &self,
+        site: &C,
+        planner: &I,
+        committer: &I,
+        input: Value,
+        approved: &Proposal,
+    ) -> Result<Approved> {
+        let (plan, now) = self.proposed(site, planner, input).await?;
+        if !now.same_as(approved) {
+            return Ok(Approved::Changed(now));
+        }
+        let tool = &self.tool;
+        let output = site
+            .acting(
+                committer,
+                Box::pin(async move {
+                    tool.commit(&site.writes(committer, Admitted(())), plan)
+                        .await
+                }),
+            )
+            .await?;
+        let text = tool.text(&output);
+        let output = serde_json::to_value(&output).map_err(Error::internal)?;
+        Ok(Approved::Ran(Ran { output, text }))
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -726,15 +937,7 @@ fn admit<I: Invoker>(described: &Described, invoker: &I, flags: Flags) -> Result
     if !definition.on(invoker.front()) {
         return Err(Error::not_found(format!("tool `{name}`")));
     }
-    if let Some(missing) = definition
-        .permissions
-        .iter()
-        .find(|permission| !invoker.holds(permission))
-    {
-        return Err(Error::access_denied(format!(
-            "the tool `{name}` needs the permission `{missing}`"
-        )));
-    }
+    check_permissions(definition, invoker)?;
     check_dry_run(described, flags)?;
     if needs_approval(definition) && !invoker.person_present() {
         return Err(Error::access_denied(format!(
@@ -748,9 +951,39 @@ fn admit<I: Invoker>(described: &Described, invoker: &I, flags: Flags) -> Result
     Ok(())
 }
 
+fn check_permissions<I: Invoker>(definition: &Definition, invoker: &I) -> Result<()> {
+    match definition
+        .permissions
+        .iter()
+        .find(|permission| !invoker.holds(permission))
+    {
+        None => Ok(()),
+        Some(missing) => Err(Error::access_denied(format!(
+            "the tool `{}` needs the permission `{missing}`",
+            definition.name
+        ))),
+    }
+}
+
+/// Whether `invoker` may ask a person to make this call ([`Registry::propose`]): what [`admit`]
+/// asks but for the person, the confirmation and the agent front's rule, which are what is being
+/// asked for. Never for a tool that changes authority, takes a secret, offers no dry run, or is
+/// kept off the front for a reason of its own.
+fn admit_asking<I: Invoker>(described: &Described, invoker: &I) -> Result<()> {
+    let definition = described.definition;
+    let kept_off = definition
+        .not_on
+        .iter()
+        .any(|(front, _)| *front == invoker.front());
+    if definition.authority || definition.cli.secret.is_some() || !described.dry_run || kept_off {
+        return Err(cannot_be_asked_for(definition.name));
+    }
+    check_permissions(definition, invoker)
+}
+
 /// Whether `definition` destroys something or changes authority: what only a person may
 /// approve (the agent front's rule and the token's, [`Definition::off`] and [`admit`]).
-fn needs_approval(definition: &Definition) -> bool {
+pub fn needs_approval(definition: &Definition) -> bool {
     definition.authority || definition.effect == Effect::Destructive
 }
 
@@ -780,8 +1013,10 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
         self.add(Holder {
             tool,
             preview: Some(DryRun {
+                describe: describe::<C, I, T>,
                 rehearse: rehearse::<C, I, T>,
                 preview: <T as Preview<C, I>>::preview,
+                basis: <T as Preview<C, I>>::basis,
             }),
             types: PhantomData,
         })
@@ -845,6 +1080,69 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
         let planner = call.planning(described.definition);
         let committer = call.bound(described.definition);
         tool.run_value(site, &planner, &committer, input, flags.dry_run)
+            .await
+    }
+
+    fn tool(&self, name: &str) -> Result<&Arc<dyn Erased<C, I>>> {
+        self.tools
+            .get(name)
+            .ok_or_else(|| Error::not_found(format!("tool `{name}`")))
+    }
+
+    /// What tool `name` would do with `input` if `invoker` could call it: its plan as `invoker`,
+    /// held to its permissions and unable to write, rehearsed and previewed, for a person to
+    /// approve ([`run_approved`](Self::run_approved)). Nothing is run and nothing may be:
+    /// that `invoker` may ask is no admission to the call.
+    pub async fn propose(
+        &self,
+        site: &C,
+        invoker: &I,
+        name: &str,
+        input: Value,
+    ) -> Result<Proposal> {
+        let tool = self.tool(name)?;
+        let described = tool.described();
+        admit_asking(&described, invoker)?;
+        let planner = invoker.planning(described.definition);
+        tool.propose_value(site, &planner, input).await
+    }
+
+    /// [`propose`](Self::propose), with the site's description of that very plan as `invoker`
+    /// may see it: what a person decides by.
+    pub async fn describe(
+        &self,
+        site: &C,
+        invoker: &I,
+        name: &str,
+        input: Value,
+    ) -> Result<(Proposal, Description)> {
+        let tool = self.tool(name)?;
+        let described = tool.described();
+        admit_asking(&described, invoker)?;
+        let planner = invoker.planning(described.definition);
+        tool.describe_value(site, &planner, input).await
+    }
+
+    /// Run tool `name` for `invoker`, who confirmed `approved`, with `input`: every check of
+    /// [`run`](Self::run) — a person present among them, so whoever asked for the call cannot
+    /// make it here either — and the commit only if the plan made now is still the approved one.
+    pub async fn run_approved(
+        &self,
+        site: &C,
+        invoker: &I,
+        name: &str,
+        input: Value,
+        approved: &Proposal,
+    ) -> Result<Approved> {
+        let tool = self.tool(name)?;
+        let described = tool.described();
+        admit(&described, invoker, CONFIRMED)?;
+        admit_asking(&described, invoker)?;
+        let prepared = site.prepare(invoker, described.definition, false).await?;
+        let call = prepared.as_ref().unwrap_or(invoker);
+        let planner = call.planning(described.definition);
+        let committer = call.bound(described.definition);
+        tool.run_approved_value(site, &planner, &committer, input, approved)
             .await
     }
 
@@ -1093,6 +1391,11 @@ mod tests {
             }
             Ok(())
         }
+
+        fn basis(&self, plan: &String) -> Option<String> {
+            // What the tests change between the asking and the approval.
+            (plan != "baseless").then(|| format!("basis of {plan}"))
+        }
     }
 
     const WIPE: Definition = Definition {
@@ -1118,6 +1421,13 @@ mod tests {
         ..WIPE
     };
 
+    /// Destructive, no change of authority, with a dry run: what a token may ask for.
+    const TRIM: Definition = Definition {
+        name: "thing.trim",
+        cli: CliShape::words(&["thing", "trim"]),
+        ..PRUNE
+    };
+
     /// A write that the command line does not offer.
     const NOTE: Definition = Definition {
         name: "thing.note",
@@ -1133,6 +1443,7 @@ mod tests {
         Registry::new()
             .with_preview(Fake(&WIPE))
             .and_then(|r| r.with(Fake(&PRUNE)))
+            .and_then(|r| r.with_preview(Fake(&TRIM)))
             .and_then(|r| r.with_preview(Fake(&NOTE)))
             .expect("valid")
     }
@@ -1186,6 +1497,103 @@ mod tests {
 
     fn input() -> Value {
         serde_json::json!({ "name": "a" })
+    }
+
+    /// What a token asks for is planned and rehearsed, never committed, and only for a tool that
+    /// a person's approval is all it lacks.
+    #[tokio::test]
+    async fn a_token_proposes_and_commits_nothing() {
+        let asker = token(Front::Agent, &["thing.administer"]);
+        let site = Log::default();
+        let made = registry()
+            .propose(&site, &asker, "thing.trim", input())
+            .await
+            .expect("proposed");
+        assert_eq!(made.basis, "basis of a");
+        let log = site.log.lock().expect("lock").clone();
+        assert!(!log.iter().any(|line| line.contains("commit")), "{log:?}");
+        for (name, input) in [
+            // Changes authority; offers no dry run; stands on nothing.
+            ("thing.wipe", input()),
+            ("thing.prune", input()),
+            ("thing.trim", serde_json::json!({ "name": "baseless" })),
+        ] {
+            let refused = registry().propose(&site, &asker, name, input).await;
+            assert!(
+                matches!(refused, Err(Error::AccessDenied(_))),
+                "{name}: {refused:?}"
+            );
+        }
+        let unheld = token(Front::Agent, &[]);
+        let refused = registry()
+            .propose(&site, &unheld, "thing.trim", input())
+            .await;
+        assert!(
+            matches!(refused, Err(Error::AccessDenied(_))),
+            "{refused:?}"
+        );
+    }
+
+    /// Each reason not to take a request stands on its own, whatever else would refuse it later.
+    #[test]
+    fn a_secret_a_missing_dry_run_and_a_closed_front_each_refuse_the_asking() {
+        const SECRET: Definition = Definition {
+            cli: CliShape {
+                secret: Some(("name", "The name.")),
+                ..CliShape::words(&["thing", "trim"])
+            },
+            ..TRIM
+        };
+        let asking = |definition: &'static Definition, dry_run, front| {
+            let described = Described {
+                definition,
+                dry_run,
+                input: Value::Null,
+                output: Value::Null,
+            };
+            admit_asking(&described, &token(front, &["thing.administer"]))
+        };
+        assert!(asking(&TRIM, true, Front::Api).is_ok());
+        assert!(asking(&SECRET, true, Front::Api).is_err(), "a secret");
+        assert!(asking(&TRIM, false, Front::Api).is_err(), "no dry run");
+        assert!(asking(&NOTE, true, Front::Api).is_ok());
+        assert!(asking(&NOTE, true, Front::Cli).is_err(), "a closed front");
+    }
+
+    /// An approved call runs for a person, and only as the plan that was approved.
+    #[tokio::test]
+    async fn an_approved_call_runs_for_a_person_and_only_as_approved() {
+        let held = ["thing.administer"];
+        let person = api(&held, false);
+        let site = Log::default();
+        let approved = registry()
+            .propose(&site, &person, "thing.trim", input())
+            .await
+            .expect("proposed");
+        let asker = token(Front::Api, &held);
+        let refused = registry()
+            .run_approved(&site, &asker, "thing.trim", input(), &approved)
+            .await;
+        assert!(
+            matches!(refused, Err(Error::AccessDenied(_))),
+            "{refused:?}"
+        );
+        let other = Proposal {
+            basis: "something else".to_owned(),
+            ..approved.clone()
+        };
+        let changed = registry()
+            .run_approved(&site, &person, "thing.trim", input(), &other)
+            .await
+            .expect("compared");
+        assert!(matches!(changed, Approved::Changed(_)), "{changed:?}");
+        let log = site.log.lock().expect("lock").clone();
+        assert!(!log.iter().any(|line| line.contains("commit")), "{log:?}");
+        let ran = registry()
+            .run_approved(&site, &person, "thing.trim", input(), &approved)
+            .await
+            .expect("ran");
+        assert!(matches!(ran, Approved::Ran(_)), "{ran:?}");
     }
 
     #[tokio::test]
@@ -1304,6 +1712,7 @@ mod tests {
             [
                 ("thing.note", true),
                 ("thing.prune", false),
+                ("thing.trim", true),
                 ("thing.wipe", true)
             ]
         );

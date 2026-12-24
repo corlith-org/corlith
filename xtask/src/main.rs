@@ -1334,6 +1334,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
+    use sha2::{Digest, Sha256};
 
     use super::*;
 
@@ -2994,7 +2995,7 @@ mod tests {
         for part in [
             "cosign sign-blob ",
             "docker push ",
-            "imagetools create ",
+            "imagetools create \"${tags[@]}\"",
             "cosign sign --yes",
             "gh release upload ",
             "subject-checksums: ",
@@ -3011,6 +3012,241 @@ mod tests {
             );
         }
         assert_eq!(publish.matches("kind=(\"--latest=$LATEST\")\n").count(), 2);
+        // Whether the version is spent is asked before all of it.
+        assert!(at(&format!("- name: {IMAGE_CHECK}\n")) < draft);
+        assert!(at("gh release delete ") < draft);
+    }
+
+    /// The steps of `publish` that hold that a version is one build.
+    const IMAGE_CHECK: &str = "An image of this version is the one built here";
+    const DRAFT: &str = "A draft of the release";
+
+    /// What a step of `publish` meets: files that stand for GitHub and the registry, a `gh` and a
+    /// `docker` that answer from them and write down what they were told, and the step's own text
+    /// out of the workflow, run by bash.
+    struct Publishing {
+        dir: PathBuf,
+        bash: PathBuf,
+    }
+
+    impl Drop for Publishing {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Publishing {
+        /// `None` where there is no bash and the caller said to go on without.
+        fn new(name: &str) -> Option<Self> {
+            // On Windows `bash` by itself may be another system's.
+            let git = Path::new("C:/Program Files/Git/bin/bash.exe");
+            let bash = match (cfg!(windows), git.exists()) {
+                (true, true) => git,
+                (true, false) => {
+                    assert!(
+                        std::env::var_os("CORLITH_TEST_WITHOUT_SH").is_some(),
+                        "NOT TESTED: whether a version is spent. There is no bash here: install \
+                         Git for Windows, or set CORLITH_TEST_WITHOUT_SH=1 to go on without"
+                    );
+                    return None;
+                }
+                (false, _) => Path::new("bash"),
+            };
+            let place = format!("corlith-xtask-{name}-{}", std::process::id());
+            let new = Self {
+                dir: std::env::temp_dir().join(place),
+                bash: bash.to_owned(),
+            };
+            let _ = std::fs::remove_dir_all(&new.dir);
+            new.write(
+                "bin/gh",
+                r#"#!/usr/bin/env bash
+echo "gh $*" >> told
+case "$1 $2" in
+  "api --paginate") if [ -e refused ]; then echo "gh: HTTP 502" >&2; exit 1; fi; cat releases ;;
+  "release download")
+    if [ ! -e draft/SHA256SUMS ]; then echo "no assets match the file pattern" >&2; exit 1; fi
+    while [ "$1" != --dir ]; do shift; done
+    mkdir -p "$2" && cp draft/SHA256SUMS "$2/" ;;
+  "release delete" | "release create") ;;
+  *) echo "not known: $*" >&2; exit 9 ;;
+esac
+"#,
+            );
+            new.write(
+                "bin/docker",
+                r#"#!/usr/bin/env bash
+echo "docker $*" >> told
+last="${!#}"
+case "$*" in
+  "login ghcr.io "* | load) cat > /dev/null ;;
+  "image inspect "*) cat "ids/${last#corlith:}" ;;
+  "buildx imagetools inspect --raw "*)
+    if [ -e refused ]; then echo "ERROR: denied: not found out" >&2; exit 1; fi
+    if [ ! -e "registry/${last##*:}" ]; then echo "ERROR: $last: not found" >&2; exit 1; fi
+    cat "registry/${last##*:}" ;;
+  "buildx imagetools create --dry-run "*) cat joined; echo ;;
+  *) echo "not known: $*" >&2; exit 9 ;;
+esac
+"#,
+            );
+            new.write("notes/notes.md", "notes");
+            new.write("release/SHA256SUMS", "aa  one\n");
+            new.write("releases", "v1.0.0\tfalse\nv1.2.3-rc.1\ttrue\n");
+            for arch in ["amd64", "arm64"] {
+                // An empty file, packed.
+                let packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                let packed = packed.finish().expect("packs");
+                new.write(&format!("images/image-{arch}.tar.gz"), packed);
+                new.write(&format!("ids/{arch}"), format!("sha256:{arch}\n"));
+            }
+            new.write("joined", JOINED);
+            Some(new)
+        }
+
+        fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+            let file = self.dir.join(name);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("makes");
+            std::fs::write(&file, text).expect("writes");
+            #[cfg(unix)]
+            if name.starts_with("bin/") {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&file, mode).expect("chmod");
+            }
+        }
+
+        fn remove(&self, name: &str) {
+            std::fs::remove_file(self.dir.join(name)).expect("removes");
+        }
+
+        /// Run the step `name` as the runner does: whether it went well, what it printed, and what
+        /// `gh` and `docker` were told.
+        fn run(&self, name: &str) -> (bool, String, String) {
+            let publish = &jobs("release.yml")[3].1;
+            let (_, step) = publish
+                .split_once(&format!("      - name: {name}\n"))
+                .expect("the step");
+            let step = step.split("\n      - ").next().unwrap_or_default();
+            let mut script = commands(step);
+            assert_eq!(script.len(), 1, "{name}");
+            // The stand-ins first, whatever the system's paths look like to bash.
+            let script = format!("PATH=\"$PWD/bin:$PATH\"\n{}", script.remove(0));
+            self.write("step.sh", script);
+            self.write("told", "");
+            let out = Command::new(&self.bash)
+                .args(["--noprofile", "--norc", "-eo", "pipefail", "step.sh"])
+                .current_dir(&self.dir)
+                .env("GITHUB_REF_NAME", "v1.2.3")
+                .env("GITHUB_REPOSITORY", "Some/Where")
+                .env("GITHUB_ACTOR", "someone")
+                .env("GH_TOKEN", "none")
+                .env("VERSION", "1.2.3")
+                .env("LATEST", "true")
+                .env("RUNNER_TEMP", "temp")
+                .output()
+                .expect("bash starts");
+            let told = std::fs::read_to_string(self.dir.join("told")).expect("reads");
+            let said = [out.stdout, out.stderr].concat();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&said).into_owned(),
+                told,
+            )
+        }
+    }
+
+    /// The list that joins the images of both processors.
+    const JOINED: &str = "{\"manifests\":[\"amd64\",\"arm64\"]}";
+
+    /// Seventy-fourth review BO3: a draft gives way to the same files alone. Other files, a
+    /// published release, a draft that says nothing of its files and a look-up that failed each
+    /// stop the run, with nothing deleted and nothing made.
+    #[test]
+    fn a_draft_gives_way_to_the_same_build_alone() {
+        let Some(at) = Publishing::new("draft") else {
+            return;
+        };
+        at.write("temp/here", "");
+        // Nothing of this tag, though of one that begins like it.
+        let (well, said, told) = at.run(DRAFT);
+        assert!(well, "{said}");
+        assert!(told.contains("gh release create v1.2.3 ") && !told.contains("delete"));
+
+        let ours = "v1.0.0\tfalse\nv1.2.3\ttrue\n";
+        at.write("releases", ours);
+        at.write("draft/SHA256SUMS", "aa  one\n");
+        let (well, said, told) = at.run(DRAFT);
+        assert!(well, "{said}");
+        let deleted = told.find("gh release delete v1.2.3 ").expect("replaced");
+        assert!(deleted < told.find("gh release create v1.2.3 ").expect("made"));
+
+        let refused = |why: &str| {
+            let (well, said, told) = at.run(DRAFT);
+            assert!(!well && said.contains(why), "{why}: {said}");
+            assert!(
+                !told.contains("delete") && !told.contains("create"),
+                "{why}: {told}"
+            );
+        };
+        at.write("draft/SHA256SUMS", "bb  one\n");
+        refused("::error::1.2.3 is spent");
+        // The sums of the draft before are still in the folder: they do not stand for these.
+        at.write("draft/SHA256SUMS", "aa  one\n");
+        assert!(at.run(DRAFT).0);
+        at.remove("draft/SHA256SUMS");
+        refused("could not be read");
+        at.write("releases", "v1.2.3\tfalse\n");
+        refused("published already");
+        at.write("releases", "v1.2.3\ttrue\nv1.2.3\ttrue\n");
+        refused("more than one release");
+        at.write("releases", "");
+        at.write("refused", "");
+        refused("could not be read");
+    }
+
+    /// Seventy-fourth review BO3: an image of the version that is not the one built here stops the
+    /// run before anything is signed, and so does a registry that does not answer.
+    #[test]
+    fn an_image_of_the_version_is_this_one_or_the_run_stops() {
+        let Some(at) = Publishing::new("image") else {
+            return;
+        };
+        let goes_on = |what: &str| {
+            let (well, said, told) = at.run(IMAGE_CHECK);
+            assert!(well, "{what}: {said}");
+            assert!(!told.contains("push"), "{what}: {told}");
+        };
+        let stops = |what: &str, why: &str| {
+            let (well, said, _) = at.run(IMAGE_CHECK);
+            assert!(!well && said.contains(why), "{what}: {said}");
+        };
+        let spent = "::error::1.2.3 is spent";
+        let manifest = |of: &str| format!("{{\"config\":{{\"digest\":\"sha256:{of}\"}}}}");
+        goes_on("nothing there");
+        // A run that was cut off after its first push.
+        at.write("registry/1.2.3-amd64", manifest("amd64"));
+        goes_on("one of two");
+        at.write("registry/1.2.3", JOINED);
+        stops("joined of what is not there", spent);
+        at.write("registry/1.2.3-arm64", manifest("arm64"));
+        goes_on("the same");
+        at.write("registry/1.2.3", "{\"manifests\":[]}");
+        stops("joined of others", spent);
+        at.write("registry/1.2.3", JOINED);
+        at.write("registry/1.2.3-arm64", manifest("another"));
+        stops("another image", spent);
+
+        // Where Docker names an image by its manifest.
+        let bytes = manifest("whatever");
+        let digest = Sha256::digest(bytes.as_bytes());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        at.write("registry/1.2.3-arm64", bytes);
+        at.write("ids/arm64", format!("sha256:{hex}\n"));
+        goes_on("the same by its manifest");
+
+        at.write("refused", "");
+        stops("no answer", "did not say whether");
     }
 
     /// The workflow releases only what `cargo xtask` says may be released, and builds it as

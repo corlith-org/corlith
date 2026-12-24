@@ -111,6 +111,7 @@ pub const TABLES: &[(&str, Table)] = &[
             ("previous_hash", Blank),
             ("seq", Blank),
             ("actor_agent", Keep),
+            ("actor_approval", Keep),
         ]),
     ),
     (
@@ -415,6 +416,10 @@ pub const TABLES: &[(&str, Table)] = &[
     ),
     ("agent_use", Emptied("when agents were there")),
     (
+        "approval_requests",
+        Emptied("what API tokens asked for, in their words, with tokens that are not copied"),
+    ),
+    (
         "api_idempotency",
         Anew("answers kept for a client that asks twice within the day"),
     ),
@@ -658,6 +663,37 @@ pub(crate) fn token_revoked_at(shape: &TableShape) -> Option<usize> {
     (shape.name == "api_tokens")
         .then(|| shape.index_of("revoked_at"))
         .flatten()
+}
+
+/// The columns of an approval request that change when it ends.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RequestColumns {
+    state: usize,
+    note: usize,
+    ended_at: usize,
+}
+
+impl RequestColumns {
+    pub fn of(shape: &TableShape) -> Option<Self> {
+        let at = |name| shape.index_of(name);
+        (shape.name == corlith_kernel::governance::approvals::REQUESTS_TABLE).then_some(())?;
+        Some(Self {
+            state: at("state")?,
+            note: at("note")?,
+            ended_at: at("ended_at")?,
+        })
+    }
+
+    /// End the request of `row` if it waits: what became of it after the backup is not known, and
+    /// a person may have refused it (seventy-fifth review BP8). The site's next sweep records it.
+    pub fn end(&self, row: &mut Row, now: Timestamp) {
+        use corlith_kernel::governance::approvals::{RESTORED, State};
+        if row[self.state] == Cell::Text(State::Waiting.as_str().to_owned()) {
+            row[self.state] = Cell::Text(State::Ended.as_str().to_owned());
+            row[self.note] = Cell::Text(RESTORED.to_owned());
+            row[self.ended_at] = Cell::Timestamp(now);
+        }
+    }
 }
 
 /// The columns of a job that change when it is cancelled.

@@ -431,6 +431,44 @@ async fn plain_form_validation_round_trip_and_cross_origin_referer() {
     );
 }
 
+/// A page that sends no `Referer` (one about credentials) still gets its visitor back: the
+/// frontend names it. What it names is a place of this site or nothing.
+#[tokio::test]
+async fn a_form_leads_back_to_the_page_the_frontend_names() {
+    let (mut client, _) = client();
+    client.get("/").await;
+    let back = |from: &str, referer: Option<&str>| {
+        let mut request = testing::post_form("/back", &[]);
+        let headers = request.headers_mut();
+        headers.insert("x-corlith-from", from.parse().expect("header"));
+        if let Some(referer) = referer {
+            headers.insert(REFERER, referer.parse().expect("header"));
+        }
+        request
+    };
+    let response = client.send(back("/items/new?x=1", None)).await;
+    assert_eq!(response.location(), Some("/items/new?x=1"));
+    let response = client
+        .send(back("/items/new", Some("http://app.test/other")))
+        .await;
+    assert_eq!(response.location(), Some("/items/new"));
+    for foreign in [
+        "https://evil.example/phish",
+        "//evil.example/",
+        "/\\evil.example",
+        "items",
+        "",
+    ] {
+        let response = client.send(back(foreign, None)).await;
+        assert_eq!(response.location(), Some("/"), "{foreign}");
+        // Nor does it hide where the browser itself says the form was.
+        let response = client
+            .send(back(foreign, Some("http://app.test/items/new")))
+            .await;
+        assert_eq!(response.location(), Some("/items/new"), "{foreign}");
+    }
+}
+
 #[tokio::test]
 async fn json_clients_get_json_errors() {
     let (mut client, _) = client();

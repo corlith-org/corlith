@@ -80,6 +80,7 @@ use crate::governance::agents::AGENTS_ADMINISTER;
 use crate::governance::api_tokens::{API_TOKENS_ADMINISTER, API_TOKENS_OWN};
 use crate::module::Module;
 
+pub(crate) use auth::token_caller;
 pub use auth::{Caller, Credential};
 
 /// The module's name (reserved) and the provider of its permissions and schema.

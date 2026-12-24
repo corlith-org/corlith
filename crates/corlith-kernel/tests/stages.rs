@@ -19,7 +19,7 @@ use corlith_entity::{Entity, EntityData, FieldDefinition, Restriction, Subtype};
 use corlith_kernel::config_transfer::Documents;
 use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES};
-use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
+use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log, in_a_request_for_tests};
 use corlith_kernel::stages::items::{MoveRequest, Version};
 use corlith_kernel::stages::{self, StageSet, needs_a_move};
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
@@ -1356,17 +1356,16 @@ async fn a_scheduled_publish_respects_the_own_work_rule_when_it_runs(db: Db) {
     // Pete then edits the version himself: it is his work now. His own later save of the row
     // moves the schedule along (the existing rule), but the own-work rule is checked again
     // when it runs.
-    let mine = ctx
-        .entity_access
-        .update(
-            &pete,
-            draft.id,
-            submitted.revision_id,
-            edit("Theirs", false, "his words"),
-        )
-        .await
-        .expect("edited");
+    let mine = ctx.entity_access.update(
+        &pete,
+        draft.id,
+        submitted.revision_id,
+        edit("Theirs", false, "his words"),
+    );
+    let mine = in_a_request_for_tests(&pete, mine).await.expect("edited");
     assert!(!mine.status);
+    let pending = schedule::pending_for(ctx, draft.id).await.expect("read");
+    assert_eq!(pending[0].base_revision, Some(mine.revision_id), "followed");
     make_due(ctx).await;
     schedule::run_due(ctx).await.expect("ran");
     let (state, _) = outcome(ctx, scheduled.id).await;

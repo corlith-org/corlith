@@ -1,7 +1,9 @@
 //! What a source yields, whatever the file it reads.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use sha2::{Digest, Sha256};
+
+use crate::OwnValue;
 
 /// What a foreign id names. Ids are unique within a kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,6 +60,14 @@ impl SiteInfo {
     pub fn host(&self) -> &str {
         self.address.split('/').next().unwrap_or_default()
     }
+
+    /// The path the site was at on its host: empty, or `/blog`.
+    pub fn path(&self) -> &str {
+        self.address
+            .find('/')
+            .and_then(|at| self.address.get(at..))
+            .unwrap_or_default()
+    }
 }
 
 /// Someone who wrote entries. The file's e-mail addresses are not read.
@@ -113,6 +123,8 @@ pub struct File {
     pub title: String,
     /// The text that stands for an image.
     pub alt: String,
+    /// The path of the page the old site had for it.
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +143,8 @@ pub struct Entry {
     pub state: EntryState,
     pub author: Option<String>,
     pub created: Option<DateTime<Utc>>,
+    /// The day it is listed under there, by the old site's own time.
+    pub day: Option<NaiveDate>,
     pub excerpt: String,
     /// The body's markup, as written there.
     pub body: String,
@@ -140,11 +154,18 @@ pub struct Entry {
     pub image: Option<String>,
     /// The path it answered at, when it had one of its own.
     pub path: Option<String>,
+    /// The address that names it by a number, when the file gives one (`/blog?p=12`).
+    pub by_number: Option<String>,
+    /// The language it is written in (`fr`), when the file says so.
+    pub language: Option<String>,
+    /// What it shares with its translations.
+    pub group: Option<String>,
     /// It was shown to who knew a password; the password is not read.
     pub password: bool,
     pub comments: u64,
-    /// The names of values of its own that have no place in this model, and how many it has.
-    pub own_values: u64,
+    /// Values of its own that have no place in this model, in the file's order: one name may come
+    /// more than once.
+    pub own: Vec<OwnValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,11 +217,24 @@ pub fn foreign_key(id: &str) -> String {
     }
 }
 
-/// Characters that move the cursor, reorder a line or cannot be seen.
+/// Characters that move the cursor, reorder a line or cannot be seen: controls, line and paragraph
+/// separators, interlinear annotation, and what Unicode calls ignorable by default (its property
+/// `Default_Ignorable_Code_Point`, the tag characters among it) but for the variation selectors.
 pub(crate) fn unseen(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+        || matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}'
+            | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}')
+}
+
+/// Characters that choose how the one before them looks (an emoji in colour, the form of a
+/// character in a Japanese name): unseen themselves, kept in texts, left out of a line that is
+/// shown to an operator or stands for a name.
+fn selects_a_form(c: char) -> bool {
+    matches!(c, '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}'
+        | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// `text` as one line fit for a title or a message: whitespace made single spaces, characters
@@ -214,7 +248,7 @@ pub fn plain_line(text: &str, max: usize) -> String {
             space = count > 0;
             continue;
         }
-        if unseen(c) {
+        if unseen(c) || selects_a_form(c) {
             continue;
         }
         if count + usize::from(space) >= max {
@@ -241,6 +275,14 @@ mod tests {
             "A[31m red title end"
         );
         assert_eq!(plain_line("abcdef", 3), "abc");
+        // Nothing hides in a name (seventy-sixth review BQ9): tag characters, fillers, joiners.
+        assert_eq!(
+            plain_line(
+                "a\u{e0001}\u{e0041}\u{e007f}\u{3164}\u{115f}\u{ffa0}\u{34f}\u{17b4}\u{fe0f}\u{e0100}\u{1d173}b",
+                100
+            ),
+            "ab"
+        );
         assert_eq!(plain_line("ab cd", 3), "ab");
     }
 

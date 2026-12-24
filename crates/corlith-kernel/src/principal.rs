@@ -22,7 +22,12 @@ use crate::governance::Origin;
 /// `principal.require("permission")?`: an anonymous visitor is redirected to the login
 /// page, a signed-in user without the permission gets the 403 `Error` page.
 #[derive(Debug, Clone)]
-pub struct Principal(pub corlith_auth::Principal, Origin);
+pub struct Principal(
+    pub corlith_auth::Principal,
+    Origin,
+    /// The credential epoch its session was signed in with.
+    Option<i64>,
+);
 
 impl Principal {
     /// The principal as the authority gate's actor ([`crate::governance::Actor`]), with
@@ -34,6 +39,13 @@ impl Principal {
             self.1.clone(),
             crate::governance::Source::Admin,
         )
+    }
+
+    /// The credential epoch its session was signed in with, for work that goes on after the
+    /// request: that work ends when the account's epoch is another
+    /// ([`corlith_auth::AccessService::principal_for_session`]). `None` without a session.
+    pub(crate) fn credential_epoch(&self) -> Option<i64> {
+        self.2
     }
 }
 
@@ -56,9 +68,12 @@ where
         let ctx = AppContext::from_ref(state);
         let principal = resolve(&ctx, parts).await?;
         let session = parts.extensions.get::<Session>();
-        let stepped_up = match (session, principal.user_id()) {
-            (Some(session), Some(user)) => stepped_up(session, user).await?,
-            _ => false,
+        let (stepped_up, epoch) = match (session, principal.user_id()) {
+            (Some(session), Some(user)) => (
+                stepped_up(session, user).await?,
+                Some(credential_epoch(session).await?),
+            ),
+            _ => (false, None),
         };
         let ip = crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers)
             .map(|ip| ip.to_string());
@@ -66,7 +81,7 @@ where
             Some(session) => Origin::of_session(session, ip, stepped_up),
             None => Origin::unstated(ip),
         };
-        Ok(Self(principal, origin))
+        Ok(Self(principal, origin, epoch))
     }
 }
 

@@ -6,6 +6,7 @@ use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
 use std::path::Path;
 
+use chrono::NaiveDate;
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -23,6 +24,10 @@ pub struct EntryFacts {
     pub author: Option<String>,
     pub parent: Option<String>,
     pub path: Option<String>,
+    pub by_number: Option<String>,
+    pub day: Option<NaiveDate>,
+    pub language: Option<String>,
+    pub group: Option<String>,
     pub comments: u64,
 }
 
@@ -83,7 +88,11 @@ impl Survey {
                     .entry(file_key(&file.address).to_owned())
                     .or_insert_with(|| file.id.clone());
                 self.files.insert(file.id.clone(), file.clone());
-                3 * file.id.len() + 2 * file.address.len() + file.title.len() + file.alt.len()
+                3 * file.id.len()
+                    + 2 * file.address.len()
+                    + file.title.len()
+                    + file.alt.len()
+                    + some(file.path.as_ref())
             }
             Item::Entry(entry) => self.note_entry(entry),
             Item::MenuLink(link) => {
@@ -144,15 +153,26 @@ impl Survey {
             author: entry.author.clone(),
             parent: entry.parent.clone(),
             path: entry.path.clone(),
+            by_number: entry.by_number.clone(),
+            day: entry.day,
+            language: entry.language.clone(),
+            group: entry.group.clone(),
             comments: entry.comments,
         });
         held + entry.id.len()
             + entry.title.len()
             + entry.entry_type.len()
-            + [&entry.path, &entry.author, &entry.parent]
-                .into_iter()
-                .map(|text| some(text.as_ref()))
-                .sum::<usize>()
+            + [
+                &entry.path,
+                &entry.author,
+                &entry.parent,
+                &entry.by_number,
+                &entry.language,
+                &entry.group,
+            ]
+            .into_iter()
+            .map(|text| some(text.as_ref()))
+            .sum::<usize>()
     }
 
     /// The file of the old site's library `named` is: by its number, else by its address, which
@@ -193,6 +213,10 @@ impl Survey {
             });
         }
         survey.digest = digest.unwrap_or_default();
+        // Where translations are held together, the languages are no terms.
+        if survey.entries.iter().any(|entry| entry.group.is_some()) {
+            survey.terms.retain(|_, term| term.set != "language");
+        }
         Ok(survey)
     }
 }
@@ -270,6 +294,7 @@ mod tests {
             address: "https://old.example/u/cat-1.jpg".to_owned(),
             title: String::new(),
             alt: String::new(),
+            path: None,
         };
         assert!(survey.note(&Item::File(file), 1_000));
         let at = |id: Option<&str>, address: &str| {
@@ -303,8 +328,16 @@ mod tests {
                 address,
                 title,
                 alt,
+                path: None,
             })
         };
+        let with_page = Item::File(File {
+            id: short(),
+            address: short(),
+            title: short(),
+            alt: short(),
+            path: Some(long()),
+        });
         let term = |field: usize| {
             let at = |own: usize| if own == field { long() } else { short() };
             Item::Term(Term {
@@ -335,9 +368,13 @@ mod tests {
                 }],
                 image: None,
                 path: Some(at(8)),
+                by_number: Some(at(9)),
+                language: Some(at(10)),
+                group: Some(at(11)),
+                day: None,
                 password: false,
                 comments: 0,
-                own_values: 0,
+                own: Vec::new(),
             }))
         };
         let link = |field: usize, to: LinkTo| {
@@ -371,7 +408,8 @@ mod tests {
             link(9, LinkTo::Term(short(), long())),
         ];
         items.extend((0..6).map(term));
-        items.extend((0..9).map(entry));
+        items.push(with_page);
+        items.extend((0..12).map(entry));
         items.extend((0..4).map(|field| link(field, nowhere())));
         for (number, item) in items.iter().enumerate() {
             let mut survey = Survey::default();

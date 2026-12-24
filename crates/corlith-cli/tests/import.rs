@@ -902,13 +902,14 @@ async fn a_rollback_takes_files_redirects_and_menus_along(db: Db) {
     let before = site.count("entities").await;
     let run = site.import(SAMPLE, fetching(FETCH)).await.expect("run");
     assert_eq!(site.count("files").await, 1);
-    assert_eq!(site.count("path_redirects").await, 4);
+    // Those of four entries and of three terms, and the file's and its page's.
+    assert_eq!(site.count("path_redirects").await, 9);
     assert!(site.ctx().paths.menu("main_menu").await.is_ok());
     let did = site.roll_back(&run["run"]).await;
     assert_eq!(did["kept_count"], 0, "{did:#}");
     for (kind, count) in [
         ("file", 1),
-        ("address", 4),
+        ("address", 9),
         ("menu", 1),
         ("menu_link", 3),
         ("entry", 5),
@@ -1176,4 +1177,573 @@ async fn a_new_site_takes_bodies_with_their_formatting(db: Db) {
     // The same database, by a program that would make plain ones: nothing is touched.
     let later = AppBuilder::testing(db).build().await.expect("builds");
     assert_eq!(types(&later).await, ["formatted_text", "formatted_text"]);
+}
+
+/// Terms and values of an entry's own, as an export writes them.
+fn with(item: &str, more: &str) -> String {
+    item.replace("</item>", &format!("{more}</item>"))
+}
+
+fn own(name: &str, value: &str) -> String {
+    format!(
+        "<wp:postmeta><wp:meta_key><![CDATA[{name}]]></wp:meta_key><wp:meta_value><![CDATA[{value}]]></wp:meta_value></wp:postmeta>"
+    )
+}
+
+fn in_set(set: &str, slug: &str) -> String {
+    format!("<category domain=\"{set}\" nicename=\"{slug}\"><![CDATA[{slug}]]></category>")
+}
+
+/// The type `page` of `site` with these fields too.
+async fn page_with(site: &Site, fields: impl IntoIterator<Item = FieldDefinition>) {
+    let ctx = site.ctx();
+    let mut page = ctx
+        .subtypes
+        .get(&name("content"), &name("page"))
+        .await
+        .expect("page");
+    for field in fields {
+        page.fields.retain(|held| held.name != field.name);
+        page.fields.push(field);
+    }
+    ctx.entity_access
+        .update_subtype(&Actor::testing_operator(), page)
+        .await
+        .expect("fields");
+}
+
+fn many(mut field: FieldDefinition) -> FieldDefinition {
+    field.cardinality = corlith_entity::Cardinality::Unlimited;
+    field
+}
+
+async fn a_site_for_own_values(db: Db) -> Site {
+    let site = site(db).await;
+    page_with(
+        &site,
+        [
+            field("line", "text", json!({ "max_length": 20 })),
+            field("words", "formatted_text", json!({})),
+            field("count", "integer", json!({})),
+            field("price", "decimal", json!({})),
+            field("open", "boolean", json!({})),
+            field("opens", "datetime", json!({})),
+            field("site", "url", json!({})),
+            many(field("tones", "text", json!({}))),
+            field(
+                "next",
+                "entity_reference",
+                json!({ "target_type": "content", "target_subtypes": ["page"], "on_delete": "set_null" }),
+            ),
+        ],
+    )
+    .await;
+    site
+}
+
+const OWN_MAP: &str = "types:
+  page:
+    custom:
+      line: line
+      words: words
+      count: count
+      price: price
+      open: open
+      opens: opens
+      site: site
+      tones: { field: tones, values: { r: red } }
+      next: next
+      layout: skip
+";
+
+/// Values an entry has of its own go to the fields the mapping file names, each as its field
+/// holds it; what cannot be read as that is told, and never guessed.
+#[corlith_db::test]
+async fn values_of_an_entrys_own_become_fields(db: Db) {
+    let site = a_site_for_own_values(db).await;
+    let map = site.file("map.yaml", OWN_MAP);
+    let good = [
+        own("line", "Seagull"),
+        own("words", "<p>Hi <strong>you</strong></p><script>alert(1)</script><a href=\"javascript:alert(1)\">go</a>"),
+        own("count", "42"),
+        own("price", "9.5"),
+        own("open", "yes"),
+        own("opens", "20240506"),
+        own("site", "a:2:{s:3:\"url\";s:18:\"https://a.example/\";s:5:\"title\";s:1:\"A\";}"),
+        own("tones", "a:2:{i:0;s:1:\"r\";i:1;s:4:\"blue\";}"),
+        // It comes later in the file.
+        own("next", "2"),
+        own("layout", "wide"),
+        own("nobody_said", "x"),
+    ]
+    .concat();
+    let bad = [
+        own("line", "O:8:\"stdClass\":1:{s:1:\"a\";s:7:\"SECRETS\";}"),
+        own("count", "about 7"),
+        own("price", "NaN"),
+        own("open", "perhaps"),
+        own("opens", "soon"),
+        own("site", "javascript:alert(1)"),
+        own("next", "999"),
+    ]
+    .concat();
+    let text = export(
+        &(with(&page(1, "Good", 0, "<p>x</p>"), &good)
+            + &with(&page(2, "Bad", 0, "<p>x</p>"), &bad)),
+    );
+    let input = json!({ "map": map });
+    let would = site
+        .import_as(&text, input.clone(), DRY)
+        .await
+        .expect("dry");
+    assert!(
+        would["without"].to_string().contains("nobody_said"),
+        "{would:#}"
+    );
+    let did = site.import(&text, input.clone()).await.expect("run");
+    assert_eq!(did["counts"], would["counts"], "{did:#}\n{would:#}");
+    assert_eq!(did["counts"]["entries of type page"]["new"], 2, "{did:#}");
+    let pages = site.items("page").await;
+    let (good, bad) = (&pages["Good"], &pages["Bad"]);
+    assert_eq!(good.fields["line"], "Seagull");
+    assert_eq!(good.fields["count"], 42);
+    assert_eq!(good.fields["price"].to_string().trim_matches('"'), "9.5");
+    assert_eq!(good.fields["open"], true);
+    assert!(good.fields["opens"].to_string().contains("2024-05-06"));
+    assert_eq!(good.fields["site"], "https://a.example/");
+    assert_eq!(good.fields["tones"], json!(["red", "blue"]));
+    assert_eq!(good.fields["next"], json!(bad.id));
+    let words = good.fields["words"].to_string();
+    assert!(words.contains("<strong>you</strong>"), "{words}");
+    assert!(!words.contains("script"), "{words}");
+    for field in ["line", "count", "price", "open", "opens", "site", "next"] {
+        let value = bad.fields.get(field);
+        assert!(value.is_none_or(Value::is_null), "{field}: {value:?}");
+    }
+    // What is told names the value and does not repeat it.
+    let said = json!(site.messages().await).to_string();
+    for name in [
+        "`line`", "`count`", "`price`", "`open`", "`opens`", "`site`", "`next`",
+    ] {
+        assert!(said.contains(name), "{name}: {said}");
+    }
+    assert!(
+        !said.contains("SECRETS") && !said.contains("about 7"),
+        "{said}"
+    );
+
+    // Again: nothing is new, also not the entry that was mapped twice.
+    let revisions = site.count("entity_revisions").await;
+    let again = site.import(&text, input).await.expect("again");
+    assert_eq!(
+        again["counts"]["entries of type page"]["unchanged"], 2,
+        "{again:#}"
+    );
+    assert_eq!(site.count("entity_revisions").await, revisions);
+    let undone = site.roll_back(&did["run"]).await;
+    assert_eq!(undone["kept_count"], 0, "{undone:#}");
+    assert!(site.items("page").await.is_empty());
+}
+
+/// A mapping file that names a field that is not there, or one that something else fills, is
+/// refused before anything is written.
+#[corlith_db::test]
+async fn a_mapping_file_is_held_to_the_types_here(db: Db) {
+    let site = a_site_for_own_values(db).await;
+    let text = export(&with(&page(1, "One", 0, "<p>x</p>"), &own("a", "1")));
+    let before = site.all_counts().await;
+    for custom in ["{ a: nowhere }", "{ a: text }", "{ a: count, b: count }"] {
+        let map = format!("types: {{ page: {{ custom: {custom} }} }}\n");
+        let map = site.file("map.yaml", &map);
+        site.import(&text, json!({ "map": map }))
+            .await
+            .expect_err(custom);
+    }
+    assert_eq!(site.all_counts().await, before);
+}
+
+/// `import inspect` lists what a file holds, shows no value, and writes a mapping file the import
+/// takes as it is; never over another file, and only for the operator.
+#[corlith_db::test]
+async fn inspecting_a_file_proposes_a_mapping(db: Db) {
+    let site = a_site_for_own_values(db).await;
+    let text = export(
+        &(with(
+            &page(1, "One", 0, "<p>x</p>"),
+            &[
+                own("count", "42"),
+                own("odd: \"name\"", "Private words"),
+                own("opens", "soon"),
+            ]
+            .concat(),
+        ) + &with(&page(2, "Two", 0, "<p>x</p>"), &own("count", "7"))),
+    );
+    let file = site.file("export.xml", &text);
+    let map = site.dir.path().join("proposed.yaml").display().to_string();
+    let before = site.all_counts().await;
+    let input = json!({ "export_file": file, "write": map });
+    let found = site
+        .call("import.inspect", input.clone(), DO)
+        .await
+        .expect("inspected");
+    let own = found.output["types"][0]["own"]
+        .as_array()
+        .expect("rows")
+        .clone();
+    let count = own
+        .iter()
+        .find(|own| own["name"] == "count")
+        .expect("count");
+    assert_eq!(
+        (&count["entries"], &count["field"]),
+        (&json!(2), &json!("count"))
+    );
+    let opens = own
+        .iter()
+        .find(|own| own["name"] == "opens")
+        .expect("opens");
+    assert_eq!(opens["field"], Value::Null, "no date is there: {opens}");
+    assert!(
+        !found.output.to_string().contains("Private"),
+        "{:#}",
+        found.output
+    );
+    let written = std::fs::read_to_string(&map).expect("written");
+    assert!(!written.contains("Private"), "{written}");
+    // It names people, so it is its owner's alone where the system has modes (BQ9).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&map).expect("there").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    assert_eq!(site.all_counts().await, before);
+    // What is there is not written over.
+    site.call("import.inspect", input, DO)
+        .await
+        .expect_err("it is there");
+    assert_eq!(std::fs::read_to_string(&map).expect("read"), written);
+    let did = site
+        .import(&text, json!({ "map": map }))
+        .await
+        .expect("run");
+    assert_eq!(did["counts"]["entries of type page"]["new"], 2, "{did:#}");
+    assert_eq!(site.items("page").await["One"].fields["count"], 42);
+}
+
+/// The addresses the old site had beside those of its entries.
+#[corlith_db::test]
+async fn other_old_addresses_lead_here_too(db: Db) {
+    let site = site(db).await;
+    site.answer(PIER, png());
+    let numbered = SAMPLE.replace(
+        "https://harbour.example/2011/02/an-old-post/",
+        "https://harbour.example/?p=12",
+    );
+    let map = site.file("map.yaml", "addresses: { dates: /archive }\n");
+    let mut input = fetching(FETCH);
+    input["map"] = json!(map);
+    let would = site
+        .import_as(&numbered, input.clone(), DRY)
+        .await
+        .expect("dry");
+    let did = site.import(&numbered, input.clone()).await.expect("run");
+    for what in [
+        "old addresses",
+        "old addresses of terms",
+        "old addresses of dates",
+        "old addresses of files",
+    ] {
+        assert_eq!(
+            did["counts"][what], would["counts"][what],
+            "{what}: {did:#}"
+        );
+    }
+    let old = site.items("article").await["An old post"].clone();
+    let mut visitor = corlith_http::testing::TestClient::new(site.app.router());
+    let mut to = async |path: &str| {
+        let response = visitor.get(path).await;
+        response.location().map(str::to_owned)
+    };
+    let item = to("/?p=12").await.expect("a redirect");
+    assert!(
+        item.contains(&old.id.to_string()) || item.contains("old-post"),
+        "{item}"
+    );
+    // The front page is itself, before and after, and so is the entry's address.
+    assert_eq!(to("/").await, None);
+    assert_eq!(to("/?p=12").await, Some(item));
+    assert_eq!(to("/?p=12&page_id=3").await, None);
+    assert_eq!(to("/?p=012x").await, None);
+    assert_eq!(to("/?p=99").await, None);
+    // A draft's number leads nowhere.
+    assert_eq!(to("/?p=13").await, None);
+    assert_eq!(to("/2024/05").await.as_deref(), Some("/archive"));
+    for path in [
+        "/category/sea/tides",
+        "/tag/boats",
+        "/wp-content/uploads/2024/05/pier.png",
+        "/tide-tables/pier",
+    ] {
+        assert!(to(path).await.is_some(), "{path}");
+    }
+    let redirects = site.count("path_redirects").await;
+    site.import(&numbered, input).await.expect("again");
+    assert_eq!(site.count("path_redirects").await, redirects);
+    let undone = site.roll_back(&did["run"]).await;
+    assert_eq!(undone["kept_count"], 0, "{undone:#}");
+    assert_eq!(site.count("path_redirects").await, 0);
+}
+
+async fn french_too(site: &Site) {
+    use corlith_kernel::language::{self, Direction, Language, LanguageSettings};
+    let mut settings = LanguageSettings::default();
+    settings.languages.push(Language {
+        code: "fr".into(),
+        name: "Français".into(),
+        direction: Direction::Ltr,
+        enabled: true,
+        prefix: None,
+        domain: None,
+    });
+    language::save_settings(site.ctx(), &Actor::testing_operator(), settings)
+        .await
+        .expect("languages");
+    let mut text = field("text", "formatted_text", json!({}));
+    text.per_language = true;
+    page_with(site, [text]).await;
+}
+
+/// Entries the file says are translations of one another become one item; the others come alone,
+/// and that is said.
+#[corlith_db::test]
+async fn translations_are_joined_where_the_file_says_so(db: Db) {
+    use corlith_kernel::language::translation;
+    let site = site(db).await;
+    french_too(&site).await;
+    let in_language = |item: &str, language: &str, group: &str| {
+        let group = (!group.is_empty()).then(|| in_set("post_translations", group));
+        with(
+            item,
+            &(in_set("language", language) + &group.unwrap_or_default()),
+        )
+    };
+    let items = |french: &str| {
+        // The translation comes before what it translates.
+        in_language(
+            &page(2, "Bonjour", 0, &format!("<p>{french}</p>")),
+            "fr",
+            "g1",
+        ) + &in_language(&page(1, "Hello", 0, "<p>there</p>"), "en", "g1")
+            + &in_language(&page(3, "Seul", 0, "<p>x</p>"), "fr", "g2")
+    };
+    let text = export(&items("vous"));
+    let would = site.import_as(&text, json!({}), DRY).await.expect("dry");
+    let did = site.import(&text, json!({})).await.expect("run");
+    assert_eq!(did["counts"], would["counts"], "{did:#}\n{would:#}");
+    let original = site
+        .items("page")
+        .await
+        .remove("Hello")
+        .expect("the original");
+    let translated = async || {
+        let mut all = translation::translations_of(site.ctx(), &original)
+            .await
+            .expect("translations");
+        assert_eq!(all.len(), 1);
+        all.remove(0)
+    };
+    let french = translated().await;
+    assert_eq!(
+        (french.title.as_str(), french.language.as_str()),
+        ("Bonjour", "fr")
+    );
+    assert!(french.status);
+    let states = translation::states(&site.ctx().db, original.id)
+        .await
+        .expect("states");
+    assert!(states.len() == 1 && !states[0].outdated, "{states:?}");
+    let entities = site.count("entities").await;
+    site.import(&text, json!({})).await.expect("again");
+    assert_eq!(site.count("entities").await, entities);
+    // It is brought up to date like any other, and goes with the rest.
+    let later = site
+        .import(&export(&items("toi")), json!({}))
+        .await
+        .expect("later");
+    assert_eq!(
+        later["counts"]["entries of type page"]["updated"], 1,
+        "{later:#}"
+    );
+    assert!(
+        translated().await.fields["text"]
+            .to_string()
+            .contains("toi")
+    );
+    let undone = site.roll_back(&did["run"]).await;
+    assert_eq!(undone["kept_count"], 0, "{undone:#}");
+    assert_eq!(site.count("entities").await, entities - 3);
+
+    // Without groups each is an item of its own, and the survey says so.
+    let alone = export(&in_language(&page(5, "Autre", 0, "<p>x</p>"), "fr", ""))
+        .replace("old.example", "other.example");
+    let would = site.import_as(&alone, json!({}), DRY).await.expect("dry");
+    assert!(
+        would.to_string().contains("items of their own") || would.to_string().contains("language"),
+        "{would:#}"
+    );
+    site.import(&alone, json!({})).await.expect("run");
+    assert!(!site.items("page").await["Autre"].is_translation());
+}
+
+/// Seventy-sixth review BQ4: names that hold the signs of anchors and aliases, a login name among
+/// them, stop neither the proposal nor its use; and BQ3: a list keyed by addresses shows none.
+#[corlith_db::test]
+async fn a_proposal_is_written_whatever_things_are_called(db: Db) {
+    let site = a_site_for_own_values(db).await;
+    let by_address = "a:1:{s:15:\"ann@old.example\";s:1:\"x\";}";
+    let text = export(&with(
+        &page(1, "One", 0, "<p>x</p>"),
+        &[
+            own("Q &A", "yes"),
+            own("x *y", "some words"),
+            own("access", by_address),
+            "<dc:creator><![CDATA[&ann *b]]></dc:creator>".to_owned(),
+        ]
+        .concat(),
+    ));
+    let file = site.file("export.xml", &text);
+    let map = site.dir.path().join("proposed.yaml").display().to_string();
+    let found = site
+        .call(
+            "import.inspect",
+            json!({ "export_file": file, "write": map }),
+            DO,
+        )
+        .await
+        .expect("inspected");
+    let written = std::fs::read_to_string(&map).expect("written");
+    for name in ["\"Q &A\": skip", "\"x *y\": skip", "\"&ann *b\": USERNAME"] {
+        assert!(written.contains(name), "{name}: {written}");
+    }
+    for told in [&written, &found.output.to_string()] {
+        assert!(!told.contains("ann@old"), "{told}");
+        assert!(told.contains("aaa@aaa.aaaaaaa"), "{told}");
+    }
+    let did = site
+        .import(&text, json!({ "map": map }))
+        .await
+        .expect("run");
+    assert_eq!(did["counts"]["entries of type page"]["new"], 1, "{did:#}");
+}
+
+/// Seventy-sixth review BQ6: a translation is published as the file says, and it is said when its
+/// original is not published here, or was changed here before the language came.
+#[corlith_db::test]
+async fn a_translation_says_how_its_original_stands_here(db: Db) {
+    let site = site(db).await;
+    french_too(&site).await;
+    let one = |id: u32, title: &str, language: &str, group: &str| {
+        with(
+            &page(id, title, 0, "<p>x</p>"),
+            &(in_set("language", language) + &in_set("post_translations", group)),
+        )
+    };
+    let notes = async || {
+        let mut notes: Vec<(String, String)> = site
+            .messages()
+            .await
+            .into_iter()
+            .filter(|message| message["level"] == "note")
+            .map(|message| {
+                let text = |name: &str| message[name].as_str().unwrap_or_default().to_owned();
+                (text("title"), text("message"))
+            })
+            .collect();
+        notes.sort();
+        notes
+    };
+    // Its original is a draft in the file.
+    let draft = one(1, "Draft", "en", "g1").replace("publish<", "draft<");
+    assert!(draft.contains("draft<"), "{draft}");
+    let first = draft + &one(2, "Brouillon", "fr", "g1") + &one(3, "Hello", "en", "g2");
+    site.import(&export(&first), json!({})).await.expect("run");
+    let told = notes().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "Brouillon");
+    assert!(told[0].1.contains("not published here"), "{told:?}");
+    // Somebody changes an original here, and a later file brings a language to it.
+    let hello = site.items("page").await["Hello"].clone();
+    site.update(&hello, "Hello there").await;
+    let later = first + &one(4, "Bonjour", "fr", "g2");
+    site.import(&export(&later), json!({})).await.expect("run");
+    let told = notes().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, "Bonjour");
+    assert!(told[0].1.contains("was changed here"), "{told:?}");
+    assert_eq!(site.items("page").await["Hello there"].id, hello.id);
+    // Again with nothing new: nothing more is said.
+    site.import(&export(&later), json!({})).await.expect("run");
+    assert!(notes().await.is_empty(), "{:?}", notes().await);
+}
+
+/// A link an import made follows the file, until somebody changes it here.
+#[corlith_db::test]
+async fn links_follow_the_file_until_somebody_changes_them(db: Db) {
+    let site = site(db).await;
+    site.import(SAMPLE, json!({})).await.expect("run");
+    let weather = async || {
+        let menu = site.ctx().paths.menu("main_menu").await.expect("a menu");
+        assert_eq!(menu.links.len(), 2, "{menu:?}");
+        menu.links[1].clone()
+    };
+    assert_eq!(weather().await.title, "Weather");
+    let later = SAMPLE.replace("<![CDATA[Weather]]>", "<![CDATA[Forecast]]>");
+    let would = site.import_as(&later, json!({}), DRY).await.expect("dry");
+    let did = site.import(&later, json!({})).await.expect("later");
+    assert_eq!(did["counts"]["menu links"]["updated"], 1, "{did:#}");
+    assert_eq!(did["counts"]["menu links"], would["counts"]["menu links"]);
+    assert_eq!(weather().await.title, "Forecast");
+    let link = weather().await;
+    let mut menu = site.ctx().paths.menu("main_menu").await.expect("a menu");
+    menu.links[1].title = "Ours".to_owned();
+    corlith_kernel::paths::save_menu(
+        site.ctx(),
+        &Actor::testing_operator(),
+        menu.name.as_str(),
+        &menu.label,
+        menu.links,
+    )
+    .await
+    .expect("saved");
+    let third = SAMPLE.replace("<![CDATA[Weather]]>", "<![CDATA[Storms]]>");
+    let did = site.import(&third, json!({})).await.expect("third");
+    assert_eq!(did["counts"]["menu links"]["kept"], 1, "{did:#}");
+    assert_eq!(weather().await.title, "Ours");
+    assert_eq!(weather().await.id, link.id);
+}
+
+/// Pages of one run that refer to each other in a circle all go.
+#[corlith_db::test]
+async fn a_circle_of_entries_is_rolled_back(db: Db) {
+    let site = a_site_for_own_values(db).await;
+    let map = site.file("map.yaml", OWN_MAP);
+    let text = export(
+        &(with(&page(1, "One", 0, "<p>x</p>"), &own("next", "2"))
+            + &with(&page(2, "Two", 0, "<p>x</p>"), &own("next", "1"))),
+    );
+    let did = site
+        .import(&text, json!({ "map": map }))
+        .await
+        .expect("run");
+    let pages = site.items("page").await;
+    assert_eq!(pages["One"].fields["next"], json!(pages["Two"].id));
+    assert_eq!(pages["Two"].fields["next"], json!(pages["One"].id));
+    let undone = site
+        .call("import.rollback", json!({ "run": did["run"] }), DO)
+        .await
+        .expect("rolled back")
+        .output;
+    assert_eq!(undone["kept_count"], 0, "{undone:#}");
+    assert!(site.items("page").await.is_empty());
 }

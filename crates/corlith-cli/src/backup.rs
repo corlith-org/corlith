@@ -94,7 +94,23 @@ pub async fn restore(
     io: &mut Io<'_>,
     operator: &OperatorKey,
 ) -> Result<()> {
-    run_restore(command, env, io, operator).await.map_err(said)
+    run_restore(command, None, env, io, operator)
+        .await
+        .map_err(said)
+}
+
+/// [`restore`] of an archive nobody can restore again, for it is gone when this ends. `again` is
+/// what the operator does instead ([`Options::again`]).
+pub(crate) async fn restore_passing(
+    command: RestoreCommand,
+    again: String,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<()> {
+    run_restore(command, Some(again), env, io, operator)
+        .await
+        .map_err(said)
 }
 
 /// Write a backup of the site here to `file`, encrypted with `key`. It is told as `named`, the
@@ -313,6 +329,7 @@ async fn record(env: &Environment, operator: &OperatorKey, act: Act, detail: Val
 
 async fn run_restore(
     command: RestoreCommand,
+    again: Option<String>,
     env: &Environment,
     io: &mut Io<'_>,
     operator: &OperatorKey,
@@ -333,6 +350,7 @@ async fn run_restore(
         files_to: command.files_to,
         sanitised: command.sanitised,
         any_size: command.any_size,
+        again,
     };
     // Before anything is written: an older backup, or a copy, may stand under the name.
     describe(
@@ -365,8 +383,11 @@ async fn run_restore(
     if !done.unfinished.is_empty() {
         say(
             io,
-            "The database is the restored one. Correct what stopped the rest, then run the same \
-             restore again with --replace: it puts everything in its place.",
+            format!(
+                "The database is the restored one. Correct what stopped the rest, then put \
+                 everything in its place: {}.",
+                options.once_more()
+            ),
         )?;
     }
     match &done.ledger {

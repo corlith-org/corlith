@@ -233,11 +233,12 @@ file over 1 MiB or more than 10,000 files is refused. See the
 | Command | Purpose |
 |---|---|
 | `import run <FILE> [--dry-run] [--map <FILE>] [--limit <N>] [--fetch-media --media-host <HOST>…]` | Import posts, pages, terms, menus and old addresses from a WordPress export file. `--dry-run` prints what would come, what has no place here and which addresses clash, and changes nothing. Running it again goes on where a run ended and makes nothing twice. Files are fetched only with `--fetch-media`, and only from the hosts named. |
+| `import inspect <FILE> [--write <FILE>]` | List what a mapping file can name: types with the values entries have of their own (custom fields), term sets, menus, authors, languages. `--write` also writes a mapping file to begin from; a file that is there is not overwritten. Changes nothing of the site. |
 | `import status [--run <ID>] [--limit <N>]` | The imports that ran, how each stands and what it counted. |
-| `import messages [--run <ID>] [--level not_imported\|changed\|note] [--after <ID>] [--limit <N>]` | What an import said of single things. |
+| `import messages [--run <ID>] [--level not_imported\|changed\|note\|kept] [--after <ID>] [--limit <N>]` | What an import said of single things. |
 | `import rollback [--run <ID>] [--dry-run] [--yes]` | Delete what an import (the newest, unless named) made and nobody changed since; what is kept is listed. Asks for confirmation unless `--yes` is given. |
 
-`run` and `rollback` are the operator's only. See [Moving a site](moving-a-site.md).
+`run`, `inspect` and `rollback` are the operator's only here; the admin's page of imports (`/admin/imports`) shows the runs and rolls one back too. See [Moving a site](moving-a-site.md).
 
 ## Jobs, cache and mail
 

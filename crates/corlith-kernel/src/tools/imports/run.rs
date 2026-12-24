@@ -7,22 +7,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, Utc};
 use corlith_core::{Error, Result};
-use corlith_import::{Entry, Kind, LinkTo, foreign_key, plain_line};
-use corlith_paths::menu::{LinkTarget, MAX_DEPTH, MAX_POSITION, MAX_TITLE_CHARS, Menu, MenuLink};
-use corlith_paths::target::{LinkUrl, Target, parse_link};
+use corlith_import::{Entry, Kind, foreign_key, plain_line};
+use corlith_paths::menu::{MAX_TITLE_CHARS, Menu};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::super::{ItemChangeRequest, NewItemRequest, Reads, Writes};
 use super::entry::{self, Known, Mapped};
-use super::places::{Owner, TypePlace, shown};
+use super::links::{self, Decision, What};
+use super::places::{Lead, Owner, TypePlace, shown};
 use super::plan::{
-    ADDRESSES, FILES, LINKS, MENUS, Plan, Tally, entries_of, files_here, item_here, ordered,
-    records_of, term_title, terms_here, terms_of,
+    ADDRESSES, FILES, LINKS, MENUS, OF_FILES, ORIGINAL_MISSING, Plan, Tally, addresses_of_file,
+    entries_of, files_here, item_here, ordered, records_of, term_title, terms_here, terms_of,
 };
 use crate::governance::actions;
 use crate::imports::{self, Foreign, Lease, Message, NewRun, Record, State};
-use crate::paths::KeptAddress;
+use crate::paths::{KeptAddress, LeadsTo};
 use crate::terms::TERM;
 
 /// How often the file is read again for entries below others that come later in it.
@@ -37,6 +37,10 @@ const EARLIEST_YEAR: i32 = 1000;
 const NOT_IMPORTED: &str = "not_imported";
 const CHANGED: &str = "changed";
 const NOTE: &str = "note";
+const ORIGINAL_UNPUBLISHED: &str = "it is published, and the item it is a translation of is not \
+     published here: nobody sees it until that is";
+const ORIGINAL_CHANGED: &str = "the item it is a translation of was changed here since the import: \
+     that stays as it is, and has this language now as the file has it";
 
 /// Why the site refused something, if `error` is a refusal and no failure.
 fn refusal(error: &Error) -> Option<String> {
@@ -70,6 +74,18 @@ struct Engine<'a> {
     saved: u64,
     /// Files that could not be fetched: asked for once.
     unfetched: BTreeSet<String>,
+    /// Entries that name some that came later in the file.
+    later: BTreeMap<String, Later>,
+    /// The addresses kept so far, with what answered at each.
+    answered: BTreeMap<String, String>,
+}
+
+/// How an entry came that is to be mapped once more.
+struct Later {
+    /// What was said of it.
+    notes: Vec<String>,
+    /// It was counted as unchanged.
+    unchanged: bool,
 }
 
 pub(super) async fn run(site: &Writes<'_>, plan: &Plan) -> Result<Done> {
@@ -103,6 +119,8 @@ pub(super) async fn run(site: &Writes<'_>, plan: &Plan) -> Result<Done> {
         said: 0,
         saved: 0,
         unfetched: BTreeSet::new(),
+        later: BTreeMap::new(),
+        answered: BTreeMap::new(),
     };
     let worked = Box::pin(engine.work()).await;
     let state = match &worked {
@@ -149,6 +167,8 @@ impl Engine<'_> {
         if Box::pin(self.entries()).await? {
             return Ok(State::Limited);
         }
+        Box::pin(self.once_more()).await?;
+        Box::pin(self.other_addresses()).await?;
         Box::pin(self.menus()).await?;
         self.tally.of(FILES).rest_not_imported();
         Ok(State::Completed)
@@ -297,6 +317,7 @@ impl Engine<'_> {
                 digest,
                 created: None,
                 owner: None,
+                translates: None,
             };
             let done =
                 Box::pin(self.item((Kind::Term, &id, &term.name), &foreign, stored, item)).await?;
@@ -328,7 +349,16 @@ impl Engine<'_> {
         let named = plan.named_entries();
         let records =
             records_of(&self.reads, plan.from(), Kind::Entry, named.iter().copied()).await?;
+        self.known.coming = plan
+            .survey
+            .entries
+            .iter()
+            .filter(|entry| plan.places.of(&entry.entry_type, &entry.id).is_some())
+            .map(|entry| foreign_key(&entry.id))
+            .collect();
         for (key, record) in records {
+            // One that was deleted here does not come again.
+            self.known.coming.remove(&key);
             if let (Some(id), Some((_, of_type))) = (
                 item_here(&self.reads, &record).await?,
                 record.target_type.split_once('/'),
@@ -347,7 +377,7 @@ impl Engine<'_> {
             .survey
             .entries
             .iter()
-            .filter(|entry| plan.places.types.contains_key(&entry.entry_type))
+            .filter(|entry| plan.places.of(&entry.entry_type, &entry.id).is_some())
             .map(|entry| foreign_key(&entry.id))
             .collect();
         let mut finished: BTreeSet<String> = BTreeSet::new();
@@ -367,7 +397,7 @@ impl Engine<'_> {
                 if first {
                     self.tally.of(&what).found += 1;
                 }
-                let Some(place) = plan.places.types.get(&entry.entry_type) else {
+                let Some(place) = plan.places.of(&entry.entry_type, &entry.id) else {
                     self.tally.of(&what).not_imported += 1;
                     continue;
                 };
@@ -383,14 +413,16 @@ impl Engine<'_> {
                     }
                     continue;
                 }
-                let waits = place.parent.is_some()
-                    && !alone
-                    && entry.parent.as_ref().is_some_and(|parent| {
-                        let parent = foreign_key(parent);
-                        coming.contains(&parent)
-                            && !finished.contains(&parent)
-                            && !self.known.entries.contains_key(&parent)
-                    });
+                let awaited = |id: &String| {
+                    let key = foreign_key(id);
+                    coming.contains(&key)
+                        && !finished.contains(&key)
+                        && !self.known.entries.contains_key(&key)
+                };
+                let original = plan.places.joined.get(&entry.id).map(|to| &to.original);
+                let waits = !alone
+                    && (original.is_some_and(awaited)
+                        || (place.parent.is_some() && entry.parent.as_ref().is_some_and(awaited)));
                 if waits {
                     late.insert(key);
                     continue;
@@ -428,10 +460,11 @@ impl Engine<'_> {
         let mut reading = self.reads.import_entries(plan.source, &plan.path)?;
         while let Some(entry) = reading.next().await {
             let key = foreign_key(&entry.id);
-            let Some(place) = plan.places.types.get(&entry.entry_type) else {
+            let Some(place) = plan.places.of(&entry.entry_type, &entry.id) else {
                 continue;
             };
-            if late.remove(&key) {
+            // A translation follows its original, which is one of the others.
+            if !plan.places.joined.contains_key(&entry.id) && late.remove(&key) {
                 if plan.limit.is_some_and(|limit| self.saved >= limit) {
                     late.insert(key);
                     return Ok(());
@@ -458,6 +491,22 @@ impl Engine<'_> {
         self.lease.check().await?;
         let what = entries_of(&entry.entry_type);
         let named = (Kind::Entry, entry.id.as_str(), entry.title.as_str());
+        let foreign = self.foreign(Kind::Entry, &entry.id);
+        self.known.coming.remove(&foreign.id);
+        let joined = plan.places.joined.get(&entry.id);
+        let translates = match joined {
+            None => None,
+            Some(joined) => {
+                let original = self.known.entries.get(&foreign_key(&joined.original));
+                let Some((_, original)) = original else {
+                    self.tally.of(&what).not_imported += 1;
+                    return self
+                        .say(NOT_IMPORTED, named, ORIGINAL_MISSING.to_owned())
+                        .await;
+                };
+                Some((*original, joined.language.clone()))
+            }
+        };
         let owner = self.owner(entry).cloned();
         let read = match entry::body_of(entry) {
             Ok(read) => read,
@@ -467,18 +516,20 @@ impl Engine<'_> {
             }
         };
         if plan.hosts.is_some() {
-            let files = entry::files_of(entry, &read, &plan.old(&self.known));
+            let files = entry::files_of(place, entry, &read, &plan.old(&self.known));
             for file in files {
                 self.file(&file, owner.as_ref()).await?;
             }
         }
-        let mapped = entry::mapped(place, entry, &read, &plan.old(&self.known));
+        let language = joined.map(|joined| joined.language.as_str());
+        let mapped = entry::mapped(place, entry, &read, &plan.old(&self.known), language);
         let Mapped {
             title,
             fields,
             published,
             notes,
             digest,
+            later,
         } = match mapped {
             Ok(mapped) => mapped,
             Err(why) => {
@@ -486,7 +537,6 @@ impl Engine<'_> {
                 return self.say(NOT_IMPORTED, named, why).await;
             }
         };
-        let foreign = self.foreign(Kind::Entry, &entry.id);
         let stored = self.recorded(&foreign).await?;
         let of_type = place.subtype.name.to_string();
         let item = Item {
@@ -500,20 +550,167 @@ impl Engine<'_> {
                 .created
                 .filter(|at| *at <= Utc::now() && at.year() >= EARLIEST_YEAR),
             owner,
+            translates: translates.clone(),
         };
         let done = Box::pin(self.item(named, &foreign, stored, item)).await?;
         done.count(self.tally.of(&what));
         if matches!(done, Outcome::New(_) | Outcome::Updated(_)) {
             self.saved += 1;
-            for note in notes {
-                self.tally.changed(&note);
-                self.say(CHANGED, named, note).await?;
+            for note in &notes {
+                self.tally.changed(note);
+                self.say(CHANGED, named, note.clone()).await?;
             }
         }
+        if let (Some((original, _)), Some(joined)) = (&translates, joined)
+            && matches!(done, Outcome::New(_) | Outcome::Updated(_))
+        {
+            let new = matches!(done, Outcome::New(_));
+            self.of_original(named, *original, &joined.original, (new, published))
+                .await?;
+        }
         if let Some(id) = done.id() {
+            if later {
+                let unchanged = matches!(done, Outcome::Unchanged(_));
+                self.later
+                    .insert(foreign.id.clone(), Later { notes, unchanged });
+            }
+            // Whatever names a translation finds the item it is one of.
+            let (id, language) = match translates {
+                Some((original, language)) => (original, Some(language)),
+                None => (id, None),
+            };
             self.known.entries.insert(foreign.id, (of_type, id));
-            if published && let Some(path) = &entry.path {
-                self.address(path, id, &entry.title).await?;
+            if published {
+                let lead = LeadsTo::Item {
+                    entity_type: crate::CONTENT.to_owned(),
+                    id,
+                    language,
+                };
+                for path in [&entry.path, &entry.by_number].into_iter().flatten() {
+                    self.address(ADDRESSES, path, &lead, &entry.title).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Say what a translation that was saved meets in its original `here`, the entry `there` of
+    /// the file: it is not published here, so a `published` translation is not shown, or somebody
+    /// changed it here, and a `new` language came to it all the same (seventy-sixth review BQ6).
+    async fn of_original(
+        &mut self,
+        named: (Kind, &str, &str),
+        here: Uuid,
+        there: &str,
+        (new, published): (bool, bool),
+    ) -> Result<()> {
+        let Some(stands) = self.reads.import_stands(here).await? else {
+            return Ok(());
+        };
+        if published && !stands.published {
+            self.say(NOTE, named, ORIGINAL_UNPUBLISHED.to_owned())
+                .await?;
+        }
+        let record = self.recorded(&self.foreign(Kind::Entry, there)).await?;
+        if new && record.is_some_and(|record| record.revision != Some(stands.revision)) {
+            self.say(NOTE, named, ORIGINAL_CHANGED.to_owned()).await?;
+        }
+        Ok(())
+    }
+
+    /// Map the entries once more that named some that came after them, now that those are here.
+    async fn once_more(&mut self) -> Result<()> {
+        let plan = self.plan;
+        self.known.coming.clear();
+        if self.later.is_empty() {
+            return Ok(());
+        }
+        let mut reading = self.reads.import_entries(plan.source, &plan.path)?;
+        while let Some(entry) = reading.next().await {
+            let foreign = self.foreign(Kind::Entry, &entry.id);
+            let Some(place) = plan.places.of(&entry.entry_type, &entry.id) else {
+                continue;
+            };
+            let Some(first) = self.later.remove(&foreign.id) else {
+                continue;
+            };
+            self.lease.check().await?;
+            let named = (Kind::Entry, entry.id.as_str(), entry.title.as_str());
+            let joined = plan.places.joined.get(&entry.id);
+            let translates = joined.and_then(|joined| {
+                let (_, original) = self.known.entries.get(&foreign_key(&joined.original))?;
+                Some((*original, joined.language.clone()))
+            });
+            let language = joined.map(|joined| joined.language.as_str());
+            let mapped = entry::body_of(&entry).and_then(|read| {
+                entry::mapped(place, &entry, &read, &plan.old(&self.known), language)
+            });
+            let mapped = match mapped {
+                Ok(mapped) => mapped,
+                // It came, and what is told of it is that it lacks this.
+                Err(why) => {
+                    self.say(CHANGED, named, why).await?;
+                    continue;
+                }
+            };
+            for note in mapped.notes {
+                if !first.notes.contains(&note) {
+                    self.tally.changed(&note);
+                    self.say(CHANGED, named, note).await?;
+                }
+            }
+            let stored = self.recorded(&foreign).await?;
+            let item = Item {
+                entity_type: crate::CONTENT,
+                subtype: place.subtype.name.to_string(),
+                title: mapped.title,
+                fields: mapped.fields,
+                published: mapped.published,
+                digest: mapped.digest,
+                created: None,
+                owner: None,
+                translates,
+            };
+            let done = Box::pin(self.item(named, &foreign, stored, item)).await?;
+            if first.unchanged && matches!(done, Outcome::Updated(_)) {
+                let count = self.tally.of(&entries_of(&entry.entry_type));
+                count.unchanged = count.unchanged.saturating_sub(1);
+                count.updated += 1;
+            }
+        }
+        reading.end(&plan.survey.digest).await
+    }
+
+    /// Keep the addresses that were no entry's: of terms, authors, dates and files.
+    async fn other_addresses(&mut self) -> Result<()> {
+        let plan = self.plan;
+        for other in &plan.places.others {
+            let lead = match &other.lead {
+                Lead::Page(path) => LeadsTo::Page(path.clone()),
+                Lead::Term(id) => match self.known.terms.get(&foreign_key(id)) {
+                    Some(id) => LeadsTo::Item {
+                        entity_type: TERM.to_owned(),
+                        id: *id,
+                        language: None,
+                    },
+                    None => continue,
+                },
+            };
+            self.lease.check().await?;
+            self.address(other.what, &other.path, &lead, &other.title)
+                .await?;
+        }
+        if !plan.places.file_addresses {
+            return Ok(());
+        }
+        for (id, file) in &plan.survey.files {
+            let Some(here) = self.known.files.get(&foreign_key(id)).copied() else {
+                continue;
+            };
+            self.lease.check().await?;
+            let lead = LeadsTo::Page(format!("{}/{here}", crate::media::FILES_PATH));
+            for path in addresses_of_file(plan.survey.site.host(), file) {
+                self.address(OF_FILES, &path, &lead, &file.title).await?;
             }
         }
         Ok(())
@@ -577,29 +774,48 @@ impl Engine<'_> {
         }
     }
 
-    /// Make the old address `path` lead to item `id`, unless a run did so before.
-    async fn address(&mut self, path: &str, id: Uuid, title: &str) -> Result<()> {
-        self.tally.of(ADDRESSES).found += 1;
+    /// Make the old address `path`, counted as `what`, lead to `lead`, unless a run did so
+    /// before.
+    async fn address(
+        &mut self,
+        what: &'static str,
+        path: &str,
+        lead: &LeadsTo,
+        title: &str,
+    ) -> Result<()> {
+        self.tally.of(what).found += 1;
+        if let Some(first) = self.answered.insert(path.to_owned(), title.to_owned()) {
+            let why = format!(
+                "both `{}` and `{}` answered at it",
+                shown(&first),
+                shown(title)
+            );
+            self.tally.of(what).not_imported += 1;
+            self.tally.clash(format!("{}: {why}", shown(path)));
+            return self
+                .say(NOT_IMPORTED, (Kind::Address, path, title), why)
+                .await;
+        }
         let foreign = self.foreign(Kind::Address, path);
         if self.recorded(&foreign).await?.is_some() {
-            self.tally.of(ADDRESSES).unchanged += 1;
+            self.tally.of(what).unchanged += 1;
             return Ok(());
         }
-        match self.site.import_address(path, id).await {
+        match self.site.import_address(path, lead).await {
             Ok(KeptAddress::Leads) => {
-                self.tally.of(ADDRESSES).unchanged += 1;
+                self.tally.of(what).unchanged += 1;
                 Ok(())
             }
             Ok(KeptAddress::Made(redirect)) => {
                 let mut record = self.record(&foreign, imports::REDIRECT, String::new());
                 record.target = redirect.to_string();
                 self.site.import_remember(&foreign, &record).await?;
-                self.tally.of(ADDRESSES).new += 1;
+                self.tally.of(what).new += 1;
                 Ok(())
             }
             Err(error) => {
                 let why = refusal(&error).ok_or(error)?;
-                self.tally.of(ADDRESSES).not_imported += 1;
+                self.tally.of(what).not_imported += 1;
                 self.tally.clash(format!("{}: {why}", shown(path)));
                 self.say(NOT_IMPORTED, (Kind::Address, path, title), why)
                     .await
@@ -635,22 +851,34 @@ impl Engine<'_> {
                 key: None,
             };
             let owner = item.owner.as_ref().map(|(id, name)| (*id, name.as_str()));
-            let made = Box::pin(self.site.import_item(
-                request,
-                item.created,
-                owner,
-                &log,
-                foreign,
-                record,
-            ))
-            .await;
+            let made = match &item.translates {
+                Some((original, language)) => {
+                    let to = (*original, language.as_str());
+                    Box::pin(
+                        self.site
+                            .import_translation(request, to, &log, foreign, record),
+                    )
+                    .await
+                }
+                None => {
+                    Box::pin(self.site.import_item(
+                        request,
+                        item.created,
+                        owner,
+                        &log,
+                        foreign,
+                        record,
+                    ))
+                    .await
+                }
+            };
             return match made {
                 Ok(made) => Ok(Outcome::New(made.id)),
                 Err(error) => self.refused(named, error).await,
             };
         };
         let id = Uuid::try_parse(&stored.target).map_err(Error::internal)?;
-        let Some((revision, published)) = self.reads.import_stands(id).await? else {
+        let Some(stands) = self.reads.import_stands(id).await? else {
             self.say(
                 NOTE,
                 named,
@@ -660,6 +888,10 @@ impl Engine<'_> {
             .await?;
             return Ok(Outcome::Gone);
         };
+        if let (Some(original), Some((_, language))) = (stands.original, &item.translates) {
+            // A run that was killed between the save and this.
+            self.site.import_translated(id, original, language).await?;
+        }
         if stored.digest == item.digest {
             return Ok(if stored.made {
                 Outcome::Unchanged(id)
@@ -669,7 +901,11 @@ impl Engine<'_> {
         }
         let why = if !stored.made {
             Some("it was here before the import: it is left as it is")
-        } else if stored.revision != Some(revision) {
+        } else if stands.original != item.translates.as_ref().map(|(id, _)| *id) {
+            Some(
+                "it is a translation in the file and none here, or the other way: it is left as it is",
+            )
+        } else if stored.revision != Some(stands.revision) {
             Some("it was changed here since the import, and in the file: it is left as it is")
         } else if stored.target_type != of_type {
             Some("it was brought as another type: it is left as it is")
@@ -688,13 +924,13 @@ impl Engine<'_> {
             entity_type: item.entity_type.to_owned(),
             subtype: item.subtype,
             id,
-            expected: revision,
+            expected: stands.revision,
             title: Some(item.title),
             fields: item.fields,
             set_key: None,
             replace_key: false,
         };
-        let publish = item.published && !published;
+        let publish = item.published && !stands.published;
         let changed = Box::pin(
             self.site
                 .import_change(request, publish, &log, foreign, record),
@@ -793,257 +1029,118 @@ impl Engine<'_> {
         Ok(())
     }
 
-    /// The links of `menu` that no run brought, added to `here`.
+    /// The links of `menu`: those no run brought are added to `here`, those one brought and
+    /// nobody changed since follow the file.
     async fn links(&mut self, menu: &corlith_import::Menu, here: &Menu) -> Result<()> {
         let plan = self.plan;
-        let mut depths: BTreeMap<String, usize> = here
-            .flatten()
-            .into_iter()
-            .map(|(depth, _, link)| (link.id.clone(), depth))
-            .collect();
         let ids = plan.survey.menu_links.iter().map(|link| link.id.as_str());
         let records = records_of(&self.reads, plan.from(), Kind::MenuLink, ids).await?;
-        let mut left: Vec<&corlith_import::MenuLink> = plan
-            .survey
-            .menu_links
-            .iter()
-            .filter(|link| link.menu.as_ref() == Some(&menu.id))
-            .collect();
-        self.tally.of(LINKS).found += left.len() as u64;
-        let of_menu: BTreeSet<&str> = left.iter().map(|link| link.id.as_str()).collect();
-        let mut settled: BTreeSet<&str> = BTreeSet::new();
-        let mut new: Vec<New> = Vec::new();
-        while !left.is_empty() {
-            // Those whose parent is settled; when there are none, they are below one another.
-            let (mut ready, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|link| {
-                link.parent
-                    .as_deref()
-                    .is_none_or(|parent| !of_menu.contains(parent) || settled.contains(parent))
-            });
-            left = rest;
-            if ready.is_empty() {
-                ready = std::mem::take(&mut left);
+        let decided = links::decide(plan, &self.known, menu, &here.links, &records);
+        self.tally.of(LINKS).found += decided.len() as u64;
+        let mut changes = Vec::new();
+        for decision in decided {
+            let named = (
+                Kind::MenuLink,
+                decision.of.id.as_str(),
+                decision.of.title.as_str(),
+            );
+            if let Some(note) = decision.note {
+                self.say(CHANGED, named, note.to_owned()).await?;
             }
-            for link in ready {
-                settled.insert(&link.id);
-                let own = self.link_id(&link.id);
-                if records.contains_key(&foreign_key(&link.id)) {
-                    self.tally.of(LINKS).unchanged += 1;
-                    continue;
+            match &decision.what {
+                What::New(_) | What::Update(..) | What::Known(..) => changes.push(decision),
+                What::Unchanged => self.tally.of(LINKS).unchanged += 1,
+                What::Kept(why) => {
+                    self.tally.of(LINKS).kept += 1;
+                    self.say(NOTE, named, (*why).to_owned()).await?;
                 }
-                let named = (Kind::MenuLink, link.id.as_str(), link.title.as_str());
-                let target = match self.target(&link.to).await? {
-                    Ok(target) => target,
-                    Err(why) => {
-                        self.tally.of(LINKS).not_imported += 1;
-                        self.say(NOT_IMPORTED, named, why).await?;
-                        continue;
-                    }
-                };
-                let above = link.parent.as_ref().map(|parent| self.link_id(parent));
-                let parent = above
-                    .as_ref()
-                    .filter(|id| depths.get(*id).is_some_and(|depth| *depth < MAX_DEPTH))
-                    .cloned();
-                if above.is_some() && parent.is_none() {
-                    self.say(
-                        CHANGED,
-                        named,
-                        "the link it was below is not here, or as deep as links go: it stands at the top"
-                            .to_owned(),
-                    )
-                    .await?;
+                What::Refused(why) => {
+                    self.tally.of(LINKS).not_imported += 1;
+                    self.say(NOT_IMPORTED, named, why.clone()).await?;
                 }
-                let depth = parent
-                    .as_ref()
-                    .and_then(|id| depths.get(id))
-                    .map_or(1, |depth| depth + 1);
-                depths.insert(own.clone(), depth);
-                let mut title = plain_line(&link.title, MAX_TITLE_CHARS);
-                if title.is_empty()
-                    && let LinkTarget::Path { path: text } | LinkTarget::Url { url: text } = &target
-                {
-                    title = plain_line(text, MAX_TITLE_CHARS);
-                }
-                let position = link
-                    .position
-                    .clamp(-i64::from(MAX_POSITION), i64::from(MAX_POSITION));
-                new.push(New {
-                    foreign: link.id.clone(),
-                    parent,
-                    link: MenuLink {
-                        id: own,
-                        title,
-                        target,
-                        position: i32::try_from(position).unwrap_or_default(),
-                        enabled: true,
-                        children: Vec::new(),
-                    },
-                });
             }
         }
-        self.add(here, &new).await
+        self.change(here, &changes).await
     }
 
-    /// Add `new` to the menu at once; one by one when the site refuses one of them.
-    async fn add(&mut self, here: &Menu, new: &[New]) -> Result<()> {
-        if new.is_empty() {
-            return Ok(());
+    /// Make `changes` to the menu at once; one by one when the site refuses one of them.
+    async fn change(&mut self, here: &Menu, changes: &[Decision<'_>]) -> Result<()> {
+        let all: Vec<&What> = changes.iter().map(|change| &change.what).collect();
+        if all.iter().all(|what| matches!(what, What::Known(..))) {
+            return self.changed(here, changes).await;
         }
         let name = here.name.to_string();
         match self
             .site
-            .change_menu(&name, &|menu| Ok(with(menu, new)))
+            .change_menu(&name, &|menu| Ok(links::with(menu, &all)))
             .await
         {
-            Ok(menu) => return self.added(&name, &menu, new).await,
+            Ok(menu) => return self.changed(&menu, changes).await,
             Err(error) if refusal(&error).is_none() => return Err(error),
             Err(_) => {}
         }
-        for one in new {
-            let one = std::slice::from_ref(one);
+        for change in changes {
             match self
                 .site
-                .change_menu(&name, &|menu| Ok(with(menu, one)))
+                .change_menu(&name, &|menu| Ok(links::with(menu, &[&change.what])))
                 .await
             {
-                Ok(menu) => self.added(&name, &menu, one).await?,
+                Ok(menu) => self.changed(&menu, std::slice::from_ref(change)).await?,
                 Err(error) => {
                     let why = refusal(&error).ok_or(error)?;
                     self.tally.of(LINKS).not_imported += 1;
-                    let link = &one[0];
-                    self.say(
-                        NOT_IMPORTED,
-                        (Kind::MenuLink, &link.foreign, &link.link.title),
-                        why,
-                    )
-                    .await?;
+                    let named = (
+                        Kind::MenuLink,
+                        change.of.id.as_str(),
+                        change.of.title.as_str(),
+                    );
+                    self.say(NOT_IMPORTED, named, why).await?;
                 }
             }
         }
         Ok(())
     }
 
-    async fn added(&mut self, name: &str, menu: &Menu, new: &[New]) -> Result<()> {
-        let stored: BTreeMap<&str, &MenuLink> = menu
-            .flatten()
-            .into_iter()
-            .map(|(_, _, link)| (link.id.as_str(), link))
-            .collect();
-        for one in new {
-            let Some(link) = stored.get(one.link.id.as_str()) else {
+    /// Record `changes` as `menu`, just saved, has them.
+    async fn changed(&mut self, menu: &Menu, changes: &[Decision<'_>]) -> Result<()> {
+        for change in changes {
+            let foreign = self.foreign(Kind::MenuLink, &change.of.id);
+            let digest = links::digest_of(menu, &change.what);
+            let (Some(digest), Some(wanted)) = (digest, change.what.wanted()) else {
+                // Someone changed it between the decision and the save.
+                self.tally.of(LINKS).kept += 1;
+                let named = (
+                    Kind::MenuLink,
+                    change.of.id.as_str(),
+                    change.of.title.as_str(),
+                );
+                self.say(NOTE, named, links::CHANGED_HERE.to_owned())
+                    .await?;
                 continue;
             };
-            let foreign = self.foreign(Kind::MenuLink, &one.foreign);
-            let mut record = self.record(&foreign, imports::MENU_LINK, name.to_owned());
-            record.target.clone_from(&link.id);
-            record.digest = imports::link_digest(link);
+            let record = match &change.what {
+                What::Update(_, record) | What::Known(_, record) => Record {
+                    digest,
+                    ..record.clone()
+                },
+                _ => {
+                    let mut record =
+                        self.record(&foreign, imports::MENU_LINK, menu.name.to_string());
+                    record.target.clone_from(&wanted.link.id);
+                    record.digest = digest;
+                    record
+                }
+            };
             self.site.import_remember(&foreign, &record).await?;
-            self.tally.of(LINKS).new += 1;
+            let count = self.tally.of(LINKS);
+            match &change.what {
+                What::New(_) => count.new += 1,
+                What::Update(..) => count.updated += 1,
+                _ => count.unchanged += 1,
+            }
         }
         Ok(())
     }
-
-    /// The id of a link here: the same for the same link of the same site.
-    fn link_id(&self, id: &str) -> String {
-        let of_site = imports::digest(&json!(self.plan.of_site));
-        let of_link = imports::digest(&json!(id));
-        let short = |digest: &str, len: usize| digest.chars().take(len).collect::<String>();
-        format!(
-            "{}{}-{}",
-            imports::LINK_PREFIX,
-            short(&of_site, 6),
-            short(&of_link, 16)
-        )
-    }
-
-    /// Where a link leads here, or why it leads nowhere.
-    async fn target(&self, to: &LinkTo) -> Result<std::result::Result<LinkTarget, String>> {
-        let plan = self.plan;
-        Ok(match to {
-            LinkTo::Entry(id) => match self.known.entries.get(&foreign_key(id)) {
-                Some((_, id)) => Ok(LinkTarget::Item { id: *id }),
-                None => Err("the entry it leads to was not brought".to_owned()),
-            },
-            LinkTo::Term(set, number) => {
-                let term = plan.survey.terms.values().find(|term| {
-                    term.set == *set && term.number.as_deref() == Some(number.as_str())
-                });
-                term.and_then(|term| self.known.terms.get(&foreign_key(&term.id())))
-                    .map(|id| LinkTarget::Term { id: *id })
-                    .ok_or_else(|| "the term it leads to was not brought".to_owned())
-            }
-            LinkTo::Address(address) => self.address_target(address),
-            LinkTo::Unknown(what) => Err(format!(
-                "it leads to `{}`, which nothing here is like",
-                shown(what)
-            )),
-        })
-    }
-
-    fn address_target(&self, address: &str) -> std::result::Result<LinkTarget, String> {
-        // An address of the old site itself is one of this site.
-        let rest = address
-            .strip_prefix("https://")
-            .or_else(|| address.strip_prefix("http://"));
-        let own = rest.and_then(|rest| {
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            let (host, path) = rest.split_at(end);
-            host.eq_ignore_ascii_case(self.plan.survey.site.host())
-                .then(|| {
-                    if path.starts_with('/') {
-                        path.to_owned()
-                    } else {
-                        format!("/{path}")
-                    }
-                })
-        });
-        match parse_link(own.as_deref().unwrap_or(address)) {
-            Ok(LinkUrl::Target(Target::Internal(path))) => Ok(LinkTarget::Path { path }),
-            Ok(checked) => Ok(LinkTarget::Url {
-                url: checked.as_str().to_owned(),
-            }),
-            Err(_) => Err(format!(
-                "`{}` is no address a link may have",
-                shown(address)
-            )),
-        }
-    }
-}
-
-/// A link to add below another.
-struct New {
-    foreign: String,
-    parent: Option<String>,
-    link: MenuLink,
-}
-
-fn find<'a>(links: &'a mut [MenuLink], id: &str) -> Option<&'a mut MenuLink> {
-    for link in links {
-        if link.id == id {
-            return Some(link);
-        }
-        if let Some(found) = find(&mut link.children, id) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// The links of `menu` with `new`, but for those it holds already.
-fn with(menu: &Menu, new: &[New]) -> Vec<MenuLink> {
-    let mut links = menu.links.clone();
-    for one in new {
-        if find(&mut links, &one.link.id).is_some() {
-            continue;
-        }
-        let parent = one.parent.as_ref().and_then(|id| find(&mut links, id));
-        match parent {
-            Some(parent) => parent.children.push(one.link.clone()),
-            None => links.push(one.link.clone()),
-        }
-    }
-    links
 }
 
 /// What an entry or a term is to be here.
@@ -1056,6 +1153,8 @@ struct Item {
     digest: String,
     created: Option<chrono::DateTime<Utc>>,
     owner: Option<Owner>,
+    /// The item it is a translation of, and the language.
+    translates: Option<(Uuid, String)>,
 }
 
 enum Outcome {

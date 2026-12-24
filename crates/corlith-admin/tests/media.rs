@@ -406,6 +406,12 @@ async fn uploading_needs_the_permission_and_the_csrf_token(db: Db) {
     assert_eq!(library.props["all_files"], true);
     assert_eq!(library.props["files"]["total"], 1);
     assert_eq!(library.props["upload"]["allowed"], false);
+    // The menu leads there whichever of the two permissions opens the page.
+    assert!(
+        library.props["menu"]
+            .to_string()
+            .contains("\"/admin/media\"")
+    );
 }
 
 #[corlith_db::test]
@@ -871,6 +877,13 @@ async fn z9_erasing_needs_the_library_as_well(db: Db) {
     assert_eq!(
         eraser.inertia_get("/admin/media").await.status,
         StatusCode::FORBIDDEN
+    );
+    let dashboard = page(&mut eraser, "/admin", "Admin/Dashboard").await;
+    assert!(
+        !dashboard.props["menu"]
+            .to_string()
+            .contains("\"/admin/media\""),
+        "no entry for a page that does not open"
     );
     assert_eq!(
         eraser

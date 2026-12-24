@@ -122,6 +122,20 @@ audit_actions! {
     AGENT_RESUME_ALL = "agent.resume_all", Auditors;
     /// An agent used up a budget: once per agent, budget and day.
     AGENT_BUDGET_EXHAUSTED = "agent.budget.exhausted", Auditors;
+    /// What tokens asked a person for, and what became of it: the request, the tool, the id of
+    /// what it is about, the digest of the plan and who asked — never the input, the plan or the reason.
+    APPROVAL_ASK = "approval.ask", Auditors;
+    APPROVAL_APPROVE = "approval.approve", Auditors;
+    APPROVAL_REFUSE = "approval.refuse", Auditors;
+    /// How an approved request ended: done, failed with the kind of error, or not known.
+    APPROVAL_OUTCOME = "approval.outcome", Auditors;
+    /// A request that ended by itself: with its asker, past its time, turned off, or put back
+    /// from a backup.
+    APPROVAL_END = "approval.end", Auditors;
+    APPROVAL_ENABLE = "approval.enable", Auditors;
+    APPROVAL_DISABLE = "approval.disable", Auditors;
+    /// A recorded change taken back: which record, beside the record of the change that did it.
+    AUDIT_UNDO = "audit.undo", Auditors;
     // Roles and grants.
     ROLE_CREATE = "role.create", Auditors;
     ROLE_UPDATE = "role.update", Auditors;
@@ -410,6 +424,32 @@ mod tests {
         ("user.update", "the same, before and after"),
         ("user.status", "the account's status"),
         ("user.password", "only that the password changed"),
+        (
+            "approval.ask",
+            "a request's id, its tool, the id of what it is about and the digest of its plan; never what was asked",
+        ),
+        (
+            "approval.approve",
+            "the same, and the ids of the account, the agent and the token that asked",
+        ),
+        ("approval.refuse", "the same; never the note"),
+        (
+            "approval.outcome",
+            "the same, and done or the kind of the error",
+        ),
+        (
+            "approval.end",
+            "the request, the tool, why it ended by itself and who asked",
+        ),
+        ("approval.enable", "only that tokens may ask"),
+        (
+            "approval.disable",
+            "that tokens may not ask, and how many requests ended",
+        ),
+        (
+            "audit.undo",
+            "the id and the action of the record undone; never its target or summary",
+        ),
         (
             "user.role.end",
             "an account, its role, the plugin that gave it and until when",

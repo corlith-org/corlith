@@ -841,10 +841,30 @@ fn pause_entry(ctx: &AppContext, db: Db) -> Result<corlith_entity::KvNamespace> 
 /// Whether every agent is paused, as stored now: an entry that is there is a pause, whatever it
 /// says.
 pub async fn all_paused(ctx: &AppContext) -> Result<bool> {
-    Ok(pause_entry(ctx, ctx.db.clone())?
+    all_paused_in(ctx, &ctx.db).await
+}
+
+/// [`all_paused`] as `db` sees it.
+async fn all_paused_in(ctx: &AppContext, db: &Db) -> Result<bool> {
+    Ok(pause_entry(ctx, db.clone())?
         .get(PAUSE_KEY)
         .await?
         .is_some())
+}
+
+/// Why `agent` may do nothing as things are in `db`, if it may not: it is paused, or every agent
+/// is.
+pub(crate) async fn stopped(
+    ctx: &AppContext,
+    db: &Db,
+    agent: &Standing,
+) -> Result<Option<corlith_core::Message>> {
+    if agent.paused {
+        return Ok(Some(msg!("kernel-agents-paused")));
+    }
+    Ok(all_paused_in(ctx, db)
+        .await?
+        .then(|| msg!("kernel-agents-all-paused")))
 }
 
 /// Pause every agent, those made later included, until [`resume_all`].
@@ -1016,11 +1036,8 @@ pub(crate) async fn standing(db: &Db, id: Uuid, owner: Uuid) -> Result<Option<St
 /// nor every agent is paused (read from the database each time, so a pause holds from the next
 /// request on every server), and a call is left of its minute.
 pub(crate) async fn admit_call(ctx: &AppContext, actor: &Actor, agent: &Standing) -> Result<()> {
-    if agent.paused {
-        return Err(Error::access_denied(said(msg!("kernel-agents-paused"))));
-    }
-    if all_paused(ctx).await? {
-        return Err(Error::access_denied(said(msg!("kernel-agents-all-paused"))));
+    if let Some(why) = stopped(ctx, &ctx.db, agent).await? {
+        return Err(Error::access_denied(said(why)));
     }
     Purse::of(ctx)
         .charge(actor, agent.id, agent.budgets, Budget::Calls, 1)

@@ -246,9 +246,55 @@ jobs:
         id: version
         shell: bash
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      # Before anything is signed or pushed, which cannot be taken back: a draft that cannot be made
-      # leaves nothing behind. One of a run before this that failed gives way; a published release
-      # never does.
+      # A version is one build, for good (docs/RELEASING.md): signatures of its files may be in the
+      # public log, and people may have its image. These two steps hold that, before anything is
+      # signed or pushed. Each stops too when it cannot find out. `cargo test -p xtask` runs both.
+      - name: An image of this version is the one built here
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          seen="$RUNNER_TEMP/seen"
+          mkdir -p "$seen"
+          stop() {
+            echo "::error::$1"
+            exit 1
+          }
+          # Whether the registry has the tag; what it has goes to a file.
+          there() {
+            if docker buildx imagetools inspect --raw "$image:$1" > "$seen/$1" 2> "$seen/failed"; then
+              return 0
+            fi
+            if grep -q ': not found$' "$seen/failed"; then return 1; fi
+            cat "$seen/failed"
+            stop "The registry did not say whether it has $image:$1."
+          }
+          spent="$VERSION is spent: the registry has another image of it. Release the next version."
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          pushed=0
+          for arch in amd64 arm64; do
+            gunzip -c "images/image-$arch.tar.gz" | docker load
+            if there "$VERSION-$arch"; then
+              # Docker names an image by its configuration, which the manifest names, or by the
+              # manifest itself: that depends on how it stores images.
+              id="$(docker image inspect --format '{{.Id}}' "corlith:$arch")"
+              digest="sha256:$(sha256sum < "$seen/$VERSION-$arch" | cut -d ' ' -f 1)"
+              if [ "$digest" != "$id" ] && ! grep -qF "\"$id\"" "$seen/$VERSION-$arch"; then
+                stop "$spent"
+              fi
+              pushed=$((pushed + 1))
+            fi
+          done
+          if there "$VERSION"; then
+            if [ "$pushed" != 2 ]; then stop "$spent"; fi
+            again="$(docker buildx imagetools create --dry-run "$image:$VERSION-amd64" "$image:$VERSION-arm64")"
+            if [ "$again" != "$(cat "$seen/$VERSION")" ]; then stop "$spent"; fi
+          fi
+      # The draft of a run before this that failed gives way if it is of the same files. It is what
+      # says later that the version is spent, so it is not to be deleted by hand.
       - name: A draft of the release
         shell: bash
         env:
@@ -257,13 +303,29 @@ jobs:
           LATEST: ${{ needs.check.outputs.latest }}
         run: |
           set -euo pipefail
-          if draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"; then
-            if [ "$draft" != true ]; then
-              echo "::error::$GITHUB_REF_NAME is published already."
-              exit 1
-            fi
-            gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
-          fi
+          stop() {
+            echo "::error::$1"
+            exit 1
+          }
+          # The whole list, drafts too. `gh release view` asks in two ways and may say "release not
+          # found" when one of them failed.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | [.tag_name, .draft] | @tsv' > "$RUNNER_TEMP/releases" \
+            || stop "The releases could not be read, so nobody knows whether $VERSION is spent."
+          drafts="$(awk -F '\t' '$1 == ENVIRON["GITHUB_REF_NAME"] { print $2 }' "$RUNNER_TEMP/releases")"
+          case "$drafts" in
+            '') ;;
+            true)
+              gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+                --pattern SHA256SUMS --dir "$RUNNER_TEMP/earlier" --clobber \
+                || stop "The SHA256SUMS of the draft that is there could not be read: see docs/RELEASING.md."
+              cmp -s release/SHA256SUMS "$RUNNER_TEMP/earlier/SHA256SUMS" \
+                || stop "$VERSION is spent: the draft that is there has other files. Release the next version."
+              gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
+              ;;
+            false) stop "$GITHUB_REF_NAME is published already." ;;
+            *) stop "There is more than one release of $GITHUB_REF_NAME: see docs/RELEASING.md." ;;
+          esac
           kind=("--latest=$LATEST")
           case "$VERSION" in *-*) kind=(--prerelease --latest=false) ;; esac
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
@@ -306,15 +368,13 @@ jobs:
         id: image
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           LATEST: ${{ needs.check.outputs.latest }}
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          # Signed in and loaded above.
           for arch in amd64 arm64; do
-            gunzip -c "images/image-$arch.tar.gz" | docker load
             docker tag "corlith:$arch" "$image:$VERSION-$arch"
             docker push "$image:$VERSION-$arch"
           done

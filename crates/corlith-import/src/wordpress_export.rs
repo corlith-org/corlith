@@ -7,7 +7,8 @@
 //! (`nav_menu_item`).
 //!
 //! Not read at all: e-mail addresses, passwords of entries, and what a comment says (comments
-//! are counted). An entry's own values are counted, never yielded.
+//! are counted). An entry's own values (`wp:postmeta`) are yielded as they are written, but for
+//! those that only ever say how the old program works.
 
 use std::io::BufRead;
 use std::ops::ControlFlow;
@@ -18,8 +19,8 @@ use crate::body::plain_text;
 use crate::model::plain_line;
 use crate::xml::{Piece, Xml};
 use crate::{
-    Author, Entry, EntryState, File, Item, Limits, LinkTo, Menu, MenuLink, Passed, ReadError,
-    SiteInfo, Source, Term, TermRef,
+    Author, Entry, EntryState, File, Item, Limits, LinkTo, Menu, MenuLink, OwnValue, Passed,
+    ReadError, SiteInfo, Source, Term, TermRef,
 };
 
 /// The source itself.
@@ -44,6 +45,18 @@ const WORKINGS: &[&str] = &[
 
 /// The set whose terms are the menus.
 const MENUS: &str = "nav_menu";
+
+/// The set that says in which language an entry is.
+const LANGUAGE: &str = "language";
+/// The set whose terms each hold together the translations of one entry.
+const GROUPS: &str = "post_translations";
+
+/// Values that say how the old program works, not what an entry holds: by their name, or by how it
+/// begins.
+const OWN_WORKINGS: &[&str] = &["_edit_lock", "_edit_last", "_pingme", "_encloseme"];
+const OWN_WORKINGS_BEGIN: &[&str] = &["_wp_", "_oembed_", "_menu_item_"];
+/// How many times the terms of an entry its own values may be.
+const OWN_VALUES: usize = 20;
 
 /// The longest title, name or address yielded, in characters.
 const LINE: usize = 1_000;
@@ -298,6 +311,16 @@ impl Reading<'_> {
         if term.slug.is_empty() || term.set.is_empty() {
             return Ok(None);
         }
+        match term.set.as_str() {
+            // What they say is said by the entries too.
+            GROUPS | "term_language" => return Ok(None),
+            "term_translations" => {
+                return Ok(Some(Item::Passed(Passed {
+                    what: "which terms are translations of each other".to_owned(),
+                })));
+            }
+            _ => {}
+        }
         if term.name.is_empty() {
             term.name.clone_from(&term.slug);
         }
@@ -317,6 +340,7 @@ impl Reading<'_> {
             match child.as_str() {
                 "title" => post.title = plain_line(&plain_text(&self.text()?), LINE),
                 "link" => post.link = self.line()?,
+                "guid" => post.guid = self.line()?,
                 "dc:creator" => post.author = self.line()?,
                 "content:encoded" => post.body = self.text()?,
                 "excerpt:encoded" => post.excerpt = self.text()?,
@@ -369,26 +393,37 @@ impl Reading<'_> {
     }
 
     /// One value an item carries beside its text: those that say something of an entry's image,
-    /// a file's text or a menu link are read, the others counted.
+    /// a file's text or a menu link are read for that, the others kept as they are.
     fn value(&mut self, post: &mut Post) -> Result<(), ReadError> {
         let (mut key, mut value) = (String::new(), String::new());
         while let Some((child, _)) = self.child()? {
             match child.as_str() {
                 "wp:meta_key" => key = self.line()?,
-                "wp:meta_value" => value = plain_line(&self.text()?, LINE),
+                "wp:meta_value" => value = self.text()?,
                 _ => self.skip()?,
             }
         }
+        let line = || plain_line(&value, LINE);
         match key.as_str() {
-            "_thumbnail_id" => post.image = value,
-            "_wp_attachment_image_alt" => post.alt = value,
-            "_menu_item_type" => post.link_type = value,
-            "_menu_item_object" => post.link_object = value,
-            "_menu_item_object_id" => post.link_id = value,
-            "_menu_item_url" => post.link_address = value,
-            "_menu_item_menu_item_parent" => post.link_parent = value,
-            hidden if hidden.starts_with('_') => {}
-            _ => post.own_values += 1,
+            "" => {}
+            "_thumbnail_id" => post.image = line(),
+            "_wp_attachment_image_alt" => post.alt = line(),
+            "_menu_item_type" => post.link_type = line(),
+            "_menu_item_object" => post.link_object = line(),
+            "_menu_item_object_id" => post.link_id = line(),
+            "_menu_item_url" => post.link_address = line(),
+            "_menu_item_menu_item_parent" => post.link_parent = line(),
+            workings
+                if OWN_WORKINGS.contains(&workings)
+                    || OWN_WORKINGS_BEGIN
+                        .iter()
+                        .any(|begin| workings.starts_with(begin)) => {}
+            _ => {
+                if post.own.len() >= self.limits.per_item.saturating_mul(OWN_VALUES) {
+                    return Err(self.xml.over("one item has too many values of its own"));
+                }
+                post.own.push(OwnValue { name: key, value });
+            }
         }
         Ok(())
     }
@@ -443,6 +478,7 @@ struct Post {
     status: String,
     title: String,
     link: String,
+    guid: String,
     author: String,
     body: String,
     excerpt: String,
@@ -454,7 +490,7 @@ struct Post {
     address: String,
     terms: Vec<TermRef>,
     comments: u64,
-    own_values: u64,
+    own: Vec<OwnValue>,
     image: String,
     alt: String,
     link_type: String,
@@ -484,6 +520,7 @@ impl Post {
         }
         match self.post_type.as_str() {
             "attachment" => Item::File(File {
+                path: old_path(&self.link, host),
                 id: self.id,
                 address: self.address,
                 title: self.title,
@@ -516,7 +553,7 @@ impl Post {
         })
     }
 
-    fn entry(self, host: &str) -> Item {
+    fn entry(mut self, host: &str) -> Item {
         let state = match self.status.as_str() {
             "publish" => EntryState::Published,
             "draft" => EntryState::Unpublished("draft"),
@@ -533,6 +570,19 @@ impl Post {
         let path = (state == EntryState::Published)
             .then(|| old_path(&self.link, host))
             .flatten();
+        let by_number = [&self.link, &self.guid]
+            .into_iter()
+            .find_map(|address| numbered_path(address, host))
+            .filter(|_| state == EntryState::Published);
+        let of_set = |set: &str| {
+            let term = self.terms.iter().find(|term| term.set == set);
+            term.map(|term| term.slug.clone())
+        };
+        let group = of_set(GROUPS);
+        let language = of_set(LANGUAGE).filter(|code| is_language(code));
+        // `language` is a set like any other on a site that translates nothing.
+        self.terms
+            .retain(|term| term.set != GROUPS && (term.set != LANGUAGE || group.is_none()));
         Item::Entry(Box::new(Entry {
             id: self.id,
             entry_type: self.post_type,
@@ -540,17 +590,56 @@ impl Post {
             state,
             author: named(self.author),
             created: date(&self.date_gmt).or_else(|| date(&self.date)),
+            day: date(&self.date)
+                .or_else(|| date(&self.date_gmt))
+                .map(|at| at.date_naive()),
             excerpt: self.excerpt,
             body: self.body,
             parent: named(self.parent),
             terms: self.terms,
             image: named(self.image),
             path,
+            by_number,
+            language,
+            group,
             password: self.password,
             comments: self.comments,
-            own_values: self.own_values,
+            own: self.own,
         }))
     }
+}
+
+/// Whether `code` is written as a language's is: `fr`, `pt-br`.
+fn is_language(code: &str) -> bool {
+    (2..=12).contains(&code.len())
+        && code.starts_with(|c: char| c.is_ascii_lowercase())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+/// The address of `link` on the old site that names an entry by its number, in one spelling
+/// (`/?p=12`, `/blog?p=12`): both `p` and `page_id` name any entry there.
+fn numbered_path(link: &str, host: &str) -> Option<String> {
+    let rest = link
+        .strip_prefix("https://")
+        .or_else(|| link.strip_prefix("http://"))?;
+    let (place, query) = rest.split_once('?')?;
+    let (found, path) = place.split_once('/').unwrap_or((place, ""));
+    if !found.eq_ignore_ascii_case(host) {
+        return None;
+    }
+    let number = query
+        .split('#')
+        .next()?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(name, _)| matches!(*name, "p" | "page_id"))
+        .map(|(_, number)| number)
+        .filter(|number| {
+            (1..=20).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+        })?;
+    Some(format!("/{}?p={number}", path.trim_matches('/')))
 }
 
 /// The path of `link` on the old site: none for another host, the front page, or an address
@@ -569,6 +658,8 @@ fn old_path(link: &str, host: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::NaiveDate;
+
     use super::*;
 
     fn read(text: &str, limits: &Limits) -> Result<Vec<Item>, ReadError> {
@@ -646,7 +737,14 @@ mod tests {
         assert_eq!(found.parent, None);
         assert_eq!(found.terms[0].id(), "category/news");
         assert_eq!(found.image.as_deref(), Some("9"));
-        assert_eq!((found.comments, found.own_values), (1, 1));
+        assert_eq!(found.comments, 1);
+        assert_eq!(
+            found.own,
+            [OwnValue {
+                name: "colour".to_owned(),
+                value: "red".to_owned(),
+            }]
+        );
         assert!(found.password);
         assert_eq!(
             found.created.map(|at| at.to_rfc3339()).as_deref(),
@@ -667,6 +765,83 @@ mod tests {
         );
         assert_eq!(found.state, EntryState::Unpublished("draft"));
         assert_eq!((found.path, found.created), (None, None));
+        assert_eq!((found.by_number, found.day), (None, None));
+    }
+
+    #[test]
+    fn an_address_with_a_number_is_kept_in_one_spelling_and_only_of_the_old_site() {
+        let at = |link: &str| numbered_path(link, "old.example");
+        for (link, kept) in [
+            ("https://old.example/?p=12", "/?p=12"),
+            ("http://OLD.example?page_id=12", "/?p=12"),
+            (
+                "https://old.example/blog/?post_type=event&p=12#x",
+                "/blog?p=12",
+            ),
+        ] {
+            assert_eq!(at(link).as_deref(), Some(kept), "{link}");
+        }
+        for other in [
+            "https://else.example/?p=12",
+            "https://old.example/?p=",
+            "https://old.example/?p=1x",
+            "https://old.example/?q=12",
+            "https://old.example/12",
+            "https://old.example/?p=999999999999999999999",
+        ] {
+            assert_eq!(at(other), None, "{other}");
+        }
+        let found = entry(
+            "<link>https://old.example/blog/a/</link><guid>https://old.example/?p=7</guid>\
+             <wp:status>publish</wp:status><wp:post_date>2024-05-06 23:00:00</wp:post_date>\
+             <wp:post_date_gmt>2024-05-07 01:00:00</wp:post_date_gmt>",
+        );
+        assert_eq!(found.path.as_deref(), Some("/blog/a"));
+        assert_eq!(found.by_number.as_deref(), Some("/?p=7"));
+        assert_eq!(found.day, NaiveDate::from_ymd_opt(2024, 5, 6));
+    }
+
+    #[test]
+    fn a_language_is_a_term_until_translations_are_held_together() {
+        let term = |set: &str, slug: &str| {
+            format!("<category domain=\"{set}\" nicename=\"{slug}\">x</category>")
+        };
+        let alone = entry(&term("language", "fr"));
+        assert_eq!(alone.language.as_deref(), Some("fr"));
+        assert_eq!((alone.group, alone.terms.len()), (None, 1));
+        let joined = entry(&format!(
+            "{}{}{}",
+            term("language", "fr"),
+            term("post_translations", "g1"),
+            term("category", "news")
+        ));
+        assert_eq!(joined.language.as_deref(), Some("fr"));
+        assert_eq!(joined.group.as_deref(), Some("g1"));
+        assert_eq!(joined.terms.len(), 1);
+        // A set of the site's own that has the name, and no languages in it.
+        assert_eq!(entry(&term("language", "Old Norse!")).language, None);
+    }
+
+    #[test]
+    fn workings_of_the_old_program_are_no_values_of_an_entry() {
+        let own = |name: &str| {
+            format!(
+                "<wp:postmeta><wp:meta_key>{name}</wp:meta_key><wp:meta_value>1</wp:meta_value></wp:postmeta>"
+            )
+        };
+        let all: String = [
+            "_edit_lock",
+            "_wp_page_template",
+            "_oembed_x",
+            "",
+            "_price",
+            "size",
+        ]
+        .into_iter()
+        .map(own)
+        .collect();
+        let names: Vec<String> = entry(&all).own.into_iter().map(|own| own.name).collect();
+        assert_eq!(names, ["_price", "size"]);
     }
 
     #[test]
@@ -683,6 +858,7 @@ mod tests {
             post("").repeat(3),
             term.repeat(3),
             post(&"<category domain=\"d\" nicename=\"n\"/>".repeat(3)),
+            post(&"<wp:postmeta><wp:meta_key>k</wp:meta_key></wp:postmeta>".repeat(41)),
             post(&format!(
                 "<content:encoded>{}</content:encoded><excerpt:encoded>{}</excerpt:encoded>",
                 "x".repeat(150),

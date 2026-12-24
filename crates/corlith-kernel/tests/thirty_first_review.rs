@@ -143,9 +143,16 @@ fn listing_work_never_leaves_its_task() {
         ),
         (
             "corlith-kernel/src/imports.rs",
-            4,
-            "reading the export file and the mapping file the operator named: no item is read there; \
-             and the sign of life of a run, which writes one row and reads no listing",
+            5,
+            "reading the export file and the mapping file the operator named, and writing a mapping \
+             file to begin from: no item is read there; and the sign of life of a run, which writes \
+             one row and reads no listing",
+        ),
+        (
+            "corlith-kernel/src/tools/mod.rs",
+            1,
+            "the rollback the administration's page began, which goes on after the answer: it \
+             deletes one thing after another and reads no listing",
         ),
         (
             "corlith-kernel/src/app.rs",
@@ -246,6 +253,12 @@ fn listing_work_never_leaves_its_task() {
             4,
             "the tests of agents' budgets: requests at once, and model tokens counted in a \
              spawned task",
+        ),
+        (
+            "corlith-kernel/src/governance/approvals.rs",
+            1,
+            "running the call a person approved, one of a few that write: it answers with what it \
+             did, and no page or listing is made of it",
         ),
         ("corlith-cache/src/cache.rs", 2, "the cache's own tests"),
         (

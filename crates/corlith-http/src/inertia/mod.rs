@@ -369,7 +369,8 @@ pub(crate) struct PageOptions {
     pub without_forms: bool,
 }
 
-pub(crate) fn is_inertia(headers: &HeaderMap) -> bool {
+/// Whether the request with `headers` is an Inertia visit (`X-Inertia: true`): the one way to tell.
+pub fn is_inertia(headers: &HeaderMap) -> bool {
     headers
         .get(X_INERTIA)
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"true"))

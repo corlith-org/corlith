@@ -8,7 +8,7 @@ import type { FileView, UploadRules } from "../types/contract";
 import type { Translate } from "../hooks/useMessages";
 import { tooLargeMessage } from "./format";
 import { fallbackMessages } from "./messages";
-import { StreamError, XSRF_HEADER, fieldsOf, xsrfToken } from "./stream";
+import { StreamError, XSRF_HEADER, fieldsOf, refusedForToken, xsrfToken } from "./stream";
 
 export type Visibility = "public" | "private";
 
@@ -65,8 +65,25 @@ function isFileView(value: unknown): value is FileView {
   return typeof value === "object" && value !== null && typeof (value as { id?: unknown }).id === "string" && typeof (value as { url?: unknown }).url === "string";
 }
 
-/** Upload `file` to `rules.url`; resolves the stored file, rejects with a {@link StreamError}. */
-export function uploadFile(rules: UploadRules, file: File, options: UploadOptions = {}): Promise<FileView> {
+/**
+ * Upload `file` to `rules.url`; resolves the stored file, rejects with a {@link StreamError}. An
+ * upload refused only for its CSRF token is sent once more, with the token the refusal set.
+ */
+export async function uploadFile(rules: UploadRules, file: File, options: UploadOptions = {}): Promise<FileView> {
+  try {
+    return await send(rules, file, options);
+  } catch (error) {
+    if (error === REFUSED_FOR_TOKEN) {
+      return send(rules, file, options, true);
+    }
+    throw error;
+  }
+}
+
+/** Thrown for a first attempt that a second one may follow. */
+const REFUSED_FOR_TOKEN = new StreamError("csrf", 403);
+
+function send(rules: UploadRules, file: File, options: UploadOptions, last = false): Promise<FileView> {
   return new Promise<FileView>((resolve, reject) => {
     const body = new FormData();
     const visibility = options.visibility ?? rules.visibility;
@@ -95,6 +112,10 @@ export function uploadFile(rules: UploadRules, file: File, options: UploadOption
       }
       if (request.status === 401) {
         reject(new StreamError(fallbackMessages().format("admin-editor-session-ended"), request.status));
+        return;
+      }
+      if (!last && refusedForToken(request.status, json)) {
+        reject(REFUSED_FOR_TOKEN);
         return;
       }
       const message = typeof json?.error?.message === "string" ? json.error.message : fallbackMessages().format("admin-editor-server-answered", { status: request.status });

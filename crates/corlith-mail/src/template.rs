@@ -70,13 +70,14 @@ const FUEL: u64 = 50_000;
 
 /// Template names of the account notices (see the `auth` feature's `MailNotifier`):
 /// verification link, sign-up attempt for a registered address, password reset link,
-/// password changed, the enrolment code of two-step sign-in, and a change of two-step
-/// sign-in.
-pub const ACCOUNT_TEMPLATES: [&str; 6] = [
+/// password changed, address changed (to the old one), the enrolment code of two-step sign-in,
+/// and a change of two-step sign-in.
+pub const ACCOUNT_TEMPLATES: [&str; 7] = [
     VERIFY_EMAIL,
     ALREADY_REGISTERED,
     PASSWORD_RESET,
     PASSWORD_CHANGED,
+    ADDRESS_CHANGED,
     TWO_STEP_ENROLMENT,
     TWO_STEP_CHANGED,
 ];
@@ -88,6 +89,8 @@ pub const ALREADY_REGISTERED: &str = "account.already_registered";
 pub const PASSWORD_RESET: &str = "account.password_reset";
 /// Variables: `site_name`, `reset_link`.
 pub const PASSWORD_CHANGED: &str = "account.password_changed";
+/// Goes to the address the account had. Variables: `site_name`.
+pub const ADDRESS_CHANGED: &str = "account.address_changed";
 /// Variables: `site_name`, `code`, `expires_at`.
 pub const TWO_STEP_ENROLMENT: &str = "account.two_step_enrolment";
 /// Variables: `site_name`, `change` (one sentence), `reset_link`.
@@ -544,6 +547,15 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     &anchors,
                 ),
             ]))
+        }
+        ADDRESS_CHANGED => {
+            let intro = || msg!("mail-address-intro", site_name = site());
+            let warning = || msg!("mail-address-warning");
+            MailTemplate::new(
+                text(msg!("mail-address-subject", site_name = site())),
+                text_body(&[hello_text, text(intro()), text(warning())]),
+            )
+            .html(html_body(&[hello_html, html(intro()), html(warning())]))
         }
         TWO_STEP_ENROLMENT => {
             let intro = || msg!("mail-enrol-intro", site_name = site());

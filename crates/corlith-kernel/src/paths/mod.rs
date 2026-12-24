@@ -75,7 +75,7 @@ pub use changes::{
     save_pattern, save_redirect, save_settings, set_alias,
 };
 pub(crate) use changes::{
-    KeptAddress, address_clash, delete_menu_over, keep_address, stored_redirect,
+    KeptAddress, LeadsTo, address_clash, delete_menu_over, keep_address, page_path, stored_redirect,
 };
 pub use follow_ups::{
     CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,
@@ -111,7 +111,7 @@ pub(crate) async fn start_follow_ups(ctx: &AppContext, runner: bool) {
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
 pub(crate) use resolve::{AliasFound, alias_for_visit, redirect_location, redirect_status};
-pub use resolve::{Resolved, Via, found, internal_redirect, moved_to};
+pub use resolve::{Resolved, Via, found, internal_redirect, moved_to, old_number};
 pub use routed::{RoutedType, RoutedTypes};
 pub(crate) use sources::shown as address_shown;
 
@@ -1700,6 +1700,24 @@ pub(crate) async fn language_prefix(ctx: &AppContext, path: &str) -> Result<Opti
         .map(|language| settings.prefix_of(language))
         .find(|prefix| !prefix.is_empty() && *prefix == first)
         .map(str::to_owned))
+}
+
+/// The number of an entry of another site in `query`: that of its one `p` or `page_id`, digits
+/// alone. Anything else in the query is not looked at.
+fn number_in(query: &str) -> Option<&str> {
+    let mut numbers = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(name, _)| matches!(*name, "p" | "page_id"))
+        .map(|(_, number)| number);
+    let number = numbers.next()?;
+    let digits = (1..=20).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+    (digits && numbers.next().is_none()).then_some(number)
+}
+
+/// The source of the redirect for entry `number` of another site at the canonical path `path`.
+fn numbered(path: &str, number: &str) -> String {
+    format!("{path}?p={number}")
 }
 
 /// A stored alias or redirect at or under a language's URL prefix (stored before the language

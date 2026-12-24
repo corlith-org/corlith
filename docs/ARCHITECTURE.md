@@ -403,7 +403,8 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
     markup before any script could look. A document that is not rendered on the server says in a
     `<noscript>` text that it needs JavaScript (BA7), in the request's language, or in English and
     marked as English where that language's catalogue does not have it (BD7); where scripts run
-    but fail to load, it stays blank.
+    but fail to load, a line with a link to load the page again appears, at once when the app
+    says it cannot start and else after eight seconds (`page-waiting`).
   - *It is replaced*, in the tab concerned, by the first page shown after a sign-in, a sign-out
     or a session found ended because the account was blocked or its password changed
     (`clearHistory`, `corlith_http::session::clear_history`), and by the site's sign-out buttons
@@ -721,7 +722,12 @@ REST layer for the UI.
   cookie and required as `X-XSRF-TOKEN` on unsafe methods, plus `SameSite=Lax` and an `Origin`
   check. No route is exempt, and a request without a session has no token to match, so it is
   refused. The site's own client sends a request refused with the code `csrf` once more, with
-  the token the refusal set (`frontend/src/lib/csrf.ts`), so what was typed is not lost.
+  the token the refusal set (`frontend/src/lib/csrf.ts`; streamed requests and uploads:
+  `stream.ts`, `upload.ts`), so what was typed is not lost.
+- Input that is refused leads back to the page it came from: the one the site's client names in
+  `X-Corlith-From` (path and query), else a same-origin `Referer`, else `/`. Pages about
+  credentials send no `Referer`. The header is believed only for a path of this site
+  (`corlith_http::url::local_path`).
 - **Cookies** (*written, awaiting independent verification*). For itself the site sets two:
   `corlith_session` (the session's id; `HttpOnly`) and `XSRF-TOKEN` (that session's CSRF token;
   readable by scripts). Both are `Path=/; SameSite=Lax`, for the host name alone (no `Domain`),
@@ -1090,7 +1096,9 @@ REST layer for the UI.
   applies the orientation. Derivatives are named `ImageRendition`s ("scale and crop" crops
   first, so no intermediate exceeds the source or target), served only for URLs the site
   signed (rendition, rendering digest and file id; private files' URLs expire), generated
-  within the limits above, single flight, stored and recorded with the file.
+  within the limits above, single flight, stored and recorded with the file. A picture none can be
+  made of is refused for five minutes without another try (`derivatives::REFUSED_FOR`; per
+  process, tenth review A7).
 - **Records.** `files` (backend, key, size, SHA-256, sniffed type, owner, visibility,
   temporary/permanent), `file_references` (what names a file → the file), `file_derivatives`,
   `file_quota`. Entity hooks validate references (existence, ownership of newly attached
@@ -1381,7 +1389,7 @@ REST layer for the UI.
     does, and is retried; a running write's renewal touches the file's row before its record.
     One exception remains, admitted: a file a save names that another write releases to
     temporary between the save's unlocked read and its shared lock is locked a second time,
-    exclusively (`turned`; ROADMAP "Thirty-fifth review (rest)" (b)). What a
+    exclusively (`turned`; ROADMAP, "Thirty-fifth review: AB4"). What a
     value names is remembered for a minute by the kernel's `Namer` (the save's validation reads
     it before the write transaction), so SQLite's write lock is not held while text renders.
   - *Recorded storage only* (Z11, Z12). An entity storage is built with its recorder
@@ -1591,7 +1599,8 @@ SQLite or several instances against one server behave the same.
   `Referrer-Policy: no-referrer` (the response of the security layer keeps a stricter policy a handler set), and
   a reset ends every session through the credential epoch. A password changed by a reset or by an
   administrator mails the owner (`MailService::password_changed`, only for an active account with a confirmed
-  address). The pages exist only when enabled (`accounts.registration`, `accounts.password_reset`, a configured
+  address). A changed address is told to the address the account had, if that was confirmed and the account
+  active (`MailService::address_changed`); the mail names neither the new address nor who changed it. The pages exist only when enabled (`accounts.registration`, `accounts.password_reset`, a configured
   transport); the mail administration (suppression list, queue counts) is audited under `mail.*`.
 - **Language of account mail** (`corlith_kernel::mail::MailLanguages`): the account's own
   language choice when the mail is about an account that made one, else the language of the
@@ -2487,8 +2496,8 @@ message of a [Project Fluent](https://projectfluent.org) catalogue.
   (`pkg-<id>-…`) join the server's and the admin's catalogues (`InterfaceService::set_packages`).
 - **Overrides** are configuration, `interface.overrides.<language key>` (`{ messages: { id: text } }`),
   changed only through the authority gate by holders of the restricted `interface.override`
-  (audited `interface.overrides.update`), exported and imported with the same checks
-  (`OverridesSchema`): the id must exist in English, the text is a Fluent pattern using only that
+  (audited `interface.overrides.update`), by its pages or as a Fluent file (`translations.import`);
+  no export or import of configuration takes them, so no undo either. `OverridesSchema` checks them: the id must exist in English, the text is a Fluent pattern using only that
   message's variables, no references, the same character and markup rules. The admin's
   `Admin/Interface/Index` searches every message by id and wording per language and shows
   invisible characters written out (`⟨U+200F⟩`).
@@ -3304,10 +3313,10 @@ tool's declared permission alone (`role.list` lists every role).
 every caller's `Origin` with `stepped_up: false`: a token cannot step up, and the web API does
 not take a browser session's), so **no web or agent caller can change authority today**, token
 or session: `user.create`, `user.block`, `user.unblock`, `role.create`, `role.grant`,
-`role.revoke` and `config.import` — dry or real — run from the command line only. Changing that is a decision for review: it makes
-those tools callable by whoever holds the new kind of step-up (the approval inbox, ROADMAP
-Phase 3). **The boundary is the credential, not the URL** (thirty-eighth review AE1): until the
-approval inbox records a person's decision, an API token is refused every tool that is
+`role.revoke` and `config.import` — dry or real — run from the command line only. The approval inbox changes none of it: what a token asks
+for there runs as a call of the person who approves it ("The approval inbox and undo").
+**The boundary is the credential, not the URL** (thirty-eighth review AE1): an API token is
+refused every tool that is
 destructive or changes authority, on every front — the web API with `confirm=true` as much as
 the agent interface —, because whoever holds the token (an agent, or text steering one) may
 choose the route, and `confirm=true` from it is its own word. A signed-in person's session keeps
@@ -3519,8 +3528,8 @@ plan without being told).
 
 *Destructive.* `content.delete`, `content.unpublish`, `term.delete`, `content.import --prune` and
 an update whose stage move unpublishes are destructive: confirmed (`--yes`, `confirm=true`), not
-on the agent front, and refused to an API token on every front until the approval inbox exists
-(as every destructive tool is today). A move to a stage the caller may not move to is refused as
+on the agent front, and refused to an API token on every front (as every destructive tool is); a
+token may ask a person for some of them ("The approval inbox and undo"). A move to a stage the caller may not move to is refused as
 the web API refuses it. `role.grant` and `role.revoke` change authority: through the gate's
 `change_grants`, with the step-up — the command line's operator, never a token.
 
@@ -3769,10 +3778,11 @@ Settled now, while it is design (thirty-seventh review, design concerns):
 - **Permissions versus capabilities.** A permission a package declares for its tools lives in
   the package's own namespace (prefixed with its area), which no kernel permission name can
   enter; a role holding a package permission never satisfies a kernel tool's check.
-- **Approval binding.** When a token may pass a step-up by a person's approval (the approval
-  inbox), the approval binds the exact tool, the digest of its exact input and the token, is
-  single-use and short-lived, and is checked by the gate itself (not only the executor), so an
-  approved call runs with the token's scope — the actor's ceiling — and nothing more.
+- **Approval binding.** No token passes a step-up by a person's approval. An approved request
+  binds the exact tool, its exact input and plan, is single-use and short-lived, is decided under
+  the gate's lock, and runs as the approver within what the token may do as well ("The approval
+  inbox and undo"). A package's tool would have to be added to the list of those that may be
+  asked for.
 
 *Threat model.*
 
@@ -3786,7 +3796,7 @@ Settled now, while it is design (thirty-seventh review, design concerns):
 | A token's import through a gate that assumed "no session" meant the operator | `two_step::require_second_factor` exempts what `require_step_up` exempts and nothing else: a token or an unstated origin is refused by the gate whatever a tool's definition says, and a session passes only with the proof that its password was given in this request (`Actor::with_password`) or its step-up — never on the absence of an authenticator (AE5). The proof names the account whose password was confirmed and when, on the kernel's clock: `with_password` refuses a proof of another account, the gate uses it up, and only within `step_up::PROOF_LIFETIME` (thirty seconds) of its making; it is neither `Copy` nor `Clone` (thirty-ninth review AF4); `with_password` refuses an actor narrowed to less than its account. A tool call's plan and commit are two gate calls: the executor asks the gate once, before the plan (`Site::prepare`, `two_step::admit_call`), and both halves are admitted by the witness of that one call — the plan without using it, the commit using it up (forty-first review AH5); **not reachable today** (forty-second review AI5): the executor's decision asks the step-up of a tool that changes authority before the site prepares the call, so a session carrying only a password proof is refused there (tested end to end through `tools::run`), and no front carries a proof; the witness, once made, is good only within the proof's lifetime. AH5 stays open until a front carries a proof and `admit` decides on it. The import's dry run (`preview_import`) asks the same, and reports a secret document sent with a value as changed without comparing it with the stored secret |
 | A caller that states it is a person | How an account is present (`Origin::bearer`) and whether it stepped up are private to the gate's module (fortieth review AG3): a session's origin is made from the session itself where the request's session is read (`Origin::of_session`), a token's from the token found (`Origin::of_token`), an unattended one only by `Actor::unattended`, a step-up only from its proof. "A person is present" (`Invoker::person_present`) reads a bearer no code outside those constructors can state |
 | Prompt injection through tool output | Output is data: structured, and in text only between per-response markers it cannot close or imitate, in ASCII-only JSON; `structuredContent` is unmarked and the record says so; the protocol's instructions say it is data |
-| Destructive calls by an agent | Refused by credential, not by route (AE1): an API token is refused every destructive or authority-changing tool on every front — the web API with `confirm=true` included — and the agent front offers none, until the approval inbox (ROADMAP Phase 3) makes a person's approval a recorded decision. Before the thirty-eighth review this was a rule about the agent route only, which held only because no destructive tool was callable by any web caller (the one destructive tool also changes authority) |
+| Destructive calls by an agent | Refused by credential, not by route (AE1): an API token is refused every destructive or authority-changing tool on every front — the web API with `confirm=true` included — and the agent front offers none; a token may ask a person for some of them (the approval inbox). Before the thirty-eighth review this was a rule about the agent route only, which held only because no destructive tool was callable by any web caller (the one destructive tool also changes authority) |
 | Which credential acted | Every actor of an API request is built from its caller (`Actor::for_request`), so the audit record of any change it makes — a tool call, a stage move, a token's revocation — names the API token by its id (never its secret), so two tokens of one account are told apart, and keeps an import's front beside its `import` source. Every record written from the third form on hashes the token, the front and the form's own name, whatever they hold; an older record's stored form must be the one its columns allow (a token or a front written into a first-form record breaks the chain: thirty-ninth review AF1). A form this version does not know is a break at that record — changed, or written by a newer version — whose records after it are still checked (AF2); the report concludes nothing from other rows of the same database: it lists migrations the ledger names that this version does not know, says the ledger does not show a newer version, and points to the head kept outside the database (fortieth review AG2). Forms never go back along the chain: after a record in the third form, one in the first or second (or with no form stored) is a break whatever its hash (AG1) |
 
 *Tripwires* (`crates/corlith-cli/tests/tools.rs`): every operation has every front or a recorded
@@ -3831,14 +3841,16 @@ scope names; every other name, taken or not, is refused alike.
 | Where | What it says |
 |---|---|
 | Audit log | `actor_kind` `agent`, `actor_id` the agent's id, `actor_name` `NAME (agent of OWNER)`, and the token as before. The hash covers those columns already |
-| Record of a content save | kind `agent`, the new column `actor_agent`, the token, front and tool; `author_id` stays the owner. The agent is hashed under a new form (`corlith.content-revision.3`) used only when there is one, so revisions stored before verify as they did, and an agent added to or taken from a row breaks its hash |
+| Record of a content save | kind `agent`, the new column `actor_agent`, the token, front and tool; `author_id` stays the owner. The agent is hashed under a new form (`corlith.content-revision.3`) used only when there is one, so revisions stored before verify as they did, and an agent added to or taken from a row breaks its hash. The request a person approved the call for (`actor_approval`) is hashed the same way, under `corlith.content-revision.4`; in the audit log it is a member of the summary, which every form covers |
 | What follows from a save later: an address pushed out of an item's history, a schedule called off | as the save itself. The write keeps the whole recorded actor for the job that writes the record (`paths::cause`), or the record is made from the revision's attribution |
 | Revision history, `content.revisions`, `/api/v1/me` | the agent's name with its owner's (never the owner's address: `/me` answers `null`) |
 
 An actor built from an account's id alone would drop the agent, so a source check
 (`no_actor_is_made_from_an_account_alone_unless_listed`) lists every place that makes one, with why
 nothing is lost there. An agent's save does not take its owner's publish schedule along: the
-schedule stays at what the owner saw.
+schedule stays at what the owner saw. It follows only a save whose attribution says that the person
+made it in a request, at the admin's forms or the web API (`schedule::made_by_the_person` lists every
+front, so that a new one does not compile until somebody has decided).
 
 **Addresses.** Who may see an account's e-mail address is one function for the web API and the
 tools (`governance::accounts::addresses_for`): everyone's with `user.administer`, else a person
@@ -3923,6 +3935,184 @@ within the budgets, until someone pauses the agent. *It cannot* sign in, step up
 credential or an agent, change its budgets, resume itself, act without being named, or use up more
 than its budgets by spreading calls over servers.
 
+## The approval inbox and undo (`governance::approvals`, `governance::undo`)
+
+An API token, an agent's included, runs no tool that destroys something or changes authority
+(AE1), and that stays so. What a token may do instead, where the site has turned it on, is **ask**:
+the call is stored as a request, a person looks at what it would do, and runs it or refuses it. The
+other half is for what did happen: a recorded change that the site can put back is undone from its
+record, by a person, through the same gate.
+
+### Approval requests
+
+*The rule that makes the rest simple*: **nothing is ever run as the asker.** An approved call is a
+call of the person who approves it, present and signed in, narrowed to what the asker may do as
+well. The executor's checks are the ones every call has, so there is no exemption for an approved
+token that could be used for something else, and no step-up a token could pass.
+
+*Asking is a call of its own* (`approval.ask { tool, input, reason? }`), not a second meaning of a
+refused one: a script that calls `content.delete` goes on being refused, and is told how to ask. So
+no caller fills the inbox without meaning to, and every tool keeps one output.
+
+*Off until a person turns it on.* `approval.enable` takes a signed-in person or the operator, full
+authority and the step-up; an entry that is missing or cannot be read is off. Turning it off ends
+every request that waits.
+
+*What may be asked for* is a list in the code (`governance::approvals::ASKABLE`): `content.unpublish`,
+`content.delete`, `term.delete`, `content.rekey`, `term.rekey` and `menu.remove`. Every other tool
+that needs a person stands beside it with the reason it is left out (`NOT_ASKABLE`), and a test
+fails for one that is in neither. Three reasons cover them: it changes authority, and the approver's
+step-up would confirm a change of rights that a program worded; it is the operator's own, on no web
+front; its input holds a secret. The code refuses the first and the last by the tool's definition
+too, whatever the list says.
+
+*A request* (`approval_requests`, an authority table: only the gate's module writes it) holds the
+tool, its input as decoded and accepted, the plan, who asks — account, token, agent and the front it
+came through, no address —, the reason, and when it ends. **The plan** is the tool's dry run made as the asker
+by the executor (`Registry::propose`: its permissions, its input, its plan, its rehearsal), and what
+the plan stands on (`Preview::basis`: the revision of the item, the menu as read), so a thing changed
+since is a changed plan also where the dry run would read the same. Its digest covers the tool, the
+input, the plan and the basis; not the request's id, the asker or the reason, so two requests for the
+same call share one. It says *what* was approved. It is no proof of who saw which request, and nothing
+may use it as one: the session and the request in the address say that.
+
+*What a deletion takes with it* is part of its plan (seventy-fifth review BP1): translations, what
+points at the item through a `cascade` reference, what loses a `set_null` reference, a term's children
+that move up. The basis holds the id and the revision of every one of them, and the deletion itself is
+held to exactly that set inside its transaction (`DeletionHold`), so one that joins later is a conflict
+and a new plan, never a surprise. A call that touches more than 100 things cannot be asked for, and a
+request that grows past that ends: nobody looks through more. Of the other tools, taking an item down
+hides its translations too, a new key retires the old one for good, and a menu link with links below it
+is not removed at all; each is said.
+
+*The site says what a request is about* (`Preview::describe`, `crate::told`; BP3), made anew for every
+reader with their rights and in their language, and never stored: type, title, whether it is published,
+address, languages, owner, the menus that link to it, keys, where a menu link leads, and what goes or
+changes beside it. Titles are cleaned like the asker's reason. What the reader may not see is told by
+number and kind only.
+
+*Approving*, in this order; a refusal at any step runs nothing:
+
+1. The approver is a person present (a session, or the operator), never a token or an agent; holds
+   `approvals.decide` (restricted) and every permission of the tool. The digest they send is the one
+   they were shown.
+2. The asker is looked up as it stands now: the token there, not revoked or expired, of the
+   credential epoch it was made under; its account active; its agent neither paused nor deleted, and
+   agents not paused as a whole; its scope and its account's permissions still enough. If not, the
+   request ends for good.
+3. The plan is made again as the asker. If it is not the one shown, it takes the old one's place,
+   within the same bounds, and the approval is refused as a conflict: the person looks at the new one.
+   It is made as the approver too. **If part of what goes or changes is not visible to them, the
+   approval is refused** and the request goes on waiting: somebody who sees all of it decides.
+4. Under the gate's lock the asker is looked up once more and the request is moved from `waiting` to
+   `approved`, with the record `approval.approve`, which names the asker and is made by the approver.
+   One statement moves it, so of two approvals at once one finds nothing to move.
+   This step and the next run in a task of their own, so an approver whose browser goes away stops
+   nothing half way.
+5. The tool runs once through the executor as the approver, within what **both** hold, planned again
+   and committed only if that plan is still the approved one. The tool's own record and revision name
+   the approver and the request (`approval`, on the actor of that one call), and `approval.outcome` how
+   it ended (never what an error said).
+
+A server that stops between 4 and 5 leaves a request `approved` with no outcome. It is never run
+again. After fifteen minutes the hourly job marks it `unknown` and records that: whether it ran is in
+the log and in the item's history, under the request's id. What an item's owner alone may do
+(`edit_own`) is judged for the approver, since they run it: approving what the asker may do only to
+its own items fails unless the approver is that account.
+
+*An owner may approve their own agent's request.* It is their agent, it acts with their account, and
+they could make the same call by hand; what matters is that a person decides, in a session, and not
+the program. A site that wants a second pair of eyes gives `approvals.decide` to others and not to
+the owner. The agent itself cannot: it has no session, and every tool that decides is refused to it
+three times — by its front, by its credential and by the gate's module.
+
+*A request dies with its asker.* When an agent is paused or deleted, a token revoked, an account
+blocked, deleted or given other credentials, the requests that wait end in that change's own
+transaction (`Governance::on_change`), so resuming the agent later revives none. Whether a token
+stands for anybody is decided by one function for a request of the web API and for the inbox
+(`api::token_caller`); what it answers here is only planned as, bound to reading. A permission lost
+without any of these, by a change of roles say, is found at step 2 or 3.
+
+*A request is data from outside.* Input and reason are shown as text, in a part of their own that says
+who wrote them and that the site did not, on the page as on the command line; the reason is one bounded
+paragraph without anything unseen: no control, format or default-ignorable character
+(`events::plain`). Whoever may not make the call themselves is shown that a request exists, for which
+tool and from whom, and none of its text or plan. Once it is decided, a full administrator and whoever
+approved it read on, the latter only while they could still make such a call; refusing a request opens
+it to nobody. The list and the page are for people: refused to every token, by any front. The audit log
+holds the digests and the id of what a call is about, never the text.
+
+*Bounds*: 20 requests waiting per agent, or per account for its own tokens; 500 on the site; an input
+of 16 KiB, a plan of 64 KiB, a reason of 500 characters; seven days. The same call asked again while
+one waits answers with that one. Asking counts as one of an agent's changes. An hourly job marks what
+has run out and deletes what ended more than thirty days ago; what is kept for good is the log. A
+request that ended by itself (`approval.end`: with its asker, out of time, grown too large, turned off,
+put back from a backup) is recorded there once, at the latest by that job. A restore ends every request
+that waited in the backup: what became of it since is not known.
+
+*The asker learns the outcome* with `approval.mine`: its own requests, their state and the note a
+person left when refusing. What the call returned goes to the approver alone. Only the six tools
+of the list `ASKABLE` can be asked for, so nothing that reads, and nothing kept from agents, is reached this way. A save made by
+an approved call moves no publish schedule of the approver: they agreed to that change, not to publish
+what it leaves. An agent sees those of the agent, a token those of the token.
+
+*Tools*: `approval.ask`, `approval.mine`, `approval.tools` (what may be asked for, and why the rest
+may not), `approval.list`, `approval.show`, `approval.approve { request, plan }`,
+`approval.refuse { request, note? }`, `approval.enable`, `approval.disable`; in the admin
+`/admin/approvals` and `/admin/approvals/{id}`. Turning requests on takes a full administrator and the
+step-up. Turning them off is open to whoever decides, without the step-up in the admin: it only takes
+away.
+
+### Undo
+
+*From what is there.* The audit log already keeps what a change replaced, for the changes listed here;
+nothing new is stored. `governance::undo` says of every audit action how it is undone or why it is
+not, and a test fails for an action it does not mention.
+
+| Record | Undone by | Nothing changed since |
+|---|---|---|
+| A stored document with what it held before and after (menus, placements, listings, presentations and entry forms, stage sets, address patterns and settings, theme settings, language, card, search and publishing settings, translations of configuration) | storing what it held before, or deleting it if there was none: an import of that one document (`ImportScope::Edit`), with the permission its kind needs and every check of an import | the stored document equals the record's `after`, compared under the lock |
+| `role.grants` | granting what it revoked and revoking what it granted (`change_grants`) | every permission it granted is held and none it revoked, compared under the lock |
+| `user.status` (blocked, unblocked) | the status before | the account has the status it left |
+| `content.publish`, `content.unpublish` | the other of the two, for an item without review stages | the item is at the revision the record names |
+
+Everything else says why not: what was deleted is kept nowhere; a password, a token or a session is
+never brought back; a configuration import records the names of documents and not their content; a
+change of a content type may have dropped values; an ordinary save of an item is a revision, restored
+from the item's own history. Undoing brings back the document, not what followed from its change:
+grants retired with a stage set stay retired, and the translations deleted with a menu or a listing stay
+deleted. The site's own wording of the interface is changed back on its own page: no import takes it.
+
+*Rules.* An undo is a change like any other: made by a person present, as themselves, through the
+service that makes the change by hand, or the import of that one document, with its permission, its
+checks and its record. A session always needs the step-up, so an undo never gives anybody a right on a
+session alone. The step-up is not asked of the operator, nor of work nobody attends: that nobody
+unattended undoes anything is held by the check for a person present. The record must be one the person
+may read (`audit.view` and the action's readers). The comparison is made by the service under its
+lock, not before it. Beside the service's own record, in the same transaction, `audit.undo` names the
+record that was undone; for a publication, whose record follows its transaction, the revision's log
+names it and the record comes right after. An undo is itself a record of the kind it made, so it can
+be undone.
+
+*Where*: the page of an audit record (`/admin/audit/{id}`) shows what would change or what is in the
+way; `log.undo { id }` and `corlith log undo ID`, with a dry run. None of it is open to a token.
+
+*Threats considered*
+
+| Threat | Held by |
+|---|---|
+| An agent approves its own request, or another's | Deciding takes a person present, asked by the front, the executor and the module |
+| The thing, or what goes with it, is changed between the look and the approval | The plan and its basis, every id and revision of what goes or changes, are made again and compared, and once more by the run itself; the deletion is held to that set |
+| A deletion takes more than the approver knows | All of it is listed; what they may not see is counted and refuses the approval |
+| The approver goes away, or the server stops, half way | The run is a task of its own; what has no end is marked `unknown` and recorded, never run again |
+| Two people approve at once, or one twice | One conditional statement under the gate's lock |
+| A request outlives the rights it was made with | It ends in the transaction that takes them away; everything is read again at the approval; the run is within what both hold |
+| A request that talks the approver into it | Its text is marked as the asker's, bounded and plain; what the call is about is said by the site, apart from it |
+| A flooded inbox | The bounds, the agent's budgets, and nothing is asked by accident |
+| Secrets in a stored input | No tool with a secret in its input can be asked for |
+| Undo as a way to a right | Step-up, the same gate function as by hand, the actor's own authority |
+| Undo over somebody's later work | Compared under the lock; refused with what is in the way |
+
 ## Importers (`corlith-import`, `corlith_kernel::imports`, `tools/imports`)
 
 `corlith import run|status|messages|rollback` move a site here from a file it exported. Three
@@ -3965,16 +4155,86 @@ run over the same file (by digest) goes on under its own id.
 the gate's lock and moves `updated_at` of its row every five seconds, each time only from the value it
 wrote last. A row that says `running` or `rolling_back` is refused beside while that sign is younger than
 thirty seconds; an older one is of a run that was killed, and its place may be taken. A run that slept
-through that time finds its row changed and ends before it writes another thing. The sign compares the
-clocks of the machines: two whose clocks are half a minute apart must not import at once.
- `import.run` and `import.rollback` are
-each recorded when they start and when they end.
+through that time finds its row changed and ends before it writes another thing. **One clock decides**: the
+sign is the database's time (`corlith_db::database_clock`) and is compared with the database's time.
+The machine's clock takes no part; its monotonic timer only tells the holder when to give the next
+sign. `import.run` and `import.rollback` are each recorded when they start and when they end.
+
+*Custom fields.* A source yields the values an entry has of its own as texts under their names. The
+mapping file says which field of the content type each goes to (`types.<type>.custom`), and the type
+of that field decides what the value is read as: text, formatted text (through the same body reader and
+sanitiser as an excerpt), number, yes/no, date, one of a list, link, mail address, picture, file, an
+entry or a term. Nothing is guessed: a name without a line is counted and told, and so is a value the
+field's own check refuses; the entry comes without it. Values the old program wrote in its serialised
+form are read by `corlith_import::values`, a reader of null, booleans, numbers, texts and lists only: an
+object, a reference, a wrong length, anything left over and anything past its limits (depth 8, 1,000
+elements, 256 KiB) refuse the whole value. A reference to an entry that comes later in the file is
+left out at first, and the entry is mapped once more at the end of the run, so a run that ends in
+between finds it as an entry the file says something else of. `import.inspect` reads a file and lists
+the names with how often each occurs and its shape, and can write a mapping file to begin from, never over
+a file that is there, and for its owner alone where the system has file modes. An example keeps no
+letter, no digit and no sign beyond ASCII of the value, and of a value of signs alone nothing. A key of
+a value with parts is shown only when it looks like the name of a part (ASCII letters, digits, `_` and
+`-`, at most 30) and more than half of the values with parts under the name have it, at least two;
+otherwise it is masked like an example, for a list may be keyed by people's addresses.
+
+*Aliases.* A mapping file with an anchor or an alias is refused before anything is made of it, because an
+alias could make a small file large. The YAML reader finds them, not a look at the text: it reads
+the file once with every `&` made a `*`. It takes an anchor's name and an alias's by one rule, and
+elsewhere both signs are letters like any other, so the first anchor or alias there is becomes an alias
+of nothing, and the reader ends there. Names that hold the signs (`Q &A`, `x *y`) are names.
+
+*Old addresses* are redirects like any other, recorded as `address`:
+
+| Old address | Leads to | When |
+|---|---|---|
+| of an entry | the item | the file says that it is published, and nothing here keeps it back; it is answered only to who may see the item here |
+| `/path?p=12`, `/path?page_id=12` | the item | the file itself names the entry by it; stored as the source `/path?p=12` |
+| of a term (`/category/<parents>/<slug>`, `/tag/<slug>`, `/<set>/<slug>`) | the term | the term was brought; `addresses.terms` names another first part |
+| of an author (`/author/<login>`) | `<listing>/<account>` | the author is an account here, and a listing takes an author in its address (the only one, or `addresses.authors`) |
+| of a year, month or day with posts | the page `addresses.dates` names | only when it is named: no page here takes a date |
+| of a file, and of its own page | the file | it was brought |
+
+An address with a query is looked up only for `p` and `page_id` with digits, by the whole path it was
+kept under, so such a redirect takes over that very path and number and nothing else of this site. (It
+does take that: a page at `/shop` does not get `/shop?p=2` when that is kept.) Only the function that
+adds the number makes a source with a `?`: a path that holds a `?` or a `#`, however it is written, is
+refused as a source, so it cannot pass for a numbered one without the checks of its path. A number
+whose item the visitor may not see is as if it were not kept: the page answers, with the status, headers
+and body it has for any other number, so counting through them tells nobody what is held back.
+
+*Translations.* An entry whose terms give a language (`language`) and a group (`post_translations`) is
+joined to the entry of its group in the site's language, as a translation of that item, when its
+language is one of the site's, both go to one content type and the body fields used hold a value per
+language. Values of shared fields stay the original's. In every other case it comes as an item of its
+own, and the survey says how many do and why. The record names the translation; whatever names the entry
+finds the item. A translation is published as the file says. When it is saved and its original is not
+published here, so that nobody sees it yet, or when it is new and somebody changed the original here since,
+that is among the entry's messages (`note`).
+
+*Links of a menu* that an import made and nobody changed (title, target, place and parent, by digest)
+follow the file in a later run; one that was changed or deleted here is left and told.
 
 *What a rollback deletes*: what the run made, in the order links, redirects, entries, terms, files,
 menus, each held to the version the import wrote and to nothing else referring to it
-(`Writes::import_undo`). A link and a menu are asked again within the change that removes them. A file
+(`Writes::import_undo`). Entries of one run that refer to each other in a circle go one by one: the
+one left is saved without the reference, and its record takes the new revision in that transaction. A link and a menu are asked again within the change that removes them. A file
 is kept for `corlith_media::RECENT_CLAIM` after what showed it went, so the rollback waits that long for
 those nothing else uses. What is kept keeps its record, so a later import does not make it again.
+
+*In the administration* (`/admin/imports`, `import.administer`): the runs, their counts and messages,
+and rolling one back. A run begins on the command line only. An export is often larger than an upload
+may be, the media pipeline takes no XML and must not learn to, a run needs a mapping file and the
+names of hosts, and it may take hours. A rollback needs nothing but the run: whoever may do it confirms
+with their password, and a task of the server does it with that account's rights as they are at each
+deletion. The task carries the credential epoch of the session that began it, and reads the account with
+it before each deletion (`Invoker::account_now`): it ends when the account lost the permission or was
+blocked, when its sessions were ended, and when its password or its two-step sign-in changed, by whomever.
+**Signing out in the one browser does not end it**: that changes no credentials, only that browser's
+session, and the work was confirmed. The end is recorded in the audit log whatever ended it, with the
+reason (`ended_early`): the lease allows that record, not the permission. What it kept, and that it
+ended early, is written as messages (`kept`). If the server stops, the page says so after
+thirty seconds, and it can be begun again.
 
 *Bodies.* Parts are used when they lose nothing markup would keep, markup otherwise, and what
 neither has (a short code, an unknown block) stays as text and is reported. Neither is trusted:
@@ -3990,7 +4250,9 @@ parts pass `corlith_composition::check`, markup the format's sanitiser, and both
 | Control and direction characters shown in a terminal or the admin | `plain_line` on everything shown, and again as a message is stored |
 | Making the server ask an address of the file's choosing | Nothing is asked without `--fetch-media`; then only hosts named with `--media-host` (whole host and port), through the guarded client packages use (`plugin_outside::ask_web`: public addresses only, the checked address is the one connected to, no redirects, the upload limit), and the bytes pass the upload pipeline |
 | Taking over an account or an address | No account is made, an author is an account only by the operator's mapping; an address in use is never moved, and a redirect leads only to an item the run brought |
-| A web or agent caller naming a file on the server | `run` and `rollback` are on the command line only and refuse everyone but its operator; `status` and `messages` name unpublished items: they need the restricted `import.administer`, and no agent has them |
+| A serialised value that makes an object, or one built to use memory | `values` knows no objects or references and bounds depth, elements and bytes; the length a text gives is checked against what is there before it is taken |
+| A web or agent caller naming a file on the server | `run`, `inspect` and the `rollback` tool are on the command line only and refuse everyone but its operator; `status` and `messages` name unpublished items: they need the restricted `import.administer`, and refuse an agent whatever its token's scope and through whichever front it asks (`imports::by_a_person`, asked of the actor) |
+| A stolen session, or a token, rolling an import back | The page's rollback is refused without a recent step-up of a signed-in session, and asks for `import.administer`, and whether the session's credentials are good still, again at each deletion |
 
 ## Testing
 

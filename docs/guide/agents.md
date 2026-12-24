@@ -8,8 +8,8 @@ provider is configured, and how generated plugin code is kept in a sandbox.
 > typed tools, agent identities with scoped tokens, budgets, approval inboxes and preview
 > environments. **A first set of typed tools exists** ([Tools](#tools-the-typed-interface)),
 > reached with the web API's scoped tokens, and so do
-> [agent identities with budgets](agent-identities.md); the approval inbox and preview
-> environments do not. This guide describes only what the code does today.
+> [agent identities with budgets](agent-identities.md) and the
+> [approval inbox](approvals.md); preview environments do not. This guide describes only what the code does today.
 > [docs/ROADMAP.md](../ROADMAP.md) (phase 3, "The harness") lists what is planned.
 
 Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md),
@@ -110,9 +110,9 @@ application's own account cannot remove those protections. On SQLite it can. See
 
 ## What an agent may and may not do today
 
-There is **no agent identity**. Corlith does not have an agent actor kind, scoped tokens, an
-API for agents, per-agent budgets or rate limits, or an approval inbox. An agent can act only
-through an identity that already exists:
+An agent can have [an identity of its own](agent-identities.md), and ask a person for what it may
+not do ([approvals](approvals.md)). A coding agent on your own machine acts through an identity
+that already exists:
 
 | The agent acts as | How | What it can do | How it shows in the audit log |
 |---|---|---|---|
@@ -179,7 +179,7 @@ read: a change made meanwhile is a conflict, never overwritten. Each tool has on
 `content.create` makes an unpublished item, `content.update` never publishes or unpublishes,
 `content.publish` publishes. What destroys something — `content.unpublish`, `content.delete`,
 `term.delete`, `menu.remove` — is refused to an API token on every front and not offered to an
-agent until the approval inbox exists. Every save is recorded as a revision naming the token,
+agent; it may [ask a person](approvals.md) for them. Every save is recorded as a revision naming the token,
 the front and the tool. An item or a term may be named by its stable key instead of its id
 (`key:<key>`; in a menu link `key:<type>/<key>`); giving one needs `content.set_keys`, and
 changing one (`content.rekey`, `term.rekey`) retires the old key for ever, so it is refused to a
@@ -210,15 +210,15 @@ What the fronts enforce, the same way for each:
 - **No change of authority on the web.** Tools that create accounts, block them, create roles,
   grant or revoke permissions or import configuration need the acting person's step-up. No web API caller has one — a
   token never can, and the web API does not take a browser session's — so today they run from
-  the command line only (the operator), and later through an approval. A dry run of such a
+  the command line only (the operator). They cannot be asked for either. A dry run of such a
   tool is held to the same rule: it previews what you may do, never what you may not.
-- **Nothing destructive or authority-changing for a token, on any front.** Until the approval
-  inbox can record a person's decision, an API token is refused every tool that cannot be undone
+- **Nothing destructive or authority-changing for a token, on any front.** An API token is refused every tool that cannot be undone
   or that changes authority — on the agent interface, which does not even offer one, and on the
   web API, whatever `confirm=true` says: whoever holds the token chooses the route, so the
   token, not the address it calls, decides. A person signed in to the site may still call a
   destructive tool on the web API with `confirm=true`, and the operator with `--yes` on the
-  command line.
+  command line. For a few of these tools a token can [ask a person](approvals.md), who then makes
+  the call.
 - **Dry runs.** `"dry_run": true` asks a tool that can report what it would do
   to do so: the report is the call's own plan, made through the same checks, and nothing is
   changed (a change of authority is made and rolled back in the gate's own transaction, so it is

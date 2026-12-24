@@ -20,10 +20,10 @@ use crate::context::AppContext;
 use crate::describe::DescribedType;
 use crate::events::{EVENTS_VIEW, EventPage, EventQuery, StoredEvent};
 use crate::governance::accounts::{self, Change};
-use crate::governance::agents;
 use crate::governance::{
     self, Actor, AuditEntry, AuditPage, AuditQuery, CACHE_CLEAR, Source, UserChange, actions,
 };
+use crate::governance::{agents, approvals, undo};
 use crate::items::{self, Save};
 use crate::jobs::{DueReport, JobCount, JobFilter, JobInfo};
 use crate::language::exchange;
@@ -450,6 +450,71 @@ impl Reads<'_> {
         .await
     }
 
+    /// Item `id` of `subtype`, as stored, if the invoker may view and remove it, first of
+    /// everything its deletion would remove and rewrite, nothing changed. What the invoker may
+    /// not see is in it: only its number and kind may be told
+    /// ([`describe_deletion`](Self::describe_deletion)). A refusal names no referrer.
+    pub async fn removable_set(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+    ) -> Result<corlith_entity::DeletionEffects> {
+        self.removable_item(subtype, id).await?;
+        self.ctx
+            .entities
+            .deletion_effects(id)
+            .await
+            .map_err(items::masked_deletion)
+    }
+
+    /// What the deletion of what `effects` lists is, told as the invoker may see it.
+    pub(crate) async fn describe_deletion(
+        &self,
+        effects: &corlith_entity::DeletionEffects,
+    ) -> Result<corlith_tools::Description> {
+        crate::told::deleted(self.ctx, self.invoker.principal(), effects).await
+    }
+
+    /// What taking item `id` down is, told as the invoker may see it.
+    pub(crate) async fn describe_unpublishing(
+        &self,
+        id: Uuid,
+    ) -> Result<corlith_tools::Description> {
+        let stored = self.told_item(id).await?;
+        crate::told::unpublished(self.ctx, self.invoker.principal(), &stored).await
+    }
+
+    /// What giving item `id` the key `new` instead of `old` is, told as the invoker may see it.
+    pub(crate) async fn describe_rekeying(
+        &self,
+        id: Uuid,
+        old: Option<&str>,
+        new: &str,
+    ) -> Result<corlith_tools::Description> {
+        let stored = self.told_item(id).await?;
+        crate::told::rekeyed(self.ctx, self.invoker.principal(), &stored, old, new).await
+    }
+
+    /// What taking the link with key `id` out of `menu` is, told as the invoker may see it.
+    pub(crate) async fn describe_unlinking(
+        &self,
+        menu: &Menu,
+        id: &str,
+    ) -> Result<corlith_tools::Description> {
+        crate::told::unlinked(self.ctx, self.invoker.principal(), menu, id).await
+    }
+
+    /// Item `id` as stored, if the invoker may view it.
+    async fn told_item(&self, id: Uuid) -> Result<Entity> {
+        let principal = self.invoker.principal();
+        self.ctx
+            .entity_access
+            .load(principal, id, crate::Operation::View)
+            .await
+            .map_err(items::hidden)?;
+        self.ctx.entities.get_raw(id).await
+    }
+
     /// The revisions of item `id` of `subtype` the invoker may see, newest first, for an invoker
     /// that may view and change it (the admin's and the web API's rule for an item's history),
     /// with the item as stored.
@@ -750,6 +815,51 @@ impl Reads<'_> {
         governance::audit_entry_for(self.ctx, self.invoker.principal(), id).await
     }
 
+    /// What undoing record `id` of the audit log would do, as things stand.
+    pub(crate) async fn undoable(&self, id: Uuid) -> Result<undo::Undo> {
+        undo::look(self.ctx, self.invoker, id).await
+    }
+
+    /// Make the checks of the undo `found`, keeping nothing.
+    pub(crate) async fn rehearse_undo(&self, found: &undo::Undo) -> Result<()> {
+        undo::rehearse(self.ctx, self.invoker, found.change()?).await
+    }
+
+    /// Whether API tokens may ask a person for what they may not run.
+    pub(crate) async fn takes_requests(&self) -> Result<bool> {
+        approvals::enabled(self.ctx).await
+    }
+
+    /// The call the invoker, a token's, would ask for, planned as the invoker.
+    pub(crate) async fn considered_request(
+        &self,
+        tool: &str,
+        input: Value,
+        reason: &str,
+    ) -> Result<approvals::Asked> {
+        approvals::consider(self.ctx, self.invoker, tool, input, reason).await
+    }
+
+    /// What the invoker, a token's, asked for.
+    pub(crate) async fn own_requests(&self) -> Result<Vec<approvals::Request>> {
+        approvals::own(self.ctx, self.invoker.actor()).await
+    }
+
+    /// The requests that wait, or every one kept, without their text.
+    pub(crate) async fn requests(&self, all: bool) -> Result<Vec<approvals::Shown>> {
+        approvals::list(self.ctx, self.invoker.actor(), all).await
+    }
+
+    /// Request `id` as the invoker, a person who may decide, may see it.
+    pub(crate) async fn request(&self, id: Uuid) -> Result<approvals::Shown> {
+        approvals::show(self.ctx, self.invoker, id).await
+    }
+
+    /// Request `id`, if the invoker may decide it and nobody has.
+    pub(crate) async fn undecided_request(&self, id: Uuid) -> Result<approvals::Request> {
+        approvals::undecided(self.ctx, self.invoker.actor(), id).await
+    }
+
     /// How many made renditions of images are kept, of `rendition` or of every one.
     pub async fn renditions_made(&self, rendition: Option<&str>) -> Result<u64> {
         self.ctx.media.made_renditions(rendition).await
@@ -833,6 +943,30 @@ fn operator_only(invoker: &Invoker) -> Result<()> {
             "only the site's operator reads every item",
         ))
     }
+}
+
+/// Refused unless the invoker may roll an import back: the operator, or a person signed in — no
+/// token, job or schedule — who may administer imports now, through a session whose credentials
+/// are good still. The invoker as its account stands now.
+async fn may_undo(ctx: &AppContext, invoker: &Invoker) -> Result<Invoker> {
+    if !corlith_tools::Invoker::person_present(invoker) {
+        return Err(Error::access_denied(
+            "only the site's operator or a person signed in rolls an import back",
+        ));
+    }
+    let standing = if invoker.actor().is_operator() {
+        invoker.clone()
+    } else {
+        let now = invoker.account_now(ctx).await?;
+        if !now.is_authenticated() {
+            return Err(Error::access_denied(
+                "the account may not sign in any more, or its sessions were ended",
+            ));
+        }
+        invoker.standing_as(now)
+    };
+    governance::require_now(ctx, invoker.actor(), crate::imports::IMPORT_ADMINISTER).await?;
+    Ok(standing)
 }
 
 /// The item of `entity_type` / `type_name` that holds key `key` now, if one does.
@@ -1461,18 +1595,22 @@ impl Writes<'_> {
     }
 
     /// Publish (`true`) or unpublish item `id` (`crate::items::published_item`, decided again
-    /// now): the save made, or `None` when it already was so.
+    /// now) over revision `expected`, when given the one the plan read — a change made since is a
+    /// conflict —: the save made, or `None` when it already was so.
     pub async fn publish_item(
         &self,
-        entity_type: &str,
-        type_name: &str,
+        (entity_type, type_name): (&str, &str),
         id: Uuid,
         published: bool,
+        expected: Option<Uuid>,
     ) -> Result<(Save, Option<Entity>)> {
         author(self.invoker)?;
         let principal = self.invoker.principal();
         let subtype = items::visible_type(self.ctx, principal, entity_type, type_name).await?;
         let save = items::published_item(self.ctx, principal, &subtype, id, published).await?;
+        if expected.is_some() && save.expected != expected {
+            return Err(items::stale_revision());
+        }
         let saved = self.save_change(save.clone(), None, None).await?;
         Ok((save, saved))
     }
@@ -1501,15 +1639,16 @@ impl Writes<'_> {
         .await
     }
 
-    /// Remove item `id` (and what a `cascade` reference removes with it) as the invoker, held to
-    /// revision `expected` — the one the plan read (`crate::items::delete`: a reference's refusal
-    /// names no referrer): each removal is recorded in the audit log as made by the bound actor.
+    /// Remove item `id` and what goes with it as the invoker, held to exactly the set the plan
+    /// listed, each thing at the revision listed, compared inside the deletion's transaction
+    /// (seventy-fifth review BP1): anything else is a conflict that names nothing. Each removal is
+    /// recorded in the audit log as made by the bound actor.
     pub async fn remove_item(
         &self,
         (entity_type, type_name): (&str, &str),
         id: Uuid,
-        expected: Uuid,
-    ) -> Result<Entity> {
+        held: &corlith_entity::DeletionHold,
+    ) -> Result<()> {
         let actor = author(self.invoker)?;
         let principal = self.invoker.principal();
         let subtype = items::visible_type(self.ctx, principal, entity_type, type_name).await?;
@@ -1517,7 +1656,7 @@ impl Writes<'_> {
         governance::authoring(
             actor,
             principal,
-            items::delete(self.ctx, principal, id, Some(expected)),
+            items::delete_set(self.ctx, principal, id, held),
         )
         .await
     }
@@ -1612,6 +1751,40 @@ impl Writes<'_> {
         crate::revisions::record_export(self.ctx, self.invoker.actor(), summary).await
     }
 
+    /// Store what was considered as a request that waits for a person.
+    pub(crate) async fn ask(&self, asked: approvals::Asked) -> Result<approvals::Request> {
+        approvals::ask(self.ctx, self.invoker.actor(), asked).await
+    }
+
+    /// Approve request `id`, shown with plan `plan`, and run it as the invoker.
+    pub(crate) async fn approve_request(&self, id: Uuid, plan: &str) -> Result<approvals::Decided> {
+        approvals::approve(self.ctx, self.invoker, id, plan).await
+    }
+
+    /// Refuse request `id`.
+    pub(crate) async fn refuse_request(
+        &self,
+        id: Uuid,
+        note: Option<&str>,
+    ) -> Result<approvals::Request> {
+        approvals::refuse(self.ctx, self.invoker.actor(), id, note).await
+    }
+
+    /// Let tokens ask, or not any more: how many waiting requests ended.
+    pub(crate) async fn take_requests(&self, on: bool) -> Result<u64> {
+        let actor = self.invoker.actor();
+        if on {
+            approvals::enable(self.ctx, actor).await.map(|()| 0)
+        } else {
+            approvals::disable(self.ctx, actor).await
+        }
+    }
+
+    /// Undo record `id` of the audit log.
+    pub(crate) async fn undo(&self, id: Uuid) -> Result<undo::Undo> {
+        undo::undo(self.ctx, self.invoker, id).await
+    }
+
     /// Change menu `name`'s links to what `change` makes of the menu as stored now, through the
     /// gate (`crate::paths::save_menu`: `menus.administer`, the links' targets checked against
     /// what the invoker may view, recorded as `menu.update`).
@@ -1636,6 +1809,16 @@ impl Reads<'_> {
     ) -> Result<corlith_import::Survey> {
         self.operator_only()?;
         crate::imports::survey(source, path.into()).await
+    }
+
+    /// What the file at `path` holds, and what the values entries have of their own look like.
+    pub(crate) async fn import_inspection(
+        &self,
+        source: &'static dyn corlith_import::Source,
+        path: &str,
+    ) -> Result<(corlith_import::Survey, corlith_import::Inspection)> {
+        self.operator_only()?;
+        crate::imports::inspection(source, path.into()).await
     }
 
     /// The entries of the file at `path`, one after another.
@@ -1667,12 +1850,14 @@ impl Reads<'_> {
 
     /// The runs of imports, newest first.
     pub(crate) async fn import_runs(&self, limit: u64) -> Result<Vec<crate::imports::Run>> {
+        crate::imports::by_a_person(self.invoker.actor())?;
         self.require(crate::imports::IMPORT_ADMINISTER).await?;
         crate::imports::runs(&self.ctx.db, limit).await
     }
 
     /// Run `id` of an import.
     pub(crate) async fn import_run(&self, id: Uuid) -> Result<crate::imports::Run> {
+        crate::imports::by_a_person(self.invoker.actor())?;
         self.require(crate::imports::IMPORT_ADMINISTER).await?;
         crate::imports::run(&self.ctx.db, id).await
     }
@@ -1685,6 +1870,7 @@ impl Reads<'_> {
         after: Option<Uuid>,
         limit: u64,
     ) -> Result<Vec<crate::imports::StoredMessage>> {
+        crate::imports::by_a_person(self.invoker.actor())?;
         self.require(crate::imports::IMPORT_ADMINISTER).await?;
         crate::imports::messages(&self.ctx.db, run, level, after, limit).await
     }
@@ -1696,7 +1882,7 @@ impl Reads<'_> {
         kind: &str,
         after: Option<Uuid>,
     ) -> Result<Vec<crate::imports::Record>> {
-        self.operator_only()?;
+        may_undo(self.ctx, self.invoker).await?;
         crate::imports::made_by(&self.ctx.db, run, kind, after, IMPORT_PAGE).await
     }
 
@@ -1706,21 +1892,64 @@ impl Reads<'_> {
         made: &crate::imports::Record,
     ) -> Result<crate::imports::Fate> {
         self.operator_only()?;
-        crate::imports::fate(self.ctx, made, true).await
+        crate::imports::fate(self.ctx, made, crate::imports::Asked::Rehearsal).await
     }
 
     /// Why the old address `path` cannot lead to a new item, if it cannot.
-    pub(crate) async fn address_clash(&self, path: &str) -> Result<Option<corlith_core::Text>> {
+    pub(crate) async fn address_clash(
+        &self,
+        path: &str,
+        language: Option<&str>,
+    ) -> Result<Option<corlith_core::Text>> {
         self.operator_only()?;
-        crate::paths::address_clash(self.ctx, path).await
+        crate::paths::address_clash(self.ctx, path, language).await
     }
 
-    /// The revision item `id` stands at (its latest version's), and whether it is published;
-    /// `None` when it is gone.
-    pub(crate) async fn import_stands(&self, id: Uuid) -> Result<Option<(Uuid, bool)>> {
+    /// `path` as the checked path of a page of this site.
+    pub(crate) fn page_path(&self, path: &str) -> Result<String> {
+        crate::paths::page_path(self.ctx, path)
+    }
+
+    /// The addresses of the listings that take an author after them.
+    pub(crate) async fn author_pages(&self) -> Result<Vec<String>> {
+        self.operator_only()?;
+        Ok(crate::listings::stored(self.ctx)
+            .await?
+            .into_iter()
+            .filter(|listing| {
+                matches!(
+                    listing.parameter,
+                    Some(corlith_listing::AddressParameter::Author { .. })
+                )
+            })
+            .filter_map(|listing| Some(listing.page?.path))
+            .collect())
+    }
+
+    /// The languages of the site and how its addresses say them.
+    pub(crate) async fn language_settings(&self) -> Result<crate::language::LanguageSettings> {
+        self.ctx.languages.settings().await
+    }
+
+    /// The field types of the site: what checks a value before it is saved.
+    pub(crate) fn field_types(&self) -> std::sync::Arc<corlith_entity::FieldTypeRegistry> {
+        std::sync::Arc::clone(self.ctx.subtypes.field_types())
+    }
+
+    /// The database's time, which decides whether an import works still.
+    pub(crate) async fn import_clock(&self) -> Result<corlith_db::Timestamp> {
+        crate::imports::clock(&self.ctx.db).await
+    }
+
+    /// How item or translation `id` stands; `None` when it is gone.
+    pub(crate) async fn import_stands(&self, id: Uuid) -> Result<Option<crate::imports::Stands>> {
         self.operator_only()?;
         match self.ctx.entities.get_raw(id).await {
-            Ok(item) => Ok(Some((item.latest_revision_id(), item.status))),
+            Ok(item) => Ok(Some(crate::imports::Stands {
+                revision: item.latest_revision_id(),
+                published: item.status,
+                original: item.translation_of,
+            })),
             Err(Error::NotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }
@@ -1749,10 +1978,26 @@ impl Reads<'_> {
 /// How many records of a run are read at a time.
 const IMPORT_PAGE: u64 = 200;
 
+impl<'a> Writes<'a> {
+    /// The handle the administration's page rolls an import back with
+    /// (`super::roll_back_import`): `invoker` is bound to the tool as the executor binds
+    /// it, and every step asks [`may_undo`].
+    pub(super) fn rolling_back(ctx: &'a AppContext, invoker: &'a Invoker) -> Self {
+        Self { ctx, invoker }
+    }
+}
+
 /// What a run of an import writes: items through the same save as every tool's, with the record
 /// of the foreign id in the save's own transaction; files, addresses and menus through the
 /// functions the administration uses. The operator's only.
 impl Writes<'_> {
+    /// Write `text` to a new file at `path`, on the machine the site runs on: nothing of the
+    /// site. The operator's only.
+    pub(crate) async fn write_import_mapping(&self, path: &str, text: &str) -> Result<()> {
+        self.operator_only()?;
+        crate::imports::write_new(path.into(), text.to_owned()).await
+    }
+
     fn importing(&self) -> Result<&Actor> {
         self.operator_only()?;
         author(self.invoker)
@@ -1778,11 +2023,24 @@ impl Writes<'_> {
 
     /// Begin to roll run `run` back.
     pub(crate) async fn begin_import_rollback(&self, run: Uuid) -> Result<crate::imports::Lease> {
-        let actor = self.importing()?;
+        may_undo(self.ctx, self.invoker).await?;
+        let actor = author(self.invoker)?;
         crate::imports::begin_rollback(self.ctx, actor, actions::IMPORT_ROLLBACK, run).await
     }
 
-    /// The end of a run or of its rollback, recorded through the gate.
+    /// Keep what the rollback `lease` holds left here, and why. The lease is what allows it: it is
+    /// the record of what was done under it, also when the account has lost the right since.
+    pub(crate) async fn note_import_kept(
+        &self,
+        lease: &crate::imports::Lease,
+        messages: &[crate::imports::Message],
+    ) -> Result<()> {
+        author(self.invoker)?;
+        crate::imports::note_kept(&self.ctx.db, lease, messages).await
+    }
+
+    /// The end of a run or of its rollback, recorded through the gate for whoever holds the
+    /// lease (`crate::imports::end`).
     pub(crate) async fn end_import(
         &self,
         action: crate::governance::AuditAction,
@@ -1791,7 +2049,7 @@ impl Writes<'_> {
         counts: Option<&Value>,
         summary: Value,
     ) -> Result<()> {
-        let actor = self.importing()?;
+        let actor = author(self.invoker)?;
         crate::imports::end(self.ctx, actor, action, lease, state, counts, summary).await
     }
 
@@ -1839,6 +2097,74 @@ impl Writes<'_> {
         self.recorded(foreign, saved).await
     }
 
+    /// Add the translation `request` describes of item `original` into `language`, with
+    /// `record` in the same transaction.
+    pub(crate) async fn import_translation(
+        &self,
+        request: NewItemRequest,
+        (original, language): (Uuid, &str),
+        log: &str,
+        foreign: &crate::imports::Foreign,
+        record: crate::imports::Record,
+    ) -> Result<Entity> {
+        let actor = self.importing()?;
+        let principal = self.invoker.principal();
+        let subtype =
+            items::visible_type(self.ctx, principal, &request.entity_type, &request.subtype)
+                .await?;
+        corlith_api::input::known_fields(&subtype, &request.fields)?;
+        let edit = crate::EntityEdit {
+            title: request.title,
+            published: request.published,
+            fields: request.fields,
+        };
+        let recording = crate::imports::Recording {
+            foreign: foreign.clone(),
+            record,
+            log: log.to_owned(),
+        };
+        let save = governance::authoring(
+            actor,
+            principal,
+            self.ctx
+                .entity_access
+                .create_translation_logged(principal, original, language, edit, log),
+        );
+        let saved = Box::pin(crate::imports::recording(recording, save)).await?;
+        self.import_translated(saved.id, original, language).await?;
+        self.recorded(foreign, saved).await
+    }
+
+    /// Record that translation `id` of item `original` into `language` is of the original as it
+    /// stands, unless that is recorded.
+    pub(crate) async fn import_translated(
+        &self,
+        id: Uuid,
+        original: Uuid,
+        language: &str,
+    ) -> Result<()> {
+        use crate::language::translation;
+        self.importing()?;
+        let known = translation::states(&self.ctx.db, original).await?;
+        if known.iter().any(|state| state.translation_id == id) {
+            return Ok(());
+        }
+        let translated = self.ctx.entities.get_raw(id).await?;
+        if translated.translation_of != Some(original) || translated.language != language {
+            return Ok(());
+        }
+        let original = self.ctx.entities.get_raw(original).await?;
+        let settings = self.ctx.languages.settings().await?;
+        translation::record(
+            &self.ctx.db,
+            &translated,
+            &translation::original_language(&original, &settings),
+            original.latest_revision_id(),
+            false,
+        )
+        .await
+    }
+
     /// Change an item an import made as `request` says, publishing it when `publish`, with
     /// `recording`'s record in the same transaction: `None` when it changes nothing.
     pub(crate) async fn import_change(
@@ -1854,16 +2180,25 @@ impl Writes<'_> {
         let subtype =
             items::visible_type(self.ctx, principal, &request.entity_type, &request.subtype)
                 .await?;
-        let mut save = items::changed_item(
-            self.ctx,
-            principal,
-            &subtype,
-            request.id,
-            Some(request.expected),
-            request.title,
-            request.fields,
-        )
-        .await?;
+        let stored = self.ctx.entities.get_raw(request.id).await?;
+        let (expected, title, fields) = (Some(request.expected), request.title, request.fields);
+        let mut save = if stored.is_translation() {
+            // Its own id is no item's: the access to it is decided as its editor's is.
+            let stored = self
+                .ctx
+                .entity_access
+                .load(principal, request.id, crate::Operation::Update)
+                .await?;
+            Box::pin(items::changed_version(
+                self.ctx, principal, &subtype, stored, expected, title, fields,
+            ))
+            .await?
+        } else {
+            Box::pin(items::changed_item(
+                self.ctx, principal, &subtype, request.id, expected, title, fields,
+            ))
+            .await?
+        };
         if publish && !save.edit.published {
             save.edit.published = true;
             save.changes.push("published".to_owned());
@@ -1935,15 +2270,14 @@ impl Writes<'_> {
         Ok((stored.file.id, !stored.duplicate))
     }
 
-    /// Make the old address `path` lead to the content item `item`
-    /// (`crate::paths::keep_address`).
+    /// Make the old address `path` lead to `lead` (`crate::paths::keep_address`).
     pub(crate) async fn import_address(
         &self,
         path: &str,
-        item: Uuid,
+        lead: &crate::paths::LeadsTo,
     ) -> Result<crate::paths::KeptAddress> {
         let actor = self.importing()?;
-        crate::paths::keep_address(self.ctx, actor, path, (crate::CONTENT, item)).await
+        crate::paths::keep_address(self.ctx, actor, path, lead).await
     }
 
     /// Create the empty menu `name`.
@@ -1952,24 +2286,64 @@ impl Writes<'_> {
         crate::paths::create_menu(self.ctx, actor, name, label).await
     }
 
+    /// Delete the item or translation `id` that an import made, held to `hold`; the items an
+    /// import made that lose a reference to it stay known as they are then.
+    async fn undo_item(
+        &self,
+        (entity_type, type_name): (&str, &str),
+        id: Uuid,
+        hold: &corlith_entity::DeletionHold,
+    ) -> Result<()> {
+        let actor = author(self.invoker)?;
+        let principal = self.invoker.principal();
+        let subtype = items::visible_type(self.ctx, principal, entity_type, type_name).await?;
+        // A translation's own id is no item's: its deletion is decided by entity access alone.
+        if !self.ctx.entities.get_raw(id).await?.is_translation() {
+            items::changeable(self.ctx, principal, &subtype, id, crate::Operation::Delete).await?;
+        }
+        let moved = hold.rewrites.iter().map(|(id, at)| (*id, *at)).collect();
+        let delete = governance::authoring(
+            actor,
+            principal,
+            self.ctx.entity_access.delete_exactly(principal, id, hold),
+        );
+        crate::imports::moving(moved, delete).await.map(drop)
+    }
+
     /// Undo what `record` says an import made: deleted if it is as the import left it and
-    /// nothing else needs it, and its record with it. What was decided, as a rollback reports it.
+    /// nothing else needs it (`circle`: but what the same run made), and its record with it.
+    /// Decided and done with the rights the invoker's account has at this moment. What was
+    /// decided, as a rollback reports it.
     pub(crate) async fn import_undo(
         &self,
         record: &crate::imports::Record,
+        circle: bool,
     ) -> Result<crate::imports::Fate> {
-        use crate::imports::Fate;
-        let actor = self.importing()?;
-        let fate = crate::imports::fate(self.ctx, record, false).await?;
+        let invoker = may_undo(self.ctx, self.invoker).await?;
+        Writes {
+            ctx: self.ctx,
+            invoker: &invoker,
+        }
+        .import_undo_now(record, circle)
+        .await
+    }
+
+    async fn import_undo_now(
+        &self,
+        record: &crate::imports::Record,
+        circle: bool,
+    ) -> Result<crate::imports::Fate> {
+        use crate::imports::{Asked, Fate};
+        let actor = author(self.invoker)?;
+        let asked = if circle { Asked::Circle } else { Asked::Now };
+        let fate = crate::imports::fate(self.ctx, record, asked).await?;
         let id = || Uuid::try_parse(&record.target).map_err(Error::internal);
         let done = match &fate {
             Fate::Kept(_) | Fate::Needed(_) => return Ok(fate),
             Fate::Gone => Ok(()),
             Fate::Item(hold) => {
                 let (entity_type, name) = record.target_type.split_once('/').unwrap_or_default();
-                Box::pin(self.remove_listed((entity_type, name), id()?, hold))
-                    .await
-                    .map(drop)
+                Box::pin(self.undo_item((entity_type, name), id()?, hold)).await
             }
             Fate::Other => match record.target_kind.as_str() {
                 crate::imports::FILE => self
@@ -1999,7 +2373,12 @@ impl Writes<'_> {
         };
         match done {
             Ok(()) | Err(Error::NotFound(_)) => {}
-            Err(Error::Conflict(_) | Error::Validation(_) | Error::AccessDenied(_)) => {
+            Err(Error::AccessDenied(_)) => {
+                return Ok(Fate::Kept(
+                    "whoever rolls the import back may not delete it",
+                ));
+            }
+            Err(Error::Conflict(_) | Error::Validation(_)) => {
                 return Ok(Fate::Needed("something else uses it, or did a moment ago"));
             }
             Err(error) => return Err(error),

@@ -12,7 +12,8 @@ use corlith_import::{
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::places::{Formatted, TypePlace, Words, shown};
+use super::custom;
+use super::places::{Formatted, SetPlace, TypePlace, Words, shown};
 use crate::terms::PARENT_FIELD;
 
 /// The longest title.
@@ -24,6 +25,8 @@ pub(super) struct Known {
     pub terms: BTreeMap<String, Uuid>,
     /// With the content type.
     pub entries: BTreeMap<String, (String, Uuid)>,
+    /// Entries that come later in the file than the one that is read.
+    pub coming: BTreeSet<String>,
     pub files: BTreeMap<String, Uuid>,
     /// Those an import brought and somebody deleted here since: they do not come again.
     pub files_gone: BTreeSet<String>,
@@ -41,6 +44,9 @@ impl Known {
 pub(super) struct Old<'a> {
     pub survey: &'a Survey,
     pub known: &'a Known,
+    pub sets: &'a BTreeMap<String, SetPlace>,
+    /// The number of a term there → its id in the survey.
+    pub term_numbers: &'a BTreeMap<String, String>,
     /// Files that would come in a run count as here, in a dry run (from these hosts).
     pub coming: Option<&'a [String]>,
     /// A file that is not here yet was counted as here.
@@ -48,7 +54,7 @@ pub(super) struct Old<'a> {
 }
 
 impl Old<'_> {
-    fn found(&self, file: &corlith_import::File) -> Option<FoundFile> {
+    pub(super) fn found(&self, file: &corlith_import::File) -> Option<FoundFile> {
         let id = self.known.files.get(&foreign_key(&file.id)).copied();
         let id = id.or_else(|| {
             let hosts = self.coming.filter(|_| self.known.may_come(&file.id))?;
@@ -95,10 +101,18 @@ pub(super) struct Mapped {
     pub notes: Vec<String>,
     /// Of what is written.
     pub digest: String,
+    /// It names an entry that comes later in the file: it is to be mapped again then.
+    pub later: bool,
 }
 
-/// The files of the old site `entry` shows: its picture and those in its body.
-pub(super) fn files_of(entry: &Entry, body: &Body, old: &Old<'_>) -> BTreeSet<String> {
+/// The files of the old site `entry` shows: its picture, those in its body and those its own
+/// values name.
+pub(super) fn files_of(
+    place: &TypePlace,
+    entry: &Entry,
+    body: &Body,
+    old: &Old<'_>,
+) -> BTreeSet<String> {
     let mut files: BTreeSet<String> = body
         .files(old)
         .iter()
@@ -112,6 +126,7 @@ pub(super) fn files_of(entry: &Entry, body: &Body, old: &Old<'_>) -> BTreeSet<St
             .filter(|id| old.survey.files.contains_key(*id))
             .cloned(),
     );
+    files.extend(custom::files(&place.custom, entry, old));
     files
 }
 
@@ -152,7 +167,7 @@ fn text_value(text: String) -> Value {
 }
 
 /// `values` as `field` holds them; those past its count are left out, and said.
-fn counted(
+pub(super) fn counted(
     field: &FieldDefinition,
     mut values: Vec<Value>,
     what: &str,
@@ -180,7 +195,7 @@ fn counted(
 }
 
 /// The words of `text` (which may hold markup) as `to` holds them.
-fn words(
+pub(super) fn words(
     to: &Words,
     text: &str,
     old: &Old<'_>,
@@ -224,12 +239,13 @@ pub(super) fn description(
 }
 
 /// `entry`, whose body is `body`, as an item of `place`'s type; or why it cannot be one.
-/// `orphan`: its parent is not awaited any more.
+/// `language`: as the translation of an item into it.
 pub(super) fn mapped(
     place: &TypePlace,
     entry: &Entry,
     body: &Body,
     old: &Old<'_>,
+    language: Option<&str>,
 ) -> std::result::Result<Mapped, String> {
     let mut notes = Vec::new();
     let mut fields = Map::new();
@@ -323,6 +339,27 @@ pub(super) fn mapped(
 
     termed(place, entry, old, &mut fields, &mut notes);
 
+    let later = custom::fill(&place.custom, entry, &title, old, &mut fields, &mut notes)
+        .map_err(refused)?;
+
+    if language.is_some() {
+        let shared: Vec<String> = place
+            .subtype
+            .fields
+            .iter()
+            .filter(|field| !field.per_language)
+            .filter_map(|field| fields.remove_entry(field.name.as_str()))
+            .filter(|(_, value)| !value.is_null())
+            .map(|(name, _)| format!("`{name}`"))
+            .collect();
+        if !shared.is_empty() {
+            notes.push(format!(
+                "it is a translation, and every language has the original's {}",
+                shared.join(", ")
+            ));
+        }
+    }
+
     let published = entry.state == EntryState::Published && !entry.password && !place.staged;
     match entry.state {
         _ if entry.password => {
@@ -337,13 +374,17 @@ pub(super) fn mapped(
         _ => {}
     }
 
-    let digest = crate::imports::digest(&json!([title, fields, published]));
+    let digest = crate::imports::digest(&match language {
+        None => json!([title, fields, published]),
+        Some(language) => json!([title, fields, published, language]),
+    });
     Ok(Mapped {
         title,
         fields,
         published,
         notes,
         digest,
+        later,
     })
 }
 

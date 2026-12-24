@@ -18,8 +18,9 @@ use corlith_kernel::governance::agents::{
 };
 use corlith_kernel::governance::api_tokens::{self, NewToken};
 use corlith_kernel::governance::{self, Actor, AuditQuery, Bearer, Origin, two_step};
+use corlith_kernel::language::{self, Direction, Language, LanguageSettings};
 use corlith_kernel::paths;
-use corlith_kernel::{App, AppBuilder, AppContext};
+use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -144,6 +145,28 @@ async fn call(app: &App, method: Method, path: &str, token: &str, body: &Value) 
             Value::Null => Body::empty(),
             body => Body::from(body.to_string()),
         })
+        .expect("request");
+    TestClient::new(app.router())
+        .send_without_xsrf(request)
+        .await
+}
+
+/// [`call`], changing what is at `revision` now.
+async fn change(
+    app: &App,
+    method: Method,
+    path: &str,
+    token: &str,
+    revision: Uuid,
+    body: &Value,
+) -> TestResponse {
+    let request = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1{path}"))
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .header("if-match", format!("\"{}\"", revision.simple()))
+        .body(Body::from(body.to_string()))
         .expect("request");
     TestClient::new(app.router())
         .send_without_xsrf(request)
@@ -782,6 +805,86 @@ async fn bm6_an_agent_reads_about_itself_alone(db: Db) {
     }
 }
 
+/// Exploit (seventy-fourth review BO2): what imports did names unpublished items by their titles,
+/// and was kept from the agent interface instead of from agents: an agent's token read it through
+/// the web API's tools, and a person's token was refused on the agent interface.
+#[corlith_db::test]
+async fn bo2_no_agent_reads_what_imports_did_and_a_person_does_on_every_front(db: Db) {
+    const IMPORTS: &str = corlith_kernel::imports::IMPORT_ADMINISTER;
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = ada(ctx).await;
+    role(ctx, "mover", &[IMPORTS]).await;
+    ctx.users
+        .assign_roles(
+            &corlith_auth::testing::authorized(),
+            ada.id,
+            ["writer", "mover"],
+        )
+        .await
+        .expect("roles");
+    let helper = agent(ctx, &ada, Budgets::default()).await;
+    let held = token(ctx, &helper, &["admin.access", IMPORTS]).await;
+    let own = own_token(ctx, &ada, &["admin.access", IMPORTS]).await;
+    // Without a run, and with one named (seventy-sixth review BQ7): a person is told that there is
+    // none, an agent is not even told that.
+    let named = json!({ "run": uuid::Uuid::now_v7() });
+    for name in ["import.status", "import.messages"] {
+        let answer = tool(&app, &held, name, &named).await;
+        assert_eq!(status(&answer), 403, "{name}: {}", answer.text());
+        let answer = tool(&app, &own, name, &named).await;
+        assert_eq!(status(&answer), 404, "{name}: {}", answer.text());
+        let through_agents = async |token: &str| {
+            let request = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": {} },
+            });
+            let answer = call(&app, Method::POST, "/agent", token, &request).await;
+            assert_eq!(status(&answer), 200, "{name}: {}", answer.text());
+            answer.json()["result"].clone()
+        };
+        let answer = tool(&app, &held, name, &json!({})).await;
+        assert_eq!(status(&answer), 403, "{name}: {}", answer.text());
+        assert_eq!(through_agents(&held).await["isError"], true, "{name}");
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": named },
+        });
+        let told = async |token: &str| {
+            let answer = call(&app, Method::POST, "/agent", token, &request).await;
+            let result = answer.json()["result"].clone();
+            assert_eq!(result["isError"], true, "{name}: {result}");
+            result.to_string()
+        };
+        let (agents, persons) = (told(&held).await, told(&own).await);
+        assert!(
+            agents.contains("an agent does not read"),
+            "{name}: {agents}"
+        );
+        assert!(
+            !persons.contains("an agent does not read"),
+            "{name}: {persons}"
+        );
+        let answer = tool(&app, &own, name, &json!({})).await;
+        assert_eq!(status(&answer), 200, "{name}: {}", answer.text());
+        let answer = through_agents(&own).await;
+        assert_eq!(answer["isError"], false, "{name}: {answer}");
+    }
+    // Nor through what the administration's page shows.
+    let actor = |agent| {
+        let origin = Origin::testing(Bearer::Token, false);
+        Actor::user(ada.id).from_origin(match agent {
+            Some(agent) => origin.testing_agent(agent),
+            None => origin,
+        })
+    };
+    let shown =
+        |actor: Actor| async move { corlith_kernel::imports::page::runs(ctx, &actor).await };
+    assert!(shown(actor(None)).await.is_ok());
+    let refused = shown(actor(Some(helper.id))).await.expect_err("refused");
+    assert!(matches!(refused, corlith_core::Error::AccessDenied(_)));
+}
+
 /// Seventy-second review BM8: a repeat under the same `Idempotency-Key` changes nothing and costs
 /// none of the day's changes.
 #[corlith_db::test]
@@ -926,18 +1029,126 @@ async fn bm3_what_follows_from_an_agents_save_names_the_agent(db: Db) {
     assert_eq!(base(draft).await, Some(seen), "not taken along");
     plan(note).await;
     let stored = ctx.entities.get_raw(note).await.expect("item").revision_id;
-    let request = Request::builder()
-        .method(Method::PATCH)
-        .uri(format!("/api/v1/types/note/items/{note}"))
-        .header("authorization", format!("Bearer {held}"))
-        .header("content-type", "application/json")
-        .header("if-match", format!("\"{}\"", stored.simple()))
-        .body(Body::from(json!({ "published": false }).to_string()))
-        .expect("request");
-    let answer = TestClient::new(app.router())
-        .send_without_xsrf(request)
-        .await;
+    let unpublish = json!({ "published": false });
+    let path = format!("/types/note/items/{note}");
+    let answer = change(&app, Method::PATCH, &path, &held, stored, &unpublish).await;
     assert_eq!(status(&answer), 200, "{}", answer.text());
     assert_eq!(base(note).await, None, "called off");
     by_the_agent(&eventually(ctx, "content.schedule.cancel").await);
+}
+
+/// Seventy-fourth review BO5: a publish schedule stays at what its owner saw whichever way an agent
+/// saves the item (the web API, a revert, a translation), and when a save in the owner's name was
+/// made outside any request. The owner's own save through the web API moves it along.
+#[corlith_db::test]
+async fn bo5_a_schedule_follows_only_what_its_owner_saved_in_a_request(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let ada = ada(ctx).await;
+    role(ctx, "planner", &[PUBLISHING_SCHEDULE]).await;
+    ctx.users
+        .assign_roles(
+            &corlith_auth::testing::authorized(),
+            ada.id,
+            ["writer", "planner"],
+        )
+        .await
+        .expect("roles");
+    let mut languages = LanguageSettings::default();
+    languages.languages.push(Language {
+        code: "fr".into(),
+        name: "Français".into(),
+        direction: Direction::Ltr,
+        enabled: true,
+        prefix: None,
+        domain: None,
+    });
+    language::save_settings(ctx, &Actor::testing_operator(), languages)
+        .await
+        .expect("languages");
+    let helper = agent(ctx, &ada, Budgets::default()).await;
+    let held = token(ctx, &helper, &SCOPE).await;
+    let own = own_token(ctx, &ada, &SCOPE).await;
+    let owner = ctx.access.principal_for(Some(ada.id)).await.expect("ada");
+    let now = |id: Uuid| async move { ctx.entities.get_raw(id).await.expect("item").revision_id };
+    let plan = |id: Uuid| {
+        let owner = &owner;
+        async move {
+            schedule::set(
+                ctx,
+                owner,
+                &Actor::unattended(ada.id),
+                &name("content"),
+                id,
+                schedule::Action::Publish,
+                Some(chrono::Utc::now() + chrono::TimeDelta::hours(1)),
+                Some(now(id).await),
+            )
+            .await
+            .expect("set");
+        }
+    };
+    let base = |id: Uuid| async move {
+        let pending = schedule::pending_for(ctx, id).await.expect("read");
+        assert_eq!(pending.len(), 1);
+        pending[0].base_revision
+    };
+
+    let made = write(&app, &own, "Draft").await;
+    assert_eq!(status(&made), 201, "{}", made.text());
+    let note = Uuid::try_parse(made.json()["item"]["id"].as_str().expect("id")).expect("uuid");
+    let first = now(note).await;
+    plan(note).await;
+
+    // Ada herself, with a token of her own: moved along, so what follows is about who saves.
+    let path = format!("/types/note/items/{note}");
+    let title = |title: &str| json!({ "title": title });
+    let by_ada = change(&app, Method::PATCH, &path, &own, first, &title("By Ada")).await;
+    assert_eq!(status(&by_ada), 200, "{}", by_ada.text());
+    let seen = now(note).await;
+    assert_ne!(seen, first);
+    assert_eq!(base(note).await, Some(seen), "her own save");
+
+    // The web API's update, by her agent.
+    let answer = change(&app, Method::PATCH, &path, &held, seen, &title("Agent's")).await;
+    assert_eq!(status(&answer), 200, "{}", answer.text());
+    let theirs = now(note).await;
+    assert_ne!(theirs, seen);
+    assert_eq!(base(note).await, Some(seen), "an update");
+
+    // A revert, from a version Ada saw again.
+    plan(note).await;
+    let back = json!({ "type": "note", "id": note, "revision": first });
+    let answer = tool(&app, &held, "content.revert", &back).await;
+    assert_eq!(status(&answer), 200, "{}", answer.text());
+    assert_ne!(now(note).await, theirs);
+    assert_eq!(base(note).await, Some(theirs), "a revert");
+
+    // A translation, which has a schedule of its own.
+    let path = format!("{path}/translations/fr");
+    let answer = call(&app, Method::PUT, &path, &own, &title("Brouillon")).await;
+    assert_eq!(status(&answer), 201, "{}", answer.text());
+    let id = answer.json()["translation"]["id"].clone();
+    let french = Uuid::try_parse(id.as_str().expect("id")).expect("uuid");
+    let seen = now(french).await;
+    plan(french).await;
+    let answer = change(&app, Method::PUT, &path, &held, seen, &title("Par l'agent")).await;
+    assert_eq!(status(&answer), 200, "{}", answer.text());
+    assert_ne!(now(french).await, seen);
+    assert_eq!(base(french).await, Some(seen), "a translation");
+
+    // Work that lost its request says so in the record, and names no agent it may have come from.
+    plan(note).await;
+    let stored = ctx.entities.get_raw(note).await.expect("item");
+    let edit = EntityEdit {
+        title: "Later".to_owned(),
+        published: false,
+        fields: stored.fields.clone(),
+    };
+    let saved = ctx
+        .entity_access
+        .update(&owner, note, stored.revision_id, edit);
+    let saved = saved.await.expect("saved");
+    assert_ne!(saved.revision_id, stored.revision_id);
+    assert_eq!(base(note).await, Some(stored.revision_id), "no request");
 }

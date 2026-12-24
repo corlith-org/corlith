@@ -3,8 +3,8 @@
 //! link to an item or a term checked against what the caller may view; recorded `menu.update`).
 //!
 //! One tool, one effect (forty-first review): adding and changing a link are writes, removing one
-//! is destructive — confirmed, never run for an API token on any front and not offered to agents
-//! until the approval inbox exists. A link's `id` is its stable key within its menu: the tools,
+//! is destructive — confirmed, never run for an API token on any front and not offered to agents,
+//! who may ask for it through the approval inbox. A link's `id` is its stable key within its menu: the tools,
 //! and files, name a link by it. Each change is planned on the menu as stored and made again on
 //! the menu as stored when it is committed, and saved only if the stored menu is still the one it
 //! was made on (`paths::save_menu_over`, under the gate's lock): two changes at once never lose
@@ -13,7 +13,7 @@
 use async_trait::async_trait;
 use corlith_core::{Error, Result};
 use corlith_paths::menu::{LinkTarget, Menu, MenuLink};
-use corlith_tools::{CliShape, Definition, Effect, Preview, Stability, Tool};
+use corlith_tools::{CliShape, Definition, Description, Effect, Preview, Stability, Tool};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -187,7 +187,7 @@ const MENU_UPDATE_TOOL: Definition = Definition {
 
 const MENU_REMOVE_TOOL: Definition = Definition {
     name: "menu.remove",
-    summary: "Remove one link (without links below it) from a menu. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.",
+    summary: "Remove one link (without links below it) from a menu. Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.",
     effect: Effect::Destructive,
     idempotent: false,
     cli: CliShape {
@@ -422,6 +422,8 @@ pub(super) struct MenuPlan {
     menu: String,
     change: LinkChange,
     links: usize,
+    /// The menu the change was planned on.
+    base: Menu,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -563,13 +565,23 @@ impl Tool<AppContext, Invoker> for MenuChange {
             menu: menu.name.to_string(),
             change,
             links: count(&links),
+            base: menu,
         })
     }
 
     async fn commit(&self, site: &Writes<'_>, plan: MenuPlan) -> Result<LinkChanged> {
-        let change = plan.change.clone();
+        let (change, base) = (plan.change.clone(), plan.base.clone());
         let menu = site
-            .change_menu(&plan.menu, &move |stored: &Menu| apply(stored, &change))
+            .change_menu(&plan.menu, &move |stored: &Menu| {
+                // What is removed is what was shown: the menu as it was planned on.
+                if matches!(change, LinkChange::Remove { .. }) && *stored != base {
+                    return Err(Error::conflict(
+                        corlith_core::Text::from(corlith_core::msg!("kernel-paths-menu-changed"))
+                            .current(),
+                    ));
+                }
+                apply(stored, &change)
+            })
             .await?;
         Ok(self.changed(&plan, false, count(&menu.links)))
     }
@@ -587,8 +599,26 @@ impl Tool<AppContext, Invoker> for MenuChange {
     }
 }
 
+#[async_trait]
 impl Preview<AppContext, Invoker> for MenuChange {
     fn preview(&self, plan: &MenuPlan) -> LinkChanged {
         self.changed(plan, true, plan.links)
+    }
+
+    /// Only a removal can be asked for; it stands on the whole menu.
+    fn basis(&self, plan: &MenuPlan) -> Option<String> {
+        matches!(plan.change, LinkChange::Remove { .. })
+            .then(|| serde_json::to_string(&plan.base).ok())
+            .flatten()
+            .map(|menu| format!("menu {}", super::digest(&menu)))
+    }
+
+    async fn describe(&self, site: &Reads<'_>, plan: &MenuPlan) -> Result<Description> {
+        match &plan.change {
+            LinkChange::Remove { id } => site.describe_unlinking(&plan.base, id).await,
+            LinkChange::Add { .. } | LinkChange::Update { .. } => Err(Error::access_denied(
+                "only the removal of a link can be asked for",
+            )),
+        }
     }
 }

@@ -490,6 +490,7 @@ fn weigh(command: &Command) -> Option<&'static str> {
         | Command::Media(MediaCommand::Renditions(_))
         | Command::Role(_)
         | Command::Agent(_)
+        | Command::Approval(_)
         | Command::Config(_)
         | Command::Cache(_)
         | Command::Maintenance(_)
@@ -819,6 +820,9 @@ mod tests {
             &["plugin", "install", "x"],
             &["api", "token", "create", "--user", "a", "--name", "b"],
             &["agent", "resume-all"],
+            &["approval", "approve", "a", "b"],
+            &["approval", "enable"],
+            &["log", "undo", "a"],
             &["personal", "erase", "a@example.org", "--yes"],
             &["transfer", "receive", "--bytes", "1"],
             &["sync", "@a", "@b"],

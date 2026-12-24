@@ -9,7 +9,7 @@ import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
-import { AUDIT_URL } from "../../../lib/routes";
+import { AUDIT_URL, auditUrl } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
 import type { AuditEntry, AuditIndexProps } from "../../../types/contract";
 
@@ -21,6 +21,9 @@ const ACTION_LABELS: Record<string, string> = {
   "subtype.": messageId("admin-audit-action-subtype"),
   "job.": messageId("admin-audit-action-job"),
   "cache.": messageId("admin-audit-action-cache"),
+  "agent.": messageId("admin-audit-action-agent"),
+  "approval.": messageId("admin-audit-action-approval"),
+  "audit.": messageId("admin-audit-action-audit"),
 };
 
 /** The audit log of authority changes: who changed what, from where. */
@@ -100,7 +103,16 @@ export default function AuditIndex({ entries, filters, actions, sources, chain }
         rowKey={(row) => row.id}
         empty={filtered ? t("admin-audit-no-match") : t("admin-audit-empty")}
         columns={[
-          { key: "at", header: t("admin-events-when"), rowHeader: true, render: (row) => <Time value={row.at} /> },
+          {
+            key: "at",
+            header: t("admin-events-when"),
+            rowHeader: true,
+            render: (row) => (
+              <Link href={auditUrl(row.id)}>
+                <Time value={row.at} />
+              </Link>
+            ),
+          },
           {
             key: "actor",
             header: t("admin-audit-who"),

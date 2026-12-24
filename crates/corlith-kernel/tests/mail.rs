@@ -253,6 +253,58 @@ async fn a_password_change_through_the_gate_sends_the_notice_only_where_mail_is_
     assert_eq!(transport.sent().len(), 1);
 }
 
+/// Sixteenth review G10: whoever changes an address can have a password reset sent there, so the
+/// address that was confirmed hears of it, and the new one is not told whose account it was.
+#[corlith_db::test]
+async fn g10_a_changed_address_is_told_to_the_one_it_was(db: Db) {
+    let transport = MemoryTransport::new();
+    let app = AppBuilder::testing(db)
+        .mail_transport(Arc::new(transport.clone()))
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    let user = alice(ctx).await;
+    let change = |username: &str, email: &str| governance::UserChange {
+        username: username.to_owned(),
+        email: email.to_owned(),
+        status: UserStatus::Active,
+        roles: Vec::new(),
+        password: None,
+    };
+    let sent = async || {
+        InlineRunner::new(ctx.jobs.jobs().clone())
+            .run_due()
+            .await
+            .expect("runs");
+        transport.sent()
+    };
+    let update = async |to: governance::UserChange| {
+        governance::update_user(ctx, &Actor::testing_system(), user.id, to, &[])
+            .await
+            .expect("changed");
+    };
+    // Another name is no other address.
+    update(change("alicia", "alice@example.com")).await;
+    assert!(sent().await.is_empty());
+
+    update(change("alicia", "mallory@example.com")).await;
+    let mails = sent().await;
+    assert_eq!(mails.len(), 1, "one notice, to the old address alone");
+    assert_eq!(mails[0].to[0].address(), "alice@example.com");
+    assert!(
+        mails[0].subject.contains("email address"),
+        "{}",
+        mails[0].subject
+    );
+    let text = mails[0].text.as_deref().unwrap_or_default();
+    assert!(!text.contains("mallory"), "{text}");
+
+    // Nobody confirmed the new one: its next change is told to nobody.
+    update(change("alicia", "third@example.com")).await;
+    assert_eq!(sent().await.len(), 1);
+}
+
 #[corlith_db::test]
 async fn account_mail_follows_the_language_of_the_request_that_caused_it(db: Db) {
     let transport = MemoryTransport::new();

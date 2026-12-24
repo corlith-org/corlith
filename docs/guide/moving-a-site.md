@@ -10,6 +10,7 @@ The import runs on the command line, on the machine Corlith runs on, by whoever 
 ## In short
 
 ```sh
+corlith import inspect ./export.xml --write ./import.yaml        # what is in it, and a mapping file to edit
 corlith import run ./export.xml --dry-run --map ./import.yaml   # what would come, and what not
 corlith import run ./export.xml --map ./import.yaml             # do it
 corlith import messages                                         # what was said of single things
@@ -50,7 +51,23 @@ something you care about.
 
 ## The mapping file
 
-Write one when the names differ, or to say who wrote what. Every part may be left out.
+Write one when the names differ, or to say who wrote what. Every part may be left out. This writes
+one to begin from, which you then read and edit:
+
+```sh
+corlith import inspect ./export.xml --write ./import.yaml
+```
+
+It lists the types, term sets, menus, authors and languages of the file, and for every type the
+values its entries have of their own (custom fields): how many have each, what the values look like,
+and an example in which every letter is an `a`, every digit a `9` and any unusual sign a `*`. Where a
+value has parts, their names are shown if most values have them, and masked in the same way if not. It
+proposes a field here where one has the same name and fits, and `skip` elsewhere. It overwrites no file.
+The file names the authors of the old site: on Linux and macOS only you can read it, on Windows it has
+the rights of the folder you write it to.
+
+A name that begins with `&` or `*`, or holds a `:` or a `#`, stands in quotes (`"&co": skip`), as
+in the proposal. The anchors and aliases of YAML are not used in a mapping file, and refused.
 
 ```yaml
 # Who wrote it: the login name there -> the user name here. The accounts must exist.
@@ -70,6 +87,13 @@ types:
       image: cover
     terms:                     # their term set -> your field
       category: topic
+    custom:                    # values entries have of their own -> your fields
+      price: price
+      opening_day: opens       # a date
+      boat:                    # the same, with more to say
+        field: boat_class
+        values: { small: dinghy, big: ship }   # their value -> yours
+      old_layout: skip
   testimonial: skip            # do not bring these
 
 term_sets:                     # their term set -> yours
@@ -78,11 +102,29 @@ term_sets:                     # their term set -> yours
 
 menus:                         # their menu -> yours
   primary: main
+
+languages:                     # their language -> yours
+  en: en
+  nl: skip                     # do not bring what is in it
+
+addresses:                     # pages of the old site that were no entry
+  authors: /writers            # a listing here whose address takes an author
+  dates: /archive              # a page here for its years, months and days
 ```
 
 A plain text field is used for a body only when you name it under `fields: { body: … }`: it keeps
 the words and loses all formatting. A name in the file that does not exist here is refused before
 anything is written.
+
+### Values entries have of their own
+
+A value goes to the field you name, converted to what the field holds: a line or a long text,
+formatted text (cleaned like a body), a whole or a decimal number, yes or no, a date, a choice, an
+e-mail address, a link, a file or picture, or a reference to an entry or a term of the same file, by
+its number there. A field that holds several takes all values. A value that is not what the field
+holds is left out, counted, and named among the messages; nothing is guessed. Lists other programs
+stored in their own notation are read as plain data; one that holds an object of a program is not
+read at all. Names with no line in the file are counted and named in the dry run.
 
 ## Try it
 
@@ -129,14 +171,35 @@ nobody changed since.
 One import or rollback of a site works at a time; a second is refused. If an import was killed, wait
 half a minute and run it again: it goes on.
 
-Links of a menu that were brought once are not changed by a later run.
+A menu link that changed in the file is changed here too, if nobody changed it here since.
 
 ## Old addresses
 
 Each published item keeps its old address as a permanent redirect to its new one, so links from
 elsewhere go on working once the domain points at Corlith. An address that Corlith uses itself, or
-that something else here has, is listed as a clash. The addresses of term, author and date pages, of
-files, and those with a query (`/?p=12`) are not kept: add redirects by hand for those that matter.
+that something else here has, is listed as a clash. So do:
+
+- its address by number (`/?p=12`, `/?page_id=12`);
+- the pages of terms, to the page of the term here, if its set has pages;
+- the pages of authors, to a listing whose address takes an author, and those of years, months and
+  days, to one page here: both only if you name them under `addresses` in the mapping file;
+- files that were fetched, and their pages: to the file here.
+
+`terms: { genre: skip }` or `files: skip` under `addresses` leaves those out. If the addresses of a term
+set began with another word there than the usual one, say so: `terms: { category: topics }`. Not kept are the second and later
+pages of a term, author or date, and the smaller copies the old site made of a picture: add redirects
+by hand for those that matter.
+
+## Languages
+
+If the file says which entries are translations of one another, they become one item with its
+translations: the one in this site's default language is the original. Name the languages under
+`languages` if their codes differ. Where the file gives a language and does not say what belongs
+together, each entry comes as an item of its own, and the dry run says so.
+
+A translation is published if it was, also when its original is a draft here; nobody sees it until the
+original is published. `corlith import messages --level note` names those, and the translations a later
+file added to an item that somebody had changed here.
 
 ## Taking it back
 
@@ -149,12 +212,21 @@ last thing that showed it is gone, and the rollback waits for it. A run that end
 `partly_rolled_back` left something, and says what and why. Run the rollback again when the reason is
 gone, or leave it: what stays is yours. What was rolled back wholly can be imported again.
 
+Or in the admin, under **Imports**: it lists the imports, what each counted and said, and rolls one
+back after you confirmed your password. It needs the permission `import.administer`; each deletion is
+made with the rights your account has at that moment. You may close the page or sign out: it goes on. It
+ends if your account loses the permission or is blocked, if your sessions are ended, or if your password
+or two-step sign-in changes. So to stop one that somebody else began with your account, change your
+password. The import then stands as partly rolled back, its messages say why, and the rollback can be begun
+again.
+
 ## What does not come over
 
 - **Comments.** Corlith has none. They are counted, and their texts are not read.
 - **Accounts, passwords and e-mail addresses.** No account is made; name existing ones in the
   mapping file.
-- **Values other programs added to entries** (custom fields), except the featured image.
+- **Values of their own that the mapping file does not name** (custom fields), and those that are not
+  what the field here holds.
 - **Blocks from themes and plugins, and short codes** (`[gallery]`): their text is kept as it stands,
   and each is reported by name.
 - **Forms, scripts and styles** in bodies. Something embedded becomes a link to its address.
@@ -164,7 +236,6 @@ gone, or leave it: what stays is yours. What was rolled back wholly can be impor
 - **The date of the last change** (the date of creation does come), and whether a post was sticky.
 - **Files no entry shows**, and what files are called and described as beyond their alternative text.
 - **Themes, plugins, widgets and settings.**
-- **Languages**: every item comes in the site's own language.
 
 `corlith import messages --level not_imported` lists what did not come, one by one;
 `--level changed` what came otherwise than it was.

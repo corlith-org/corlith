@@ -6,19 +6,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_core::{Error, Identifier, Result, Text};
 use corlith_import::{
-    Kind, LinkTo, Mapping, Source, Survey, Term, foreign_key, plain_line, source_named,
+    Entry, Kind, LinkTo, Mapping, Source, Survey, Term, foreign_key, plain_line, source_named,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::entry::{self, Known, Old};
-use super::places::{self, Places, SetPlace, shown};
+use super::links::{self, What};
+use super::places::{self, Lead, Places, SetPlace, TypePlace, shown};
 use super::{Reads, RunInput};
 use crate::imports::Record;
 
 /// How many foreign ids are looked up at a time.
 const AT_ONCE: usize = 200;
+/// Said of an entry whose original did not come.
+pub(super) const ORIGINAL_MISSING: &str =
+    "not imported: the entry it is a translation of was not brought";
 /// How many different things are told, of what a run changes and of the addresses that clash.
 const MAX_TOLD: usize = 200;
 
@@ -94,6 +98,7 @@ pub(super) const FILES: &str = "files";
 pub(super) const MENUS: &str = "menus";
 pub(super) const LINKS: &str = "menu links";
 pub(super) const ADDRESSES: &str = "old addresses";
+pub(super) const OF_FILES: &str = "old addresses of files";
 
 /// What a run carries out.
 pub(super) struct Plan {
@@ -102,6 +107,8 @@ pub(super) struct Plan {
     /// The old site, as records name it.
     pub of_site: String,
     pub survey: Survey,
+    /// The number of a term there → its id in the survey.
+    pub term_numbers: BTreeMap<String, String>,
     pub places: Places,
     /// The hosts files are fetched from; `None`: none are fetched.
     pub hosts: Option<Vec<String>>,
@@ -121,6 +128,8 @@ impl Plan {
         Old {
             survey: &self.survey,
             known,
+            sets: &self.places.sets,
+            term_numbers: &self.term_numbers,
             coming: None,
             stood_in: Cell::new(false),
         }
@@ -128,6 +137,9 @@ impl Plan {
 
     /// The entries something else names: what they became is kept at hand.
     pub(super) fn named_entries(&self) -> BTreeSet<&str> {
+        if self.places.any_entry_named() {
+            return self.survey.entries.iter().map(|e| e.id.as_str()).collect();
+        }
         let parents = self
             .survey
             .entries
@@ -199,12 +211,15 @@ pub(super) async fn records_of<'a>(
     Ok(found)
 }
 
-/// The item a record names, if it still is here.
+/// The item a record names, if it still is here: of a translation, the item it is one of.
 pub(super) async fn item_here(site: &Reads<'_>, record: &Record) -> Result<Option<Uuid>> {
     let Ok(id) = Uuid::try_parse(&record.target) else {
         return Ok(None);
     };
-    Ok(site.import_stands(id).await?.map(|_| id))
+    Ok(site
+        .import_stands(id)
+        .await?
+        .map(|stands| stands.original.unwrap_or(id)))
 }
 
 /// The files brought already: those that are here still, and those deleted here since.
@@ -290,15 +305,31 @@ pub(super) async fn terms_here(site: &Reads<'_>, place: &SetPlace) -> Result<Her
     Ok(here)
 }
 
-/// Whether an address of the file can lead to what it led to: only that of a published entry
+/// The addresses of the file that can lead to what they led to: only those of a published entry
 /// that is published here too.
-pub(super) fn address_of<'a>(
+pub(super) fn addresses_of<'a>(
     plan_places: &Places,
     entry: &'a corlith_import::EntryFacts,
-) -> Option<&'a str> {
-    let place = plan_places.types.get(&entry.entry_type)?;
-    let kept = entry.published && !place.staged;
-    entry.path.as_deref().filter(|_| kept)
+) -> impl Iterator<Item = &'a str> {
+    let kept = plan_places
+        .of(&entry.entry_type, &entry.id)
+        .is_some_and(|place| entry.published && !place.staged);
+    [entry.path.as_deref(), entry.by_number.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(move |_| kept)
+}
+
+/// The addresses of file `file`: its own, and that of the page it had.
+pub(super) fn addresses_of_file(host: &str, file: &corlith_import::File) -> BTreeSet<String> {
+    let own = file
+        .address
+        .strip_prefix("https://")
+        .or_else(|| file.address.strip_prefix("http://"))
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(of, path)| of.eq_ignore_ascii_case(host) && !path.contains(['?', '#']))
+        .map(|(_, path)| format!("/{path}"));
+    file.path.clone().into_iter().chain(own).collect()
 }
 
 pub(super) async fn plan(site: &Reads<'_>, input: RunInput) -> Result<Plan> {
@@ -321,6 +352,11 @@ pub(super) async fn plan(site: &Reads<'_>, input: RunInput) -> Result<Plan> {
     };
     let survey = site.import_survey(source, &input.export_file).await?;
     let places = places::places(site, &survey, &mapping).await?;
+    let term_numbers = survey
+        .terms
+        .values()
+        .filter_map(|term| Some((term.number.clone()?, term.id())))
+        .collect();
     let mut plan = Plan {
         source,
         path: input.export_file,
@@ -331,13 +367,14 @@ pub(super) async fn plan(site: &Reads<'_>, input: RunInput) -> Result<Plan> {
         hosts,
         limit: input.limit,
         tally: Tally::default(),
+        term_numbers,
     };
     let mut known = Known::default();
     let mut tally = Tally::default();
     Box::pin(terms(site, &plan, &mut known, &mut tally)).await?;
     let used = Box::pin(entries(site, &plan, &mut known, &mut tally)).await?;
-    Box::pin(menus(site, &plan, &mut tally)).await?;
-    addresses(site, &plan, &mut tally).await?;
+    Box::pin(menus(site, &plan, &known, &mut tally)).await?;
+    Box::pin(addresses(site, &plan, &known, &used.files, &mut tally)).await?;
     plan.without = without(&plan, &used, &known);
     plan.tally = tally;
     Ok(plan)
@@ -410,13 +447,46 @@ async fn terms(site: &Reads<'_>, plan: &Plan, known: &mut Known, tally: &mut Tal
     Ok(())
 }
 
-/// Every entry mapped as the run maps it. The files of the old site that entries show.
+/// What entries use that is told of the file as a whole.
+#[derive(Default)]
+struct Used {
+    /// The files of the old site that entries show.
+    files: BTreeSet<String>,
+    /// How many entries have a value of their own the mapping file has no line for, by type and
+    /// name.
+    unsaid: BTreeMap<(String, String), u64>,
+    /// How many more names there are.
+    more: u64,
+}
+
+impl Used {
+    /// Note the names of `entry`'s own values that nothing was said of. One that begins with `_`
+    /// is a program's own by the custom of the old one: `import.inspect` alone lists it.
+    fn unsaid(&mut self, place: &TypePlace, entry: &Entry) {
+        let names: BTreeSet<&str> = entry
+            .own
+            .iter()
+            .map(|own| own.name.as_str())
+            .filter(|name| !name.starts_with('_') && !place.said.contains(*name))
+            .collect();
+        for name in names {
+            let at = (shown(&entry.entry_type), shown(name));
+            if self.unsaid.len() < MAX_TOLD || self.unsaid.contains_key(&at) {
+                *self.unsaid.entry(at).or_default() += 1;
+            } else {
+                self.more += 1;
+            }
+        }
+    }
+}
+
+/// Every entry mapped as the run maps it.
 async fn entries(
     site: &Reads<'_>,
     plan: &Plan,
     known: &mut Known,
     tally: &mut Tally,
-) -> Result<BTreeSet<String>> {
+) -> Result<Used> {
     files_here(site, plan.from(), &plan.survey, known).await?;
     let named = plan.named_entries();
     let records = records_of(site, plan.from(), Kind::Entry, named.iter().copied()).await?;
@@ -424,7 +494,7 @@ async fn entries(
         if !named.contains(facts.id.as_str()) {
             continue;
         }
-        let Some(place) = plan.places.types.get(&facts.entry_type) else {
+        let Some(place) = plan.places.of(&facts.entry_type, &facts.id) else {
             continue;
         };
         let key = foreign_key(&facts.id);
@@ -438,22 +508,26 @@ async fn entries(
                 .insert(key, (place.subtype.name.to_string(), id));
         }
     }
-    let mut used = BTreeSet::new();
+    let mut used = Used::default();
     let mut seen = BTreeSet::new();
     let mut reading = site.import_entries(plan.source, &plan.path)?;
     while let Some(entry) = reading.next().await {
         let what = entries_of(&entry.entry_type);
         tally.of(&what).found += 1;
         let key = foreign_key(&entry.id);
-        let place = plan.places.types.get(&entry.entry_type);
+        let place = plan.places.of(&entry.entry_type, &entry.id);
         let Some(place) = place.filter(|_| seen.insert(key.clone())) else {
             tally.of(&what).not_imported += 1;
             continue;
         };
-        if entry.own_values > 0 {
-            tally.changed(
-                "its own fields (names and values a theme or a plugin added) have no place here",
-            );
+        used.unsaid(place, &entry);
+        let joined = plan.places.joined.get(&entry.id);
+        if let Some(joined) = joined
+            && !known.entries.contains_key(&foreign_key(&joined.original))
+        {
+            tally.of(&what).not_imported += 1;
+            tally.changed(ORIGINAL_MISSING);
+            continue;
         }
         let (mapped, stood_in) = {
             let old = Old {
@@ -461,8 +535,10 @@ async fn entries(
                 ..plan.old(known)
             };
             let mapped = entry::body_of(&entry).and_then(|body| {
-                used.extend(entry::files_of(&entry, &body, &old));
-                entry::mapped(place, &entry, &body, &old)
+                used.files
+                    .extend(entry::files_of(place, &entry, &body, &old));
+                let language = joined.map(|joined| joined.language.as_str());
+                entry::mapped(place, &entry, &body, &old, language)
             });
             (mapped, old.stood_in.get())
         };
@@ -493,7 +569,12 @@ async fn entries(
         match stands {
             None => count.kept += 1,
             Some(_) if !stood_in && record.digest == mapped.digest => count.unchanged += 1,
-            Some((revision, _)) if Some(revision) != record.revision => count.kept += 1,
+            Some(stands)
+                if Some(stands.revision) != record.revision
+                    || stands.original.is_some() != joined.is_some() =>
+            {
+                count.kept += 1;
+            }
             Some(_) => count.updated += 1,
         }
     }
@@ -502,6 +583,7 @@ async fn entries(
     files.files(&plan.survey, known);
     if let Some(hosts) = &plan.hosts {
         files.new = used
+            .files
             .iter()
             .filter(|id| known.may_come(id))
             .filter_map(|id| crate::imports::web_host(&plan.survey.files.get(id)?.address))
@@ -512,7 +594,7 @@ async fn entries(
     Ok(used)
 }
 
-async fn menus(site: &Reads<'_>, plan: &Plan, tally: &mut Tally) -> Result<()> {
+async fn menus(site: &Reads<'_>, plan: &Plan, known: &Known, tally: &mut Tally) -> Result<()> {
     if plan.survey.menus.is_empty() && plan.survey.menu_links.is_empty() {
         return Ok(());
     }
@@ -535,55 +617,132 @@ async fn menus(site: &Reads<'_>, plan: &Plan, tally: &mut Tally) -> Result<()> {
     }
     let ids = plan.survey.menu_links.iter().map(|link| link.id.as_str());
     let records = records_of(site, plan.from(), Kind::MenuLink, ids).await?;
-    let count = tally.of(LINKS);
-    for link in &plan.survey.menu_links {
-        count.found += 1;
-        let placed = link
-            .menu
+    tally.of(LINKS).found += plan.survey.menu_links.len() as u64;
+    let placed = |link: &&corlith_import::MenuLink| {
+        link.menu
             .as_ref()
-            .is_some_and(|menu| plan.places.menus.contains_key(menu));
-        if records.contains_key(&foreign_key(&link.id)) {
-            count.unchanged += 1;
-        } else if placed && !matches!(link.to, LinkTo::Unknown(_)) {
-            count.new += 1;
-        } else {
-            count.not_imported += 1;
+            .is_some_and(|menu| plan.places.menus.contains_key(menu))
+    };
+    let nowhere = plan.survey.menu_links.iter().filter(|link| !placed(link));
+    tally.of(LINKS).not_imported += nowhere.count() as u64;
+    for menu in plan.survey.menus.values() {
+        let Some(place) = plan.places.menus.get(&menu.id) else {
+            continue;
+        };
+        let here = stored.iter().find(|menu| menu.name.as_str() == place.name);
+        let links = here.map(|menu| menu.links.as_slice()).unwrap_or_default();
+        for decision in links::decide(plan, known, menu, links, &records) {
+            let count = tally.of(LINKS);
+            match &decision.what {
+                What::New(_) => count.new += 1,
+                What::Update(..) => count.updated += 1,
+                What::Known(..) | What::Unchanged => count.unchanged += 1,
+                What::Kept(_) => count.kept += 1,
+                What::Refused(_) => count.not_imported += 1,
+            }
+            if let Some(note) = decision.note {
+                tally.changed(note);
+            }
+            match &decision.what {
+                What::Refused(why) => tally.changed(&format!("not imported: {why}")),
+                What::Kept(why) => tally.changed(&format!("a link: {why}")),
+                _ => {}
+            }
         }
     }
     Ok(())
 }
 
-async fn addresses(site: &Reads<'_>, plan: &Plan, tally: &mut Tally) -> Result<()> {
-    let ids = plan
-        .survey
-        .entries
-        .iter()
-        .filter_map(|entry| address_of(&plan.places, entry));
+/// An address the run would keep.
+struct Kept<'a> {
+    path: String,
+    title: &'a str,
+    what: &'static str,
+    /// The language of the translation that answered at it.
+    language: Option<&'a str>,
+}
+
+/// Every address of the file that would lead somewhere here, in the order a run keeps them.
+fn kept_addresses<'a>(plan: &'a Plan, known: &Known, used: &BTreeSet<String>) -> Vec<Kept<'a>> {
+    let mut all = Vec::new();
+    for entry in &plan.survey.entries {
+        let joined = plan.places.joined.get(&entry.id);
+        for path in addresses_of(&plan.places, entry) {
+            all.push(Kept {
+                path: path.to_owned(),
+                title: &entry.title,
+                what: ADDRESSES,
+                language: joined.map(|joined| joined.language.as_str()),
+            });
+        }
+    }
+    let term_comes = |id: &str| known.terms.contains_key(&foreign_key(id));
+    for other in &plan.places.others {
+        if !matches!(&other.lead, Lead::Term(id) if !term_comes(id)) {
+            all.push(Kept {
+                path: other.path.clone(),
+                title: &other.title,
+                what: other.what,
+                language: None,
+            });
+        }
+    }
+    if plan.places.file_addresses {
+        for (id, file) in &plan.survey.files {
+            let comes = known.files.contains_key(&foreign_key(id))
+                || (used.contains(id)
+                    && known.may_come(id)
+                    && plan.hosts.as_ref().is_some_and(|hosts| {
+                        crate::imports::web_host(&file.address)
+                            .is_some_and(|host| hosts.contains(&host))
+                    }));
+            if comes {
+                for path in addresses_of_file(plan.survey.site.host(), file) {
+                    all.push(Kept {
+                        path,
+                        title: &file.title,
+                        what: OF_FILES,
+                        language: None,
+                    });
+                }
+            }
+        }
+    }
+    all
+}
+
+async fn addresses(
+    site: &Reads<'_>,
+    plan: &Plan,
+    known: &Known,
+    used: &BTreeSet<String>,
+    tally: &mut Tally,
+) -> Result<()> {
+    let all = kept_addresses(plan, known, used);
+    let ids = all.iter().map(|kept| kept.path.as_str());
     let records = records_of(site, plan.from(), Kind::Address, ids).await?;
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
-    for entry in &plan.survey.entries {
-        let Some(path) = address_of(&plan.places, entry) else {
-            continue;
-        };
-        tally.of(ADDRESSES).found += 1;
-        if let Some(first) = seen.insert(path, &entry.title) {
-            tally.of(ADDRESSES).not_imported += 1;
+    for kept in &all {
+        let path = kept.path.as_str();
+        tally.of(kept.what).found += 1;
+        if let Some(first) = seen.insert(path, kept.title) {
+            tally.of(kept.what).not_imported += 1;
             tally.clash(format!(
                 "{}: both `{}` and `{}` answered at it",
                 shown(path),
                 shown(first),
-                shown(&entry.title)
+                shown(kept.title)
             ));
             continue;
         }
         if records.contains_key(&foreign_key(path)) {
-            tally.of(ADDRESSES).unchanged += 1;
+            tally.of(kept.what).unchanged += 1;
             continue;
         }
-        match site.address_clash(path).await? {
-            None => tally.of(ADDRESSES).new += 1,
+        match site.address_clash(path, kept.language).await? {
+            None => tally.of(kept.what).new += 1,
             Some(why) => {
-                tally.of(ADDRESSES).not_imported += 1;
+                tally.of(kept.what).not_imported += 1;
                 tally.clash(format!("{}: {why}", shown(path)));
             }
         }
@@ -592,8 +751,17 @@ async fn addresses(site: &Reads<'_>, plan: &Plan, tally: &mut Tally) -> Result<(
 }
 
 /// What does not come, in lines.
-fn without(plan: &Plan, used: &BTreeSet<String>, known: &Known) -> Vec<String> {
+fn without(plan: &Plan, used: &Used, known: &Known) -> Vec<String> {
     let mut lines = plan.places.without.clone();
+    for ((entry_type, name), entries) in &used.unsaid {
+        lines.push(format!(
+            "the value `{name}` that {entries} entries of type `{entry_type}` have of their own: name a field for it, or `skip`, under `types.{entry_type}.custom` (corlith import inspect lists them all)"
+        ));
+    }
+    if used.more > 0 {
+        lines.push("values of other names that entries have of their own".to_owned());
+    }
+    let used = &used.files;
     for (what, count) in &plan.survey.passed {
         lines.push(format!(
             "{count} of `{}`: nothing here is like it",

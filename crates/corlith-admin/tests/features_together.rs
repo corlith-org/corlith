@@ -481,6 +481,7 @@ async fn a_pending_sign_in_is_anonymous_on_the_new_pages(db: Db) {
         "stages.administer",
         "search.administer",
         "events.view",
+        "import.administer",
     ];
     role(ctx, "keeper", &everything).await;
     role(ctx, "marked", &everything).await;
@@ -531,6 +532,7 @@ async fn a_pending_sign_in_is_anonymous_on_the_new_pages(db: Db) {
             "/admin/search",
             "/admin/search/status",
             "/admin/events",
+            "/admin/imports",
         ] {
             let response = pending.inertia_get(path).await;
             assert_ne!(

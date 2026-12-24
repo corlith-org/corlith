@@ -237,6 +237,14 @@ async fn a2_an_editor_or_plugin_cannot_publish_another_users_private_file(db: Db
     let alice = principal(ctx, Some(&alice)).await;
     let editor = user(ctx, "eddie", &["editor"]).await;
     let editor = principal(ctx, Some(&editor)).await;
+    role(
+        ctx,
+        "uploading_editor",
+        &["content.album.edit_any", MEDIA_UPLOAD],
+    )
+    .await;
+    let uploader = user(ctx, "ursula", &["uploading_editor"]).await;
+    let uploader = principal(ctx, Some(&uploader)).await;
     let librarian = user(ctx, "libby", &["librarian"]).await;
     let librarian = principal(ctx, Some(&librarian)).await;
 
@@ -315,6 +323,21 @@ async fn a2_an_editor_or_plugin_cannot_publish_another_users_private_file(db: Db
         )
         .await
         .expect("an editor keeps the stored references");
+    // and puts a new upload of her own on Alice's item, which shows it from then on:
+    let own = upload(ctx, &uploader, Visibility::Private).await;
+    let kept = ctx
+        .entity_access
+        .update(
+            &uploader,
+            published.id,
+            kept.revision_id,
+            album(&cover, Some(&own), true),
+        )
+        .await
+        .expect("an editor attaches her own upload");
+    anonymous_fetch(ctx, &own)
+        .await
+        .expect("the published item shows it");
     // a media administrator attaches anyone's file, and the owner attaches her own.
     let by_librarian = ctx
         .entity_access

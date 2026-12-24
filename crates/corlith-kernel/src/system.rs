@@ -174,6 +174,7 @@ pub const SCHEMA: &[Migration] = &[
     CONTENT_RECORDS,
     ENTITY_KEYS,
     IMPORTS,
+    APPROVALS,
 ];
 
 /// The stable keys of content items and terms, current and retired (`crate::keys`): unique
@@ -283,6 +284,17 @@ const IMPORTS: Migration = Migration::new(
             crate::imports::MESSAGES_TABLE,
             &["run_id", "id"],
         )),
+    ],
+);
+
+/// What API tokens asked a person for (`crate::governance::approvals`).
+const APPROVALS: Migration = Migration::new(
+    SYSTEM,
+    "0012_approvals",
+    &[
+        Step::CreateTable(crate::governance::approvals::REQUESTS),
+        Step::CreateIndex(crate::governance::approvals::STATE_INDEX),
+        Step::CreateIndex(crate::governance::approvals::ASKER_INDEX),
     ],
 );
 
@@ -618,10 +630,20 @@ impl Module for SystemModule {
                 "kernel-system-permission-imports-description"
             ))
             .restricted(),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::governance::approvals::APPROVALS_DECIDE,
+                corlith_core::msg!("kernel-system-permission-approvals"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-approvals-description"
+            ))
+            .restricted(),
         ]
     }
 
-    /// The record of every item's chain head, daily (`crate::revisions::anchor_heads`).
+    /// The record of every item's chain head, daily (`crate::revisions::anchor_heads`), and the
+    /// approval requests that ran out, hourly.
     fn register(&self, registrar: &mut crate::module::Registrar) {
         use crate::jobs::{Job, JobError};
         use crate::revisions::AnchorHeads;
@@ -633,6 +655,16 @@ impl Module for SystemModule {
         });
         if let Ok(every) = crate::jobs::Every::interval(crate::revisions::ANCHOR_PERIOD) {
             registrar.schedule(AnchorHeads::TYPE, every, AnchorHeads::default());
+        }
+        use crate::governance::approvals::{self, SweepApprovals};
+        registrar.job::<SweepApprovals, _, _>(|_, _, app| async move {
+            approvals::sweep(&app)
+                .await
+                .map(drop)
+                .map_err(JobError::retry)
+        });
+        if let Ok(hourly) = crate::jobs::Every::interval(std::time::Duration::from_secs(60 * 60)) {
+            registrar.schedule(SweepApprovals::TYPE, hourly, SweepApprovals::default());
         }
     }
 

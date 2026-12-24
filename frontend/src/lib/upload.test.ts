@@ -112,6 +112,26 @@ describe("uploadFile", () => {
     await expect(wrong).rejects.toMatchObject({ message: "The server answered 201." });
   });
 
+  /** Forty-sixth review AM5. */
+  it("is sent once more, with the new token, when it is refused for its token alone", async () => {
+    document.cookie = "XSRF-TOKEN=old";
+    const pending = uploadFile(uploadRules(), png());
+    const first = FakeRequest.last;
+    const refusal = { error: { code: "csrf", message: "Send it again." } };
+    document.cookie = "XSRF-TOKEN=fresh";
+    first.answer(403, refusal);
+    await vi.waitFor(() => {
+      expect(FakeRequest.last).not.toBe(first);
+    });
+    const second = FakeRequest.last;
+    expect([first.headers["X-XSRF-TOKEN"], second.headers["X-XSRF-TOKEN"]]).toEqual(["old", "fresh"]);
+    expect((second.body?.get("file") as File).name).toBe("photo.png");
+    // A second refusal is shown.
+    second.answer(403, refusal);
+    await expect(pending).rejects.toMatchObject({ status: 403, message: "Send it again." });
+    expect(FakeRequest.last).toBe(second);
+  });
+
   it("tells a signed-out user to log in again", async () => {
     const pending = uploadFile(uploadRules(), png());
     FakeRequest.last.answer(401, "");

@@ -8,22 +8,27 @@
 //! who administer addresses, and a hidden one marked `redacted`. This
 //! page is the only door that shows audit records to a person; the command line verifies the
 //! chain only (`corlith audit verify`), and no export or web API serves the records.
+//! `Admin/Audit/Show` is one record, with what undoing it would change
+//! (`corlith_kernel::governance::undo`).
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_http::{HttpError, Inertia, Props};
-use corlith_kernel::governance::{self, AuditQuery, Source};
+use corlith_core::{Error, msg};
+use corlith_http::session::{self, Session};
+use corlith_http::{Flash, HttpError, Inertia, Props};
+use corlith_kernel::governance::{self, AuditQuery, Source, undo};
+use corlith_kernel::tools::Invoker;
 use corlith_kernel::{AppContext, Principal};
 use serde_json::json;
 
 use crate::permissions::AUDIT_VIEW;
-use crate::support::{Params, admin, offset, text};
+use crate::support::{Params, admin, done, offset, parse_id, text};
 use crate::view::Paginated;
 
 /// Records per page.
 pub const PAGE_SIZE: u64 = 50;
 /// The action families offered as a filter.
-pub const ACTIONS: [&str; 15] = [
+pub const ACTIONS: [&str; 18] = [
     "user.",
     "role.",
     "config.",
@@ -39,6 +44,9 @@ pub const ACTIONS: [&str; 15] = [
     "media.",
     "display.",
     "listing.",
+    "agent.",
+    "approval.",
+    "audit.",
 ];
 
 pub async fn index(
@@ -85,4 +93,58 @@ pub async fn index(
                 .value("chain", chain),
         )
         .await
+}
+
+/// One record's path.
+pub const RECORD: &str = "/admin/audit/{id}";
+pub const UNDO: &str = "/admin/audit/{id}/undo";
+
+/// `Admin/Audit/Show`: one record, and what undoing it would change, or why it cannot be undone.
+pub async fn show(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    admin(&principal, AUDIT_VIEW)?;
+    let reader = Invoker::signed_in(&principal);
+    let found = undo::look(&ctx, &reader, parse_id(&id)?).await?;
+    let ready = found.ready();
+    inertia
+        .render(
+            "Admin/Audit/Show",
+            Props::new().value("record", &found.record).value(
+                "undo",
+                json!({
+                    "possible": found.possible,
+                    "ready": ready,
+                    "problem": found.problem.as_ref().map(corlith_core::Text::current),
+                    "now": found.now,
+                    "then": found.then,
+                }),
+            ),
+        )
+        .await
+}
+
+/// Undo the record: the gate asks for the step-up and for the change's own permission.
+pub async fn undo(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    admin(&principal, AUDIT_VIEW)?;
+    let id = parse_id(&id)?;
+    let page = format!("/admin/audit/{id}");
+    match undo::undo(&ctx, &Invoker::signed_in(&principal), id).await {
+        Ok(_) => done(&inertia, &session, msg!("admin-audit-undone"), &page).await,
+        // Something is in the way since the page was shown: it says what.
+        Err(Error::Conflict(message)) => {
+            session::flash(&session, Flash::error(message)).await?;
+            Ok(inertia.redirect(&page))
+        }
+        Err(error) => Err(error.into()),
+    }
 }

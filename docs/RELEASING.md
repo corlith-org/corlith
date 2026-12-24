@@ -85,8 +85,12 @@ visibility to **public** and check that it is linked to the repository. Until th
 2. Commit with a sign-off, push to `main`.
 3. **Run the whole of CI** on that commit (Actions, CI, Run workflow) and wait for it to pass: a
    push runs only the quick jobs, and the release workflow runs no tests.
-4. Optional, and worth it before the first release: Actions, Release, **Run workflow**. It builds
+4. Optional, except before the first real release: Actions, Release, **Run workflow**. It builds
    all five archives and both images and publishes nothing. The files are on the run's page.
+   Before the first real release, do this once and then publish one pre-release. In its `publish` job
+   read the logs of "An image of this version is the one built here" and "A draft of the release": what
+   the registry and GitHub answer to them has never been seen (it may stop there, and that is the safe
+   side).
 5. Tag and push:
 
    ```sh
@@ -111,9 +115,23 @@ same tag would verify as well as the first. To correct something, release the ne
 
 `publish` makes a draft of the release first, then signs, pushes the image and attests, and publishes
 the draft last. If it fails half way, use "Re-run failed jobs": it uses what was built, puts a new
-draft in the place of the old one, and pushing the image again is harmless. If it cannot be made to
-end, the tag stays, the draft is deleted, and `latest` of the image may have to be moved back
-([below](#take-a-bad-release-back)).
+draft in the place of the old one, and pushing the image again is harmless. "Re-run all jobs" builds
+anew, which gives other files, and is refused.
+
+Before it signs or pushes anything, `publish` looks whether the version is spent, and stops if so:
+
+| It finds | It does |
+|---|---|
+| A draft of the tag with the same `SHA256SUMS` | Replaces it, with its notes, also if you edited them |
+| A draft with another `SHA256SUMS`, or an image of the version that is not the one built | Stops: "is spent". Release the next version |
+| A draft without `SHA256SUMS`: one made by hand, or one whose upload broke off | Stops. Nothing was signed for it by this workflow. Look at it, delete it if nothing in it is needed, and re-run |
+| More than one release of the tag | Stops. Keep the one whose `SHA256SUMS` belongs to the image or the signatures, if there are any |
+| A published release | Stops |
+| No answer from GitHub or the registry | Stops. Re-run later |
+
+So **do not delete the draft of a run that failed**, unless the table says so: until the image is pushed
+it is all that says that the version is spent. If the run cannot be made to end, leave the tag and the
+draft, and move `latest` of the image back if it had been moved ([below](#take-a-bad-release-back)).
 
 ## Take a bad release back
 
@@ -149,7 +167,8 @@ the version that made it.
 `cargo test -p xtask` fails if the workflow loses one of these: actions pinned to commits; started
 by a version tag or by hand only, never by a pull request; no cache from another run; only
 `publish` may write, it needs the environment `release` and a tag, and it runs nothing from the
-sources; it makes a draft first and publishes it last; builds from the lock files, with the release
+sources; it makes a draft first and publishes it last; a version that is spent stops it (both steps are
+run there, with a `gh` and a `docker` that only pretend); builds from the lock files, with the release
 keys required. They hold the workflow of this commit in, not one somebody else tags: that is for the
 ruleset of the tags.
 

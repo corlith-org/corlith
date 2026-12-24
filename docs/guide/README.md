@@ -15,6 +15,7 @@ its "Open items" section lists known gaps.
 | Moving a site here | [Moving a site](moving-a-site.md) | Importing a WordPress export file: preparing types, the mapping file, images, old addresses, running it again, taking it back, and what does not come over. |
 | Connecting a program or an agent | [Web API](web-api.md) | Turning the API on, API tokens and their scope, cookie access and CSRF, errors, listing, filtering, paging, writing with `If-Match` and idempotency keys, with curl examples. |
 | Letting programs work on your site | [Agents of your site](agent-identities.md) | Making an agent with an owner, tokens and budgets, pausing one or all, what is recorded, and which data a model may be sent. |
+| Deciding what programs ask for, or undoing a change | [Approvals and undo](approvals.md) | Letting tokens ask a person, deciding a request, and putting back what the audit log recorded. |
 | Using the `corlith` command | [Command-line reference](command-line.md) | Every command and option, grouped by area, with an example for each. |
 | The commands that are tools | [Tool commands](tool-commands.md) | Generated from the tool definitions: each command's permission, effect, audit action, arguments, and the shared options and exit statuses. |
 | An AI agent, or directing one | [Agents](agents.md) | Actors and authority, what an agent may do today, why outside text is data, configuring a model (including a self-hosted one), and how generated plugin code is sandboxed. |

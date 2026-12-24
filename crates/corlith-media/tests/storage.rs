@@ -444,31 +444,6 @@ async fn s3_path_style_conforms() {
     assert!(matches!(wrong.exists(&probe).await, Err(Error::Storage(_))));
 }
 
-/// Resolves `corlith.localhost` (the bucket's virtual host) to the test server.
-#[derive(Debug)]
-struct VirtualHost {
-    port: u16,
-}
-
-impl object_store::client::HttpConnector for VirtualHost {
-    fn connect(
-        &self,
-        _options: &object_store::ClientOptions,
-    ) -> object_store::Result<object_store::client::HttpClient> {
-        let client = reqwest::Client::builder()
-            .resolve(
-                "corlith.localhost",
-                std::net::SocketAddr::from(([127, 0, 0, 1], self.port)),
-            )
-            .build()
-            .map_err(|error| object_store::Error::Generic {
-                store: "test",
-                source: Box::new(error),
-            })?;
-        Ok(object_store::client::HttpClient::new(client))
-    }
-}
-
 #[tokio::test]
 async fn s3_virtual_host_style_conforms() {
     let port: u16 = endpoint()
@@ -477,7 +452,10 @@ async fn s3_virtual_host_style_conforms() {
         .and_then(|port| port.trim_end_matches('/').parse().ok())
         .expect("the endpoint has a port");
     let settings = s3_settings(format!("http://corlith.localhost:{port}"), true);
-    let storage = S3Storage::with_connector(&settings, VirtualHost { port }).expect("configured");
+    // The bucket's virtual host is the test server.
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let storage =
+        S3Storage::testing_at(&settings, "corlith.localhost", address).expect("configured");
     conformance(&storage).await;
 }
 

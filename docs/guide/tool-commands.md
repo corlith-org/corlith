@@ -277,6 +277,183 @@ Show one agent: its owner, state and budgets, what it used of them, and its toke
 |---|---|
 | `AGENT` (required) | The agent's name, e.g. `release-notes`. |
 
+## `corlith approval approve`
+
+Approve a request: the call runs once, now, as yours, within what you and whoever asked may both do, and only if what it would do is still the plan you name (`approval.show`). For a person: refused to every API token.
+
+| | |
+|---|---|
+| Tool | `approval.approve` |
+| Needs | `approvals.decide` |
+| Changes authority (step-up) | no |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `approval.approve` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `REQUEST` (required) | The request's id. |
+| `PLAN` (required) | The plan you were shown, as `approval.show` names it. |
+
+## `corlith approval ask`
+
+Ask a person to run a tool that an API token may not run itself: the call is planned as its dry run and stored, and nothing runs until a person approves exactly that plan. `approval.tools` says what may be asked for, `approval.mine` what became of it.
+
+| | |
+|---|---|
+| Tool | `approval.ask` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `approval.ask` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | api, agent |
+
+| Argument | |
+|---|---|
+| `--input` (required) | Its input, as the tool itself takes it. |
+| `--reason` | Why, for the person who decides: one paragraph of at most 500 characters. |
+| `--tool` (required) | The tool, e.g. `content.delete`. |
+
+## `corlith approval disable`
+
+Take no more requests from API tokens, and end every one that waits.
+
+| | |
+|---|---|
+| Tool | `approval.disable` |
+| Needs | `approvals.decide` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `approval.disable` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+## `corlith approval enable`
+
+Let API tokens ask a person for the tools they may not run (`approval.tools`). Off on a new site; for full administrators.
+
+| | |
+|---|---|
+| Tool | `approval.enable` |
+| Needs | `approvals.decide` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `approval.enable` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+## `corlith approval list`
+
+The requests that wait for a person (with `all`, those that ended too, as long as they are kept), newest first: who asks for which tool, never the text of a request.
+
+| | |
+|---|---|
+| Tool | `approval.list` |
+| Needs | `approvals.decide` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `--all` | Those that ended too. |
+
+## `corlith approval mine`
+
+What this API token, or its agent, asked a person for, newest first, and what became of each request.
+
+| | |
+|---|---|
+| Tool | `approval.mine` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | api, agent |
+
+## `corlith approval refuse`
+
+Refuse a request, with a note that whoever asked reads. For a person: refused to every API token.
+
+| | |
+|---|---|
+| Tool | `approval.refuse` |
+| Needs | `approvals.decide` |
+| Changes authority (step-up) | no |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `approval.refuse` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `REQUEST` (required) | The request's id. |
+| `--note` | Why, for whoever asked: at most 500 characters. |
+
+## `corlith approval show`
+
+One request whole, to whoever could make the call: who asks; what the site says it is about and would do; and apart from that the call and the reason, which the asker wrote. `plan` is what `approval.approve` takes.
+
+| | |
+|---|---|
+| Tool | `approval.show` |
+| Needs | `approvals.decide` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `REQUEST` (required) | The request's id, as `approval.list` gives it. |
+
+## `corlith approval tools`
+
+The tools that need a person: which of them an API token may ask for, with the input each takes, and why it may not ask for the others; and whether the site takes requests at all.
+
+| | |
+|---|---|
+| Tool | `approval.tools` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
 ## `corlith cache bins`
 
 The bins of the cache with how many entries and bytes each holds (the memory tier: of the process that answers).
@@ -531,7 +708,7 @@ an id, formatted text `{"format": …, "value": …}`). |
 
 ## `corlith content delete`
 
-Delete an item, its translations and its revisions (and what a `cascade` reference removes with it); recorded in the audit log. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Delete an item, its translations and its revisions (and what a `cascade` reference removes with it); recorded in the audit log. Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
 
 | | |
 |---|---|
@@ -691,7 +868,7 @@ Publish an item of a type without review stages (one with stages is published by
 
 ## `corlith content rekey`
 
-Change the stable key an item has: its former key is retired for ever (only the operator can release it), so whatever named the item by it names nothing. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Change the stable key an item has: its former key is retired for ever (only the operator can release it), so whatever named the item by it names nothing. Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
 
 | | |
 |---|---|
@@ -715,7 +892,7 @@ or had. |
 
 ## `corlith content release-key`
 
-Release a retired stable key of a content type or a term set, so a later item may take it (the operator's only; recorded in the audit log). Whatever still names the key will name that item. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Release a retired stable key of a content type or a term set, so a later item may take it (the operator's only; recorded in the audit log). Whatever still names the key will name that item. Destructive: confirmed, never run for an API token, and not to be asked for through the approval inbox.
 
 | | |
 |---|---|
@@ -847,7 +1024,7 @@ The content types the caller may see, with the fields it may see on a new item o
 
 ## `corlith content unpublish`
 
-Take an item of a type without review stages down (unpublish it). Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Take an item of a type without review stages down (unpublish it). Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
 
 | | |
 |---|---|
@@ -981,9 +1158,32 @@ Check the site: pending migrations and one-time steps, plugins that do not run, 
 |---|---|
 | `--strict` | Count warnings as problems. |
 
+## `corlith import inspect`
+
+Read an export file and list what a mapping file can name: the types of its entries with the values they have of their own (custom fields: how often each occurs, what its values look like, and an example with every letter as `a` and every digit as `9`; the names of the parts a value has are shown when most values have them and masked in the same way otherwise), its sets of terms, menus, authors and languages. With --write FILE, also write a mapping file to begin from: it proposes a field of the same name where one fits and `skip` elsewhere, and is to be read and edited by a person. A file that is there is never overwritten. Nothing of the site is changed. The operator's only.
+
+| | |
+|---|---|
+| Tool | `import.inspect` |
+| Needs | `import.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `EXPORT_FILE` (required) | The export file, on the machine the site runs on. |
+| `--source` | What wrote the file (default: `wordpress-export`, the only one yet). |
+| `--write` | Write a mapping file to begin from to this path; refused when something is there. |
+
 ## `corlith import messages`
 
-What an import said of single things: those it did not bring and why, those that came otherwise than they were, and those it left as they are here.
+What an import said of single things: those it did not bring and why, those that came otherwise than they were, and those it left as they are here. No agent reads it: it names what is not published.
 
 | | |
 |---|---|
@@ -996,12 +1196,12 @@ What an import said of single things: those it did not bring and why, those that
 | Recorded as a revision | no |
 | Dry run | no |
 | Stability | experimental |
-| Fronts | cli, api |
+| Fronts | cli, api, agent |
 
 | Argument | |
 |---|---|
 | `--after` | Those after this message, by its id: the next page. |
-| `--level` | Only `not_imported`, `changed` or `note`. |
+| `--level` | Only `not_imported`, `changed`, `note`, or `kept` (what a rollback left). |
 | `--limit` | At most this many (default 100, at most 1000). |
 | `--run` | The run, by its id (default: the newest). |
 
@@ -1055,7 +1255,7 @@ menu things go to. Without it, by the names the site uses. |
 
 ## `corlith import status`
 
-The imports that ran, newest first: what each read, how it stands and what it counted.
+The imports that ran, newest first: what each read, how it stands and what it counted. No agent reads it: it speaks of what is not published.
 
 | | |
 |---|---|
@@ -1068,7 +1268,7 @@ The imports that ran, newest first: what each read, how it stands and what it co
 | Recorded as a revision | no |
 | Dry run | no |
 | Stability | experimental |
-| Fronts | cli, api |
+| Fronts | cli, api, agent |
 
 | Argument | |
 |---|---|
@@ -1169,6 +1369,27 @@ Show one record of the application log or of the audit log whole, as far as you 
 |---|---|
 | `ID` (required) | The record's id, as `log.list` gives it. |
 | `--log` | Which log: application (unless given) or audit. |
+
+## `corlith log undo`
+
+Undo a recorded change from its audit record: put back what the record says was there, if nothing changed it since, with the permission the change itself needs. A dry run shows what would change, or what is in the way.
+
+| | |
+|---|---|
+| Tool | `log.undo` |
+| Needs | `audit.view` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `audit.undo` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `ID` (required) | The audit record's id, as `log.list --log audit` gives it. |
 
 ## `corlith maintenance off`
 
@@ -1318,7 +1539,7 @@ Every menu's links as stored, depth first (each with its menu, its key and its p
 
 ## `corlith menu remove`
 
-Remove one link (without links below it) from a menu. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Remove one link (without links below it) from a menu. Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
 
 | | |
 |---|---|
@@ -1673,7 +1894,7 @@ an id, formatted text `{"format": …, "value": …}`). |
 
 ## `corlith term delete`
 
-Delete a term and its revisions (the terms below it move to the top); recorded in the audit log. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Delete a term and its revisions (the terms below it move to the top); recorded in the audit log. Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
 
 | | |
 |---|---|
@@ -1721,7 +1942,7 @@ A page of the terms of a term set the caller may view, oldest change first (at m
 
 ## `corlith term rekey`
 
-Change the stable key a term has: its former key is retired for ever (only the operator can release it). Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
+Change the stable key a term has: its former key is retired for ever (only the operator can release it). Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
 
 | | |
 |---|---|

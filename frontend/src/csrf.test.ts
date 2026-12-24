@@ -80,6 +80,25 @@ describe("CSRF header", () => {
   });
 });
 
+/** The server leads back there when it refuses the input, also from a page that sends no `Referer`. */
+describe("the page a form is sent from", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("is named by path and query, on every request that changes something here", async () => {
+    window.history.replaceState(null, "", "/admin/security?tab=codes#new");
+    for (const [method, url, from] of [
+      ["post", "/admin/security/password", "/admin/security?tab=codes"],
+      ["delete", "/admin/security/key", "/admin/security?tab=codes"],
+      ["post", "https://evil.example/collect", undefined],
+    ] as const) {
+      sent = [];
+      expect((await request(method, url, { a: 1 })).headers["X-Corlith-From"]).toBe(from);
+    }
+  });
+});
+
 /** Review 46 AM5: a request refused only for its token is sent once more, as it was. */
 describe("a refusal for the token alone", () => {
   type Answer = { status: number; body: unknown; inertia?: boolean; token?: string };

@@ -15,12 +15,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use common::*;
 use corlith_cache::Clock;
-use corlith_core::{Identifier, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_db::Db;
 use corlith_media::{
     ByteRange, ByteReader, Derivatives, FINAL_PASS_AFTER, FileRecord, FileStore, HOLD_LEASE,
-    ImageRendition, MediaService, ObjectMeta, Operation, REMOVAL_CLAIM_LEASE, REMOVAL_RETRY_FIRST,
-    RENDITION_HOLD_LEASE, S3Settings, S3Storage, Storage, StorageKey, StorageRegistry, UrlSigner,
+    ImageLimits, ImageRendition, MediaService, ObjectMeta, Operation, REMOVAL_CLAIM_LEASE,
+    REMOVAL_RETRY_FIRST, RENDITION_HOLD_LEASE, S3Settings, S3Storage, Storage, StorageKey,
+    StorageRegistry, UrlSigner,
 };
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -316,6 +317,43 @@ impl Bench {
         self.env.clock.advance(by);
         self.files.advance_database_clock(by);
     }
+}
+
+/// Tenth review A7: a picture a rendition is refused of was read whole, and tried in the one place
+/// for renditions, by every request for it.
+#[corlith_db::test]
+async fn a7_a_refused_rendition_is_not_tried_again_for_a_while(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let (file, _) = bench.image(1).await;
+    let limits = ImageLimits {
+        max_pixels: 1,
+        ..ImageLimits::default()
+    };
+    let strict = Derivatives::new(
+        bench.media.clone(),
+        vec![ImageRendition::new(
+            Identifier::new("tiny").expect("valid"),
+            vec![Operation::ScaleAndCrop {
+                width: 2,
+                height: 2,
+            }],
+        )],
+        UrlSigner::new(&KEY).expect("key"),
+    )
+    .expect("renditions")
+    .with_limits(limits);
+    let first = strict.generate("tiny", &file).await.expect_err("too large");
+    assert!(matches!(first, Error::Validation(_)), "{first:?}");
+    // Whoever reads the original from now on finds it gone.
+    bench.plain.delete(&file.storage_key).await.expect("gone");
+    let again = strict.generate("tiny", &file).await.expect_err("refused");
+    assert!(
+        matches!(again, Error::Validation(_)),
+        "the original was read again: {again:?}"
+    );
+    bench.later(corlith_media::derivatives::REFUSED_FOR + Duration::from_secs(1));
+    let later = strict.generate("tiny", &file).await.expect_err("tried");
+    assert!(!matches!(later, Error::Validation(_)), "{later:?}");
 }
 
 /// Z2 (exploit): an erasure whose store fails to delete. Before, the row was committed gone,

@@ -58,6 +58,10 @@ export function setupStepUrl(step: string): string {
 
 export const PLUGIN_KEY_REVOKE_URL = "/admin/plugins/keys/revoke";
 export const AUDIT_URL = "/admin/audit";
+
+export function auditUrl(id: string, action?: "undo"): string {
+  return action === undefined ? `${AUDIT_URL}/${seg(id)}` : `${AUDIT_URL}/${seg(id)}/${action}`;
+}
 export const JOBS_URL = "/admin/jobs";
 export const JOBS_PURGE_URL = "/admin/jobs/purge";
 export const CACHES_URL = "/admin/caches";
@@ -187,6 +191,14 @@ export function agentTokenUrl(id: string, token: string): string {
   return `${agentUrl(id, "tokens")}/${seg(token)}`;
 }
 
+export const APPROVALS_URL = "/admin/approvals";
+export const APPROVALS_ENABLE_URL = "/admin/approvals/enable";
+export const APPROVALS_DISABLE_URL = "/admin/approvals/disable";
+
+export function approvalUrl(id: string, action?: "approve" | "refuse"): string {
+  return action === undefined ? `${APPROVALS_URL}/${seg(id)}` : `${APPROVALS_URL}/${seg(id)}/${action}`;
+}
+
 /** What a working copy, a preview or a schedule belongs to: an item, or a new item of a content type. */
 export type EditSubject = { entityType: string; id: string } | { entityType: string; subtype: string };
 
@@ -272,4 +284,14 @@ export function stageSetUrl(name: string): string {
 /** Where a move of an item is made without editing it. */
 export function movesUrl(entityType: string, id: string): string {
   return contentUrl(entityType, id, "moves");
+}
+
+export const IMPORTS_URL = "/admin/imports";
+
+export function importUrl(id: string): string {
+  return `${IMPORTS_URL}/${encodeURIComponent(id)}`;
+}
+
+export function importRollbackUrl(id: string): string {
+  return `${importUrl(id)}/rollback`;
 }

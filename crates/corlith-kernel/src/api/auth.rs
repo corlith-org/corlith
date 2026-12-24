@@ -100,6 +100,55 @@ fn bearer(request: &Request) -> Result<Option<String>, ApiError> {
     Ok(Some(credentials.trim().to_owned()))
 }
 
+/// Whom the stored token `found` stands for, as things are in `db` — **the one place that decides
+/// it**, for a request of the web API as for a call it asked for earlier and a person approves
+/// now ([`crate::governance::approvals`]): its owner, under the credentials the token was made
+/// with, narrowed to its scope; and the agent it was made for, which must be the owner's still and
+/// have a scope. `None`: it stands for nobody. Whether the agent is paused is
+/// [`agents::stopped`]'s to say.
+pub(crate) async fn token_caller(
+    ctx: &crate::context::AppContext,
+    db: &corlith_db::Db,
+    access: &corlith_auth::AccessService,
+    found: api_tokens::Authenticated,
+    ip: Option<String>,
+) -> corlith_core::Result<Option<Caller>> {
+    let owner = access
+        .principal_for_session(Some(found.owner), found.credential_epoch)
+        .await?;
+    let agent = match found.agent {
+        None => None,
+        Some(id) => match agents::standing(db, id, found.owner).await? {
+            Some(agent) if found.scopes.is_some() => Some(agent),
+            _ => return Ok(None),
+        },
+    };
+    let declared: Vec<String> = ctx
+        .permissions
+        .all()
+        .into_iter()
+        .map(|permission| permission.id)
+        .collect();
+    let Some(principal) = effective_principal(&owner, found.scopes.as_deref(), &declared) else {
+        return Ok(None);
+    };
+    Ok(Some(Caller {
+        principal,
+        credential: Credential::Token {
+            id: found.id,
+            prefix: found.prefix,
+            name: found.name,
+            scopes: found.scopes,
+            expires_at: found.expires_at,
+        },
+        origin: match &agent {
+            Some(agent) => Origin::of_agent(ip, found.id, agent.id),
+            None => Origin::of_token(ip, found.id),
+        },
+        agent,
+    }))
+}
+
 /// Resolve the caller of `request` (see the module documentation).
 pub(crate) async fn authenticate(
     state: &ApiState,
@@ -116,48 +165,15 @@ pub(crate) async fn authenticate(
             .await
             .map_err(framework_error)?
             .ok_or_else(unauthenticated)?;
-        let owner = ctx
-            .access
-            .principal_for_session(Some(found.owner), found.credential_epoch)
+        let id = found.id;
+        let caller = token_caller(ctx, &ctx.db, &ctx.access, found, ip)
             .await
-            .map_err(framework_error)?;
-        let agent = match found.agent {
-            None => None,
-            Some(id) => Some(
-                agents::standing(&ctx.db, id, found.owner)
-                    .await
-                    .map_err(framework_error)?
-                    .filter(|_| found.scopes.is_some())
-                    .ok_or_else(unauthenticated)?,
-            ),
-        };
-        let declared: Vec<String> = ctx
-            .permissions
-            .all()
-            .into_iter()
-            .map(|permission| permission.id)
-            .collect();
-        let principal = effective_principal(&owner, found.scopes.as_deref(), &declared)
+            .map_err(framework_error)?
             .ok_or_else(unauthenticated)?;
         // Plugin decisions cached before a change committed elsewhere are not used.
         ctx.plugins.sync_decisions().await;
-        corlith_core::hooks::set_acting_class(crate::access::principal_class(&principal));
-        touch(state, found.id, now).await;
-        let caller = Caller {
-            principal,
-            credential: Credential::Token {
-                id: found.id,
-                prefix: found.prefix,
-                name: found.name,
-                scopes: found.scopes,
-                expires_at: found.expires_at,
-            },
-            origin: match &agent {
-                Some(agent) => Origin::of_agent(ip, found.id, agent.id),
-                None => Origin::of_token(ip, found.id),
-            },
-            agent,
-        };
+        corlith_core::hooks::set_acting_class(crate::access::principal_class(&caller.principal));
+        touch(state, id, now).await;
         return Ok((request, caller));
     }
     let (parts, body) = request.into_parts();

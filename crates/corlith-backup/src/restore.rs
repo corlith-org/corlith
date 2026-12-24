@@ -46,6 +46,19 @@ pub struct Options {
     pub sanitised: bool,
     /// Also an archive that says it becomes very many times as large as it is.
     pub any_size: bool,
+    /// What the operator does after a failure that needs another try, where it is not this
+    /// restore again: an archive that came over a connection is gone by then. Words that go on
+    /// after a colon.
+    pub again: Option<String>,
+}
+
+impl Options {
+    /// What the operator does after a failure that needs another try ([`Self::again`]).
+    pub fn once_more(&self) -> &str {
+        self.again
+            .as_deref()
+            .unwrap_or("run the restore again with --replace")
+    }
 }
 
 /// What a restore did.
@@ -230,15 +243,26 @@ pub async fn restore(
     let rows = match written {
         Ok(rows) => rows,
         // The rows may be there, and need the files; and the ledger among them, which only the
-        // key holds back (seventy-first review BL1). Too much of either harms nobody.
+        // key holds back (seventy-first review BL1). Too much of either harms nobody. The plugins
+        // are not put in place, since the rows may as well not be there: so the server stays off,
+        // and this is the one moment to say all of it (seventy-fourth review BO1).
         Err((error, State::Unknown)) => {
-            return Err(explained(
-                error,
+            let key = if let Ledger::KeyMade(file) = &ledger {
+                format!(
+                    " A ledger key was made for this server and stays: {}.",
+                    file.display()
+                )
+            } else {
+                String::new()
+            };
+            let state = format!(
                 "Whether the database was written is not known: the answer to the last step is \
-                 missing. The backup's files are in the storage. Run the restore again with \
-                 --replace.",
-                &[],
-            ));
+                 missing. The backup's files are in the storage, its plugins are NOT in \
+                 place.{key} Do not start the server, and stop it if it runs, until this has \
+                 ended well: {}.",
+                options.once_more()
+            );
+            return Err(explained(error, &state, &[]));
         }
         Err((error, state)) => {
             let mut left = work.take_back().await;
@@ -248,12 +272,15 @@ pub async fn restore(
                 left.push(file.display().to_string());
             }
             let state = if state == State::Emptied {
-                "The database's tables were made anew and may be empty now (MySQL and MariaDB \
-                 cannot take that back): run the restore again."
+                format!(
+                    "The database's tables were made anew and may be empty now (MySQL and MariaDB \
+                     cannot take that back): {}.",
+                    options.once_more()
+                )
             } else {
-                "The database is as it was, but everybody is signed out."
+                "The database is as it was, but everybody is signed out.".to_owned()
             };
-            return Err(explained(error, state, &left));
+            return Err(explained(error, &state, &left));
         }
     };
 
@@ -642,6 +669,7 @@ struct Change {
     storage: Option<(usize, String)>,
     revoked_at: Option<usize>,
     job: Option<tables::JobColumns>,
+    request: Option<tables::RequestColumns>,
     now: Timestamp,
 }
 
@@ -656,6 +684,7 @@ impl Change {
             storage,
             revoked_at: tables::token_revoked_at(shape).filter(|_| !options.keep_api_tokens),
             job: tables::JobColumns::of(shape).filter(|_| !options.keep_jobs),
+            request: tables::RequestColumns::of(shape),
             now: Timestamp::now(),
         }
     }
@@ -671,6 +700,9 @@ impl Change {
         }
         if let Some(job) = &self.job {
             job.cancel(row, self.now);
+        }
+        if let Some(request) = &self.request {
+            request.end(row, self.now);
         }
     }
 }

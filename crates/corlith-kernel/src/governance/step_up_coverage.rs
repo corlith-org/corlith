@@ -158,10 +158,41 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         Exempt(COUNTS),
     ),
     ("kernel/governance/agents.rs", "Purse::tell", Exempt(AUDIT)),
+    // The approval inbox. An approval lends nothing: the approver makes the call themselves, and
+    // the asked tool's own function asks for the step-up wherever it takes one.
+    ("kernel/governance/approvals.rs", "enable", Held),
+    ("kernel/governance/approvals.rs", "disable", Exempt(REDUCES)),
+    (
+        "kernel/governance/approvals.rs",
+        "ask",
+        Exempt("stores what waits for a person; nothing runs"),
+    ),
+    (
+        "kernel/governance/approvals.rs",
+        "approve",
+        Exempt(
+            "runs the approver's own call through the executor, whose functions are held \
+             themselves; no tool that changes authority can be asked for",
+        ),
+    ),
+    ("kernel/governance/approvals.rs", "refuse", Exempt(REDUCES)),
+    ("kernel/governance/approvals.rs", "outcome", Exempt(AUDIT)),
+    ("kernel/governance/approvals.rs", "own", Exempt(READ)),
+    ("kernel/governance/approvals.rs", "list", Exempt(READ)),
+    ("kernel/governance/approvals.rs", "undecided", Exempt(READ)),
+    ("kernel/governance/approvals.rs", "person", Exempt(CHECK)),
+    ("kernel/governance/approvals.rs", "Asker::of", Exempt(CHECK)),
+    // Undo.
+    ("kernel/governance/undo.rs", "carry_out", Held),
     // The gate.
     (
         "kernel/governance/audit.rs",
         "GovernanceLock::record",
+        Exempt(AUDIT),
+    ),
+    (
+        "kernel/governance/audit.rs",
+        "GovernanceLock::write_record",
         Exempt(AUDIT),
     ),
     (
@@ -352,18 +383,20 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         Exempt("refuses everyone but the operator, of whom no step-up is asked"),
     ),
     ("kernel/governance/mod.rs", "set_user_status", Held),
+    ("kernel/governance/mod.rs", "change_user_status", Held),
     ("kernel/governance/mod.rs", "set_password", Held),
     ("kernel/governance/mod.rs", "delete_user", Held),
     ("kernel/governance/mod.rs", "save_grants", Held),
     ("kernel/governance/mod.rs", "grant", Held),
     ("kernel/governance/mod.rs", "change_grants", Held),
+    ("kernel/governance/mod.rs", "change_grants_held", Held),
     (
         "kernel/governance/mod.rs",
         "apply_grants",
         After(&[
             "kernel/governance/mod.rs::save_grants",
             "kernel/governance/mod.rs::grant",
-            "kernel/governance/mod.rs::change_grants",
+            "kernel/governance/mod.rs::change_grants_held",
             "kernel/governance/mod.rs::create_role_with_grants",
         ]),
     ),
@@ -723,12 +756,19 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/revisions.rs", "record_export", Exempt(AUDIT)),
     // The phases of an import and of its rollback (`import.administer`, the operator only by
     // the handles that call them): records, and the run's own rows; no authority is changed.
-    ("kernel/imports.rs", "audited", Exempt(AUDIT)),
-    // The record itself, under the gate's lock its callers hold and have asked for the permission.
+    // The record itself, under the gate's lock its callers hold. A beginning asked for the
+    // permission under it; an end asks for none, since it records what a lease that was given
+    // under it did, also for an account that lost the right meanwhile.
     ("kernel/imports.rs", "audited_under", Exempt(AUDIT)),
     ("kernel/imports.rs", "begin", Exempt(AUDIT)),
     ("kernel/imports.rs", "begin_rollback", Exempt(AUDIT)),
     ("kernel/imports.rs", "end", Exempt(AUDIT)),
+    // The administration's page of imports; its rollback is `tools::roll_back_import`, which takes
+    // the principal and asks for the step-up itself.
+    ("kernel/imports.rs", "by_a_person", Exempt(CHECK)),
+    ("kernel/imports/page.rs", "runs", Exempt(READ)),
+    ("kernel/imports/page.rs", "run", Exempt(READ)),
+    ("kernel/imports/page.rs", "messages", Exempt(READ)),
     ("kernel/revisions.rs", "record_content_files", Exempt(AUDIT)),
     // The operator's carry of a stuck content record (forty-fifth review AL10): the operator
     // only, recorded; it changes no authority.
@@ -759,6 +799,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         ),
     ),
     // Forty-first review AH5: the invoker of one call, as the witness its proof admitted.
+    (
+        "kernel/tools/mod.rs",
+        "Invoker::asking",
+        Exempt("a token's invoker narrowed to its permissions, only planned as; changes nothing"),
+    ),
     (
         "kernel/tools/mod.rs",
         "Invoker::acting_as",

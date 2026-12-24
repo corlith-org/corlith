@@ -291,11 +291,23 @@ const MIXED_RUN: usize = 16;
 /// The symbols of recovery and enrolment codes (`corlith_auth`'s recovery alphabet).
 const CODE_SYMBOLS: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-/// Whether `c` is a control character or an invisible formatting character (bidirectional
-/// overrides, zero-width characters, the byte order mark) that could disguise text.
-fn invisible(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}')
+/// Whether `c` is a control character or one a reader does not see, which could disguise text or
+/// carry some past them ([`corlith_i18n::catalogue::unseen_char`], the one list: every format
+/// character, everything Unicode calls default-ignorable, blanks; seventy-fifth review BP9).
+pub(crate) fn invisible(c: char) -> bool {
+    c.is_control() || corlith_i18n::catalogue::unseen_char(c)
+}
+
+/// `text` as one paragraph with nothing in it that is not seen: every control character a space,
+/// every [`invisible`] one gone, runs of space one space.
+pub(crate) fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !invisible(*c))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn is_uuid(text: &str) -> bool {
@@ -1236,6 +1248,33 @@ pub fn permissions() -> Vec<Permission> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BP9: by Unicode's own data, not by a list: every control and format character and every
+    /// default-ignorable code point is taken out of a text, and what is written stays.
+    #[test]
+    fn nothing_unseen_is_left_in_a_plain_text() {
+        use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
+        let categories = icu_properties::CodePointMapData::<GeneralCategory>::new();
+        let ignorable = icu_properties::CodePointSetData::new::<DefaultIgnorableCodePoint>();
+        let mut unseen = 0;
+        for c in '\0'..=char::MAX {
+            let hidden = matches!(
+                categories.get(c),
+                GeneralCategory::Control | GeneralCategory::Format
+            ) || ignorable.contains(c);
+            if hidden {
+                unseen += 1;
+                // A control character may be a line's end: it parts words.
+                let left = if c.is_control() { "a b" } else { "ab" };
+                assert_eq!(plain(&format!("a{c}b")), left, "U+{:04X}", u32::from(c));
+            }
+        }
+        assert!(unseen > 4_000, "{unseen}");
+        assert_eq!(
+            plain(" Ein  \n Übergang\u{0301}, 日本 – ok? "),
+            "Ein Übergang\u{0301}, 日本 – ok?"
+        );
+    }
 
     #[test]
     fn secrets_never_survive_redaction() {

@@ -6,6 +6,7 @@
 //! site never linked to a rendition, or an old rendering. Private files' derivative URLs must
 //! expire. Generation runs on the blocking pool within the media service's image
 //! concurrency limit, once per derivative at a time (single flight; other requests wait),
+//! a picture none can be made of is refused for a while without another try ([`REFUSED_FOR`]),
 //! and the result is stored beside the original and recorded so it is reused and deleted
 //! with its file.
 
@@ -14,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use corlith_core::{Error, Identifier, Result};
+use corlith_core::{Error, Identifier, Result, ValidationErrors};
 use uuid::Uuid;
 
 use crate::files::{DerivativeRecord, FileRecord, Hold, Take, Visibility, Written};
@@ -34,12 +35,23 @@ const BUSY_POLL: Duration = Duration::from_millis(100);
 /// The longest pause between two looks while it waits.
 const BUSY_POLL_MOST: Duration = Duration::from_secs(2);
 
+/// How long a picture that no rendition could be made of is refused without another try: every
+/// one reads the whole original, and pages ask with each visit (tenth review A7). Not for ever,
+/// since a machine that was too busy to finish in time is not always.
+pub const REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
+/// The refusals remembered at most.
+const MOST_REFUSED: usize = 1024;
+
 /// The answer while another request or instance is still generating a derivative.
 fn still_generating() -> Error {
     Error::storage("the image derivative is still being generated")
 }
 
-type Flights = Mutex<HashMap<(Uuid, String), Arc<tokio::sync::Mutex<()>>>>;
+/// A file, and the rendition of it by name and digest.
+type Flight = (Uuid, String);
+type Flights = Mutex<HashMap<Flight, Arc<tokio::sync::Mutex<()>>>>;
+/// Until when each is refused, and why.
+type Refused = Mutex<HashMap<Flight, (DateTime<Utc>, ValidationErrors)>>;
 
 /// Derivative generation and URLs. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -48,6 +60,7 @@ pub struct Derivatives {
     renditions: Arc<HashMap<String, (ImageRendition, String)>>,
     signer: UrlSigner,
     flights: Arc<Flights>,
+    refused: Arc<Refused>,
     wait: Duration,
     limits: ImageLimits,
 }
@@ -75,6 +88,7 @@ impl Derivatives {
             renditions: Arc::new(by_name),
             signer,
             flights: Arc::new(Mutex::new(HashMap::new())),
+            refused: Arc::new(Mutex::new(HashMap::new())),
             wait: Duration::from_secs(30),
             limits: ImageLimits::default(),
         })
@@ -183,6 +197,7 @@ impl Derivatives {
             return Ok(existing);
         }
         let flight = (file.id, format!("{}/{digest}", definition.name));
+        self.not_refused(&flight)?;
         let lock = {
             let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
             Arc::clone(flights.entry(flight.clone()).or_default())
@@ -194,7 +209,13 @@ impl Derivatives {
             if let Some(existing) = self.existing(file, definition, digest).await? {
                 return Ok(existing);
             }
-            self.render(file, source, definition, digest).await
+            self.not_refused(&flight)?;
+            let made = self.render(file, source, definition, digest).await;
+            // The picture's own fault. What the store or a full queue refuses is tried again.
+            if let Err(Error::Validation(why)) = &made {
+                self.refuse(flight.clone(), why.clone());
+            }
+            made
         }
         .await;
         {
@@ -204,6 +225,28 @@ impl Derivatives {
             }
         }
         outcome
+    }
+
+    /// The refusal of a moment ago, if there was one.
+    fn not_refused(&self, flight: &Flight) -> Result<()> {
+        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        match refused.get(flight) {
+            Some((until, why)) if *until > self.media.files().clock().now() => {
+                Err(Error::Validation(why.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn refuse(&self, flight: Flight, why: ValidationErrors) {
+        let now = self.media.files().clock().now();
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        if refused.len() >= MOST_REFUSED {
+            refused.retain(|_, (until, _)| *until > now);
+        }
+        if refused.len() < MOST_REFUSED {
+            refused.insert(flight, (now + REFUSED_FOR, why));
+        }
     }
 
     async fn existing(

@@ -1,6 +1,7 @@
 import { screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { BUILT_IN_THEME } from "../lib/theme";
 import { listingDescription } from "../test/fixtures";
@@ -297,6 +298,25 @@ describe("PieceView", () => {
     expect(container).toBeEmptyDOMElement();
     expect(menuLinks(undefined, "main")).toEqual([]);
     expect(menuLinks({ main: [] }, "constructor")).toEqual([]);
+  });
+});
+
+/** Seventeenth review H5: without a boundary React takes the whole document away. */
+describe("a page that cannot be drawn", () => {
+  const Broken = (): never => {
+    throw new RangeError("Invalid option");
+  };
+
+  it.each([
+    ["the site", ({ children }: { children: ReactNode }) => <SiteShell kind="error">{children}</SiteShell>],
+    ["the administration", AdminLayout],
+  ])("leaves the frame of %s", (_, Frame) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    renderWithPage(<Frame><Broken /></Frame>);
+    expect(screen.getByRole("alert")).toHaveTextContent("could not be shown");
+    expect(screen.getByRole("main")).toBeInTheDocument();
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
   });
 });
 

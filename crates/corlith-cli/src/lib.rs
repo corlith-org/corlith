@@ -118,6 +118,9 @@ pub enum Command {
     /// Agents: make, list, show, pause, resume and delete them, their tokens and budgets.
     #[command(subcommand)]
     Agent(tool::AgentTools),
+    /// What API tokens ask a person for: list, show, approve, refuse, turn on and off.
+    #[command(subcommand)]
+    Approval(tool::ApprovalTools),
     /// Maintenance mode: on, off, status.
     #[command(subcommand)]
     Maintenance(tool::MaintenanceTools),
@@ -159,7 +162,7 @@ pub enum Command {
     /// entry, for a repair (never a secret).
     #[command(subcommand)]
     State(tool::StateTools),
-    /// The application log and the audit log: list, show, follow.
+    /// The application log and the audit log: list, show, follow, undo a recorded change.
     #[command(subcommand)]
     Log(LogCommand),
     /// The media library's made renditions of images.
@@ -199,6 +202,7 @@ impl Command {
             | Self::Config(tool::ConfigTools(command))
             | Self::Cache(tool::CacheTools(command))
             | Self::Agent(tool::AgentTools(command))
+            | Self::Approval(tool::ApprovalTools(command))
             | Self::Maintenance(tool::MaintenanceTools(command))
             | Self::Content(tool::ContentTools(command))
             | Self::Import(tool::ImportTools(command))
@@ -313,7 +317,7 @@ pub enum JobsCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum LogCommand {
-    /// `log list`, `log show` (tools).
+    /// `log list`, `log show`, `log undo` (tools).
     #[command(flatten)]
     Tool(tool::LogTools),
     /// Print the last records of a log and then each new one as it comes, until Ctrl-C.
@@ -1139,6 +1143,7 @@ pub async fn run(
         | Command::Config(tool::ConfigTools(command))
         | Command::Cache(tool::CacheTools(command))
         | Command::Agent(tool::AgentTools(command))
+        | Command::Approval(tool::ApprovalTools(command))
         | Command::Maintenance(tool::MaintenanceTools(command))
         | Command::Content(tool::ContentTools(command))
         | Command::Import(tool::ImportTools(command))
@@ -1438,17 +1443,18 @@ mod tests {
         // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(4: create, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(6: work, list, run-due,
         // retry, cancel, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
-        // theme(4: check, list, use, settings), search(2: rebuild, status), state(4: list, get, set, delete), log(3: list, show, follow),
+        // theme(4: check, list, use, settings), search(2: rebuild, status), state(4: list, get, set, delete), log(4: list, show, follow, undo),
         // media(renditions: flush, build), translations(3: status, export, import),
         // content(17: types, describe, sample, list,
         // show, create, update, publish, unpublish, delete, revisions, revert, rekey,
-        // release-key, export, import, prune), import(4: run, status, messages, rollback), term(5: list, create, update, delete, rekey),
+        // release-key, export, import, prune), import(5: inspect, run, status, messages, rollback), term(5: list, create, update, delete, rekey),
         // menu(4: list, add, update,
         // remove), agent(12: create, list, show, set-budgets, pause, resume, delete, pause-all,
-        // resume-all, create-token, revoke-token, policy) and their groups.
+        // resume-all, create-token, revoke-token, policy), approval(7: tools, list, show,
+        // approve, refuse, enable, disable) and their groups.
         assert_eq!(
             seen,
-            1 + 8
+            1 + 8 + (1 + 7) + 1
                 // targets, sync; transfer (hidden): about, send, receive; scaffold: theme,
                 // content-type, plugin
                 + 2 + (1 + 3) + (1 + 3)
@@ -1473,7 +1479,7 @@ mod tests {
                 + (1 + 3)
                 + (1 + 4)
                 + (1 + (1 + 3))
-                + (1 + 4)
+                + (1 + 5)
                 + (1 + 2)
                 + (1 + 17)
                 + (1 + 12)

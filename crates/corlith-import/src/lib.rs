@@ -6,6 +6,8 @@
 //!   one item at a time and stops at the first [`Limits`] it meets.
 //! * A [`Survey`] is what a first pass over the file finds: everything but the bodies.
 //! * A [`Mapping`] says where things go here; the operator writes it.
+//! * An [`Inspection`] is what a person needs to write one: the values entries have of their own
+//!   ([`OwnValue`]), how often each occurs and of which shape. [`Plain`] reads one of them.
 //! * [`Body`] turns an entry's markup into the parts of a composition, or into markup for a
 //!   formatted text field, and says what it could not keep.
 //!
@@ -18,19 +20,26 @@
 //! markup a [`Body`] writes is still to be sanitised by whoever stores it.
 
 mod body;
+mod inspect;
 mod mapping;
 mod model;
 mod source;
 mod survey;
+mod values;
 mod wordpress_export;
 mod xml;
 
 pub use body::{Body, BodyError, Converted, FoundFile, ImageRef, Loss, Shape, Site};
-pub use mapping::{MAX_BYTES as MAX_MAPPING_BYTES, Mapping, MappingError, TypeMapping};
+pub use inspect::{Inspection, OwnName, Shown};
+pub use mapping::{
+    Addresses, CustomLine, CustomMapping, MAX_BYTES as MAX_MAPPING_BYTES, Mapping, MappingError,
+    SKIP, TypeMapping,
+};
 pub use model::{
     Author, Entry, EntryState, File, Item, Kind, LinkTo, Menu, MenuLink, Passed, SiteInfo, Term,
     TermRef, foreign_key, plain_line,
 };
 pub use source::{Limits, ReadError, SOURCES, Source, source_named};
 pub use survey::{EntryFacts, Survey, read_file};
+pub use values::{OwnValue, Plain, Unreadable, date, looks_serialised};
 pub use wordpress_export::WordPressExport;

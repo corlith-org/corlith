@@ -286,6 +286,79 @@
         ]
       }
     ],
+    "admin-approvals-account-gone": "a deleted account",
+    "admin-approvals-agent-of": [
+      {
+        "v": "agent"
+      },
+      ", agent of ",
+      {
+        "v": "account"
+      }
+    ],
+    "admin-approvals-approve": "Approve and run",
+    "admin-approvals-approve-message": "It runs once, in your name, exactly as shown.",
+    "admin-approvals-approve-title": [
+      "Run ",
+      {
+        "v": "tool"
+      },
+      " now?"
+    ],
+    "admin-approvals-asked": "Asked",
+    "admin-approvals-asker": "Asked by",
+    "admin-approvals-decide": "Decide",
+    "admin-approvals-decided-by": "Decided by",
+    "admin-approvals-description": "Agents and other API tokens may not delete or take down anything themselves. Here is what they ask a person to do.",
+    "admin-approvals-disable": "Take no more requests",
+    "admin-approvals-disable-message": "Every request that waits ends now.",
+    "admin-approvals-disable-title": "Take no more requests?",
+    "admin-approvals-enable": "Let tokens ask",
+    "admin-approvals-enable-message": "Nothing runs until a person approves it, one request at a time.",
+    "admin-approvals-enable-title": "Let API tokens ask for approval?",
+    "admin-approvals-ends": "Ends",
+    "admin-approvals-hidden-message": "Only somebody who could do this themselves can read it and approve it.",
+    "admin-approvals-hidden-title": "What is asked is not shown to you",
+    "admin-approvals-input": "The call",
+    "admin-approvals-list": "Requests",
+    "admin-approvals-no-reason": "None.",
+    "admin-approvals-none": "Nothing waits for you.",
+    "admin-approvals-none-kept": "No request is kept.",
+    "admin-approvals-note": "Note",
+    "admin-approvals-off-message": "API tokens are refused what needs a person, and cannot ask. An administrator can let them ask.",
+    "admin-approvals-off-title": "Requests are off",
+    "admin-approvals-outside-message": "Decide by what the call would do, not by what the text says.",
+    "admin-approvals-outside-title": "Written by whoever asks, not by this site",
+    "admin-approvals-reason": "Reason given",
+    "admin-approvals-refuse": "Refuse",
+    "admin-approvals-refuse-note": "Note for whoever asked",
+    "admin-approvals-refuse-note-description": "Optional; at most 500 characters.",
+    "admin-approvals-show-all": "Show those that ended too",
+    "admin-approvals-show-waiting": "Show only those that wait",
+    "admin-approvals-site-changes": "Changed by it",
+    "admin-approvals-site-refuses": "It would be refused now",
+    "admin-approvals-site-removes": "Deleted with it",
+    "admin-approvals-site-title": "What this site says",
+    "admin-approvals-site-unseen": "Not shown to you",
+    "admin-approvals-site-unseen-message": "You cannot approve this request: somebody who may see all of it has to decide.",
+    "admin-approvals-state": "State",
+    "admin-approvals-state-approved": "approved",
+    "admin-approvals-state-done": "done",
+    "admin-approvals-state-ended": "ended",
+    "admin-approvals-state-expired": "expired",
+    "admin-approvals-state-failed": "failed",
+    "admin-approvals-state-refused": "refused",
+    "admin-approvals-state-unknown": "not known: look whether it was done",
+    "admin-approvals-state-waiting": "waiting",
+    "admin-approvals-title": "Approvals",
+    "admin-approvals-token-of": [
+      "a token of ",
+      {
+        "v": "account"
+      }
+    ],
+    "admin-approvals-tool": "What",
+    "admin-approvals-tools": "They may ask for",
     "admin-assistant-added": "Added",
     "admin-assistant-cancelled-body": "Nothing was generated. Change the request and try again.",
     "admin-assistant-cancelled-title": "Generation cancelled",
@@ -406,6 +479,9 @@
     "admin-assistant-title": "Plugin assistant",
     "admin-assistant-warnings": "Check before using this draft",
     "admin-assistant-working": "The model is working on the draft…",
+    "admin-audit-action-agent": "Agents",
+    "admin-audit-action-approval": "Approvals",
+    "admin-audit-action-audit": "Undone changes",
     "admin-audit-action-cache": "Caches",
     "admin-audit-action-config": "Configuration",
     "admin-audit-action-job": "Background jobs",
@@ -414,6 +490,7 @@
     "admin-audit-action-subtype": "Content structure",
     "admin-audit-action-user": "Accounts",
     "admin-audit-anywhere": "Anywhere",
+    "admin-audit-back": "Audit log",
     "admin-audit-change": "Change",
     "admin-audit-empty": "No changes recorded yet.",
     "admin-audit-every-change": "Every change",
@@ -463,6 +540,15 @@
       },
       " written before the chain existed)"
     ],
+    "admin-audit-undo": "Undo",
+    "admin-audit-undo-blocked": "Something is in the way",
+    "admin-audit-undo-heading": "Undo this change",
+    "admin-audit-undo-impossible": "This cannot be undone here",
+    "admin-audit-undo-message": "It is made again the other way round, with the same permission as by hand, and recorded.",
+    "admin-audit-undo-nothing": "nothing",
+    "admin-audit-undo-now": "Now",
+    "admin-audit-undo-then": "After undoing",
+    "admin-audit-undo-title": "Undo this change?",
     "admin-audit-verified": [
       {
         "f": "NUMBER",
@@ -2038,6 +2124,84 @@
     "admin-formats-who": "Who may use it",
     "admin-formats-who-form": "Who may use this format",
     "admin-formats-who-help": "Administrator roles may always use it.",
+    "admin-imports-all": "All imports",
+    "admin-imports-any-level": "Every kind",
+    "admin-imports-begin": "An import begins on the command line, where the export file is. See first what it would do:",
+    "admin-imports-brought": "Brought",
+    "admin-imports-count-found": "In the file",
+    "admin-imports-count-kept": "Changed or deleted here, left",
+    "admin-imports-count-new": "New",
+    "admin-imports-count-not-imported": "Not imported",
+    "admin-imports-count-unchanged": "Here already",
+    "admin-imports-count-updated": "Changed",
+    "admin-imports-count-used": "Here before, used",
+    "admin-imports-counts": "What it counted",
+    "admin-imports-description": "What was brought here from other sites, newest first.",
+    "admin-imports-empty": "Nothing was imported yet.",
+    "admin-imports-file": "File",
+    "admin-imports-filter-label": "Filter the messages",
+    "admin-imports-first": "First page",
+    "admin-imports-id": "Number",
+    "admin-imports-interrupted": "It says that it works, and has given no sign of life for thirty seconds: whatever ran it was stopped. Run the import again to go on, or roll it back.",
+    "admin-imports-level": "Kind",
+    "admin-imports-level-changed": "otherwise than it was",
+    "admin-imports-level-kept": "kept by the rollback",
+    "admin-imports-level-not-imported": "not imported",
+    "admin-imports-level-note": "left as it is",
+    "admin-imports-message": "Message",
+    "admin-imports-messages": "Messages",
+    "admin-imports-next": "Next page",
+    "admin-imports-no-counts": "It counted nothing.",
+    "admin-imports-no-messages": "No messages.",
+    "admin-imports-of": "Of",
+    "admin-imports-pages": "Pages of messages",
+    "admin-imports-refresh": "Look again",
+    "admin-imports-rollback": "Roll back",
+    "admin-imports-rollback-about": "Deletes what this import made: entries, terms, files, menus, links and redirects, each only while it is as the import left it and nothing else needs it. What stays is listed among the messages. To see first what would go, on the command line:",
+    "admin-imports-rollback-heading": "Roll back",
+    "admin-imports-rollback-message": "What the import made is deleted for good. It goes on after you leave this page, and takes at least two minutes when files go.",
+    "admin-imports-rollback-title": [
+      "Roll back the import of ",
+      {
+        "v": "file"
+      },
+      "?"
+    ],
+    "admin-imports-show-title": [
+      "Import of ",
+      {
+        "v": "file"
+      }
+    ],
+    "admin-imports-site": "From",
+    "admin-imports-started": "Begun",
+    "admin-imports-state-completed": "completed",
+    "admin-imports-state-interrupted": "interrupted",
+    "admin-imports-state-limited": "ended at its limit",
+    "admin-imports-state-partly-rolled-back": "partly rolled back",
+    "admin-imports-state-rolled-back": "rolled back",
+    "admin-imports-state-rolling-back": "being rolled back",
+    "admin-imports-state-running": "running",
+    "admin-imports-state-stopped": "stopped by an error",
+    "admin-imports-summary": [
+      {
+        "v": "new"
+      },
+      " new, ",
+      {
+        "v": "updated"
+      },
+      " changed, ",
+      {
+        "v": "missing"
+      },
+      " not imported"
+    ],
+    "admin-imports-title": "Imports",
+    "admin-imports-updated": "Last sign of life",
+    "admin-imports-what": "What",
+    "admin-imports-whole-file": "the whole file",
+    "admin-imports-works": "It works now. This page does not change by itself.",
     "admin-interface-count": [
       {
         "d": 1,

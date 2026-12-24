@@ -524,7 +524,7 @@ is `storage.files_dir` (`media.local_root` is refused).
 | Key | Default | Meaning |
 |---|---|---|
 | `public_backend`, `private_backend` | `local` | Where new public and private files go: `local` (the files directory) or `s3` (below). |
-| `s3.endpoint`, `s3.region`, `s3.bucket`, `s3.access_key_id`, `s3.secret_access_key` | unset | An S3-compatible object store (Amazon S3, MinIO, Garage, Ceph, R2, …). The secret is never shown in logs or debug output. Give the endpoint that answers itself: redirects are not followed. |
+| `s3.endpoint`, `s3.region`, `s3.bucket`, `s3.access_key_id`, `s3.secret_access_key` | unset | An S3-compatible object store (Amazon S3, MinIO, Garage, Ceph, R2, …). The secret is never shown in logs or debug output. Give the endpoint that answers itself, and the bucket's own region: a redirect is not followed, and the error names `media.s3.endpoint` and `media.s3.region`. |
 | `s3.virtual_hosted_style` | `false` | Address the bucket as a host name instead of the first path segment. |
 | `s3.allow_http` | `false` | Allow a plain `http://` endpoint (a local test server or a private network). |
 | `s3.prefix`, `s3.timeout_secs` | `""`, `30` | A key prefix such as `site-a/`, and the per-request timeout. |
@@ -1286,8 +1286,11 @@ needs `--take-over`. The one-time steps a site has done are in the backup too: a
 the next deploy does again those that were done since.
 
 If the connection to the database is lost in the very last step, it is not known whether the backup is
-in. The restore then says so and leaves the files and the ledger key it added: run it again with
-`--replace`.
+in. The restore then says so. It leaves the files and the ledger key it added, and names the key. The
+plugins of the backup are not in place, and the database may expect them: **do not start the server, and
+stop it if it runs**, until you have run the restore again with `--replace` and it ended well. After
+[`corlith sync`](#copying-one-environment-to-another) the copy is gone, so there you run the sync again, or go back with the
+command it printed.
 
 The audit log is restored with its chain, so `corlith audit verify` still holds, and the restore is
 its next record. A head you wrote down after the backup was made is not in it any more.
@@ -1458,8 +1461,8 @@ kinds.
   version before this one.
 - **If it is stopped or the connection breaks** before the copy has wholly arrived, the destination is as it
   was. After that the destination finishes by itself, also when you press Ctrl-C or the connection
-  is gone. What a failed restore leaves is as described [above](#restore), and the printed command goes
-  back.
+  is gone. What a failed restore leaves is as described [above](#restore): run the sync again, or go back
+  with the printed command.
 - **The copies made on the way** are in the same directory, open only to the site's own account, and
   are removed at the end. One left by a process that was killed is removed by the next `sync`. The
   source needs room for two copies of the site for a while, the destination for two (its

@@ -282,3 +282,34 @@ A file under such a name that is not in the list, or was changed, stays. A list 
 13. `crates/corlith-ai/src/site_data.rs` and `crates/corlith-ai/src/gateway.rs:232-262`, with `crates/corlith-core/src/settings.rs:834-848` — the request that states nothing, and the default.
 14. `crates/corlith-kernel/src/system.rs:505-520` and `:644-657` — the body of a new site, and that a type that exists is left alone.
 15. The result of one optimised build of the command line at the merged head, and of the kernel's unit tests on it (BL4, the source checks).
+
+## Status of the new findings after the fixes
+
+"Fix written" means fix written, awaiting independent verification. Each finding was checked against
+the code first. One detail was wrong: BO4 says that nothing but `new` calls `with_connector`; the test of
+the virtual-host style did. BO2 is not part of these fixes.
+
+| Finding | Status | Where | Test |
+|---|---|---|---|
+| BO1 | Fix written. The message names a ledger key made in this restore, says that the backup's plugins are not in place and that the server must not run until the next try ended well. What that try is depends on the way in: the restore again with `--replace`, or for `sync` the sync again, or the way back it printed if it had made a backup. The two other messages that told `sync` to restore again (tables made anew on MySQL and MariaDB, something left undone after the database) take the same words | `corlith-backup/src/restore.rs` (`Options::again`), `corlith-cli/src/backup.rs` (`restore_passing`), `corlith-cli/src/sync.rs` (`once_more`), `docs/guide/self-hosting.md` | `a_restore_whose_commit_got_no_answer_keeps_files_and_key_and_says_the_rest`, `a_sync_that_went_wrong_is_run_again_and_not_its_restore`. That `sync` hands its words on is from reading |
+| BO3 | Fix written. A draft gives way only to the same `SHA256SUMS`; other files stop the run with "is spent", and so does an image of the version that is not the one built. A draft without sums, several releases of the tag, and an answer that does not come stop it too. Releases are listed (`gh api`) instead of asked for one by one: by its source, `gh release view` asks in two ways and can say "release not found" when one of them failed. A draft made by hand is therefore not replaced, other than the finding proposed | `.github/workflows/release.yml` (`publish`), `docs/RELEASING.md` | `a_draft_gives_way_to_the_same_build_alone`, `an_image_of_the_version_is_this_one_or_the_run_stops` (`xtask`): the steps' own text, run by bash with a stand-in `gh` and `docker`. Never run at GitHub; what is left is in the ROADMAP |
+| BO4 | Fix written. A redirect, with or without a `Location`, is a configuration error that names `media.s3.endpoint` and `media.s3.region` and not the target. It is found in the transport, so for every request, uploads in parts included. No other crate can choose the transport; the test's host name goes through a constructor of the `testing` feature with the same transport | `corlith-media/src/storage/s3.rs` (`Direct`, `failed`, `testing_at`) | `no_request_follows_a_redirect_to_another_host` |
+| BO5 | Fix written. A schedule follows a save only if its attribution is that of an account, names no agent, and comes from the admin or the web API. Every front is listed, so a new one does not compile until somebody decides. New beside agents: a save in a person's name through the agent interface, by a plugin or an import, or outside any request leaves the schedule behind | `corlith-kernel/src/editorial/schedule.rs` (`made_by_the_person`) | `bo5_a_schedule_follows_only_what_its_owner_saved_in_a_request` (`tests/agents.rs`: the web API's update, a revert, a translation, no request; and the owner's own save, which it follows), `a_schedule_follows_a_person_at_two_fronts` |
+
+Three older tests saved in the scheduler's name outside any request and expected the schedule to follow.
+They now save inside one (`governance::in_a_request_for_tests`, `testing` feature only); what they expect is
+unchanged.
+
+Each guard was taken out once and the test run (rule 11), on Windows and SQLite:
+
+| Removed | Fails |
+|---|---|
+| BO1: the message does not name the key; it does not say that the plugins are missing; it does not ask for the way in (each by itself) | `a_restore_whose_commit_got_no_answer_keeps_files_and_key_and_says_the_rest` |
+| BO3: the sums are not compared; a list that failed counts as empty; a published release, several releases, a draft without sums stop nothing (each by itself) | `a_draft_gives_way_to_the_same_build_alone` |
+| BO3: the image is not compared; it is compared by its configuration alone; a registry that fails counts as having nothing; the joined image is not compared, or passes without its parts (each by itself) | `an_image_of_the_version_is_this_one_or_the_run_stops` |
+| BO4: a redirect is passed on to the library | `no_request_follows_a_redirect_to_another_host` |
+| BO5: only a revision that names an agent is left out, as before | `bo5_a_schedule_follows_only_what_its_owner_saved_in_a_request`, `a_schedule_follows_a_person_at_two_fronts` |
+| BO5: every save by the account is followed | the same, and `bm3_what_follows_from_an_agents_save_names_the_agent` |
+
+Not run: anything at GitHub or against a registry; PostgreSQL, MySQL and MariaDB (the changed words about
+emptied tables show on the last two alone); the object storage's own tests, which need a store (they compile).

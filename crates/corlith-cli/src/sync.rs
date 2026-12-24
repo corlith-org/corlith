@@ -701,6 +701,7 @@ async fn receive(
         // Told to stop in this very moment: that removes the work, and ends this process.
         std::future::pending::<()>().await;
     }
+    let again = once_more(there.is_some());
     if let Some(there) = there {
         std::fs::rename(&made, &before).map_err(|error| unchanged(Error::storage(error)))?;
         let said = crate::remote::quote(&before.display().to_string())
@@ -735,7 +736,7 @@ async fn receive(
         out: &mut steady,
         input: &mut *io.input,
     };
-    backup::restore(restore, env, &mut said, operator).await?;
+    backup::restore_passing(restore, again, env, &mut said, operator).await?;
     if !how.keep_backups {
         backups.keep_the_newest(&mut said)?;
     }
@@ -745,6 +746,16 @@ async fn receive(
         "The server can be started again."
     })?;
     marked(&mut said, &Done { done: true })
+}
+
+/// What to do when the restore of the copy went wrong half way: the copy is gone when this ends, so
+/// it is not that restore again (seventy-fourth review BO1).
+fn once_more(backed_up: bool) -> String {
+    let mut text = "run the sync again".to_owned();
+    if backed_up {
+        text.push_str(", or go back to the backup made of this site, with the command given above");
+    }
+    text
 }
 
 /// How to put `file`, the backup of what was here, back.
@@ -781,9 +792,10 @@ struct Made {
 const LIST: &str = "made.json";
 
 impl Backups<'_> {
-    /// `before-<time>.corlith`, a name nothing has yet: one transfer at a time asks.
+    /// `before-<time>.corlith`, a name nothing has yet: one transfer at a time asks. To the
+    /// millisecond, so that the names of two made in one second stand in the order of their making.
     fn free_name(&self) -> PathBuf {
-        let time = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let time = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
         let mut name = self.0.join(format!("before-{time}.corlith"));
         let mut number = 2;
         while name.symlink_metadata().is_ok() {
@@ -1143,6 +1155,21 @@ mod tests {
             [said(false, true), said(true, true), said(false, false)],
             [true, false, false]
         );
+    }
+
+    /// Seventy-fourth review BO1: the copy is gone, so nobody is told to restore it again; the
+    /// backup is spoken of only where one was made.
+    #[test]
+    fn a_sync_that_went_wrong_is_run_again_and_not_its_restore() {
+        assert_eq!(once_more(false), "run the sync again");
+        let with = once_more(true);
+        assert!(with.starts_with("run the sync again, or go back"), "{with}");
+        // What it points to is printed before, whatever follows.
+        let before = backup::Before {
+            encrypted: true,
+            has_plugins: false,
+        };
+        assert!(way_back("f", &before).contains("run here: corlith restore f"));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use corlith_entity::{
 };
 use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES};
-use corlith_kernel::governance::{self, Actor};
+use corlith_kernel::governance::{self, Actor, in_a_request_for_tests};
 use corlith_kernel::language::translation;
 use corlith_kernel::language::{self, Direction, Language, LanguageSettings};
 use corlith_kernel::media::{MEDIA_UPLOAD, NewUpload};
@@ -1111,7 +1111,7 @@ async fn d12_a_skewed_clock_cannot_slip_a_revision_past_a_schedule(db: Db) {
     .await
     .expect("set")
     .expect("a schedule");
-    set_published(ctx, &alice, own.id, false).await;
+    in_a_request_for_tests(&alice, set_published(ctx, &alice, own.id, false)).await;
     make_due(ctx).await;
     schedule::run_due(ctx).await.expect("ran");
     assert!(ctx.entities.get_raw(own.id).await.expect("item").status);

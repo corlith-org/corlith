@@ -88,6 +88,7 @@ pub(crate) struct RevisionRow {
     actor_source: Option<String>,
     actor_tool: Option<String>,
     actor_agent: Option<Uuid>,
+    actor_approval: Option<Uuid>,
     recorded_at: Option<Timestamp>,
     hash: Option<String>,
     previous_hash: Option<String>,
@@ -95,7 +96,7 @@ pub(crate) struct RevisionRow {
 }
 
 /// The columns of a revision, in the order [`RevisionRow`] reads them.
-pub(crate) const REVISION_COLUMNS: [&str; 20] = [
+pub(crate) const REVISION_COLUMNS: [&str; 21] = [
     "id",
     "entity_id",
     "title",
@@ -112,6 +113,7 @@ pub(crate) const REVISION_COLUMNS: [&str; 20] = [
     "actor_source",
     "actor_tool",
     "actor_agent",
+    "actor_approval",
     "recorded_at",
     "hash",
     "previous_hash",
@@ -535,6 +537,7 @@ impl TryFrom<RevisionRow> for Revision {
                     front: row.actor_front,
                     source,
                     tool: row.actor_tool,
+                    approval: row.actor_approval,
                 }),
                 _ => None,
             },
@@ -714,6 +717,7 @@ pub(crate) fn insert_revision(
             attribution.source.clone().into(),
             attribution.tool.clone().into(),
             attribution.agent.into(),
+            attribution.approval.into(),
             recorded_at.into(),
             hash.into(),
             previous_hash.map(str::to_owned).into(),

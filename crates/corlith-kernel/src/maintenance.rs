@@ -265,7 +265,7 @@ pub(crate) fn answer(
         minutes = u64::from(state.retry_after.div_ceil(60).max(1))
     ))
     .current();
-    let inertia = headers.contains_key("x-inertia");
+    let inertia = corlith_http::inertia::is_inertia(headers);
     let json = headers
         .get(ACCEPT)
         .and_then(|value| value.to_str().ok())

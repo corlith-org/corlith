@@ -77,6 +77,7 @@ admin-menu-assistant = Assistant
 admin-menu-config = Configuration
 admin-menu-audit = Audit log
 admin-menu-events = Events
+admin-menu-imports = Imports
 admin-menu-jobs = Jobs
 admin-menu-mail = Mail
 admin-menu-caches = Caches
@@ -255,3 +256,14 @@ admin-agent-resumed = { $name } may work again.
 admin-agent-deleted = Deleted { $name }; its tokens have ended.
 admin-agents-all-paused = Every agent is paused.
 admin-agents-all-resumed = Agents may work again, except those paused by themselves.
+
+# The approval inbox, and undo from the audit log.
+admin-menu-approvals = Approvals
+admin-approvals-ran = Approved: { $tool } has run.
+admin-approvals-refused = Refused the request.
+admin-approvals-enabled = API tokens may now ask for approval.
+admin-approvals-disabled = API tokens may not ask any more, and every waiting request has ended.
+admin-audit-undone = The change is undone.
+
+## Imports.
+admin-imports-rolling-back = The import is being rolled back.

@@ -71,6 +71,35 @@ describe("postJson", () => {
   });
 });
 
+/** Forty-sixth review AM5: as the site's forms, which Inertia sends. */
+describe("a refusal for the token alone", () => {
+  const refused = (code: string) => () => {
+    document.cookie = "XSRF-TOKEN=fresh; path=/";
+    return Promise.resolve(new Response(JSON.stringify({ error: { code, message: "No." } }), { status: 403 }));
+  };
+  const tokens = (calls: Parameters<typeof globalThis.fetch>[]) => calls.map(([, init]) => (init?.headers as Record<string, string>)["X-XSRF-TOKEN"]);
+
+  it("is answered by sending the same once more with the new token", async () => {
+    document.cookie = "XSRF-TOKEN=old; path=/";
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementationOnce(refused("csrf")).mockResolvedValueOnce(new Response('{"ok":true}'));
+    await expect(postJson("/p", { typed: "once" })).resolves.toEqual({ ok: true });
+    expect(tokens(fetch.mock.calls)).toEqual(["old", "fresh"]);
+    expect(fetch.mock.calls.map(([, init]) => init?.body)).toEqual(['{"typed":"once"}', '{"typed":"once"}']);
+  });
+
+  it("is answered so for a stream too, and shown when it comes a second time", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(refused("csrf"));
+    await expect(postStream("/s", {}, () => undefined)).rejects.toMatchObject({ status: 403, message: "No." });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("is told from every other refusal, which is shown at once", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(refused("forbidden"));
+    await expect(postJson("/p", {})).rejects.toMatchObject({ status: 403, message: "No." });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("postStream", () => {
   it("sends JSON without a CSRF header when there is no cookie", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -80,7 +109,7 @@ describe("postStream", () => {
     await postStream("/s", { a: 1 }, (event) => events.push(event));
     expect(events).toEqual([{ type: "text", text: "x" }]);
     const init = fetch.mock.calls[0]?.[1];
-    expect(init?.headers).toEqual({ "Content-Type": "application/json", Accept: "application/x-ndjson" });
+    expect(init?.headers).toEqual({ "Content-Type": "application/json", Accept: "application/x-ndjson, application/json" });
     expect(init?.redirect).toBe("manual");
   });
 

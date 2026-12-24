@@ -433,6 +433,24 @@ impl MailService {
             .await;
     }
 
+    /// Tell the owner of `before`, an account as it was, that its address changed: at the address
+    /// it had, for the new one may be somebody else's (sixteenth review G10). Changing an address
+    /// takes its confirmation away, so whether the old one was confirmed and the account active
+    /// ([`may_notify`](Self::may_notify)) is asked by the caller before the change.
+    pub async fn address_changed(&self, before: &User) {
+        if !self.configured {
+            return;
+        }
+        let sent = corlith_i18n::within(self.messages_for(before).await, async {
+            self.queue_notice(before, template::ADDRESS_CHANGED, json!({}), None)
+                .await
+        })
+        .await;
+        if let Err(error) = sent {
+            tracing::warn!(%error, "could not queue the notice of a changed address");
+        }
+    }
+
     /// Tell the owner of `user` about a change of its two-step sign-in, or wrong second steps
     /// after its correct password (`change`, one sentence), like [`password_changed`](Self::password_changed).
     pub async fn two_step_changed(&self, user: &User, change: Message, client: Option<&ClientKey>) {
@@ -517,6 +535,17 @@ impl MailService {
         if !self.may_notify(user).await? {
             return Ok(());
         }
+        self.queue_notice(user, name, extra, client).await
+    }
+
+    /// Queue notice `name` for the address in `user`, whoever that is by now.
+    async fn queue_notice(
+        &self,
+        user: &User,
+        name: &str,
+        extra: Value,
+        client: Option<&ClientKey>,
+    ) -> Result<()> {
         let to = Mailbox::parse(&user.email)?;
         let mut context = json!({
             "site_name": self.site_name,

@@ -139,10 +139,23 @@ pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<(
 // Redirects
 // ---------------------------------------------------------------------------------------
 
-/// A redirect source as typed: a path of this site, canonical, not reserved.
+/// A redirect source as typed: a path of this site, canonical, not reserved; or such a path or
+/// `/` with the number of an entry of another site (`/blog?p=12`, [`super::numbered`]). No other
+/// source holds a `?` or a `#`: written `%3F`, one would give the text of a numbered source
+/// without the checks of its path (seventy-sixth review BQ5).
 fn redirect_source(reserved: &Reserved, source: &str) -> Result<String> {
     let source = source.trim();
+    if let Some((path, query)) = source.split_once('?')
+        && let Some(number) = super::number_in(query)
+    {
+        let path = match path {
+            "" | "/" => "/".to_owned(),
+            path => redirect_source(reserved, path)?,
+        };
+        return Ok(super::numbered(&path, number));
+    }
     let canonical = canonicalise(source)
+        .filter(|path| !path.contains(['?', '#']))
         .ok_or_else(|| Error::invalid("source", msg!("kernel-paths-source-form")))?;
     if canonical == "/" {
         return Err(Error::invalid(
@@ -193,7 +206,7 @@ pub async fn save_redirect(
     // Under a language's URL prefix it would never answer. The store refuses it through the
     // language's claim; asked of the settings too, for a language whose claim a listing's page
     // held when the site started (twenty-second review N9).
-    if let Some(prefix) = super::language_prefix(ctx, &source).await? {
+    if let Some(prefix) = super::language_prefix(ctx, path_of(&source)).await? {
         return Err(Error::invalid(
             "source",
             msg!("paths-source-is-language", prefix = prefix),
@@ -202,7 +215,57 @@ pub async fn save_redirect(
     let target = redirect_target(ctx, target)?;
     let status = Status::from_code(status)
         .ok_or_else(|| Error::invalid("status", msg!("kernel-paths-status")))?;
-    write_redirect(ctx, actor, id, source, target, status).await
+    write_redirect(ctx, actor, id, (NO_LANGUAGE, source), target, status).await
+}
+
+/// The path of a redirect's source, without the number in its query.
+fn path_of(source: &str) -> &str {
+    source.split_once('?').map_or(source, |(path, _)| path)
+}
+
+/// Where an address of another site leads here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LeadsTo {
+    /// To item `id`; in `language`, when it was the address of its translation into it.
+    Item {
+        entity_type: String,
+        id: Uuid,
+        language: Option<String>,
+    },
+    /// To a page of this site, by its checked path.
+    Page(String),
+}
+
+/// The slot and the source under which the address `source` of another site is kept: under a
+/// language's prefix only that of a translation into it, in the language's own slot.
+async fn kept_at(
+    ctx: &AppContext,
+    source: &str,
+    language: Option<&str>,
+) -> Result<(String, String)> {
+    let source = redirect_source(ctx.paths.reserved(), source)?;
+    let Some(prefix) = super::language_prefix(ctx, path_of(&source)).await? else {
+        return Ok((NO_LANGUAGE.to_owned(), source));
+    };
+    let settings = ctx.languages.settings().await?;
+    let own = language
+        .and_then(|code| settings.language(code))
+        .filter(|language| settings.prefix_of(language) == prefix);
+    match (own, source.strip_prefix(&format!("/{prefix}"))) {
+        (Some(language), Some(rest)) => {
+            let rest = if rest.starts_with('/') {
+                rest.to_owned()
+            } else {
+                format!("/{rest}")
+            };
+            let source = redirect_source(ctx.paths.reserved(), &rest)?;
+            Ok((language.code.clone(), source))
+        }
+        _ => Err(Error::invalid(
+            "source",
+            msg!("paths-source-is-language", prefix = prefix),
+        )),
+    }
 }
 
 /// What [`keep_address`] did.
@@ -214,61 +277,91 @@ pub(crate) enum KeptAddress {
     Leads,
 }
 
-/// Make the address `source`, which another site answered at, lead to item `item` of
-/// `entity_type` (301) as `actor` (`redirects.administer`): nothing when it is the item's own
-/// address or a redirect to it already; refused (keyed `source`) when it is anything else's.
+/// Make the address `source`, which another site answered at, lead to `lead` (301) as `actor`
+/// (`redirects.administer`): nothing when it is the item's own address or a redirect to it
+/// already; refused (keyed `source`) when it is anything else's.
 /// Audited `redirect.create`.
 pub(crate) async fn keep_address(
     ctx: &AppContext,
     actor: &Actor,
     source: &str,
-    (entity_type, item): (&str, Uuid),
+    lead: &LeadsTo,
 ) -> Result<KeptAddress> {
-    let source = redirect_source(ctx.paths.reserved(), source)?;
-    if let Some(prefix) = super::language_prefix(ctx, &source).await? {
-        return Err(Error::invalid(
-            "source",
-            msg!("paths-source-is-language", prefix = prefix),
-        ));
-    }
-    let target = StoredTarget::Item {
-        entity_type: entity_type.to_owned(),
-        id: item,
+    let language = match lead {
+        LeadsTo::Item { language, .. } => language.as_deref(),
+        LeadsTo::Page(_) => None,
+    };
+    let (slot, source) = kept_at(ctx, source, language).await?;
+    let target = match lead {
+        LeadsTo::Page(path) => StoredTarget::Path { path: path.clone() },
+        // Without a prefix the address says nothing of the language: the redirect does.
+        LeadsTo::Item {
+            entity_type,
+            id,
+            language: Some(code),
+        } if slot == NO_LANGUAGE => {
+            let page = ctx
+                .paths
+                .internal_path(entity_type, *id)
+                .ok_or_else(|| Error::not_found("page"))?;
+            StoredTarget::Path {
+                path: ctx.languages.settings().await?.localized_path(code, &page),
+            }
+        }
+        LeadsTo::Item {
+            entity_type, id, ..
+        } => StoredTarget::Item {
+            entity_type: entity_type.clone(),
+            id: *id,
+        },
     };
     let store = PathStore::new(ctx.db.clone());
-    let alias = store.alias_at(NO_LANGUAGE, &source).await?;
-    let own = alias.is_some_and(|alias| alias.entity_id == item);
-    let redirect = store.redirect_at(NO_LANGUAGE, &source).await?;
+    let alias = store.alias_at(&slot, &source).await?;
+    let own = alias.is_some_and(|alias| {
+        matches!(lead, LeadsTo::Item { id, language, .. }
+            if *id == alias.entity_id && (language.is_none() || slot != NO_LANGUAGE))
+    });
+    let redirect = store.redirect_at(&slot, &source).await?;
     if own || redirect.is_some_and(|redirect| redirect.target == target) {
         return Ok(KeptAddress::Leads);
     }
-    let saved = write_redirect(ctx, actor, None, source, target, Status::Moved).await?;
+    let saved = write_redirect(ctx, actor, None, (&slot, source), target, Status::Moved).await?;
     Ok(KeptAddress::Made(saved.id))
 }
 
-/// Why the address `source` cannot be made to lead to a new item, if it cannot, as far as
-/// reading tells ([`keep_address`] decides).
-pub(crate) async fn address_clash(ctx: &AppContext, source: &str) -> Result<Option<Text>> {
-    let source = match redirect_source(ctx.paths.reserved(), source) {
-        Ok(source) => source,
+/// Why the address `source` — of a translation into `language`, when it is given — cannot be made
+/// to lead to something new, if it cannot, as far as reading tells ([`keep_address`] decides).
+pub(crate) async fn address_clash(
+    ctx: &AppContext,
+    source: &str,
+    language: Option<&str>,
+) -> Result<Option<Text>> {
+    let (slot, source) = match kept_at(ctx, source, language).await {
+        Ok(kept) => kept,
         Err(Error::Validation(errors)) => {
             return Ok(Some(Text::plain(errors.to_string())));
         }
         Err(error) => return Err(error),
     };
-    if let Some(prefix) = super::language_prefix(ctx, &source).await? {
-        return Ok(Some(
-            msg!("paths-source-is-language", prefix = prefix).into(),
-        ));
-    }
     let store = PathStore::new(ctx.db.clone());
-    if store.alias_at(NO_LANGUAGE, &source).await?.is_some() {
+    if store.alias_at(&slot, &source).await?.is_some() {
         return Ok(Some(msg!("paths-source-is-alias").into()));
     }
-    if store.redirect_at(NO_LANGUAGE, &source).await?.is_some() {
+    if store.redirect_at(&slot, &source).await?.is_some() {
         return Ok(Some(msg!("paths-source-redirects").into()));
     }
     Ok(None)
+}
+
+/// `path` as the checked path of a page of this site.
+pub(crate) fn page_path(ctx: &AppContext, path: &str) -> Result<String> {
+    match redirect_target(ctx, path)? {
+        StoredTarget::Path { path } => Ok(path),
+        StoredTarget::Url { .. } | StoredTarget::Item { .. } => Err(Error::invalid(
+            "target",
+            Text::plain("the path of a page of this site"),
+        )),
+    }
 }
 
 /// The redirect `id`, as stored.
@@ -281,7 +374,7 @@ async fn write_redirect(
     ctx: &AppContext,
     actor: &Actor,
     id: Option<Uuid>,
-    source: String,
+    (language, source): (&str, String),
     target: StoredTarget,
     status: Status,
 ) -> Result<Redirect> {
@@ -309,7 +402,7 @@ async fn write_redirect(
         &mut tx,
         &RedirectWrite {
             id,
-            language: NO_LANGUAGE.to_owned(),
+            language: language.to_owned(),
             source,
             target,
             status,

@@ -440,6 +440,11 @@ tool_group!(
     "agent"
 );
 tool_group!(
+    /// `approval …` tool commands.
+    ApprovalTools,
+    "approval"
+);
+tool_group!(
     /// `cache …` tool commands.
     CacheTools,
     "cache"

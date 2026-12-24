@@ -3,15 +3,16 @@ use std::sync::Arc;
 use axum::extract::FromRequestParts;
 use axum::http::header::{LOCATION, REFERER};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use corlith_core::Error;
 
 use super::middleware::SsrOptIn;
 use super::{InertiaConfig, PageOptions, Props, is_inertia, render, snapshot};
 use crate::error::HttpError;
-use crate::headers::{X_INERTIA_LOCATION, is_refresh};
+use crate::headers::{X_CORLITH_FROM, X_INERTIA_LOCATION, is_refresh};
 use crate::session::{self, Session};
+use crate::url::local_path;
 
 /// Marker inserted by the middleware so the extractor can find the configuration.
 #[derive(Clone)]
@@ -155,7 +156,8 @@ impl Inertia {
         redirect_response(StatusCode::FOUND, to)
     }
 
-    /// Redirect to the previous page (`Referer`, same-origin only), else `/`.
+    /// Redirect to the page the request comes from ([`X_CORLITH_FROM`], else a same-origin
+    /// `Referer`), else `/`.
     pub fn back(&self) -> Response {
         self.redirect(&back_target(&self.config, &self.parts))
     }
@@ -183,13 +185,19 @@ impl Inertia {
     }
 }
 
-/// Same-origin `Referer` as a local path, else `/`.
+/// The page a request comes from as a local path: what the frontend says ([`X_CORLITH_FROM`]), else
+/// the same-origin `Referer`, else `/`.
 pub(crate) fn back_target(config: &InertiaConfig, parts: &Parts) -> String {
-    parts
-        .headers
-        .get(REFERER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|referer| config.base_url.local_target(referer))
+    let header = |name: &HeaderName| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    header(&X_CORLITH_FROM)
+        .and_then(local_path)
+        .map(str::to_owned)
+        .or_else(|| header(&REFERER).and_then(|referer| config.base_url.local_target(referer)))
         .unwrap_or_else(|| "/".to_owned())
 }
 

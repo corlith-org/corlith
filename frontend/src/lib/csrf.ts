@@ -24,6 +24,21 @@ function refusedForToken(error: unknown): boolean {
   }
 }
 
+/** Names the page a form is sent from: where the server leads back to when it refuses the input. */
+export const FROM_HEADER = "X-Corlith-From";
+
+/**
+ * `config` naming the page on the screen. `Referer` would say the same, but a page about
+ * credentials sends none, and whoever mistyped there would be led to the front page.
+ */
+function namingPage(config: HttpRequestConfig): HttpRequestConfig {
+  const { origin, pathname, search } = window.location;
+  if (config.method === "get" || new URL(config.url, window.location.href).origin !== origin) {
+    return config;
+  }
+  return { ...config, headers: { ...config.headers, [FROM_HEADER]: pathname + search } };
+}
+
 /** Where the site's sign-out buttons post. */
 export const LOGOUT_URL = "/logout";
 
@@ -46,9 +61,10 @@ function repeats({ method, url }: HttpRequestConfig): number {
  */
 export class SiteHttpClient extends XhrHttpClient {
   protected override async doRequest(config: HttpRequestConfig): Promise<HttpResponse> {
+    const named = namingPage(config);
     for (let left = repeats(config); ; left -= 1) {
       try {
-        return await super.doRequest(config);
+        return await super.doRequest(named);
       } catch (error) {
         if (left === 0 || !refusedForToken(error)) {
           throw error;

@@ -20,8 +20,10 @@
 //! refused when the item has changed since; the schedule records it (`base_revision`). When
 //! the scheduling account itself saves the item afterwards, the schedule follows its save
 //! (`entity.updated`, a compare-and-swap from the revision the save replaced): their own later
-//! edits are theirs to publish. An agent's save for that account is not one of these: its owner
-//! did not see it. When due, it publishes only if the item's current revision is
+//! edits are theirs to publish. Only a save counts that the person made in a request, through a
+//! front named in [`made_by_the_person`]: what an agent, a package, an import or work nobody waits
+//! for saves in that account's name, its owner did not see. Nor does the save of a call that the
+//! person approved: a program asked for it. When due, it publishes only if the item's current revision is
 //! still the recorded one — any save by anyone else, and any save whose follow-up did not
 //! happen, leaves it behind. No clock decides this: revision ids are compared, never times.
 //! Otherwise it is skipped ("changed since it was scheduled") and audited; to publish the
@@ -77,7 +79,7 @@ use crate::context::AppContext;
 use crate::governance::{Actor, Governance, Recorded, Source, Target as AuditTarget};
 use corlith_core::{HookBus, handler_fn};
 use corlith_db::Db;
-use corlith_entity::{Entity, EntityHook, EntityService};
+use corlith_entity::{Attribution, Entity, EntityHook, EntityService};
 
 /// Audit actions.
 pub const SCHEDULE_SET: crate::governance::AuditAction =
@@ -824,11 +826,40 @@ fn unconfirmed_change(schedule: &Scheduled, stored: &Entity) -> Option<String> {
         .then(|| format!("the item was changed since it was scheduled{AGAIN}"))
 }
 
+/// Whether the account a revision names as its author made it itself, in a request: a revision made
+/// for the account by an agent (found with seventy-second review BM3) or by work no request carried
+/// names the same author, and a schedule that followed it would publish what its owner did not see.
+/// The fronts are listed one by one, so that a new one moves no schedule until somebody decides that
+/// it shows people what they save (seventy-fourth review BO5).
+fn made_by_the_person(by: &Attribution) -> bool {
+    by.kind == "account"
+        && by.agent.is_none()
+        // A call a person approved is made in their name, but somebody else worded it (question of
+        // the seventy-sixth review): they agreed to that change, not to publish what it left.
+        && by.approval.is_none()
+        && match Source::named(&by.source) {
+            // The form, and the web API with the person's own session or token.
+            Some(Source::Admin | Source::Api) => true,
+            // A program on the agent interface, an import of many items and a package's code may
+            // all hold a person's name for what the person has not looked at; at the others there
+            // is no person, or none present.
+            Some(
+                Source::Agent
+                | Source::Import
+                | Source::Plugin
+                | Source::Cli
+                | Source::System
+                | Source::SelfService
+                | Source::Unattended,
+            )
+            | None => false,
+        }
+}
+
 /// After a save by the account that scheduled an item's publish, the schedule follows that
 /// save: a compare-and-swap from the revision the save replaced to the one it wrote, so a
-/// schedule moves only along its scheduler's own saves (see the module documentation). Not along
-/// an agent's, though its revision has its owner as the author: a decision about what the owner
-/// saw would publish what the owner did not (found with seventy-second review BM3).
+/// schedule moves only along its scheduler's own saves (see the module documentation), as
+/// [`made_by_the_person`] knows them.
 async fn follow_own_save(
     db: &Db,
     entities: &EntityService,
@@ -846,7 +877,7 @@ async fn follow_own_save(
     let Some(author) = written.author_id else {
         return Ok(());
     };
-    if written.attribution.is_some_and(|by| by.agent.is_some()) {
+    if !written.attribution.as_ref().is_some_and(made_by_the_person) {
         return Ok(());
     }
     db.execute(
@@ -1064,6 +1095,48 @@ async fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seventy-fourth review BO5: the fronts whose saves a schedule follows are these and no more.
+    #[test]
+    fn a_schedule_follows_a_person_at_two_fronts() {
+        let by = |kind: &str, source: Source| Attribution {
+            kind: kind.to_owned(),
+            source: source.as_str().to_owned(),
+            ..Attribution::default()
+        };
+        let followed: Vec<Source> = Source::ALL
+            .into_iter()
+            .filter(|source| made_by_the_person(&by("account", *source)))
+            .collect();
+        assert_eq!(followed, [Source::Admin, Source::Api]);
+        for kind in [
+            "agent",
+            "operator",
+            "plugin",
+            "self_service",
+            "system",
+            "unattended",
+            "visitor",
+        ] {
+            assert!(!made_by_the_person(&by(kind, Source::Admin)), "{kind}");
+        }
+        let agent = Some(Uuid::new_v4());
+        let named = Attribution {
+            agent,
+            ..by("account", Source::Api)
+        };
+        assert!(!made_by_the_person(&named));
+        let approved = Attribution {
+            approval: Some(Uuid::new_v4()),
+            ..by("account", Source::Admin)
+        };
+        assert!(!made_by_the_person(&approved), "an approved call");
+        let new = Attribution {
+            source: "telegraph".to_owned(),
+            ..by("account", Source::Api)
+        };
+        assert!(!made_by_the_person(&new));
+    }
 
     /// Twenty-ninth review V1: what a run records of an error (in the schedule and in its audit
     /// record, which every holder of `audit.view` reads) is one of this module's fixed texts,

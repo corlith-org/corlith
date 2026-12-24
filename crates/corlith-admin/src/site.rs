@@ -30,7 +30,7 @@
 
 use axum::extract::{Path, Query, State};
 use axum::http::header::{ACCEPT_LANGUAGE, HOST};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, Uri};
 use axum::response::Response;
 use corlith_core::Identifier;
 use corlith_entity::{Direction, EntityQuery, SortKey, Subtype};
@@ -324,8 +324,17 @@ pub async fn home(
     principal: Principal,
     Query(params): Query<Params>,
     Query(pairs): Query<Vec<(String, String)>>,
+    uri: Uri,
+    headers: HeaderMap,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
+    // An entry of a site that was imported, by its number (`/?p=12`).
+    let visit = corlith_http::inertia::is_inertia(&headers);
+    if let Some(response) =
+        corlith_kernel::paths::old_number(&ctx, &principal, "/", uri.query(), visit).await?
+    {
+        return Ok(response);
+    }
     if let Some(id) = corlith_kernel::home::item(&ctx, &principal).await? {
         return home_item(&ctx, &principal, id, inertia).await;
     }

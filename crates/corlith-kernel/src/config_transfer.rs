@@ -625,11 +625,22 @@ pub enum EditChange {
     Delete,
     /// Remove the value at this path.
     DeleteAt(String),
+    /// Put back what a record says the document held before it (`None`: nothing), only while it
+    /// holds what the record left ([`crate::governance::undo`]).
+    Restore {
+        expected: Option<Value>,
+        value: Option<Value>,
+        /// The action and the summary it is recorded under.
+        record: (crate::governance::AuditAction, Value),
+    },
 }
 
 impl Edit {
     pub(crate) fn deletes(&self) -> bool {
-        self.change == EditChange::Delete
+        matches!(
+            self.change,
+            EditChange::Delete | EditChange::Restore { value: None, .. }
+        )
     }
 
     /// The document's name alone, for [`check_namespaces`].
@@ -681,6 +692,17 @@ impl Edit {
                 let mut document = current()?;
                 delete_at(&mut document, path)?;
                 document
+            }
+            EditChange::Restore {
+                expected, value, ..
+            } => {
+                if stored.get(&self.name) != expected.as_ref() {
+                    return Err(crate::governance::undo::changed_since());
+                }
+                match value {
+                    Some(value) => value.clone(),
+                    None => return Ok(Documents::default()),
+                }
             }
         };
         Ok(Documents(BTreeMap::from([(self.name.clone(), document)])))

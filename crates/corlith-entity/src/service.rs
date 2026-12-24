@@ -144,6 +144,24 @@ pub struct DeletionHold {
     pub rewrites: BTreeMap<Uuid, Uuid>,
 }
 
+impl DeletionHold {
+    /// The hold of exactly what `effects` lists.
+    pub fn of(effects: &DeletionEffects) -> Self {
+        Self {
+            removes: effects
+                .removes
+                .iter()
+                .map(|entity| (entity.id, HeldVersions::of(entity)))
+                .collect(),
+            rewrites: effects
+                .rewrites
+                .iter()
+                .map(|entity| (entity.id, entity.revision_id))
+                .collect(),
+        }
+    }
+}
+
 /// What a deletion is held to, compared under its locks.
 #[derive(Debug, Clone, Copy)]
 enum Held<'a> {

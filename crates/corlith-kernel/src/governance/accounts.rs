@@ -296,6 +296,8 @@ pub(crate) enum Change<'a> {
         replace: bool,
     },
     Agent(&'a super::agents::AgentChange),
+    /// A recorded change of grants or of an account's status taken back.
+    Undo(&'a super::undo::How),
 }
 
 /// Carry out `change` as `actor` and roll it back where it would commit
@@ -356,5 +358,6 @@ async fn carry_out(ctx: &AppContext, actor: &Actor, change: Change<'_>) -> Resul
             .await
             .map(drop),
         Change::Agent(change) => super::agents::change(ctx, actor, change).await.map(drop),
+        Change::Undo(how) => super::undo::carry_out(ctx, actor, how).await,
     }
 }

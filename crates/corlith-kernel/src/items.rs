@@ -167,6 +167,32 @@ pub async fn offered_fields(
     crate::display::apply_offer(&offer, submitted, stored.map(|entity| &entity.fields))
 }
 
+/// The names of `owners` the principal may know: each account's username for whoever may see the
+/// people list, else its byline while the site shows bylines; one not known is left out.
+pub(crate) async fn owner_names(
+    ctx: &AppContext,
+    principal: &Principal,
+    owners: &[Uuid],
+) -> Result<BTreeMap<Uuid, String>> {
+    if owners.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(if may_list_users(principal) {
+        ctx.users
+            .summaries(owners)
+            .await?
+            .into_iter()
+            .map(|(id, summary)| (id, summary.username))
+            .collect()
+    } else {
+        crate::cards::bylines(ctx, owners)
+            .await?
+            .into_iter()
+            .map(|(id, byline)| (id, byline.name))
+            .collect()
+    })
+}
+
 /// `items` (as shown to the principal) presented, with whether each is editable (decided
 /// on the stored entity, hooks included); and the items with only the fields the principal
 /// may see, which everything else in an answer is built from (`expand` included: eleventh
@@ -199,22 +225,7 @@ async fn present_now(
     // anyone else gets the author's byline (a public card's display name, while the site
     // shows bylines) or nothing: an account is never disclosed by default.
     let owners: Vec<Uuid> = items.iter().filter_map(|item| item.owner_id).collect();
-    let names: BTreeMap<Uuid, String> = if owners.is_empty() {
-        BTreeMap::new()
-    } else if may_list_users(principal) {
-        ctx.users
-            .summaries(&owners)
-            .await?
-            .into_iter()
-            .map(|(id, summary)| (id, summary.username))
-            .collect()
-    } else {
-        crate::cards::bylines(ctx, &owners)
-            .await?
-            .into_iter()
-            .map(|(id, byline)| (id, byline.name))
-            .collect()
-    };
+    let names = owner_names(ctx, principal, &owners).await?;
     let settings = ctx.languages.settings().await?;
     // The translations the caller may view, decided once for the page (twenty-first review
     // M3: not per item and language).
@@ -503,6 +514,21 @@ pub async fn changed_item(
     fields: serde_json::Map<String, Value>,
 ) -> Result<Save> {
     let stored = changeable(ctx, principal, subtype, id, Access::Update).await?;
+    changed_version(ctx, principal, subtype, stored, expected, title, fields).await
+}
+
+/// [`changed_item`] of `stored`, an item or a translation that the principal was found to be
+/// allowed to change just now.
+pub(crate) async fn changed_version(
+    ctx: &AppContext,
+    principal: &Principal,
+    subtype: &Subtype,
+    stored: Entity,
+    expected: Option<Uuid>,
+    title: Option<String>,
+    fields: serde_json::Map<String, Value>,
+) -> Result<Save> {
+    let id = stored.id;
     corlith_api::input::known_fields(subtype, &fields)?;
     capped(&fields)?;
     let base = if ctx.entity_access.stage_set_of(&stored).await?.is_some() {
@@ -610,6 +636,30 @@ pub async fn delete(
             Err(masked_deletion(error))
         }
         Err(error) => Err(masked_deletion(error)),
+    }
+}
+
+/// [`delete`] held to the whole set `held`: what goes with the item and what loses a reference to
+/// it, each at its revision. A conflict says that something changed, or that something refers to
+/// the item, and never what.
+pub(crate) async fn delete_set(
+    ctx: &AppContext,
+    principal: &Principal,
+    id: Uuid,
+    held: &corlith_entity::DeletionHold,
+) -> Result<()> {
+    match ctx.entity_access.delete_exactly(principal, id, held).await {
+        Ok(_) => Ok(()),
+        Err(error @ Error::Conflict(_)) => {
+            // Which conflict it was, for the answer only: nothing was deleted either way.
+            if let Ok(now) = ctx.entities.deletion_effects(id).await
+                && corlith_entity::DeletionHold::of(&now) != *held
+            {
+                return Err(stale_revision());
+            }
+            Err(masked_deletion(error))
+        }
+        Err(error) => Err(error),
     }
 }
 

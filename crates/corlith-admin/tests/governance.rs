@@ -503,7 +503,10 @@ async fn the_audit_log_lists_authority_changes(db: Db) {
             "menu.",
             "media.",
             "display.",
-            "listing."
+            "listing.",
+            "agent.",
+            "approval.",
+            "audit."
         ])
     );
     // Unknown filters are ignored rather than trusted.

@@ -15,7 +15,9 @@ use corlith_core::{Error, Result};
 use futures::TryStreamExt;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::buffered::BufWriter;
-use object_store::client::{HttpClient, HttpConnector};
+use object_store::client::{
+    HttpClient, HttpConnector, HttpError, HttpErrorKind, HttpRequest, HttpResponse, HttpService,
+};
 use object_store::path::Path as ObjectPath;
 use object_store::{ClientOptions, GetOptions, GetRange, ObjectStore, ObjectStoreExt, RetryConfig};
 use serde::{Deserialize, Serialize};
@@ -82,24 +84,76 @@ pub struct S3Storage {
 fn s3_error(error: object_store::Error) -> Error {
     match error {
         object_store::Error::NotFound { .. } => Error::not_found("file"),
-        other => Error::storage(format!("object storage: {other}")),
+        other => failed(&other),
     }
 }
 
+/// `error` as the operator reads it: a redirect is a wrong setting, anything else the store's
+/// failure.
+fn failed(error: &(dyn std::error::Error + 'static)) -> Error {
+    let redirected = std::iter::successors(Some(error), |error| error.source())
+        .any(<dyn std::error::Error>::is::<Redirected>);
+    if redirected {
+        Error::config(Redirected.to_string())
+    } else {
+        Error::storage(format!("object storage: {error}"))
+    }
+}
+
+/// The object storage answered with a redirect ([`NoRedirects`]). Where to is not said: whoever
+/// answers for the endpoint chose it.
+#[derive(Debug)]
+struct Redirected;
+
+impl std::fmt::Display for Redirected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the object storage answers with a redirect to another address, which is never \
+             followed: give the endpoint that answers itself (media.s3.endpoint) and the bucket's \
+             own region (media.s3.region)",
+        )
+    }
+}
+
+impl std::error::Error for Redirected {}
+
 /// The transport of [`S3Storage::new`]: the library's own client follows redirects, and a 307
 /// or 308 sends an upload's bytes again, so whoever answers for the endpoint could have a
-/// private file sent to a host nobody configured. Here a redirect is an error of the store.
+/// private file sent to a host nobody configured. Here a redirect is an error, [`Redirected`].
 #[derive(Debug)]
 struct NoRedirects {
     allow_http: bool,
     timeout: Duration,
+    /// A host name and the address it has whatever the name service says (tests only).
+    resolve: Option<(String, std::net::SocketAddr)>,
+}
+
+/// The client [`NoRedirects`] makes.
+#[derive(Debug)]
+struct Direct(reqwest::Client);
+
+#[async_trait]
+impl HttpService for Direct {
+    async fn call(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let answer = self.0.call(request).await?;
+        let status = answer.status();
+        if status.is_redirection() && status != reqwest::StatusCode::NOT_MODIFIED {
+            // Of a kind the library does not try again.
+            return Err(HttpError::new(HttpErrorKind::Unknown, Redirected));
+        }
+        Ok(answer)
+    }
 }
 
 impl HttpConnector for NoRedirects {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
         // The library's own defaults otherwise; its options cannot be read back, so what
         // `S3Storage` sets among them is set here again.
-        reqwest::Client::builder()
+        let mut client = reqwest::Client::builder();
+        if let Some((host, address)) = &self.resolve {
+            client = client.resolve(host, *address);
+        }
+        client
             .user_agent("corlith")
             .redirect(reqwest::redirect::Policy::none())
             .https_only(!self.allow_http)
@@ -107,7 +161,7 @@ impl HttpConnector for NoRedirects {
             .connect_timeout(Duration::from_secs(5))
             .http1_only()
             .build()
-            .map(HttpClient::new)
+            .map(|client| HttpClient::new(Direct(client)))
             .map_err(|error| object_store::Error::Generic {
                 store: "S3",
                 source: Box::new(error),
@@ -117,16 +171,31 @@ impl HttpConnector for NoRedirects {
 
 impl S3Storage {
     pub fn new(settings: &S3Settings) -> Result<Self> {
+        Self::connected(settings, None)
+    }
+
+    /// [`new`](Self::new), with `host` at `address` whatever the name service says (`testing`
+    /// feature only): a bucket's own host name, at a local server.
+    #[cfg(feature = "testing")]
+    pub fn testing_at(
+        settings: &S3Settings,
+        host: &str,
+        address: std::net::SocketAddr,
+    ) -> Result<Self> {
+        Self::connected(settings, Some((host.to_owned(), address)))
+    }
+
+    /// The one place that chooses the transport, which nobody outside may: another could follow
+    /// redirects (seventy-fourth review BO4).
+    fn connected(
+        settings: &S3Settings,
+        resolve: Option<(String, std::net::SocketAddr)>,
+    ) -> Result<Self> {
         let connector = NoRedirects {
             allow_http: settings.allow_http,
             timeout: Duration::from_secs(settings.timeout_secs.max(1)),
+            resolve,
         };
-        Self::with_connector(settings, connector)
-    }
-
-    /// [`new`](Self::new) with a custom HTTP transport (e.g. a client that resolves a
-    /// test host name to a local address).
-    pub fn with_connector(settings: &S3Settings, connector: impl HttpConnector) -> Result<Self> {
         let endpoint = settings.endpoint.trim_end_matches('/');
         let insecure = endpoint.starts_with("http://");
         if !insecure && !endpoint.starts_with("https://") {
@@ -193,13 +262,10 @@ impl Storage for S3Storage {
             Err(error) => {
                 // Abandon a started multipart upload so no part is left behind.
                 let _ = writer.abort().await;
-                return Err(Error::storage(format!("object storage: {error}")));
+                return Err(failed(&error));
             }
         };
-        writer
-            .shutdown()
-            .await
-            .map_err(|error| Error::storage(format!("object storage: {error}")))?;
+        writer.shutdown().await.map_err(|error| failed(&error))?;
         Ok(ObjectMeta {
             size,
             modified: None,
@@ -330,7 +396,8 @@ mod tests {
     }
 
     /// Exploit (found with seventy-second review BM1): an endpoint that answers with a
-    /// redirect had the bytes of an upload sent to the host it named.
+    /// redirect had the bytes of an upload sent to the host it named. And seventy-fourth review
+    /// BO4: the operator is told which settings are wrong, and not where the redirect led.
     #[tokio::test]
     async fn no_request_follows_a_redirect_to_another_host() {
         for status in [301, 302, 303, 307, 308] {
@@ -343,12 +410,32 @@ mod tests {
             })
             .expect("configured");
             let key = StorageKey::parse("files/ab/c").expect("valid");
-            let put = storage.put(&key, Box::pin(&b"private"[..])).await;
-            assert!(matches!(put, Err(Error::Storage(_))), "{status}: {put:?}");
-            let got = storage.get(&key, None).await.map(drop);
-            assert!(matches!(got, Err(Error::Storage(_))), "{status}: {got:?}");
-            storage.metadata(&key).await.expect_err("no answer");
-            storage.delete(&key).await.expect_err("not deleted");
+            let large = std::io::Cursor::new(vec![7; BUFFER + 1]);
+            for (what, done) in [
+                (
+                    "put",
+                    storage.put(&key, Box::pin(&b"private"[..])).await.map(drop),
+                ),
+                (
+                    "put in parts",
+                    storage.put(&key, Box::pin(large)).await.map(drop),
+                ),
+                ("get", storage.get(&key, None).await.map(drop)),
+                ("metadata", storage.metadata(&key).await.map(drop)),
+                ("delete", storage.delete(&key).await),
+            ] {
+                let Err(Error::Config(text)) = done else {
+                    panic!("{status}, {what}: {done:?}");
+                };
+                assert!(
+                    text.contains("media.s3.endpoint") && text.contains("media.s3.region"),
+                    "{text}"
+                );
+                assert!(
+                    !text.contains(&elsewhere) && !text.contains("taken"),
+                    "{text}"
+                );
+            }
             let count =
                 |of: &std::sync::atomic::AtomicUsize| of.load(std::sync::atomic::Ordering::SeqCst);
             assert!(count(&asked) >= 4, "{status}");

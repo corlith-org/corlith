@@ -88,6 +88,25 @@ async function refusal(response: Response): Promise<StreamError> {
   return new StreamError(message, response.status, fieldsOf(body.error?.fields));
 }
 
+/** Whether an error report refuses a request for its CSRF token alone. */
+export function refusedForToken(status: number, report: unknown): boolean {
+  return status === 403 && (report as { error?: { code?: unknown } } | null)?.error?.code === "csrf";
+}
+
+/**
+ * `POST` `data`, once more when it is refused only for its token: the refusal changed nothing and
+ * set the cookie a second attempt needs, as for the site's forms (`csrf.ts`).
+ */
+async function post(url: string, data: unknown, accept: string, signal?: AbortSignal): Promise<Response> {
+  const send = () => fetch(url, { method: "POST", credentials: "same-origin", redirect: "manual", headers: jsonHeaders(accept), body: JSON.stringify(data), signal });
+  const response = await send();
+  if (response.status !== 403) {
+    return response;
+  }
+  const report: unknown = await response.clone().json().catch(() => null);
+  return refusedForToken(response.status, report) ? send() : response;
+}
+
 /** The headers of a same-origin JSON request: the CSRF token as Inertia sends it. */
 function jsonHeaders(accept: string): Record<string, string> {
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: accept };
@@ -103,14 +122,7 @@ function jsonHeaders(accept: string): Record<string, string> {
  * when the request is refused (with the server's field errors, if any).
  */
 export async function postJson(url: string, data: unknown, signal?: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    redirect: "manual",
-    headers: jsonHeaders("application/json"),
-    body: JSON.stringify(data),
-    signal,
-  });
+  const response = await post(url, data, "application/json", signal);
   if (!response.ok) {
     throw await refusal(response);
   }
@@ -137,14 +149,8 @@ export async function postStream(
   onEvent: (event: unknown) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    redirect: "manual",
-    headers: jsonHeaders(NDJSON),
-    body: JSON.stringify(data),
-    signal,
-  });
+  // A refusal is a JSON report.
+  const response = await post(url, data, `${NDJSON}, application/json`, signal);
   if (!response.ok) {
     throw await refusal(response);
   }

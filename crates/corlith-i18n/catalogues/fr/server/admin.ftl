@@ -78,6 +78,7 @@ admin-menu-assistant = Assistant
 admin-menu-config = Configuration
 admin-menu-audit = Journal d’audit
 admin-menu-events = Événements
+admin-menu-imports = Importations
 admin-menu-jobs = Tâches
 admin-menu-mail = Courrier
 admin-menu-caches = Caches
@@ -256,3 +257,14 @@ admin-agent-resumed = { $name } peut de nouveau travailler.
 admin-agent-deleted = { $name } est supprimé ; ses jetons ont pris fin.
 admin-agents-all-paused = Tous les agents sont suspendus.
 admin-agents-all-resumed = Les agents peuvent de nouveau travailler, sauf ceux suspendus un par un.
+
+# La file d’approbation, et l’annulation depuis le journal d’audit.
+admin-menu-approvals = Approbations
+admin-approvals-ran = Approuvé : { $tool } a été exécuté.
+admin-approvals-refused = Demande refusée.
+admin-approvals-enabled = Les jetons d’API peuvent maintenant demander une approbation.
+admin-approvals-disabled = Les jetons d’API ne peuvent plus demander, et toutes les demandes en attente ont pris fin.
+admin-audit-undone = Le changement est annulé.
+
+## Imports.
+admin-imports-rolling-back = L’importation est en cours d’annulation.

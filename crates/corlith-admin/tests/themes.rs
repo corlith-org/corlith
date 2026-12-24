@@ -862,6 +862,29 @@ async fn settings_are_typed_contrast_checked_and_audited(db: Db) {
             .to_string()
             .contains("theme.settings.update")
     );
+
+    // From the audit log it is undone, and the undo undone, exactly (seventy-fifth review BP6).
+    let operator =
+        corlith_kernel::tools::Invoker::operator(&corlith_kernel::tools::OperatorKey::testing());
+    let document = corlith_kernel::themes::settings_document(&name("harbour"));
+    let saved = ctx.config.get(&document).await.expect("read");
+    assert!(saved.is_some());
+    for expected in [None, saved] {
+        let query = corlith_kernel::governance::AuditQuery {
+            action: Some("theme.settings.update".to_owned()),
+            limit: 1,
+            ..Default::default()
+        };
+        let newest = corlith_kernel::governance::audit_log(ctx, &query)
+            .await
+            .expect("log")
+            .entries[0]
+            .id;
+        corlith_kernel::governance::undo::undo(ctx, &operator, newest)
+            .await
+            .expect("undone");
+        assert_eq!(ctx.config.get(&document).await.expect("read"), expected);
+    }
 }
 
 /// Thirty-first review X3, the recorded case: the theme's logo, chosen through the settings

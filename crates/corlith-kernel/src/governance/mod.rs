@@ -112,6 +112,7 @@ use crate::context::AppContext;
 pub mod accounts;
 pub mod agents;
 pub mod api_tokens;
+pub mod approvals;
 pub mod audit;
 pub mod browse;
 pub mod first_run;
@@ -121,6 +122,7 @@ pub mod plugins;
 #[cfg(test)]
 mod step_up_coverage;
 pub mod two_step;
+pub mod undo;
 
 pub use audit::{
     AUDIT_TABLE, AuditAction, AuditEntry, AuditPage, AuditQuery, ChainReport, Readers, actions,
@@ -404,6 +406,8 @@ pub const WRITERS: &[&str] = &[
     "paths::save_redirect, paths::delete_redirect, paths::prune_redirects (audit records)",
     "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
     "governance::agents::{create, create_token, set_budgets, pause, resume, delete, pause_all, resume_all} (agents, and their tokens: credentials)",
+    "governance::approvals::{ask, approve, refuse, enable, disable, sweep, follow_askers} (what tokens asked a person for)",
+    "governance::undo::undo (a recorded change taken back, through the function that made it)",
     "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, issue_enrolment_code, offer_enrolment_code, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
     "governance::reset_site_key (the operator: a site key that cannot be read)",
     "governance::operations::{maintenance_on, maintenance_off, begin_deploy, end_deploy, step_done, step_undone} (maintenance mode and deploys: audit records)",
@@ -425,6 +429,7 @@ pub const AUTHORITY_TABLES: &[&str] = &[
     "user_tokens",
     api_tokens::TOKENS_TABLE,
     agents::AGENTS_TABLE,
+    approvals::REQUESTS_TABLE,
     corlith_auth::TWO_STEP_METHODS_TABLE,
     corlith_auth::TWO_STEP_RECOVERY_TABLE,
     corlith_auth::TWO_STEP_ROLES_TABLE,
@@ -1501,6 +1506,9 @@ pub struct Actor {
     /// The tool this actor acts for, when it is a tool's half ([`for_tool`](Self::for_tool)):
     /// recorded on the revisions it makes.
     tool: Option<&'static str>,
+    /// The approval request whose one call this actor makes ([`for_approval`](Self::for_approval)):
+    /// named by every audit record and revision of that call.
+    approval: Option<Uuid>,
 }
 
 /// The witness that a password proof admitted one tool call ([`Actor::witnessed`]): shared by
@@ -1608,6 +1616,7 @@ impl Actor {
             password: PasswordSlot::default(),
             witness: CallWitness::default(),
             tool: None,
+            approval: None,
         }
     }
 
@@ -1671,6 +1680,7 @@ impl Actor {
                 password: PasswordSlot::default(),
                 witness: CallWitness::default(),
                 tool: None,
+                approval: None,
             },
         }
     }
@@ -1700,6 +1710,7 @@ impl Actor {
             password: PasswordSlot::default(),
             witness: CallWitness::default(),
             tool: None,
+            approval: None,
         }
     }
 
@@ -1723,6 +1734,7 @@ impl Actor {
             password: PasswordSlot::default(),
             witness: CallWitness::default(),
             tool: None,
+            approval: None,
         }
     }
 
@@ -1738,6 +1750,7 @@ impl Actor {
             password: PasswordSlot::default(),
             witness: CallWitness::default(),
             tool: None,
+            approval: None,
         }
     }
 
@@ -1753,6 +1766,7 @@ impl Actor {
             password: PasswordSlot::default(),
             witness: CallWitness::default(),
             tool: None,
+            approval: None,
         }
     }
 
@@ -1933,6 +1947,20 @@ impl Actor {
         self
     }
 
+    /// The same actor, making the one call that request `id` of the approval inbox asked for:
+    /// what the call records names the request, so that who asked and what was done stay tied
+    /// when the request itself is long deleted (seventy-fifth review BP7).
+    #[must_use]
+    pub(crate) fn for_approval(mut self, id: Uuid) -> Self {
+        self.approval = Some(id);
+        self
+    }
+
+    /// The approval request this actor's call was asked for in, if it was.
+    pub(crate) fn approval(&self) -> Option<Uuid> {
+        self.approval
+    }
+
     /// Who this actor is, as a revision records it (forty-first review, content tools,
     /// condition 1): its kind — an operator, the system or a plugin has no account, so the
     /// account alone records "nobody" —, its API token, the front it came through, its source
@@ -1966,6 +1994,7 @@ impl Actor {
                 .map(str::to_owned),
             source: self.source.as_str().to_owned(),
             tool: self.tool.map(str::to_owned),
+            approval: self.approval,
         }
     }
 
@@ -2065,6 +2094,9 @@ pub(crate) struct Recorded {
     pub ip: Option<String>,
     #[serde(default)]
     pub session: Option<String>,
+    /// The approval request the change was asked for in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Uuid>,
 }
 
 impl Recorded {
@@ -2103,6 +2135,7 @@ impl Recorded {
             agent: attribution.agent,
             ip: None,
             session: None,
+            approval: attribution.approval,
         }
     }
 }
@@ -2128,6 +2161,7 @@ impl Actor {
             agent: self.origin.agent,
             ip: self.origin.ip.clone(),
             session: self.origin.session.clone(),
+            approval: self.approval,
         }
     }
 
@@ -2175,6 +2209,7 @@ impl Actor {
             password: PasswordSlot::default(),
             witness: CallWitness::default(),
             tool: None,
+            approval: recorded.approval,
         };
         actor.bound.no_authority = true;
         actor
@@ -2199,6 +2234,16 @@ pub(crate) async fn acting_for_request<F: std::future::Future>(
     REQUEST_ACTOR
         .scope((actor, principal.clone()), future)
         .await
+}
+
+/// Run `future` as a request of `principal` at the admin interface would, for tests outside the
+/// crate (the `testing` feature only): what it saves, that person made.
+#[cfg(feature = "testing")]
+pub async fn in_a_request_for_tests<F: std::future::Future>(
+    principal: &corlith_auth::Principal,
+    future: F,
+) -> F::Output {
+    acting_for_request(Actor::principal(principal), principal, future).await
 }
 
 /// The actor **to record** a change `principal` makes with: the actor of the request — or of the
@@ -2760,7 +2805,8 @@ impl GovernanceLock {
 /// in the lock's transaction it reads (a select), removes carried-out follow-ups of address
 /// writes, writes the key/value store ([`RecordLock::kv`]: the state of maintenance mode and of
 /// deploys, and the entries open to the operator, on which no permission and no cached page
-/// depends), and writes audit records — nothing else, so nothing made through it can be an
+/// depends), the requests that wait for a person ([`approvals`]: a request is no right to
+/// anything), and writes audit records — nothing else, so nothing made through it can be an
 /// authority change that would need the caches forgotten (twenty-fifth review R4).
 #[derive(Debug)]
 pub(crate) struct RecordLock(GovernanceLock);
@@ -3573,8 +3619,13 @@ pub async fn update_user(
         .password
         .as_deref()
         .is_some_and(|password| !password.is_empty());
+    // Read before the change, which takes the confirmation away.
+    let known_there = target.is_active() && lock.users.email_verified_at(id).await?.is_some();
     let user = update_user_locked(&lock, actor, &target, change, prepared, keep).await?;
     lock.release().await?;
+    if known_there && !user.email.eq_ignore_ascii_case(&target.email) {
+        ctx.mail.address_changed(&target).await;
+    }
     if password_changed {
         // After the change is committed: a failure to queue the notice never undoes it.
         ctx.mail.password_changed(&user, None).await;
@@ -3723,6 +3774,17 @@ pub async fn set_user_status(
     id: Uuid,
     status: UserStatus,
 ) -> Result<User> {
+    change_user_status(ctx, actor, id, status, None).await
+}
+
+/// [`set_user_status`], only while the account's status is `from` when one is given (an undo).
+async fn change_user_status(
+    ctx: &AppContext,
+    actor: &Actor,
+    id: Uuid,
+    status: UserStatus,
+    from: Option<UserStatus>,
+) -> Result<User> {
     require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let g = &lock;
@@ -3730,6 +3792,9 @@ pub async fn set_user_status(
     let before = Plan::current(g).await?;
     let authority = authority(g, &before, actor).await?;
     guard_account(g, &before, &authority, actor, target.id).await?;
+    if from.is_some_and(|from| from != target.status) {
+        return Err(undo::changed_since());
+    }
     if actor.user_id() == Some(target.id) && status == UserStatus::Blocked {
         return Err(Error::conflict(said(self_block())));
     }
@@ -4068,6 +4133,20 @@ pub async fn change_grants(
     remove: &[String],
     confirmed: bool,
 ) -> Result<(Vec<String>, bool)> {
+    change_grants_held(ctx, actor, role, add, remove, confirmed, false).await
+}
+
+/// [`change_grants`]; when `exact` (an undo), only while the role holds everything in `remove` and
+/// nothing in `add`.
+async fn change_grants_held(
+    ctx: &AppContext,
+    actor: &Actor,
+    role: &str,
+    add: &[String],
+    remove: &[String],
+    confirmed: bool,
+    exact: bool,
+) -> Result<(Vec<String>, bool)> {
     require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
     let plan = Plan::current(&lock).await?;
@@ -4085,6 +4164,9 @@ pub async fn change_grants(
         ));
     }
     let current: BTreeSet<String> = lock.roles.permissions_of(role).await?.into_iter().collect();
+    if exact && !undo::holds_since(&current, add, remove) {
+        return Err(undo::changed_since());
+    }
     let mut wanted = current.clone();
     wanted.extend(add.iter().cloned());
     for permission in remove {
@@ -4634,6 +4716,17 @@ impl ImportScope {
         }
     }
 
+    /// The action and the summary under which an undo's document is recorded.
+    fn restores(&self) -> Option<&(AuditAction, Value)> {
+        match self {
+            Self::Edit(crate::config_transfer::Edit {
+                change: crate::config_transfer::EditChange::Restore { record, .. },
+                ..
+            }) => Some(record),
+            _ => None,
+        }
+    }
+
     /// The documents that stay in the store only because the import names them as installed by its
     /// deploy: for its audit record (seventieth review BK4).
     fn kept(
@@ -4939,7 +5032,18 @@ pub async fn import_config_in(
         revoke_forbidden_locked(&lock, actor).await?;
     }
     let kept = scope.kept(&documents, &stored);
-    if !summary.is_empty() || kept.is_some() {
+    if let Some((action, summary)) = scope.restores() {
+        // One document put back: recorded as its change by hand is, so that it reads, is read by
+        // and is undone like one.
+        let name = scope.only().and_then(|names| names.into_iter().next());
+        lock.record(
+            actor,
+            *action,
+            Target::config(name.as_deref().unwrap_or_default()),
+            summary.clone(),
+        )
+        .await?;
+    } else if !summary.is_empty() || kept.is_some() {
         lock.record(
             actor,
             actions::CONFIG_IMPORT,

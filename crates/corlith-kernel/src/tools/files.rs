@@ -1635,9 +1635,13 @@ impl ContentImport {
                     done.written.push((made.id, made.revision_id));
                 }
                 if *publish {
-                    let (_, made) =
-                        Box::pin(site.publish_item(item.entity_type, &item.type_name, *id, true))
-                            .await?;
+                    let (_, made) = Box::pin(site.publish_item(
+                        (item.entity_type, &item.type_name),
+                        *id,
+                        true,
+                        None,
+                    ))
+                    .await?;
                     if let Some(made) = made {
                         done.written.push((made.id, made.revision_id));
                     }

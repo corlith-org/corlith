@@ -1067,6 +1067,7 @@ impl AppBuilder {
         // from the gate's first use on — the permissions synchronised below included — and
         // carried out after it (twenty-fourth review Q1).
         crate::paths::follow_gate_changes(&governance, follow_ups.clone());
+        crate::governance::approvals::follow_askers(&governance);
         let entity_access = EntityAccess::new(
             Arc::clone(&hooks),
             Arc::clone(&permissions),

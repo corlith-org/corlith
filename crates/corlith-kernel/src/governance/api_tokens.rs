@@ -266,10 +266,11 @@ type Row = (
     Option<Uuid>,
 );
 
-/// What [`authenticate`] reads of a token: id, digest, owner, name, scopes, credential
+/// What [`unspent`] reads of a token: id, prefix, digest, owner, name, scopes, credential
 /// epoch, expiry, revocation, agent.
 type Stored = (
     Uuid,
+    String,
     String,
     Uuid,
     String,
@@ -697,20 +698,19 @@ async fn revoke_descendants(
     Ok(unrevoked)
 }
 
-/// The stored token `presented` stands for, if it exists, its digest matches (compared in
-/// constant time), and it is neither revoked nor expired at `now`. Whether its owner may
-/// still sign in is the caller's to check (with the returned credential epoch).
-pub async fn authenticate(
+/// The stored token that `which` selects, with its digest, if it is neither revoked nor expired
+/// at `now`. Whom it stands for is the web API's to say (`crate::api::token_caller`).
+async fn unspent(
     db: &Db,
-    key: &TokenKey,
-    presented: &Presented,
+    which: Expr,
     now: DateTime<Utc>,
-) -> Result<Option<Authenticated>> {
+) -> Result<Option<(String, Authenticated)>> {
     let row: Option<Stored> = db
         .fetch_optional(
             &Query::select()
                 .columns([
                     "id",
+                    "prefix",
                     "digest",
                     "user_id",
                     "name",
@@ -721,28 +721,66 @@ pub async fn authenticate(
                     "agent_id",
                 ])
                 .from(TOKENS_TABLE)
-                .and_where(Expr::col("prefix").eq(presented.prefix.as_str()))
+                .and_where(which)
                 .to_owned(),
         )
         .await?;
-    let Some((id, digest, owner, name, scopes, credential_epoch, expires_at, revoked_at, agent)) =
-        row
+    let Some((
+        id,
+        prefix,
+        digest,
+        owner,
+        name,
+        scopes,
+        credential_epoch,
+        expires_at,
+        revoked_at,
+        agent,
+    )) = row
     else {
         return Ok(None);
     };
-    if !key.verify(presented, &digest) || revoked_at.is_some() || expires_at.as_datetime() <= now {
+    if revoked_at.is_some() || expires_at.as_datetime() <= now {
         return Ok(None);
     }
-    Ok(Some(Authenticated {
-        id,
-        prefix: token::display_prefix(&presented.prefix),
-        name,
-        owner,
-        scopes: split_scopes(scopes),
-        credential_epoch,
-        expires_at: expires_at.as_datetime(),
-        agent,
-    }))
+    Ok(Some((
+        digest,
+        Authenticated {
+            id,
+            prefix: token::display_prefix(&prefix),
+            name,
+            owner,
+            scopes: split_scopes(scopes),
+            credential_epoch,
+            expires_at: expires_at.as_datetime(),
+            agent,
+        },
+    )))
+}
+
+/// The stored token `presented` stands for, if it exists, its digest matches (compared in
+/// constant time), and it is neither revoked nor expired at `now`. Whether its owner may
+/// still sign in is the caller's to check (with the returned credential epoch).
+pub async fn authenticate(
+    db: &Db,
+    key: &TokenKey,
+    presented: &Presented,
+    now: DateTime<Utc>,
+) -> Result<Option<Authenticated>> {
+    Ok(
+        unspent(db, Expr::col("prefix").eq(presented.prefix.as_str()), now)
+            .await?
+            .filter(|(digest, _)| key.verify(presented, digest))
+            .map(|(_, token)| token),
+    )
+}
+
+/// Token `id` as stored in `db`, if it is neither revoked nor expired at `now`: for a call asked
+/// for with it earlier, when nobody presents it ([`super::approvals`]).
+pub(crate) async fn living(db: &Db, id: Uuid, now: DateTime<Utc>) -> Result<Option<Authenticated>> {
+    Ok(unspent(db, Expr::col("id").eq(id), now)
+        .await?
+        .map(|(_, token)| token))
 }
 
 /// Tokens, newest first: `owner`'s, or every account's (`None`); one page and the total. An

@@ -30,8 +30,11 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use corlith_core::{Error, Identifier, Result};
-use corlith_entity::{Direction, EntityQuery, Restriction, SortKey, Subtype, TimeBound, TimeOp};
-use corlith_tools::{CliShape, Definition, Effect, Front, Preview, Stability, Tool};
+use corlith_entity::{
+    DeletionEffects, DeletionHold, Direction, EntityQuery, Restriction, SortKey, Subtype,
+    TimeBound, TimeOp,
+};
+use corlith_tools::{CliShape, Definition, Description, Effect, Front, Preview, Stability, Tool};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -67,7 +70,7 @@ const ITEM_CAP: usize = 64 * 1024;
 /// The interim rule, in each destructive definition's summary.
 macro_rules! needs_a_person {
     () => {
-        " Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists."
+        " Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests."
     };
 }
 
@@ -766,6 +769,8 @@ pub(super) struct UpdateInput {
 pub(super) struct ChangePlan {
     request: ItemChangeRequest,
     changes: Vec<String>,
+    /// The key the item has, for a plan that replaces it.
+    key: Option<String>,
 }
 
 /// The revision `save` is made against.
@@ -863,6 +868,7 @@ impl Tool<AppContext, Invoker> for ItemUpdate {
         }
         Ok(ChangePlan {
             changes,
+            key: None,
             request: ItemChangeRequest {
                 entity_type: entity_type.to_owned(),
                 subtype: subtype.name.to_string(),
@@ -946,6 +952,8 @@ pub(super) struct PublishPlan {
     item_type: String,
     id: Uuid,
     changes: Vec<String>,
+    /// The revision the plan read: a change made since is a conflict.
+    expected: Uuid,
 }
 
 /// `content.publish` (`true`) or `content.unpublish`.
@@ -978,13 +986,19 @@ impl Tool<AppContext, Invoker> for ContentPublish {
         Ok(PublishPlan {
             item_type: subtype.name.to_string(),
             id,
+            expected: revision_of(&save)?,
             changes: save.changes,
         })
     }
 
     async fn commit(&self, site: &Writes<'_>, plan: PublishPlan) -> Result<ItemChange> {
         let made = site
-            .publish_item(CONTENT, &plan.item_type, plan.id, self.0)
+            .publish_item(
+                (CONTENT, &plan.item_type),
+                plan.id,
+                self.0,
+                Some(plan.expected),
+            )
             .await?;
         finished(
             site,
@@ -1000,9 +1014,18 @@ impl Tool<AppContext, Invoker> for ContentPublish {
     }
 }
 
+#[async_trait]
 impl Preview<AppContext, Invoker> for ContentPublish {
     fn preview(&self, plan: &PublishPlan) -> ItemChange {
         preview_change(&plan.changes, self.outcome(), plan.id)
+    }
+
+    fn basis(&self, plan: &PublishPlan) -> Option<String> {
+        Some(format!("revision {}", plan.expected))
+    }
+
+    async fn describe(&self, site: &Reads<'_>, plan: &PublishPlan) -> Result<Description> {
+        site.describe_unpublishing(plan.id).await
     }
 }
 
@@ -1043,13 +1066,13 @@ const TERM_DELETE_TOOL: Definition = Definition {
     ..CONTENT_DELETE_TOOL
 };
 
-/// A deletion planned: the item and its title.
+/// A deletion planned: the item, and everything that goes or changes with it.
 pub(super) struct DeletePlan {
     item_type: String,
     id: Uuid,
     title: String,
-    /// The revision the plan read (its latest version): a change made since is a conflict.
-    expected: Uuid,
+    /// The whole set, each thing at the revision the plan read: the commit is held to it.
+    effects: DeletionEffects,
 }
 
 /// `content.delete` or `term.delete`.
@@ -1080,12 +1103,16 @@ impl Tool<AppContext, Invoker> for ItemDelete {
             .item_type(entity_type_of(self.0), &input.item_type)
             .await?;
         let id = site.item_id(&subtype, &input.id).await?;
-        let stored = site.removable_item(&subtype, id).await?;
+        let effects = site.removable_set(&subtype, id).await?;
         Ok(DeletePlan {
             item_type: subtype.name.to_string(),
             id,
-            expected: stored.latest_revision_id(),
-            title: stored.title,
+            title: effects
+                .removes
+                .first()
+                .map(|item| item.title.clone())
+                .unwrap_or_default(),
+            effects,
         })
     }
 
@@ -1093,7 +1120,7 @@ impl Tool<AppContext, Invoker> for ItemDelete {
         site.remove_item(
             (entity_type_of(self.0), &plan.item_type),
             plan.id,
-            plan.expected,
+            &DeletionHold::of(&plan.effects),
         )
         .await?;
         Ok(deleted(&plan, false))
@@ -1104,9 +1131,18 @@ impl Tool<AppContext, Invoker> for ItemDelete {
     }
 }
 
+#[async_trait]
 impl Preview<AppContext, Invoker> for ItemDelete {
     fn preview(&self, plan: &DeletePlan) -> ItemChange {
         deleted(plan, true)
+    }
+
+    fn basis(&self, plan: &DeletePlan) -> Option<String> {
+        Some(crate::told::basis(&plan.effects))
+    }
+
+    async fn describe(&self, site: &Reads<'_>, plan: &DeletePlan) -> Result<Description> {
+        site.describe_deletion(&plan.effects).await
     }
 }
 
@@ -1426,13 +1462,15 @@ impl Tool<AppContext, Invoker> for ItemRekey {
             .await?;
         let expected = revision_of(&save)?;
         let key = site.key_for(&subtype, &input.key, Some(id)).await?;
-        let changes = if site.key_of(id).await?.as_deref() == Some(key.as_str()) {
+        let held = site.key_of(id).await?;
+        let changes = if held.as_deref() == Some(key.as_str()) {
             Vec::new()
         } else {
             vec!["key".to_owned()]
         };
         Ok(ChangePlan {
             changes,
+            key: held,
             request: ItemChangeRequest {
                 entity_type: entity_type.to_owned(),
                 subtype: subtype.name.to_string(),
@@ -1459,9 +1497,27 @@ impl Tool<AppContext, Invoker> for ItemRekey {
     }
 }
 
+#[async_trait]
 impl Preview<AppContext, Invoker> for ItemRekey {
     fn preview(&self, plan: &ChangePlan) -> ItemChange {
         preview_change(&plan.changes, "rekeyed", plan.request.id)
+    }
+
+    /// The revision, the key that is retired and the new one.
+    fn basis(&self, plan: &ChangePlan) -> Option<String> {
+        Some(format!(
+            "revision {}, key {:?}, new key {:?}",
+            plan.request.expected, plan.key, plan.request.set_key
+        ))
+    }
+
+    async fn describe(&self, site: &Reads<'_>, plan: &ChangePlan) -> Result<Description> {
+        site.describe_rekeying(
+            plan.request.id,
+            plan.key.as_deref(),
+            plan.request.set_key.as_deref().unwrap_or_default(),
+        )
+        .await
     }
 }
 
@@ -1477,7 +1533,7 @@ const KEY_RELEASE_TOOL: Definition = Definition {
     name: "content.release_key",
     summary: concat!(
         "Release a retired stable key of a content type or a term set, so a later item may take it (the operator's only; recorded in the audit log). Whatever still names the key will name that item.",
-        needs_a_person!()
+        " Destructive: confirmed, never run for an API token, and not to be asked for through the approval inbox."
     ),
     permissions: &[crate::keys::SET_KEYS],
     authority: false,

@@ -631,6 +631,8 @@ async fn managed_redirects_and_every_open_redirect_shape(db: Db) {
     assert_eq!(local.status.as_u16(), 302);
     assert_redirect(&visitor.get("/home-again").await, 302, "/");
     // Reserved sources, loops.
+    // Nor a question mark or a hash that is written so that the check of the path does not see
+    // what it stands for (seventy-sixth review BQ5); a query but the number of an entry is none.
     for source in [
         "/admin",
         "/Login",
@@ -638,6 +640,16 @@ async fn managed_redirects_and_every_open_redirect_shape(db: Db) {
         "/",
         "relative",
         "/a/../admin",
+        "/admin%3Fp=12",
+        "/api%3Fp=12",
+        "/%3Fp=12",
+        "/%3fp=12",
+        "/admin%23x",
+        "/%23",
+        "/shop%3Fp=1?p=12",
+        "/shop?colour=red",
+        "/admin?p=12",
+        "/shop?p=12&page_id=3",
     ] {
         let response = send(
             &mut mover,
@@ -650,6 +662,16 @@ async fn managed_redirects_and_every_open_redirect_shape(db: Db) {
         let errors = errors_after(&mut mover, &response, referer).await;
         assert!(errors["source"].is_string(), "{source}: {errors}");
     }
+    let numbered = send(
+        &mut mover,
+        Method::POST,
+        "/admin/redirects",
+        post("/shop?p=12", "/counter"),
+        referer,
+    )
+    .await;
+    assert_eq!(numbered.status.as_u16(), 302, "{}", numbered.text());
+    assert_redirect(&visitor.get("/shop?p=12").await, 302, "/counter");
     send(
         &mut mover,
         Method::POST,

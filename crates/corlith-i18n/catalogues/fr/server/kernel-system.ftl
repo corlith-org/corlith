@@ -300,3 +300,85 @@ kernel-agents-model-unattributed = Ce travail ne dit pas au nom de qui il interr
 kernel-first-run-taken = Ce site a déjà un compte : il est installé.
 kernel-first-run-another = Une autre installation a commencé avec cette base de données. Poursuivez celle-là, ou utilisez une base vide.
 kernel-first-run-ended = Ce site a déjà été installé. Créez un compte avec `corlith user create`.
+
+## La file d’approbation : ce qu’un jeton d’API ne peut pas faire, il peut le demander à une personne.
+kernel-system-permission-approvals = Décider de ce que demandent les jetons d’API
+kernel-system-permission-approvals-description = Voir ce qui attend une personne, l’approuver ou le refuser. Approuver, c’est faire l’appel soi-même : il faut donc aussi les permissions de ce qui est demandé.
+kernel-approvals-only-tokens-ask = Seul un jeton d’API demande une approbation : une personne fait l’appel elle-même.
+kernel-approvals-only-a-person = Seule une personne peut en décider.
+kernel-approvals-enable-admin = Seuls les administrateurs peuvent autoriser les jetons d’API à demander une approbation.
+kernel-approvals-off = Ce site ne reçoit pas de demandes d’approbation. Un administrateur peut les activer.
+kernel-approvals-too-long = { $max } caractères au plus
+kernel-approvals-too-large = { $max } octets au plus
+kernel-approvals-too-many = { $max } demandes au plus peuvent attendre à la fois. Attendez que certaines soient décidées.
+kernel-approvals-full = Trop de demandes attendent sur ce site. Réessayez plus tard.
+kernel-approvals-not-waiting = Cette demande n’attend plus ({ $state }).
+kernel-approvals-asker-gone = Le demandeur n’a plus le droit de faire cela : la demande a pris fin.
+kernel-approvals-plan-changed = Ce que ferait cette demande a changé depuis son affichage. Rien n’a été exécuté : examinez-la de nouveau.
+kernel-approvals-changed-while-running = Quelque chose a changé pendant l’approbation. Rien n’a été exécuté, et la demande a pris fin.
+# What the site itself says of a request (`corlith_kernel::told`).
+kernel-told-type = Type
+kernel-told-title = Titre
+kernel-told-published = Publié
+kernel-told-published-value = { $published ->
+    [yes] oui
+   *[no] non
+}
+kernel-told-review = En relecture
+kernel-told-review-value = une version modifiée attend d’être relue
+kernel-told-address = Adresse
+kernel-told-no-address = il n’a pas de page à lui
+kernel-told-languages = Langues
+kernel-told-languages-more = { $languages }, et { $count } de plus que vous ne pouvez pas voir
+kernel-told-owner = Propriétaire
+kernel-told-no-owner = personne
+kernel-told-owner-unseen = quelqu’un que vous ne pouvez pas voir
+kernel-told-menus = Liens dans les menus
+kernel-told-menus-value = { $menus } : ils restent dans le menu et ne sont plus affichés
+kernel-told-then = Conséquences
+kernel-told-unpublished = Les visiteurs ne voient plus ni l’élément ni ses traductions. Ce qui y renvoie reste tel quel et ne l’affiche plus.
+kernel-told-deleted = Il est supprimé définitivement, avec ses révisions et ses traductions. Son adresse et les redirections vers lui sont abandonnées. Les contenus qui l’affichent dans leur texte restent tels quels et n’affichent plus rien à sa place.
+kernel-told-key = Clé
+kernel-told-key-none = aucune pour l’instant
+kernel-told-key-retired = { $key }, retirée pour toujours : aucun autre élément ne pourra la prendre
+kernel-told-key-new = Nouvelle clé
+kernel-told-not-all = Cela supprime plus que l’élément lui-même, et vous n’avez pas le droit de tout supprimer.
+kernel-told-removes = Supprimé avec lui : « { $title } » ({ $kind }, { $language }, { $published ->
+    [yes] publié
+   *[no] non publié
+})
+kernel-told-changes = Modifié : « { $title } » ({ $kind }) perd sa référence à ce qui est supprimé
+kernel-told-moves-up = Modifié : « { $title } » ({ $kind }) passe au premier niveau de son ensemble
+kernel-told-unseen-removes = Supprimé avec lui, sans que vous puissiez le voir : { $count } ({ $kind })
+kernel-told-unseen-changes = Modifié, sans que vous puissiez le voir : { $count } ({ $kind })
+kernel-told-menu = Menu
+kernel-told-link-title = Lien
+kernel-told-link-untitled = sans titre propre
+kernel-told-link-target = Mène à
+kernel-told-link-item = « { $title } » ({ $kind })
+kernel-told-link-unseen = un élément que vous ne pouvez pas voir
+kernel-told-link-gone = un élément qui n’existe plus
+kernel-told-link-shown = Affiché
+kernel-told-link-shown-value = { $shown ->
+    [yes] oui
+   *[no] non
+}
+kernel-told-link-above = Sous
+kernel-told-link-top = rien : il est au premier niveau du menu
+kernel-told-link-below = Liens en dessous
+kernel-told-link-nothing-below = aucun
+kernel-approvals-too-much = Cela supprimerait ou modifierait plus de { $max } éléments à la fois : on ne peut pas le demander.
+kernel-approvals-unseen = Cela supprime ou modifie aussi ce que vous ne pouvez pas voir. Quelqu’un qui peut tout voir doit décider.
+
+## Annuler depuis le journal d’audit.
+kernel-undo-changed-since = Cela a de nouveau été modifié depuis l’enregistrement. Annulez d’abord la modification suivante, ou modifiez à la main.
+kernel-undo-only-a-person = Seule une personne peut annuler un changement enregistré.
+kernel-undo-hidden = L’enregistrement vous est masqué : vous ne pouvez pas l’annuler.
+kernel-undo-deleted = Ce qui a été supprimé n’est pas conservé et ne peut pas être remis en place ici.
+kernel-undo-credential = Les mots de passe, jetons, sessions et clés ne sont pas rétablis : créez-en de nouveaux.
+kernel-undo-not-kept = L’enregistrement ne contient pas ce qu’il y avait avant.
+kernel-undo-own-page = Les changements de ce genre s’annulent là où ils se font.
+kernel-undo-event = Ceci consigne un événement : il n’y a aucun changement à annuler.
+kernel-undo-structure = Rétablir un type de contenu pourrait effacer ce que contiennent ses éléments. Modifiez-le à la main.
+kernel-undo-history = C’est dans l’historique de l’élément qu’un état antérieur est rétabli.
+kernel-undo-unknown = Cette version ne connaît pas ce genre d’enregistrement.

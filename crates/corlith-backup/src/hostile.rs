@@ -362,9 +362,11 @@ async fn a_restore_that_fails_half_way_leaves_nothing(db: Db) {
 }
 
 /// Seventy-first review BL1: the commit was sent, and its answer is lost. The rows are there, so
-/// what they need stays: the files, and the key that holds the ledger among them.
+/// the files and the key that holds the ledger among them stay. The plugins of the backup are not
+/// put in place, and the message says that, names the key and says what to do, as it is done where
+/// the restore was begun (seventy-fourth review BO1).
 #[corlith_db::test]
-async fn a_restore_whose_commit_got_no_answer_keeps_what_the_rows_need(db: Db) {
+async fn a_restore_whose_commit_got_no_answer_keeps_files_and_key_and_says_the_rest(db: Db) {
     let fixture = Fixture::new();
     let mut forged = empty(&fixture, &db).await;
     let config = fixture.shape("config");
@@ -381,20 +383,46 @@ async fn a_restore_whose_commit_got_no_answer_keeps_what_the_rows_need(db: Db) {
         .scope((), put_back(&fixture, &db, &forged))
         .await;
     let error = lost.expect_err("no answer").to_string();
-    assert!(error.contains("is not known"), "{error}");
-    assert!(tables::has_rows(&db, "config").await.expect("reads"));
     let key = fixture.settings.plugins.dir.join(".ledger-key");
-    assert!(key.exists(), "{:?}", fixture.left());
+    let plugin = fixture.settings.plugins.dir.join("events");
+    for part in [
+        "is not known",
+        "its plugins are NOT in place",
+        &key.display().to_string(),
+        "Do not start the server",
+        "run the restore again with --replace",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    assert!(tables::has_rows(&db, "config").await.expect("reads"));
+    assert!(key.exists() && !plugin.exists(), "{:?}", fixture.left());
     assert_eq!(fixture.left().len(), 2, "{:?}", fixture.left());
 
-    // As it says: again, over what may be there.
+    // Where there is no archive left to restore again, it says what there is; and it names no key,
+    // for this time none was made.
     let mut archive = Archive::open(&fixture.path("forged"), None, false).expect("opens");
-    let options = Options {
+    let mut options = Options {
         replace: true,
+        again: Some("run the sync again".to_owned()),
         ..Options::default()
     };
-    let done = restore(&fixture.site(&db), &mut archive, &options).await;
+    let site = fixture.site(&db);
+    let lost = crate::restore::ANSWER_LOST
+        .scope((), restore(&site, &mut archive, &options))
+        .await;
+    let error = lost.expect_err("no answer").to_string();
+    assert!(error.contains(": run the sync again."), "{error}");
+    assert!(
+        !error.contains("restore again") && !error.contains("ledger key"),
+        "{error}"
+    );
+
+    // As the first said: again, over what may be there.
+    let mut archive = Archive::open(&fixture.path("forged"), None, false).expect("opens");
+    options.again = None;
+    let done = restore(&site, &mut archive, &options).await;
     assert_eq!(done.expect("restores").ledger, crate::Ledger::Settled);
+    assert!(plugin.exists());
     assert_eq!(fixture.left().len(), 3, "{:?}", fixture.left());
 }
 

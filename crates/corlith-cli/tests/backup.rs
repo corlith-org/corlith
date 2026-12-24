@@ -446,6 +446,17 @@ async fn live(env: &Environment, db: &Db, dir: &Path) -> Lived {
     ];
     insert(db, "api_tokens", &values).await;
     let values = [
+        ("account_id", Cell::Uuid(ann.0)),
+        ("agent_id", Cell::Null),
+        ("tool", text("content.delete")),
+        ("state", text("waiting")),
+        ("ended_at", Cell::Null),
+        ("decided_by", Cell::Null),
+        ("note", Cell::Null),
+        ("logged", Cell::Bool(false)),
+    ];
+    insert(db, "approval_requests", &values).await;
+    let values = [
         ("state", text("pending")),
         ("queue", text("nobody")),
         ("job_type", text("nobody.job")),
@@ -565,6 +576,11 @@ async fn a_site_is_backed_up_and_put_back_by_the_operator(db: Db) {
     assert_ne!(
         only(&target_db, "api_tokens", "revoked_at").await,
         Cell::Null
+    );
+    // A request that waited then may have been refused since (seventy-fifth review BP8).
+    assert_eq!(
+        only(&target_db, "approval_requests", "state").await,
+        Cell::Text("ended".to_owned())
     );
     let log = everything(&target_db).await;
     assert!(

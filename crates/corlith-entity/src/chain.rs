@@ -43,6 +43,11 @@ pub const REVISION_FORM: &str = "corlith.content-revision.2";
 /// taken away, changed or added after it was written no longer gives its stored hash.
 pub const AGENT_REVISION_FORM: &str = "corlith.content-revision.3";
 
+/// The form of a revision made by a call that a person approved: the second form's elements, then
+/// the agent (null for none), then the approval request. Used only when there is a request, so
+/// every revision without one hashes as before.
+pub const APPROVED_REVISION_FORM: &str = "corlith.content-revision.4";
+
 /// Who made a revision, as the save pipeline knew it — never from the input of the save
 /// (forty-first review, content tools, condition 1). Recorded beside the account
 /// (`author_id`) because an operator, the system or a plugin has none.
@@ -66,6 +71,9 @@ pub struct Attribution {
     /// The tool that made it, when a tool did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// The approval request the change was asked for in, when a person approved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Uuid>,
 }
 
 impl Default for Attribution {
@@ -78,6 +86,7 @@ impl Default for Attribution {
             front: None,
             source: "system".to_owned(),
             tool: None,
+            approval: None,
         }
     }
 }
@@ -103,8 +112,8 @@ pub struct Hashed<'a> {
 }
 
 /// SHA-256 (hex) of a revision's canonical form: [`REVISION_FORM`] (or
-/// [`AGENT_REVISION_FORM`], for one an agent made), then every field in a fixed
-/// order, object keys sorted and numbers written one way, so a database that reorders JSON keys
+/// [`AGENT_REVISION_FORM`], for one an agent made, or [`APPROVED_REVISION_FORM`], for one an
+/// approved call made), then every field in a fixed order, object keys sorted and numbers written one way, so a database that reorders JSON keys
 /// or rewrites a number (`1.0` as `1`, `1e3` as `1000`) reads back the same hash.
 pub fn revision_hash(revision: &Hashed<'_>) -> String {
     let attribution = revision.attribution;
@@ -129,11 +138,19 @@ pub fn revision_hash(revision: &Hashed<'_>) -> String {
         revision.previous_hash,
         revision.seq,
     ]);
-    if let (Some(agent), Some(elements)) = (attribution.agent, canonical.as_array_mut()) {
-        if let Some(form) = elements.first_mut() {
-            *form = json!(AGENT_REVISION_FORM);
+    let form = match (attribution.approval, attribution.agent) {
+        (Some(_), _) => APPROVED_REVISION_FORM,
+        (None, Some(_)) => AGENT_REVISION_FORM,
+        (None, None) => REVISION_FORM,
+    };
+    if let (true, Some(elements)) = (form != REVISION_FORM, canonical.as_array_mut()) {
+        if let Some(first) = elements.first_mut() {
+            *first = json!(form);
         }
-        elements.push(json!(agent.to_string()));
+        elements.push(json!(attribution.agent.map(|id| id.to_string())));
+        if let Some(approval) = attribution.approval {
+            elements.push(json!(approval.to_string()));
+        }
     }
     hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
 }
@@ -319,6 +336,7 @@ mod tests {
             source: "api".to_owned(),
             tool: Some("content.update".to_owned()),
             agent: None,
+            approval: None,
         }
     }
 
@@ -344,6 +362,32 @@ mod tests {
         assert_eq!(hash(None), revision_hash(&hashed(&fields, &nobody, None)));
         assert_ne!(hash(None), hash(Some(Uuid::nil())));
         assert_ne!(hash(Some(Uuid::max())), hash(Some(Uuid::nil())));
+    }
+
+    /// The same for the approval request, with and without an agent beside it.
+    #[test]
+    fn the_hash_covers_the_approval_and_is_the_old_one_without() {
+        let fields = serde_json::Map::new();
+        let hash = |agent: Option<Uuid>, approval: Option<Uuid>| {
+            let who = Attribution {
+                agent,
+                approval,
+                ..attribution()
+            };
+            revision_hash(&hashed(&fields, &who, None))
+        };
+        assert_eq!(
+            hash(None, None),
+            "f9ea770e97b846d3d31079fb01ad68d18dce49344e567695fd418ed2fd48b285"
+        );
+        let all = [
+            hash(None, None),
+            hash(Some(Uuid::nil()), None),
+            hash(None, Some(Uuid::nil())),
+            hash(None, Some(Uuid::max())),
+            hash(Some(Uuid::nil()), Some(Uuid::nil())),
+        ];
+        assert_eq!(BTreeSet::from(all).len(), 5);
     }
 
     fn hashed<'a>(

@@ -26,6 +26,8 @@ pub struct MenuItem {
     /// prefix and ending with the suffix (for permissions declared per language or per set,
     /// such as `language.<key>.translate_configuration`).
     pub any_permission: Option<(&'static str, &'static str)>,
+    /// When there are any, the viewer must also hold one of these.
+    pub one_of: Vec<String>,
 }
 
 impl MenuItem {
@@ -43,6 +45,7 @@ impl MenuItem {
             position: 0,
             parent: None,
             any_permission: None,
+            one_of: Vec::new(),
         }
     }
 
@@ -51,6 +54,13 @@ impl MenuItem {
     #[must_use]
     pub fn requires_any(mut self, prefix: &'static str, suffix: &'static str) -> Self {
         self.any_permission = Some((prefix, suffix));
+        self
+    }
+
+    /// Shown only to viewers holding one of `permissions`, for a page that each of them opens.
+    #[must_use]
+    pub fn requires_one_of<const N: usize>(mut self, permissions: [&str; N]) -> Self {
+        self.one_of = permissions.map(str::to_owned).into();
         self
     }
 
@@ -206,6 +216,7 @@ impl MenuRegistry {
             .iter()
             .map(|(_, item)| item.clone())
             .filter(|item| item.permissions.iter().all(|p| principal.can(p)))
+            .filter(|item| item.one_of.is_empty() || item.one_of.iter().any(|p| principal.can(p)))
             .filter(|item| {
                 item.any_permission.is_none_or(|(prefix, suffix)| {
                     principal.is_admin

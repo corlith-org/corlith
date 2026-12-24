@@ -451,7 +451,10 @@ time field are on it too.
 With *Schedule publishing*, the edit form of an item shows *Publish at* and *Unpublish at*. The
 times are in the site's [time zone](#dates-and-times), UTC until one is chosen, and stored in UTC. When a time comes, the change is made with your
 rights **as they are then**: if your account was blocked, lost *Schedule publishing* or may no
-longer edit the item, nothing happens and the audit log records why. **Content → Scheduled**
+longer edit the item, nothing happens and the audit log records why. *Publish at* publishes the
+version you saw: if you save the item again yourself, in its form or through the web API, that version
+is published; if anybody or anything else changes it, an agent or a plugin in your name included, nothing is
+published until you set the time again. **Content → Scheduled**
 lists what is waiting. For a content type with review stages a schedule makes the set's chosen
 move instead (see the next section).
 

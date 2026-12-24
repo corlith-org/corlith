@@ -48,7 +48,8 @@ const FORBIDDEN: &[(&str, &str)] = &[
 
 /// What may be imported through a forbidden module (beside constants): the gate's table of
 /// audit actions (constants only), the description of an account change, which documents a
-/// configuration import changes, and an agent, its limits and the description of a change of one
+/// configuration import changes, an agent, its limits and the description of a change of one, a
+/// request that waits for a person and the description of an undo
 /// — plain values, no capability: a body can only hand them to its handle.
 const IMPORTABLE: &[&str] = &[
     "actions",
@@ -60,6 +61,11 @@ const IMPORTABLE: &[&str] = &[
     "Changed",
     "NewAgent",
     "NewAgentToken",
+    // What a token asked for and how a record is undone: descriptions, decided by the gate.
+    "Asked",
+    "Request",
+    "Shown",
+    "Undo",
 ];
 
 /// The files of the tools module that are trusted, not scanned as bodies: the invoker
@@ -542,6 +548,29 @@ const READS: &[(&str, &str)] = &[
         "agent",
         "one stored agent and its owner's name; an agent is refused every other",
     ),
+    (
+        "undoable",
+        "one record of the audit log, as far as the invoker may read it, and the document, role, account or item it names as stored now",
+    ),
+    (
+        "rehearse_undo",
+        "as `rehearse_change` for grants and an account's status; the import's preview for a document; the item as the invoker would save it for a publication",
+    ),
+    ("takes_requests", "the entry that lets API tokens ask"),
+    (
+        "considered_request",
+        "the entry that lets tokens ask, and the asked tool's own plan and rehearsal as the invoker, bound to reading",
+    ),
+    ("own_requests", "the invoker's own approval requests"),
+    (
+        "requests",
+        "the approval requests, without their text, and who asked",
+    ),
+    (
+        "request",
+        "one approval request, and the asked tool's plan as the invoker, which decides whether its text is shown",
+    ),
+    ("undecided_request", "one approval request that waits"),
     ("agent_names", "stored agents' names"),
     (
         "agent_facts",
@@ -756,6 +785,27 @@ const READS: &[(&str, &str)] = &[
         "what a deletion would remove and rewrite, read from the stored references (the operator's only)",
     ),
     (
+        "removable_set",
+        "what the deletion of an item the invoker may remove would remove and rewrite, read from the stored references: past the view check, so that the plan is held to all of it; a tool tells only what `describe_deletion` makes of it",
+    ),
+    (
+        "describe_deletion",
+        "the titles, owners, addresses, menus and keys of what a deletion lists, each as the invoker may view it; the rest by number and kind",
+    ),
+    (
+        "describe_unpublishing",
+        "one item the invoker may view, its languages, owner, address and the menus that link to it",
+    ),
+    (
+        "describe_rekeying",
+        "one item the invoker may view, its languages, owner and address, and the keys it is given",
+    ),
+    (
+        "describe_unlinking",
+        "a menu it is given, and the title of the item a link points at if the invoker may view it",
+    ),
+    ("told_item", "one item as stored, after the view check"),
+    (
         "coming_fields",
         "the entry form's offer and the fields' types, over values given to it; no item is read",
     ),
@@ -780,6 +830,24 @@ const READS: &[(&str, &str)] = &[
         "import_entries",
         "the one file the operator named, read by a thread of its own; nothing of the site",
     ),
+    (
+        "import_inspection",
+        "the one file the operator named, read from its start to its end; nothing of the site",
+    ),
+    (
+        "import_clock",
+        "the time of the database; nothing of the site",
+    ),
+    (
+        "page_path",
+        "whether a path the operator's mapping file names is one a page may have, in memory",
+    ),
+    (
+        "author_pages",
+        "the paths of the stored listings whose address takes an author (the operator's only)",
+    ),
+    ("language_settings", "the site's stored languages"),
+    ("field_types", "the types fields may have, in memory"),
     (
         "import_mapping",
         "the one mapping file the operator named; nothing of the site",

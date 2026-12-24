@@ -7,6 +7,7 @@
 pub mod account;
 pub mod agents;
 pub mod api_tokens;
+pub mod approvals;
 mod assistant;
 mod audit;
 mod auth;
@@ -21,6 +22,7 @@ mod dashboard;
 mod display;
 mod editor;
 mod events;
+mod imports;
 mod interface;
 mod jobs;
 mod languages;
@@ -175,6 +177,10 @@ impl Module for AdminModule {
                 .icon("activity")
                 .requires(corlith_kernel::events::EVENTS_VIEW)
                 .position(75),
+            MenuItem::new("imports", msg!("admin-menu-imports"), imports::INDEX)
+                .icon("import")
+                .requires(corlith_kernel::imports::IMPORT_ADMINISTER)
+                .position(77),
             MenuItem::new("jobs", msg!("admin-menu-jobs"), "/admin/jobs")
                 .icon("list-checks")
                 .requires(JOBS_ADMINISTER)
@@ -197,7 +203,10 @@ impl Module for AdminModule {
             .position(95),
             MenuItem::new("media", msg!("admin-menu-media"), "/admin/media")
                 .icon("image")
-                .requires(corlith_kernel::media::MEDIA_UPLOAD)
+                .requires_one_of([
+                    corlith_kernel::media::MEDIA_UPLOAD,
+                    corlith_kernel::media::MEDIA_ADMINISTER,
+                ])
                 .position(15),
             MenuItem::new("paths", msg!("admin-menu-paths"), "/admin/paths")
                 .icon("link")
@@ -284,6 +293,10 @@ impl Module for AdminModule {
                 .icon("key")
                 .requires(corlith_kernel::governance::agents::AGENTS_ADMINISTER)
                 .position(94),
+            MenuItem::new("approvals", msg!("admin-menu-approvals"), approvals::INDEX)
+                .icon("shield")
+                .requires(corlith_kernel::governance::approvals::APPROVALS_DECIDE)
+                .position(94),
         ];
         for item in items {
             registrar.menu_item(item.requires(ADMIN_ACCESS));
@@ -352,6 +365,9 @@ impl Module for AdminModule {
             .page(corlith_kernel::search::PAGE_PATH, search::page)
             .get(events::INDEX, events::index)
             .get("/admin/events/{id}", events::show)
+            .get(imports::INDEX, imports::index)
+            .get("/admin/imports/{id}", imports::show)
+            .post("/admin/imports/{id}/rollback", imports::roll_back)
             .get(search::INDEX, search::index)
             .put(search::INDEX, search::save)
             .post("/admin/search/rebuild", search::rebuild)
@@ -515,6 +531,8 @@ impl Module for AdminModule {
             .post("/admin/config/import/preview", config::preview)
             .post("/admin/config/import", config::import)
             .get("/admin/audit", audit::index)
+            .get(audit::RECORD, audit::show)
+            .post(audit::UNDO, audit::undo)
             .get("/admin/jobs", jobs::index)
             .post("/admin/jobs/purge", jobs::purge)
             .post("/admin/jobs/{id}/retry", jobs::retry)
@@ -581,6 +599,15 @@ impl Module for AdminModule {
             .no_store(agents::AGENT)
             .no_store(agents::TOKENS)
             .no_store(agents::TOKEN)
+            // What API tokens asked a person for.
+            .get(approvals::INDEX, approvals::index)
+            .post(approvals::ENABLE, approvals::enable)
+            .post(approvals::DISABLE, approvals::disable)
+            .get(approvals::REQUEST, approvals::show)
+            .post(approvals::APPROVE, approvals::approve)
+            .post(approvals::REFUSE, approvals::refuse)
+            .no_store(approvals::INDEX)
+            .no_store(approvals::REQUEST)
             // The account's API tokens; a new token's text is in one response only.
             .get(api_tokens::INDEX, api_tokens::index)
             .post(api_tokens::INDEX, api_tokens::create)

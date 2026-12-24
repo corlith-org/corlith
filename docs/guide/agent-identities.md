@@ -152,4 +152,4 @@ types: whatever you write into the assistant's instructions is sent.
   one can.
 - A site has one model provider at a time, so the policy applies to that one.
 - An agent's owner cannot be changed: make a new agent.
-- Changes an agent proposes for a person to approve are planned.
+- An agent asks a person only for the few tools listed in [Approvals and undo](approvals.md).

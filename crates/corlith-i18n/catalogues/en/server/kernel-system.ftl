@@ -298,3 +298,85 @@ kernel-agents-model-unattributed = This work does not say on whose behalf it ask
 kernel-first-run-taken = This site has an account already: it is set up.
 kernel-first-run-another = Another setup has begun with this database. Go on with that one, or use an empty database.
 kernel-first-run-ended = This site was set up before. Make an account with `corlith user create`.
+
+## The approval inbox: what an API token may not do, it may ask a person for.
+kernel-system-permission-approvals = Decide what API tokens ask for
+kernel-system-permission-approvals-description = See what waits for a person, and approve or refuse it. Approving makes the call yourself, so it also takes the permissions of what is asked for.
+kernel-approvals-only-tokens-ask = Only an API token asks for approval: a person makes the call themselves.
+kernel-approvals-only-a-person = Only a person can decide this.
+kernel-approvals-enable-admin = Only administrators can let API tokens ask for approval.
+kernel-approvals-off = This site takes no requests for approval. An administrator can turn them on.
+kernel-approvals-too-long = at most { $max } characters
+kernel-approvals-too-large = at most { $max } bytes
+kernel-approvals-too-many = At most { $max } requests may wait at once. Wait until some are decided.
+kernel-approvals-full = Too many requests wait on this site. Try again later.
+kernel-approvals-not-waiting = This request waits no more ({ $state }).
+kernel-approvals-asker-gone = Whoever asked may not do this any more, so the request has ended.
+kernel-approvals-plan-changed = What this request would do has changed since it was shown. Nothing was run: look at it again.
+kernel-approvals-changed-while-running = Something changed while the request was approved. Nothing was run, and the request has ended.
+# What the site itself says of a request (`corlith_kernel::told`).
+kernel-told-type = Type
+kernel-told-title = Title
+kernel-told-published = Published
+kernel-told-published-value = { $published ->
+    [yes] yes
+   *[no] no
+}
+kernel-told-review = In review
+kernel-told-review-value = a changed version of it waits for review
+kernel-told-address = Address
+kernel-told-no-address = it has no page of its own
+kernel-told-languages = Languages
+kernel-told-languages-more = { $languages }, and { $count } more that you may not see
+kernel-told-owner = Owner
+kernel-told-no-owner = nobody
+kernel-told-owner-unseen = somebody you may not see
+kernel-told-menus = Links in menus
+kernel-told-menus-value = { $menus }: they stay in the menu and are shown no more
+kernel-told-then = What follows
+kernel-told-unpublished = Visitors see neither it nor its translations any more. What refers to it stays as it is and shows it no more.
+kernel-told-deleted = It is deleted for good with its revisions and its translations. Its address and the redirects to it are given up. Content that shows it inside its text stays as it is and shows nothing in its place.
+kernel-told-key = Key
+kernel-told-key-none = none so far
+kernel-told-key-retired = { $key }, which is retired for ever: no other item can take it
+kernel-told-key-new = New key
+kernel-told-not-all = This removes more than the item itself, and you may not delete all of it.
+kernel-told-removes = Deleted with it: “{ $title }” ({ $kind }, { $language }, { $published ->
+    [yes] published
+   *[no] not published
+})
+kernel-told-changes = Changed: “{ $title }” ({ $kind }) loses its reference to what is deleted
+kernel-told-moves-up = Changed: “{ $title }” ({ $kind }) moves to the top of its set
+kernel-told-unseen-removes = Deleted with it, and you may not see it: { $count } ({ $kind })
+kernel-told-unseen-changes = Changed, and you may not see it: { $count } ({ $kind })
+kernel-told-menu = Menu
+kernel-told-link-title = Link
+kernel-told-link-untitled = without a title of its own
+kernel-told-link-target = Leads to
+kernel-told-link-item = “{ $title }” ({ $kind })
+kernel-told-link-unseen = an item you may not see
+kernel-told-link-gone = an item that is gone
+kernel-told-link-shown = Shown
+kernel-told-link-shown-value = { $shown ->
+    [yes] yes
+   *[no] no
+}
+kernel-told-link-above = Below
+kernel-told-link-top = nothing: it is at the top of the menu
+kernel-told-link-below = Links below it
+kernel-told-link-nothing-below = none
+kernel-approvals-too-much = This would remove or change more than { $max } things at once, which cannot be asked for.
+kernel-approvals-unseen = This also removes or changes what you may not see. Somebody who may see all of it has to decide.
+
+## Undo from the audit log.
+kernel-undo-changed-since = This was changed again since the record. Undo the later change first, or change it by hand.
+kernel-undo-only-a-person = Only a person can undo a recorded change.
+kernel-undo-hidden = The record is hidden from you, so you cannot undo it.
+kernel-undo-deleted = What was deleted is not kept, so it cannot be put back from here.
+kernel-undo-credential = Passwords, tokens, sessions and keys are not put back: make new ones.
+kernel-undo-not-kept = The record does not hold what was there before.
+kernel-undo-own-page = Changes of this kind are undone where they are made.
+kernel-undo-event = This records that something happened: there is no change to undo.
+kernel-undo-structure = Changing a content type back could drop what its items hold. Change it by hand.
+kernel-undo-history = The item’s own history is where an earlier state is put back.
+kernel-undo-unknown = This version does not know this kind of record.

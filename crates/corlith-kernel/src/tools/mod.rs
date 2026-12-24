@@ -21,6 +21,7 @@
 
 mod accounts;
 mod agents;
+mod approvals;
 mod content;
 mod defs;
 mod describe;
@@ -32,7 +33,9 @@ mod operations;
 #[cfg(test)]
 mod scan;
 mod site;
+
 mod translations;
+mod undo;
 
 pub(crate) use crate::governance::accounts::Change;
 /// What a tool asks the audit log and is answered: data, nothing that acts.
@@ -88,6 +91,9 @@ pub struct Invoker {
     principal: Principal,
     actor: Actor,
     front: Front,
+    /// The credential epoch of the session whose request began this work, when it goes on after
+    /// the request ([`roll_back_import`]): it ends with that session's credentials.
+    session_epoch: Option<i64>,
 }
 
 impl Invoker {
@@ -101,7 +107,14 @@ impl Invoker {
             },
             actor: Actor::operator(key),
             front: Front::Cli,
+            session_epoch: None,
         }
+    }
+
+    /// The operator, for this crate's own unit tests: in no build but theirs.
+    #[cfg(test)]
+    pub(crate) fn operator_in_unit_tests() -> Self {
+        Self::operator(&OperatorKey(()))
     }
 
     /// The caller of a web request through `front` (the web API or the agent interface): its
@@ -136,7 +149,45 @@ impl Invoker {
             principal,
             actor,
             front,
+            session_epoch: None,
         }
+    }
+
+    /// The person signed in to the administration, as the request resolved them: for the pages
+    /// that run a tool on their behalf (the approval inbox). Its front is the web's.
+    pub fn signed_in(principal: &crate::Principal) -> Self {
+        Self::made(principal.0.clone(), principal.actor(), Front::Api)
+    }
+
+    /// Whoever asks for a call that a person makes, as the web API would let them in now: bound
+    /// to reading, here where it is made, so that nothing it is handed to can write as it (the
+    /// gate and every content write refuse it, and the executor finds no person present).
+    pub(crate) fn asking(caller: &crate::api::Caller) -> Self {
+        let actor = caller.actor(Source::Api).bound_to(false, false);
+        Self::made(caller.principal.clone(), actor, Front::Api)
+    }
+
+    /// The same invoker, making the one call that approval request `id` asked for.
+    pub(crate) fn approving(&self, id: uuid::Uuid) -> Self {
+        Self {
+            actor: self.actor.clone().for_approval(id),
+            ..self.clone()
+        }
+    }
+
+    /// The same invoker, never able to do more than `other` holds too: its permissions and roles
+    /// are those both have, and it is nobody's administrator.
+    pub(crate) fn within_both(&self, other: &Principal) -> Self {
+        let mut principal = self.principal.clone();
+        principal.permissions = other
+            .permissions
+            .iter()
+            .filter(|permission| self.principal.can(permission))
+            .cloned()
+            .collect();
+        principal.roles.retain(|role| other.roles.contains(role));
+        principal.is_admin = false;
+        Self::made(principal, self.actor.clone(), self.front)
     }
 
     /// The same invoker acting as `actor`, an actor its own was turned into for one call
@@ -145,6 +196,26 @@ impl Invoker {
         Self {
             actor,
             ..self.clone()
+        }
+    }
+
+    /// The same invoker with `principal`, its account as it stands now, narrowed to what the
+    /// actor may do at most.
+    pub(super) fn standing_as(&self, principal: Principal) -> Self {
+        Self {
+            principal: self.actor.narrowed_principal(principal),
+            ..self.clone()
+        }
+    }
+
+    /// The invoker's account as it stands now; anonymous when it was blocked or deleted, and, for
+    /// work that a session began and that goes on after its request, when that session's
+    /// credentials are no longer good (its sessions were ended, its password changed).
+    pub(super) async fn account_now(&self, ctx: &AppContext) -> Result<Principal> {
+        let account = self.actor.user_id();
+        match self.session_epoch {
+            Some(epoch) => ctx.access.principal_for_session(account, epoch).await,
+            None => ctx.access.principal_for(account).await,
         }
     }
 
@@ -237,6 +308,12 @@ pub async fn run(
     registry()?.run(ctx, invoker, name, input, flags).await
 }
 
+/// The SHA-256 of `text`, in hex.
+pub(crate) fn digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
 /// Tool `name`'s plan alone, for `invoker` (`testing` feature only): the test that every
 /// tool's plan changes nothing.
 #[cfg(feature = "testing")]
@@ -286,6 +363,41 @@ impl SiteFacts {
                 .collect(),
         }
     }
+}
+
+/// Begin to roll import `id` back as the signed-in `principal`, who confirmed a moment ago that it
+/// is them, and leave the rest to a task of this server: a rollback takes minutes. Refused when
+/// an import over the same site works. Each deletion is made with the rights the account has at
+/// that moment, and what stays is among the run's messages. It ends early when the account loses
+/// the right or is blocked, and when the credentials of the session that began it are no longer
+/// good: its sessions were ended or its password changed. Signing out in the one browser changes
+/// no credentials, and the work goes on (seventy-sixth review BQ2). What the administration's
+/// page of imports calls: the tool `import.rollback` is on the command line only.
+pub async fn roll_back_import(
+    ctx: &AppContext,
+    principal: &crate::principal::Principal,
+    id: uuid::Uuid,
+) -> Result<()> {
+    let actor = principal.actor();
+    crate::governance::require_step_up(&actor)?;
+    let invoker = Invoker {
+        session_epoch: Some(principal.credential_epoch().ok_or_else(|| {
+            Error::access_denied("only a person signed in rolls an import back here")
+        })?),
+        ..Invoker::made((**principal).clone(), actor, Front::Api)
+    };
+    let invoker = corlith_tools::Invoker::bound(&invoker, &imports::ROLLBACK_TOOL);
+    let lease = Writes::rolling_back(ctx, &invoker)
+        .begin_import_rollback(id)
+        .await?;
+    let ctx = ctx.clone();
+    tokio::spawn(crate::governance::agents::carried(async move {
+        let site = Writes::rolling_back(&ctx, &invoker);
+        if let Err(error) = Box::pin(imports::carry_out(&site, lease)).await {
+            tracing::error!(%error, run = %id, "the rollback of an import ended early; it can be begun again");
+        }
+    }));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -364,5 +476,27 @@ mod tests {
         for _ in 0..3 {
             assert!(OperatorKey::claim().is_none());
         }
+    }
+
+    /// Exploit: a full administrator approves what a narrow token asked for. The call has what
+    /// both hold and is nobody's administrator.
+    #[test]
+    fn an_approved_call_has_only_what_both_hold() {
+        let holding = |permissions: &[&str], is_admin| Principal {
+            permissions: permissions.iter().map(|id| (*id).to_owned()).collect(),
+            is_admin,
+            ..Principal::default()
+        };
+        let approver = Invoker::operator(&OperatorKey(()));
+        let both = approver.within_both(&holding(&["a.one"], true));
+        assert!(!both.principal.is_admin);
+        assert!(both.principal.can("a.one") && !both.principal.can("b.two"));
+
+        let approver = Invoker {
+            principal: holding(&["b.two"], false),
+            ..approver
+        };
+        let both = approver.within_both(&holding(&["a.one", "b.two"], false));
+        assert!(both.principal.can("b.two") && !both.principal.can("a.one"));
     }
 }

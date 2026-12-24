@@ -229,6 +229,25 @@ fn checks_alone_bound_everything() {
     }
 }
 
+/// Fifteenth review F24: a page of a listing, or its read by the web API, has these parameters
+/// itself, so a filter of that name would break it.
+#[test]
+fn f24_a_filter_takes_no_name_the_listing_reads_itself() {
+    let named = |key: &str| {
+        with(json!({ "visitor_filters": [
+            { "key": key, "label": "Q", "on": "title", "op": "contains" }
+        ] }))
+        .problems()
+    };
+    for key in [
+        "page", "sort", "after", "cursor", "param", "limit", "language",
+    ] {
+        let at = format!("visitor_filters.{key}");
+        assert!(!named(key).get(&at).is_empty(), "{key}");
+    }
+    assert!(named("q").is_empty(), "{:?}", named("q"));
+}
+
 #[test]
 fn checks_against_subtypes_type_every_field() {
     let subtypes = subtypes();

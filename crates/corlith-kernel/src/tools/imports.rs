@@ -1,5 +1,6 @@
-//! The import tools (ARCHITECTURE "Importers"): `import.run`, `import.status`,
-//! `import.messages` and `import.rollback`. What a file holds is `corlith-import`'s to read;
+//! The import tools (ARCHITECTURE "Importers"): `import.inspect`, `import.run`,
+//! `import.status`, `import.messages` and `import.rollback`, and the rollback of the
+//! administration's page ([`page`]). What a file holds is `corlith-import`'s to read;
 //! what became of it is `crate::imports`' to record; these decide where things go and save them
 //! through the handles every tool writes with.
 //!
@@ -24,26 +25,30 @@ use uuid::Uuid;
 use super::{Invoker, Reads, Tools, Writes};
 use crate::context::AppContext;
 use crate::governance::actions;
-use crate::imports::{IMPORT_ADMINISTER, Run};
+use crate::imports::{IMPORT_ADMINISTER, LEVELS, Run};
 
+mod custom;
 mod entry;
+mod inspect;
+mod links;
 mod places;
 mod plan;
 mod run;
 mod undo;
+
+pub(super) use undo::carry_out;
 
 use plan::{Count, Tally};
 
 /// Why the tools that write are the command line's only.
 const ON_THE_SERVER: &str =
     "it reads a file on the server, which only the site's operator names on the command line";
-/// Why no agent asks what imports did.
-const NAMES_UNPUBLISHED: &str = "it names what is not published by its title and says what became of it, and is of use only beside a run, which no agent begins";
 const BY_THE_OPERATOR: &str =
     "it deletes much at once, which only the site's operator does, on the command line";
 
 pub(super) fn register(registry: Tools) -> Result<Tools> {
     registry
+        .with(inspect::ImportInspect)?
         .with_preview(ImportRun)?
         .with(ImportStatus)?
         .with(ImportMessages)?
@@ -236,7 +241,7 @@ fn counted(count: &Count, dry_run: bool) -> String {
 
 const STATUS_TOOL: Definition = Definition {
     name: "import.status",
-    summary: "The imports that ran, newest first: what each read, how it stands and what it counted.",
+    summary: "The imports that ran, newest first: what each read, how it stands and what it counted. No agent reads it: it speaks of what is not published.",
     permissions: &[IMPORT_ADMINISTER],
     authority: false,
     effect: Effect::Read,
@@ -248,7 +253,7 @@ const STATUS_TOOL: Definition = Definition {
         rows: Some("runs"),
         ..CliShape::words(&["import", "status"])
     },
-    not_on: &[(Front::Agent, NAMES_UNPUBLISHED)],
+    not_on: &[],
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -370,7 +375,7 @@ struct CountRead {
 
 const MESSAGES_TOOL: Definition = Definition {
     name: "import.messages",
-    summary: "What an import said of single things: those it did not bring and why, those that came otherwise than they were, and those it left as they are here.",
+    summary: "What an import said of single things: those it did not bring and why, those that came otherwise than they were, and those it left as they are here. No agent reads it: it names what is not published.",
     permissions: &[IMPORT_ADMINISTER],
     authority: false,
     effect: Effect::Read,
@@ -382,7 +387,7 @@ const MESSAGES_TOOL: Definition = Definition {
         rows: Some("messages"),
         ..CliShape::words(&["import", "messages"])
     },
-    not_on: &[(Front::Agent, NAMES_UNPUBLISHED)],
+    not_on: &[],
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -391,7 +396,7 @@ struct MessagesInput {
     /// The run, by its id (default: the newest).
     #[serde(default)]
     run: Option<String>,
-    /// Only `not_imported`, `changed` or `note`.
+    /// Only `not_imported`, `changed`, `note`, or `kept` (what a rollback left).
     #[serde(default)]
     level: Option<String>,
     /// Those after this message, by its id: the next page.
@@ -444,11 +449,11 @@ impl Tool<AppContext, Invoker> for ImportMessages {
     async fn plan(&self, site: &Reads<'_>, input: MessagesInput) -> Result<MessagesPlan> {
         site.require(IMPORT_ADMINISTER).await?;
         if let Some(level) = &input.level
-            && !["not_imported", "changed", "note"].contains(&level.as_str())
+            && !LEVELS.contains(&level.as_str())
         {
             return Err(Error::invalid(
                 "level",
-                Text::plain("one of: not_imported, changed, note"),
+                Text::plain(format!("one of: {}", LEVELS.join(", "))),
             ));
         }
         let after = input
@@ -530,7 +535,7 @@ impl Tool<AppContext, Invoker> for ImportMessages {
 // import.rollback
 // ---------------------------------------------------------------------------------------
 
-const ROLLBACK_TOOL: Definition = Definition {
+pub(super) const ROLLBACK_TOOL: Definition = Definition {
     name: "import.rollback",
     summary: "Delete what an import made: entries, terms, files, menus, links and redirects, each only while it is as the import left it and nothing else needs it. What was changed since is listed and kept; what was here before the import is not touched, and what the import changed of an earlier one's is not changed back. Files go two minutes after the entries that showed them, so it may wait that long. Run it with --dry-run first. The operator's only; each deletion recorded in the audit log. Destructive: confirmed.",
     permissions: &[IMPORT_ADMINISTER],

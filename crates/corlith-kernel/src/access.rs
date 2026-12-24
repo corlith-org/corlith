@@ -1743,6 +1743,21 @@ impl EntityAccess {
         language: &str,
         edit: EntityEdit,
     ) -> Result<Entity> {
+        let log = format!("Translated into {language}");
+        self.create_translation_logged(principal, original_id, language, edit, &log)
+            .await
+    }
+
+    /// [`create_translation`](Self::create_translation) with `log` as its revision's log message
+    /// (an import says there what it brought).
+    pub(crate) async fn create_translation_logged(
+        &self,
+        principal: &Principal,
+        original_id: Uuid,
+        language: &str,
+        edit: EntityEdit,
+        log: &str,
+    ) -> Result<Entity> {
         let original = self.inner.entities.get_raw(original_id).await?;
         self.authorize_translation(principal, &original, language)
             .await?;
@@ -1782,7 +1797,7 @@ impl EntityAccess {
                     NewEntity::new(original.entity_type.clone(), original.subtype.clone(), data)
                         .translating(original.id),
                     None,
-                    &format!("Translated into {language}"),
+                    log,
                 )
                 .await;
         }
@@ -1791,7 +1806,7 @@ impl EntityAccess {
             self.inner.entities.create(
                 NewEntity::new(original.entity_type.clone(), original.subtype.clone(), data)
                     .translating(original.id),
-                crate::revisions::meta(principal, format!("Translated into {language}")),
+                crate::revisions::meta(principal, log),
             ),
         )
         .await

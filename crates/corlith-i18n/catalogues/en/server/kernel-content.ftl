@@ -167,7 +167,7 @@ kernel-paths-not-routed = names an entity type without public pages (only those 
 kernel-paths-not-patterns = is not valid patterns: { $error }
 kernel-paths-other-menu = names another menu than its document
 kernel-paths-not-a-menu-document = is not a menu: { $error }
-kernel-paths-source-form = must be a path on this site starting with one / (no spaces, control characters, backslashes or . and .. parts)
+kernel-paths-source-form = must be a path on this site starting with one / (no spaces, control characters, backslashes, question marks, hashes or . and .. parts); only the number of an entry of another site may follow it, as ?p=12
 kernel-paths-source-front-page = cannot be the front page
 kernel-paths-status = must be 301, 302, 307 or 308
 kernel-paths-unused-days = must be 1 to 3650

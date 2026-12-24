@@ -16,7 +16,7 @@ use corlith_entity::{Cardinality, Entity, FieldDefinition, Subtype};
 use corlith_kernel::editorial::schedule::{self, Action};
 use corlith_kernel::editorial::working::{self, Draft, Subject};
 use corlith_kernel::editorial::{PUBLISHING_SCHEDULE, SCHEDULES, WORKING_COPIES};
-use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
+use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log, in_a_request_for_tests};
 use corlith_kernel::media::{MEDIA_UPLOAD, NewUpload};
 use corlith_kernel::terms::{self, PARENT_FIELD, POSITION_FIELD, TreeEntry};
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
@@ -968,7 +968,8 @@ async fn c6_a_publish_schedule_publishes_only_what_its_scheduler_decided(db: Db)
     .await
     .expect("set")
     .expect("a schedule");
-    save_as(ctx, &alice, own.id, "Own, revised", false).await;
+    let revised = save_as(ctx, &alice, own.id, "Own, revised", false);
+    in_a_request_for_tests(&alice, revised).await;
     make_due(ctx).await;
     schedule::run_due(ctx).await.expect("ran");
     assert!(ctx.entities.get_raw(own.id).await.expect("item").status);

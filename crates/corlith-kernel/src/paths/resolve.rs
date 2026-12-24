@@ -13,6 +13,7 @@ use corlith_auth::Principal;
 use corlith_core::{Error, Result};
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::HttpError;
+use corlith_http::inertia::is_inertia;
 use corlith_paths::canonical::{self, encode};
 use corlith_paths::config::CasePolicy;
 use corlith_paths::robots;
@@ -95,15 +96,6 @@ async fn visible(ctx: &AppContext, principal: &Principal, id: Uuid) -> bool {
         .is_ok()
 }
 
-/// Whether the request is an Inertia visit (a redirect elsewhere must leave the page with a
-/// full visit: `409` with `X-Inertia-Location`).
-fn is_inertia(parts: &Parts) -> bool {
-    parts
-        .headers
-        .get("x-inertia")
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"true"))
-}
-
 /// The router's fallback: aliases, then redirects, then not found (see the module
 /// documentation of [`crate::paths`]). `direct` is the router without this fallback.
 pub(crate) async fn fallback(ctx: AppContext, direct: Router, request: Request) -> Response {
@@ -131,6 +123,20 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
     // A spelling in another letter case answers like an unknown path under `not_found`.
     if found.variant && found.case_differs && settings.case == CasePolicy::NotFound {
         return Ok(not_found());
+    }
+
+    // An entry of another site, named by its number: kept only for the very path and number, so
+    // a page's own `p` is answered by the page.
+    if let Some(response) = old_number(
+        ctx,
+        &principal,
+        &found.canonical,
+        parts.uri.query(),
+        is_inertia(&parts.headers),
+    )
+    .await?
+    {
+        return Ok(response);
     }
 
     // A listing's page (its path was checked against every alias and redirect when saved).
@@ -243,30 +249,69 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         .redirect_at_in(&found.canonical, &language.code)
         .await?
     {
-        let Some(location) = redirect_location(ctx, &principal, &stored, &language.code).await?
-        else {
-            return Ok(not_found());
-        };
-        ctx.paths.count_hit(stored.id);
-        let external = matches!(stored.target, StoredTarget::Url { .. });
-        if external && is_inertia(&parts) {
-            return Ok(match HeaderValue::from_str(&location) {
-                Ok(value) => {
-                    let mut response = StatusCode::CONFLICT.into_response();
-                    response.headers_mut().insert("x-inertia-location", value);
-                    response
-                }
-                Err(_) => not_found(),
-            });
-        }
-        let status = redirect_status(ctx, &principal, &stored).await?;
-        let status = StatusCode::from_u16(status)
-            .map_err(|_| Error::internal("a stored redirect status is not a status"))?;
-        return Ok(redirect(status, &location));
+        let inertia = is_inertia(&parts.headers);
+        let answered = answer(ctx, &principal, &stored, &language.code, inertia).await?;
+        return Ok(answered.unwrap_or_else(not_found));
     }
     Ok(crate::plugin_public::mounted(ctx, &found.canonical, &parts)
         .await?
         .unwrap_or_else(not_found))
+}
+
+/// The answer of redirect `stored` to a visit of `principal` in language `code`; `None` when it
+/// leads nowhere for them. `inertia`: the request is an Inertia visit (a redirect elsewhere must
+/// leave the page with a full visit: `409` with `X-Inertia-Location`).
+async fn answer(
+    ctx: &AppContext,
+    principal: &Principal,
+    stored: &corlith_paths::store::Redirect,
+    code: &str,
+    inertia: bool,
+) -> Result<Option<Response>> {
+    let Some(location) = redirect_location(ctx, principal, stored, code).await? else {
+        return Ok(None);
+    };
+    ctx.paths.count_hit(stored.id);
+    let external = matches!(stored.target, StoredTarget::Url { .. });
+    if external && inertia {
+        return Ok(Some(match HeaderValue::from_str(&location) {
+            Ok(value) => {
+                let mut response = StatusCode::CONFLICT.into_response();
+                response.headers_mut().insert("x-inertia-location", value);
+                response
+            }
+            Err(_) => not_found(),
+        }));
+    }
+    let status = redirect_status(ctx, principal, stored).await?;
+    let status = StatusCode::from_u16(status)
+        .map_err(|_| Error::internal("a stored redirect status is not a status"))?;
+    Ok(Some(redirect(status, &location)))
+}
+
+/// The answer to `/blog?p=12` (`path` canonical, in the current request's language) when a
+/// redirect is kept for that path and number, and leads somewhere for this visitor: another site
+/// named its entries so. One that leads to an item the visitor may not see is as if it were not
+/// kept, so that the page's answer tells nobody of it (seventy-sixth review BQ1). `inertia`: the
+/// request is an Inertia visit.
+pub async fn old_number(
+    ctx: &AppContext,
+    principal: &Principal,
+    path: &str,
+    query: Option<&str>,
+    inertia: bool,
+) -> Result<Option<Response>> {
+    let Some(number) = query.and_then(super::number_in) else {
+        return Ok(None);
+    };
+    let code = crate::language::translation::current()
+        .unwrap_or_default()
+        .code;
+    let source = super::numbered(path, number);
+    match ctx.paths.redirect_at_in(&source, &code).await? {
+        Some(stored) => answer(ctx, principal, &stored, &code, inertia).await,
+        None => Ok(None),
+    }
 }
 
 /// What a visit finds among the aliases at a path, in a language ([`alias_for_visit`]).
