@@ -42,6 +42,29 @@ async fn public_pages_are_server_rendered_and_the_admin_is_not(db: Db) {
     let hidden = visitor.get(&format!("/content/{}", draft.id)).await;
     assert_eq!(hidden.status, StatusCode::NOT_FOUND);
     assert!(!hidden.text().contains("Secret draft"));
+    // The error page is rendered on the server like any public page, says the same for what
+    // is hidden as for what was never there, and starts no session.
+    assert!(
+        hidden.text().contains("<h1>Error</h1>"),
+        "{}",
+        hidden.text()
+    );
+    assert_eq!(service.renders(), renders + 1);
+    let missing = visitor.get("/nowhere-at-all").await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.text().contains("<h1>Error</h1>"));
+    assert_eq!(service.renders(), renders + 2);
+    // To a visitor with no session yet.
+    for path in [
+        format!("/content/{}", draft.id),
+        "/nowhere-at-all".to_owned(),
+    ] {
+        let refused = corlith_http::testing::TestClient::new(app.router())
+            .get(&path)
+            .await;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(refused.header("set-cookie"), None, "{path}");
+    }
 
     let mut admin = login(&app, "root").await;
     let before = service.renders();

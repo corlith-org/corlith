@@ -344,6 +344,13 @@ impl Cache {
         self.backend.invalidate_in(tx, tags).await
     }
 
+    /// What each bin holds now, by tier and bin ([`CacheBackend::usage`]).
+    pub async fn usage(&self) -> Result<Vec<crate::BinUsage>> {
+        let mut usage = self.backend.usage().await?;
+        usage.sort_by(|a, b| (a.tier, &a.bin).cmp(&(b.tier, &b.bin)));
+        Ok(usage)
+    }
+
     /// How many failed invalidations have not landed yet (`usize::MAX` once everything
     /// must be invalidated). Non-zero means every read of this cache misses: report it in
     /// health checks.

@@ -200,7 +200,7 @@ impl Db {
 
     /// Run one statement rendered by this module (role management is not expressible as a
     /// sea-query tree).
-    async fn run_admin(&self, sql: String) -> Result<()> {
+    pub(crate) async fn run_admin(&self, sql: String) -> Result<()> {
         match &self.kind {
             Kind::Postgres(pool) => sqlx::raw_sql(trusted(sql))
                 .execute(pool)

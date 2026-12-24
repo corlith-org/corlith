@@ -155,3 +155,24 @@ fn markdown_structure_survives_the_policy() {
          <p><del>x</del> <code>y</code></p>\n<pre><code>z\n</code></pre>\n"
     );
 }
+
+/// A link within the site is never `nofollow`; one that may leave it is, however it is written.
+#[test]
+fn only_links_that_may_leave_the_site_are_nofollow() {
+    let markdown = compiled(TextFormat::markdown().expect("built in"));
+    let nofollow = |text: &str| {
+        let html = markdown.render(text).expect("rendered").into_string();
+        assert!(html.contains("href="), "{html}");
+        html.contains("nofollow")
+    };
+    for inside in ["[a](/about)", "[a](about)", "[a](#part)", "[a](?page=2)"] {
+        assert!(!nofollow(inside), "{inside}");
+    }
+    for outside in [
+        "[a](https://example.org/)",
+        "[a](//example.org/)",
+        "[a](mailto:a@example.org)",
+    ] {
+        assert!(nofollow(outside), "{outside}");
+    }
+}

@@ -50,6 +50,11 @@ pub struct ThemeSettings {
     /// default.
     #[serde(default)]
     pub tokens: BTreeMap<String, String>,
+    /// Colours of the dark set (`#rrggbb` by colour token name), for visitors who ask for a
+    /// dark colour scheme. With a theme that has no dark set of its own, any entry here makes
+    /// one; a token left out keeps the dark default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark: BTreeMap<String, String>,
     /// Option values by option name.
     #[serde(default)]
     pub options: BTreeMap<Identifier, Value>,
@@ -147,6 +152,13 @@ impl ThemeSettings {
                 errors.add(format!("tokens.{name}"), msg!("theme-not-a-setting"));
             }
         }
+        for (name, value) in &self.dark {
+            if !COLOUR_TOKENS.contains(&name.as_str()) {
+                errors.add(format!("dark.{name}"), msg!("theme-not-a-setting"));
+            } else if !is_colour(value) {
+                errors.add(format!("dark.{name}"), msg!("theme-colour-form"));
+            }
+        }
         for (name, value) in &self.options {
             match spec.options.get(name) {
                 Some(option) if option.accepts(value) => {}
@@ -167,6 +179,11 @@ impl ThemeSettings {
             for problem in contrast_problems(&self.applied_tokens(spec)) {
                 errors.add("tokens", problem);
             }
+            if let Some(dark) = self.applied_dark(spec) {
+                for problem in contrast_problems(&dark) {
+                    errors.add("dark", problem);
+                }
+            }
         }
         errors
     }
@@ -186,6 +203,33 @@ impl ThemeSettings {
             }
         }
         tokens
+    }
+
+    /// The dark set with every valid setting applied, contrast unchecked; `None` when neither
+    /// the theme nor the site has one.
+    fn applied_dark(&self, spec: &ThemeSpec) -> Option<Tokens> {
+        if spec.dark.is_empty() && self.dark.is_empty() {
+            return None;
+        }
+        let mut tokens = spec.dark_defaults();
+        for (name, value) in &self.dark {
+            if COLOUR_TOKENS.contains(&name.as_str()) && is_colour(value) {
+                tokens.set(name, value.clone());
+            }
+        }
+        Some(tokens)
+    }
+
+    /// The dark colours in force, if there is a dark set: settings that would make text hard to
+    /// read are not applied (the theme's own dark set stands, and none when it has none).
+    pub fn effective_dark(&self, spec: &ThemeSpec) -> Option<Tokens> {
+        let tokens = self.applied_dark(spec)?;
+        if contrast_problems(&tokens).is_empty() {
+            return Some(tokens);
+        }
+        (!spec.dark.is_empty())
+            .then(|| spec.dark_defaults())
+            .filter(|tokens| contrast_problems(tokens).is_empty())
     }
 
     /// The tokens in force: the theme's defaults with every valid setting applied.
@@ -377,16 +421,26 @@ fn colour_declarations(css: &mut String, tokens: &Tokens) {
     }
 }
 
+/// The dark colours, for visitors whose system asks for a dark scheme.
+fn dark_rule(css: &mut String, dark: Option<&Tokens>) {
+    if let Some(dark) = dark {
+        css.push_str("@media (prefers-color-scheme:dark){.corlith-site{");
+        colour_declarations(css, dark);
+        css.push_str("}}");
+    }
+}
+
 /// The token stylesheet of the credential pages (`account` pages: sign-in, registration,
 /// password reset, verification): the theme's colours only ([`colour_declarations`]) — no
 /// font, no `@font-face`, nothing else. On those pages a theme affects exactly the colour
 /// custom properties, held to the contrast checks; text is set in Corlith's own fonts, so no
 /// theme font can render (or rewrite, through its glyphs) what a credential page says
 /// (thirteenth review D9).
-pub fn account_token_stylesheet(tokens: &Tokens) -> String {
+pub fn account_token_stylesheet(tokens: &Tokens, dark: Option<&Tokens>) -> String {
     let mut css = String::from(".corlith-site{");
     colour_declarations(&mut css, tokens);
     css.push('}');
+    dark_rule(&mut css, dark);
     css
 }
 
@@ -397,6 +451,7 @@ pub fn account_token_stylesheet(tokens: &Tokens) -> String {
 pub fn token_stylesheet(
     spec: &ThemeSpec,
     tokens: &Tokens,
+    dark: Option<&Tokens>,
     font_urls: &BTreeMap<String, String>,
 ) -> String {
     let mut css = String::from(".corlith-site{");
@@ -407,6 +462,7 @@ pub fn token_stylesheet(
         font_stack(&tokens.body_font),
         font_stack(&tokens.heading_font)
     );
+    dark_rule(&mut css, dark);
     for font in &spec.fonts {
         let Some(url) = font_urls.get(&font.file) else {
             continue;
@@ -521,6 +577,7 @@ mod tests {
                 (Identifier::new("rounded").expect("name"), Value::from(true)),
             ]),
             logo: None,
+            ..ThemeSettings::default()
         };
         assert!(settings.validate(&spec).is_empty());
         assert_eq!(
@@ -533,6 +590,7 @@ mod tests {
         let css = token_stylesheet(
             &spec,
             &settings.effective_tokens(&spec),
+            None,
             &BTreeMap::from([(
                 "fonts/h.woff2".to_owned(),
                 "/theme-assets/t/0123/fonts/h.woff2".to_owned(),
@@ -565,8 +623,8 @@ mod tests {
             tokens.set("background", background.to_owned());
             tokens.set("text", text.to_owned());
             for css in [
-                account_token_stylesheet(&tokens),
-                token_stylesheet(&spec(), &tokens, &BTreeMap::new()),
+                account_token_stylesheet(&tokens, None),
+                token_stylesheet(&spec(), &tokens, None, &BTreeMap::new()),
             ] {
                 assert!(css.contains(&format!(";color-scheme:{scheme};")), "{css}");
             }
@@ -581,7 +639,7 @@ mod tests {
             ..ThemeSettings::default()
         }
         .effective_tokens(&spec);
-        let account = account_token_stylesheet(&tokens);
+        let account = account_token_stylesheet(&tokens, None);
         // Colours only: the theme's and the frontend's own, as on the other public pages (no
         // mix of the theme's colours with the frontend's dark-scheme defaults).
         assert!(account.contains("--corlith-text:#1d2330;"), "{account}");
@@ -590,9 +648,48 @@ mod tests {
         assert!(!account.contains("font"), "{account}");
         assert!(!account.contains("--color-focus"), "{account}");
         // Exactly the colour part of the public pages' sheet.
-        let public = token_stylesheet(&spec, &tokens, &BTreeMap::new());
+        let public = token_stylesheet(&spec, &tokens, None, &BTreeMap::new());
         let colours = account.trim_end_matches('}');
         assert!(public.starts_with(colours), "{public}\n{account}");
         assert!(public[colours.len()..].starts_with("--corlith-font-body:"));
+    }
+
+    /// The dark set: absent unless the theme or the site gives one, held to the same contrast
+    /// pairs as the light one, and written for visitors who ask for a dark scheme.
+    #[test]
+    fn the_dark_set_is_checked_and_written_apart() {
+        let mut spec = spec();
+        let none = ThemeSettings::default();
+        assert!(none.effective_dark(&spec).is_none());
+        let readable = ThemeSettings {
+            dark: BTreeMap::from([("text".to_owned(), "#ffffff".to_owned())]),
+            ..ThemeSettings::default()
+        };
+        assert!(readable.validate(&spec).is_empty());
+        let dark = readable.effective_dark(&spec).expect("a dark set");
+        assert_eq!(dark.text, "#ffffff");
+        assert_eq!(dark.background, "#15181c");
+        let light = readable.effective_tokens(&spec);
+        let css = token_stylesheet(&spec, &light, Some(&dark), &BTreeMap::new());
+        let (day, night) = css
+            .split_once("@media (prefers-color-scheme:dark){")
+            .expect("a dark rule");
+        assert!(day.contains("color-scheme:light;"), "{day}");
+        assert!(night.contains("--corlith-text:#ffffff;"), "{night}");
+        assert!(night.contains("color-scheme:dark;"), "{night}");
+        // Dark text on the dark ground is refused, and never applied.
+        let unreadable = ThemeSettings {
+            dark: BTreeMap::from([("text".to_owned(), "#222222".to_owned())]),
+            ..ThemeSettings::default()
+        };
+        assert!(unreadable.validate(&spec).get("dark")[0].contains("contrast"));
+        assert!(unreadable.effective_dark(&spec).is_none());
+        spec.dark = BTreeMap::from([("background".to_owned(), "#000000".to_owned())]);
+        let kept = unreadable.effective_dark(&spec).expect("the theme's");
+        assert_eq!(kept, spec.dark_defaults());
+        spec.dark = BTreeMap::from([("text".to_owned(), "#222222".to_owned())]);
+        let mut errors = ValidationErrors::new();
+        spec.validate(&mut errors);
+        assert!(!errors.get("theme.dark").is_empty());
     }
 }

@@ -1260,7 +1260,11 @@ export interface PluginPageProps {
 
 export interface ConfigProps {
   /** The site settings (not `site`: that shared prop belongs to the kernel). */
-  site_settings: { name: string; front_page_subtype: string; visitor_account_links: boolean };
+  site_settings: { name: string; front_page_subtype: string; visitor_account_links: boolean; home_page: string };
+  /** The id of the item the home page names now, if it names one. */
+  home_item: string | null;
+  /** The listings that can be the home page. */
+  home_listings: { name: string; label: string }[];
   /** The site's time zone (`null` until one is chosen); absent for whoever may not set it. */
   time_zone?: { chosen: string | null } | null;
   export_available: boolean;
@@ -1275,7 +1279,13 @@ export interface AssistantProps {
   draft: PluginDraft | null;
 }
 
-export interface SiteHomeProps {
+/**
+ * `/` (`Site/Home`): the list of published items, or what the site chose in its place, which
+ * is one item (as its own page shows it, without the line under the title) or a listing.
+ */
+export type SiteHomeProps = SiteHomeListProps | SiteEntityProps | SiteListingProps;
+
+export interface SiteHomeListProps {
   /** Each item's fields are only those the visitor may see and its tree shows. */
   items: Paginated<Entity>;
   /** Item id → the address to link it with (its alias, else `/content/<id>`), also for the items the trees link to. */
@@ -1390,8 +1400,13 @@ export interface ForgotPasswordPayload {
   email: string;
 }
 
-/** The page a mailed link leads to (`Auth/Verify`, `Auth/ResetPassword`): the token from the URL, '' when it has none. */
+/** The page a mailed link leads to (`Auth/Verify`, `Auth/ResetPassword`, `Auth/SignInLink`): the token from the URL, '' when it has none. */
 export interface TokenPageProps {
+  token: string;
+}
+
+/** `POST /sign-in-link`. */
+export interface SignInLinkPayload {
   token: string;
 }
 
@@ -1552,6 +1567,7 @@ export interface ConfigPayload {
   name: string;
   front_page_subtype: string;
   visitor_account_links: boolean;
+  home_page: string;
 }
 
 export interface AssistantPayload {
@@ -2507,7 +2523,7 @@ export interface ListingDefinition {
   parameter?: { kind: "term"; field: string; required: boolean } | { kind: "author"; required: boolean };
   show: { style: "presentation"; presentation?: string } | { style: "fields"; fields: string[]; layout: "table" | "list" };
   empty_text: string;
-  page?: { path: string; title: string; description: string; noindex: boolean; feed: "none" | "atom" | "rss" };
+  page?: { path: string; title: string; description: string; noindex: boolean; feed: "none" | "atom" | "rss"; breadcrumbs?: boolean };
   api: boolean;
 }
 
@@ -2726,6 +2742,8 @@ export interface ThemeTokenSetting {
   kind: "colour" | "font";
   default: string;
   value: string;
+  /** A colour's value in the dark set before the site's own. */
+  dark_default?: string;
 }
 
 export interface ThemeOptionSetting {
@@ -2741,6 +2759,10 @@ export interface ThemeOptionSetting {
 export interface ThemeSettingsProps {
   package: { id: string; version: string };
   tokens: ThemeTokenSetting[];
+  /** The site's own dark colours, by token name. */
+  dark: Record<string, string>;
+  /** Whether the theme brings a dark colour set of its own. */
+  dark_declared: boolean;
   fonts: string[];
   options: ThemeOptionSetting[];
   pairs: { foreground: string; background: string; ratio: number }[];
@@ -2751,6 +2773,8 @@ export interface ThemeSettingsProps {
 
 export interface ThemeSettingsPayload {
   tokens: Record<string, string>;
+  /** The dark colour set; empty for none (beyond the theme's own). */
+  dark: Record<string, string>;
   options: Record<string, string | boolean>;
   logo: string | null;
 }

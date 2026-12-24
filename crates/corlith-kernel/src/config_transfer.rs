@@ -595,6 +595,280 @@ pub(crate) fn restore_secrets(
     }
 }
 
+/// One change of one stored document (`corlith config set` and `config delete`), made by an
+/// import of [`ImportScope::Edit`](crate::governance::ImportScope::Edit): on the document as it is
+/// stored when the import holds the gate's lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    pub name: String,
+    pub change: EditChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditChange {
+    /// Store this as the whole document.
+    Set(Value),
+    /// Set the value at this path.
+    SetAt(String, Value),
+    /// Delete the document.
+    Delete,
+    /// Remove the value at this path.
+    DeleteAt(String),
+}
+
+impl Edit {
+    pub(crate) fn deletes(&self) -> bool {
+        self.change == EditChange::Delete
+    }
+
+    /// The document's name alone, for [`check_namespaces`].
+    pub(crate) fn names(&self) -> Documents {
+        Documents(BTreeMap::from([(self.name.clone(), Value::Null)]))
+    }
+
+    /// The document to import: the one of `stored` with the change made; none to delete it. A
+    /// secret document is not edited: its value is given on the page it belongs to, never in a
+    /// command.
+    pub(crate) fn of(
+        &self,
+        ctx: &AppContext,
+        stored: &BTreeMap<String, Value>,
+    ) -> Result<Documents> {
+        validate_config_name(&self.name)?;
+        if !self.deletes() && ctx.config.is_secret(&self.name) {
+            return Err(Error::invalid(
+                "name",
+                format!(
+                    "`{}` is a secret: set it on its page in the administration",
+                    self.name
+                ),
+            ));
+        }
+        let current = || {
+            stored
+                .get(&self.name)
+                .cloned()
+                .ok_or_else(|| Error::not_found(format!("configuration `{}`", self.name)))
+        };
+        let document = match &self.change {
+            EditChange::Set(value) => value.clone(),
+            EditChange::SetAt(path, value) => {
+                // Documents not stored yet are used with their defaults: one value may be the
+                // first thing stored of one, and its schema says whether that is enough.
+                let mut document = stored
+                    .get(&self.name)
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+                set_at(&mut document, path, value.clone())?;
+                document
+            }
+            EditChange::Delete => {
+                current()?;
+                return Ok(Documents::default());
+            }
+            EditChange::DeleteAt(path) => {
+                let mut document = current()?;
+                delete_at(&mut document, path)?;
+                document
+            }
+        };
+        Ok(Documents(BTreeMap::from([(self.name.clone(), document)])))
+    }
+}
+
+fn no_value_at(path: &str) -> Error {
+    Error::not_found(format!("a value at `{path}`"))
+}
+
+/// The value at `path`: member names and positions in lists, joined by dots (`regions.0.label`).
+pub fn value_at<'a>(document: &'a Value, path: &str) -> Result<&'a Value> {
+    path.split('.')
+        .try_fold(document, |value, step| match value {
+            Value::Object(members) => members.get(step),
+            Value::Array(items) => step.parse::<usize>().ok().and_then(|at| items.get(at)),
+            _ => None,
+        })
+        .ok_or_else(|| no_value_at(path))
+}
+
+/// What holds the value at `path`, and the path's last step.
+fn holder<'a, 'p>(document: &'a mut Value, path: &'p str) -> Result<(&'a mut Value, &'p str)> {
+    let (steps, last) = match path.rsplit_once('.') {
+        Some((steps, last)) => (steps.split('.').collect(), last),
+        None => (Vec::new(), path),
+    };
+    if path.split('.').any(str::is_empty) {
+        return Err(Error::invalid(
+            "key",
+            "give the names of members joined by dots, such as `a.b`",
+        ));
+    }
+    let holder = steps
+        .into_iter()
+        .try_fold(document, |value, step| match value {
+            Value::Object(members) => members.get_mut(step),
+            Value::Array(items) => step.parse::<usize>().ok().and_then(|at| items.get_mut(at)),
+            _ => None,
+        })
+        .ok_or_else(|| no_value_at(path))?;
+    Ok((holder, last))
+}
+
+/// Put `value` at `path`: a member that is not there yet is added, everything above it must be.
+fn set_at(document: &mut Value, path: &str, value: Value) -> Result<()> {
+    let (holder, last) = holder(document, path)?;
+    match holder {
+        Value::Object(members) => {
+            members.insert(last.to_owned(), value);
+            Ok(())
+        }
+        Value::Array(items) => {
+            let item = last
+                .parse::<usize>()
+                .ok()
+                .and_then(|at| items.get_mut(at))
+                .ok_or_else(|| no_value_at(path))?;
+            *item = value;
+            Ok(())
+        }
+        _ => Err(no_value_at(path)),
+    }
+}
+
+fn delete_at(document: &mut Value, path: &str) -> Result<()> {
+    let (holder, last) = holder(document, path)?;
+    let removed = match holder {
+        Value::Object(members) => members.remove(last).is_some(),
+        Value::Array(items) => match last.parse::<usize>() {
+            Ok(at) if at < items.len() => {
+                items.remove(at);
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if removed {
+        Ok(())
+    } else {
+        Err(no_value_at(path))
+    }
+}
+
+/// How one document of a directory and the site's own differ.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Difference {
+    /// The files have it, the site does not: an import creates it.
+    OnlyInFiles,
+    /// The site has it, the files do not: an import deletes it.
+    OnlyOnSite,
+    /// Both have it, with other values: an import changes the site's.
+    Changed,
+    /// Both have it, and it is a secret: never compared, since the answer would tell of it.
+    Secret,
+    /// The files have it, and the caller does not administer it or no site imports it: an import
+    /// is refused.
+    NotImportable,
+}
+
+/// One value of a document that differs: where, the site's and the files' (absent: none there).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+pub struct ChangedValue {
+    /// The path to it (empty: the whole document).
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Value>,
+}
+
+/// A document that differs.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
+pub struct DocumentDifference {
+    pub name: String,
+    pub difference: Difference,
+    /// The values that differ, for a changed document.
+    pub values: Vec<ChangedValue>,
+}
+
+/// What differs between `files` and the site's configuration as `authority` administers it:
+/// never a secret's value, whoever asks.
+pub async fn compare(
+    ctx: &AppContext,
+    authority: &Authority,
+    files: &Documents,
+) -> Result<Vec<DocumentDifference>> {
+    let site = export_documents_within(ctx, authority, false).await?;
+    let names: BTreeSet<&String> = site.keys().chain(files.0.keys()).collect();
+    let mut found = Vec::new();
+    for name in names {
+        let mut values = Vec::new();
+        let difference = match (site.get(name), files.0.get(name)) {
+            (_, Some(_)) if !administers(authority, name) => Difference::NotImportable,
+            (Some(_), None) => Difference::OnlyOnSite,
+            (None, Some(_)) => Difference::OnlyInFiles,
+            (Some(_), Some(_)) if ctx.config.is_secret(name) => Difference::Secret,
+            (Some(site), Some(files)) => {
+                // The site's as a file of it would say it.
+                let yaml = serde_yaml_ng::to_string(site).map_err(Error::internal)?;
+                let site: Value = serde_yaml_ng::from_str(&yaml).map_err(Error::internal)?;
+                differing("", Some(&site), Some(files), &mut values);
+                if values.is_empty() {
+                    continue;
+                }
+                Difference::Changed
+            }
+            (None, None) => continue,
+        };
+        found.push(DocumentDifference {
+            name: name.clone(),
+            difference,
+            values,
+        });
+    }
+    Ok(found)
+}
+
+fn differing(
+    key: &str,
+    site: Option<&Value>,
+    files: Option<&Value>,
+    found: &mut Vec<ChangedValue>,
+) {
+    if site == files {
+        return;
+    }
+    if let (Some(Value::Object(site)), Some(Value::Object(files))) = (site, files) {
+        let members: BTreeSet<&String> = site.keys().chain(files.keys()).collect();
+        for member in members {
+            let key = if key.is_empty() {
+                member.clone()
+            } else {
+                format!("{key}.{member}")
+            };
+            differing(&key, site.get(member), files.get(member), found);
+        }
+        return;
+    }
+    found.push(ChangedValue {
+        key: key.to_owned(),
+        site: site.cloned(),
+        files: files.cloned(),
+    });
+}
+
+/// Document `name` as `authority` may read it: not found when it is not stored or not
+/// administered, and [`REDACTED`] for a secret, whoever asks.
+pub async fn document(ctx: &AppContext, authority: &Authority, name: &str) -> Result<Value> {
+    export_documents_within(ctx, authority, false)
+        .await?
+        .remove(name)
+        .ok_or_else(|| Error::not_found(format!("configuration `{name}`")))
+}
+
 /// Exactly what the store should contain after the import: the documents, plus every stored
 /// document the actor does not administer (site-local and unregistered ones included),
 /// unchanged. **An import's effects are decided on this**, never on the archive alone
@@ -767,6 +1041,39 @@ mod tests {
             Error::Validation(errors) => errors.get(FIELD).join(" "),
             other => panic!("validation expected, got {other}"),
         }
+    }
+
+    #[test]
+    fn values_are_read_and_changed_by_their_path() {
+        let mut document = serde_json::json!({ "a": { "b": [1, { "c": 2 }] }, "d": null });
+        assert_eq!(value_at(&document, "a.b.1.c").expect("there"), 2);
+        assert_eq!(value_at(&document, "d").expect("there"), &Value::Null);
+        for missing in ["x", "a.b.2", "a.b.c", "d.e", ""] {
+            assert!(value_at(&document, missing).is_err(), "{missing}");
+        }
+        set_at(&mut document, "a.b.1.c", 3.into()).expect("set");
+        set_at(&mut document, "a.new", true.into()).expect("a member is added");
+        assert!(set_at(&mut document, "x.new", 1.into()).is_err());
+        assert!(set_at(&mut document, "a.b.9", 1.into()).is_err());
+        assert!(set_at(&mut document, "a..b", 1.into()).is_err());
+        delete_at(&mut document, "a.b.0").expect("removed");
+        delete_at(&mut document, "d").expect("removed");
+        assert!(delete_at(&mut document, "d").is_err());
+        assert_eq!(
+            document,
+            serde_json::json!({ "a": { "b": [{ "c": 3 }], "new": true } })
+        );
+    }
+
+    #[test]
+    fn what_differs_is_named_down_to_the_value() {
+        let site = serde_json::json!({ "same": 1, "a": { "b": 1, "gone": 2 }, "list": [1] });
+        let files = serde_json::json!({ "same": 1, "a": { "b": 2 }, "list": [1, 2] });
+        let mut found = Vec::new();
+        differing("", Some(&site), Some(&files), &mut found);
+        let keys: Vec<&str> = found.iter().map(|value| value.key.as_str()).collect();
+        assert_eq!(keys, ["a.b", "a.gone", "list"]);
+        assert_eq!((&found[1].site, &found[1].files), (&Some(2.into()), &None));
     }
 
     #[test]

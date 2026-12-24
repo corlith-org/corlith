@@ -106,7 +106,7 @@ pub(crate) async fn start_follow_ups(ctx: &AppContext, runner: bool) {
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
 pub(crate) use resolve::fallback;
 pub(crate) use resolve::{AliasFound, alias_for_visit, redirect_location};
-pub use resolve::{Resolved, Via, internal_redirect, moved_to};
+pub use resolve::{Resolved, Via, found, internal_redirect, moved_to};
 pub use routed::{RoutedType, RoutedTypes};
 pub(crate) use sources::shown as address_shown;
 

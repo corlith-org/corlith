@@ -10,6 +10,7 @@ import ForgotPassword from "./Auth/ForgotPassword";
 import Login from "./Auth/Login";
 import Register from "./Auth/Register";
 import ResetPassword from "./Auth/ResetPassword";
+import SignInLink from "./Auth/SignInLink";
 import Verify from "./Auth/Verify";
 import ErrorPage from "./Error";
 import SiteEntity from "./Site/Entity";
@@ -177,6 +178,13 @@ describe("Site/Home", () => {
     renderPage(Home, { items: { items: [], total: 0, limit: 10, offset: 0 }, urls: {}, ...NO_TREES });
     expect(screen.getByText("Nothing has been published yet.")).toBeInTheDocument();
   });
+
+  it("shows the chosen item without the line under its title", () => {
+    renderPage(Home, { subtype: subtype(), entity: entity(), display: renderTree(), byline: false, media: {}, markup: {}, urls: {} });
+    expect(screen.getByRole("heading", { level: 1, name: "Hello world" })).toBeInTheDocument();
+    expect(screen.queryByText(/By admin/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: /pagination/i })).not.toBeInTheDocument();
+  });
 });
 
 const ENTITY_PAGE = { media: {}, markup: {}, urls: {} };
@@ -287,6 +295,23 @@ describe("Auth/ForgotPassword", () => {
 });
 
 const TOKEN = "0190b1c2-3d4e-7f50-8a6b-7c8d9e0f1a2b.0123456789abcdef";
+
+describe("Auth/SignInLink", () => {
+  it("uses the link up only when the button is pressed, with the token in the body", async () => {
+    const visits = spyVisits();
+    renderPage(SignInLink, { token: TOKEN });
+    expect(visits).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(visit(visits)).toMatchObject({ url: "/sign-in-link", method: "post", data: { token: TOKEN } });
+  });
+
+  it("shows the one message for any unusable link, with the way to the password", () => {
+    renderPage(SignInLink, { token: TOKEN }, { errors: { token: "is invalid or has expired" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("The link is invalid or has expired.");
+    expect(screen.getByRole("link", { name: "Log in with your password." })).toHaveAttribute("href", "/login");
+    expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+  });
+});
 
 describe("Auth/Verify and Auth/ResetPassword", () => {
   it("posts the token from the page props in the body, with the chosen username and password", async () => {

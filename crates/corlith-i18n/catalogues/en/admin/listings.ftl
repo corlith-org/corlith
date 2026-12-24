@@ -42,6 +42,7 @@ admin-listings-form-path = Path
 admin-listings-form-page-title = Page title
 admin-listings-form-page-description = Page description
 admin-listings-form-noindex = Ask search engines not to index it
+admin-listings-form-breadcrumbs = Name this page in the breadcrumbs of the items it lists
 admin-listings-form-feed = Feed
 admin-listings-form-feed-none = None
 admin-listings-form-api = Readable through the web API

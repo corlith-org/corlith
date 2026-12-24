@@ -25,6 +25,8 @@ auth-two-step-anonymous = les visiteurs non connectés ne peuvent pas se voir de
 ### Liens et codes de connexion.
 
 auth-token-invalid = est invalide ou a expiré
+auth-sign-in-link-inactive = Seul un compte actif dont l’adresse est confirmée peut recevoir un lien de connexion.
+auth-sign-in-link-two-step = Ce compte utilise la connexion en deux étapes, ou le doit. Un lien de connexion saute la seconde étape : créez-le pour une récupération (`--recovery`), ce que le journal d’audit enregistre.
 auth-token-busy = est utilisé par une autre requête ; réessayez dans un instant
 auth-token-throttled = a été essayé trop de fois ; patientez un moment et réessayez
 auth-code-invalid = Ce code n’est pas valide.

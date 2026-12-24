@@ -114,6 +114,7 @@ content, by default). Operations that need an account answer `401`.
   | 422 | `validation_failed`, `idempotency_mismatch` | values break a rule; a reused `Idempotency-Key` with another body |
   | 429 | `rate_limited` | over a budget; see `Retry-After` |
   | 500 | `internal` | a fault (detail only in the server's log) |
+  | 503 | `maintenance` | the site is in [maintenance mode](command-line.md#corlith-maintenance), for every token; see `Retry-After` |
 
 - **Bodies** are `application/json`, at most `max_body_bytes`, nested at most 32 levels, and
   strict: a member an operation does not take is refused, never ignored. `owner`, `owner_id`,

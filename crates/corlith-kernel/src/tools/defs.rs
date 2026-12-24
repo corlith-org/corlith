@@ -6,10 +6,10 @@
 //! command-line spelling is in the definition; the command line keeps the words and output the
 //! commands had before they became tools.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use corlith_auth::{NewRole, UserStatus};
+use corlith_auth::{NewRole, User, UserStatus};
 use corlith_core::{Error, Result};
 use corlith_tools::{CliShape, Definition, Effect, Files, Preview, Registry, Stability, Tool};
 use schemars::JsonSchema;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Invoker, Reads, Tools, Writes};
+use super::{Change, Invoker, Reads, Tools, Writes};
 use crate::config_transfer::Documents;
 use crate::context::AppContext;
 use crate::governance::actions;
@@ -31,7 +31,7 @@ const CACHE_SCOPE: &str = "every cache, on every instance";
 use crate::jobs::{JobFilter, JobState};
 
 /// Who administers configuration (declared by the administration module).
-const CONFIG_ADMINISTER: &str = "config.administer";
+pub(super) const CONFIG_ADMINISTER: &str = "config.administer";
 /// The environment variable `user.create` reads a password from on the command line.
 pub const PASSWORD_ENV: &str = "CORLITH_PASSWORD";
 
@@ -39,14 +39,14 @@ pub const PASSWORD_ENV: &str = "CORLITH_PASSWORD";
 pub(super) fn registry() -> Result<Tools> {
     Registry::new()
         .with_preview(CacheClear)?
-        .with(UserCreate)?
-        .with(UserStatusTool(UserStatus::Blocked))?
-        .with(UserStatusTool(UserStatus::Active))?
+        .with_preview(UserCreate)?
+        .with_preview(UserStatusTool(UserStatus::Blocked))?
+        .with_preview(UserStatusTool(UserStatus::Active))?
         .with(RoleList)?
-        .with(RoleCreate)?
+        .with_preview(RoleCreate)?
         .with(RolePermissions)?
-        .with(RoleGrant)?
-        .with(RoleRevoke)?
+        .with_preview(RoleGrant)?
+        .with_preview(RoleRevoke)?
         .with(ConfigExport)?
         .with_preview(ConfigImport)?
         .with(SearchStatus)?
@@ -56,6 +56,23 @@ pub(super) fn registry() -> Result<Tools> {
         .and_then(super::content::register)
         .and_then(super::menus::register)
         .and_then(super::files::register)
+        .and_then(super::accounts::register)
+        .and_then(super::operate::register)
+        .and_then(super::translations::register)
+        .and_then(super::describe::register)
+        .and_then(super::operations::register)
+}
+
+/// `lines` as a dry run says them: what would be so, and that nothing was changed.
+pub(super) fn said(lines: Vec<String>, dry_run: bool) -> Vec<String> {
+    if !dry_run {
+        return lines;
+    }
+    lines
+        .into_iter()
+        .map(|line| format!("Dry run: {line}"))
+        .chain(["Nothing was changed.".to_owned()])
+        .collect()
 }
 
 /// No input.
@@ -172,11 +189,14 @@ pub(super) struct NewAccount {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub(super) struct Account {
-    id: String,
+    /// The new account's id (none in a dry run).
+    id: Option<String>,
     username: String,
     email: String,
     status: String,
     roles: Vec<String>,
+    /// Whether it was only a dry run: no account was created.
+    dry_run: bool,
 }
 
 struct UserCreate;
@@ -208,11 +228,12 @@ impl Tool<AppContext, Invoker> for UserCreate {
         let roles = change.roles.clone();
         let user = site.create_user(change).await?;
         Ok(Account {
-            id: user.id.to_string(),
+            id: Some(user.id.to_string()),
             username: user.username,
             email: user.email,
             status: user.status.as_str().to_owned(),
             roles,
+            dry_run: false,
         })
     }
 
@@ -222,10 +243,31 @@ impl Tool<AppContext, Invoker> for UserCreate {
         } else {
             format!(" with roles {}", output.roles.join(", "))
         };
-        vec![format!(
-            "Created user {} ({}){roles}",
-            output.username, output.id
-        )]
+        match &output.id {
+            Some(id) => vec![format!("Created user {} ({id}){roles}", output.username)],
+            None => said(
+                vec![format!("user {} would be created{roles}.", output.username)],
+                true,
+            ),
+        }
+    }
+}
+
+#[async_trait]
+impl Preview<AppContext, Invoker> for UserCreate {
+    fn preview(&self, change: &UserChange) -> Account {
+        Account {
+            id: None,
+            username: change.username.clone(),
+            email: change.email.clone(),
+            status: change.status.as_str().to_owned(),
+            roles: change.roles.clone(),
+            dry_run: true,
+        }
+    }
+
+    async fn rehearse(&self, site: &Reads<'_>, change: &UserChange) -> Result<()> {
+        site.rehearse_change(Change::CreateUser(change)).await
     }
 }
 
@@ -259,13 +301,22 @@ const USER_UNBLOCK_TOOL: Definition = Definition {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Username {
-    username: String,
+    pub(super) username: String,
+}
+
+/// The account called `username`, or not found.
+pub(super) async fn account_named(site: &Reads<'_>, username: &str) -> Result<User> {
+    site.user_named(username)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("user `{username}`")))
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub(super) struct AccountStatus {
     username: String,
     status: String,
+    /// Whether it was only a dry run: the account is as it was.
+    dry_run: bool,
 }
 
 /// `user.block` (to [`UserStatus::Blocked`]) or `user.unblock` (to [`UserStatus::Active`]).
@@ -275,8 +326,8 @@ struct UserStatusTool(UserStatus);
 impl Tool<AppContext, Invoker> for UserStatusTool {
     type Input = Username;
     type Output = AccountStatus;
-    /// The account.
-    type Plan = Uuid;
+    /// The account and its name.
+    type Plan = (Uuid, String);
 
     fn definition(&self) -> &'static Definition {
         if self.0 == UserStatus::Blocked {
@@ -286,24 +337,42 @@ impl Tool<AppContext, Invoker> for UserStatusTool {
         }
     }
 
-    async fn plan(&self, site: &Reads<'_>, input: Username) -> Result<Uuid> {
-        site.user_named(&input.username)
-            .await?
-            .map(|user| user.id)
-            .ok_or_else(|| Error::not_found(format!("user `{}`", input.username)))
+    async fn plan(&self, site: &Reads<'_>, input: Username) -> Result<(Uuid, String)> {
+        let user = account_named(site, &input.username).await?;
+        Ok((user.id, user.username))
     }
 
-    async fn commit(&self, site: &Writes<'_>, id: Uuid) -> Result<AccountStatus> {
+    async fn commit(&self, site: &Writes<'_>, (id, _): (Uuid, String)) -> Result<AccountStatus> {
         // Under the site-wide lock: the last active administrator cannot be blocked.
         let user = site.set_user_status(id, self.0).await?;
         Ok(AccountStatus {
             username: user.username,
             status: user.status.as_str().to_owned(),
+            dry_run: false,
         })
     }
 
     fn text(&self, output: &AccountStatus) -> Vec<String> {
-        vec![format!("{} is now {}", output.username, output.status)]
+        let verb = if output.dry_run { "would be" } else { "is now" };
+        said(
+            vec![format!("{} {verb} {}", output.username, output.status)],
+            output.dry_run,
+        )
+    }
+}
+
+#[async_trait]
+impl Preview<AppContext, Invoker> for UserStatusTool {
+    fn preview(&self, (_, username): &(Uuid, String)) -> AccountStatus {
+        AccountStatus {
+            username: username.clone(),
+            status: self.0.as_str().to_owned(),
+            dry_run: true,
+        }
+    }
+
+    async fn rehearse(&self, site: &Reads<'_>, (id, _): &(Uuid, String)) -> Result<()> {
+        site.rehearse_change(Change::Status(*id, self.0)).await
     }
 }
 
@@ -430,6 +499,17 @@ pub(super) struct CreatedRole {
     name: String,
     label: String,
     grants: Vec<String>,
+    /// Whether it was only a dry run: no role was created.
+    dry_run: bool,
+}
+
+/// The role `input` describes.
+fn new_role(input: &NewRoleInput) -> NewRole {
+    NewRole {
+        name: input.name.clone(),
+        label: input.label.clone(),
+        ..NewRole::default()
+    }
 }
 
 struct RoleCreate;
@@ -463,19 +543,13 @@ impl Tool<AppContext, Invoker> for RoleCreate {
     async fn commit(&self, site: &Writes<'_>, input: NewRoleInput) -> Result<CreatedRole> {
         // Atomic: refused permissions leave no role behind.
         let role = site
-            .create_role(
-                NewRole {
-                    name: input.name,
-                    label: input.label,
-                    ..NewRole::default()
-                },
-                input.grants.clone(),
-            )
+            .create_role(new_role(&input), input.grants.clone())
             .await?;
         Ok(CreatedRole {
             name: role.name,
             label: role.label,
             grants: input.grants,
+            dry_run: false,
         })
     }
 
@@ -485,10 +559,29 @@ impl Tool<AppContext, Invoker> for RoleCreate {
         } else {
             output.grants.join(", ")
         };
-        vec![format!(
-            "Created role {} ({}) with {granted}",
-            output.name, output.label
-        )]
+        let role = format!("{} ({}) with {granted}", output.name, output.label);
+        if output.dry_run {
+            said(vec![format!("role {role} would be created.")], true)
+        } else {
+            vec![format!("Created role {role}")]
+        }
+    }
+}
+
+#[async_trait]
+impl Preview<AppContext, Invoker> for RoleCreate {
+    fn preview(&self, input: &NewRoleInput) -> CreatedRole {
+        CreatedRole {
+            name: input.name.clone(),
+            label: input.label.clone(),
+            grants: input.grants.clone(),
+            dry_run: true,
+        }
+    }
+
+    async fn rehearse(&self, site: &Reads<'_>, input: &NewRoleInput) -> Result<()> {
+        site.rehearse_change(Change::CreateRole(&new_role(input), &input.grants))
+            .await
     }
 }
 
@@ -517,7 +610,7 @@ const ROLE_PERMISSIONS_TOOL: Definition = Definition {
 #[serde(deny_unknown_fields)]
 pub(super) struct RoleName {
     /// The role's key, e.g. `editor`.
-    role: String,
+    pub(super) role: String,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -527,8 +620,11 @@ pub(super) struct RoleGrantsOutput {
     is_admin: bool,
     /// What it is granted.
     permissions: Vec<String>,
-    /// Whether this call changed its grants (always false for `role.permissions`).
+    /// Whether this call changed its grants, or in a dry run would (always false for
+    /// `role.permissions`).
     changed: bool,
+    /// Whether it was only a dry run: `permissions` is what the role would be granted.
+    dry_run: bool,
 }
 
 /// The lines of a role's grants for a person.
@@ -567,6 +663,7 @@ impl Tool<AppContext, Invoker> for RolePermissions {
             is_admin: role.is_admin,
             permissions,
             changed: false,
+            dry_run: false,
         })
     }
 
@@ -632,6 +729,8 @@ pub(super) struct RevokeInput {
 /// A change of one role's grants, checked as far as it can be outside the gate.
 pub(super) struct GrantsPlan {
     role: String,
+    /// What it is granted now.
+    held: Vec<String>,
     add: Vec<String>,
     remove: Vec<String>,
     confirmed: bool,
@@ -641,12 +740,46 @@ pub(super) struct GrantsPlan {
 /// lock: who may change grants at all, an administrator role (refused: it keeps no grants), what
 /// the caller may grant or revoke, restricted permissions, and that no one locks themselves or
 /// the site out of role administration.
-async fn grants_plan(site: &Reads<'_>, role: &str, permissions: &[String]) -> Result<String> {
+async fn grants_plan(
+    site: &Reads<'_>,
+    role: &str,
+    permissions: &[String],
+) -> Result<(String, Vec<String>)> {
     let role = site.role(role).await?;
     if permissions.is_empty() {
         return Err(Error::invalid("permission", "name at least one permission"));
     }
-    Ok(role.name)
+    let held = site.role_permissions(&role.name).await?;
+    Ok((role.name, held))
+}
+
+/// The change of grants `plan` would make, made and taken back by the gate.
+async fn grants_rehearsal(site: &Reads<'_>, plan: &GrantsPlan) -> Result<()> {
+    site.rehearse_change(Change::Grants {
+        role: &plan.role,
+        add: &plan.add,
+        remove: &plan.remove,
+        confirmed: plan.confirmed,
+    })
+    .await
+}
+
+/// The role's grants as `plan` would leave them.
+fn grants_preview(plan: &GrantsPlan) -> RoleGrantsOutput {
+    let held: BTreeSet<&String> = plan.held.iter().collect();
+    let after: BTreeSet<&String> = held
+        .iter()
+        .copied()
+        .chain(&plan.add)
+        .filter(|permission| !plan.remove.contains(permission))
+        .collect();
+    RoleGrantsOutput {
+        role: plan.role.clone(),
+        is_admin: false,
+        changed: after != held,
+        permissions: after.into_iter().cloned().collect(),
+        dry_run: true,
+    }
 }
 
 /// The gate's change of grants, reported as stored.
@@ -660,6 +793,7 @@ async fn grants_commit(site: &Writes<'_>, plan: GrantsPlan) -> Result<RoleGrants
         is_admin: false,
         permissions,
         changed,
+        dry_run: false,
     })
 }
 
@@ -668,7 +802,7 @@ fn grants_changed_text(output: &RoleGrantsOutput) -> Vec<String> {
     if !output.changed {
         lines.push("No changes: the role's grants already were so.".to_owned());
     }
-    lines
+    said(lines, output.dry_run)
 }
 
 struct RoleGrant;
@@ -685,7 +819,7 @@ impl Tool<AppContext, Invoker> for RoleGrant {
 
     /// As [`grants_plan`], and every permission granted is declared.
     async fn plan(&self, site: &Reads<'_>, input: GrantInput) -> Result<GrantsPlan> {
-        let role = grants_plan(site, &input.role, &input.permissions).await?;
+        let (role, held) = grants_plan(site, &input.role, &input.permissions).await?;
         let unknown: Vec<&str> = input
             .permissions
             .iter()
@@ -700,6 +834,7 @@ impl Tool<AppContext, Invoker> for RoleGrant {
         }
         Ok(GrantsPlan {
             role,
+            held,
             add: input.permissions,
             remove: Vec::new(),
             confirmed: input.confirm_restricted,
@@ -712,6 +847,17 @@ impl Tool<AppContext, Invoker> for RoleGrant {
 
     fn text(&self, output: &RoleGrantsOutput) -> Vec<String> {
         grants_changed_text(output)
+    }
+}
+
+#[async_trait]
+impl Preview<AppContext, Invoker> for RoleGrant {
+    fn preview(&self, plan: &GrantsPlan) -> RoleGrantsOutput {
+        grants_preview(plan)
+    }
+
+    async fn rehearse(&self, site: &Reads<'_>, plan: &GrantsPlan) -> Result<()> {
+        grants_rehearsal(site, plan).await
     }
 }
 
@@ -728,9 +874,10 @@ impl Tool<AppContext, Invoker> for RoleRevoke {
     }
 
     async fn plan(&self, site: &Reads<'_>, input: RevokeInput) -> Result<GrantsPlan> {
-        let role = grants_plan(site, &input.role, &input.permissions).await?;
+        let (role, held) = grants_plan(site, &input.role, &input.permissions).await?;
         Ok(GrantsPlan {
             role,
+            held,
             add: Vec::new(),
             remove: input.permissions,
             confirmed: false,
@@ -743,6 +890,17 @@ impl Tool<AppContext, Invoker> for RoleRevoke {
 
     fn text(&self, output: &RoleGrantsOutput) -> Vec<String> {
         grants_changed_text(output)
+    }
+}
+
+#[async_trait]
+impl Preview<AppContext, Invoker> for RoleRevoke {
+    fn preview(&self, plan: &GrantsPlan) -> RoleGrantsOutput {
+        grants_preview(plan)
+    }
+
+    async fn rehearse(&self, site: &Reads<'_>, plan: &GrantsPlan) -> Result<()> {
+        grants_rehearsal(site, plan).await
     }
 }
 
@@ -853,7 +1011,7 @@ pub(super) struct ImportPlan {
     would: Imported,
 }
 
-fn imported(summary: corlith_entity::ImportSummary, dry_run: bool) -> Imported {
+pub(super) fn imported(summary: corlith_entity::ImportSummary, dry_run: bool) -> Imported {
     Imported {
         created: summary.created,
         updated: summary.updated,
@@ -861,6 +1019,26 @@ fn imported(summary: corlith_entity::ImportSummary, dry_run: bool) -> Imported {
         warnings: summary.warnings,
         dry_run,
     }
+}
+
+/// What an import did, or would do, for a person.
+pub(super) fn import_text(output: &Imported) -> Vec<String> {
+    if output.created.is_empty() && output.updated.is_empty() && output.deleted.is_empty() {
+        return vec!["No changes: the configuration already matches.".to_owned()];
+    }
+    let prefix = if output.dry_run { "would be " } else { "" };
+    let mut lines = Vec::new();
+    for (names, verb) in [
+        (&output.created, "created"),
+        (&output.updated, "updated"),
+        (&output.deleted, "deleted"),
+    ] {
+        lines.extend(names.iter().map(|name| format!("{name}: {prefix}{verb}")));
+    }
+    if output.dry_run {
+        lines.push("Dry run: nothing was changed.".to_owned());
+    }
+    lines
 }
 
 #[async_trait]
@@ -903,22 +1081,7 @@ impl Tool<AppContext, Invoker> for ConfigImport {
     }
 
     fn text(&self, output: &Imported) -> Vec<String> {
-        if output.created.is_empty() && output.updated.is_empty() && output.deleted.is_empty() {
-            return vec!["No changes: the configuration already matches.".to_owned()];
-        }
-        let prefix = if output.dry_run { "would be " } else { "" };
-        let mut lines = Vec::new();
-        for (names, verb) in [
-            (&output.created, "created"),
-            (&output.updated, "updated"),
-            (&output.deleted, "deleted"),
-        ] {
-            lines.extend(names.iter().map(|name| format!("{name}: {prefix}{verb}")));
-        }
-        if output.dry_run {
-            lines.push("Dry run: nothing was changed.".to_owned());
-        }
-        lines
+        import_text(output)
     }
 }
 

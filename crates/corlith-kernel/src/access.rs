@@ -1616,6 +1616,23 @@ impl EntityAccess {
         request: Option<&crate::stages::items::MoveRequest>,
         log: &str,
     ) -> Result<Entity> {
+        // Boxed: the compiler follows only so many futures inside one another, and a caller's own
+        // are around this one.
+        Box::pin(self.create_made(principal, entity_type, subtype, edit, request, (log, None)))
+            .await
+    }
+
+    /// [`create_logged`](Self::create_logged) for an item made at `created_at` (an import's;
+    /// the caller has checked that `principal` may set dates, and says so in the log).
+    pub(crate) async fn create_made(
+        &self,
+        principal: &Principal,
+        entity_type: Identifier,
+        subtype: Identifier,
+        edit: EntityEdit,
+        request: Option<&crate::stages::items::MoveRequest>,
+        (log, created_at): (&str, Option<chrono::DateTime<chrono::Utc>>),
+    ) -> Result<Entity> {
         self.authorize(
             principal,
             Operation::Create,
@@ -1651,7 +1668,7 @@ impl EntityAccess {
                 .stage_create(
                     principal,
                     &set,
-                    NewEntity::new(entity_type, subtype, data),
+                    NewEntity::new(entity_type, subtype, data).made_at(created_at),
                     request,
                     log,
                 )
@@ -1664,7 +1681,7 @@ impl EntityAccess {
         crate::text::as_author(
             principal,
             self.inner.entities.create(
-                NewEntity::new(entity_type, subtype, data),
+                NewEntity::new(entity_type, subtype, data).made_at(created_at),
                 crate::revisions::meta(principal, log),
             ),
         )

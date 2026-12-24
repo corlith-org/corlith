@@ -2,8 +2,9 @@ import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { Notice } from "../../../components/display";
 import { CheckboxField, Field } from "../../../components/Field";
-import { TextInput } from "../../../components/inputs";
+import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { ReferencePicker } from "../../../components/ReferencePicker";
 import { TimeZoneForm } from "../../../components/TimeZoneForm";
 import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
@@ -12,12 +13,86 @@ import { CONFIG_EXPORT_URL, CONFIG_IMPORT_PREVIEW_URL, CONFIG_IMPORT_URL, CONFIG
 import type { ConfigPayload, ConfigProps, ImportPreview } from "../../../types/contract";
 import { useT } from "../../../hooks/useMessages";
 
-function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
+type HomeKind = "list" | "item" | "listing";
+
+/** What the home page shows: the list of items (stored empty), one item, or a listing. */
+function HomeFields({
+  value,
+  item,
+  listings,
+  errors,
+  onChange,
+}: {
+  value: string;
+  item: string | null;
+  listings: ConfigProps["home_listings"];
+  errors: string[] | undefined;
+  onChange: (value: string) => void;
+}) {
+  const t = useT();
+  const kind: HomeKind = value === "" ? "list" : value.startsWith("listing:") ? "listing" : "item";
+  // A choice by key (`key:<type>/<key>`) shows the item it names now, and is kept until changed.
+  const chosenItem = value.startsWith("item:") ? value.slice("item:".length) : value.startsWith("key:") ? (item ?? "") : "";
+  const listing = value.startsWith("listing:") ? value.slice("listing:".length) : "";
+  return (
+    <>
+      <Field id="home_page" label={t("admin-config-home")} description={t("admin-config-home-description")} errors={errors}>
+        {(control) => (
+          <Select
+            {...control}
+            value={kind}
+            options={[
+              { value: "list", label: t("admin-config-home-list") },
+              { value: "item", label: t("admin-config-home-item") },
+              { value: "listing", label: t("admin-config-home-listing") },
+            ]}
+            onValueChange={(next) => {
+              onChange(next === "item" ? "item:" : next === "listing" ? "listing:" : "");
+            }}
+          />
+        )}
+      </Field>
+      {kind === "item" && (
+        <Field id="home_item" label={t("admin-config-home-item-choose")}>
+          {(control) => (
+            <ReferencePicker
+              targetType="content"
+              targetSubtypes={[]}
+              value={chosenItem}
+              control={control}
+              onChange={(id) => {
+                onChange(`item:${id}`);
+              }}
+            />
+          )}
+        </Field>
+      )}
+      {kind === "listing" && (
+        <Field id="home_listing" label={t("admin-config-home-listing-choose")} description={t("admin-config-home-listing-description")}>
+          {(control) => (
+            <Select
+              {...control}
+              value={listing}
+              placeholder={t("admin-config-home-none")}
+              options={listings.map((one) => ({ value: one.name, label: one.label }))}
+              onValueChange={(name) => {
+                onChange(`listing:${name}`);
+              }}
+            />
+          )}
+        </Field>
+      )}
+    </>
+  );
+}
+
+function SiteForm({ site, homeItem, homeListings }: { site: ConfigProps["site_settings"]; homeItem: string | null; homeListings: ConfigProps["home_listings"] }) {
   const t = useT();
   const form = useAppForm<ConfigPayload>({
     name: site.name,
     front_page_subtype: site.front_page_subtype,
     visitor_account_links: site.visitor_account_links,
+    home_page: site.home_page,
   });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -54,6 +129,15 @@ function SiteForm({ site }: { site: ConfigProps["site_settings"] }) {
           />
         )}
       </Field>
+      <HomeFields
+        value={form.data.home_page}
+        item={homeItem}
+        listings={homeListings}
+        errors={form.error("home_page")}
+        onChange={(value) => {
+          form.set("home_page", value);
+        }}
+      />
       <CheckboxField
         id="visitor_account_links"
         label={t("admin-config-account-links")}
@@ -233,12 +317,12 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
   );
 }
 
-export default function ConfigIndex({ site_settings, time_zone, export_available, max_archive_bytes }: ConfigProps) {
+export default function ConfigIndex({ site_settings, home_item, home_listings, time_zone, export_available, max_archive_bytes }: ConfigProps) {
   const t = useT();
   return (
     <>
       <PageHeader title={t("admin-config-title")} actions={<TranslateLink document="system.site" />} />
-      <SiteForm site={site_settings} />
+      <SiteForm site={site_settings} homeItem={home_item} homeListings={home_listings} />
       {time_zone && <TimeZoneForm chosen={time_zone.chosen} />}
       {export_available && (
         <>

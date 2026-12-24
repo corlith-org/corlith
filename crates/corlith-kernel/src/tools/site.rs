@@ -6,7 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use corlith_auth::{NewRole, Role, User, UserStatus};
+use chrono::{DateTime, Utc};
+use corlith_auth::{NewRole, Role, User, UserQuery, UserStatus};
 use corlith_core::{Error, Result};
 use corlith_entity::{Entity, EntityQuery, Page, Revision, Subtype};
 use corlith_paths::menu::{Menu, MenuLink};
@@ -16,9 +17,18 @@ use uuid::Uuid;
 use super::{Invoker, SiteFacts};
 use crate::config_transfer::Documents;
 use crate::context::AppContext;
-use crate::governance::{self, Actor, CACHE_CLEAR, Source, UserChange};
+use crate::describe::DescribedType;
+use crate::events::{EVENTS_VIEW, EventPage, EventQuery, StoredEvent};
+use crate::governance::accounts::{self, Change};
+use crate::governance::{
+    self, Actor, AuditEntry, AuditPage, AuditQuery, CACHE_CLEAR, Source, UserChange, actions,
+};
 use crate::items::{self, Save};
-use crate::jobs::{JobCount, JobFilter, JobInfo};
+use crate::jobs::{DueReport, JobCount, JobFilter, JobInfo};
+use crate::language::exchange;
+
+/// Who may read the audit log (declared by the administration module).
+const AUDIT_VIEW: &str = "audit.view";
 
 impl corlith_tools::Site<Invoker> for AppContext {
     type Reads<'a> = Reads<'a>;
@@ -191,6 +201,53 @@ impl Reads<'_> {
     pub fn cache_backend(&self) -> Result<Value> {
         serde_json::to_value(self.ctx.settings.cache.backend).map_err(corlith_core::Error::internal)
     }
+
+    /// What each bin of the cache holds.
+    pub async fn cache_usage(&self) -> Result<Vec<corlith_cache::BinUsage>> {
+        self.ctx.cache.usage().await
+    }
+
+    /// Whether the site is in maintenance, as stored now.
+    pub async fn maintenance(&self) -> Result<Option<crate::maintenance::Maintenance>> {
+        crate::maintenance::stored(&self.ctx.kv).await
+    }
+
+    /// Every check of the site's health ([`crate::doctor`]).
+    pub async fn examined(&self) -> Vec<crate::doctor::Check> {
+        crate::doctor::examine(self.ctx).await
+    }
+
+    /// What differs between `files` and the configuration the invoker administers: never a
+    /// secret's value.
+    pub async fn compared_configuration(
+        &self,
+        files: &Documents,
+    ) -> Result<Vec<crate::config_transfer::DocumentDifference>> {
+        let authority = governance::authority_now(self.ctx, self.invoker.actor()).await?;
+        crate::config_transfer::compare(self.ctx, &authority, files).await
+    }
+
+    /// One configuration document the invoker administers (not found otherwise), a secret
+    /// redacted for everyone.
+    pub async fn configuration_document(&self, name: &str) -> Result<Value> {
+        let authority = governance::authority_now(self.ctx, self.invoker.actor()).await?;
+        crate::config_transfer::document(self.ctx, &authority, name).await
+    }
+
+    /// The last deploy.
+    pub async fn last_deploy(&self) -> Result<Option<crate::deploy::Deploy>> {
+        crate::deploy::last(self.ctx).await
+    }
+
+    /// Every one-time step of a deploy, and how it stands.
+    pub async fn deploy_steps(&self) -> Result<Vec<crate::deploy::StepStatus>> {
+        crate::deploy::steps(self.ctx).await
+    }
+
+    /// Whether this version has the one-time step `name`.
+    pub fn knows_deploy_step(&self, name: &str) -> bool {
+        crate::deploy::knows_step(self.ctx, name)
+    }
 }
 
 impl Reads<'_> {
@@ -257,6 +314,13 @@ impl Reads<'_> {
             text,
         )
         .await
+    }
+
+    /// Whether the invoker may say when an item was created (`content.set_dates`).
+    pub(crate) fn may_set_dates(&self) -> Result<()> {
+        self.invoker
+            .principal()
+            .require(crate::content_files::SET_DATES)
     }
 
     /// Key `key` as the invoker may give it to item `item` of `subtype` (`None`: a new one):
@@ -527,6 +591,159 @@ impl Reads<'_> {
     }
 }
 
+/// The accounts, what the site keeps for itself, its records and its wording.
+impl Reads<'_> {
+    /// Make `change` as the invoker in the gate's own transaction and roll it back: the refusal
+    /// the real change would meet, and nothing kept (a tool's `Preview::rehearse`).
+    pub(crate) async fn rehearse_change(&self, change: Change<'_>) -> Result<()> {
+        accounts::rehearse(self.ctx, self.invoker.actor(), change).await
+    }
+
+    /// One page of the accounts `query` selects, each with its roles, and how many match.
+    pub async fn accounts(&self, query: &UserQuery) -> Result<(Vec<(User, Vec<String>)>, i64)> {
+        let page = self.ctx.users.list(query).await?;
+        let ids: Vec<Uuid> = page.users.iter().map(|user| user.id).collect();
+        let mut roles = self.ctx.users.roles_of_many(&ids).await?;
+        let accounts = page
+            .users
+            .into_iter()
+            .map(|user| {
+                let roles = roles.remove(&user.id).unwrap_or_default();
+                (user, roles)
+            })
+            .collect();
+        Ok((accounts, page.total))
+    }
+
+    /// What is known of account `id` beside its row.
+    pub async fn account_facts(&self, id: Uuid) -> Result<AccountFacts> {
+        let users = &self.ctx.users;
+        Ok(AccountFacts {
+            roles: users.roles_of(id).await?,
+            confirmed_at: users.email_verified_at(id).await?,
+            two_step: users.two_step_status(id).await?.enrolled(),
+            two_step_required: users.two_step_required(id).await?,
+        })
+    }
+
+    /// The sessions account `id` is signed in on: the key each is stored under (which is no
+    /// credential), and until when it lasts unless it is used.
+    pub async fn account_sessions(&self, id: Uuid) -> Result<Vec<(String, DateTime<Utc>)>> {
+        Ok(crate::principal::sessions_of(self.ctx, id)
+            .await?
+            .into_iter()
+            .map(|session| (session.key, session.expires_at))
+            .collect())
+    }
+
+    /// The keys of `namespace` of the site's own store that may be read by hand
+    /// ([`crate::state`]). The operator's only.
+    pub async fn state_keys(&self, namespace: &str) -> Result<Vec<String>> {
+        self.operator_only()?;
+        crate::state::keys(self.ctx, namespace).await
+    }
+
+    /// What the site's own store holds under `key` of `namespace`, if it may be read by hand. The
+    /// operator's only.
+    pub async fn state_entry(&self, namespace: &str, key: &str) -> Result<Option<Value>> {
+        self.operator_only()?;
+        crate::state::get(self.ctx, namespace, key).await
+    }
+
+    /// One page of the application log.
+    pub async fn application_log(&self, query: &EventQuery) -> Result<EventPage> {
+        self.require(EVENTS_VIEW).await?;
+        self.ctx.events.list(query).await
+    }
+
+    /// Record `id` of the application log.
+    pub async fn application_record(&self, id: Uuid) -> Result<StoredEvent> {
+        self.require(EVENTS_VIEW).await?;
+        self.ctx
+            .events
+            .get(id)
+            .await?
+            .ok_or_else(|| Error::not_found("log record"))
+    }
+
+    /// One page of the audit log as the invoker may see it.
+    pub async fn audit_page(&self, query: &AuditQuery) -> Result<AuditPage> {
+        self.require(AUDIT_VIEW).await?;
+        governance::audit_log_for(self.ctx, self.invoker.principal(), query).await
+    }
+
+    /// Record `id` of the audit log as the invoker may see it.
+    pub async fn audit_record(&self, id: Uuid) -> Result<AuditEntry> {
+        self.require(AUDIT_VIEW).await?;
+        governance::audit_entry_for(self.ctx, self.invoker.principal(), id).await
+    }
+
+    /// How many made renditions of images are kept, of `rendition` or of every one.
+    pub async fn renditions_made(&self, rendition: Option<&str>) -> Result<u64> {
+        self.ctx.media.made_renditions(rendition).await
+    }
+
+    /// How many images there are, and how many of their renditions are not made yet.
+    pub async fn renditions_missing(
+        &self,
+        rendition: Option<&str>,
+    ) -> Result<crate::media::RenditionsToMake> {
+        self.ctx
+            .media
+            .build_renditions(self.ctx, rendition, false)
+            .await
+    }
+
+    /// The site's languages: code and name.
+    pub async fn languages(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .ctx
+            .languages
+            .settings()
+            .await?
+            .languages
+            .into_iter()
+            .map(|language| (language.code, language.name))
+            .collect())
+    }
+
+    /// The interface's wording in language `code` of the site.
+    pub async fn wording(&self, code: &str) -> Result<exchange::Wording> {
+        exchange::wording(self.ctx, code).await
+    }
+
+    /// `subtype` as the invoker may write in it ([`crate::describe`]).
+    pub async fn described_type(&self, subtype: &Subtype) -> Result<DescribedType> {
+        crate::describe::describe(self.ctx, self.invoker.principal(), subtype).await
+    }
+
+    /// The values of the `number`th sample item of `subtype` ([`crate::describe::sample`]).
+    pub async fn sample_values(
+        &self,
+        subtype: &Subtype,
+        number: usize,
+    ) -> Result<serde_json::Map<String, Value>> {
+        crate::describe::sample(self.ctx, self.invoker.principal(), subtype, number).await
+    }
+
+    /// Whether the site runs in production.
+    pub fn in_production(&self) -> bool {
+        self.ctx.settings.app.environment == corlith_core::Environment::Production
+    }
+}
+
+/// What is known of an account beside its row ([`Reads::account_facts`]).
+#[derive(Debug, Clone)]
+pub struct AccountFacts {
+    pub roles: Vec<String>,
+    /// When its address was confirmed.
+    pub confirmed_at: Option<DateTime<Utc>>,
+    /// Whether it uses two-step sign-in.
+    pub two_step: bool,
+    /// Whether a role of it requires that.
+    pub two_step_required: bool,
+}
+
 /// Refused unless `invoker` is the command line's operator.
 fn operator_only(invoker: &Invoker) -> Result<()> {
     if invoker.actor().is_operator() {
@@ -721,6 +938,68 @@ impl Writes<'_> {
         .await
     }
 
+    /// Forget what is cached under `tags`, on every instance, recorded as `cache.invalidate`.
+    pub async fn invalidate_tags(&self, tags: &[corlith_cache::Tag]) -> Result<()> {
+        let ctx = self.ctx;
+        let names: Vec<String> = tags.iter().map(ToString::to_string).collect();
+        governance::run_cache_action(
+            ctx,
+            self.invoker.actor(),
+            governance::actions::CACHE_INVALIDATE,
+            "tags",
+            json!({ "tags": names }),
+            || ctx.cache.invalidate_tags(tags),
+            |()| json!({}),
+        )
+        .await
+    }
+
+    /// Render what visitors ask for most into the caches ([`crate::deploy::warm`]), recorded as
+    /// `cache.warm`.
+    pub async fn warm_caches(&self) -> Result<crate::deploy::Warmed> {
+        let ctx = self.ctx;
+        governance::run_cache_action(
+            ctx,
+            self.invoker.actor(),
+            governance::actions::CACHE_WARM,
+            "pages",
+            json!({}),
+            || async { Ok(crate::deploy::warm(ctx).await) },
+            |warmed| json!({ "pages": warmed.pages, "problems": warmed.problems.len() }),
+        )
+        .await
+    }
+
+    /// Turn maintenance on through the gate, or change its `Retry-After`.
+    pub async fn turn_maintenance_on(
+        &self,
+        retry_after: u32,
+    ) -> Result<crate::maintenance::Maintenance> {
+        governance::operations::maintenance_on(self.ctx, self.invoker.actor(), retry_after).await
+    }
+
+    /// Turn maintenance off through the gate; what was on.
+    pub async fn turn_maintenance_off(&self) -> Result<Option<crate::maintenance::Maintenance>> {
+        governance::operations::maintenance_off(self.ctx, self.invoker.actor()).await
+    }
+
+    /// Deploy ([`crate::deploy::run`]).
+    pub async fn deploy(&self, options: crate::deploy::Options) -> Result<crate::deploy::Report> {
+        crate::deploy::run(self.ctx, self.invoker.actor(), options).await
+    }
+
+    /// Record one-time step `step` as done, or as to be done again, through the gate. Whether
+    /// that changed anything.
+    pub async fn mark_deploy_step(&self, step: &str, done: bool) -> Result<bool> {
+        let actor = self.invoker.actor();
+        if done {
+            governance::operations::step_done(self.ctx, actor, step, crate::deploy::How::Marked)
+                .await
+        } else {
+            governance::operations::step_undone(self.ctx, actor, step).await
+        }
+    }
+
     /// Create an account (the gate's `create_user`).
     pub async fn create_user(&self, change: UserChange) -> Result<User> {
         governance::create_user(self.ctx, self.invoker.actor(), change).await
@@ -768,10 +1047,159 @@ impl Writes<'_> {
         )
         .await
     }
+
+    /// Delete account `id` (the gate's `delete_user`).
+    pub async fn delete_user(&self, id: Uuid) -> Result<User> {
+        governance::delete_user(self.ctx, self.invoker.actor(), id).await
+    }
+
+    /// Assign `add` to and take `remove` from account `id` (the gate's `change_user_roles`,
+    /// recorded as `user.update`): its roles after, and whether they changed.
+    pub async fn change_roles(
+        &self,
+        id: Uuid,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<(Vec<String>, bool)> {
+        let (_, roles, changed) = accounts::change_user_roles(
+            self.ctx,
+            self.invoker.actor(),
+            id,
+            add,
+            remove,
+            &accounts::ROLES_KEEP,
+        )
+        .await?;
+        Ok((roles, changed))
+    }
+
+    /// End account `id`'s sessions, or the one stored under `session` (the gate's
+    /// `end_sessions`).
+    pub async fn sign_out(&self, id: Uuid, session: Option<&str>) -> Result<User> {
+        accounts::end_sessions(self.ctx, self.invoker.actor(), id, session).await
+    }
+
+    /// Issue a sign-in link for account `id` (the gate's `issue_sign_in_link`, the operator's
+    /// only): its address, and until when it can be used.
+    pub async fn sign_in_link(&self, id: Uuid, recovery: bool) -> Result<(String, DateTime<Utc>)> {
+        let link =
+            accounts::issue_sign_in_link(self.ctx, self.invoker.actor(), id, recovery).await?;
+        let base = self.ctx.settings.app.base_url.trim_end_matches('/');
+        Ok((
+            format!(
+                "{base}{}?token={}",
+                accounts::SIGN_IN_LINK_PATH,
+                link.token.expose()
+            ),
+            link.expires_at,
+        ))
+    }
+
+    /// Delete role `name` (the gate's `delete_role`, with the role pages' rules).
+    pub async fn delete_role(&self, name: &str) -> Result<()> {
+        governance::delete_role(
+            self.ctx,
+            self.invoker.actor(),
+            name,
+            &governance::GRANTS_KEEP,
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Write (`None`: remove) `key` of `namespace` in the site's own store ([`crate::state::put`],
+    /// the operator's only): whether anything changed.
+    pub async fn put_state(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: Option<&Value>,
+    ) -> Result<bool> {
+        crate::state::put(self.ctx, self.invoker.actor(), namespace, key, value).await
+    }
+
+    /// Fire the schedules and run the jobs that are due, at most `limit`, recorded as
+    /// `job.run_due`. They run in a task of their own, as in a worker: as themselves, never as
+    /// the invoker.
+    pub async fn run_due_jobs(&self, limit: u64) -> Result<DueReport> {
+        let jobs = self.ctx.jobs.jobs().clone();
+        governance::run_job_action(
+            self.ctx,
+            self.invoker.actor(),
+            actions::JOB_RUN_DUE,
+            "due",
+            json!({ "limit": limit }),
+            || async move {
+                tokio::spawn(async move { jobs.run_due(limit).await })
+                    .await
+                    .map_err(Error::internal)?
+            },
+            |report| json!(report),
+        )
+        .await
+    }
+
+    /// Remove the made renditions of images, of `rendition` or of every one, recorded as
+    /// `media.renditions.flush`: how many.
+    pub async fn flush_renditions(&self, rendition: Option<&str>) -> Result<u64> {
+        let ctx = self.ctx;
+        governance::run_media_action(
+            ctx,
+            self.invoker.actor(),
+            crate::media::MEDIA_ADMINISTER,
+            actions::MEDIA_RENDITIONS_FLUSH,
+            rendition.unwrap_or("all"),
+            json!({ "rendition": rendition }),
+            || ctx.media.flush_renditions(rendition),
+            |removed| json!({ "removed": removed }),
+        )
+        .await
+    }
+
+    /// Queue the renditions images do not have yet, recorded as `media.renditions.build`.
+    pub async fn build_renditions(
+        &self,
+        rendition: Option<&str>,
+    ) -> Result<crate::media::RenditionsToMake> {
+        let ctx = self.ctx;
+        governance::run_media_action(
+            ctx,
+            self.invoker.actor(),
+            crate::media::MEDIA_ADMINISTER,
+            actions::MEDIA_RENDITIONS_BUILD,
+            rendition.unwrap_or("all"),
+            json!({ "rendition": rendition }),
+            || ctx.media.build_renditions(ctx, rendition, true),
+            |built| json!({ "queued": built.renditions }),
+        )
+        .await
+    }
+
+    /// Store the wording `texts` of language `code` as the site's overrides, where it differs
+    /// from what is installed ([`exchange::import`], recorded as `interface.overrides.update`).
+    pub async fn import_wording(
+        &self,
+        code: &str,
+        texts: &BTreeMap<String, String>,
+        replace: bool,
+    ) -> Result<exchange::Changed> {
+        exchange::import(self.ctx, self.invoker.actor(), code, texts, replace).await
+    }
+
     /// Create the item `request` describes as the invoker, decided again as it is made
     /// (`crate::items::new_item`), its revision recorded as made by the bound actor (its tool,
     /// its token, its front).
     pub async fn create_item(&self, request: NewItemRequest) -> Result<Entity> {
+        self.create_item_made(request, None).await
+    }
+
+    /// [`create_item`](Self::create_item) for an item made at `created_at`, when given (needs
+    /// `content.set_dates`; an import's).
+    pub(crate) async fn create_item_made(
+        &self,
+        request: NewItemRequest,
+        created_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Entity> {
         let actor = author(self.invoker)?;
         let principal = self.invoker.principal();
         let ctx = self.ctx;
@@ -790,17 +1218,25 @@ impl Writes<'_> {
             Some(key) => Some(key_for(ctx, principal, &subtype, key, None).await?),
             None => None,
         };
-        let log = key.as_ref().map_or_else(
+        let mut log = key.as_ref().map_or_else(
             || "Created".to_owned(),
             |key| crate::keys::Keying::log_for(key, true),
         );
-        let create = ctx.entity_access.create_logged(
+        // A date that is not now is said where the revision's hash covers it.
+        if let Some(created_at) = created_at {
+            principal.require(crate::content_files::SET_DATES)?;
+            log = format!(
+                "{log}; its creation date set to {}",
+                created_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            );
+        }
+        let create = ctx.entity_access.create_made(
             principal,
             save.subtype.entity_type.clone(),
             save.subtype.name.clone(),
             save.edit,
             None,
-            &log,
+            (&log, created_at),
         );
         let create = governance::authoring(actor, principal, create);
         match key {

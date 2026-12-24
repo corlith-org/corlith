@@ -318,8 +318,7 @@ To create an item, pick a subtype, fill in the title and fields, and choose whet
   and create, edit and delete for each subtype (your own, or anyone's). Lists show, and count,
   only what you may view.
 
-The public site shows a front page that lists content, and a page for each item at
-`/content/<id>`. For visitors who are not signed in these pages are cached for a short time. The
+The public site shows a front page, and a page for each item at `/content/<id>`. For visitors who are not signed in these pages are cached for a short time. The
 **Caches** page (`/admin/caches`, needs `cache.administer`) shows how the cache is doing and
 clears it.
 
@@ -330,6 +329,16 @@ visitor accounts, clear **Show “Log in” to visitors** on the **Configuration
 keeps working, so note the address for the people who look after the site. Signed-in people
 still see their account links and **Log out**. The change applies to the next page served,
 cached pages included.
+
+**The home page.** By default `/` lists published items, newest first. **Configuration → Home
+page** (`home_page` in `system.site`) can show one published content item instead, or a listing
+that has a page of its own. It has its own title and description (the item's page metadata or
+the title patterns, or the listing page's), and no date, type, teaser list or result count.
+While an item or listing is the home page, `/` is its only address: its other address answers
+with a temporary redirect to `/`, links and the sitemap use `/`, and a listing's filtered
+views (`/?page=2`) and feed (`<path>/feed`) keep working. Someone who may not view the item,
+and everyone once it is unpublished, sees the list again. In a configuration file the value is
+`""`, `item:<id>`, `key:<type>/<key>` (which travels between sites) or `listing:<name>`.
 
 ## How items are shown and edited
 
@@ -585,7 +594,8 @@ set of addresses: a term never takes an address a content item has, nor the othe
 **Patterns.** In **URL aliases → Patterns** give a content type an alias pattern such as
 `articles/{created_year}/{title}`: new items get it, and an item whose alias was generated
 follows its title when the title changes (an alias set by hand is kept). The page title and
-description patterns (`{title} | {site}`) are used when an item sets none. The tokens are
+description patterns (`{title} | {site}`) are used when an item sets none (the browser's title
+adds the site's name only where the title does not already begin or end with it). The tokens are
 listed on the page; an unknown token is refused when you save. **Regenerate aliases** brings
 existing items in line with the patterns in the background; the page shows its progress.
 Term sets have patterns too, in their own group on the same page: `topics/{parents}/{title}`
@@ -622,7 +632,8 @@ menu in the footer, and breadcrumbs.
 **Page metadata and search engines.** The content form's "Page metadata" sets the page title
 and description used in search results and link previews, and "Hide from search engines"
 (`noindex`, and the page is left out of the sitemap). `/sitemap.xml` lists the front page,
-every published page and every published term page visitors can see, in each language; `/robots.txt` is edited under **URL aliases →
+the listing pages that need nothing from their address and are not hidden from search engines,
+and every published page and published term page visitors can see, in each language; `/robots.txt` is edited under **URL aliases →
 Settings**. Patterns, settings and menus travel with configuration export and import;
 aliases, redirects and per-page metadata are content and do not.
 
@@ -708,7 +719,8 @@ uses Corlith's built-in look.
 4. **Use on the site**. *Use the built-in look* goes back. Both are on the audit log
    (`theme.activate`).
 
-**Settings** (the *Settings* link of a theme): colours, fonts, the theme's own options and a logo
+**Settings** (the *Settings* link of a theme): colours (with a second set for dark mode, checked
+for contrast like the first), fonts, the theme's own options and a logo
 (a public image from the media library). The page shows the contrast of every text colour pair
 as you type; a pair below WCAG AA (4.5:1) is refused when you save.
 
@@ -787,8 +799,9 @@ A listing has:
   fields.
 - **Text when empty**, and a **page** (optional): its address (a path like `/news`, which must
   not be an item's address, a redirect, another listing's page or one of the site's own routes),
-  title, description, *hide from search engines*, and a **feed** (Atom or RSS, at
-  `<path>/feed`).
+  title, description, *hide from search engines*, a **feed** (Atom or RSS, at
+  `<path>/feed`), and *Name this page in the breadcrumbs* of the items it lists (of the
+  content types it covers; where several do, the first by key).
 - **Web API**: whether `/api/v1/listings/<name>/items` reads it (see the [web API
   guide](web-api.md#listings)).
 
@@ -811,7 +824,7 @@ such a field shows nothing (the preview says why), and visitor filters and sorts
 offered.
 
 **Feeds** list what a visitor who is not signed in may view — whoever asks — with each item's
-title, address and dates only.
+title, address and dates, and its author's public name while the site shows bylines.
 
 **Caching.** Pages of visitors who are not signed in are cached like every public page, per
 address, choice of filters, sort, page and language, and every change of content or of the
@@ -893,8 +906,11 @@ scripts, styles, event handlers, forms, frames or embedded objects.
 
 **Configuration** (`/admin/config`, needs `config.administer`) has two parts.
 
-The site settings are the site name, the subtype used for the front page, and whether visitors
-are offered a **Log in** link.
+The site settings are the site name, what the home page shows, the subtype its list is limited
+to, and whether visitors are offered a **Log in** link.
+
+Error pages (not found, not allowed, failures) are drawn on the server like other public pages,
+for visitors who are not signed in, and say no more than the status.
 
 ### Configuration export and import
 
@@ -965,10 +981,10 @@ corlith content prune ./content --yes --expect <digest>
 - **What is written.** One file per item or term that has a key, named by its type and key
   (`content/page/about.md`, `term/tags/rust.md`), and one per menu (`menu/main.yml`), plus
   `corlith-content.yml`, which names the format and the types and menus the files cover. An item
-  file is YAML front matter — `type`, `key`, `title`, `published`, `body_format` for formatted
-  text, `values` for the other fields, and `kept` — then the body field's text. A reference is
+  file is YAML front matter — `type`, `key`, `title`, `published`, `created`, `body_format` for
+  formatted text, `values` for the other fields, and `kept` — then the body field's text. A reference is
   written `key:<type>/<key>`, a menu link names its item `item: page/about`. No id, no owner, no
-  account, no date and no secret is written, and the files come out in the same order with the
+  account, no secret and no date but `created` is written, and the files come out in the same order with the
   same bytes every time, so a diff shows only what changed. An item without a key is not written
   (export says how many), nor a link to one, nor a translation. A value export cannot write — a
   reference to an item without a key (one element of a list is enough), a file or image, a
@@ -981,6 +997,11 @@ corlith content prune ./content --yes --expect <digest>
   drop the reviews first, or give the other site the same stages. Keep the directory as private as the database, and
   know that whoever can read the repository can read all of it. Each export is recorded in the
   audit log.
+- **Creation dates.** `created` (RFC 3339, `2024-03-01T09:30:00Z`, not in the future) is when
+  the item was made. An import gives it to an item it **creates**, which needs the permission
+  `content.set_dates` (the plan names `created` among the changes, and the item's first revision
+  says the date was set). An item the site already has keeps its date; a file that says another
+  is named under `left`. A file without `created` makes the item now.
 - **Export into a directory** creates it if needed and replaces the content files there: each
   file is written to a temporary file beside it and renamed into place, then the files of the
   layout that this export does not write again are removed — so an export cut short leaves the

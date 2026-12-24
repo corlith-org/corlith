@@ -1,17 +1,15 @@
-import { Link, router } from "@inertiajs/react";
-import { useEffect, type SubmitEvent } from "react";
+import { Link } from "@inertiajs/react";
+import type { SubmitEvent } from "react";
 import { useAppForm } from "../hooks/useAppForm";
 import { useT } from "../hooks/useMessages";
-import { FORGOT_PASSWORD_URL, REGISTER_URL } from "../lib/routes";
+import { useTokenFreeAddress } from "../hooks/useTokenFreeAddress";
+import { FORGOT_PASSWORD_URL, INVALID_TOKEN, REGISTER_URL } from "../lib/routes";
 import type { TokenPayload } from "../types/contract";
 import { Button } from "./Button";
 import { Notice } from "./display";
 import { Field } from "./Field";
 import { TextInput } from "./inputs";
 import { PageHeader } from "./PageHeader";
-
-/** The server's one message for a link that cannot be used (`docs/PAGES.md`, `Auth/Verify`). */
-const INVALID_TOKEN = "is invalid or has expired";
 
 /**
  * The page a mailed link leads to: choose a password (and, finishing a sign-up, the username).
@@ -43,20 +41,7 @@ export function ChoosePassword({
   const form = useAppForm<TokenPayload>(
     chooseUsername ? { token, username: "", password: "", password_confirmation: "" } : { token, password: "", password_confirmation: "" },
   );
-  // After every render, not only the first: a refused password redirects back to the link's URL.
-  // Through the router, so its idea of the page's URL (which it writes back to the history) loses the
-  // token too; one tick later, once it has finished starting.
-  useEffect(() => {
-    if (window.location.search === "") {
-      return undefined;
-    }
-    const timer = window.setTimeout(() => {
-      router.replace({ url: path, preserveState: true, preserveScroll: true });
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  });
+  useTokenFreeAddress(path);
   const tokenErrors = form.error("token");
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();

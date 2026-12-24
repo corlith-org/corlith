@@ -157,7 +157,10 @@ whether it can be undone, its audit action — and offered through three fronts 
 checks: the `corlith` command, the web API and the agent interface. Today's tools: `cache.clear`,
 `user.create`, `user.block`, `user.unblock`, `role.list`, `role.create`, `role.permissions`,
 `role.grant`, `role.revoke`, `config.export`, `config.import`, `search.status`, `jobs.list`,
-`site.status`, `routes.list`, the content tools (`content.types`, `content.list`,
+`site.status`, `site.doctor`, `routes.list`, `config.status`, `config.diff`, `config.get`,
+`config.set`, `config.delete`, `cache.invalidate`, `cache.bins`, `cache.warm`, `maintenance.on`,
+`maintenance.off`, `maintenance.status`, `deploy.run` (command line only), `deploy.status`,
+`deploy.mark`, the content tools (`content.types`, `content.list`,
 `content.show`, `content.create`, `content.update`, `content.publish`, `content.unpublish`,
 `content.delete`, `content.revisions`, `content.revert`), the term tools (`term.list`,
 `term.create`, `term.update`, `term.delete`) and the menu tools (`menu.list`, `menu.add`,
@@ -215,8 +218,13 @@ What the fronts enforce, the same way for each:
   destructive tool on the web API with `confirm=true`, and the operator with `--yes` on the
   command line.
 - **Dry runs.** `"dry_run": true` asks a tool that can report what it would do
-  (`config.import`, `cache.clear`) to do so: the report is the call's own plan, made through the
-  same checks, and nothing is changed; the others refuse it rather than pretend.
+  to do so: the report is the call's own plan, made through the same checks, and nothing is
+  changed (a change of authority is made and rolled back in the gate's own transaction, so it is
+  refused exactly when the change would be); a tool that cannot refuses it rather than pretend
+  (the [reference](tool-commands.md) says which can).
+- **Writing content.** Call `content.describe` first: it names the types and fields you may write,
+  with the JSON schema of each value and an example, as `content.create` and `content.update` take
+  them.
 - **Attribution.** A change is recorded under the token's account and the token's id (never
   its secret), source `agent` (`api` for the web API's tool routes and its other operations,
   such as a stage move, `cli` for the operator). A configuration import is recorded with source

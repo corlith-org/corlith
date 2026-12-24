@@ -7,6 +7,9 @@
 //! that changes the result, feeds show only what anonymous visitors may view, and defining a
 //! listing needs the restricted `listings.administer`.
 
+// The futures of the kernel are deep, and a test's own are around them.
+#![recursion_limit = "256"]
+
 mod common;
 
 use axum::body::Body;

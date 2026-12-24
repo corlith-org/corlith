@@ -640,6 +640,10 @@ pub async fn path_for(
     id: Uuid,
     code: &str,
 ) -> Result<String> {
+    // The item the home page shows is at `/` (`crate::home`).
+    if entity_type == crate::CONTENT && crate::home::is_item(ctx, principal, id).await? {
+        return Ok("/".to_owned());
+    }
     if let Some(alias) = alias_for(ctx, principal, entity_type, id, code).await? {
         return Ok(alias);
     }
@@ -699,6 +703,13 @@ pub async fn addresses_for(
                 found.insert(id, corlith_paths::encode(&path));
             }
         }
+    }
+    if entity_type == crate::CONTENT
+        && let Some(home) = crate::home::chosen_item(ctx).await?
+        && found.contains_key(&home)
+        && crate::home::is_item(ctx, principal, home).await?
+    {
+        found.insert(home, "/".to_owned());
     }
     Ok(found)
 }

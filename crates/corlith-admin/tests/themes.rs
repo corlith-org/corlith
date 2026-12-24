@@ -774,6 +774,8 @@ async fn settings_are_typed_contrast_checked_and_audited(db: Db) {
         &[
             "package",
             "tokens",
+            "dark",
+            "dark_declared",
             "fonts",
             "options",
             "pairs",

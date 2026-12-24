@@ -124,7 +124,7 @@ fn e4_corlith_state_colours_are_readable_on_any_accepted_background() {
             "{background}: {:?}",
             contrast_problems(&tokens)
         );
-        let sheet = account_token_stylesheet(&tokens);
+        let sheet = account_token_stylesheet(&tokens, None);
         for variable in ["color-danger-fg", "color-success-fg"] {
             let colour = declared(&sheet, variable)
                 .unwrap_or_else(|| panic!("E4: {variable} is not set on {background}: {sheet}"));
@@ -195,7 +195,7 @@ fn e4_every_accepted_background_keeps_errors_readable() {
                         continue;
                     }
                     checked += 1;
-                    let sheet = account_token_stylesheet(&tokens);
+                    let sheet = account_token_stylesheet(&tokens, None);
                     for variable in ["color-danger-fg", "color-success-fg"] {
                         let colour = declared(&sheet, variable).expect("declared");
                         let ratio = contrast(colour, &background).expect("colours");

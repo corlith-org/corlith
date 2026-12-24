@@ -1,0 +1,37 @@
+[package]
+name = "corlith-backup"
+description = "Backups of a whole site: one archive for any supported database, restoring it, and copies without personal data."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+corlith-auth.workspace = true
+corlith-core.workspace = true
+corlith-db.workspace = true
+corlith-http.workspace = true
+corlith-kernel.workspace = true
+corlith-media.workspace = true
+corlith-plugin.workspace = true
+futures.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+corlith-kernel = { workspace = true, features = ["testing"] }

@@ -75,10 +75,13 @@ fn d24_the_focus_ring_colour_must_show_on_the_background() {
 /// Corlith's own stacks fall back to.
 #[test]
 fn d9_credential_pages_get_colours_only_and_no_font_takes_a_system_name() {
-    let sheet = account_token_stylesheet(&Tokens {
-        body_font: "Harbour Sans".into(),
-        ..Tokens::default()
-    });
+    let sheet = account_token_stylesheet(
+        &Tokens {
+            body_font: "Harbour Sans".into(),
+            ..Tokens::default()
+        },
+        None,
+    );
     assert!(!sheet.contains("@font-face"), "{sheet}");
     assert!(!sheet.contains("font"), "D9: {sheet}");
     assert!(sheet.contains("--corlith-accent:#1f4fd1"), "{sheet}");

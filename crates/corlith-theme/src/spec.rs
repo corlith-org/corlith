@@ -71,6 +71,11 @@ pub struct ThemeSpec {
     /// Defaults of the design tokens (the settings site builders may change).
     #[serde(default)]
     pub tokens: Tokens,
+    /// Colours for visitors who ask for a dark colour scheme (`[theme.dark]`: colour tokens by
+    /// name; a token left out takes Corlith's own dark value). Empty: the theme has no dark set
+    /// of its own, and a site may still give one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark: BTreeMap<String, String>,
     /// The theme's own options, shown as classes on the page root.
     #[serde(default)]
     pub options: BTreeMap<Identifier, OptionSpec>,
@@ -165,6 +170,18 @@ pub const COLOUR_TOKENS: &[&str] = &[
     "accent_text",
     "link",
 ];
+/// Corlith's own dark colour set (the frontend's `tokens.css`): what a dark set starts from.
+/// Every pair passes the contrast checks.
+pub const DARK_COLOURS: &[(&str, &str)] = &[
+    ("text", "#e8eaed"),
+    ("muted", "#aab2bd"),
+    ("background", "#15181c"),
+    ("surface", "#1f2329"),
+    ("accent", "#8ab4f8"),
+    ("accent_text", "#0b1d3a"),
+    ("link", "#8ab4f8"),
+];
+
 /// The font tokens, by name.
 pub const FONT_TOKENS: &[&str] = &["body_font", "heading_font"];
 
@@ -342,6 +359,21 @@ fn text(errors: &mut ValidationErrors, field: &str, value: &str, max: usize, req
 }
 
 impl ThemeSpec {
+    /// The dark colour set before any site setting: Corlith's own ([`DARK_COLOURS`]) with the
+    /// theme's `dark` colours over it. Fonts are the light set's.
+    pub fn dark_defaults(&self) -> Tokens {
+        let mut tokens = self.tokens.clone();
+        for (name, value) in DARK_COLOURS {
+            tokens.set(name, (*value).to_owned());
+        }
+        for (name, value) in &self.dark {
+            if COLOUR_TOKENS.contains(&name.as_str()) && is_colour(value) {
+                tokens.set(name, value.clone());
+            }
+        }
+        tokens
+    }
+
     /// Check the declaration alone (the files it names are checked when the theme is
     /// compiled). Errors are keyed `theme.<part>`.
     pub fn validate(&self, errors: &mut ValidationErrors) {
@@ -454,6 +486,18 @@ impl ThemeSpec {
         }
         for problem in crate::settings::contrast_problems(&self.tokens) {
             errors.add("theme.tokens", problem);
+        }
+        for (name, value) in &self.dark {
+            if !COLOUR_TOKENS.contains(&name.as_str()) {
+                errors.add(format!("theme.dark.{name}"), msg!("theme-not-a-setting"));
+            } else if !is_colour(value) {
+                errors.add(format!("theme.dark.{name}"), msg!("theme-colour-form"));
+            }
+        }
+        if !self.dark.is_empty() {
+            for problem in crate::settings::contrast_problems(&self.dark_defaults()) {
+                errors.add("theme.dark", problem);
+            }
         }
         if self.options.len() > MAX_OPTIONS {
             errors.add(

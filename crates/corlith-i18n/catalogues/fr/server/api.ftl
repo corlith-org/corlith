@@ -20,6 +20,7 @@ api-payload-too-large = Le corps de la requête est trop volumineux.
 api-unsupported-media-type = Les corps de requête doivent être de type application/json.
 api-rate-limited = Trop de requêtes ; attendez avant de réessayer.
 api-internal = Un problème est survenu.
+api-maintenance = Le site est en maintenance. Réessayez plus tard.
 api-not-a-field = n’est pas un champ de ce type de contenu
 api-body-needed = Cette opération demande un corps JSON.
 api-body-too-deep = Le corps est imbriqué sur plus de { $max } niveaux.

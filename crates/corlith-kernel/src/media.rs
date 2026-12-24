@@ -396,6 +396,32 @@ impl Module for MediaModule {
             .get("/files/renditions/{rendition}/{id}", serve_rendition)
     }
 
+    /// What stored content names, read again whenever a version records more of it
+    /// ([`crate::file_uses::USES_VERSION`]). The daily work does it too, later: the files nothing
+    /// names are collected only after it.
+    fn upgrade_steps(&self) -> Vec<crate::deploy::UpgradeStep> {
+        use crate::deploy::{StepOutcome, UpgradeStep};
+        use crate::file_uses;
+        vec![
+            UpgradeStep::new(
+                format!("record_file_uses_{}", file_uses::USES_VERSION),
+                "Record which stored files the site's content names.",
+                |ctx: AppContext| async move {
+                    let recorded = file_uses::record_existing(&ctx).await?;
+                    Ok(if recorded.failed > 0 {
+                        StepOutcome::Unfinished(format!(
+                            "{} places could not be read: `corlith db check-file-uses` names them",
+                            recorded.failed
+                        ))
+                    } else {
+                        StepOutcome::Done(format!("{} items read", recorded.entities))
+                    })
+                },
+            )
+            .needed(|ctx: AppContext| async move { Ok(!file_uses::recorded(&ctx).await?) }),
+        ]
+    }
+
     fn job_producer(&self, producer: Producer) {
         if self.producer.set(producer).is_err() {
             tracing::error!("the media module was handed a second job producer");
@@ -612,6 +638,15 @@ impl ViewRight {
     }
 }
 
+/// What [`MediaService::build_renditions`] found to make.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenditionsToMake {
+    /// The raster images of the library.
+    pub images: u64,
+    /// The renditions queued.
+    pub renditions: u64,
+}
+
 impl MediaService {
     pub(crate) async fn build(wiring: MediaWiring) -> Result<Self> {
         let key = signing_key(&wiring.governance, &wiring.kv).await?;
@@ -800,6 +835,88 @@ impl MediaService {
                 tracing::warn!(%error, file = %file.id, "could not queue an image rendition");
             }
         }
+    }
+
+    /// Queue the making of every rendition the site defines (or of `only` that one) that a raster
+    /// image does not have as it would be made now: how many images there are, and how many
+    /// renditions were (or, unless `queue`, would be) queued.
+    pub async fn build_renditions(
+        &self,
+        ctx: &AppContext,
+        only: Option<&str>,
+        queue: bool,
+    ) -> Result<RenditionsToMake> {
+        let derivatives = &self.inner.media.derivatives;
+        if let Some(name) = only
+            && derivatives.rendition(name).is_none()
+        {
+            return Err(Error::not_found(format!("rendition `{name}`")));
+        }
+        let mut wanted: Vec<(String, String)> = derivatives
+            .defined()
+            .filter(|(name, _)| only.is_none_or(|only| only == *name))
+            .map(|(name, digest)| (name.to_owned(), digest.to_owned()))
+            .collect();
+        wanted.sort();
+        let producer = match (queue, self.inner.producer.get()) {
+            (true, None) => return Err(Error::internal("the media jobs are not registered yet")),
+            (true, producer) => producer,
+            (false, _) => None,
+        };
+        let mut report = RenditionsToMake::default();
+        let mut after = None;
+        loop {
+            let files = self.files().after(after, GC_BATCH).await?;
+            let Some(last) = files.last() else {
+                return Ok(report);
+            };
+            after = Some(last.id);
+            let images: Vec<Uuid> = files
+                .iter()
+                .filter(|file| corlith_media::RasterFormat::from_mime(&file.mime).is_some())
+                .map(|file| file.id)
+                .collect();
+            report.images += u64::try_from(images.len()).unwrap_or(u64::MAX);
+            let made = self.files().renditions_recorded(&images).await?;
+            for file_id in images {
+                for (name, digest) in &wanted {
+                    if made.contains(&(file_id, name.clone(), digest.clone())) {
+                        continue;
+                    }
+                    report.renditions += 1;
+                    if let Some(producer) = producer {
+                        let job = MediaDerive {
+                            file_id,
+                            rendition: name.clone(),
+                        };
+                        ctx.jobs
+                            .jobs()
+                            .enqueue(crate::jobs::NewJob::new(producer, &job)?)
+                            .await?;
+                    }
+                }
+            }
+        }
+    }
+
+    /// How many made renditions are kept, of `only` that one or of all. One that the settings do
+    /// not define may still have some, from when they did; without any, the name is unknown.
+    pub async fn made_renditions(&self, only: Option<&str>) -> Result<u64> {
+        let made = self.files().count_renditions(only).await?;
+        match only {
+            Some(name) if made == 0 && self.inner.media.derivatives.rendition(name).is_none() => {
+                Err(Error::not_found(format!("rendition `{name}`")))
+            }
+            _ => Ok(made),
+        }
+    }
+
+    /// Remove the made renditions of `only` that one or of all (they are made again when a page
+    /// shows them): how many.
+    pub async fn flush_renditions(&self, only: Option<&str>) -> Result<u64> {
+        self.files()
+            .forget_renditions(only, self.inner.media.service.storages())
+            .await
     }
 
     /// The `media.derive` job: generate one rendition of one file (a deleted file or a rendition

@@ -96,6 +96,13 @@ impl Derivatives {
         self.renditions.get(name).map(|(rendition, _)| rendition)
     }
 
+    /// The renditions made anew when a page asks: (name, digest of its rendering now).
+    pub fn defined(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.renditions
+            .iter()
+            .map(|(name, (_, digest))| (name.as_str(), digest.as_str()))
+    }
+
     fn lookup(&self, name: &str) -> Result<&(ImageRendition, String)> {
         self.renditions
             .get(name)

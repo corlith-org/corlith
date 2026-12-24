@@ -43,8 +43,9 @@ use corlith_jobs::{
 use serde::{Deserialize, Serialize};
 
 pub use corlith_jobs::{
-    CancelOutcome, DEFAULT_QUEUE, Enqueued, Every, Job, JobContext, JobCount, JobError, JobFilter,
-    JobInfo, JobState, MetricsSnapshot, MissedRuns, NewJob, Producer, Purge, ShutdownReport,
+    CancelOutcome, DEFAULT_QUEUE, DueReport, Enqueued, Every, Job, JobContext, JobCount, JobError,
+    JobFilter, JobInfo, JobState, MetricsSnapshot, MissedRuns, NewJob, Producer, Purge,
+    ShutdownReport,
 };
 
 use crate::context::{AppContext, WeakContext};

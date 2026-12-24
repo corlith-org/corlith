@@ -41,6 +41,8 @@ kernel-keys-replace-needs-rekey = this item has a key already: changing it retir
 kernel-keys-not-retired = an item has this key now: only a retired key is released
 kernel-system-permission-set-keys = Give content items and terms their keys
 kernel-system-permission-set-keys-description = Set or change the stable key that tools and content files name an item or a term by. Whoever holds it decides what a key names.
+kernel-system-permission-set-dates = Set creation dates on import
+kernel-system-permission-set-dates-description = Say when an item an import creates was made, as its content file gives it.
 kernel-system-permission-content-files = Load and write content files
 kernel-system-permission-content-files-description = Export the site's keyed content to a directory of files, and load such a directory into the site (`corlith content export`, `import`, `prune`): the tools read every item, unpublished and hidden ones included, past every item's access rules, and write any. They run for the command line's operator only, whoever else holds this permission (an administrator holds every one).
 kernel-api-field-shared = is shared by every language: change it on the item itself, not in a translation
@@ -132,6 +134,7 @@ kernel-governance-revoke-restricted-by-admins = Only administrators can revoke r
 kernel-governance-role-beyond-actor = You can only assign or remove roles whose permissions you hold yourself and that carry no restricted permission.
 kernel-governance-role-built-in = role `{ $name }` is built in and cannot be deleted
 kernel-governance-role-change-beyond-actor = You can only change or delete roles whose permissions you hold yourself and that carry no restricted permission.
+kernel-governance-role-not-held = The account does not have the role `{ $name }`.
 kernel-governance-self-block = You cannot block your own account.
 kernel-governance-self-delete = You cannot delete your own account.
 kernel-governance-self-demote = You cannot remove your own administrator access.
@@ -187,6 +190,9 @@ kernel-plugins-revoke-reason-required = Say why the key is revoked.
 kernel-plugins-stale-state = Plugins were changed elsewhere (by another server or the command line) since this page was loaded. The list has been refreshed; please try again.
 kernel-plugins-wrong-password = This is not your current password.
 kernel-site-front-page-subtype = is not a content subtype
+kernel-site-home-page-form = is not an item or a listing
+kernel-site-home-page-item = is not a published content item
+kernel-site-home-page-listing = is not a listing with a page of its own that works without a value in its address
 kernel-site-invalid-settings = is not valid site settings: { $error }
 kernel-site-name-length = must be 1 to { $max } characters
 kernel-site-unknown-document = is not a configuration document this site knows
@@ -252,3 +258,16 @@ kernel-plugin-upload-too-many = You have sent too many files today. Please try a
 kernel-plugin-upload-full = Files cannot be received at the moment.
 kernel-plugin-connection-settings = Fill in the setting “{ $setting }” first.
 kernel-plugin-connection-attempt = This sign-in was not started here, took too long, or was used already. Start it again.
+
+# Maintenance mode and deploys.
+kernel-system-permission-maintenance = Turn maintenance mode on and off, and use the site during it
+kernel-system-permission-maintenance-description = While the site is in maintenance, visitors and everyone without this permission are told to come back later. Whoever holds it can use the whole site meanwhile, and turn maintenance on and off.
+kernel-system-permission-deploy = Record deploys
+kernel-system-permission-deploy-description = Mark a one-time step of an upgrade as done, or as to be done again (the tools `deploy.mark` and `deploy.run`; a deploy itself runs from the command line only).
+kernel-maintenance-title = We’ll be back soon
+kernel-maintenance-text =
+    { $minutes ->
+        [one] This site is being worked on and is not available right now. Please try again in about { $minutes } minute.
+       *[other] This site is being worked on and is not available right now. Please try again in about { $minutes } minutes.
+    }
+kernel-maintenance-sign-in = Sign in to manage the site

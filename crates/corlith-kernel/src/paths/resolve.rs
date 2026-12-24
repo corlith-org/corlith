@@ -348,6 +348,12 @@ pub fn moved_to(location: &str) -> Response {
     redirect(StatusCode::MOVED_PERMANENTLY, location)
 }
 
+/// A 302 to `location`, for an address that is elsewhere only while a setting says so (the
+/// home page, `crate::home`): nothing remembers it.
+pub fn found(location: &str) -> Response {
+    redirect(StatusCode::FOUND, location)
+}
+
 /// The internal path of an item of `entity_type` (`/content/<id>`, `/term/<id>`) that has an
 /// alias: 301 to the alias (its alias in the request's language only when `principal` may view
 /// that version), unless the request came through the alias (call after the item's page was
@@ -488,8 +494,9 @@ pub(crate) async fn sitemap_index(
                 .iter()
                 .map(|(_, count)| count)
                 .sum();
-            // The front page is one more URL, on the first page.
-            for page in 1..=sitemap::pages_for(total + 1) {
+            // The front page and the listings' pages are more URLs, first.
+            let fixed = fixed_addresses(&ctx).await?.len() as u64;
+            for page in 1..=sitemap::pages_for(total + fixed) {
                 pages.push(ctx.paths.absolute(
                     &languages.localized_path(&language.code, &format!("/sitemap/{page}.xml")),
                 ));
@@ -557,8 +564,25 @@ async fn listed(
     Ok(counts)
 }
 
-/// `GET /sitemap/<n>.xml`: one page of at most [`MAX_URLS`] URLs — the front page (on the
-/// first), then every item of each routed type (content, then terms) a visitor who is not
+/// The addresses the sitemap lists before any item: the front page, then each listing's page
+/// that needs nothing from its address and does not ask to be left out (the listing shown as
+/// the front page is that already).
+async fn fixed_addresses(ctx: &AppContext) -> Result<Vec<String>> {
+    let home = crate::home::listing(ctx).await?.map(|listing| listing.name);
+    let mut addresses = vec!["/".to_owned()];
+    for listing in crate::home::choices(ctx).await? {
+        if home.as_ref() == Some(&listing.name) {
+            continue;
+        }
+        if let Some(page) = listing.page.filter(|page| !page.noindex) {
+            addresses.push(page.path);
+        }
+    }
+    Ok(addresses)
+}
+
+/// `GET /sitemap/<n>.xml`: one page of at most [`MAX_URLS`] URLs — the front page and the
+/// listings' pages (on the first), then every item of each routed type (content, then terms) a visitor who is not
 /// signed in may view, except those asking not to be indexed, at their canonical address,
 /// oldest first.
 pub(crate) async fn sitemap_page(
@@ -586,7 +610,8 @@ pub(crate) async fn sitemap_page(
         let counts = listed(&ctx, &principal, &code).await?;
         let total: u64 = counts.iter().map(|(_, count)| count).sum();
         // A page past the last is refused before anything is built or cached for it.
-        if number > sitemap::pages_for(total + 1) {
+        let fixed = fixed_addresses(&ctx).await?.len() as u64;
+        if number > sitemap::pages_for(total + fixed) {
             return Ok(None);
         }
         cached_sitemap(&ctx, &principal, &format!("{code}:{number}"), || {
@@ -609,8 +634,8 @@ pub(crate) async fn sitemap_page(
 }
 
 /// Sitemap page `number` (from 1) of language `code` as `principal` may see it; `None` past
-/// the last page. `counts` are [`listed`]'s: positions in the whole list are the front page
-/// (0), then each routed type's versions in turn, oldest first. Each type's part of the page
+/// the last page. `counts` are [`listed`]'s: positions in the whole list are
+/// [`fixed_addresses`], then each routed type's versions in turn, oldest first. Each type's part of the page
 /// is read in batches from its offset: the work is the page's, never the list's before it.
 async fn sitemap_document(
     ctx: &AppContext,
@@ -623,17 +648,20 @@ async fn sitemap_document(
     let first = (number - 1) * MAX_URLS as u64;
     let end = first + MAX_URLS as u64;
     let total: u64 = counts.iter().map(|(_, count)| count).sum();
-    if first > total {
+    let fixed = fixed_addresses(ctx).await?;
+    if first >= total + fixed.len() as u64 {
         return Ok(None);
     }
-    let mut entries = Vec::new();
-    if first == 0 {
-        entries.push(Entry {
-            loc: ctx.paths.absolute(&languages.localized_path(code, "/")),
+    let mut entries: Vec<Entry> = fixed
+        .iter()
+        .skip(usize::try_from(first).unwrap_or(usize::MAX))
+        .take(MAX_URLS)
+        .map(|path| Entry {
+            loc: ctx.paths.absolute(&languages.localized_path(code, path)),
             last_modified: None,
-        });
-    }
-    let mut start = 1_u64;
+        })
+        .collect();
+    let mut start = fixed.len() as u64;
     for (entity_type, count) in counts {
         let (low, high) = (first.max(start), end.min(start + count));
         start += count;
@@ -677,7 +705,10 @@ async fn sitemap_document(
                 .iter()
                 .filter(|item| !hidden.contains(&item.item_id()))
             {
-                if let Some(address) = addresses.get(&item.item_id()) {
+                // The item on the front page is listed as the front page, once.
+                if let Some(address) = addresses.get(&item.item_id())
+                    && address != "/"
+                {
                     entries.push(Entry {
                         loc: format!(
                             "{}{}",

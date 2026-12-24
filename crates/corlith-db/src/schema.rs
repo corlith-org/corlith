@@ -582,6 +582,30 @@ pub fn render_for(migrations: &[Migration], backend: Backend) -> Result<Vec<Stri
         .collect())
 }
 
+/// What the escape-hatch steps among `steps` run on `dialect`.
+pub(crate) fn raw_statements(steps: &[Step], dialect: Dialect) -> Vec<&'static str> {
+    let ran = |step: &Step| match step {
+        Step::Raw {
+            postgres,
+            mysql,
+            sqlite,
+        } => match dialect {
+            Dialect::Postgres => Some(*postgres),
+            Dialect::MySql => Some(*mysql),
+            Dialect::Sqlite => Some(*sqlite),
+        },
+        _ => None,
+    };
+    steps
+        .iter()
+        .filter_map(ran)
+        .filter_map(|sql| match sql {
+            Sql::Run(text) => Some(text),
+            Sql::Skip => None,
+        })
+        .collect()
+}
+
 /// The schema as the migrations so far define it, for validation.
 #[derive(Debug, Default)]
 struct Model {

@@ -43,6 +43,7 @@ admin-listings-form-path = Chemin
 admin-listings-form-page-title = Titre de la page
 admin-listings-form-page-description = Description de la page
 admin-listings-form-noindex = Demander aux moteurs de recherche de ne pas l'indexer
+admin-listings-form-breadcrumbs = Citer cette page dans le fil d’Ariane des éléments listés
 admin-listings-form-feed = Flux
 admin-listings-form-feed-none = Aucun
 admin-listings-form-api = Lisible par l'API web

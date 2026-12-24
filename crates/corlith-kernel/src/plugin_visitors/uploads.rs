@@ -51,7 +51,8 @@ pub struct Sent {
     pub bytes: Vec<u8>,
 }
 
-fn key(id: Uuid) -> Result<StorageKey> {
+/// Where the bytes of the file `id` a visitor sent are.
+pub fn key(id: Uuid) -> Result<StorageKey> {
     let id = id.simple().to_string();
     StorageKey::parse(&format!("holding/{}/{id}", &id[..2]))
 }

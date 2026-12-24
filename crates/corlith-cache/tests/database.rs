@@ -9,6 +9,7 @@ use corlith_cache::testing::RawWrites;
 use corlith_cache::{
     BackendKind, BinLimits, BinSpec, Cache, CacheBackend, CacheSettings, Cached, ChainBackend,
     Clock, Computed, DatabaseBackend, Entry, ManualClock, MemoryLimits, SCHEMA, SetOptions, Tag,
+    Tier,
 };
 use corlith_core::Identifier;
 use corlith_db::Db;
@@ -942,4 +943,47 @@ async fn a_value_computed_after_an_own_invalidation_is_kept(db: Db) {
             .as_deref(),
         Some("name")
     );
+}
+
+/// What each bin holds is told for both tiers of a chain, and goes when it is cleared.
+#[corlith_db::test]
+async fn each_bins_entries_and_bytes_are_told(db: Db) {
+    migrated(&db).await;
+    let clock = ManualClock::fixed();
+    let cache = Cache::new(
+        Arc::new(chain(&db, &clock, Duration::from_secs(1))),
+        clock.clone(),
+    );
+    assert_eq!(cache.usage().await.expect("usage"), []);
+    for (bin, keys) in [("pages", &["a", "b"][..]), ("data", &["a"][..])] {
+        let bin = cache.bin(name(bin));
+        for key in keys {
+            let snapshot = bin.snapshot().await.expect("snapshot");
+            assert!(
+                bin.set(key, b"value".to_vec(), &SetOptions::default(), &snapshot)
+                    .await
+                    .expect("set")
+            );
+        }
+    }
+    let usage = cache.usage().await.expect("usage");
+    let told: Vec<_> = usage
+        .iter()
+        .map(|bin| (bin.tier, bin.bin.as_str(), bin.entries))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (Tier::Memory, "data", 1),
+            (Tier::Memory, "pages", 2),
+            (Tier::Database, "data", 1),
+            (Tier::Database, "pages", 2),
+        ]
+    );
+    assert!(usage.iter().all(|bin| bin.bytes >= 5 * bin.entries));
+    for bin in ["pages", "data"] {
+        cache.bin(name(bin)).clear().await.expect("cleared");
+    }
+    let left = cache.usage().await.expect("usage");
+    assert!(left.iter().all(|bin| bin.entries == 0), "{left:?}");
 }

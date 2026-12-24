@@ -635,6 +635,8 @@ pub(crate) async fn for_layout(
             (path, kind, subtype)
         }
     };
+    // An item or a listing shown as the home page is the home page (`crate::home`).
+    let kind = if path == "/" { PageKind::Home } else { kind };
     let lower = path.to_lowercase();
     let mut context = page_context(&lower, kind, subtype, &code);
     // The page was drawn from it, so this visitor sees it. A page made around something else (a

@@ -59,8 +59,21 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
         "runs before the site exists; not yet a tool (Phase 3)",
     ),
     ("user password", "not yet a tool (Phase 3)"),
+    (
+        "log follow",
+        "runs until stopped, over the tool `log.list`; not an operation",
+    ),
+    (
+        "completion",
+        "prints a script for this machine's shell; no site",
+    ),
     ("personal export", PERSONAL_DATA),
     ("personal erase", PERSONAL_DATA),
+    ("backup create", WHOLE_SITE),
+    ("backup verify", ARCHIVE_FILE),
+    ("backup show", ARCHIVE_FILE),
+    ("backup sanitise", WHOLE_SITE),
+    ("restore", WHOLE_SITE),
     ("user two-step-reset", "not yet a tool (Phase 3)"),
     ("user two-step-enrolment-code", "not yet a tool (Phase 3)"),
     (
@@ -190,6 +203,12 @@ const API_NOT_TOOLS: &[(&str, &str)] = &[
 /// Why a person's data is not exported or erased by a tool.
 const PERSONAL_DATA: &str = "gathers or irreversibly erases everything kept about one person; \
                              a person decides that, never an assistant";
+/// Why no front but the command line makes, copies or puts back a backup.
+const WHOLE_SITE: &str = "carries everything in the site, password hashes and private files among \
+                          it, past every permission; only who runs the server may, with files on \
+                          the server's own disk";
+const ARCHIVE_FILE: &str =
+    "reads a file on the operator's own disk with the operator's key; no site";
 const PACKAGE_PARTS: &str = "a package's part of the administration, asked by the page of the person who looks at it: \
                              the package answers them, with their own rights";
 const CONNECTION: &str = "signing in at another service takes a person and their browser, and \
@@ -210,6 +229,10 @@ const PREVIEWS: &str = "shows or drafts what a form would do and changes nothing
 /// The admin interface's writes that are not tools, each with the reason (one by one: the
 /// tripwire fails for a write added without one, and for one listed that is gone).
 const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
+    (
+        "POST /sign-in-link",
+        "a person uses up the link the tool `user.sign_in_link` made; their own sign-in",
+    ),
     ("ANY /plugins/{id}/", PLUGIN_PAGES),
     ("ANY /plugins/{id}/{*path}", PLUGIN_PAGES),
     ("DELETE /admin/account/card", OWN_ACCOUNT),
@@ -410,6 +433,11 @@ struct Site {
 impl Site {
     async fn new(db: Db) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
+        // The table a served site keeps its sessions in, which `user.sessions` reads (the
+        // requests here keep theirs in memory).
+        corlith_http::session::store_for(&db)
+            .await
+            .expect("the session store");
         let app = AppBuilder::testing(db)
             .module(AdminModule)
             .settings(|settings| {
@@ -970,11 +998,17 @@ fn sample_args(name: &str, dir: &std::path::Path) -> Vec<String> {
     let described = described(name);
     let shape = described.definition.cli;
     let mut args: Vec<String> = shape.command.iter().map(|w| (*w).to_owned()).collect();
-    if shape.files != Files::None {
+    let text = matches!(shape.files, Files::TextIn(_) | Files::TextOut(_));
+    if shape.files != Files::None && !text {
         args.push(dir.display().to_string());
     }
     for _ in shape.positional {
         args.push("someone".to_owned());
+    }
+    if text {
+        let file = dir.join("sample.ftl");
+        std::fs::write(&file, "").expect("a file");
+        args.push(file.display().to_string());
     }
     if let Some((field, _)) = shape.secret {
         args.push(format!("--{field}-stdin"));
@@ -1030,8 +1064,14 @@ fn refusal(result: &Value) -> Value {
 }
 
 /// Every tool whose input is empty and that changes nothing.
-const READS: [&str; 7] = [
+const READS: [&str; 13] = [
+    "maintenance.status",
+    "site.doctor",
+    "deploy.status",
+    "content.describe",
     "content.types",
+    "translations.status",
+    "user.list",
     "menu.list",
     "role.list",
     "search.status",
@@ -1066,7 +1106,7 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
             json!({ "name": "reviewer", "label": "Reviewer", "grants": ["admin.access"] }),
         ),
         ("config.export", json!({})),
-        ("config.import", json!({ "documents": documents })),
+        ("config.import", json!({ "documents": documents.clone() })),
         ("role.list", json!({})),
         ("role.permissions", json!({ "role": "editor" })),
         (
@@ -1165,7 +1205,81 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
                 "content/page/imported.md": "---\ntype: page\nkey: imported\ntitle: Imported\npublished: false\n---\nWords.\n",
             }, "expect": PRUNE_DIGEST_SAMPLE }),
         ),
+        ("content.describe", json!({})),
+        ("content.sample", json!({ "type": "article", "count": 1 })),
+        ("user.list", json!({})),
+        ("user.show", json!({ "username": "leaver" })),
+        (
+            "user.assign_role",
+            json!({ "username": "leaver", "role": "editor" }),
+        ),
+        (
+            "user.remove_role",
+            json!({ "username": "leaver", "role": "leftover" }),
+        ),
+        ("user.sessions", json!({ "username": "leaver" })),
+        ("user.end_sessions", json!({ "username": "leaver" })),
+        ("user.sign_in_link", json!({ "username": "leaver" })),
+        ("user.delete", json!({ "username": "leaver" })),
+        ("role.delete", json!({ "role": "leftover" })),
+        ("state.list", json!({ "namespace": "link_check" })),
+        (
+            "state.get",
+            json!({ "namespace": "link_check", "key": "after" }),
+        ),
+        (
+            "state.set",
+            json!({ "namespace": "link_check", "key": "after", "value": "null" }),
+        ),
+        (
+            "state.delete",
+            json!({ "namespace": "link_check", "key": "after" }),
+        ),
+        ("log.list", json!({ "log": "audit" })),
+        ("log.show", json!({ "log": "audit", "id": content.record })),
+        ("media.flush_renditions", json!({})),
+        ("media.build_renditions", json!({})),
+        ("translations.status", json!({})),
+        ("translations.export", json!({ "language": "en" })),
+        (
+            "translations.import",
+            json!({ "language": "en", "catalogue": "auth-reset-submit = Save it\n" }),
+        ),
+        ("maintenance.on", json!({ "retry_after": 60 })),
+        ("maintenance.status", json!({})),
+        ("maintenance.off", json!({})),
+        ("site.doctor", json!({ "strict": true })),
+        ("config.status", json!({ "documents": documents })),
+        ("config.diff", json!({ "documents": documents })),
+        ("config.get", json!({ "name": "menu.main" })),
+        (
+            "config.set",
+            json!({ "name": "system.site", "value": "Set", "key": "name" }),
+        ),
+        ("config.delete", json!({ "name": "menu.main" })),
+        (
+            "cache.invalidate",
+            json!({ "tags": ["config:system.site"] }),
+        ),
+        ("cache.bins", json!({})),
+        ("cache.warm", json!({})),
+        (
+            "deploy.mark",
+            json!({ "step": file_uses_step(), "undo": true }),
+        ),
+        ("deploy.status", json!({})),
+        ("deploy.run", json!({})),
+        // The last: what the ones before left to do is done here.
+        ("jobs.run_due", json!({ "limit": 20 })),
     ]
+}
+
+/// The one-time step the media module declares, done on a new site.
+fn file_uses_step() -> String {
+    format!(
+        "media.record_file_uses_{}",
+        corlith_kernel::file_uses::USES_VERSION
+    )
 }
 
 /// What the content, term and menu tools' samples act on: an unpublished article with an
@@ -1178,6 +1292,8 @@ struct Samples {
     doomed: Uuid,
     term: Uuid,
     doomed_term: Uuid,
+    /// A record of the audit log.
+    record: Uuid,
 }
 
 impl Samples {
@@ -1277,7 +1393,20 @@ impl Samples {
             json!({ "type": "page", "id": "key:gone" }),
         )
         .await;
+        keyed(
+            "role.create",
+            json!({ "name": "leftover", "label": "Leftover" }),
+        )
+        .await;
+        account(ctx, "leaver", &["leftover"]).await;
+        keyed(
+            "state.set",
+            json!({ "namespace": "link_check", "key": "after", "value": "\"x\"" }),
+        )
+        .await;
+        let record = site.audit("role.create").await[0].id;
         Self {
+            record,
             article: article.id,
             first_revision: first.revision_id,
             doomed: doomed.id,
@@ -1478,14 +1607,18 @@ async fn a_principal_without_the_permission_is_refused_identically_everywhere(db
         [
             "content.create",
             "content.delete",
+            "content.describe",
             "content.list",
             "content.publish",
             "content.revert",
             "content.revisions",
+            "content.sample",
             "content.show",
             "content.types",
             "content.unpublish",
             "content.update",
+            "log.list",
+            "log.show",
             "term.create",
             "term.delete",
             "term.list",
@@ -1817,18 +1950,29 @@ async fn a_dry_run_changes_nothing(db: Db) {
     // A tool that cannot report what it would do refuses a dry run, through every front that
     // offers it.
     let api = site
-        .api(
-            &token,
-            "user.block",
-            &json!({ "username": "editor" }),
-            "?dry_run=true",
-        )
+        .api(&token, "role.list", &json!({}), "?dry_run=true")
         .await;
     assert_eq!(error_fields(&api.json()), [corlith_tools::DRY_RUN_FIELD]);
     let (ran, _) = site
-        .cli(&operator, &["user", "block", "editor", "--dry-run"], "")
+        .cli(&operator, &["role", "list", "--dry-run"], "")
         .await;
     assert_eq!(envelope(ran.expect_err("refused")), api.json());
+    let (ran, _) = site
+        .cli(&operator, &["jobs", "run-due", "--dry-run"], "")
+        .await;
+    assert_eq!(
+        error_fields(&envelope(ran.expect_err("refused"))),
+        [corlith_tools::DRY_RUN_FIELD]
+    );
+
+    // A change of authority is made and taken back.
+    let before = site.audit_count().await;
+    let (ran, out) = site
+        .cli(&operator, &["user", "block", "editor", "--dry-run"], "")
+        .await;
+    ran.expect("reported");
+    assert!(out.contains("Dry run"), "{out}");
+    assert_eq!(site.audit_count().await, before, "no audit record at all");
     let editor = site.ctx().users.get(site.editor.id).await.expect("editor");
     assert_eq!(editor.status, UserStatus::Active);
 }
@@ -3242,7 +3386,8 @@ fn every_operation_has_every_front_or_a_recorded_reason() {
             .get_subcommands()
             .filter(|sub| sub.get_name() != "help")
             .collect();
-        if subcommands.is_empty() && !path.is_empty() {
+        // A command that runs by itself, also one with commands of its own (`deploy`).
+        if !path.is_empty() && (subcommands.is_empty() || !command.is_subcommand_required_set()) {
             leaves.push(path.join(" "));
         }
         for sub in subcommands {
@@ -3337,10 +3482,19 @@ async fn every_admin_write_is_a_tool_or_listed_with_a_reason(db: Db) {
 
 /// The command-line options a tool's input field may not take: the conventions every tool
 /// command has, and the directory argument.
-const RESERVED_OPTIONS: [&str; 6] = ["format", "fields", "yes", "no-input", "dry-run", "dir"];
+const RESERVED_OPTIONS: [&str; 8] = [
+    "format", "fields", "filter", "yes", "no-input", "dry-run", "dir", "file",
+];
 
 /// The JSON types of a field the command line can carry as one argument or option.
 fn carried(schema: &Value) -> bool {
+    // Any value is written as YAML (`config.set`): its schema says nothing but what it is.
+    if schema
+        .as_object()
+        .is_some_and(|members| members.keys().all(|key| key == "description"))
+    {
+        return true;
+    }
     let kinds: Vec<&str> = match &schema["type"] {
         Value::String(kind) => vec![kind.as_str()],
         Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).collect(),
@@ -3362,7 +3516,7 @@ fn carried(schema: &Value) -> bool {
 /// agent's tool list carry the input schema the executor decodes with.
 #[test]
 fn the_fronts_read_one_schema() {
-    let conventions = ["format", "fields", "yes", "no-input", "dry-run"];
+    let conventions = corlith_cli::tool::CONVENTIONS;
     for described in registry().described() {
         let definition = described.definition;
         let command = corlith_cli::tool::command(&described);
@@ -3373,7 +3527,7 @@ fn the_fronts_read_one_schema() {
             .collect();
         let files = definition.cli.files.field();
         if let Some(field) = files {
-            covered.retain(|id| id != "dir");
+            covered.retain(|id| id != "dir" && id != "file");
             if definition.cli.files.is_input() {
                 covered.push(field.to_owned());
             }

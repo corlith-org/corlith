@@ -27,10 +27,16 @@ use sha2::{Digest, Sha256};
 /// Each revision and the digest of what it makes of [`TEXTS`]. When the output changes, raise the
 /// revision and **add** a line: never change the digest of a revision that is there. (A change of
 /// the texts or [`formats`] alone changes the digest of the last line, and no revision.)
-const OUTPUTS: &[(&str, &str)] = &[(
-    "corlith-text/4",
-    "14e7896bc6ab8a1b14afd00bf06b1f2d4d75b6c7b7a6136ca1168a435313c333",
-)];
+const OUTPUTS: &[(&str, &str)] = &[
+    (
+        "corlith-text/4",
+        "14e7896bc6ab8a1b14afd00bf06b1f2d4d75b6c7b7a6136ca1168a435313c333",
+    ),
+    (
+        "corlith-text/5",
+        "5b335c2db0a428cde1fdc7e812a9c74c2bcde3af0071dc2a610113c14a3c88b5",
+    ),
+];
 
 /// Texts that use each filter, and each decision of the parser and the sanitiser that has changed
 /// or may change with a library.

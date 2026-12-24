@@ -531,6 +531,15 @@
     "admin-config-export-title": "Configuration export",
     "admin-config-front-page": "Front page content type",
     "admin-config-front-page-description": "Key of the subtype whose published items are listed on the home page.",
+    "admin-config-home": "Home page",
+    "admin-config-home-description": "What visitors see at the site’s address. An item or listing chosen here has no other address while it is the home page.",
+    "admin-config-home-item": "One content item",
+    "admin-config-home-item-choose": "Item shown on the home page",
+    "admin-config-home-list": "The list of published items",
+    "admin-config-home-listing": "A listing",
+    "admin-config-home-listing-choose": "Listing shown on the home page",
+    "admin-config-home-listing-description": "Listings with a page of their own that works without a value in its address.",
+    "admin-config-home-none": "Choose one",
     "admin-config-import": "Import configuration",
     "admin-config-import-description": "An import makes this site's configuration match the archive exactly: documents missing from it are deleted. Preview the changes first; nothing changes until you apply them.",
     "admin-config-no-changes": "Nothing would change: the configuration already matches this archive.",
@@ -2266,6 +2275,7 @@
     "admin-listings-form-api": "Readable through the web API",
     "admin-listings-form-back": "All listings",
     "admin-listings-form-basics": "The listing",
+    "admin-listings-form-breadcrumbs": "Name this page in the breadcrumbs of the items it lists",
     "admin-listings-form-choose": "Choose…",
     "admin-listings-form-criteria": "Criteria",
     "admin-listings-form-description": "What the listing selects, how it orders and pages, what visitors may change and where it is shown.",
@@ -5632,6 +5642,17 @@
     "admin-themes-cannot-use": "This theme cannot be used",
     "admin-themes-colours": "Colours",
     "admin-themes-contrast": "Contrast",
+    "admin-themes-dark": "Colours for dark mode",
+    "admin-themes-dark-contrast": "Contrast in dark mode",
+    "admin-themes-dark-declared": "The theme has colours of its own for visitors whose system asks for a dark colour scheme. Change any of them here.",
+    "admin-themes-dark-label": [
+      {
+        "v": "token"
+      },
+      " (dark mode)"
+    ],
+    "admin-themes-dark-own": "Set colours for visitors who use dark mode",
+    "admin-themes-dark-own-help": "Their system asks for a dark colour scheme. Without this, everyone sees the colours above.",
     "admin-themes-default": [
       "Default: ",
       {
@@ -5774,6 +5795,10 @@
     "auth-setup-required": "This site requires two-step sign-in for your account. Set up an authenticator app to finish signing in.",
     "auth-setup-submit": "Turn on and sign in",
     "auth-setup-title": "Set up two-step sign-in",
+    "auth-signin-link-description": "This link signs you in once, without your password.",
+    "auth-signin-link-password": "Log in with your password.",
+    "auth-signin-link-submit": "Sign in",
+    "auth-signin-link-title": "Sign in with a link",
     "auth-twostep-code-description": "The six-digit code from your authenticator app, or one of your recovery codes.",
     "auth-twostep-codes-description": "You are signed in.",
     "auth-twostep-codes-title": "Two-step sign-in is on",

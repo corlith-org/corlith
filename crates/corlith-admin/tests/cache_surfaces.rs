@@ -288,6 +288,9 @@ surfaces! {
     what_plugins_say_about_a_page_follows_its_inputs, what_plugins_say_about_a_page_follows_its_inputs_at_the_default_interval => "what plugins say about a page",
     the_home_page_follows_its_inputs, the_home_page_follows_its_inputs_at_the_default_interval => "home page",
     the_french_home_page_follows_its_inputs, the_french_home_page_follows_its_inputs_at_the_default_interval => "home page in French",
+    the_home_page_choice_is_followed, the_home_page_choice_is_followed_at_the_default_interval => "home page choice",
+    a_home_item_follows_its_inputs, a_home_item_follows_its_inputs_at_the_default_interval => "home page showing an item",
+    a_home_listing_follows_its_inputs, a_home_listing_follows_its_inputs_at_the_default_interval => "home page showing a listing",
     an_item_page_follows_its_inputs, an_item_page_follows_its_inputs_at_the_default_interval => "item page",
     an_item_page_follows_its_access, an_item_page_follows_its_access_at_the_default_interval => "item page access",
     a_referencing_item_page_follows_its_inputs, a_referencing_item_page_follows_its_inputs_at_the_default_interval => "item page of a referencing item",
@@ -1211,6 +1214,18 @@ async fn site_name(ctx: &AppContext, name: String) {
         name,
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        home_page: String::new(),
+    })
+    .await
+    .expect("saved");
+}
+
+async fn home_is(ctx: &AppContext, home_page: String) {
+    ctx.save_site(SiteConfig {
+        name: "Harness".to_owned(),
+        front_page_subtype: String::new(),
+        visitor_account_links: true,
+        home_page,
     })
     .await
     .expect("saved");

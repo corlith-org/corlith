@@ -14,6 +14,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use corlith_http::headers::XSRF_COOKIE;
 use corlith_http::inertia::{HttpSsrRenderer, SsrRenderer};
 use corlith_http::testing::{TestClient, page_from_html};
 use serde_json::{Value, json};
@@ -194,10 +195,18 @@ async fn other_requests_are_never_sent_to_the_render_service() {
     assert_client_rendered(&client.get("/").await.text());
     let json = client.inertia_get("/public").await.json();
     assert_eq!(json["component"], "Public");
-    let error = client.get("/site/boom").await;
-    assert_eq!(error.status, StatusCode::NOT_FOUND);
+    // A failed CSRF check: its page belongs to a form.
+    let mut without_token = client.clone();
+    without_token.set_cookie(XSRF_COOKIE, "another");
+    let error = without_token.post_form("/echo", &[]).await;
+    assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_client_rendered(&error.text());
     assert_eq!(service.calls(), 0);
+    // Any other error page outside the administration is a public page.
+    let error = client.get("/site/boom").await;
+    assert_eq!(error.status, StatusCode::NOT_FOUND);
+    assert!(error.text().contains("data-server-rendered"));
+    assert_eq!(service.calls(), 1);
 
     // Without a renderer, opting in changes nothing.
     let mut plain = TestClient::new(support::app().0);

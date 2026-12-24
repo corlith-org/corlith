@@ -118,3 +118,17 @@ already has, and it cannot refer to other messages. Characters a reader cannot s
 marks, joiners) are written out next to an override (`⟨U+200F⟩`) so a reviewer sees them;
 bidirectional overrides and other hidden control characters are refused. Overrides are
 configuration: they are exported and imported with it, and every change is in the audit log.
+
+To work on many messages in a file, the site's operator exports them and reads the file back:
+
+```sh
+corlith translations status
+corlith translations export fr french.ftl --which missing
+corlith translations import fr french.ftl --dry-run
+corlith translations import fr french.ftl
+```
+
+Each message stands under its English text, and one that has no wording yet is written as a
+comment: remove the `#` and translate it. Only what differs from the installed catalogues is stored, as
+overrides; a site holds at most 2000 for each language, so a whole new language belongs in a
+catalogue ([above](#translating-corliths-own-texts)), not in an import.

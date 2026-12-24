@@ -36,6 +36,7 @@ corlith-plugin = { path = "crates/corlith-plugin" }
 corlith-kernel = { path = "crates/corlith-kernel" }
 corlith-admin = { path = "crates/corlith-admin" }
 corlith-ai = { path = "crates/corlith-ai" }
+corlith-backup = { path = "crates/corlith-backup" }
 corlith-cache = { path = "crates/corlith-cache" }
 corlith-media = { path = "crates/corlith-media" }
 corlith-jobs = { path = "crates/corlith-jobs" }
@@ -56,6 +57,7 @@ argon2 = "0.6"
 axum = { version = "0.8", features = ["macros"] }
 base64 = "0.23"
 clap = { version = "4", features = ["derive", "env", "string"] }
+clap_complete = "4"
 ed25519-dalek = { version = "3", features = ["rand_core"] }
 flate2 = "1"
 hex = "0.4"

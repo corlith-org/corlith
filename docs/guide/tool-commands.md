@@ -12,6 +12,7 @@ Every tool command takes:
 |---|---|
 | `--format text\|table\|json\|yaml` | How to print the output (`text`, for a person, is the default). |
 | `--fields a,b` | Print only these fields (of each row, for a list), in this order. |
+| `--filter field=text` | For a command that lists: print only the rows whose field is this text (`field~text`: has it in it, whatever the case), of those it lists. Repeat it for more conditions. |
 | `--yes` | Confirm a change that cannot be undone, without being asked. |
 | `--no-input` | Never read standard input or ask: what would be asked is refused. |
 | `--dry-run` | Report what would be done, through the same checks, and change nothing (refused by a tool that cannot). |
@@ -29,6 +30,23 @@ Every tool command takes:
 | 6 | It conflicts with the site's state. |
 | 7 | A change that cannot be undone was not confirmed. |
 
+## `corlith cache bins`
+
+The bins of the cache with how many entries and bytes each holds (the memory tier: of the process that answers).
+
+| | |
+|---|---|
+| Tool | `cache.bins` |
+| Needs | `cache.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
 ## `corlith cache clear`
 
 Clear every cache, on every instance (the site is slower until it warms up again).
@@ -45,6 +63,88 @@ Clear every cache, on every instance (the site is slower until it warms up again
 | Dry run | yes |
 | Stability | experimental |
 | Fronts | cli, api, agent |
+
+## `corlith cache invalidate`
+
+Forget what is cached under the tags given, on every instance.
+
+| | |
+|---|---|
+| Tool | `cache.invalidate` |
+| Needs | `cache.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `cache.invalidate` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--tag` (required) | A tag (on the command line, repeat the option), such as `entity:content:<id>` or
+`config:system.site`. At least one, at most 100. |
+
+## `corlith cache warm`
+
+Render the front page and the newest items for visitors into the cache, in every language (what is cached already stays).
+
+| | |
+|---|---|
+| Tool | `cache.warm` |
+| Needs | `cache.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `cache.warm` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+## `corlith config delete`
+
+Delete one configuration document, or one value of it, through every check of an import.
+
+| | |
+|---|---|
+| Tool | `config.delete` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | yes |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `config.import` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | The document's name, such as `listing.news`. |
+| `--key` | Remove only this value of the document: member names and list positions joined by dots. |
+
+## `corlith config diff`
+
+What differs between exported configuration files and the site, value by value (secrets are never compared).
+
+| | |
+|---|---|
+| Tool | `config.diff` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `DIR` (required) | The directory of `<name>.yml` files to read. |
 
 ## `corlith config export`
 
@@ -67,6 +167,28 @@ Every configuration document the caller administers (secrets redacted but for th
 |---|---|
 | `DIR` (required) | The directory to write `<name>.yml` files to (other `.yml` files there are removed). |
 
+## `corlith config get`
+
+One configuration document, or one value of it (a secret is never shown).
+
+| | |
+|---|---|
+| Tool | `config.get` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | The document's name, such as `system.site`. |
+| `--key` | One value of it: member names and list positions joined by dots, such as `a.0.b`. |
+
 ## `corlith config import`
 
 Make the stored configuration match the documents given exactly: documents not given are deleted (site-local ones are kept). With `only`, import just the documents named and leave every other one as it is.
@@ -88,6 +210,51 @@ Make the stored configuration match the documents given exactly: documents not g
 |---|---|
 | `DIR` (required) | The directory of `<name>.yml` files to read. |
 | `--only` | Import only these documents (each one given, at least one); leave every other one as it is. |
+
+## `corlith config set`
+
+Store one configuration document, or one value of it, through every check of an import. Never a secret.
+
+| | |
+|---|---|
+| Tool | `config.set` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | yes |
+| Effect | destructive (needs confirmation) |
+| Idempotent | yes |
+| Audit action | `config.import` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | The document's name, such as `system.site`. |
+| `VALUE` (required) | The value to store (on the command line: YAML, so `true` is a boolean and `"true"` text). |
+| `--key` | Change only this value of the document: member names and list positions joined by dots,
+such as `a.0.b`. What holds it must be there. |
+
+## `corlith config status`
+
+Which configuration documents differ between exported files and the site (secrets are never compared).
+
+| | |
+|---|---|
+| Tool | `config.status` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `DIR` (required) | The directory of `<name>.yml` files to read. |
 
 ## `corlith content create`
 
@@ -136,6 +303,27 @@ Delete an item, its translations and its revisions (and what a `cascade` referen
 |---|---|
 | `TYPE` (required) | The content type (for a term: its term set). |
 | `ID` (required) | The item's id, or `key:<its key>`. |
+
+## `corlith content describe`
+
+Describe the content types and term sets you may write in: each field your entry form offers, with the JSON schema of its value and an example, as content.create and content.update take them.
+
+| | |
+|---|---|
+| Tool | `content.describe` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--type` | Only this content type or term set, e.g. `article`. |
 
 ## `corlith content export`
 
@@ -346,6 +534,30 @@ An item's revisions the caller may see, newest first, with who made each (for wh
 | `TYPE` (required) | The content type (for a term: its term set). |
 | `ID` (required) | The item's id, or `key:<its key>`. |
 
+## `corlith content sample`
+
+Create made-up items of a content type, to try a site under development out (refused in production unless --allow-production is given).
+
+| | |
+|---|---|
+| Tool | `content.sample` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | none |
+| Recorded as a revision | yes |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type, e.g. `article`. |
+| `--allow-production` | Also on a site that runs in production. |
+| `--count` | How many (5 unless given, 50 at most). |
+| `--published` | Publish them (not for a type with review stages). |
+
 ## `corlith content show`
 
 One item as the caller may view it (values over 64 KiB cut).
@@ -437,6 +649,91 @@ has or had). A key it has is changed by `content.rekey` / `term.rekey`. |
 | `--values` | The values to change, by field name (`null` empties one; a field not named keeps its
 value). |
 
+## `corlith deploy`
+
+Bring the site up to date, in this order: maintenance on, database migrations, the configuration in DIR (if given), one-time steps, caches cleared and warmed, maintenance off. When a step fails it stops there and maintenance stays on.
+
+| | |
+|---|---|
+| Tool | `deploy.run` |
+| Needs | `site.deploy` |
+| Changes authority (step-up) | yes |
+| Effect | destructive (needs confirmation) |
+| Idempotent | yes |
+| Audit action | `deploy.run` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `DIR` | The directory of `<name>.yml` files to read. |
+| `--keep-maintenance` | Leave maintenance mode on at the end (for `corlith maintenance off` once the servers run
+the new version). |
+| `--retry-after` | When visitors are told to come back meanwhile, in seconds (300 when not given). |
+| `--take-over` | Begin although another deploy is recorded as running: only when it was killed. |
+
+## `corlith deploy mark`
+
+Record a one-time step as done without running it, or with `undo` as to be done again by the next deploy.
+
+| | |
+|---|---|
+| Tool | `deploy.mark` |
+| Needs | `site.deploy` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `deploy.step` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `STEP` (required) | The step's name, as `deploy status` lists it. |
+| `--undo` | The next deploy does it again. |
+
+## `corlith deploy status`
+
+The last deploy, and the one-time steps with whether each is waiting or done.
+
+| | |
+|---|---|
+| Tool | `deploy.status` |
+| Needs | `site.status` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+## `corlith doctor`
+
+Check the site: pending migrations and one-time steps, plugins that do not run, standing warnings, storage, mail, cache, search and jobs. The command exits with status 1 when it finds a problem.
+
+| | |
+|---|---|
+| Tool | `site.doctor` |
+| Needs | `site.status` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--strict` | Count warnings as problems. |
+
 ## `corlith jobs list`
 
 List background jobs, newest first (never their payloads).
@@ -460,6 +757,175 @@ List background jobs, newest first (never their payloads).
 | `--limit` | At most this many (default 50, at most 500). |
 | `--queue` | Only this queue. |
 | `--state` | Only jobs in this state: pending, running, succeeded, dead or cancelled. |
+
+## `corlith jobs run-due`
+
+Fire the schedules that are due and run the jobs that are due, one after another, then stop (for a site without a running worker).
+
+| | |
+|---|---|
+| Tool | `jobs.run_due` |
+| Needs | `jobs.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `job.run_due` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `--limit` | Run at most this many jobs (1000 unless given). |
+
+## `corlith log list`
+
+List the records of the application log, or of the audit log, newest first (each needs its own page's permission, and an audit record shows what you may read of it).
+
+| | |
+|---|---|
+| Tool | `log.list` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--action` | Only records of this action (`user.update`) or family of actions (`user.`; the audit log). |
+| `--limit` | At most this many (50 unless given, 200 at most). |
+| `--log` | Which log: application (unless given) or audit. |
+| `--offset` | Pass over this many first. |
+| `--search` | Only records with this in their text (the audit log: in who did it, or to what). |
+| `--severity` | Only records of this severity: info, warning or error (the application log). |
+| `--source` | Only records from this source: a part of the site (`jobs`), or where a change of authority
+came from (`cli`). |
+
+## `corlith log show`
+
+Show one record of the application log or of the audit log whole, as far as you may read it.
+
+| | |
+|---|---|
+| Tool | `log.show` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `ID` (required) | The record's id, as `log.list` gives it. |
+| `--log` | Which log: application (unless given) or audit. |
+
+## `corlith maintenance off`
+
+Turn maintenance mode off, whoever turned it on (a deploy's too).
+
+| | |
+|---|---|
+| Tool | `maintenance.off` |
+| Needs | `site.maintenance` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `maintenance.set` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+## `corlith maintenance on`
+
+Turn maintenance mode on: everyone but the signed-in accounts that may use the site during it gets “503 Service Unavailable”.
+
+| | |
+|---|---|
+| Tool | `maintenance.on` |
+| Needs | `site.maintenance` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `maintenance.set` |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `--retry-after` | When visitors and programs are told to come back, in seconds (300 when not given; at most
+a day). |
+
+## `corlith maintenance status`
+
+Whether the site is in maintenance mode, and since when.
+
+| | |
+|---|---|
+| Tool | `maintenance.status` |
+| Needs | `site.status` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+## `corlith media renditions build`
+
+Queue the making of the renditions images do not have yet, as background jobs.
+
+| | |
+|---|---|
+| Tool | `media.build_renditions` |
+| Needs | `media.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `media.renditions.build` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--rendition` | Only this rendition, by its name in the settings (every one unless given). |
+
+## `corlith media renditions flush`
+
+Remove the made renditions of images (each is made again when a page shows it).
+
+| | |
+|---|---|
+| Tool | `media.flush_renditions` |
+| Needs | `media.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `media.renditions.flush` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--rendition` | Only this rendition, by its name in the settings (every one unless given). |
 
 ## `corlith menu add`
 
@@ -584,7 +1050,7 @@ Create a role (not an administrator role) with the given permissions.
 | Idempotent | no |
 | Audit action | `role.create` |
 | Recorded as a revision | no |
-| Dry run | no |
+| Dry run | yes |
 | Stability | experimental |
 | Fronts | cli, api |
 
@@ -593,6 +1059,27 @@ Create a role (not an administrator role) with the given permissions.
 | `NAME` (required) | The key, e.g. `editor`. |
 | `LABEL` (required) | The label people see, e.g. `Editor`. |
 | `--grant` | Permissions to grant, e.g. `admin.access`. |
+
+## `corlith role delete`
+
+Delete a role with its grants: who had it loses what it gave (never a built-in role).
+
+| | |
+|---|---|
+| Tool | `role.delete` |
+| Needs | `role.administer` |
+| Changes authority (step-up) | yes |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `role.delete` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `ROLE` (required) | The role's key, e.g. `editor`. |
 
 ## `corlith role grant`
 
@@ -607,7 +1094,7 @@ Grant permissions to a role, through the authority gate with the permission page
 | Idempotent | yes |
 | Audit action | `role.grants` |
 | Recorded as a revision | no |
-| Dry run | no |
+| Dry run | yes |
 | Stability | experimental |
 | Fronts | cli, api |
 
@@ -668,7 +1155,7 @@ Revoke permissions from a role, through the authority gate with the permission p
 | Idempotent | yes |
 | Audit action | `role.grants` |
 | Recorded as a revision | no |
-| Dry run | no |
+| Dry run | yes |
 | Stability | experimental |
 | Fronts | cli, api |
 
@@ -710,6 +1197,94 @@ The search index in use, how many documents it holds and the last rebuild.
 | Dry run | no |
 | Stability | experimental |
 | Fronts | cli, api, agent |
+
+## `corlith state delete`
+
+Remove a key from the site's key/value store, for a repair.
+
+| | |
+|---|---|
+| Tool | `state.delete` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | no |
+| Effect | destructive (needs confirmation) |
+| Idempotent | yes |
+| Audit action | `state.delete` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `NAMESPACE` (required) | The namespace, e.g. `search`. |
+| `KEY` (required) | The key, e.g. `rebuild`. |
+
+## `corlith state get`
+
+Show what the site's key/value store holds under a key (never a secret, nor what something is allowed by).
+
+| | |
+|---|---|
+| Tool | `state.get` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `NAMESPACE` (required) | The namespace, e.g. `search`. |
+| `KEY` (required) | The key, e.g. `rebuild`. |
+
+## `corlith state list`
+
+List the keys of a namespace of the site's key/value store that are read and written by hand.
+
+| | |
+|---|---|
+| Tool | `state.list` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `NAMESPACE` (required) | The namespace, e.g. `search`. |
+
+## `corlith state set`
+
+Write a value into the site's key/value store, for a repair (never a secret, nor what something is allowed by).
+
+| | |
+|---|---|
+| Tool | `state.set` |
+| Needs | `config.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `state.set` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `NAMESPACE` (required) | The namespace, e.g. `search`. |
+| `KEY` (required) | The key, e.g. `rebuild`. |
+| `VALUE` (required) | The value, as JSON (a text in its quotation marks). |
 
 ## `corlith status`
 
@@ -855,6 +1430,95 @@ has or had). A key it has is changed by `content.rekey` / `term.rekey`. |
 | `--values` | The values to change, by field name (`null` empties one; a field not named keeps its
 value). |
 
+## `corlith translations export`
+
+Write the interface's wording in one language to a file for a translator, each message under its English text.
+
+| | |
+|---|---|
+| Tool | `translations.export` |
+| Needs | `interface.override` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `LANGUAGE` (required) | The language's code (`fr`). |
+| `FILE` (required) | The file to write (`-`: standard output, and nothing else is printed). |
+| `--which` | Which messages: all (unless given), missing or overrides. |
+
+## `corlith translations import`
+
+Read a translated file of the interface's wording: what it words otherwise than the installed catalogues becomes the site's own wording.
+
+| | |
+|---|---|
+| Tool | `translations.import` |
+| Needs | `interface.override` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `interface.overrides.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `LANGUAGE` (required) | The language's code (`fr`). |
+| `FILE` (required) | The file to read (`-`: standard input). |
+| `--replace` | Also drop the site's own wording of messages the file does not have. |
+
+## `corlith translations status`
+
+How much of the interface each language of the site has wording for, and how much of it the site words itself.
+
+| | |
+|---|---|
+| Tool | `translations.status` |
+| Needs | `interface.override` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--language` | Only this language, by its code (`fr`). |
+
+## `corlith user assign-role`
+
+Give an account a role, its others unchanged (a role you hold every permission of).
+
+| | |
+|---|---|
+| Tool | `user.assign_role` |
+| Needs | `user.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `user.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `USERNAME` (required) |  |
+| `ROLE` (required) | The role's key, e.g. `editor`. |
+
 ## `corlith user block`
 
 Block a user: they can no longer sign in (the last active administrator cannot be blocked).
@@ -868,7 +1532,7 @@ Block a user: they can no longer sign in (the last active administrator cannot b
 | Idempotent | yes |
 | Audit action | `user.status` |
 | Recorded as a revision | no |
-| Dry run | no |
+| Dry run | yes |
 | Stability | experimental |
 | Fronts | cli, api |
 
@@ -889,7 +1553,7 @@ Create an active user account, with roles.
 | Idempotent | no |
 | Audit action | `user.create` |
 | Recorded as a revision | no |
-| Dry run | no |
+| Dry run | yes |
 | Stability | experimental |
 | Fronts | cli, api |
 
@@ -900,6 +1564,160 @@ Create an active user account, with roles.
 | `--password-stdin` | Read the password from the first line of standard input (otherwise `CORLITH_PASSWORD` is used). |
 | `--role` | Roles to assign (each must exist), e.g. `administrator`. |
 | `--time-zone` | Also set the site's time zone, such as `Europe/Berlin`. Without it, and while the site has none, a terminal is asked for it when an administrator is created. |
+
+## `corlith user delete`
+
+Delete an account (never the last active administrator's); what it wrote stays.
+
+| | |
+|---|---|
+| Tool | `user.delete` |
+| Needs | `user.administer` |
+| Changes authority (step-up) | yes |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `user.delete` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `USERNAME` (required) |  |
+
+## `corlith user end-sessions`
+
+Sign an account out: of one session, or of every one, which also ends its API tokens and any sign-in link.
+
+| | |
+|---|---|
+| Tool | `user.end_sessions` |
+| Needs | `user.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `user.sessions.end` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `USERNAME` (required) |  |
+| `--session` | Only this session, as `user.sessions` names it. |
+
+## `corlith user list`
+
+List accounts by username, with their roles.
+
+| | |
+|---|---|
+| Tool | `user.list` |
+| Needs | `user.view` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--limit` | At most this many (50 unless given, 500 at most). |
+| `--offset` | Pass over this many first. |
+| `--search` | Only accounts with this in their username or email address. |
+| `--status` | Only accounts of this status: active, blocked or pending. |
+
+## `corlith user remove-role`
+
+Take a role from an account, its others unchanged (the last active administrator keeps theirs).
+
+| | |
+|---|---|
+| Tool | `user.remove_role` |
+| Needs | `user.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `user.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `USERNAME` (required) |  |
+| `ROLE` (required) | The role's key, e.g. `editor`. |
+
+## `corlith user sessions`
+
+List the sessions an account is signed in on.
+
+| | |
+|---|---|
+| Tool | `user.sessions` |
+| Needs | `user.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `USERNAME` (required) |  |
+
+## `corlith user show`
+
+Show one account: its status, its roles, whether its address is confirmed and whether it uses two-step sign-in.
+
+| | |
+|---|---|
+| Tool | `user.show` |
+| Needs | `user.view` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `USERNAME` (required) |  |
+
+## `corlith user sign-in-link`
+
+Make a link that signs an account in once, within ten minutes (for an account that uses two-step sign-in, only with --recovery, which is recorded).
+
+| | |
+|---|---|
+| Tool | `user.sign_in_link` |
+| Needs | `user.administer` |
+| Changes authority (step-up) | yes |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `user.sign_in_link` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli |
+
+| Argument | |
+|---|---|
+| `USERNAME` (required) |  |
+| `--recovery` | Also for an account that uses two-step sign-in, whose second step the link passes over:
+for who lost theirs. The record says so. |
 
 ## `corlith user unblock`
 
@@ -914,7 +1732,7 @@ Unblock a user.
 | Idempotent | yes |
 | Audit action | `user.status` |
 | Recorded as a revision | no |
-| Dry run | no |
+| Dry run | yes |
 | Stability | experimental |
 | Fronts | cli, api |
 

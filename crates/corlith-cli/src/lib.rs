@@ -7,13 +7,18 @@
 //! Secrets are never taken from plain arguments: passwords come from standard input
 //! (`--password-stdin`) or `CORLITH_PASSWORD`, signing keys from files.
 
+// The futures of the commands nest deeper than the default allows, as in the kernel.
+#![recursion_limit = "256"]
+
 pub mod ai;
 pub mod api;
 pub mod audit;
+mod backup;
 pub mod catalogue;
 pub mod db;
 pub mod files;
 pub mod jobs;
+pub mod log;
 mod logging;
 pub mod mail;
 mod personal;
@@ -31,7 +36,7 @@ use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory as _, Parser, Subcommand};
 use corlith_admin::AdminModule;
 use corlith_ai::{ModelProvider, PluginAssistant};
 use corlith_core::{Error, Result, Settings, brand};
@@ -91,6 +96,9 @@ pub enum Command {
     /// The cache.
     #[command(subcommand)]
     Cache(tool::CacheTools),
+    /// Maintenance mode: on, off, status.
+    #[command(subcommand)]
+    Maintenance(tool::MaintenanceTools),
     /// Content items: list, show, create, change, publish, take down, delete, revisions.
     #[command(subcommand)]
     Content(tool::ContentTools),
@@ -103,6 +111,12 @@ pub enum Command {
     /// Outbound mail: send a test message, manage the suppression list.
     #[command(subcommand)]
     Mail(MailCommand),
+    /// Back up the whole site to one file, check one, and make a copy without personal data.
+    #[command(subcommand)]
+    Backup(BackupCommand),
+    /// Put a backup into this site, whichever database it came from (audited). Stop the server
+    /// first.
+    Restore(RestoreCommand),
     /// What plugins keep about one person: export or erase it.
     #[command(subcommand)]
     Personal(PersonalCommand),
@@ -116,7 +130,24 @@ pub enum Command {
     /// Theme packages are installed, reviewed, enabled and rolled back with `plugin …`.
     #[command(subcommand)]
     Theme(ThemeCommand),
-    /// Tools at the top level: `status`, `routes`.
+    /// What the site keeps for itself in its key/value store: list, show, write and remove an
+    /// entry, for a repair (never a secret).
+    #[command(subcommand)]
+    State(tool::StateTools),
+    /// The application log and the audit log: list, show, follow.
+    #[command(subcommand)]
+    Log(LogCommand),
+    /// The media library's made renditions of images.
+    #[command(subcommand)]
+    Media(MediaCommand),
+    /// The interface's wording: how much of it each language has, export and import a file for a
+    /// translator.
+    #[command(subcommand)]
+    Translations(tool::TranslationTools),
+    /// Print a script that completes `corlith` commands in a shell. Put it where your shell looks
+    /// for them, such as `corlith completion bash > ~/.local/share/bash-completion/completions/corlith`.
+    Completion { shell: clap_complete::Shell },
+    /// Tools at the top level: `status`, `routes`, `doctor`, `deploy`.
     #[command(flatten)]
     Tool(tool::TopTools),
 }
@@ -130,9 +161,14 @@ impl Command {
             | Self::Role(tool::RoleTools(command))
             | Self::Config(tool::ConfigTools(command))
             | Self::Cache(tool::CacheTools(command))
+            | Self::Maintenance(tool::MaintenanceTools(command))
             | Self::Content(tool::ContentTools(command))
             | Self::Term(tool::TermTools(command))
             | Self::Menu(tool::MenuTools(command))
+            | Self::State(tool::StateTools(command))
+            | Self::Log(LogCommand::Tool(tool::LogTools(command)))
+            | Self::Media(MediaCommand::Renditions(tool::RenditionTools(command)))
+            | Self::Translations(tool::TranslationTools(command))
             | Self::User(UserCommand::Tool(tool::UserTools(command)))
             | Self::Search(SearchCommand::Tool(tool::SearchTools(command)))
             | Self::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => Some(command),
@@ -237,6 +273,23 @@ pub enum JobsCommand {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum LogCommand {
+    /// `log list`, `log show` (tools).
+    #[command(flatten)]
+    Tool(tool::LogTools),
+    /// Print the last records of a log and then each new one as it comes, until Ctrl-C.
+    Follow(log::Follow),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MediaCommand {
+    /// The smaller versions of images that pages show: remove those that were made, or have
+    /// the missing ones made.
+    #[command(subcommand)]
+    Renditions(tool::RenditionTools),
+}
+
+#[derive(Debug, Subcommand)]
 pub enum MailCommand {
     /// Send a test message to ADDRESS straight through the configured transport and report
     /// whether it accepted it (the log transport only logs).
@@ -251,6 +304,82 @@ pub enum MailCommand {
         #[arg(long, default_value_t = 100)]
         limit: u32,
     },
+}
+
+/// The key of a backup.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct BackupKey {
+    /// Read the key (at least 64 hexadecimal digits) from FILE instead of `backup.key`.
+    #[arg(long, value_name = "FILE")]
+    key_file: Option<PathBuf>,
+    /// Also read a backup that is not encrypted although there is a key. Nothing proves who
+    /// made it.
+    #[arg(long)]
+    unencrypted: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCommand {
+    /// Write the database, the uploaded files and the installed plugins to one new file, while
+    /// the site runs (audited). Encrypted when there is a key (`backup.key` or --key-file).
+    Create {
+        /// The file to write. It must not exist.
+        file: PathBuf,
+        /// Encrypt with the key (at least 64 hexadecimal digits) in FILE instead of `backup.key`.
+        #[arg(long, value_name = "FILE")]
+        key_file: Option<PathBuf>,
+    },
+    /// Read a whole backup and check that nothing in it is damaged or missing. Needs no database.
+    Verify {
+        file: PathBuf,
+        #[command(flatten)]
+        key: BackupKey,
+    },
+    /// Say what a backup holds, from its manifest; the rest is not read. Needs no database.
+    Show {
+        file: PathBuf,
+        #[command(flatten)]
+        key: BackupKey,
+        /// Print the whole manifest as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a copy of a backup for development, with personal data removed or replaced
+    /// (audited when this machine has the site).
+    Sanitise {
+        /// The backup to copy. It is not changed.
+        file: PathBuf,
+        /// The file to write. It must not exist.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        #[command(flatten)]
+        key: BackupKey,
+        /// Encrypt the copy with the key in FILE. Without it the copy is not encrypted.
+        #[arg(long, value_name = "FILE")]
+        out_key_file: Option<PathBuf>,
+    },
+}
+
+/// `corlith restore`.
+#[derive(Debug, clap::Args)]
+pub struct RestoreCommand {
+    /// The backup, made with `corlith backup`.
+    file: PathBuf,
+    #[command(flatten)]
+    key: BackupKey,
+    /// Also into a site that is not empty: everything it has is replaced, for good.
+    #[arg(long)]
+    replace: bool,
+    /// Keep the API tokens of the backup. Without it all of them are revoked.
+    #[arg(long)]
+    keep_api_tokens: bool,
+    /// Let the jobs that waited when the backup was made run, mail among them. Without it they
+    /// are cancelled (`jobs retry` runs one after all).
+    #[arg(long)]
+    keep_jobs: bool,
+    /// Put every file into this storage (`local` or `s3`), whichever it was in.
+    #[arg(long, value_name = "STORAGE")]
+    files_to: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -916,9 +1045,14 @@ pub async fn run(
         | Command::Role(tool::RoleTools(command))
         | Command::Config(tool::ConfigTools(command))
         | Command::Cache(tool::CacheTools(command))
+        | Command::Maintenance(tool::MaintenanceTools(command))
         | Command::Content(tool::ContentTools(command))
         | Command::Term(tool::TermTools(command))
         | Command::Menu(tool::MenuTools(command))
+        | Command::State(tool::StateTools(command))
+        | Command::Log(LogCommand::Tool(tool::LogTools(command)))
+        | Command::Media(MediaCommand::Renditions(tool::RenditionTools(command)))
+        | Command::Translations(tool::TranslationTools(command))
         | Command::Search(SearchCommand::Tool(tool::SearchTools(command)))
         | Command::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => {
             boxed(|| tool::run(&command, env, io, operator)).await
@@ -926,12 +1060,16 @@ pub async fn run(
         Command::User(UserCommand::Tool(tool::UserTools(command))) => {
             boxed(|| user::tool(&command, env, io, operator)).await
         }
+        Command::Log(command) => boxed(|| log::run(command, env, io, operator)).await,
+        Command::Completion { shell } => completion(shell, io),
         Command::User(command) => boxed(|| user::run(command, env, io, operator)).await,
         Command::Plugin(command) => boxed(|| plugin::run(command, env, io, operator)).await,
         Command::Audit(command) => boxed(|| audit::run(command, env, io, operator)).await,
         Command::Db(command) => boxed(|| db::run(command, env, io, operator)).await,
         Command::Jobs(command) => boxed(|| jobs::run(command, env, io, operator)).await,
         Command::Mail(command) => boxed(|| mail::run(command, env, io, operator)).await,
+        Command::Backup(command) => boxed(|| backup::run(command, env, io, operator)).await,
+        Command::Restore(command) => boxed(|| backup::restore(command, env, io, operator)).await,
         Command::Personal(command) => boxed(|| personal::run(command, env, io, operator)).await,
         Command::Api(command) => boxed(|| api::run(command, env, io, operator)).await,
         Command::Theme(command) => boxed(|| theme::run(command, env, io, operator)).await,
@@ -951,6 +1089,15 @@ pub async fn run(
             boxed(|| ai::build(&dir, out.as_deref(), sandbox, io)).await
         }
     }
+}
+
+/// The script that completes `corlith` commands in `shell`.
+pub fn completion(shell: clap_complete::Shell, io: &mut Io<'_>) -> Result<()> {
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), brand::SLUG, &mut script);
+    io.out
+        .write_all(&script)
+        .map_err(|error| Error::internal(format!("writing output: {error}")))
 }
 
 /// The future `make` gives, on the heap. Each command's is large (unoptimised builds especially).
@@ -1059,13 +1206,17 @@ fn run_main() -> ExitCode {
     // On the heap: every command's future together is too large for the main thread's
     // stack in debug builds.
     let result = runtime.block_on(Box::pin(async {
-        let env = Environment::load(&cli.settings)?;
         let mut stdout = std::io::stdout().lock();
         let mut stdin = std::io::stdin().lock();
         let mut io = Io {
             out: &mut stdout,
             input: &mut stdin,
         };
+        // A shell asks for it at its start, wherever it is: no site is needed.
+        if let Command::Completion { shell } = cli.command {
+            return completion(shell, &mut io);
+        }
+        let env = Environment::load(&cli.settings)?;
         run(cli.command, &env, &mut io, &operator).await
     }));
     match result {
@@ -1170,32 +1321,43 @@ mod tests {
         command.build();
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
-        // corlith, serve, healthcheck, migrate, status, routes, user(6), personal(2: export, erase), role(5: create, list, permissions, grant, revoke), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(2),
-        // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(5: work, list,
-        // retry, cancel, prune), cache(1: clear), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
-        // theme(4: check, list, use, settings), search(2: rebuild, status), content(15: types, list,
+        // corlith, serve, healthcheck, migrate, completion, status, routes, doctor, deploy(2: status, mark), maintenance(3: on, off, status), user(14: with list,
+        // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(4: create, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
+        // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(6: work, list, run-due,
+        // retry, cancel, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
+        // theme(4: check, list, use, settings), search(2: rebuild, status), state(4: list, get, set, delete), log(3: list, show, follow),
+        // media(renditions: flush, build), translations(3: status, export, import),
+        // content(17: types, describe, sample, list,
         // show, create, update, publish, unpublish, delete, revisions, revert, rekey,
         // release-key, export, import, prune), term(5: list, create, update, delete, rekey),
         // menu(4: list, add, update,
         // remove) and their groups.
         assert_eq!(
             seen,
-            1 + 5
+            1 + 7
+                + (1 + 2)
+                + (1 + 3)
+                + (1 + 14)
+                + (1 + 2)
+                + (1 + 4)
+                + 1
                 + (1 + 6)
-                + (1 + 2)
-                + (1 + 5)
                 + (1 + 23 + 1 + 4)
-                + (1 + 2)
+                + (1 + 7)
                 + (1 + 3)
                 + (1 + 2)
                 + (1 + 5)
-                + (1 + 5)
-                + (1 + 1)
+                + (1 + 6)
+                + (1 + 4)
+                + (1 + 4)
+                + (1 + 3)
+                + (1 + (1 + 2))
+                + (1 + 3)
                 + (1 + 4)
                 + (1 + (1 + 3))
                 + (1 + 4)
                 + (1 + 2)
-                + (1 + 15)
+                + (1 + 17)
                 + (1 + 5)
                 + (1 + 4)
         );

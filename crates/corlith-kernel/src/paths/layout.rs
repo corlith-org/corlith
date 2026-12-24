@@ -402,6 +402,31 @@ async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Re
         .collect())
 }
 
+/// The crumb of the listing that says it is where `entity`'s content type is listed
+/// (`listings::breadcrumb_of`), titled in the page's language.
+async fn listing_crumb(ctx: &AppContext, entity: &Value) -> Result<Option<Value>> {
+    let Some(subtype) = entity.get("subtype").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(listing) = crate::listings::breadcrumb_of(ctx, subtype).await? else {
+        return Ok(None);
+    };
+    let at_home = crate::home::listing(ctx)
+        .await?
+        .is_some_and(|home| home.name == listing.name);
+    let document = format!("{}{}", corlith_listing::DOCUMENT_PREFIX, listing.name);
+    let Some(page) = ctx.config_translations.shown(&document, listing).await.page else {
+        return Ok(None);
+    };
+    let path = if at_home { "/" } else { page.path.as_str() };
+    let (code, languages) = language_now(ctx).await?;
+    let href = languages.localized_path(&code, &corlith_paths::encode(path));
+    Ok(Some(crumb(
+        &clean_text(&page.title, MAX_TITLE_CHARS),
+        Some(&href),
+    )))
+}
+
 /// How long a cached layout is kept at most (one of an older change counter is read by
 /// nobody; this lets the backend prune it).
 const LAYOUT_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -587,9 +612,21 @@ async fn built_layout(
         } else if main.is_empty() {
             breadcrumbs.extend(path_crumbs(ctx, principal, &path).await?);
         }
+        if entity_type == crate::CONTENT
+            && let Some(listed) = listing_crumb(ctx, entity).await?
+            && !breadcrumbs.iter().any(|one| one["href"] == listed["href"])
+        {
+            breadcrumbs.push(listed);
+        }
         breadcrumbs.push(crumb(&clean_text(&title_of(entity), MAX_TITLE_CHARS), None));
+        // An item shown as the home page has nothing above it.
+        if path == "/" {
+            breadcrumbs.truncate(1);
+        }
     }
-    if let Some(title) = &page_title {
+    if let Some(title) = &page_title
+        && path != "/"
+    {
         breadcrumbs.push(crumb(title, None));
     }
     let canonical_url = ctx.paths.absolute(&spelled);
@@ -640,7 +677,8 @@ async fn built_layout(
             } else {
                 meta.description.clone()
             };
-            (title, description, meta.noindex, "article")
+            let kind = if path == "/" { "website" } else { "article" };
+            (title, description, meta.noindex, kind)
         }
         _ => match page_title {
             Some(title) => match page {

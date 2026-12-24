@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use corlith_core::{Error, Message, Result, ValidationErrors, msg};
+use corlith_core::{Error, Message, Result, Text, ValidationErrors, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Timestamp, Tx};
 use uuid::Uuid;
@@ -65,6 +65,9 @@ pub fn token_busy() -> Message {
 pub fn token_throttled() -> Message {
     msg!("auth-token-throttled")
 }
+
+/// How long a sign-in link ([`UserService::issue_sign_in`]) can be used.
+pub const SIGN_IN_LINK_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// Limits and lifetimes of the self-service flows.
 #[derive(Debug, Clone)]
@@ -661,6 +664,96 @@ impl UserService {
         tx.commit().await?;
         throttle::clear(&self.db, throttle::LOGIN, &account_key(user.id)).await?;
         Ok(user)
+    }
+
+    /// Issue a link that signs account `id` in once (raw: the authority gate runs it), good for
+    /// [`SIGN_IN_LINK_TTL`], replacing any earlier one of either kind. Only for an active account
+    /// with a confirmed address. An account that uses two-step sign-in, or must, gets one only
+    /// for `recovery`: the link then stands for the second step as well.
+    pub async fn issue_sign_in(
+        &self,
+        gate: &crate::Authorized,
+        id: Uuid,
+        recovery: bool,
+    ) -> Result<(SecretToken, DateTime<Utc>)> {
+        gate.admitted_by(self.mint.as_ref())?;
+        let user = self.get(id).await?;
+        if !user.is_active() || self.email_verified_at(id).await?.is_none() {
+            return Err(Error::conflict(
+                Text::from(msg!("auth-sign-in-link-inactive")).current(),
+            ));
+        }
+        if !recovery && self.uses_two_step(id).await? {
+            return Err(Error::conflict(
+                Text::from(msg!("auth-sign-in-link-two-step")).current(),
+            ));
+        }
+        let (purpose, other) = if recovery {
+            (TokenPurpose::SignInRecovery, TokenPurpose::SignIn)
+        } else {
+            (TokenPurpose::SignIn, TokenPurpose::SignInRecovery)
+        };
+        self.db
+            .execute(
+                &Query::delete()
+                    .from_table("user_tokens")
+                    .and_where(Expr::col("user_id").eq(id))
+                    .and_where(Expr::col("purpose").eq(other.as_str()))
+                    .to_owned(),
+            )
+            .await?;
+        let now = Utc::now();
+        let expires_at = expiry(now, SIGN_IN_LINK_TTL);
+        let token = self.issue_token(id, purpose, now, expires_at).await?;
+        Ok((token, expires_at))
+    }
+
+    /// Whether the account has an authenticator, or a role of it requires one.
+    async fn uses_two_step(&self, id: Uuid) -> Result<bool> {
+        Ok(self.two_step_status(id).await?.enrolled() || self.two_step_required(id).await?)
+    }
+
+    /// Whether sign-in link `token` could be redeemed now, within the redemption budgets (per
+    /// link and per client): asked before the gate's lock is taken, so a flood of bogus links
+    /// never queues for it.
+    pub async fn admit_sign_in(&self, token: &str, client_ip: Option<IpAddr>) -> Result<()> {
+        self.admit_redemption(token, client_ip).await?;
+        match self.peek_token(token, TokenPurpose::SignIn).await {
+            Err(Error::Validation(_)) => self
+                .peek_token(token, TokenPurpose::SignInRecovery)
+                .await
+                .map(drop),
+            other => other.map(drop),
+        }
+    }
+
+    /// Use up sign-in link `token` (raw: the authority gate runs it): its account, the account's
+    /// credential epoch, and whether it was issued for recovery. The account is looked at again
+    /// now: one no longer active, or — unless the link was issued for recovery — one that uses
+    /// two-step sign-in since, is refused like a link that never was.
+    pub async fn redeem_sign_in(
+        &self,
+        gate: &crate::Authorized,
+        token: &str,
+    ) -> Result<(User, i64, bool)> {
+        gate.admitted_by(self.mint.as_ref())?;
+        let now = Timestamp::now();
+        let mut tx = self.db.begin_write().await?;
+        let (found, recovery) = match redeemable(&mut tx, token, TokenPurpose::SignIn, now).await {
+            Err(Error::Validation(_)) => (
+                redeemable(&mut tx, token, TokenPurpose::SignInRecovery, now).await?,
+                true,
+            ),
+            found => (found?, false),
+        };
+        let (token_id, user) = found;
+        consume(&mut tx, token_id).await?;
+        tx.commit().await?;
+        if !user.is_active() || (!recovery && self.uses_two_step(user.id).await?) {
+            return Err(invalid_token());
+        }
+        let epoch = self.credential_epoch(user.id).await?;
+        Ok((user, epoch, recovery))
     }
 
     /// Delete the unconfirmed sign-ups that are over ([`SelfServiceConfig::pending_lifetime`]

@@ -108,6 +108,8 @@ async fn export_preview_and_apply(db: Db) {
         &page,
         &[
             "site_settings",
+            "home_item",
+            "home_listings",
             "time_zone",
             "export_available",
             "import_preview",
@@ -484,6 +486,7 @@ async fn n5_configuration_administrators_reach_only_their_namespace(db: Db) {
         name: "Mine".into(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        home_page: String::new(),
     })
     .await
     .expect("site");

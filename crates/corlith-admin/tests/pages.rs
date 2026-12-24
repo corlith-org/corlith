@@ -54,6 +54,8 @@ async fn configuration(db: Db) {
         &page,
         &[
             "site_settings",
+            "home_item",
+            "home_listings",
             "time_zone",
             "export_available",
             "import_preview",
@@ -62,7 +64,7 @@ async fn configuration(db: Db) {
     );
     assert_eq!(
         page.props["site_settings"],
-        json!({ "name": "Corlith", "front_page_subtype": "", "visitor_account_links": true })
+        json!({ "name": "Corlith", "front_page_subtype": "", "visitor_account_links": true, "home_page": "" })
     );
     assert_eq!(page.props["export_available"], json!(true));
 
@@ -106,7 +108,7 @@ async fn configuration(db: Db) {
     let next = client.follow(&response, true).await.page();
     assert_eq!(
         next.props["site_settings"],
-        json!({ "name": "My Site", "front_page_subtype": "page", "visitor_account_links": true })
+        json!({ "name": "My Site", "front_page_subtype": "page", "visitor_account_links": true, "home_page": "" })
     );
     assert_eq!(ctx.site().await.expect("site").front_page_subtype, "page");
 }
@@ -159,6 +161,7 @@ async fn site_pages_and_front_page_subtype(db: Db) {
         name: "S".into(),
         front_page_subtype: "page".into(),
         visitor_account_links: true,
+        home_page: String::new(),
     })
     .await
     .expect("saved");
@@ -178,6 +181,7 @@ async fn site_pages_and_front_page_subtype(db: Db) {
         name: "S".into(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        home_page: String::new(),
     })
     .await
     .expect("saved");

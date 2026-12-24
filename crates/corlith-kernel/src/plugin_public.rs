@@ -1100,6 +1100,9 @@ pub(crate) async fn webhooks(
     };
     let method = request.method().as_str().to_owned();
     if serving(&manifest.routes, &method, &path, |route| route.webhook).is_some() {
+        if let Some(state) = ctx.maintenance.now().await {
+            return crate::maintenance::answer(&state, request.headers(), None);
+        }
         return webhook(&ctx, &id, path, request).await;
     }
     if serving(&manifest.routes, &method, &path, is_public).is_none() {

@@ -213,6 +213,9 @@ struct TokenView {
     kind: &'static str,
     default: String,
     value: String,
+    /// A colour's value in the dark set before the site's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dark_default: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -250,6 +253,7 @@ pub async fn settings(
     let stored = ctx.themes.settings(&id).await?;
     let spec = &theme.spec;
     let effective = stored.effective_tokens(spec);
+    let dark_defaults = spec.dark_defaults();
     let tokens: Vec<TokenView> = COLOUR_TOKENS
         .iter()
         .map(|name| (*name, "colour"))
@@ -259,6 +263,8 @@ pub async fn settings(
             kind,
             default: spec.tokens.get(name).unwrap_or_default().to_owned(),
             value: effective.get(name).unwrap_or_default().to_owned(),
+            dark_default: (kind == "colour")
+                .then(|| dark_defaults.get(name).unwrap_or_default().to_owned()),
         })
         .collect();
     let options_in_force = stored.effective_options(spec);
@@ -322,6 +328,9 @@ pub async fn settings(
                     json!({ "id": theme.id, "version": theme.version }),
                 )
                 .value("tokens", tokens)
+                // The site's own dark colours, and whether the theme brings a dark set.
+                .value("dark", stored.dark.clone())
+                .value("dark_declared", !spec.dark.is_empty())
                 .value("fonts", spec.font_choices())
                 .value("options", options)
                 .value("pairs", pairs)

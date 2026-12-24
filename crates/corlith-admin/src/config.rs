@@ -75,6 +75,16 @@ async fn render(
             Props::new()
                 // Not `site`: that shared prop belongs to the kernel (tenth review A17).
                 .value("site_settings", ctx.site().await?)
+                // What the home page can be chosen from, and the item chosen now.
+                .value("home_item", corlith_kernel::home::chosen_item(ctx).await?)
+                .value(
+                    "home_listings",
+                    corlith_kernel::home::choices(ctx)
+                        .await?
+                        .into_iter()
+                        .map(|listing| json!({ "name": listing.name, "label": listing.label }))
+                        .collect::<Vec<_>>(),
+                )
                 .value("time_zone", time_zone)
                 .value("export_available", true)
                 .value("import_preview", preview)

@@ -41,6 +41,7 @@ Dependencies point downward only.
 | `corlith-listing` | Listings: the definition (`listing.<name>`) with its checks alone and against subtypes, criteria and sorts compiled into `corlith_entity` restrictions and sort keys, visitor input read from an allow-list, the address parameter, Atom and RSS feeds. Pure (wired by the kernel's `listings` module). |
 | `corlith-search` | Site search: folding text into words and a query into terms (bounded, letters and digits only), bounded index documents, the `SearchIndex` trait with each database's own full-text facility and a bounded term table of its own, the check, score and snippet of a result from visible text, the search settings and the schema (wired by the kernel's `search` module). |
 | `corlith-api` | The web API's logic: the operation table (routes and the OpenAPI document are both built from it), the error envelope, strict bodies, list queries and cursors, resource shapes, API token text, digests and scope narrowing, CORS and rate-limit rules (wired by the kernel's `api` module). |
+| `corlith-backup` | Backups of a whole site: one archive for any supported database, restoring it, and copies without personal data. On top of the kernel; used by the command line only (see "Backups"). |
 | `corlith-tools` | Tools: one definition of an operation (name, typed input and output with a derived JSON Schema, permissions, authority, effect, idempotence, audit action, dry run, stability), the registry and the one executor, and what the fronts derive from a definition: output formats and fields, exit statuses, the OpenAPI paths, the agent interface's shapes and the marking of output as data. Pure (wired by the kernel's `tools` module; see "Tools"). |
 | `corlith` (bin, `crates/corlith-cli`) | `serve`, `healthcheck`, `migrate`, `status`, `routes`, `user`, `role`, `plugin`, `config`, `ai`, `audit`, `db`, `jobs`, `cache`, `mail`, `api`, `theme`, `search` commands (the `Command` enum in `crates/corlith-cli/src/lib.rs` is the list; the tool commands are generated from the tool definitions, `corlith_cli::tool`). |
 | `xtask` | Developer automation: build guest plugins, run every test suite, coverage. |
@@ -2743,6 +2744,20 @@ React and the page's chunk.
 
 ## Listings (`corlith-listing`)
 
+**The home page and error pages.** `system.site`'s `home_page` (`corlith_kernel::home`) puts a
+published content item or a listing's page at `/`. Access is that of the thing shown: a viewer
+who may not see the item gets the list, and listing results are restricted as on the listing's
+page. One page has one address: `path_for` and `addresses_for`, through which links, canonical
+addresses and the sitemap are made, say `/` for the item while it is shown, and its other
+addresses (the listing's page path likewise) answer 302, never 301, since the setting may
+change. The page is cached as `CachedPage::Home` and tagged with the site settings, and every
+change moves the decision epoch. The sitemap lists the front page and the listing pages that are
+indexable and need no address parameter before the items.
+
+Error pages outside the admin are rendered on the server like other public pages (never for a
+signed-in account) and start no session, except a failed CSRF check, which needs one for its
+retry. They carry the status and the public message only, so what exists is not told.
+
 *Written, awaiting independent verification.* The crate holds the definition, its checks, the
 compilation of criteria and visitor input and the feed documents (pure); `corlith_kernel::listings`
 (module `listings`, a reserved name) stores, checks, routes and runs listings; the admin's
@@ -2952,6 +2967,83 @@ reserved name; admin `Admin/Events/*`).
 - **Who.** The events page needs the restricted `events.view`. Authority changes stay the audit
   log's (hash-chained, `audit.view`); the events page links to it and copies nothing of it.
 
+## Maintenance and deploys
+
+**Maintenance mode** (`corlith_kernel::maintenance`). While it is on, everyone but the signed-in
+accounts that hold the restricted permission `site.maintenance` (administrators do) gets
+`503 Service Unavailable` with `Retry-After` and `Cache-Control: no-store`.
+
+| Answers 503 | Goes on working |
+|---|---|
+| every page, form and upload of the site and the administration; the forgotten-password, registration and confirmation pages too | `/login` with its second step, the operator's one-time `/sign-in-link`, and `/logout` |
+| the web API and the agent interface: an API token always, also an administrator's (a token is a program's) | the site and the web API for a session whose account holds `site.maintenance` |
+| plugins' webhooks, and the pages messages link to (unsubscribing, confirming a sender) | `/healthz`, the frontend's assets, theme files, the interface's catalogues; background jobs |
+
+- *The answer* is a page of its own, in the request's language, that asks the site for nothing
+  (its style is inline and named by its digest in its content security policy); a program that
+  asks for JSON, and a visit the frontend makes, get the code `maintenance` in their own form.
+- *The state* is one key/value entry (`kernel` / `maintenance`: since when, `Retry-After`, and the
+  deploy that turned it on). Only the gate writes it (`governance::operations`): step-up,
+  permission under the lock, write and audit record (`maintenance.set`) in one transaction. It
+  is a record lock: turning maintenance on or off moves neither the decision epoch nor the
+  authority tag, since no cached page depends on it.
+- *Several instances*: each process reads the entry again once what it knows is older than
+  `cache.sync_interval_ms`, and never later than **one second**, whatever the cache backend. One
+  request at a time asks. While the database does not answer, a process keeps to what it last
+  read. Someone whose permissions cannot be read is let in no more than a visitor.
+- *Caches in front of the site* may go on showing a page they stored before, for its `max-age`.
+
+**Deploys** (`corlith_kernel::deploy`; `corlith deploy`) bring a site to a new version in one fixed
+order:
+
+1. **maintenance on**, before anything of the site changes; the deploy then waits the interval
+   above, so that every instance has seen it;
+2. **migrations**, and the installation of new modules;
+3. **configuration**: the documents given, if any, through the gate's one import;
+4. **one-time steps**: what modules declare (`Module::upgrade_steps`) and this site has not done;
+5. **caches**: every cache cleared, then the pages visitors ask for most warmed (`Module::warm`:
+   the administration module warms the first five pages of the front page's list and the items on
+   them, in each language, as an anonymous visitor gets them);
+6. **maintenance off**, unless `--keep-maintenance`.
+
+*When a step fails*, nothing after it is done and **maintenance stays on**: visitors never see a
+half-changed site. The deploy is recorded as failed with the step it stopped at. Every step is a
+whole or resumes — each migration step is recorded as it is applied, the import is one
+transaction, a one-time step is recorded only once it is done, clearing repeats — so the way on is
+always the same: put right what failed and deploy again (what is done is not done twice), or
+restore the backup. Two things do not stop a deploy, and are reported as warnings: a page that
+could not be warmed, and a one-time step that did what it could and says that something is left
+(it stays waiting, and the next deploy tries it again).
+
+- *Whose maintenance*: a deploy turns off only the maintenance it turned on. One a person turned on
+  before stays on; `maintenance on` during a deploy makes it the person's.
+- *One at a time*: the record of the last deploy (`kernel` / `deploy`) says `running` from its
+  begin to its end, and another is refused meanwhile (a conflict). One that was killed stays
+  recorded as running, with maintenance on: `--take-over` begins anyway, and the deploy taken over
+  from changes neither the record nor maintenance any more.
+- *Before the migrations* there is only the gate: `AppBuilder::deploying` begins the deploy before
+  they are applied. Where that cannot be — a new database, or pending migrations of the tables
+  the gate itself needs (accounts, entities, the kernel's own) — it begins right after them, and
+  the output says so.
+- *One-time steps* are named `<module>.<id>`, must be safe to run again, and may say whether this
+  site has the work at all (`UpgradeStep::needed`). A module installed new gets its steps recorded
+  as done with its installation. `deploy mark` records one as done without running it, or as to be
+  done again; both that and a step that ran are audited (`deploy.step`).
+- *Audit*: `deploy.run` as `attempted` before the migrations, then `completed` or `failed` with the
+  step and the kind of the failure (never its text); `maintenance.set`; `config.import`;
+  `deploy.step`. The end is recorded without asking the permission again: the deploy was let
+  begin, and what it did must be on record.
+- Only the command line deploys (`not_on` the web API and the agent interface): it begins before
+  the application is started, with the new version's program.
+
+**`corlith doctor`** (`corlith_kernel::doctor`, the tool `site.doctor`) makes every check at once and
+only reads: the database, pending migrations, the last deploy and waiting one-time steps,
+maintenance, the standing warnings, plugins that should run and do not, both storages, mail, the
+cache, the search index, jobs. A check that cannot be made is a problem, not an error that hides
+the rest. The command exits with 1 when there is a problem (with `--strict`, a warning too:
+`CliShape::passes`). Starting a site applies its migrations, so the command looks for pending ones
+first and, when there are any, reports them alone and starts nothing.
+
 ## Web API (`corlith-api`)
 
 *Written, awaiting independent verification.* Guide: [guide/web-api.md](guide/web-api.md).
@@ -3030,7 +3122,7 @@ operations; the rest of the command line and the web API are not tools yet.
 | `audit` | the action of the one action table (`governance::audit::actions`) its changes are recorded under — the name is taken from the table's constant, never a second list; `None` for a tool that changes nothing, and for one whose change is a revision alone |
 | `revisions` | each item it saves is recorded as a revision naming who saved it, its token, its front and the tool (the record of a content save); a tool that changes something declares an audit action, revisions, or both |
 | `stability` | `experimental` or `stable`, under the interface stability policy (`docs/plugins/interface-stability.md`): a stable tool's name, input fields and their meaning change only as that policy's breaking changes do. Every tool of the first slice is experimental |
-| `cli` | its command words, which fields are positional, renamed options, a secret read from standard input or the environment (never an argument), a field exchanged as a directory of files, the rows a table shows |
+| `cli` | its command words, which fields are positional, renamed options, a secret read from standard input or the environment (never an argument), a field exchanged as a directory of files, the rows a table shows, an output field that says whether what was asked is in order (`passes`: when it is false the command exits with 1) |
 | `not_on` | fronts it is deliberately not offered through, each with a reason |
 
 *A body is a plan and a commit* (`Tool::plan`, `Tool::commit`). The plan reads the site, makes
@@ -3039,6 +3131,22 @@ through the gate (which checks again under its lock). A real call is the plan, t
 commit; a dry run is the same plan, reported (`corlith_tools::Preview`) and never committed — so
 the report and the action are one piece of code. Only a tool registered with a preview
 (`Registry::with_preview`) offers a dry run: `dry_run` is not a flag a definition sets.
+
+*The dry run of a change of authority* (2026-12-23; written, awaiting independent verification).
+Whether an account, a role or a grant may be changed is decided by the gate under its lock (who
+may do more than whom, the last administrator, what a role page must keep), so no plan that only
+reads can report it honestly. Such a tool **rehearses**: between the plan and the preview
+(`Preview::rehearse`, in a dry run only) the gate's own function makes the change —
+`governance::accounts::rehearse`, one `Change` per tool, the same call its commit makes — and the
+gate's one commit point (`GovernanceLock::release`) rolls the transaction back and answers an
+error the rehearsal alone understands. Every check, every constraint of the database and every
+write is the real change's; nothing is kept, no audit record either, and the refusal is the one
+the change would get. What a gate function does after its commit (a notice mailed, a cache
+forgotten) does not run, since its release fails. It takes the gate's lock for as long as the
+change would, which is why only these tools rehearse and only for a caller that may make the
+change (`admit` holds a dry run to the same decision). Whether a change is rehearsed is a
+task-local of the call: a gate function that spawned a task would escape it, so none that a
+`Change` names may. A dry run of `user.sign_in_link` makes and prints no link.
 
 *Neither half is handed the site* (`corlith_tools::Site`; thirty-eighth review AE3, AE4). A plan
 gets a view that reads only (`tools::Reads`: no context, no pool, no gate transaction, no
@@ -3052,7 +3160,12 @@ warms or touches the disk. `config.import`'s plan is the gate's `preview_import`
 write path of its own (not the import with a flag) and is read-only for locks and the disk too:
 it reads the actor's authority and the store as they are, takes no lock of the gate's, and
 compares in memory — nothing is staged in a directory, stored secrets least of all (the import
-itself no longer stages one either: the store imports the documents from memory). The handles can
+itself no longer stages one either: the store imports the documents from memory). `config.set` and
+`config.delete` are that import too, of one change (`ImportScope::Edit`): it is made to the document
+as stored when the import holds the lock, so it undoes nobody's change of another part, and every
+check of a full import judges what the store will hold. They refuse to set a secret, and
+`config.get`, `config.status` and `config.diff` neither show nor compare one, to the operator
+either. The handles can
 be had through the executor alone: `Site::reads` and `Site::writes` take a `corlith_tools::Admitted`,
 which only the executor makes once `admit` has decided the call. A commit gets a handle (`tools::Writes`) whose every write goes
 through the gate as the commit's bound invoker — clear the caches, create an account, set an
@@ -3176,9 +3289,11 @@ the token, would be the way to lift this for scripts (ROADMAP open items).
 - **Command line** (`corlith_cli::tool`). A tool's command, arguments and help are generated
   from its definition and input schema (clap subcommands added to the existing groups:
   `user create|block|unblock`, `role create|list`, `config export|import`, `cache clear`,
-  `search status`, `jobs list`, and `status`, `routes` at the top). Every tool command takes the
+  `search status`, `jobs list|run-due`, `state …`, `log list|show`, `media renditions …`,
+  `translations …`, and `status`, `routes` at the top). Every tool command takes the
   conventions, implemented once: `--format text|table|json|yaml` (`text`, the tool's own lines,
-  keeps each command's earlier output), `--fields a,b`, `--yes`, `--no-input` (nothing is read
+  keeps each command's earlier output), `--fields a,b`, `--filter field=text` for one that lists
+  (`field~text`: has it in it; applied to the rows the command fetched, before `--fields`), `--yes`, `--no-input` (nothing is read
   or asked: what would be asked is refused), `--dry-run`, and stable exit statuses
   (`corlith_tools::exit`: 0 done, 1 failure, 2 usage, 3 not found, 4 denied — a permission or a
   token's scope —, 5 invalid — the input, and a change of authority without the step-up —, 6
@@ -3187,7 +3302,8 @@ the token, would be the way to lift this for scripts (ROADMAP open items).
   steer the operator's terminal (JSON and YAML escape them as their formats do). A destructive
   command without `--yes` asks on the terminal; anything but `yes` leaves the call unconfirmed
   and the executor refuses it. A field the definition exchanges as files (configuration
-  documents) is read from or written to a directory: the web fronts exchange the field itself,
+  documents) is read from or written to a directory, or, if it is one text (`Files::TextIn`,
+  `Files::TextOut`: a catalogue), a file or standard input and output: the web fronts exchange the field itself,
   never a path on the server. The command line runs tools as the operator
   (`Invoker::operator`: full authority, no account), which only the holder of the process's
   `OperatorKey` can build — and so the operator's actor (`Actor::operator` takes the key; AE9):
@@ -3272,7 +3388,7 @@ destructive) instead of `menu.set_links`, which replaced the whole tree and so r
 write; each change is saved against the menu it was computed from, refused as a conflict when the
 stored menu changed meanwhile (`paths::save_menu_over`, AJ10), and a link's item or term — by key
 or by id — is checked in the plan against what the caller may view, one answer for hidden and
-absent (AJ6). **Not built:** `content.describe` (the JSON Schema of a type's fields), stage moves as a
+absent (AJ6). **Not built:** stage moves as a
 tool, and keys in configuration — ROADMAP Open items. **Built (2026-12-28; written, awaiting
 independent verification):** the file tools `content.export`, `content.import`, `content.prune`,
 the command line's operator's only (*Content files* below).
@@ -3287,7 +3403,8 @@ the media writer rule, revisions, file-use recording, stages — with no second 
 | Tool | Effect | Input | Output |
 |---|---|---|---|
 | `content.types` | read | — | every content type the caller may see (the web API's `type_visible`), with the fields it may see on a new item (name, label, field type, required, how many values, settings) |
-| `content.describe` | read | `type` | *not built:* the JSON Schema (2020-12) of `content.create`'s and `content.update`'s input for that type, as the caller may write it |
+| `content.describe` | read | `type?` | the content types and term sets the caller sees, whether they may create items of each, and each field their entry form offers: its type, whether it is required, the JSON schema of its value and an example |
+| `content.sample` | write, command line only | `type`, `count?` (5; at most 50), `published?`, `allow_production?` | the ids of the made-up items (refused in production without `allow_production`) |
 | `content.list`, `term.list` | read | `type`, `status?` (`published`, `unpublished`), `language?`, `updated_since?`, `cursor?`, `limit?` (at most 50) | a page of items as `content.show` gives them, each value over 2 KiB cut, and the next cursor (the last item's change time and id) |
 | `content.show` | read | `type`, `id`, `language?` | one item: id, type, title, language, the languages the caller may read it in, stage, published, revision, dates, owner (as the web API names it), whether the caller may change it, the fields it may view (each over 64 KiB cut) |
 | `content.create`, `term.create` | write | `type`, `title`, `values?` (field values by name) | what was done (`created`), the changes, the item as `content.show` gives it |
@@ -3348,6 +3465,20 @@ format's use permission. A reference to an item or a term is its id (a key, `key
 names an item only where a tool asks for an item's id and in a menu link — not yet in a field's
 value: forty-third review AJ20); the caller must be allowed to view what it names. A file is a file's id, under the media writer
 rule (the caller may attach it).
+
+*Running a site* (`tools/accounts.rs`, `tools/operate.rs`, `tools/translations.rs`; 2026-12-23,
+written, awaiting independent verification).
+
+| Tools | What is particular |
+|---|---|
+| `user.list`, `user.show` (`user.view`), `user.delete`, `user.assign_role`, `user.remove_role`, `user.sessions`, `user.end_sessions` (`user.administer`) | the people pages' operations through the same gate functions, takeover rules included. A session is named by the key its row is stored under, which is a digest of its cookie and cannot be used as one; ending all of them moves the account's credential epoch on, so its API tokens and sign-in links end too |
+| `user.sign_in_link` | **the command line's operator only**, refused by the gate itself to anyone else (`accounts::issue_sign_in_link`): whoever holds the link is the account. Ten minutes, one use, one link per account; the token is stored as a digest and never recorded. An account with an authenticator, or whose role requires one, gets one only with `recovery`, which the record says when it is made and when it is used; a link not made for recovery is refused if the account has two-step sign-in by the time it is used. Opening `/sign-in-link` uses nothing up, its button does. It is no step-up |
+| `role.delete` (`role.administer`) | the role pages' rules (`GRANTS_KEEP`) |
+| `state.list`, `state.get`, `state.set`, `state.delete` | the operator only. `corlith_kernel::state::ENTRIES` says of every namespace of the key/value store what it holds and which keys may be read and written by hand; the site's keys, plugins' data and the media library's records are refused, to read as to write, and so is a namespace it does not know. A test reads the source of every crate for uses of the store and fails when one is not in the list |
+| `log.list`, `log.show` | the application log under its page's permission, the audit log under `audit.view`, each record as far as the reader may read it (`audit_log`'s own redaction) |
+| `jobs.run_due` | the operator's command, in its process: fires due schedules, then claims and runs due jobs one after another as a worker does, so it may run beside workers |
+| `media.flush_renditions`, `media.build_renditions` | removes made renditions (each is made again on demand), or queues the missing ones as jobs |
+| `translations.status`, `translations.export`, `translations.import` (`interface.override`) | the interface's wording in one language as one Fluent file, each message under its English text. An import is a change of authority (the wording of warnings and confirmations matters) and stores only what differs from the installed catalogues, as overrides, through the interface pages' checks; a site holds at most 2000 overrides per language, so a whole new language is a catalogue in a package or in Corlith, not an import |
 
 *Dry run.* Every content tool that changes something has a preview: its plan, reported. It says,
 per item, `create`, `update` (with the fields that change) or `unchanged`, the stage it would end
@@ -3481,7 +3612,7 @@ line does not read it at all; inside those directories a path not of the layout 
 item file is YAML front matter (`type`, `key`, `title`, `published`, `body_format` for formatted
 text, `values` for the other carried fields, `kept`, in a fixed order, every object's members
 sorted) then the body field's text; a reference is `key:<type>/<key>`, a menu link names its item
-or term as `<type>/<key>`. No id, owner, account, date or secret is written. **A file says
+or term as `<type>/<key>`. No id, owner, account or secret is written, and no date but `created`. **A file says
 everything an import acts on** (forty-fifth review AL1): a value export cannot write — a
 reference any element of which names an item without a key, a file, an image, a composition — is
 named under `kept`, which import leaves as it is; an item without a key, a link to one and a
@@ -3565,8 +3696,14 @@ rewrites none that was not listed; a menu is changed only while it is as the pla
 before any item is deleted (the other way round, a run stopped between the two would leave links
 to deleted items, which have no key any more and which no later prune would remove: AP8). Any
 difference stops the run as a conflict; the links removed and the deletions made before it stay
-so, each recorded. Creation and publication
-dates are not carried (a permission `content.set_dates` would be needed: ROADMAP Open items).
+so, each recorded. **Creation dates**
+travel as `created` (RFC 3339): export writes each item's and term's; import gives it only to an
+item it creates, which needs `content.set_dates` (checked in the plan and again at the save; a
+date before the year 1000 or in the future is refused), says so in the first revision's log,
+which its hash covers, and names it among the planned changes, so the run's digest covers it. An
+existing item keeps its date, and a file that says another is named in `left`. No front, tool
+input or web form sets a date otherwise (`NewEntity::created_at` is never read from input).
+Publication dates are not carried: an item has none of its own.
 
 *A partial configuration import.* `config.import --only <name>…` imports just those documents and
 leaves every other stored document as it is, through the gate; every check judges the documents
@@ -3795,11 +3932,46 @@ are opt-in services, and nothing contacts the project's infrastructure by defaul
 A first-run installer in the browser collects the database connection, site name and
 administrator account. Upgrading replaces the binary and applies pending migrations after
 taking a backup. *(Installer, release artefacts and upgrade tooling are planned; today
-setup is by command line and container.)*
+setup is by command line and container, and the backup is the operator's `corlith backup
+create`.)*
 
 The simplest install is one container whose database is a SQLite file in its data volume
 (the default `database.url`, `sqlite://storage/corlith.db`); Postgres, MySQL and MariaDB are
 selected by setting `database.url` (see "Databases").
+
+## Backups (`corlith-backup`)
+
+*(Written, awaiting independent verification.)* `corlith backup create|verify|show|sanitise` and
+`corlith restore`. Operator commands only: a backup carries everything past every permission, so no
+tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.md`, "Backups".
+
+- **Layers.** `corlith_db::transfer` knows databases and nothing of backups: the tables a list of
+  migrations leaves (`tables`), a read-only transaction that sees one moment
+  (`Db::begin_snapshot`), a table's rows as typed `Cell`s in bounded batches (`Tx::stream_rows`),
+  and new tables in place of the old with a transaction to fill them (`Db::begin_replacement`).
+  `corlith-backup` has the archive, the rules and the work. The kernel adds the list of migrations
+  (`AppBuilder::migrations`) and the audit record (`corlith_kernel::backup`).
+- **Archive** (`seal.rs`, `archive.rs`, `rows.rs`). Outside: a header with 32 random bytes, then
+  chunks of 64 KiB with 16 bytes of proof each. With a key: AES-256-GCM under
+  HMAC-SHA-256(key, header), the nonce made of the chunk's number and whether it is the last, so
+  chunks cut off, moved or taken from another archive do not open. Without: a truncated SHA-256
+  over the same, against damage only. Inside: parts (tables, files, plugin files) in zstd frames of
+  at most 1 MiB, each part with its length and SHA-256, and the manifest last. Rows are values by
+  the types of the schema DSL, so nothing in them belongs to one database. Nothing is held whole
+  in memory but one row, one frame and the manifest.
+- **Every table is classified** (`tables.rs`): whether a backup carries it, and in a sanitised copy
+  what becomes of each column. `crates/corlith-cli/tests/backup.rs` fails for a table or column
+  nobody classified; at run time such a table is carried in a backup and emptied in a copy. **A new
+  table, or a column added to one, needs a line there.**
+- **Restore trusts nothing in the archive.** Table and column names come from this release's
+  migrations, never from the archive. The first pass reads all of it and checks digests, counts,
+  types, lengths, missing values, storage keys and plugin paths before anything is written.
+- **Order of a restore.** Check; add files that are not there; lay plugins ready in a hidden
+  directory; end all sessions; write the database in one transaction (on MySQL and MariaDB tables
+  are made before it, and a failure then leaves them empty); only then replace files and plugins
+  that were there. A failure takes back what was added and says what is left.
+- **Migrations.** The tables are those of the backup's own migrations. Later ones run at the next
+  start, as in an upgrade. A backup with a migration this release does not know is refused.
 
 ## Databases
 

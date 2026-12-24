@@ -1348,6 +1348,25 @@ pub struct Settings {
     pub media: MediaSection,
     /// The web API (`corlith_kernel::api`).
     pub api: ApiSettings,
+    /// Backups made with `corlith backup`.
+    pub backup: BackupSettings,
+}
+
+/// Backups (`[backup]`; see `docs/guide/self-hosting.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackupSettings {
+    /// The secret (at least 64 hexadecimal digits: 32 bytes) backups are encrypted with, and
+    /// without which they cannot be read. Unset, backups are written as they are and anybody who
+    /// has one reads the whole site. Keep a copy apart from the backups. Never logged.
+    pub key: Option<SecretText>,
+}
+
+/// Whether `key` is a secret of at least 32 bytes, in hexadecimal digits.
+fn is_long_hex(key: &str) -> bool {
+    key.len() >= 64
+        && key.len().is_multiple_of(2)
+        && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The web API (`[api]`; see `corlith_kernel::api` and `docs/guide/web-api.md`).
@@ -1533,16 +1552,19 @@ impl Settings {
         self.database.validate_roles()?;
         self.plugins.release_age.validate()?;
         self.plugins.catalogue.validate()?;
-        if let Some(key) = &self.plugins.ledger_key {
-            let key = key.expose().trim();
-            if key.len() < 64
-                || key.len() % 2 != 0
-                || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return Err(Error::config(
-                    "plugins.ledger_key must be at least 64 hexadecimal digits (corlith plugin ledger-key generate makes one)",
-                ));
-            }
+        if let Some(key) = &self.plugins.ledger_key
+            && !is_long_hex(key.expose().trim())
+        {
+            return Err(Error::config(
+                "plugins.ledger_key must be at least 64 hexadecimal digits (corlith plugin ledger-key generate makes one)",
+            ));
+        }
+        if let Some(key) = &self.backup.key
+            && !is_long_hex(key.expose().trim())
+        {
+            return Err(Error::config(
+                "backup.key must be at least 64 hexadecimal digits (openssl rand -hex 32 makes one)",
+            ));
         }
         for key in &self.plugins.revoked_keys {
             let key = key.trim();

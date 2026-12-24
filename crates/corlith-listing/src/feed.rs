@@ -1,6 +1,6 @@
 //! Feeds of a listing's page: Atom 1.0 and RSS 2.0 documents.
 //!
-//! A feed carries only an entry's title, address and times — never field values — and the
+//! A feed carries only an entry's title, address, times and byline — never field values — and the
 //! kernel builds it from what a visitor who is not signed in may view. Every text and address
 //! is escaped (and characters XML cannot hold are dropped) by the one escaper the sitemap
 //! uses.
@@ -19,6 +19,8 @@ pub struct Entry {
     pub url: String,
     pub published: DateTime<Utc>,
     pub updated: DateTime<Utc>,
+    /// The public name of its author, where the site shows bylines.
+    pub author: Option<String>,
 }
 
 /// What a feed is about.
@@ -65,9 +67,13 @@ pub fn atom(channel: &Channel, entries: &[Entry]) -> String {
             escape(&channel.description)
         ));
     }
+    // Atom asks for an author of every entry or one of the feed.
     for entry in entries.iter().take(MAX_ENTRIES) {
+        let author = entry.author.as_ref().map_or_else(String::new, |name| {
+            format!("    <author><name>{}</name></author>\n", escape(name))
+        });
         out.push_str(&format!(
-            "  <entry>\n    <title>{}</title>\n    <id>{}</id>\n    <link rel=\"alternate\" type=\"text/html\" href=\"{}\"/>\n    <published>{}</published>\n    <updated>{}</updated>\n  </entry>\n",
+            "  <entry>\n    <title>{}</title>\n    <id>{}</id>\n    <link rel=\"alternate\" type=\"text/html\" href=\"{}\"/>\n    <published>{}</published>\n    <updated>{}</updated>\n{author}  </entry>\n",
             escape(&entry.title),
             escape(&entry.url),
             escape(&entry.url),
@@ -82,7 +88,7 @@ pub fn atom(channel: &Channel, entries: &[Entry]) -> String {
 /// An RSS 2.0 document.
 pub fn rss(channel: &Channel, entries: &[Entry]) -> String {
     let mut out = format!(
-        "{HEAD}<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n<channel>\n"
+        "{HEAD}<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<channel>\n"
     );
     out.push_str(&format!(
         "  <title>{}</title>\n  <link>{}</link>\n  <description>{}</description>\n  <language>{}</language>\n  <atom:link rel=\"self\" type=\"application/rss+xml\" href=\"{}\"/>\n  <lastBuildDate>{}</lastBuildDate>\n",
@@ -94,8 +100,11 @@ pub fn rss(channel: &Channel, entries: &[Entry]) -> String {
         latest(entries).to_rfc2822(),
     ));
     for entry in entries.iter().take(MAX_ENTRIES) {
+        let author = entry.author.as_ref().map_or_else(String::new, |name| {
+            format!("    <dc:creator>{}</dc:creator>\n", escape(name))
+        });
         out.push_str(&format!(
-            "  <item>\n    <title>{}</title>\n    <link>{}</link>\n    <guid isPermaLink=\"true\">{}</guid>\n    <pubDate>{}</pubDate>\n  </item>\n",
+            "  <item>\n    <title>{}</title>\n    <link>{}</link>\n    <guid isPermaLink=\"true\">{}</guid>\n    <pubDate>{}</pubDate>\n{author}  </item>\n",
             escape(&entry.title),
             escape(&entry.url),
             escape(&entry.url),
@@ -127,6 +136,7 @@ mod tests {
             url: "https://example.org/a?b=1&c=2".to_owned(),
             published: at,
             updated: at,
+            author: None,
         }
     }
 
@@ -143,6 +153,24 @@ mod tests {
             assert!(document.contains("?b=1&amp;c=2"), "{document}");
             assert!(document.contains("News &amp; &lt;views&gt;"), "{document}");
         }
+    }
+
+    #[test]
+    fn an_author_is_written_escaped_and_only_where_there_is_one() {
+        let mut signed = entry("a");
+        signed.author = Some("Ada <l>".to_owned());
+        let atom = atom(&channel(), &[signed.clone(), entry("b")]);
+        assert_eq!(
+            atom.matches("<author><name>Ada &lt;l&gt;</name></author>")
+                .count(),
+            1
+        );
+        assert_eq!(atom.matches("<author>").count(), 1);
+        let rss = rss(&channel(), &[signed]);
+        assert!(
+            rss.contains("<dc:creator>Ada &lt;l&gt;</dc:creator>"),
+            "{rss}"
+        );
     }
 
     #[test]

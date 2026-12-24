@@ -19,17 +19,26 @@
 //! (thirty-eighth review AE3, AE4; a syntax-tree scan holds `defs.rs` to it). The tools are
 //! private to this module: [`run`] is the only way to run one.
 
+mod accounts;
 mod content;
 mod defs;
+mod describe;
 mod files;
 mod menus;
+mod operate;
+mod operations;
 #[cfg(test)]
 mod scan;
 mod site;
+mod translations;
 
-pub use site::{ItemChangeRequest, NewItemRequest, Reads, Writes};
+pub(crate) use crate::governance::accounts::Change;
+/// What a tool asks the audit log and is answered: data, nothing that acts.
+pub(crate) use crate::governance::{AuditEntry, AuditQuery, Source};
+pub use site::{AccountFacts, ItemChangeRequest, NewItemRequest, Reads, Writes};
 
 pub use defs::{PASSWORD_ENV, SITE_STATUS};
+pub use operations::{DEPLOY_RUN, DOCTOR, doctor_stopped};
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +51,7 @@ pub use corlith_tools::{
 };
 
 use crate::context::AppContext;
-use crate::governance::{Actor, Source};
+use crate::governance::Actor;
 use crate::module::Module;
 
 /// The command-line operator's capability (thirty-seventh review AD9, thirty-eighth review

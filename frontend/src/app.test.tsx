@@ -108,6 +108,17 @@ describe("pageTitle", () => {
     expect(pageTitle("Acme", page)).toBe("Acme");
   });
 
+  it("does not repeat a site name the title pattern already put there", () => {
+    const page = pageWith({ site: { name: "Acme" } });
+    for (const title of ["People | Acme", "People · Acme", "People – Acme", "People - Acme", "People: Acme", "Acme | People", "Acme: People"]) {
+      expect(pageTitle(title, page)).toBe(title);
+    }
+    // The name only mentioned is not the pattern's.
+    expect(pageTitle("Working at Acme", page)).toBe("Working at Acme · Acme");
+    expect(pageTitle("Acme widgets", page)).toBe("Acme widgets · Acme");
+    expect(pageTitle("Not-Acme", page)).toBe("Not-Acme · Acme");
+  });
+
   it("escapes the site name: the head manager parses the title as HTML", () => {
     const page = pageWith({ site: { name: "</title><meta http-equiv=\"refresh\"> & 'co'" } });
     const escaped = "&#60;/title&#62;&#60;meta http-equiv=&#34;refresh&#34;&#62; &#38; &#39;co&#39;";

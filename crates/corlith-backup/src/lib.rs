@@ -1,0 +1,101 @@
+//! Backups of a whole site.
+//!
+//! One archive ([`archive`]) holds the rows of every table, the uploaded files and the installed
+//! plugins, whichever database and storage they come from, and goes back into any other.
+//! [`create`] writes one while the site runs, [`verify`] reads one to its end, [`restore`] puts
+//! one into a site, and [`sanitise`] makes a copy of one without personal data. What each table
+//! is to them stands in one list, [`tables`].
+//!
+//! Nothing here asks who may do this: these are the operator's commands (`corlith backup`,
+//! `corlith restore`), with the server's own access to the database and the files.
+
+use std::future::Future;
+
+use corlith_core::settings::Settings;
+use corlith_core::{Error, Result};
+use corlith_db::Db;
+use corlith_db::schema::Migration;
+
+pub mod archive;
+mod create;
+#[cfg(test)]
+mod hostile;
+mod mail;
+mod plugins;
+mod restore;
+mod rows;
+mod sanitise;
+mod seal;
+pub mod tables;
+mod verify;
+
+pub use archive::{Archive, Manifest, TableEntry, Together};
+pub use create::{Created, create};
+pub use restore::{Options, Restored, restore};
+pub use sanitise::{Sanitised, sanitise};
+pub use seal::{FORMAT, Key};
+pub use verify::verify;
+
+/// The site a backup is made of, or put into.
+#[derive(Debug, Clone, Copy)]
+pub struct Site<'a> {
+    pub settings: &'a Settings,
+    /// The pool; to restore, that of whoever owns the schema.
+    pub db: &'a Db,
+    /// Every migration of this release ([`corlith_kernel::AppBuilder::migrations`]).
+    pub migrations: &'a [Migration],
+}
+
+impl Site<'_> {
+    /// The migrations applied to the site's database, `None` when Corlith was never set up in it.
+    /// Fails when it has some this release does not know, or one that stopped half way.
+    pub async fn applied(&self) -> Result<Option<Vec<Migration>>> {
+        let steps = self.db.applied_steps().await?;
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        let done = |migration: &Migration| {
+            steps
+                .iter()
+                .filter(|(provider, name, _)| {
+                    provider == migration.provider && name == migration.name
+                })
+                .count()
+        };
+        if let Some((provider, name, _)) = steps.iter().find(|(provider, name, _)| {
+            !self
+                .migrations
+                .iter()
+                .any(|known| known.provider == provider && known.name == name)
+        }) {
+            return Err(Error::conflict(format!(
+                "the database has the migration {provider}/{name}, which this release of Corlith \
+                 does not know: use the release the site runs"
+            )));
+        }
+        let mut applied = Vec::new();
+        for migration in self.migrations {
+            match done(migration) {
+                0 => {}
+                count if count == migration.steps.len() => applied.push(*migration),
+                _ => {
+                    return Err(Error::conflict(format!(
+                        "the migration {}/{} stopped half way: run corlith migrate first",
+                        migration.provider, migration.name
+                    )));
+                }
+            }
+        }
+        Ok(Some(applied))
+    }
+}
+
+/// What is wrong with an archive.
+fn damaged(why: impl Into<String>) -> Error {
+    Error::invalid("backup", why.into())
+}
+
+/// Run both to their end.
+async fn both<A, B>(one: impl Future<Output = A>, other: impl Future<Output = B>) -> (A, B) {
+    tokio::join!(one, other)
+}

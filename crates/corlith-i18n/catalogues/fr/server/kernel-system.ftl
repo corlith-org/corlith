@@ -43,6 +43,8 @@ kernel-keys-replace-needs-rekey = cet élément a déjà une clé : la changer r
 kernel-keys-not-retired = un élément a cette clé maintenant : seule une clé retirée est libérée
 kernel-system-permission-set-keys = Donner leurs clés aux éléments de contenu et aux termes
 kernel-system-permission-set-keys-description = Définir ou changer la clé stable par laquelle les outils et les fichiers de contenu nomment un élément ou un terme. Qui la détient décide de ce qu’une clé désigne.
+kernel-system-permission-set-dates = Fixer les dates de création à l’import
+kernel-system-permission-set-dates-description = Indiquer quand un élément créé par un import a été fait, comme son fichier de contenu le dit.
 kernel-system-permission-content-files = Charger et écrire des fichiers de contenu
 kernel-system-permission-content-files-description = Exporter le contenu à clé du site vers un répertoire de fichiers, et charger un tel répertoire dans le site (`corlith content export`, `import`, `prune`) : les outils lisent chaque élément, y compris ceux non publiés ou masqués, sans appliquer les règles d’accès de chacun, et écrivent n’importe lequel. Ils ne s’exécutent que pour l’opérateur de la ligne de commande, quiconque d’autre détienne cette permission (un administrateur les détient toutes).
 kernel-api-field-shared = est commun à toutes les langues : modifiez-le sur l’élément lui-même, pas dans une traduction
@@ -134,6 +136,7 @@ kernel-governance-revoke-restricted-by-admins = Seuls les administrateurs peuven
 kernel-governance-role-beyond-actor = Vous ne pouvez attribuer ou retirer que des rôles dont vous détenez vous-même les permissions et qui ne comportent aucune permission restreinte.
 kernel-governance-role-built-in = le rôle `{ $name }` est intégré et ne peut pas être supprimé
 kernel-governance-role-change-beyond-actor = Vous ne pouvez modifier ou supprimer que des rôles dont vous détenez vous-même les permissions et qui ne comportent aucune permission restreinte.
+kernel-governance-role-not-held = Le compte n’a pas le rôle `{ $name }`.
 kernel-governance-self-block = Vous ne pouvez pas bloquer votre propre compte.
 kernel-governance-self-delete = Vous ne pouvez pas supprimer votre propre compte.
 kernel-governance-self-demote = Vous ne pouvez pas retirer votre propre accès d’administrateur.
@@ -189,6 +192,9 @@ kernel-plugins-revoke-reason-required = Indiquez pourquoi la clé est révoquée
 kernel-plugins-stale-state = Les plugins ont été modifiés ailleurs (par un autre serveur ou en ligne de commande) depuis le chargement de cette page. La liste a été actualisée ; veuillez réessayer.
 kernel-plugins-wrong-password = Ce n’est pas votre mot de passe actuel.
 kernel-site-front-page-subtype = n’est pas un sous-type de contenu
+kernel-site-home-page-form = n’est ni un élément ni une liste
+kernel-site-home-page-item = n’est pas un élément de contenu publié
+kernel-site-home-page-listing = n’est pas une liste ayant sa propre page, utilisable sans valeur dans son adresse
 kernel-site-invalid-settings = n’est pas un réglage de site valide : { $error }
 kernel-site-name-length = doit compter de 1 à { $max } caractères
 kernel-site-unknown-document = n’est pas un document de configuration connu de ce site
@@ -254,3 +260,16 @@ kernel-plugin-upload-too-many = Vous avez envoyé trop de fichiers aujourd’hui
 kernel-plugin-upload-full = Les fichiers ne peuvent pas être reçus pour le moment.
 kernel-plugin-connection-settings = Remplissez d’abord le réglage « { $setting } ».
 kernel-plugin-connection-attempt = Cette connexion n’a pas été lancée ici, a pris trop de temps ou a déjà servi. Recommencez.
+
+# Maintenance mode and deploys.
+kernel-system-permission-maintenance = Activer et désactiver le mode maintenance, et utiliser le site pendant celui-ci
+kernel-system-permission-maintenance-description = Pendant la maintenance du site, les visiteurs et toute personne sans cette permission sont invités à revenir plus tard. Qui la détient peut utiliser tout le site pendant ce temps, et activer ou désactiver la maintenance.
+kernel-system-permission-deploy = Consigner les déploiements
+kernel-system-permission-deploy-description = Marquer une étape unique d’une mise à niveau comme faite, ou comme à refaire (les outils `deploy.mark` et `deploy.run` ; un déploiement lui-même ne se lance que depuis la ligne de commande).
+kernel-maintenance-title = Nous revenons bientôt
+kernel-maintenance-text =
+    { $minutes ->
+        [one] Ce site est en cours de maintenance et n’est pas disponible pour le moment. Veuillez réessayer dans environ { $minutes } minute.
+       *[other] Ce site est en cours de maintenance et n’est pas disponible pour le moment. Veuillez réessayer dans environ { $minutes } minutes.
+    }
+kernel-maintenance-sign-in = Se connecter pour gérer le site

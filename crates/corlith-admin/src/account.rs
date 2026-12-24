@@ -1,5 +1,5 @@
-//! Account self-service: `Auth/Register`, `Auth/Verify`, `Auth/ForgotPassword` and
-//! `Auth/ResetPassword`.
+//! Account self-service: `Auth/Register`, `Auth/Verify`, `Auth/ForgotPassword`,
+//! `Auth/ResetPassword`, and `Auth/SignInLink` (a link the operator made).
 //!
 //! The security-sensitive logic lives in `corlith-auth` (tokens, policy, throttling) and
 //! `corlith-mail` (`AccountRequests`: the request path does the same work whatever the
@@ -13,7 +13,8 @@
 //! * every unusable token gives the same error, a password that fails the policy (or a taken
 //!   username) does not consume it; redemptions are budgeted per client and per link, and
 //!   only one redemption of a link hashes at a time (seventh review X3);
-//! * success redirects to the login page: nothing logs the person in;
+//! * success redirects to the login page: nothing logs the person in, but the operator's
+//!   one-time sign-in link, which does nothing else (`corlith user sign-in-link`);
 //! * no response of these routes, errors and redirects included, is ever stored by a cache
 //!   (`Cache-Control: no-store`, set on the routes; seventh review X9).
 //!
@@ -58,6 +59,7 @@ pub fn mismatch() -> Text {
 const VERIFY: &str = "/verify";
 const RESET: &str = "/reset-password";
 const LOGIN: &str = "/login";
+const SIGN_IN: &str = governance::accounts::SIGN_IN_LINK_PATH;
 
 fn not_found() -> HttpError {
     Error::not_found("page").into()
@@ -364,6 +366,42 @@ pub async fn reset(
         password_changed(),
     )
     .await
+}
+
+/// The page a sign-in link leads to: a button, so that a program that opens links before a person
+/// does (a mail scanner, a preview) does not use it up. It exists on every site: only the operator
+/// makes such links.
+pub async fn sign_in_link_page(
+    Query(params): Query<Params>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    token_form(inertia, &params, "Auth/SignInLink").await
+}
+
+/// `{ token }`, from the POST body.
+#[derive(Debug, Deserialize)]
+pub struct LinkInput {
+    #[serde(default)]
+    token: String,
+}
+
+/// Use the link up: signed in, or the page again with the one error.
+pub async fn sign_in_link(
+    State(ctx): State<AppContext>,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    let input: LinkInput = input.parse()?;
+    let token = input.token.trim();
+    let ip = client_ip(&ctx, &inertia);
+    match corlith_kernel::two_step::sign_in_with_link(&ctx, &session, token, ip).await {
+        Ok(user) => Ok(token_page(
+            crate::auth::signed_in(&ctx, inertia, user.id).await?,
+        )),
+        Err(Error::Validation(errors)) => again(&inertia, &session, SIGN_IN, token, &errors).await,
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(test)]

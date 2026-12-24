@@ -367,7 +367,10 @@ impl GovernanceLock {
     ) -> Result<()> {
         // A tool that only reads writes nothing through the gate (thirty-seventh review AD8):
         // every gate change records, so refusing the record rolls the change back.
-        actor.refuse_read_only()?;
+        // A rehearsed change is rolled back whatever it records.
+        if !super::accounts::rehearsing() {
+            actor.refuse_read_only()?;
+        }
         let action = action.name();
         let (actor_id, actor_name) = match &actor.kind {
             ActorKind::User(id) => (
@@ -543,13 +546,42 @@ pub async fn audit_log_for(
     };
     let mut page = read_log(ctx, query, &searched).await?;
     for entry in &mut page.entries {
-        if !actions::readers_of(&entry.action, &entry.target).admit(reader) {
-            entry.target = String::new();
-            entry.summary = Value::Null;
-            entry.redacted = true;
-        }
+        redact(entry, reader);
     }
     Ok(page)
+}
+
+/// Record `id` of the audit log as `reader` may see it, by the rules of [`audit_log_for`]; not
+/// found if there is none.
+pub async fn audit_entry_for(
+    ctx: &AppContext,
+    reader: &corlith_auth::Principal,
+    id: Uuid,
+) -> Result<AuditEntry> {
+    let row: Option<AuditRow> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .columns(COLUMNS)
+                .from(AUDIT_TABLE)
+                .and_where(Expr::col("id").eq(id))
+                .to_owned(),
+        )
+        .await?;
+    let mut found = row
+        .map(entry)
+        .ok_or_else(|| Error::not_found("audit record"))?;
+    redact(&mut found, reader);
+    Ok(found)
+}
+
+/// Hide from `entry` what `reader` may not read of it.
+fn redact(entry: &mut AuditEntry, reader: &corlith_auth::Principal) {
+    if !actions::readers_of(&entry.action, &entry.target).admit(reader) {
+        entry.target = String::new();
+        entry.summary = Value::Null;
+        entry.redacted = true;
+    }
 }
 
 /// Whose targets the search may look into.

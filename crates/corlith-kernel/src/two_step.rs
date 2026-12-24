@@ -176,6 +176,26 @@ pub async fn after_password(
     })
 }
 
+/// Sign in on `session` the account whose one-time link `token` is (`corlith user sign-in-link`),
+/// using the link up: anything wrong with it is one error on `token`. The link stands for every
+/// step of the sign-in, so it is refused for an account with two-step sign-in unless the operator
+/// issued it for recovery ([`governance::accounts::issue_sign_in_link`]). It is no step-up: a
+/// change that asks for the password still asks for it.
+pub async fn sign_in_with_link(
+    ctx: &AppContext,
+    session: &Session,
+    token: &str,
+    ip: Option<IpAddr>,
+) -> Result<corlith_auth::User> {
+    let (user, epoch) = governance::accounts::redeem_sign_in_link(ctx, token, ip).await?;
+    if session::current_user_id(session).await?.is_some() {
+        session::logout(session).await?;
+    }
+    forget(session).await?;
+    crate::sign_in(session, user.id, epoch).await?;
+    Ok(user)
+}
+
 async fn store(session: &Session, pending: &PendingSignIn) -> Result<()> {
     session
         .insert(PENDING_KEY, pending)

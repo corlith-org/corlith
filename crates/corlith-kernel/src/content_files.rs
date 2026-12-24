@@ -27,6 +27,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::{DateTime, Datelike, Utc};
 use corlith_core::{Error, Identifier, Result};
 use corlith_entity::{FieldDefinition, Subtype};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,15 @@ pub const FORMAT: u32 = 1;
 /// Who may write and load content files (declared by the system module; restricted). The file
 /// tools are the command line's operator's only besides.
 pub const CONTENT_FILES: &str = "content.files";
+
+/// The permission to say when an item an import makes was created.
+pub const SET_DATES: &str = "content.set_dates";
+
+/// `text` of a file's `created` read: RFC 3339, not before the year 1000 and not after `now`.
+pub(crate) fn created_date(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let at = DateTime::parse_from_rfc3339(text).ok()?.with_timezone(&Utc);
+    (at.year() >= 1000 && at <= now).then_some(at)
+}
 /// The most files a directory may hold.
 pub const MAX_FILES: usize = 10_000;
 /// The most bytes one file may hold.
@@ -327,6 +337,10 @@ pub struct ItemFile {
     pub key: String,
     pub title: String,
     pub published: bool,
+    /// When it was made (RFC 3339). Export writes it; import uses it for an item it creates
+    /// (with `content.set_dates`) and never changes the date of one the site has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
     /// The text format of the body, when the body field holds formatted text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_format: Option<String>,
@@ -898,6 +912,7 @@ mod tests {
                 key: "about".to_owned(),
                 title: "true".to_owned(),
                 published: true,
+                created: None,
                 body_format: Some("markdown".to_owned()),
                 values: BTreeMap::from([
                     ("count".to_owned(), json!(3)),
@@ -925,6 +940,7 @@ mod tests {
             key: "about".to_owned(),
             title: "About".to_owned(),
             published: false,
+            created: None,
             body_format: None,
             values: BTreeMap::from([("data".to_owned(), json!({ "b": 1, "a": 2 }))]),
             kept: BTreeSet::new(),
@@ -1023,6 +1039,7 @@ mod tests {
             key: "a".to_owned(),
             title: "*Starred* & co".to_owned(),
             published: false,
+            created: None,
             body_format: None,
             values: BTreeMap::from([
                 ("a".to_owned(), json!("*x")),
@@ -1105,6 +1122,7 @@ mod tests {
             key: "a".to_owned(),
             title: "t".to_owned(),
             published: false,
+            created: None,
             body_format: None,
             values,
             kept: BTreeSet::new(),

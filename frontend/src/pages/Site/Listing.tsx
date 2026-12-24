@@ -118,7 +118,7 @@ function Choices({ listing, base, chosen }: { listing: ListingDescription; base:
 }
 
 /** A listing's page: its results as the visitor may see them, filters, order and pages. */
-export default function SiteListing({ listing, parameter, chosen, results, displays, markup, media, urls, layout }: SiteListingProps) {
+export default function SiteListing({ listing, parameter, chosen, results, displays, markup, media, urls, layout, home = false }: SiteListingProps & { home?: boolean }) {
   const t = useT();
   const title = parameter?.kind === "term" ? `${listing.title}: ${parameter.title}` : listing.title;
   const base = `${listing.path ?? ""}${parameter === null ? "" : `/${parameter.id}`}`;
@@ -135,7 +135,7 @@ export default function SiteListing({ listing, parameter, chosen, results, displ
       {hasChoices && <Choices listing={listing} base={base} chosen={chosen} />}
       <ListingResults listing={listing} items={results.items} displays={displays} context={{ markup, media, urls }} />
       {listing.paging === "pages" && (
-        <ListingPager base={base} query={query} page={results.page} pages={results.pages} total={results.total} more={results.more} after={results.next ?? null} />
+        <ListingPager base={base} query={query} page={results.page} pages={results.pages} total={home ? null : results.total} more={results.more} after={results.next ?? null} />
       )}
       {listing.feed !== null && (
         <p className="listing__feed">

@@ -65,6 +65,8 @@ const DISTINCTIVE: &[&str] = &[
     "replace_recovery_codes",
     "remove_two_step",
     "end_sessions_without_two_step",
+    "issue_sign_in",
+    "redeem_sign_in",
     "set_two_step_required",
 ];
 /// Raw mutators with a common name: flagged on users/roles receivers or with a witness.

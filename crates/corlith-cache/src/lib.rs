@@ -58,7 +58,7 @@ mod tag;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use crate::backend::{BinLimits, BinSpec, CacheBackend, Entry, Stamp};
+pub use crate::backend::{BinLimits, BinSpec, BinUsage, CacheBackend, Entry, Stamp, Tier};
 pub use crate::cache::{
     Cache, CacheBin, Cached, Computed, MAX_KEY_BYTES, MAX_PENDING_TAGS, MAX_TAGS, RenderedPage,
     SetOptions,

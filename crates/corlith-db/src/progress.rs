@@ -192,6 +192,20 @@ impl MySqlConn {
         Ok(conn)
     }
 
+    /// Take a connection and begin a transaction on it that only reads, as of this moment.
+    pub(crate) async fn begin_snapshot(places: &MySqlPlaces) -> Result<Self> {
+        let mut conn = Self::acquire(places).await?;
+        // Of the next transaction only.
+        conn.run(command("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            .await?;
+        conn.opened(true);
+        conn.run(command(
+            "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY",
+        ))
+        .await?;
+        Ok(conn)
+    }
+
     pub(crate) async fn commit(mut self) -> Result<()> {
         self.run(command("COMMIT")).await?;
         self.opened(false);

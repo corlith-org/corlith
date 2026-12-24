@@ -15,7 +15,7 @@ use crate::sanitise::{SafeHtml, Sanitiser};
 
 /// Bumped whenever this crate changes what the sanitiser or a built-in filter produces,
 /// so that every [`CompiledFormat::cache_key`] changes with it.
-pub const RENDERER_REVISION: &str = "corlith-text/4";
+pub const RENDERER_REVISION: &str = "corlith-text/5";
 
 /// Most filters a format may run.
 const MAX_FILTERS: usize = 16;

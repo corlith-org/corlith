@@ -19,6 +19,7 @@ corlith-core.workspace = true
 corlith-db.workspace = true
 corlith-entity.workspace = true
 corlith-auth.workspace = true
+corlith-backup.workspace = true
 corlith-plugin.workspace = true
 corlith-theme.workspace = true
 corlith-ai.workspace = true
@@ -35,6 +36,8 @@ serde_yaml_ng.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 clap.workspace = true
+# The scripts that complete commands in a shell.
+clap_complete.workspace = true
 # The keys of a catalogue.
 ed25519-dalek.workspace = true
 hex.workspace = true
@@ -60,6 +63,8 @@ corlith-ai = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }
 corlith-db.workspace = true
 corlith-listing.workspace = true
+corlith-media.workspace = true
+image.workspace = true
 corlith-mail = { workspace = true, features = ["auth", "testing"] }
 corlith-plugin = { workspace = true, features = ["testing"] }
 serde_json.workspace = true

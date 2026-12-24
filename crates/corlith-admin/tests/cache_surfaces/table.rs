@@ -195,6 +195,7 @@ pub(crate) const SURFACES: &[Surface] = &[
         name: "interface overrides",
         calls: &[
             ("language/interface.rs", "&document"),
+            ("language/exchange.rs", "overrides(code)"),
             ("language/interface.rs", "overrides(code)"),
             ("language/interface.rs", "overrides(corlith_i18n::ENGLISH)"),
             (
@@ -1289,6 +1290,85 @@ pub(crate) const SURFACES: &[Surface] = &[
         ],
         cached: Cached::PageIn(CachedPage::Home, "fr"),
         setup: None,
+    },
+    Surface {
+        name: "home page choice",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/", "/entity")),
+        inputs: &[
+            Input {
+                name: "an item chosen as the home page",
+                change: |env, _| Box::pin(home_is(env.two(), format!("item:{}", env.item))),
+                expect: Expect::Added {
+                    new: |_| q("Notes"),
+                },
+            },
+            Input {
+                name: "the list chosen again",
+                change: |env, _| Box::pin(home_is(env.two(), String::new())),
+                expect: Expect::Hidden {
+                    gone: |_| vec![q("Notes")],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::Page(CachedPage::Home),
+        setup: None,
+    },
+    Surface {
+        name: "home page showing an item",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/", "/entity")),
+        inputs: &[
+            Input {
+                name: "the item retitled",
+                change: retitle,
+                expect: Expect::Changed {
+                    new: |round| q(&format!("Notes, revised {round}")),
+                    old: |_| q("Notes"),
+                },
+            },
+            Input {
+                name: "the item unpublished",
+                change: unpublish,
+                expect: Expect::Hidden {
+                    gone: |round| vec![q(&format!("Notes, revised {}", round - 1))],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::Page(CachedPage::Home),
+        setup: Some(|env, _| Box::pin(home_is(env.one(), format!("item:{}", env.item)))),
+    },
+    Surface {
+        name: "home page showing a listing",
+        calls: &[],
+        read: |env| Box::pin(env.shown("/", "/results")),
+        inputs: &[
+            Input {
+                name: "the item retitled",
+                change: retitle,
+                expect: Expect::Changed {
+                    new: |round| q(&format!("Notes, revised {round}")),
+                    old: |_| q("Notes"),
+                },
+            },
+            Input {
+                name: "the item unpublished",
+                change: unpublish,
+                expect: Expect::Hidden {
+                    gone: |round| vec![q(&format!("Notes, revised {}", round - 1))],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::Page(CachedPage::Home),
+        setup: Some(|env, _| {
+            Box::pin(async move {
+                save_news(env.one(), "News".to_owned(), 50).await;
+                home_is(env.one(), "listing:news".to_owned()).await;
+            })
+        }),
     },
     Surface {
         name: "item page",

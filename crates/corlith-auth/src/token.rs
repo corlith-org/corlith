@@ -22,6 +22,11 @@ pub enum TokenPurpose {
     VerifyEmail,
     /// Sets a new password ([`UserService::reset_password`](crate::UserService::reset_password)).
     PasswordReset,
+    /// Signs in once ([`UserService::redeem_sign_in`](crate::UserService::redeem_sign_in)).
+    SignIn,
+    /// As [`SignIn`](Self::SignIn), issued to recover an account that uses two-step sign-in:
+    /// the second step is not asked for.
+    SignInRecovery,
 }
 
 impl TokenPurpose {
@@ -29,6 +34,8 @@ impl TokenPurpose {
         match self {
             Self::VerifyEmail => "verify_email",
             Self::PasswordReset => "password_reset",
+            Self::SignIn => "sign_in",
+            Self::SignInRecovery => "sign_in_recovery",
         }
     }
 }

@@ -241,9 +241,14 @@ impl Default for LinkPolicy {
 }
 
 impl LinkPolicy {
-    /// The `rel` every link carries.
+    /// The `rel` every link carries that may lead elsewhere.
     pub fn rel(&self) -> &'static str {
-        if self.nofollow {
+        self.rel_of(false)
+    }
+
+    /// The `rel` of a link: a link within the site is never `nofollow`.
+    fn rel_of(&self, same_site: bool) -> &'static str {
+        if self.nofollow && !same_site {
             "noopener noreferrer nofollow"
         } else {
             "noopener noreferrer"
@@ -574,7 +579,11 @@ impl Policy {
             }
         }
         if is_link {
-            kept.push(attribute("rel", self.links.rel()));
+            let same_site = kept
+                .iter()
+                .find(|a| &*a.name.local == "href")
+                .is_some_and(|a| is_same_site(&a.value));
+            kept.push(attribute("rel", self.links.rel_of(same_site)));
         }
         if is_image {
             kept.push(attribute("loading", "lazy"));
@@ -693,6 +702,17 @@ impl Policy {
             _ => Some(value.to_owned()),
         }
     }
+}
+
+/// Whether a cleaned URL certainly stays on this site: relative, and not a network-path
+/// reference (`//host`, `\\host`), which browsers resolve to another host.
+fn is_same_site(url: &str) -> bool {
+    let mut chars = url.chars();
+    !has_scheme(url)
+        && !matches!(
+            (chars.next(), chars.next()),
+            (Some('/' | '\\'), Some('/' | '\\'))
+        )
 }
 
 /// Whether a cleaned URL starts with a scheme.

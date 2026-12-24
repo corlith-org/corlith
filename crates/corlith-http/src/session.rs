@@ -267,6 +267,13 @@ async fn create_table(pool: SqlxPool<'_>) -> Result<()> {
     .map_err(migrated)
 }
 
+/// End every session kept in `db`, the pool of whoever owns the schema: nobody stays signed in.
+pub async fn end_all(db: &Db) -> Result<()> {
+    store_for(db).await?;
+    let all = Query::delete().from_table(table(db)).to_owned();
+    db.execute(&all).await.map(drop)
+}
+
 /// The key a session is stored under: a SHA-256 digest of its id (truncated to the id's
 /// 128 bits), so the session table never holds a usable cookie value. A reader of the
 /// database (a backup, a leaked file, a co-tenant of the host) cannot hijack sessions from
@@ -435,6 +442,94 @@ impl ExpiredDeletion for DbSessionStore {
         db.execute(&statement).await.map_err(backend_error)?;
         Ok(())
     }
+}
+
+/// A session of an account, as its row says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredSession {
+    /// The key its row is stored under ([`stored_id`]): it names the session and cannot be used
+    /// as one.
+    pub key: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// What it holds under the key asked for.
+    pub marked: Option<Value>,
+}
+
+/// How many session rows are read at once.
+const SESSION_BATCH: u64 = 500;
+
+/// The stored sessions with `user` signed in that have not run out, each with what it holds under
+/// `marker`. A session's row does not say whose it is outside its data, so every live one is read:
+/// for an administrator's question, not for a page.
+pub async fn stored_sessions(db: &Db, user: Uuid, marker: &str) -> Result<Vec<StoredSession>> {
+    let now = expiry_value(time::OffsetDateTime::now_utc())
+        .map_err(|error| Error::internal(error.to_string()))?;
+    let mut found = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut select = Query::select();
+        select
+            .columns(["id", "data"])
+            .from(table(db))
+            .and_where(Expr::col("expiry_date").gt(now.clone()))
+            .order_by("id", sea_query::Order::Asc)
+            .limit(SESSION_BATCH);
+        if let Some(after) = &after {
+            select.and_where(Expr::col("id").gt(after.as_str()));
+        }
+        let rows: Vec<(String, Vec<u8>)> = db.fetch_all(&select).await?;
+        let more = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= SESSION_BATCH;
+        after = rows.last().map(|(key, _)| key.clone());
+        for (key, data) in rows {
+            if let Some(record) = of_user(&data, user) {
+                found.push(StoredSession {
+                    key,
+                    expires_at: chrono::DateTime::from_timestamp(
+                        record.expiry_date.unix_timestamp(),
+                        0,
+                    )
+                    .unwrap_or_default(),
+                    marked: record.data.get(marker).cloned(),
+                });
+            }
+        }
+        if !more {
+            return Ok(found);
+        }
+    }
+}
+
+/// The session in `data`, if `user` is signed in on it. A row that cannot be read is nobody's.
+fn of_user(data: &[u8], user: Uuid) -> Option<Record> {
+    let record: Record = rmp_serde::from_slice(data).ok()?;
+    let signed_in = record.data.get(USER_ID)?.as_str()?;
+    (Uuid::try_parse(signed_in).ok()? == user).then_some(record)
+}
+
+/// End the session stored under `key`, if it is one of `user`'s: whether it was. A request that
+/// read it before cannot bring it back ([`DbSessionStore`]'s `save`).
+pub async fn end_stored(db: &Db, user: Uuid, key: &str) -> Result<bool> {
+    let row: Option<(Vec<u8>,)> = db
+        .fetch_optional(
+            &Query::select()
+                .column("data")
+                .from(table(db))
+                .and_where(Expr::col("id").eq(key))
+                .to_owned(),
+        )
+        .await?;
+    if row.and_then(|(data,)| of_user(&data, user)).is_none() {
+        return Ok(false);
+    }
+    let deleted = db
+        .execute(
+            &Query::delete()
+                .from_table(table(db))
+                .and_where(Expr::col("id").eq(key))
+                .to_owned(),
+        )
+        .await?;
+    Ok(deleted > 0)
 }
 
 /// Spawn a task deleting expired sessions every `period`. Abort the handle to stop it.

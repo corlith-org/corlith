@@ -143,6 +143,8 @@ function settings(overrides: Partial<ThemeSettingsProps> = {}): ThemeSettingsPro
       { name: "background", kind: "colour", default: "#fbfbf8", value: "#fbfbf8" },
       { name: "body_font", kind: "font", default: "system", value: "system" },
     ],
+    dark: {},
+    dark_declared: false,
     fonts: ["Harbour Sans", "system", "serif"],
     options: [
       { name: "density", title: "Spacing", description: "", kind: "choice", choices: ["comfortable", "compact"], default: "comfortable", value: "comfortable" },
@@ -157,6 +159,28 @@ function settings(overrides: Partial<ThemeSettingsProps> = {}): ThemeSettingsPro
 }
 
 describe("Admin/Themes/Settings", () => {
+  it("gives a dark colour set, checked for contrast like the light one", async () => {
+    const visits = spyVisits();
+    renderPage(
+      ThemeSettings,
+      settings({
+        tokens: [
+          { name: "text", kind: "colour", default: "#1c2430", value: "#1c2430", dark_default: "#e8eaed" },
+          { name: "background", kind: "colour", default: "#fbfbf8", value: "#fbfbf8", dark_default: "#15181c" },
+        ],
+      }),
+    );
+    expect(screen.queryByRole("textbox", { name: "Text (dark mode)" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Set colours for visitors who use dark mode" }));
+    const text = screen.getByRole("textbox", { name: "Text (dark mode)" });
+    expect(text).toHaveValue("#e8eaed");
+    await userEvent.clear(text);
+    await userEvent.type(text, "#222222");
+    expect(screen.getByText(/Text on Background: 1\.\d+:1 \(too low\)/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Save/ }));
+    expect(visit(visits)).toMatchObject({ data: { dark: { text: "#222222", background: "#15181c" } } });
+  });
+
   it("edits colours with live contrast feedback, fonts, options and the logo", async () => {
     const visits = spyVisits();
     renderPage(ThemeSettings, settings());

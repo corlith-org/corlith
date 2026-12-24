@@ -26,7 +26,9 @@ describe("The site's time zone", () => {
   });
 
   const config: ConfigProps = {
-    site_settings: { name: "Site", front_page_subtype: "", visitor_account_links: true },
+    site_settings: { name: "Site", front_page_subtype: "", visitor_account_links: true, home_page: "" },
+    home_item: null,
+    home_listings: [],
     export_available: false,
     import_preview: null,
     max_archive_bytes: 1,

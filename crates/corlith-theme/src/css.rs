@@ -1481,8 +1481,9 @@ impl Filter<'_> {
         let mut ok = true;
         let mut first = true;
         let mut root_first = false;
-        // Option classes (`.theme-…` only) starting a selector qualify the theme's root, which
-        // carries them: `.theme-x .a` is `.corlith-themed.theme-x .a`.
+        // A first compound of option classes (`.theme-…`) and the page's kind or arrangement
+        // (`[data-kind=…]`, `[data-arrangement=…]`) qualifies the theme's root, which carries
+        // them: `.theme-x .a` is `.corlith-themed.theme-x .a`.
         let mut root_classes = String::new();
         let flush = |filter: &mut Self,
                      compound: &mut Vec<&Cv>,
@@ -1502,7 +1503,7 @@ impl Filter<'_> {
                     *root_first = true;
                 }
                 Some(Compound::Plain(text))
-                    if scope && at_start && combinator.is_none() && option_classes(&text) =>
+                    if scope && at_start && combinator.is_none() && qualifies_root(&text) =>
                 {
                     *root_first = true;
                     *root_classes = text;
@@ -2130,17 +2131,33 @@ impl Filter<'_> {
     }
 }
 
-/// Whether `compound` (as written out) is only option classes: `.theme-a.theme-b-c`.
-fn option_classes(compound: &str) -> bool {
-    compound.strip_prefix('.').is_some_and(|rest| {
-        rest.split('.').all(|class| {
-            class.len() > "theme-".len()
-                && class.starts_with("theme-")
-                && class
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        })
-    })
+/// Whether `compound` (as written out) is only what the theme's root carries: option classes
+/// (`.theme-a`) and the page's kind and arrangement (`[data-kind="item"]`,
+/// `[data-arrangement="single"]`).
+fn qualifies_root(compound: &str) -> bool {
+    let mut rest = compound;
+    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    while !rest.is_empty() {
+        if let Some(class) = rest.strip_prefix('.') {
+            let end = class.find(|c| !name(c)).unwrap_or(class.len());
+            if end <= "theme-".len() || !class.starts_with("theme-") {
+                return false;
+            }
+            rest = &class[end..];
+        } else if let Some(value) = rest
+            .strip_prefix("[data-kind=\"")
+            .or_else(|| rest.strip_prefix("[data-arrangement=\""))
+        {
+            let end = value.find(|c| !name(c)).unwrap_or(value.len());
+            match value[end..].strip_prefix("\"]") {
+                Some(after) if end > 0 => rest = after,
+                _ => return false,
+            }
+        } else {
+            return false;
+        }
+    }
+    !compound.is_empty()
 }
 
 enum Compound {
@@ -2278,6 +2295,23 @@ mod tests {
         assert_eq!(
             ok("body > main{color:red}"),
             ".corlith-themed > main{color:red}"
+        );
+        // The page's kind and arrangement are the root's own, as option classes are.
+        assert_eq!(
+            ok("[data-kind=item] .entity__header{color:red}"),
+            ".corlith-themed[data-kind=\"item\"] .entity__header{color:red}"
+        );
+        assert_eq!(
+            ok(".theme-a[data-kind=\"home\"][data-arrangement=single] > main{color:red}"),
+            ".corlith-themed.theme-a[data-kind=\"home\"][data-arrangement=\"single\"] > main{color:red}"
+        );
+        assert_eq!(
+            ok("[data-zone=header] a{color:red}"),
+            ".corlith-themed [data-zone=\"header\"] a{color:red}"
+        );
+        assert_eq!(
+            ok("main [data-kind=item]{color:red}"),
+            ".corlith-themed main [data-kind=\"item\"]{color:red}"
         );
     }
 

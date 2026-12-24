@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::permissions::{ADMIN_ACCESS, ROLE_ADMINISTER, USER_ADMINISTER, USER_VIEW};
+use crate::permissions::{ROLE_ADMINISTER, USER_ADMINISTER, USER_VIEW};
 use crate::support::{Params, admin, done, offset, parse_id, text};
 use crate::view::{Paginated, UserRow};
 
@@ -28,8 +28,9 @@ pub const PAGE_SIZE: i64 = 50;
 /// What a role administrator must keep to stay on the role pages: the gate's own constant, which
 /// the grant tools use too (forty-first review AH3).
 pub const KEEP: [&str; 2] = governance::GRANTS_KEEP;
-/// What a user administrator must keep when editing their own account.
-pub const KEEP_USERS: [&str; 2] = [ADMIN_ACCESS, USER_ADMINISTER];
+/// What a user administrator must keep when editing their own account: the gate's own constant,
+/// which the role tools use too.
+pub const KEEP_USERS: [&str; 2] = governance::accounts::ROLES_KEEP;
 
 /// `{ username, email, status, roles, password? }`.
 #[derive(Debug, Deserialize)]

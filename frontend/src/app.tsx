@@ -68,6 +68,15 @@ export function escapeHtml(text: string): string {
  * (in the browser, and verbatim into server-rendered `<head>`), so the site name is escaped too:
  * a name like `</title><meta …>` must stay text.
  */
+/** Whether `title` already begins or ends with the site's name (a `{title} | {site}` pattern). */
+function namesSite(title: string, name: string): boolean {
+  // What a pattern puts between the two: a spaced bar, dot, dash or hyphen, or a colon.
+  return (
+    (title.startsWith(name) && /^(?:\s[|·–—-]|:)\s/.test(title.slice(name.length))) ||
+    (title.endsWith(name) && /(?:\s[|·–—-]|:)\s$/.test(title.slice(0, -name.length)))
+  );
+}
+
 export function pageTitle(title: string, page: Page): string {
   const site: unknown = page.props.site;
   const name =
@@ -76,6 +85,9 @@ export function pageTitle(title: string, page: Page): string {
       : "";
   if (title === "" || title === name) {
     return name;
+  }
+  if (name !== "" && namesSite(title, name)) {
+    return title;
   }
   return name === "" ? title : `${title} · ${name}`;
 }

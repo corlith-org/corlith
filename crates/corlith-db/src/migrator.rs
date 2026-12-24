@@ -200,6 +200,28 @@ impl Db {
 
 type StepKey = (String, String, i32);
 
+/// Apply `migrations` inside the open transaction `tx`, which must be the only thing at work on
+/// the schema: under the migration lock on PostgreSQL, and on SQLite one that holds the write
+/// lock already. Not on MySQL and MariaDB, which have no transactions for this.
+pub(crate) async fn apply_within(
+    tx: &mut crate::db::BaseTx,
+    migrations: &[Migration],
+) -> Result<Vec<Migration>> {
+    let backend = tx.backend();
+    let plan = schema::plan(migrations, backend)?;
+    for (table, columns, name) in &plan.uniques {
+        register_unique(table, columns, name);
+    }
+    if let crate::db::BaseTx::Postgres(tx, _) = tx {
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(PG_LOCK_KEY)
+            .execute(&mut **tx)
+            .await
+            .storage()?;
+    }
+    run(&mut tx.conn()?, backend, &plan).await
+}
+
 async fn run(conn: &mut Conn<'_>, backend: Backend, plan: &Plan) -> Result<Vec<Migration>> {
     let per_step_commit = backend.dialect() == Dialect::MySql;
     conn.run_rendered(LEDGER_TABLE.render(backend, true))

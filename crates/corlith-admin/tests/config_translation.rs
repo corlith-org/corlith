@@ -44,6 +44,7 @@ async fn site(db: Db) -> App {
             name: "Harbour News".into(),
             front_page_subtype: String::new(),
             visitor_account_links: true,
+            home_page: String::new(),
         })
         .await
         .expect("site");

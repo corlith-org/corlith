@@ -171,6 +171,10 @@ fn item_file(
         key: key.to_owned(),
         title: item.title.clone(),
         published,
+        created: Some(
+            item.created_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        ),
         body_format: None,
         values: BTreeMap::new(),
         kept: BTreeSet::new(),
@@ -642,6 +646,8 @@ struct PlannedItem {
     left: Vec<String>,
     /// The digest of the file's text.
     source: String,
+    /// When an item the import creates was made, if its file says.
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// One menu file, planned: its links in the file's order, depth first, each with its parent.
@@ -1085,6 +1091,7 @@ async fn plan_item(
     let entity_type = kind.entity_type();
     let subtype = site.item_type(entity_type, place_type.as_str()).await?;
     let held = site.key_holder(&subtype, place_key.as_str()).await?;
+    let mut created_at = None;
     let (action, given, changes) = match held {
         crate::keys::Held::Retired => {
             return Err(Error::invalid(
@@ -1093,6 +1100,13 @@ async fn plan_item(
             ));
         }
         crate::keys::Held::Free => {
+            created_at = match &file.created {
+                Some(text) => {
+                    site.may_set_dates()?;
+                    Some(dated(text)?)
+                }
+                None => None,
+            };
             let given = fields_of(site, &subtype, &file, creating, None).await?;
             if file.published && site.staged(&subtype).await? {
                 return Err(Error::invalid("published", crate::stages::needs_a_move()));
@@ -1108,6 +1122,9 @@ async fn plan_item(
                 .await?;
             let mut changes = save.changes;
             changes.push("key".to_owned());
+            if created_at.is_some() {
+                changes.push("created".to_owned());
+            }
             if file.published {
                 changes.push("published".to_owned());
             }
@@ -1117,7 +1134,13 @@ async fn plan_item(
         crate::keys::Held::By(id) => {
             // Compared with, and changed as, the version a change builds on (AL5).
             let (stored, latest) = site.latest_item(id).await?;
-            let given = fields_of(site, &subtype, &file, creating, Some(&latest)).await?;
+            let mut given = fields_of(site, &subtype, &file, creating, Some(&latest)).await?;
+            // An item keeps the date it has; a file that says another is named.
+            if let Some(text) = &file.created
+                && dated(text)?.timestamp() != stored.created_at.timestamp()
+            {
+                given.left.push("created".to_owned());
+            }
             let save = site
                 .changed_item(
                     &subtype,
@@ -1174,7 +1197,18 @@ async fn plan_item(
         action,
         changes,
         left: given.left,
+        created_at,
         source: digest_of(&plain_lines(text)),
+    })
+}
+
+/// A file's `created`, read.
+fn dated(text: &str) -> Result<chrono::DateTime<chrono::Utc>> {
+    content_files::created_date(text, chrono::Utc::now()).ok_or_else(|| {
+        Error::invalid(
+            "created",
+            corlith_core::Text::plain("a date and time (RFC 3339) that is not in the future"),
+        )
     })
 }
 
@@ -1566,14 +1600,17 @@ impl ContentImport {
         match &item.action {
             Action::Unchanged { .. } => {}
             Action::Create => {
-                let made = Box::pin(site.create_item(NewItemRequest {
-                    entity_type: item.entity_type.to_owned(),
-                    subtype: item.type_name.clone(),
-                    title: item.title.clone(),
-                    fields,
-                    published: item.published,
-                    key: Some(item.key.clone()),
-                }))
+                let made = Box::pin(site.create_item_made(
+                    NewItemRequest {
+                        entity_type: item.entity_type.to_owned(),
+                        subtype: item.type_name.clone(),
+                        title: item.title.clone(),
+                        fields,
+                        published: item.published,
+                        key: Some(item.key.clone()),
+                    },
+                    item.created_at,
+                ))
                 .await?;
                 done.written.push((made.id, made.revision_id));
                 done.created += 1;
@@ -2792,6 +2829,7 @@ mod tests {
     #[test]
     fn items_are_ordered_by_what_they_name() {
         let item = |key: &str, needs: &[&str]| PlannedItem {
+            created_at: None,
             path: format!("content/page/{key}.md"),
             entity_type: "content",
             type_name: "page".to_owned(),

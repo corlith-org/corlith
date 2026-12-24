@@ -57,6 +57,7 @@ export const LISTING_FORM_TEXT = {
   pageTitle: messageId("admin-listings-form-page-title"),
   pageDescription: messageId("admin-listings-form-page-description"),
   noindex: messageId("admin-listings-form-noindex"),
+  breadcrumbs: messageId("admin-listings-form-breadcrumbs"),
   feed: messageId("admin-listings-form-feed"),
   feedNone: messageId("admin-listings-form-feed-none"),
   api: messageId("admin-listings-form-api"),
@@ -449,6 +450,14 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
                 checked={page.noindex}
                 onCheckedChange={(noindex) => {
                   set("page", { ...page, noindex });
+                }}
+              />
+              <CheckboxField
+                id="listing-breadcrumbs"
+                label={t(LISTING_FORM_TEXT.breadcrumbs)}
+                checked={page.breadcrumbs ?? false}
+                onCheckedChange={(breadcrumbs) => {
+                  set("page", { ...page, breadcrumbs });
                 }}
               />
               <Field id="listing-feed" label={t(LISTING_FORM_TEXT.feed)} errors={form.error("page.feed")}>

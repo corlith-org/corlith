@@ -67,6 +67,9 @@ export const VERIFY_URL = "/verify";
 export const FORGOT_PASSWORD_URL = "/forgot-password";
 export const RESET_PASSWORD_URL = "/reset-password";
 export const LOGIN_URL = "/login";
+export const SIGN_IN_LINK_URL = "/sign-in-link";
+/** The server's one message for a link that cannot be used (`docs/PAGES.md`, `Auth/Verify`). */
+export const INVALID_TOKEN = "is invalid or has expired";
 export const TWO_STEP_URL = "/login/two-step";
 export const TWO_STEP_CANCEL_URL = "/login/two-step/cancel";
 export const TWO_STEP_SETUP_URL = "/login/two-step/setup";

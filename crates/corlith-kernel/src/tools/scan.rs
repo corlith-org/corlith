@@ -520,6 +520,63 @@ fn the_scan_finds_a_body_that_writes_around_its_handle() {
 /// says here what it reads — and none may write, lock, record, enqueue, warm or touch the disk.
 const READS: &[(&str, &str)] = &[
     (
+        "rehearse_change",
+        "everything the gate's function of the change writes, in the gate's transaction, which its one commit point then rolls back: nothing is kept, and the refusal is the real one's",
+    ),
+    (
+        "accounts",
+        "the stored accounts and their roles, narrowed as the accounts page is",
+    ),
+    (
+        "account_facts",
+        "one stored account's roles, confirmation and two-step sign-in",
+    ),
+    ("account_sessions", "the stored sessions of one account"),
+    (
+        "state_keys",
+        "the keys of one namespace of the key/value store that are open (the operator's only)",
+    ),
+    (
+        "state_entry",
+        "one open entry of the key/value store (the operator's only)",
+    ),
+    (
+        "application_log",
+        "the application log, under its page's permission",
+    ),
+    (
+        "application_record",
+        "one record of the application log, under its page's permission",
+    ),
+    (
+        "audit_page",
+        "the audit log, as far as the invoker may read each record",
+    ),
+    (
+        "audit_record",
+        "one record of the audit log, as far as the invoker may read it",
+    ),
+    ("renditions_made", "the recorded renditions"),
+    (
+        "renditions_missing",
+        "the recorded images and renditions, and the settings; queues nothing",
+    ),
+    ("languages", "the language settings"),
+    (
+        "wording",
+        "the installed catalogues and one language's stored overrides",
+    ),
+    (
+        "described_type",
+        "one stored type, field access and the entry form's offer on a new item",
+    ),
+    (
+        "sample_values",
+        "the same as `described_type`; the values are made up in memory",
+    ),
+    ("in_production", "the environment setting, in memory"),
+    ("may_set_dates", "the invoker's own permissions, in memory"),
+    (
         "require",
         "the gate's authority of the invoker now (accounts, roles, grants), narrowed to its scope",
     ),
@@ -549,6 +606,32 @@ const READS: &[(&str, &str)] = &[
     ("storage", "the file storage settings, in memory"),
     ("mail", "the mail settings, in memory"),
     ("cache_backend", "the cache settings, in memory"),
+    (
+        "cache_usage",
+        "the cache's bins: in memory, and their sizes as the database keeps them",
+    ),
+    ("maintenance", "one stored key/value entry"),
+    (
+        "examined",
+        "the health checks: the migration ledger, key/value entries, the plugin list, an object asked of each storage that is not there, the cache's, the index's and the job queue's counts",
+    ),
+    (
+        "compared_configuration",
+        "the configuration store and the invoker's authority now; compares in memory",
+    ),
+    (
+        "configuration_document",
+        "the configuration store and the invoker's authority now",
+    ),
+    ("last_deploy", "one stored key/value entry"),
+    (
+        "deploy_steps",
+        "one stored key/value entry for each one-time step, and what each asks to know whether it is needed",
+    ),
+    (
+        "knows_deploy_step",
+        "the modules' one-time steps, in memory",
+    ),
     (
         "item_type",
         "one stored content type or term set, if the invoker may see it",

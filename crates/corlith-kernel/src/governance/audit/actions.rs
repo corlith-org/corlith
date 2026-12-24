@@ -90,6 +90,11 @@ audit_actions! {
     USER_PASSWORD_RESET = "user.password_reset", Auditors;
     USER_VERIFICATION_LINK = "user.verification_link", Auditors;
     USER_RESET_LINK = "user.reset_link", Auditors;
+    /// Sessions of an account ended by whoever administers accounts.
+    USER_SESSIONS_END = "user.sessions.end", Auditors;
+    /// The operator issued a link that signs an account in once.
+    USER_SIGN_IN_LINK = "user.sign_in_link", Auditors;
+    USER_SIGN_IN_LINK_USED = "user.sign_in_link.used", Auditors;
     USER_SELF_SERVICE_SUMMARY = "user.self_service_summary", Auditors;
     USER_SIGN_UP = "user.sign_up", Auditors;
     USER_SIGN_UPS_PRUNED = "user.sign_ups_pruned", Auditors;
@@ -121,6 +126,14 @@ audit_actions! {
     /// The record of which stored files are named marked for this code after a rollback
     /// (`corlith db record-file-uses --as-this-version --yes`; thirty-fourth review AA10).
     FILE_USES_MARK = "site.file_uses.mark", Auditors;
+    /// Maintenance mode turned on (with what `Retry-After` says, and the deploy that did) or off.
+    MAINTENANCE_SET = "maintenance.set", Auditors;
+    /// A deploy: recorded `attempted` before the migrations, then `completed` or `failed` with
+    /// the step it stopped at.
+    DEPLOY_RUN = "deploy.run", Auditors;
+    /// A one-time step recorded as done — it ran, or someone says it needs no running — or as to
+    /// be done again.
+    DEPLOY_STEP = "deploy.step", Auditors;
     CONFIG_IMPORT = "config.import", Auditors;
     /// A translation of a configuration document whose records every auditor reads
     /// ([`translation_update`]).
@@ -213,7 +226,15 @@ audit_actions! {
     JOB_RETRY = "job.retry", Auditors;
     JOB_CANCEL = "job.cancel", Auditors;
     JOB_PURGE = "job.purge", Auditors;
+    /// Due jobs run at once from the command line.
+    JOB_RUN_DUE = "job.run_due", Auditors;
     CACHE_CLEAR = "cache.clear", Auditors;
+    CACHE_INVALIDATE = "cache.invalidate", Auditors;
+    CACHE_WARM = "cache.warm", Auditors;
+    /// An entry of the key/value store written or removed by the operator: which one, never its
+    /// value. Whoever kept it there may say who or what in its name.
+    STATE_SET = "state.set", Readers::Administrators;
+    STATE_DELETE = "state.delete", Readers::Administrators;
     MAIL_SUPPRESS = "mail.suppress", Auditors;
     MAIL_UNSUPPRESS = "mail.unsuppress", Auditors;
     MAIL_TEST = "mail.test", Auditors;
@@ -221,6 +242,9 @@ audit_actions! {
     MAIL_SENDER_CONFIRM = "mail.sender.confirm", Auditors;
     MAIL_SENDER_REMOVE = "mail.sender.remove", Auditors;
     MEDIA_UPLOAD = "media.upload", FILE_READERS;
+    /// Made renditions removed, or missing ones made: which renditions and how many files.
+    MEDIA_RENDITIONS_FLUSH = "media.renditions.flush", Auditors;
+    MEDIA_RENDITIONS_BUILD = "media.renditions.build", Auditors;
     /// What a failed operation's error said (truncated), beside the operation's own record,
     /// which names the error's kind only: for an investigation with full authority
     /// (thirtieth review W6).
@@ -229,6 +253,11 @@ audit_actions! {
     /// What plugins keep about one person, read or deleted (never whose).
     PERSONAL_EXPORT = "personal.export", Readers::Administrators;
     PERSONAL_ERASE = "personal.erase", Readers::Administrators;
+    /// The whole site copied into a backup, copied without personal data, or put back from one:
+    /// what the operator took out of the site or brought into it.
+    BACKUP_CREATE = "backup.create", Readers::Administrators;
+    BACKUP_SANITISE = "backup.sanitise", Readers::Administrators;
+    BACKUP_RESTORE = "backup.restore", Readers::Administrators;
     /// An administrator's erasure of a file whatever names it (thirty-second review Y1).
     MEDIA_PURGE = "media.purge", FILE_READERS;
     // Addresses, redirects and menus.
@@ -374,6 +403,15 @@ mod tests {
         ("user.password_reset", "only that the password changed"),
         ("user.verification_link", "the pending account's status"),
         ("user.reset_link", "the account's status"),
+        ("user.sessions.end", "whether one session or every one"),
+        (
+            "user.sign_in_link",
+            "whether it was issued for recovery and until when, never the link",
+        ),
+        (
+            "user.sign_in_link.used",
+            "whether it was issued for recovery",
+        ),
         (
             "user.self_service_summary",
             "counts, the window's start and account ids",
@@ -401,6 +439,15 @@ mod tests {
         ),
         ("user.two_step.enrolment_code", "where the code came from"),
         ("user.two_step.failed", "a count of failures"),
+        ("job.run_due", "how many jobs ran and how they ended"),
+        (
+            "media.renditions.flush",
+            "a rendition's name and how many were removed",
+        ),
+        (
+            "media.renditions.build",
+            "a rendition's name and how many were queued",
+        ),
         ("role.create", "a role's name and label"),
         ("role.update", "a role, before and after"),
         ("role.delete", "a role and its grants"),
@@ -414,6 +461,16 @@ mod tests {
         ("role.two_step", "whether the role requires two steps"),
         ("site.key_reset", "which key and how many sessions"),
         ("site.file_uses.mark", "two version numbers"),
+        (
+            "maintenance.set",
+            "on or off, a number of seconds and a deploy's random id",
+        ),
+        (
+            "deploy.run",
+            "a random id, counts, the name of the step it stopped at and a failure's kind, never \
+             its text",
+        ),
+        ("deploy.step", "a one-time step's name and how it was done"),
         (
             "config.import",
             "configuration document names, never their content",
@@ -558,6 +615,11 @@ mod tests {
         ("job.cancel", "the same"),
         ("job.purge", "which jobs, and how many"),
         ("cache.clear", "its scope, and a failure's kind"),
+        (
+            "cache.invalidate",
+            "cache tags: kinds of things with their ids or configuration names",
+        ),
+        ("cache.warm", "how many pages, and a failure's kind"),
         (
             "mail.suppress",
             "an email address (owner decision); a failure's kind",

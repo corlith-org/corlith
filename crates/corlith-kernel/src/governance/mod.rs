@@ -108,10 +108,12 @@ use uuid::Uuid;
 
 use crate::context::AppContext;
 
+pub mod accounts;
 pub mod api_tokens;
 pub mod audit;
 pub mod browse;
 pub(crate) mod loans;
+pub mod operations;
 pub mod plugins;
 #[cfg(test)]
 mod step_up_coverage;
@@ -119,7 +121,7 @@ pub mod two_step;
 
 pub use audit::{
     AUDIT_TABLE, AuditAction, AuditEntry, AuditPage, AuditQuery, ChainReport, Readers, actions,
-    audit_log, audit_log_for, verify_audit_chain,
+    audit_entry_for, audit_log, audit_log_for, verify_audit_chain,
 };
 pub use plugins::{
     Maintenance, PublisherKey, REVOKE_KEY_ADMIN_ONLY, maintain, publisher_keys, recover_version,
@@ -351,6 +353,9 @@ const USER_BATCH: i64 = 500;
 pub const WRITERS: &[&str] = &[
     "governance::create_user",
     "governance::update_user",
+    "governance::accounts::change_user_roles (GovernanceLock: update_user_locked)",
+    "governance::accounts::end_sessions",
+    "governance::accounts::issue_sign_in_link, governance::accounts::redeem_sign_in_link (one-time sign-in links: credentials)",
     "governance::set_user_status",
     "governance::set_password",
     "governance::delete_user",
@@ -396,7 +401,9 @@ pub const WRITERS: &[&str] = &[
     "governance::api_tokens::create, governance::api_tokens::revoke (API tokens: credentials)",
     "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, issue_enrolment_code, offer_enrolment_code, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
     "governance::reset_site_key (the operator: a site key that cannot be read)",
+    "governance::operations::{maintenance_on, maintenance_off, begin_deploy, end_deploy, step_done, step_undone} (maintenance mode and deploys: audit records)",
     "governance::update_role_with (two-step requirement of a role)",
+    "corlith_backup::restore (the operator, on the schema owner's connection while no server runs: every table at once)",
     "editorial::save_settings (configuration: audit records)",
     "language::save_settings (configuration: audit records)",
     "editorial::schedule::set, editorial::schedule::run_due (scheduled publishing: audit records)",
@@ -897,6 +904,19 @@ where
         outcome,
     )
     .await
+}
+
+/// Record `action` on the whole site ([`crate::backup::record`]), as `actor`.
+pub(crate) async fn record_backup(
+    ctx: &AppContext,
+    actor: &Actor,
+    action: AuditAction,
+    detail: Value,
+) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    lock.record(actor, action, Target::of("backup", "site"), detail)
+        .await?;
+    lock.release().await
 }
 
 /// Record one later stage of a file's audited operation, phase `phase` (the completion of an
@@ -2585,6 +2605,11 @@ impl GovernanceLock {
         if let Err(error) = prepared {
             return Err(rolled_back(scope.rollback().await, error));
         }
+        // The one place a change commits: a rehearsed one ([`accounts::rehearse`]) never does.
+        if accounts::rehearsing() {
+            scope.rollback().await?;
+            return Err(accounts::rehearsed());
+        }
         scope.commit().await?;
         if !authority {
             drop(_local);
@@ -2684,7 +2709,9 @@ impl GovernanceLock {
 /// ([`Governance::lock_for_records`]). It offers no authority service and no database handle:
 /// in the lock's transaction it reads (a select), removes carried-out follow-ups of address
 /// writes, and writes audit records — nothing else, so nothing made through it can be an
-/// authority change that would need the caches forgotten (twenty-fifth review R4).
+/// authority change that would need the caches forgotten (twenty-fifth review R4). The gate's own
+/// [`operations`] write one thing more with their records: the state of maintenance mode and of
+/// deploys, on which no permission and no cached page depends.
 #[derive(Debug)]
 pub(crate) struct RecordLock(GovernanceLock);
 
@@ -3460,8 +3487,36 @@ pub async fn update_user(
         None => None,
     };
     let lock = ctx.governance.lock().await?;
-    let g = &lock;
-    let target = g.users.get(id).await?;
+    let target = lock.users.get(id).await?;
+    let password_changed = change
+        .password
+        .as_deref()
+        .is_some_and(|password| !password.is_empty());
+    let user = update_user_locked(&lock, actor, &target, change, prepared, keep).await?;
+    lock.release().await?;
+    if password_changed {
+        // After the change is committed: a failure to queue the notice never undoes it.
+        ctx.mail.password_changed(&user, None).await;
+    }
+    if user.status == UserStatus::Blocked {
+        discard_working_copies(ctx, user.id).await;
+    }
+    if user.status != target.status {
+        crate::cards::account_status_changed(ctx, user.id).await;
+    }
+    Ok(user)
+}
+
+/// [`update_user`] within its lock, for account `target` as read under it: checked, written and
+/// recorded, not yet committed.
+async fn update_user_locked(
+    g: &GovernanceLock,
+    actor: &Actor,
+    target: &User,
+    change: UserChange,
+    prepared: Option<corlith_auth::PreparedPassword>,
+    keep: &[&str],
+) -> Result<User> {
     let before = Plan::current(g).await?;
     let mut plan = before.clone();
     let authority = authority(g, &before, actor).await?;
@@ -3571,23 +3626,12 @@ pub async fn update_user(
         actions::USER_UPDATE,
         Target::user(&user),
         json!({
-            "before": account_summary(&target, &current_roles),
+            "before": account_summary(target, &current_roles),
             "after": account_summary(&user, &change.roles),
             "password_changed": password.is_some(),
         }),
     )
     .await?;
-    lock.release().await?;
-    if password.is_some() {
-        // After the change is committed: a failure to queue the notice never undoes it.
-        ctx.mail.password_changed(&user, None).await;
-    }
-    if user.status == UserStatus::Blocked {
-        discard_working_copies(ctx, user.id).await;
-    }
-    if user.status != target.status {
-        crate::cards::account_status_changed(ctx, user.id).await;
-    }
     Ok(user)
 }
 
@@ -4489,6 +4533,9 @@ pub enum ImportScope {
     /// Import only the documents named — each must be among those given — and leave every other
     /// stored document as it is: nothing is deleted.
     Only(BTreeSet<String>),
+    /// Change the stored documents as said, and leave every other one as it is: no documents
+    /// are given with it.
+    Edit(crate::config_transfer::Edit),
 }
 
 impl ImportScope {
@@ -4503,6 +4550,13 @@ impl ImportScope {
         match self {
             Self::Everything => crate::config_transfer::staged(authority, documents, stored),
             Self::Only(_) => crate::config_transfer::overlaid(documents, stored),
+            Self::Edit(edit) => {
+                let mut after = crate::config_transfer::overlaid(documents, stored);
+                if edit.deletes() {
+                    after.remove(&edit.name);
+                }
+                after
+            }
         }
     }
 }
@@ -4525,11 +4579,20 @@ async fn check_import(
         crate::config_transfer::only(documents, names)?;
     }
     refuse_nothing(authority)?;
+    if let ImportScope::Edit(edit) = scope {
+        // Who may change the document is decided before anything is said about it.
+        check_namespaces(authority, &edit.names())?;
+    }
     check_namespaces(authority, documents)?;
     let installed = ctx.plugins.manager().list().await?;
     crate::plugin_secrets::mark(&ctx.config, installed.iter().map(|plugin| &plugin.manifest));
     check_plugin_settings(ctx, db, documents, &installed).await?;
     let stored = ctx.config.on(db.clone()).list("").await?;
+    // The document as it is stored now, with the one change made to it: under the lock nobody's
+    // change of another part of it is undone.
+    if let ImportScope::Edit(edit) = scope {
+        *documents = edit.of(ctx, &stored)?;
+    }
     // Text formats: widening one needs full authority, as in the admin.
     crate::text::check_import(authority, &documents.0, &stored)?;
     // **Every check below judges what the store will hold** (forty-first review AH2): the
@@ -4554,7 +4617,12 @@ async fn check_import(
     // those given (changed as the check says) and, for an import of only some documents, the
     // stored ones whose original it changes, refused as a full import would refuse them.
     crate::language::configuration::check_import(ctx, authority, &mut documents.0, &after)?;
-    if let ImportScope::Only(names) = scope {
+    let changed = match scope {
+        ImportScope::Everything => None,
+        ImportScope::Only(names) => Some(names.clone()),
+        ImportScope::Edit(edit) => Some(BTreeSet::from([edit.name.clone()])),
+    };
+    if let Some(names) = changed {
         let mut dependent: BTreeMap<String, Value> = stored
             .iter()
             .filter(|(name, _)| {
@@ -4768,7 +4836,8 @@ pub async fn import_config_in(
                 "deleted": summary.deleted,
                 "only": match scope {
                     ImportScope::Everything => None,
-                    ImportScope::Only(names) => Some(names),
+                    ImportScope::Only(names) => Some(names.clone()),
+                    ImportScope::Edit(edit) => Some(BTreeSet::from([edit.name.clone()])),
                 },
             }),
         )

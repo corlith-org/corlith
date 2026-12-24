@@ -120,6 +120,22 @@ pub(crate) async fn sign_in(
         .map_err(|error| Error::internal(format!("session: {error}")))
 }
 
+/// The sessions `user` is signed in on now: stored, not run out, and of its current credential
+/// epoch (one signed in before a password change is over, whatever its row says).
+pub(crate) async fn sessions_of(
+    ctx: &AppContext,
+    user: uuid::Uuid,
+) -> Result<Vec<session::StoredSession>> {
+    let epoch = ctx.users.credential_epoch(user).await?;
+    let mut sessions = session::stored_sessions(&ctx.db, user, CREDENTIAL_EPOCH_KEY).await?;
+    sessions.retain(|found| {
+        let signed_in = found.marked.as_ref().and_then(serde_json::Value::as_i64);
+        signed_in.unwrap_or(0) == epoch
+    });
+    sessions.sort_by_key(|found| std::cmp::Reverse(found.expires_at));
+    Ok(sessions)
+}
+
 /// The epoch stored at sign-in; sessions from before epochs were stored count as 0.
 async fn credential_epoch(session: &Session) -> Result<i64> {
     Ok(session

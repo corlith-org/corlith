@@ -142,6 +142,35 @@ impl BinSpec {
     }
 }
 
+/// What one bin holds in one tier of the cache.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BinUsage {
+    pub tier: Tier,
+    /// The bin's storage name (a confined bin's carries its prefix).
+    pub bin: String,
+    pub entries: u64,
+    pub bytes: u64,
+}
+
+/// Where cached entries are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    /// This process's memory.
+    Memory,
+    /// The database, shared by every instance.
+    Database,
+}
+
+impl Tier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Database => "database",
+        }
+    }
+}
+
 /// A cache storage backend. Callers use [`Cache`](crate::Cache) and
 /// [`CacheBin`](crate::CacheBin); this is the contract between them and storage.
 ///
@@ -181,6 +210,13 @@ pub trait CacheBackend: Send + Sync + Debug {
     /// after-commit invalidation, which cannot fail for it.
     async fn invalidate_in(&self, _tx: &mut corlith_db::Tx, _tags: &[Tag]) -> Result<bool> {
         Ok(false)
+    }
+
+    /// What each bin holds now, by tier and bin. Entries that were invalidated or have expired
+    /// count until they are pruned or evicted. The default says nothing: a backend that keeps
+    /// no entries.
+    async fn usage(&self) -> Result<Vec<BinUsage>> {
+        Ok(Vec::new())
     }
 }
 

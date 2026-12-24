@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use corlith_core::Result;
 
-use crate::backend::{BinSpec, CacheBackend, Entry, Stamp, TagVersions};
+use crate::backend::{BinSpec, BinUsage, CacheBackend, Entry, Stamp, TagVersions, Tier};
 use crate::clock::Clock;
 use crate::tag::Tag;
 
@@ -221,6 +221,22 @@ impl MemoryStore {
         }
     }
 
+    /// What each bin holds now.
+    pub fn usage_by_bin(&self) -> Vec<BinUsage> {
+        self.lru
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .bins
+            .iter()
+            .map(|(bin, state)| BinUsage {
+                tier: Tier::Memory,
+                bin: bin.clone(),
+                entries: state.entries,
+                bytes: state.bytes,
+            })
+            .collect()
+    }
+
     pub fn limits(&self) -> MemoryLimits {
         self.limits
     }
@@ -344,6 +360,10 @@ impl MemoryBackend {
 impl CacheBackend for MemoryBackend {
     async fn snapshot(&self) -> Result<Stamp> {
         Ok(self.versions().seq)
+    }
+
+    async fn usage(&self) -> Result<Vec<BinUsage>> {
+        Ok(self.store.usage_by_bin())
     }
 
     async fn get(&self, bin: &BinSpec, key: &str) -> Result<Option<Entry>> {

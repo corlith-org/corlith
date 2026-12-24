@@ -350,7 +350,7 @@ async fn render_error(
         &config.error_component,
         props,
         report.status,
-        PageOptions::default(),
+        error_options(head, &report),
     )
     .await
     {
@@ -359,6 +359,20 @@ async fn render_error(
             tracing::error!(%error, "could not render the error page");
             report.json_response()
         }
+    }
+}
+
+/// How an error page is drawn. Outside the admin it is a public page like any other: rendered
+/// on the server (never for a signed-in account, see `render`), and holding no form, so it
+/// starts no session. A failed CSRF check keeps the session its retry needs.
+fn error_options(head: &Parts, report: &ErrorReport) -> PageOptions {
+    let path = head.uri.path();
+    let admin = path == "/admin" || path.starts_with("/admin/");
+    let public = !admin && report.code != HttpError::CSRF_CODE;
+    PageOptions {
+        server_render: public,
+        without_forms: public,
+        ..PageOptions::default()
     }
 }
 

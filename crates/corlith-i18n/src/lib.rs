@@ -15,6 +15,7 @@
 mod bundle;
 pub mod catalogue;
 pub mod compile;
+pub mod exchange;
 pub mod locale;
 mod message;
 

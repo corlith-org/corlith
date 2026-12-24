@@ -7,20 +7,25 @@
 //! a number, a JSON object for a map), a secret read from standard input or the environment, never from an argument,
 //! and a directory for a field the definition says is exchanged as files. Every tool command
 //! also takes the conventions: `--format text|table|json|yaml`, `--fields a,b`, `--yes`,
-//! `--no-input` and `--dry-run`; it exits with the stable statuses of
+//! `--no-input` and `--dry-run`, and one that lists rows `--filter field=text`; it exits with the stable statuses of
 //! [`corlith_tools::exit`]. The command runs the tool as the operator through the one executor,
 //! which makes every check: this front gathers input and prints output, nothing else. Only the
 //! holder of the process's [`OperatorKey`] — the `corlith` binary, which claims it first thing —
 //! can run a tool as the operator (thirty-seventh review AD9).
 
-use std::path::PathBuf;
+use std::io::{IsTerminal as _, Read as _};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use corlith_core::{Error, Result};
 use corlith_kernel::AppContext;
 use corlith_kernel::config_transfer::{self, Documents};
-use corlith_kernel::tools::{self, Described, Effect, Files, Flags, Invoker, OperatorKey};
-use corlith_tools::render::{self, Format};
+use corlith_kernel::deploy::Begin;
+use corlith_kernel::doctor::{Check, Outcome, migrations_waiting};
+use corlith_kernel::maintenance::DEFAULT_RETRY_AFTER;
+use corlith_kernel::tools::{self, Described, Effect, Files, Flags, Invoker, OperatorKey, Ran};
+use corlith_tools::render::{self, Filter, Format};
 use serde_json::{Map, Value};
 
 use crate::{Environment, Io};
@@ -32,12 +37,21 @@ const FIELDS: &str = "fields";
 const YES: &str = "yes";
 const NO_INPUT: &str = "no-input";
 const DRY_RUN: &str = "dry-run";
+const FILTER: &str = "filter";
+/// The positional argument of the file a tool's text is read from or written to.
+const FILE: &str = "file";
+/// Standard input or output in place of a file.
+const STANDARD: &str = "-";
+/// The largest file read for a tool.
+const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
+/// The conventions' options, which no input field of a tool may be spelled as.
+pub const CONVENTIONS: [&str; 6] = [FORMAT, FIELDS, FILTER, YES, NO_INPUT, DRY_RUN];
 /// `user create` sets up a site when it makes the first administrator, its time zone included.
 pub(crate) const USER_CREATE: &str = "user.create";
 const TIME_ZONE: &str = "time-zone";
 
-/// The tools whose command is `group` followed by one word (`group` empty: a top-level
-/// command of one word).
+/// The tools whose command is the words of `group` followed by one word (`group` empty: a
+/// top-level command of one word).
 fn tools_of(group: &str) -> Vec<Described> {
     let Ok(registry) = tools::registry() else {
         return Vec::new();
@@ -48,11 +62,9 @@ fn tools_of(group: &str) -> Vec<Described> {
         .filter(|described| {
             let words = described.definition.cli.command;
             described.definition.on(tools::Front::Cli)
-                && match words {
-                    [word] => group.is_empty() && !word.is_empty(),
-                    [first, _] => *first == group,
-                    _ => false,
-                }
+                && words
+                    .split_last()
+                    .is_some_and(|(word, before)| !word.is_empty() && before.join(" ") == group)
         })
         .collect()
 }
@@ -120,12 +132,18 @@ pub fn command(described: &Described) -> Command {
     }
     let mut command = Command::new(word(described)).about(about);
     let files = shape.files.field();
-    if files.is_some() {
+    if let Files::TextIn(_) | Files::TextOut(_) = shape.files {
+        // After the fields given by position.
+    } else if files.is_some() {
         command = command.arg(
             Arg::new(DIR)
                 .value_name("DIR")
                 .value_parser(clap::value_parser!(PathBuf))
-                .required(true)
+                // A directory to read may be left out where the tool's own input may be.
+                .required(match shape.files {
+                    Files::DirectoryIn(field) | Files::TreeIn(field) => required(described, field),
+                    _ => true,
+                })
                 .help(match shape.files {
                     Files::DirectoryIn(_) => "The directory of `<name>.yml` files to read.",
                     Files::TreeIn(_) => "The directory of content files to read (a link, or anything outside it, is refused).",
@@ -146,6 +164,19 @@ pub fn command(described: &Described) -> Command {
                         .unwrap_or_default()
                         .to_owned(),
                 ),
+        );
+    }
+    if let Files::TextIn(_) | Files::TextOut(_) = shape.files {
+        command = command.arg(
+            Arg::new(FILE)
+                .value_name("FILE")
+                .value_parser(clap::value_parser!(PathBuf))
+                .required(true)
+                .help(if shape.files.is_input() {
+                    "The file to read (`-`: standard input)."
+                } else {
+                    "The file to write (`-`: standard output, and nothing else is printed)."
+                }),
         );
     }
     for (field, schema) in fields(described) {
@@ -194,6 +225,15 @@ pub fn command(described: &Described) -> Command {
                 .long(TIME_ZONE)
                 .value_name("ZONE")
                 .help("Also set the site's time zone, such as `Europe/Berlin`. Without it, and while the site has none, a terminal is asked for it when an administrator is created."),
+        );
+    }
+    if shape.rows.is_some() {
+        command = command.arg(
+            Arg::new(FILTER)
+                .long(FILTER)
+                .value_name("FIELD=TEXT")
+                .action(ArgAction::Append)
+                .help("Print only the rows whose field is this text (`field~text`: has it in it), of those the command lists; repeat it for more conditions."),
         );
     }
     command
@@ -268,10 +308,25 @@ impl ToolCommand {
     }
 }
 
-/// Add the commands of the tools of `group` to `command`.
+/// Add the commands of the tools of `group` to `command`: a top-level command that is a tool
+/// takes the tools of its own group beside its arguments (`deploy`, `deploy status`).
 fn augment(group: &str, mut command: Command) -> Command {
     for described in tools_of(group) {
-        command = command.subcommand(self::command(&described));
+        let mut added = self::command(&described);
+        let own = if group.is_empty() {
+            tools_of(word(&described))
+        } else {
+            Vec::new()
+        };
+        if !own.is_empty() {
+            added = added
+                .args_conflicts_with_subcommands(true)
+                .subcommand_negates_reqs(true);
+            for described in own {
+                added = added.subcommand(self::command(&described));
+            }
+        }
+        command = command.subcommand(added);
     }
     command
 }
@@ -286,6 +341,9 @@ fn parse(group: &str, matches: &ArgMatches) -> std::result::Result<ToolCommand, 
     let (name, sub) = matches
         .subcommand()
         .ok_or_else(|| clap::Error::new(clap::error::ErrorKind::MissingSubcommand))?;
+    if group.is_empty() && sub.subcommand().is_some() {
+        return parse(name, sub);
+    }
     tools_of(group)
         .into_iter()
         .find(|described| word(described) == name)
@@ -335,7 +393,7 @@ macro_rules! tool_group {
 }
 
 tool_group!(
-    /// Top-level tool commands (`status`, `routes`).
+    /// Top-level tool commands (`status`, `routes`, `doctor`, `deploy` with its own).
     TopTools,
     ""
 );
@@ -358,6 +416,11 @@ tool_group!(
     /// `cache …` tool commands.
     CacheTools,
     "cache"
+);
+tool_group!(
+    /// `maintenance …` tool commands.
+    MaintenanceTools,
+    "maintenance"
 );
 tool_group!(
     /// `content …` tool commands.
@@ -384,12 +447,33 @@ tool_group!(
     JobsTools,
     "jobs"
 );
+tool_group!(
+    /// `state …` tool commands.
+    StateTools,
+    "state"
+);
+tool_group!(
+    /// `log …` tool commands.
+    LogTools,
+    "log"
+);
+tool_group!(
+    /// `media renditions …` tool commands.
+    RenditionTools,
+    "media renditions"
+);
+tool_group!(
+    /// `translations …` tool commands.
+    TranslationTools,
+    "translations"
+);
 
 /// The conventions every tool command takes.
 #[derive(Debug, Clone)]
 struct Conventions {
     format: Format,
     fields: Vec<String>,
+    filters: Vec<String>,
     yes: bool,
     no_input: bool,
     dry_run: bool,
@@ -406,6 +490,12 @@ impl Conventions {
             fields: matches
                 .get_many::<String>(FIELDS)
                 .map(|fields| fields.cloned().collect())
+                .unwrap_or_default(),
+            filters: matches
+                .try_get_many::<String>(FILTER)
+                .ok()
+                .flatten()
+                .map(|filters| filters.cloned().collect())
                 .unwrap_or_default(),
             yes: matches.get_flag(YES),
             no_input: matches.get_flag(NO_INPUT),
@@ -441,6 +531,14 @@ fn input(
         input.insert(
             field.to_owned(),
             serde_json::to_value(files).map_err(Error::internal)?,
+        );
+    }
+    if let Files::TextIn(field) = shape.files
+        && let Some(file) = matches.get_one::<PathBuf>(FILE)
+    {
+        input.insert(
+            field.to_owned(),
+            Value::String(read_text(file, conventions, io)?),
         );
     }
     for (field, schema) in fields(described) {
@@ -505,6 +603,13 @@ fn input(
                 Some(text) => Some(json_object(&field, text)?),
                 None => None,
             }
+        } else if any_value(&schema) {
+            match matches.try_get_one::<String>(&field).ok().flatten() {
+                Some(text) => Some(serde_yaml_ng::from_str(text).map_err(|error| {
+                    Error::invalid(field.as_str(), format!("it is not valid YAML: {error}"))
+                })?),
+                None => None,
+            }
         } else {
             matches
                 .try_get_one::<String>(&field)
@@ -517,6 +622,48 @@ fn input(
         }
     }
     Ok(Value::Object(input))
+}
+
+/// Whether `schema` takes any JSON value: on the command line it is written as YAML.
+fn any_value(schema: &Value) -> bool {
+    match schema {
+        Value::Bool(any) => *any,
+        Value::Object(members) => members
+            .keys()
+            .all(|key| matches!(key.as_str(), "description" | "title" | "default")),
+        _ => false,
+    }
+}
+
+/// The text of `file`, or of standard input for `-`.
+fn read_text(file: &Path, conventions: &Conventions, io: &mut Io<'_>) -> Result<String> {
+    let refused = |why: String| Error::invalid(FILE, corlith_core::Text::plain(why));
+    let failed = |error: std::io::Error| refused(format!("{}: {error}", file.display()));
+    let mut bytes = Vec::new();
+    if file == Path::new(STANDARD) {
+        if conventions.no_input {
+            return Err(refused(
+                "`-` reads standard input, which --no-input forbids".to_owned(),
+            ));
+        }
+        (&mut *io.input)
+            .take(MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+    } else {
+        std::fs::File::open(file)
+            .map_err(failed)?
+            .take(MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+    }
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_TEXT_BYTES {
+        return Err(refused(format!(
+            "{}: more than {MAX_TEXT_BYTES} bytes",
+            file.display()
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| refused(format!("{}: not UTF-8 text", file.display())))
 }
 
 /// `text`, an option's value, as the JSON object field `field` holds; anything else is refused on
@@ -563,15 +710,92 @@ pub async fn run(
 ) -> Result<()> {
     // Read before touching the database, so a missing secret or directory fails fast.
     let prepared = prepare(command, env, io)?;
+    let invoker = Invoker::operator(operator);
+    // On the heap without its type: the future that waits for it stays small and shallow.
+    let run: Pin<Box<dyn Future<Output = Result<()>> + '_>> = match command.name {
+        tools::DEPLOY_RUN => Box::pin(deploy(command, prepared, env, io, &invoker)),
+        tools::DOCTOR => Box::pin(doctor(command, prepared, env, io, &invoker)),
+        _ => Box::pin(started(command, prepared, env, io, &invoker)),
+    };
+    run.await
+}
+
+/// Any other tool: on the site as it starts.
+async fn started(
+    command: &ToolCommand,
+    prepared: Prepared,
+    env: &Environment,
+    io: &mut Io<'_>,
+    invoker: &Invoker,
+) -> Result<()> {
     let setup = env.setup().await?;
-    execute(
-        setup.context(),
-        command,
-        prepared,
-        io,
-        &Invoker::operator(operator),
-    )
-    .await
+    execute(setup.context(), command, prepared, io, invoker).await
+}
+
+/// `deploy`: maintenance is on before the application is built, which applies the migrations
+/// (`corlith_kernel::deploy`).
+async fn deploy(
+    command: &ToolCommand,
+    prepared: Prepared,
+    env: &Environment,
+    io: &mut Io<'_>,
+    invoker: &Invoker,
+) -> Result<()> {
+    // What the executor would refuse is refused before anything changes.
+    corlith_tools::check_flags(&prepared.described, prepared.flags)?;
+    let retry_after = match prepared.input.get("retry_after").and_then(Value::as_u64) {
+        Some(seconds) => u32::try_from(seconds).unwrap_or(u32::MAX),
+        None => DEFAULT_RETRY_AFTER,
+    };
+    let take_over = prepared.input["take_over"] == true;
+    let setup = env
+        .builder()
+        .deploying(invoker.actor().clone(), Begin::new(retry_after, take_over))
+        .setup()
+        .await?;
+    let ctx = setup.context();
+    match execute(ctx, command, prepared, io, invoker).await {
+        Ok(()) => Ok(()),
+        Err(error) => Err(corlith_kernel::deploy::stop_if_begun(ctx, error).await),
+    }
+}
+
+/// `doctor`: starting the site applies its pending migrations, so they are looked for first and
+/// reported instead; a site that does not start is a finding too.
+async fn doctor(
+    command: &ToolCommand,
+    prepared: Prepared,
+    env: &Environment,
+    io: &mut Io<'_>,
+    invoker: &Invoker,
+) -> Result<()> {
+    corlith_tools::check_flags(&prepared.described, prepared.flags)?;
+    let stopped = match env.builder().pending_migrations().await {
+        Err(error) => Check::new(
+            "database",
+            Outcome::Problem,
+            format!("does not answer: {error}"),
+        ),
+        Ok(pending) if !pending.is_empty() => {
+            let mut check = migrations_waiting(&pending);
+            check
+                .detail
+                .push_str(" (the other checks need them, and were not made)");
+            check
+        }
+        Ok(_) => match env.setup().await {
+            Ok(setup) => {
+                return execute(setup.context(), command, prepared, io, invoker).await;
+            }
+            Err(error) => Check::new(
+                "start",
+                Outcome::Problem,
+                format!("the site does not start: {error}"),
+            ),
+        },
+    };
+    let ran = tools::doctor_stopped(stopped)?;
+    finish(command, &prepared, ran, io)
 }
 
 /// Run a tool command as `invoker` on the site of `ctx` (tests that compare the fronts on one
@@ -592,6 +816,7 @@ pub async fn run_in(
 struct Prepared {
     described: Described,
     conventions: Conventions,
+    filters: Vec<Filter>,
     input: Value,
     flags: Flags,
 }
@@ -602,6 +827,11 @@ fn prepare(command: &ToolCommand, env: &Environment, io: &mut Io<'_>) -> Result<
         .get(command.name)
         .ok_or_else(|| Error::not_found(format!("tool `{}`", command.name)))?;
     let conventions = Conventions::of(&command.matches);
+    let filters = conventions
+        .filters
+        .iter()
+        .map(|given| Filter::parse(given))
+        .collect::<Result<Vec<_>>>()?;
     let input = input(&described, &command.matches, &conventions, env, io)?;
     let flags = Flags {
         confirmed: confirmed(&described, &conventions, io)?,
@@ -610,6 +840,7 @@ fn prepare(command: &ToolCommand, env: &Environment, io: &mut Io<'_>) -> Result<
     Ok(Prepared {
         described,
         conventions,
+        filters,
         input,
         flags,
     })
@@ -623,13 +854,26 @@ async fn execute(
     io: &mut Io<'_>,
     invoker: &Invoker,
 ) -> Result<()> {
+    let ran = tools::run(
+        ctx,
+        invoker,
+        command.name,
+        prepared.input.clone(),
+        prepared.flags,
+    )
+    .await?;
+    finish(command, &prepared, ran, io)
+}
+
+/// Write the files and print the output of a tool that ran; then fail if what it was asked is
+/// not in order ([`corlith_tools::CliShape::passes`]).
+fn finish(command: &ToolCommand, prepared: &Prepared, ran: Ran, io: &mut Io<'_>) -> Result<()> {
     let Prepared {
         described,
         conventions,
-        input,
-        flags,
+        filters,
+        ..
     } = prepared;
-    let ran = tools::run(ctx, invoker, command.name, input, flags).await?;
     let shape = &described.definition.cli;
     let (output, text) = match shape.files {
         Files::DirectoryOut(field) | Files::TreeOut(field) => {
@@ -662,19 +906,59 @@ async fn execute(
                 .collect();
             (output, text)
         }
+        Files::TextOut(field) => {
+            let file = command
+                .matches
+                .get_one::<PathBuf>(FILE)
+                .ok_or_else(|| Error::internal("no file"))?;
+            let mut output = ran.output;
+            let text = output[field].take();
+            let text = text.as_str().unwrap_or_default();
+            if file == Path::new(STANDARD) {
+                let text = text.trim_end();
+                // As it is into a file or a program; what could steer a terminal is escaped on
+                // one.
+                return if std::io::stdout().is_terminal() {
+                    io.line(render::printable_text(text))
+                } else {
+                    io.line(text)
+                };
+            }
+            std::fs::write(file, text)
+                .map_err(|error| Error::storage(format!("{}: {error}", file.display())))?;
+            output[field] = Value::from(file.display().to_string());
+            let lines = ran
+                .text
+                .iter()
+                .map(|line| format!("{line} to {}", file.display()))
+                .collect();
+            (output, lines)
+        }
         _ => (ran.output, ran.text),
     };
-    let printed = render::render(
-        &output,
-        &text,
-        conventions.format,
-        shape.rows,
-        &conventions.fields,
-    )?;
+    // The tool's own lines are of every row: of some, a table.
+    let (output, format) = match (shape.rows, filters.is_empty(), conventions.format) {
+        (Some(rows), false, format) => (
+            render::matching(&output, rows, filters)?,
+            if format == Format::Text {
+                Format::Table
+            } else {
+                format
+            },
+        ),
+        (_, _, format) => (output, format),
+    };
+    let printed = render::render(&output, &text, format, shape.rows, &conventions.fields)?;
     if !printed.is_empty() {
         io.line(printed)?;
     }
-    Ok(())
+    match shape.passes {
+        Some(field) if output[field] != true => Err(Error::internal(format!(
+            "`{}` found something that is not in order",
+            described.definition.cli.command.join(" ")
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The exit status of a tool command that failed with `error` ([`corlith_tools::exit`]).

@@ -12,6 +12,7 @@
 //! * [`map_error`] / [`DbResultExt::storage`] convert driver failures into framework
 //!   errors, the one place that mapping is written.
 //! * [`schema`] is the dialect-neutral DDL; [`Db::migrate`] applies [`schema::Migration`]s.
+//! * [`transfer`] reads whole tables as of one moment and fills others with them, on any backend.
 //! * `#[corlith_db::test]` ([`test`]) runs a test against a fresh database on the backend
 //!   `TEST_DATABASE_URL` selects; [`testing`] is its support code.
 //!
@@ -38,6 +39,7 @@ mod scope;
 mod sql;
 pub mod testing;
 mod timestamp;
+pub mod transfer;
 
 pub use corlith_db_macros::test;
 pub use sea_query;

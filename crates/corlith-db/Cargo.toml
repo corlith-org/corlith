@@ -19,6 +19,7 @@ statement-count = []
 chrono.workspace = true
 corlith-core.workspace = true
 corlith-db-macros.workspace = true
+futures.workspace = true
 sea-query.workspace = true
 sea-query-sqlx.workspace = true
 serde_json.workspace = true

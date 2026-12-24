@@ -182,6 +182,12 @@ pub enum Files {
     /// The output field (a map of relative path → text) is written below the directory named by
     /// the positional argument `DIR`; the command prints the rest.
     TreeOut(&'static str),
+    /// The input field (a text) is read from the file named by the positional argument `FILE`
+    /// (`-`: standard input).
+    TextIn(&'static str),
+    /// The output field (a text) is written to the file named by the positional argument `FILE`
+    /// (`-`: standard output, and nothing else is printed); the command prints the rest.
+    TextOut(&'static str),
 }
 
 impl Files {
@@ -192,13 +198,18 @@ impl Files {
             Self::DirectoryIn(field)
             | Self::DirectoryOut(field)
             | Self::TreeIn(field)
-            | Self::TreeOut(field) => Some(field),
+            | Self::TreeOut(field)
+            | Self::TextIn(field)
+            | Self::TextOut(field) => Some(field),
         }
     }
 
     /// Whether the field is read from files (an input), rather than written to them.
     pub fn is_input(self) -> bool {
-        matches!(self, Self::DirectoryIn(_) | Self::TreeIn(_))
+        matches!(
+            self,
+            Self::DirectoryIn(_) | Self::TreeIn(_) | Self::TextIn(_)
+        )
     }
 }
 
@@ -217,6 +228,10 @@ pub struct CliShape {
     pub files: Files,
     /// The output field holding the rows a table shows (`None`: the output's own members).
     pub rows: Option<&'static str>,
+    /// A boolean output field that says whether what was asked about is in order: when it is
+    /// `false` the command prints its output as always and then exits with [`exit::FAILURE`],
+    /// so a script can ask (`corlith doctor`).
+    pub passes: Option<&'static str>,
 }
 
 impl CliShape {
@@ -229,6 +244,7 @@ impl CliShape {
             secret: None,
             files: Files::None,
             rows: None,
+            passes: None,
         }
     }
 }
@@ -390,9 +406,20 @@ pub trait Tool<C: Site<I>, I: Invoker>: Send + Sync + 'static {
 
 /// A tool that can report what it would do: its dry run is its [`Tool::plan`], reported here
 /// and never committed. Only a tool registered with [`Registry::with_preview`] offers one.
+#[async_trait]
 pub trait Preview<C: Site<I>, I: Invoker>: Tool<C, I> {
     /// What the call would do, from its plan.
     fn preview(&self, plan: &Self::Plan) -> Self::Output;
+
+    /// Make the checks a plan cannot make by reading, for a dry run alone, before it is
+    /// [previewed](Self::preview): a tool whose commit is decided under a lock (a change of
+    /// authority) has the site carry the change out and roll it back, so that the dry run is
+    /// refused exactly when the call would be. It is given what the plan was, as the planning
+    /// invoker, so it can keep nothing. Default: the plan made every check.
+    async fn rehearse(&self, site: &C::Reads<'_>, plan: &Self::Plan) -> Result<()> {
+        let _ = (site, plan);
+        Ok(())
+    }
 }
 
 /// Asked of the registry: whether to confirm and whether to only report.
@@ -464,10 +491,41 @@ fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
 /// The output of tool `T` previewed from its plan.
 type PreviewFn<C, I, T> = fn(&T, &<T as Tool<C, I>>::Plan) -> <T as Tool<C, I>>::Output;
 
-/// A registered tool and, if it offers a dry run, its preview.
+/// The rehearsal of tool `T`'s plan ([`Preview::rehearse`]).
+type RehearseFn<C, I, T> =
+    for<'a> fn(&'a T, &'a C, &'a I, &'a <T as Tool<C, I>>::Plan) -> Half<'a, Result<()>>;
+
+/// [`Preview::rehearse`] of `tool`, given the read view as `planner`.
+fn rehearse<'a, C: Site<I>, I: Invoker, T: Preview<C, I>>(
+    tool: &'a T,
+    site: &'a C,
+    planner: &'a I,
+    plan: &'a T::Plan,
+) -> Half<'a, Result<()>> {
+    Box::pin(async move {
+        tool.rehearse(&site.reads(planner, Admitted(())), plan)
+            .await
+    })
+}
+
+/// How a tool that offers a dry run makes one.
+struct DryRun<C: Site<I>, I: Invoker, T: Tool<C, I>> {
+    rehearse: RehearseFn<C, I, T>,
+    preview: PreviewFn<C, I, T>,
+}
+
+impl<C: Site<I>, I: Invoker, T: Tool<C, I>> Clone for DryRun<C, I, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Site<I>, I: Invoker, T: Tool<C, I>> Copy for DryRun<C, I, T> {}
+
+/// A registered tool and, if it offers one, its dry run.
 struct Holder<C: Site<I>, I: Invoker, T: Tool<C, I>> {
     tool: T,
-    preview: Option<PreviewFn<C, I, T>>,
+    preview: Option<DryRun<C, I, T>>,
     types: PhantomData<fn(&C, &I)>,
 }
 
@@ -516,7 +574,11 @@ where
             )
             .await?;
         let output = match preview {
-            Some(preview) => preview(&self.tool, &plan),
+            Some(dry_run) => {
+                site.acting(planner, (dry_run.rehearse)(tool, site, planner, &plan))
+                    .await?;
+                (dry_run.preview)(tool, &plan)
+            }
             None => {
                 site.acting(
                     committer,
@@ -623,6 +685,34 @@ fn problems(described: &Described) -> Vec<String> {
     problems
 }
 
+fn check_dry_run(described: &Described, flags: Flags) -> Result<()> {
+    if flags.dry_run && !described.dry_run {
+        return Err(Error::invalid(
+            DRY_RUN_FIELD,
+            msg!("tools-no-dry-run", tool = described.definition.name),
+        ));
+    }
+    Ok(())
+}
+
+fn check_confirmed(definition: &Definition, flags: Flags) -> Result<()> {
+    if definition.effect == Effect::Destructive && !flags.dry_run && !flags.confirmed {
+        return Err(Error::invalid(
+            CONFIRM_FIELD,
+            msg!("tools-confirm", tool = definition.name),
+        ));
+    }
+    Ok(())
+}
+
+/// What [`Registry::run`] checks of `flags` alone, for a front that has something to do before
+/// the call (the command line, which builds the application): a dry run the tool does not offer,
+/// and a destructive tool that was not confirmed, are refused as the call would refuse them.
+pub fn check_flags(described: &Described, flags: Flags) -> Result<()> {
+    check_dry_run(described, flags)?;
+    check_confirmed(described.definition, flags)
+}
+
 /// **The one decision** whether `invoker` may make this call of `described` with `flags`
 /// (checks 1–6 of the crate documentation): what [`Registry::run`] enforces and what
 /// [`Registry::callable`] reports, so the two cannot disagree. A dry run is held to the same
@@ -643,23 +733,13 @@ fn admit<I: Invoker>(described: &Described, invoker: &I, flags: Flags) -> Result
             "the tool `{name}` needs the permission `{missing}`"
         )));
     }
-    if flags.dry_run && !described.dry_run {
-        return Err(Error::invalid(
-            DRY_RUN_FIELD,
-            msg!("tools-no-dry-run", tool = name),
-        ));
-    }
+    check_dry_run(described, flags)?;
     if needs_approval(definition) && !invoker.person_present() {
         return Err(Error::access_denied(format!(
             "the tool `{name}`: {TOKEN_NEEDS_APPROVAL}"
         )));
     }
-    if definition.effect == Effect::Destructive && !flags.dry_run && !flags.confirmed {
-        return Err(Error::invalid(
-            CONFIRM_FIELD,
-            msg!("tools-confirm", tool = name),
-        ));
-    }
+    check_confirmed(definition, flags)?;
     if definition.authority {
         invoker.may_change_authority()?;
     }
@@ -697,7 +777,10 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
     pub fn with_preview<T: Preview<C, I>>(self, tool: T) -> Result<Self> {
         self.add(Holder {
             tool,
-            preview: Some(<T as Preview<C, I>>::preview),
+            preview: Some(DryRun {
+                rehearse: rehearse::<C, I, T>,
+                preview: <T as Preview<C, I>>::preview,
+            }),
             types: PhantomData,
         })
     }
@@ -989,9 +1072,19 @@ mod tests {
         }
     }
 
+    #[async_trait]
     impl Preview<Log, Who> for Fake {
         fn preview(&self, _: &String) -> Done {
             Done { done: false }
+        }
+
+        /// Refuses what only the commit could find out.
+        async fn rehearse(&self, site: &Seen<'_>, plan: &String) -> Result<()> {
+            if plan == "late" {
+                site.note("rehearse", plan);
+                return Err(Error::conflict("found out late"));
+            }
+            Ok(())
         }
     }
 
@@ -1206,6 +1299,29 @@ mod tests {
                 ("thing.prune", false),
                 ("thing.wipe", true)
             ]
+        );
+    }
+
+    /// A dry run makes the checks of the tool's rehearsal, as the planning invoker, and is refused
+    /// by them; the call itself rehearses nothing.
+    #[tokio::test]
+    async fn a_dry_run_rehearses_and_the_call_does_not() {
+        let who = api(&["thing.administer"], true);
+        let late = || serde_json::json!({ "name": "late" });
+        let (ran, log) = call(&who, "thing.wipe", late(), DRY).await;
+        assert!(matches!(ran, Err(Error::Conflict(_))), "{ran:?}");
+        assert_eq!(
+            log,
+            [
+                "plan late as Some(\"thing.wipe\"), reading",
+                "rehearse late as Some(\"thing.wipe\"), reading"
+            ]
+        );
+        let (ran, log) = call(&who, "thing.wipe", late(), CONFIRM).await;
+        assert_eq!(ran.expect("ran").output["done"], true);
+        assert!(
+            !log.iter().any(|line| line.starts_with("rehearse")),
+            "{log:?}"
         );
     }
 

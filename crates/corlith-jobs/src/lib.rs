@@ -38,6 +38,7 @@
 mod admin;
 mod backoff;
 mod clock;
+mod due;
 pub mod hooks;
 mod job;
 mod metrics;
@@ -52,6 +53,7 @@ mod worker;
 pub use crate::admin::{CancelOutcome, JobCount, JobFilter, JobInfo, Purge, Retention};
 pub use crate::backoff::Backoff;
 pub use crate::clock::{Clock, SystemClock};
+pub use crate::due::DueReport;
 pub use crate::job::{
     DEFAULT_QUEUE, EFFECT_NAME_MAX, EffectClaim, Enqueued, Grants, Handler, Job, JobContext,
     JobError, JobState, NewJob, Producer, ProducerMint, Quota,

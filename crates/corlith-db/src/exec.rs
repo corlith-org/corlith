@@ -238,6 +238,18 @@ impl<'a> Target<'a, '_> {
         per_backend!(self, exec => sqlx::query_as_with(sql, values).fetch_optional(exec).await)
     }
 
+    async fn stream(
+        self,
+        statement: &impl Statement,
+        types: Vec<crate::schema::Type>,
+        to: tokio::sync::mpsc::Sender<Vec<crate::transfer::Row>>,
+    ) -> Result<()> {
+        tally();
+        let (sql, values) = build(statement, self.dialect())?;
+        per_backend!(self, exec => crate::transfer::pump(
+            sqlx::query_with(sql, values).fetch(exec), types, to).await)
+    }
+
     async fn run_sql(self, sql: SqlStr) -> Result<()> {
         tally();
         per_backend!(self, exec => sqlx::raw_sql(sql).execute(exec).await.map(drop))
@@ -396,6 +408,16 @@ impl Tx {
         let outcome = on_tx!(self, target => target.fetch_optional(statement).await);
         self.note(&outcome);
         outcome
+    }
+
+    /// The rows of `statement` into `to` ([`Tx::stream_rows`](crate::Tx::stream_rows)).
+    pub(crate) async fn pumped(
+        &mut self,
+        statement: &impl Statement,
+        types: Vec<crate::schema::Type>,
+        to: tokio::sync::mpsc::Sender<Vec<crate::transfer::Row>>,
+    ) -> Result<()> {
+        on_tx!(self, target => target.stream(statement, types, to).await)
     }
 
     /// The first row; [`Error::NotFound`] when there is none.

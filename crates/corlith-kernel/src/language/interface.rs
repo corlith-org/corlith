@@ -697,7 +697,7 @@ pub async fn change_override(
 }
 
 /// Read `code`'s overrides under the gate's lock, apply `change`, check and store the result.
-async fn update_overrides(
+pub(super) async fn update_overrides(
     ctx: &AppContext,
     actor: &Actor,
     code: &str,

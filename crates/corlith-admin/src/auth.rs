@@ -95,7 +95,16 @@ pub async fn login(
         AfterPassword::Code => return Ok(inertia.redirect(crate::two_step::CODE)),
         AfterPassword::Setup => return Ok(inertia.redirect(crate::two_step::SETUP)),
     }
-    let principal = ctx.access.principal_for(Some(user.id)).await?;
+    signed_in(&ctx, inertia, user.id).await
+}
+
+/// Where someone who has just signed in goes: the page they asked for, else their own start page.
+pub(crate) async fn signed_in(
+    ctx: &AppContext,
+    inertia: Inertia,
+    user: uuid::Uuid,
+) -> Result<Response, HttpError> {
+    let principal = ctx.access.principal_for(Some(user)).await?;
     let home = if principal.can(ADMIN_ACCESS) {
         "/admin"
     } else {

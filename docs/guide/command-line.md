@@ -21,18 +21,18 @@ Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md)
   and installs new modules, exactly as `serve` does. The exceptions are `healthcheck` (it only
   asks a running server), `plugin keygen`, `plugin pack`, `plugin verify`,
   `plugin ledger-key generate` and `ai draft`/`ai qualify`/`ai build`, which do not need the
-  database for their work.
+  database for their work, `doctor`, which reports pending migrations and applies none, and the
+  `backup` commands, which leave migrations alone.
 - Changes made from the command line run as the **command-line operator**, which has full
   authority. They are audited like any other change. See [agents.md](agents.md#actors-and-authority).
 - Passwords are never taken from arguments. Use `--password-stdin` to read the first line of
   standard input, or set `CORLITH_PASSWORD`.
 - A command that fails prints `Error: <message>` to standard error and exits with a non-zero
   status.
-- Some commands are **tools** (`user create|block|unblock`,
-  `role create|list|permissions|grant|revoke`,
-  `config export|import`, `cache clear`, `search status`, `jobs list`, `status`, `routes`):
-  the same operation is on the web API and the agent interface. They take `--format
-  text|table|json|yaml`, `--fields`, `--yes`, `--no-input` and `--dry-run`, and exit with stable
+- Many commands are **tools**: the same operation is on the web API and the agent interface
+  (unless its reference says why not). They take `--format text|table|json|yaml`, `--fields`,
+  `--filter FIELD=TEXT` (for a list; `FIELD~TEXT` for text within it), `--yes`, `--no-input` and
+  `--dry-run`, and exit with stable
   statuses (3 not found, 4 denied, 5 invalid, 6 conflict, 7 not confirmed). Their reference,
   generated from their definitions, is [tool-commands.md](tool-commands.md).
 
@@ -58,12 +58,61 @@ The `RUST_LOG` environment variable sets the log level. `serve` and `jobs work` 
 | `corlith healthcheck` | Exit successfully only if the server on `http.bind` answers `GET /healthz` with 200. A wildcard bind address is tried on this machine. Gives up after 5 seconds. |
 | `corlith migrate` | Apply pending database migrations and install new modules, then say what changed, or that nothing was to do. |
 | `corlith status` | The site's version, database and its migrations (applied, pending), storage, mail, jobs by state, search and cache backend. |
+| `corlith doctor [--strict]` | Check the site: pending migrations and one-time steps, plugins that do not run, warnings, storage, mail, cache, search and jobs. Exits with 1 when it finds a problem, with `--strict` also for a warning. |
 | `corlith routes` | Every route with what it needs: the modules' pages (their handlers decide), the web API's operations and the tools (their permissions). |
 
 ```sh
 corlith serve
 corlith healthcheck
 corlith migrate
+```
+
+### `corlith maintenance`
+
+| Command | Purpose |
+|---|---|
+| `maintenance on [--retry-after <SECONDS>]` | Everyone but signed-in administrators (accounts with the permission *Turn maintenance mode on and off, and use the site during it*) gets a page that says to come back later, with status 503 and `Retry-After` (300 seconds unless given; at most a day). API tokens are refused too. Signing in, `/healthz` and static files go on working, and so do background jobs. Given again, it changes `Retry-After`. Audited. |
+| `maintenance off` | Turn it off, whoever turned it on. Audited. |
+| `maintenance status` | Whether it is on, since when, and whether a deploy turned it on. |
+
+Every server follows within a second. A cache in front of the site may show a page it stored before
+for as long as the page allowed.
+
+### `corlith deploy`
+
+| Command | Purpose |
+|---|---|
+| `deploy [DIR] [--keep-maintenance] [--retry-after <SECONDS>] [--take-over] [--yes]` | Bring the site up to date with this version of the program. |
+| `deploy status` | The last deploy, and each one-time step: waiting, done, marked as done or not needed. |
+| `deploy mark <STEP> [--undo]` | Record a one-time step as done without running it; with `--undo`, the next deploy does it again. Audited. |
+
+`deploy` does six things, always in this order:
+
+1. maintenance on;
+2. database migrations, and new modules installed;
+3. the configuration in `DIR` imported, if you give it (as `config import` does: documents that are
+   not in `DIR` are deleted);
+4. the one-time steps of this version that the site has not done;
+5. every cache cleared, then the front page and the newest items warmed;
+6. maintenance off (with `--keep-maintenance` it stays on).
+
+**When a step fails, the deploy stops there and maintenance stays on.** Nothing after the step is
+done, and visitors keep seeing the maintenance page. Put right what the message says and run
+`corlith deploy` again: what is done is not done twice. Or go back: `corlith restore` with the
+backup you made before (`corlith backup create`; a deploy makes none). A page that could not
+be warmed, and a one-time step that says something is left to do, are printed as warnings and do
+not stop it.
+
+- Maintenance that you turned on yourself before the deploy stays on after it.
+- A second deploy is refused while one is running. If one was killed, check that it is gone and give
+  `--take-over`.
+- It asks for confirmation unless `--yes` is given. It has no dry run: use
+  `config import <DIR> --dry-run` and `doctor` before it.
+
+```sh
+corlith doctor
+corlith deploy ./config --yes
+corlith deploy status
 ```
 
 ## People and roles
@@ -76,6 +125,13 @@ corlith migrate
 | `user password <USERNAME> [--password-stdin]` | Set a user's password. |
 | `user block <USERNAME>` | Block an account. It can no longer log in. |
 | `user unblock <USERNAME>` | Unblock an account. |
+| `user list [--search <TEXT>] [--status <STATUS>] [--limit <N>] [--offset <N>]` | List accounts by username, with their roles. `--filter roles=editor` keeps those with a role, of the accounts listed. |
+| `user show <USERNAME>` | One account: status, roles, confirmed address, two-step sign-in. |
+| `user delete <USERNAME> [--yes]` | Delete an account; what it wrote stays. Never the last active administrator's. |
+| `user assign-role <USERNAME> <ROLE>`, `user remove-role <USERNAME> <ROLE>` | Give an account a role, or take one from it; its other roles stay. |
+| `user sessions <USERNAME>` | The sessions an account is signed in on. |
+| `user end-sessions <USERNAME> [--session <KEY>]` | Sign an account out of one session (`KEY` as `user sessions` prints it), or of every one, which also ends its API tokens and any sign-in link. |
+| `user sign-in-link <USERNAME> [--recovery]` | Print a link that signs the account in once, within ten minutes, without its password. A newer link replaces it. For an account with two-step sign-in it is refused unless you say `--recovery`, for someone who lost their second step. Audited when it is made and when it is used. Send it only to the account's owner: whoever opens it is signed in as them. |
 | `user two-step-reset <USERNAME>` | Remove an account's authenticator and recovery codes (lock-out recovery). The account then signs in with its password alone, or sets up a new authenticator if a role requires one. Audited; ends the account's sessions and API tokens. |
 | `user two-step-enrolment-code <USERNAME>` | Issue the account the enrolment code it enters at its next sign-in before it sets up the authenticator a role requires (for a site that sends no mail, or an account without a confirmed address). Printed once; works once, for 24 hours. Audited. |
 
@@ -99,6 +155,7 @@ command then says that the site has no time zone, and the dashboard asks the adm
 |---|---|
 | `role create <NAME> <LABEL> [--grant <PERMISSION>]...` | Create a role that is not an administrator role, with the given permissions. `NAME` is a key such as `editor`. `--grant` is repeatable. |
 | `role list` | List roles and their permissions. |
+| `role delete <ROLE> [--yes]` | Delete a role with its grants; who had it loses what it gave. Never a built-in role. |
 | `role permissions <ROLE>` | What one role is granted. |
 | `role grant <ROLE> --permission <PERMISSION>... [--confirm-restricted]` | Grant permissions to a role, through the Permissions page's rules (who may grant what, restricted permissions, never `anonymous`, role administration kept, and no one removing their own access to the page). `--confirm-restricted` grants a restricted permission to `authenticated`, which gives it to everyone who signs in. An administrator role holds every permission and keeps no grants: granting to it is refused. |
 | `role revoke <ROLE> --permission <PERMISSION>...` | Revoke permissions from a role, through the same rules (an administrator role is refused). |
@@ -127,8 +184,21 @@ The built-in roles are `anonymous`, `authenticated` and `administrator`.
 | `config export <DIR>` | Write every configuration document to `<DIR>/<name>.yml`. Site-local documents are never exported. |
 | `config import <DIR> [--only <NAME>]... [--dry-run] [--yes]` | Make the stored configuration match the documents in `<DIR>`. Within the namespaces it covers, it creates, updates and deletes. With `--only`, it imports just the documents named (each must be in `<DIR>`) and leaves every other stored document as it is: nothing is deleted, and the stored documents that depend on the ones named (presentations, entry forms, search settings, translations) are checked as a full import would check them. Through the web API, `"only": []` is refused: name at least one document, or leave `only` out for a full import. `--dry-run` only shows what would change. It cannot be undone: it asks for confirmation unless `--yes` is given (with `--no-input`, it is refused instead). |
 
+| `config status <DIR>` | Which documents differ between the files in `<DIR>` and the site: only in the files, only on the site, or changed. |
+| `config diff <DIR>` | The same, with each value that differs. |
+| `config get <NAME> [--key <KEY>]` | Print one document, or one value of it. `KEY` names members and list positions joined by dots: `resolution.url_prefix`, `languages.0.name`. |
+| `config set <NAME> <VALUE> [--key <KEY>] [--dry-run] [--yes]` | Store one value, or without `--key` the whole document. `VALUE` is YAML: `true` is a boolean, `'"true"'` is text. |
+| `config delete <NAME> [--key <KEY>] [--dry-run] [--yes]` | Delete one document, or one value of it. |
+
+`set` and `delete` go through every check of an import: a value that does not fit is refused, and so
+is deleting something that other documents or content still need. A secret is never printed,
+compared or set by these commands: `status` and `diff` only say that a document is a secret.
+
 ```sh
 corlith config export ./config
+corlith config diff ./config
+corlith config get system.site --key name
+corlith config set system.site "My site" --key name --yes
 corlith config import ./config --dry-run
 corlith config import ./config --yes
 corlith config import ./config --only system.site --only subtype.content.post --yes
@@ -157,6 +227,7 @@ file over 1 MiB or more than 10,000 files is refused. See the
 |---|---|
 | `jobs work` | Run workers and the scheduler for the queues in `jobs.queues` until Ctrl-C or SIGTERM. Use it in a process apart from the web server, which then needs `jobs.workers = false`. |
 | `jobs list [--state <STATE>] [--queue <QUEUE>] [--type <TYPE>] [--limit <N>]` | List jobs, newest first. Never shows payloads. `STATE` is `pending`, `running`, `succeeded`, `dead` or `cancelled`. `--limit` defaults to 50 and is at most 500. |
+| `jobs run-due [--limit <N>]` | Fire the schedules that are due and run the jobs that are due, one after another, then stop: for a site without running workers (call it from the system's scheduler), or to see at once what would run next. |
 | `jobs retry <ID>` | Run a dead or cancelled job again from its first attempt. |
 | `jobs cancel <ID>` | Cancel a pending job at once, or ask the worker of a running one to stop it. |
 | `jobs prune [--state <STATE> --older-than-hours <N> [--queue <QUEUE>]]` | Delete finished jobs. With no options, deletes those past their retention (`[jobs.retention]`). With `--state` (`succeeded`, `dead` or `cancelled`), deletes jobs in that state that finished at least `--older-than-hours` ago (default 0). `--older-than-hours` and `--queue` need `--state`. |
@@ -174,6 +245,40 @@ Each change is audited as the operator.
 | Command | Purpose |
 |---|---|
 | `cache clear` | Clear every cache, on every server. The site is slower until it warms up again. Audited. |
+| `cache invalidate --tag <TAG>...` | Forget only what is cached under the tags given (up to 100), on every server. Tags are such as `entity:content:<id>` or `config:system.site`. Audited. |
+| `cache bins` | What each bin of the cache holds: entries and bytes, in memory and in the database. The memory rows are those of the process that answers: this command, not your server. |
+| `cache warm` | Render the first pages of the front page's list and the items on them into the cache, in every language. With `cache.backend = "memory"` it warms nothing for your server, whose memory is its own. Audited. |
+
+### `corlith media renditions`
+
+| Command | Purpose |
+|---|---|
+| `media renditions flush [--rendition <NAME>]` | Remove the made renditions (smaller versions) of images. Each is made again when a page shows it. |
+| `media renditions build [--rendition <NAME>]` | Queue the making of the renditions that images do not have yet, as background jobs. |
+
+### `corlith log`
+
+| Command | Purpose |
+|---|---|
+| `log list [--log application\|audit] [--severity <SEVERITY>] [--source <SOURCE>] [--action <ACTION>] [--search <TEXT>] [--limit <N>] [--offset <N>]` | The records of the application log, or of the audit log, newest first. `--severity` is for the application log, `--action` for the audit log (`user.update`, or `user.` for the family). |
+| `log show <ID> [--log application\|audit]` | One record whole. |
+| `log follow [--log …] [--lines <N>] [--every <SECONDS>] [--json]` | The last records and then each new one as it comes, until Ctrl-C. Takes the conditions of `log list`. |
+
+### `corlith state`
+
+What the site keeps for itself between requests, for a repair by hand. Keys, plugins' own data and
+the record that decides which files may be removed are refused, to read as to write.
+
+| Command | Purpose |
+|---|---|
+| `state list <NAMESPACE>` | The keys of `language`, `link_check`, `paths`, `search` or `kernel` that hold something. |
+| `state get <NAMESPACE> <KEY>` | What a key holds, as JSON. |
+| `state set <NAMESPACE> <KEY> <VALUE>`, `state delete <NAMESPACE> <KEY> [--yes]` | Write a value (JSON: a text goes in its quotation marks), or remove it. Audited. |
+
+```sh
+corlith log follow --severity error
+corlith state get search rebuild
+```
 
 ### `corlith search`
 
@@ -212,6 +317,38 @@ One thing is kept: an address in the list of those that get no mail (`mail suppr
 there, or the site would write again to somebody who complained. The export shows it; remove it with
 `mail unsuppress`. What a browser is remembered for is a cookie in that browser and nowhere on the
 site. Backups are not changed.
+
+### `corlith backup`
+
+What a backup holds, and what a restore does: [self-hosting](self-hosting.md#backups).
+
+| Command | Purpose |
+|---|---|
+| `backup create <FILE> [--key-file <FILE>]` | Write the database, uploaded files and installed plugins to one new file, while the site runs. Encrypted with `backup.key` or the key in `--key-file`; without either it is not encrypted, and says so. Applies no migrations. |
+| `backup verify <FILE>` | Read a whole backup and check that nothing in it is damaged or missing. Fails otherwise. Needs no database. |
+| `backup show <FILE> [--json]` | Say what a backup holds, from its manifest only. `--json` prints the whole manifest. Needs no database. |
+| `backup sanitise <FILE> --out <FILE> [--out-key-file <FILE>]` | Make a copy for development, with personal data removed or replaced. The copy is encrypted only with `--out-key-file`. |
+
+`verify`, `show`, `sanitise` and `restore` read an encrypted backup with `backup.key` or the key in
+`--key-file <FILE>`. With a key set they refuse a backup that is not encrypted, unless
+`--unencrypted` is given. No command replaces a file that exists.
+
+`create` is audited as the operator, and so is `sanitise` on a machine that has the site. When
+migrations are pending, or there is no site, they say that nothing was recorded.
+
+### `corlith restore`
+
+| Option | Meaning |
+|---|---|
+| `<FILE>` | The backup. |
+| `--replace` | Also into a site that is not empty. Everything it has is replaced, for good. |
+| `--keep-api-tokens` | Keep the API tokens. Without it all are revoked. |
+| `--keep-jobs` | Let jobs that waited run, mail among them. Without it they are cancelled. |
+| `--files-to <STORAGE>` | Put every file into `local` or `s3`, whichever it was in. |
+| `--key-file <FILE>`, `--unencrypted` | As above. |
+
+Stop the server first. Everything is checked before anything is written, and a failure says what
+state the site is in. Audited as the operator.
 
 ### `corlith api token`
 
@@ -346,9 +483,35 @@ corlith ai qualify --no-compile
 corlith ai build drafts/save_logger --out save_logger.wasm
 ```
 
+## The interface's wording
+
+| Command | Purpose |
+|---|---|
+| `translations status [--language <CODE>]` | How much of the interface each language of the site has wording for, and how much the site words itself. |
+| `translations export <LANGUAGE> <FILE> [--which all\|missing\|overrides]` | Write one language's wording to a file, each message under its English text (`-`: to standard output). |
+| `translations import <LANGUAGE> <FILE> [--replace] [--dry-run]` | Read such a file back: what it words otherwise than the installed catalogues becomes the site's own wording. `--replace` also drops the site's wording of messages the file does not have. |
+
+See the [translators guide](translators.md#changing-the-wording-on-one-site).
+
+## Sample content
+
+`content describe [--type <TYPE>]` prints the content types and term sets with their fields, the
+JSON schema of each value and an example. `content sample <TYPE> [--count <N>] [--published]` creates made-up
+items to try a site out with. On a site whose `app.environment` is `production` it is refused
+unless you add `--allow-production`.
+
+## Shell completion
+
+`corlith completion bash|zsh|fish|powershell|elvish` prints a script that completes commands and
+options. It needs no site.
+
+```sh
+corlith completion bash > ~/.local/share/bash-completion/completions/corlith
+```
+
 ## Exit status
 
 Every command exits with 0 on success and a non-zero status on failure, so you can use them in
 scripts. Tool commands exit with stable statuses that say why (see
-[tool-commands.md](tool-commands.md#exit-statuses)); the others exit with 1. `corlith healthcheck` is built for container health checks. `corlith ai qualify` exits
+[tool-commands.md](tool-commands.md#exit-statuses)); the others exit with 1. `corlith healthcheck` is built for container health checks, and `corlith doctor` for a check before and after a change. `corlith ai qualify` exits
 non-zero when the model does not qualify.

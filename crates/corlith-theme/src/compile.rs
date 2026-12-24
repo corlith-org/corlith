@@ -332,6 +332,7 @@ impl CompiledTheme {
         let css = token_stylesheet(
             &self.spec,
             &settings.effective_tokens(&self.spec),
+            settings.effective_dark(&self.spec).as_ref(),
             &font_urls,
         );
         ThemeFile::new("text/css; charset=utf-8", css.into_bytes())
@@ -340,7 +341,10 @@ impl CompiledTheme {
     /// The token stylesheet of the credential pages for `settings` (see
     /// [`crate::settings::account_token_stylesheet`]).
     pub fn account_tokens(&self, settings: &ThemeSettings) -> ThemeFile {
-        let css = crate::settings::account_token_stylesheet(&settings.effective_tokens(&self.spec));
+        let css = crate::settings::account_token_stylesheet(
+            &settings.effective_tokens(&self.spec),
+            settings.effective_dark(&self.spec).as_ref(),
+        );
         ThemeFile::new("text/css; charset=utf-8", css.into_bytes())
     }
 

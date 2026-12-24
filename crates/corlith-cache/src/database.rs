@@ -27,7 +27,7 @@ use corlith_db::sqlx::types::Json;
 use corlith_db::{Db, Dialect, Timestamp, Tx, frag, insert_ignore, upsert};
 use sha2::{Digest, Sha256};
 
-use crate::backend::{BinSpec, CacheBackend, Entry, Stamp};
+use crate::backend::{BinSpec, BinUsage, CacheBackend, Entry, Stamp, Tier};
 use crate::clock::{Clock, delta};
 use crate::tag::Tag;
 
@@ -483,6 +483,28 @@ fn decode(row: EntryRow, now: DateTime<Utc>) -> Result<Option<(Entry, Vec<String
 impl CacheBackend for DatabaseBackend {
     async fn snapshot(&self) -> Result<Stamp> {
         Ok(self.state().await?.0)
+    }
+
+    /// As every write keeps it, bin by bin.
+    async fn usage(&self) -> Result<Vec<BinUsage>> {
+        let rows: Vec<(String, i64, i64)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["bin", "entries", "bytes"])
+                    .from("cache_bins")
+                    .to_owned(),
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(bin, entries, bytes)| BinUsage {
+                tier: Tier::Database,
+                bin,
+                entries: unsigned(entries),
+                bytes: unsigned(bytes),
+            })
+            .collect())
     }
 
     async fn get(&self, bin: &BinSpec, key: &str) -> Result<Option<Entry>> {

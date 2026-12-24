@@ -33,7 +33,7 @@ export function pageKind(component: string): PageKind | null {
   if (component === "Site/Home") {
     return "home";
   }
-  if (component === "Site/Entity" || component === "Site/Preview" || component === "Site/Plugin") {
+  if (component === "Site/Entity" || component === "Site/Preview" || component === "Site/Card" || component === "Site/Plugin") {
     return "item";
   }
   if (component === "Site/Term") {

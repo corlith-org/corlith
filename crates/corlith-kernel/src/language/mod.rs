@@ -18,6 +18,7 @@
 
 pub mod code;
 pub mod configuration;
+pub mod exchange;
 pub mod interface;
 pub mod resolve;
 pub mod translation;

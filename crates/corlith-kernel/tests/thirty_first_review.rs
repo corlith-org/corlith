@@ -220,6 +220,11 @@ fn listing_work_never_leaves_its_task() {
             "flushing redirect use counts",
         ),
         (
+            "corlith-kernel/src/tools/site.rs",
+            1,
+            "running the jobs that are due for the command line, as a worker does: as themselves",
+        ),
+        (
             "corlith-kernel/src/themes/mod.rs",
             1,
             "checking a theme package's files",

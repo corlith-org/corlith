@@ -79,6 +79,78 @@ pub fn limit(output: &Value, rows: Option<&str>, fields: &[String]) -> Result<Va
     }
 }
 
+/// One `--filter`: rows whose `field` is `text`, or with `~` has it in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filter {
+    field: String,
+    text: String,
+    within: bool,
+}
+
+/// The error key of a `--filter` that does not parse or names no field.
+pub const FILTER_FIELD: &str = "filter";
+
+impl Filter {
+    /// `field=text` (exactly) or `field~text` (somewhere in it, whatever the case).
+    pub fn parse(given: &str) -> Result<Self> {
+        let at = given.find(['=', '~']).filter(|at| *at > 0);
+        let Some((field, rest)) = at.map(|at| given.split_at(at)) else {
+            return Err(Error::invalid(
+                FILTER_FIELD,
+                corlith_core::Text::plain(format!("`{given}` is not `field=text` or `field~text`")),
+            ));
+        };
+        Ok(Self {
+            field: field.trim().to_owned(),
+            text: rest.get(1..).unwrap_or_default().to_owned(),
+            within: rest.starts_with('~'),
+        })
+    }
+
+    /// Whether `value` matches: any member of a list does.
+    fn admits(&self, value: &Value) -> bool {
+        let text = match value {
+            Value::Array(items) => return items.iter().any(|item| self.admits(item)),
+            Value::Null => String::new(),
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        if self.within {
+            text.to_lowercase().contains(&self.text.to_lowercase())
+        } else {
+            text == self.text
+        }
+    }
+}
+
+/// `output` with only the rows of `rows` that match every one of `filters`; a filter on a field
+/// the rows do not have is an error.
+pub fn matching(output: &Value, rows: &str, filters: &[Filter]) -> Result<Value> {
+    let mut left = output.clone();
+    let Some(Value::Array(items)) = left.get_mut(rows) else {
+        return Ok(left);
+    };
+    for filter in filters {
+        if let Some(Value::Object(row)) = items.first()
+            && !row.contains_key(&filter.field)
+        {
+            return Err(Error::invalid(
+                FILTER_FIELD,
+                corlith_core::Text::plain(format!(
+                    "`{}` is not a field of a row (it has: {})",
+                    filter.field,
+                    row.keys().cloned().collect::<Vec<_>>().join(", ")
+                )),
+            ));
+        }
+        items.retain(|item| {
+            item.get(&filter.field)
+                .is_some_and(|value| filter.admits(value))
+        });
+    }
+    Ok(left)
+}
+
 /// Whether `c` could steer a terminal or reorder what it shows: a control character (C0,
 /// DEL, C1 — the escape sequences start with one), a bidirectional formatting character or
 /// mark, or a line or paragraph separator (which can break a table row on some terminals).
@@ -112,6 +184,11 @@ pub fn printable(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `text` of several lines, each [`printable`].
+pub fn printable_text(text: &str) -> String {
+    text.lines().map(printable).collect::<Vec<_>>().join("\n")
 }
 
 /// `json` with the characters that [`steers`] a terminal and JSON leaves as they are (DEL,
@@ -253,6 +330,44 @@ mod tests {
             { "label": "Editor", "name": "editor", "permissions": ["a", "b"] },
             { "label": "Administrator", "name": "administrator", "permissions": [] },
         ] })
+    }
+
+    #[test]
+    fn rows_are_filtered_by_what_their_fields_say() {
+        let left = |given: &[&str]| {
+            let filters: Vec<Filter> = given
+                .iter()
+                .map(|filter| Filter::parse(filter).expect("parses"))
+                .collect();
+            matching(&roles(), "roles", &filters).map(|output| {
+                output["roles"]
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .map(|row| row["name"].as_str().unwrap_or_default().to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(left(&["name=editor"]).expect("rows"), ["editor"]);
+        assert_eq!(left(&["name~IT"]).expect("rows"), ["editor"]);
+        assert_eq!(left(&["permissions=b"]).expect("rows"), ["editor"]);
+        assert_eq!(left(&["label~o"]).expect("rows").len(), 2);
+        assert!(
+            left(&["label~o", "name=x"]).expect("rows").is_empty(),
+            "every condition holds"
+        );
+        assert!(left(&["nope=1"]).is_err());
+        for wrong in ["name", "", "=x", "~x"] {
+            assert!(Filter::parse(wrong).is_err(), "{wrong}");
+        }
+        assert_eq!(
+            Filter::parse("a=b~c").expect("parses"),
+            Filter {
+                field: "a".to_owned(),
+                text: "b~c".to_owned(),
+                within: false
+            }
+        );
     }
 
     #[test]

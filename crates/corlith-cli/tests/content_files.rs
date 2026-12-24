@@ -1843,3 +1843,89 @@ async fn a_deletion_of_a_prune_touches_nothing_its_dry_run_did_not_list(db: Db) 
     .await;
     assert!(!there(ctx, b).await && !there(ctx, child).await);
 }
+
+/// A file's `created` is given to an item the import creates, recorded on its first revision;
+/// an item the site has keeps its own and is named; a date in the future is refused before
+/// anything is written; and export writes the date back.
+#[corlith_db::test]
+async fn creation_dates_travel_with_new_items_only(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let file = |title: &str, created: &str| {
+        json!({
+            "files": {
+                "corlith-content.yml": "format: 1\ncontent: [article]\nterm: []\nmenu: []\n",
+                "content/article/old.md": format!(
+                    "---\ntype: article\nkey: old\ntitle: {title}\npublished: true\ncreated: {created}\n---\n"
+                ),
+            }
+        })
+    };
+    let future = tools::run(
+        ctx,
+        &operator(),
+        "content.import",
+        file("Old news", "2999-01-01T00:00:00Z"),
+        CONFIRMED,
+    )
+    .await
+    .expect_err("a date to come");
+    assert!(future.to_string().contains("created"), "{future}");
+
+    let ran = run(
+        ctx,
+        "content.import",
+        file("Old news", "2001-02-03T04:05:06Z"),
+    )
+    .await;
+    assert!(
+        ran["files"][0]["changes"]
+            .as_array()
+            .expect("changes")
+            .contains(&json!("created")),
+        "{ran}"
+    );
+    let shown = run(
+        ctx,
+        "content.show",
+        json!({ "type": "article", "id": "key:old" }),
+    )
+    .await;
+    let id: Uuid = serde_json::from_value(shown["id"].clone()).expect("id");
+    let stored = ctx.entities.get_raw(id).await.expect("stored");
+    assert_eq!(stored.created_at.to_rfc3339(), "2001-02-03T04:05:06+00:00");
+    let revisions = run(
+        ctx,
+        "content.revisions",
+        json!({ "type": "article", "id": "key:old" }),
+    )
+    .await;
+    assert!(
+        revisions.to_string().contains("2001-02-03T04:05:06Z"),
+        "{revisions}"
+    );
+
+    let again = run(
+        ctx,
+        "content.import",
+        file("Older news", "1999-01-01T00:00:00Z"),
+    )
+    .await;
+    assert!(
+        again["files"][0]["left"]
+            .as_array()
+            .expect("left")
+            .contains(&json!("created")),
+        "{again}"
+    );
+    let stored = ctx.entities.get_raw(id).await.expect("stored");
+    assert_eq!(stored.created_at.to_rfc3339(), "2001-02-03T04:05:06+00:00");
+    let exported = run(ctx, "content.export", json!({})).await;
+    assert!(
+        exported["files"]["content/article/old.md"]
+            .as_str()
+            .expect("the file")
+            .contains("created: 2001-02-03T04:05:06.000000Z"),
+        "{exported}"
+    );
+}

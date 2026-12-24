@@ -55,11 +55,13 @@ pub enum Code {
     RateLimited,
     /// 500: a fault on the server (detail only in its logs).
     Internal,
+    /// 503: the site is in maintenance; `Retry-After` says when to try again.
+    Maintenance,
 }
 
 impl Code {
     /// Every code, in declaration order (the OpenAPI document lists them).
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::InvalidBody,
         Self::InvalidQuery,
         Self::InvalidCursor,
@@ -79,6 +81,7 @@ impl Code {
         Self::UnsupportedMediaType,
         Self::RateLimited,
         Self::Internal,
+        Self::Maintenance,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -102,6 +105,7 @@ impl Code {
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::RateLimited => "rate_limited",
             Self::Internal => "internal",
+            Self::Maintenance => "maintenance",
         }
     }
 
@@ -120,6 +124,7 @@ impl Code {
             Self::PreconditionRequired => 428,
             Self::RateLimited => 429,
             Self::Internal => 500,
+            Self::Maintenance => 503,
         }
     }
 
@@ -145,6 +150,7 @@ impl Code {
             Self::UnsupportedMediaType => msg!("api-unsupported-media-type"),
             Self::RateLimited => msg!("api-rate-limited"),
             Self::Internal => msg!("api-internal"),
+            Self::Maintenance => msg!("api-maintenance"),
         }
         .into()
     }
@@ -157,7 +163,7 @@ impl fmt::Display for Code {
 }
 
 /// A failed request: its code, a message for people, per-field problems and, for
-/// [`Code::RateLimited`], when to try again.
+/// [`Code::RateLimited`] and [`Code::Maintenance`], when to try again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub code: Code,
@@ -210,6 +216,14 @@ impl ApiError {
         Self {
             retry_after: Some(retry_after_secs.max(1)),
             ..Self::new(Code::RateLimited)
+        }
+    }
+
+    /// The site is in maintenance: try again in `retry_after_secs`.
+    pub fn maintenance(retry_after_secs: u64) -> Self {
+        Self {
+            retry_after: Some(retry_after_secs.max(1)),
+            ..Self::new(Code::Maintenance)
         }
     }
 

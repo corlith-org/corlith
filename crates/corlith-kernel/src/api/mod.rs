@@ -371,6 +371,14 @@ async fn admit(
             .admit(&key, now)
             .map_err(|wait| ApiError::rate_limited(wait.as_secs().saturating_add(1)))?;
     }
+    // During maintenance the API is there for a signed-in session that may use the site then, and
+    // for no token: a token is a program's (`crate::maintenance`).
+    if let Some(maintenance) = state.ctx.maintenance.now().await
+        && !(matches!(caller.credential, auth::Credential::Session)
+            && caller.principal.can(crate::maintenance::SITE_MAINTENANCE))
+    {
+        return Err(ApiError::maintenance(u64::from(maintenance.retry_after)));
+    }
     let mut request = request;
     // Every change the request makes through the gate for its own account is attributed to its
     // actor — its token and address included —, also where a service records it without being

@@ -882,9 +882,23 @@ impl UserService {
 
     /// End every session of the account (those resolved with
     /// [`AccessService::principal_for_session`](crate::AccessService::principal_for_session))
-    /// by bumping its credential epoch. Returns the new epoch.
+    /// by bumping its credential epoch, and void a sign-in link it was given. Returns the new
+    /// epoch.
     pub async fn end_sessions(&self, gate: &crate::Authorized, id: Uuid) -> Result<i64> {
         gate.admitted_by(self.mint.as_ref())?;
+        let links = [
+            crate::TokenPurpose::SignIn.as_str(),
+            crate::TokenPurpose::SignInRecovery.as_str(),
+        ];
+        self.db
+            .execute(
+                &Query::delete()
+                    .from_table("user_tokens")
+                    .and_where(Expr::col("user_id").eq(id))
+                    .and_where(Expr::col("purpose").is_in(links))
+                    .to_owned(),
+            )
+            .await?;
         let updated = self
             .db
             .execute(

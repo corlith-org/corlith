@@ -511,6 +511,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
+]
+
+[[package]]
 name = "clap_derive"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -729,6 +738,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "corlith-backup"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "chrono",
+ "corlith-auth",
+ "corlith-core",
+ "corlith-db",
+ "corlith-http",
+ "corlith-kernel",
+ "corlith-media",
+ "corlith-plugin",
+ "futures",
+ "hex",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "zstd",
+]
+
+[[package]]
 name = "corlith-cache"
 version = "0.1.0"
 dependencies = [
@@ -757,10 +793,12 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "clap_complete",
  "corlith-admin",
  "corlith-ai",
  "corlith-api",
  "corlith-auth",
+ "corlith-backup",
  "corlith-core",
  "corlith-db",
  "corlith-entity",
@@ -769,6 +807,7 @@ dependencies = [
  "corlith-kernel",
  "corlith-listing",
  "corlith-mail",
+ "corlith-media",
  "corlith-paths",
  "corlith-plugin",
  "corlith-theme",
@@ -776,6 +815,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "iana-time-zone",
+ "image",
  "libc",
  "rand 0.10.5",
  "schemars",
@@ -824,6 +864,7 @@ dependencies = [
  "chrono",
  "corlith-core",
  "corlith-db-macros",
+ "futures",
  "sea-query",
  "sea-query-sqlx",
  "serde_json",

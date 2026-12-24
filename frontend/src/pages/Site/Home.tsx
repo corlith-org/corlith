@@ -6,9 +6,22 @@ import { RenderTreeView } from "../../components/RenderTree";
 import { useT } from "../../hooks/useMessages";
 import { useShared } from "../../hooks/useShared";
 import { publicEntityUrl } from "../../lib/routes";
-import type { SiteHomeProps } from "../../types/contract";
+import type { SiteHomeListProps, SiteHomeProps } from "../../types/contract";
+import SiteEntity from "./Entity";
+import SiteListing from "./Listing";
 
-export default function Home({ items, displays, markup, media, urls, layout }: SiteHomeProps) {
+/** `/`: the item or listing the site chose, otherwise the list of published items. */
+export default function Home(props: SiteHomeProps) {
+  if ("entity" in props) {
+    return <SiteEntity {...props} />;
+  }
+  if ("listing" in props) {
+    return <SiteListing {...props} home />;
+  }
+  return <HomeList {...props} />;
+}
+
+function HomeList({ items, displays, markup, media, urls, layout }: SiteHomeListProps) {
   const t = useT();
   const { site } = useShared();
   const context = { markup, media, urls };

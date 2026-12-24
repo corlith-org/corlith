@@ -306,6 +306,22 @@ pub async fn get(ctx: &AppContext, name: &str) -> Result<Listing> {
         .ok_or_else(|| Error::not_found("listing"))
 }
 
+/// The listing that the breadcrumbs of a `subtype` item's page name, if one says so
+/// (`page.breadcrumbs`): the first by name whose page needs nothing from its address and that
+/// lists that content type.
+pub async fn breadcrumb_of(ctx: &AppContext, subtype: &str) -> Result<Option<Listing>> {
+    Ok(stored(ctx).await?.into_iter().find(|listing| {
+        listing.entity_type.as_str() == crate::CONTENT
+            && listing.page.as_ref().is_some_and(|page| page.breadcrumbs)
+            && !listing
+                .parameter
+                .as_ref()
+                .is_some_and(AddressParameter::required)
+            && (listing.subtypes.is_empty()
+                || listing.subtypes.iter().any(|one| one.as_str() == subtype))
+    }))
+}
+
 /// What a page path is checked against: how the site cleans paths, and the database to read
 /// aliases and redirects (of every language slot) from (the gate's, during an import).
 struct PathRules {
@@ -1764,6 +1780,13 @@ pub async fn feed(ctx: &AppContext, name: &str) -> Result<Option<(&'static str, 
         let results = run(ctx, &anonymous, &prepared, &request).await?;
         let ids: Vec<Uuid> = results.items.iter().map(|item| item.id).collect();
         let hrefs = addresses(ctx, &anonymous, listing.entity_type.as_str(), &ids, &code).await?;
+        // Authors by their public cards, where the site shows bylines.
+        let owners: Vec<Uuid> = results
+            .items
+            .iter()
+            .filter_map(|item| item.owner_id)
+            .collect();
+        let authors = crate::cards::bylines(ctx, &owners).await?;
         let entries: Vec<corlith_listing::feed::Entry> = results
             .items
             .iter()
@@ -1774,6 +1797,10 @@ pub async fn feed(ctx: &AppContext, name: &str) -> Result<Option<(&'static str, 
                     url: format!("{}{href}", ctx.paths.origin()),
                     published: item.created_at,
                     updated: item.updated_at,
+                    author: item
+                        .owner_id
+                        .and_then(|owner| authors.get(&owner))
+                        .map(|byline| byline.name.clone()),
                 })
             })
             .collect();
@@ -1809,7 +1836,8 @@ pub async fn feed(ctx: &AppContext, name: &str) -> Result<Option<(&'static str, 
         return Ok(Some((kind, compute().await?)));
     }
     let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
-    let tags = tags(&listing, &[])?;
+    let mut tags = tags(&listing, &[])?;
+    tags.extend(crate::cards::tags()?);
     let cached = ctx
         .pages
         .kernel_bin()

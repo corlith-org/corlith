@@ -31,6 +31,7 @@ pub fn command_reference() -> String {
          | Option | What it does |\n|---|---|\n\
          | `--format text\\|table\\|json\\|yaml` | How to print the output (`text`, for a person, is the default). |\n\
          | `--fields a,b` | Print only these fields (of each row, for a list), in this order. |\n\
+         | `--filter field=text` | For a command that lists: print only the rows whose field is this text (`field~text`: has it in it, whatever the case), of those it lists. Repeat it for more conditions. |\n\
          | `--yes` | Confirm a change that cannot be undone, without being asked. |\n\
          | `--no-input` | Never read standard input or ask: what would be asked is refused. |\n\
          | `--dry-run` | Report what would be done, through the same checks, and change nothing (refused by a tool that cannot). |\n\n\
@@ -127,7 +128,7 @@ pub fn command_reference() -> String {
         let mut arguments = Vec::new();
         for arg in command.get_arguments() {
             let id = arg.get_id().as_str();
-            if ["format", "fields", "yes", "no-input", "dry-run"].contains(&id) {
+            if crate::tool::CONVENTIONS.contains(&id) {
                 continue;
             }
             let spelled = match arg.get_long() {

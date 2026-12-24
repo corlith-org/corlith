@@ -3404,6 +3404,133 @@ impl FileStore {
         Ok(report)
     }
 
+    /// The made renditions recorded of `files`: (file, rendition, the digest of its rendering).
+    pub async fn renditions_recorded(
+        &self,
+        files: &[Uuid],
+    ) -> Result<BTreeSet<(Uuid, String, String)>> {
+        let mut found = BTreeSet::new();
+        for chunk in in_chunks(files) {
+            let rows: Vec<(Uuid, String, String)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .columns(["file_id", "rendition", "digest"])
+                        .from("file_derivatives")
+                        .and_where(Expr::col("file_id").is_in(chunk.iter().copied()))
+                        .to_owned(),
+                )
+                .await?;
+            found.extend(rows);
+        }
+        Ok(found)
+    }
+
+    /// Usable files in the order of their ids, after `after`: up to `limit`.
+    pub async fn after(&self, after: Option<Uuid>, limit: u64) -> Result<Vec<FileRecord>> {
+        let mut select = Query::select();
+        select
+            .columns(COLUMNS)
+            .from("files")
+            .and_where(usable())
+            .order_by("id", Order::Asc)
+            .limit(limit);
+        if let Some(after) = after {
+            select.and_where(Expr::col("id").gt(after));
+        }
+        let rows: Vec<FileRow> = self.db.fetch_all(&select).await?;
+        rows.into_iter().map(FileRecord::try_from).collect()
+    }
+
+    /// How many made renditions are recorded, of `rendition` alone or of every one.
+    pub async fn count_renditions(&self, rendition: Option<&str>) -> Result<u64> {
+        let mut count = Query::select();
+        count
+            .expr(Func::count(Expr::col(Asterisk)))
+            .from("file_derivatives");
+        if let Some(rendition) = rendition {
+            count.and_where(Expr::col("rendition").eq(rendition));
+        }
+        let (total,): (i64,) = self.db.fetch_one(&count).await?;
+        Ok(unsigned(total))
+    }
+
+    /// Forget every made rendition, of `rendition` alone or of every one, and remove its stored
+    /// objects (what the store does not confirm at once, the removal job retries): how many were
+    /// forgotten. File by file, each in a transaction that holds the file's row, so one being
+    /// recorded meanwhile is either forgotten too or recorded after. They are made again when a
+    /// page asks for them.
+    pub async fn forget_renditions(
+        &self,
+        rendition: Option<&str>,
+        storages: &StorageRegistry,
+    ) -> Result<u64> {
+        let mut forgotten = 0;
+        let mut after: Option<Uuid> = None;
+        loop {
+            let mut next = Query::select();
+            next.column("file_id")
+                .from("file_derivatives")
+                .order_by("file_id", Order::Asc)
+                .limit(1);
+            if let Some(after) = after {
+                next.and_where(Expr::col("file_id").gt(after));
+            }
+            if let Some(rendition) = rendition {
+                next.and_where(Expr::col("rendition").eq(rendition));
+            }
+            let Some((file,)) = self.db.fetch_optional::<(Uuid,)>(&next).await? else {
+                return Ok(forgotten);
+            };
+            forgotten += self
+                .db
+                .retry_transient(|| self.forget_renditions_of(file, rendition))
+                .await?;
+            self.remove_objects_of(file, storages).await?;
+            after = Some(file);
+        }
+    }
+
+    async fn forget_renditions_of(&self, file: Uuid, rendition: Option<&str>) -> Result<u64> {
+        let mut tx = self.db.begin_write().await?;
+        tx.fetch_optional::<(Uuid,)>(
+            &Query::select()
+                .column("id")
+                .from("files")
+                .and_where(Expr::col("id").eq(file))
+                .lock_exclusive()
+                .to_owned(),
+        )
+        .await?;
+        let of = |rendition: Option<&str>| {
+            let own = Cond::all().add(Expr::col("file_id").eq(file));
+            match rendition {
+                Some(rendition) => own.add(Expr::col("rendition").eq(rendition)),
+                None => own,
+            }
+        };
+        let objects: Vec<(String, String)> = tx
+            .fetch_all(
+                &Query::select()
+                    .columns(["backend", "storage_key"])
+                    .from("file_derivatives")
+                    .cond_where(of(rendition))
+                    .to_owned(),
+            )
+            .await?;
+        tx.execute(
+            &Query::delete()
+                .from_table("file_derivatives")
+                .cond_where(of(rendition))
+                .to_owned(),
+        )
+        .await?;
+        let now = self.database_now_in(&mut tx).await?;
+        request_removal_in(&mut tx, file, RemovalCause::Collect, &objects, now, now).await?;
+        tx.commit().await?;
+        Ok(u64::try_from(objects.len()).unwrap_or(u64::MAX))
+    }
+
     /// The derivative of `file_id` for a rendition rendering, if generated.
     pub async fn derivative(
         &self,

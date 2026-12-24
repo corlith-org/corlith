@@ -6,7 +6,9 @@ import type { ConfigProps } from "../../../types/contract";
 import ConfigIndex from "./Index";
 
 const base: ConfigProps = {
-  site_settings: { name: "Old", front_page_subtype: "article", visitor_account_links: true },
+  site_settings: { name: "Old", front_page_subtype: "article", visitor_account_links: true, home_page: "" },
+  home_item: null,
+  home_listings: [{ name: "blog", label: "Blog" }],
   export_available: true,
   import_preview: null,
   max_archive_bytes: 4 * 1024 * 1024,
@@ -15,6 +17,17 @@ const base: ConfigProps = {
 const archive = () => new File(["gz"], "configuration.tar.gz", { type: "application/gzip" });
 
 describe("Admin/Config/Index", () => {
+  it("chooses what the home page shows", async () => {
+    const visits = spyVisits();
+    renderPage(ConfigIndex, base);
+    const home = screen.getByRole("combobox", { name: "Home page" });
+    expect(home).toHaveValue("list");
+    fireEvent.change(home, { target: { value: "listing" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Listing shown on the home page" }), { target: { value: "blog" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    expect(visit(visits)).toMatchObject({ method: "put", data: { home_page: "listing:blog" } });
+  });
+
   it("saves the site configuration", async () => {
     const visits = spyVisits();
     renderPage(ConfigIndex, base, { errors: { name: "Required." } });

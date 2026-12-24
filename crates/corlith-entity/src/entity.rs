@@ -341,6 +341,10 @@ pub struct NewEntity {
     /// The stage the new entity's first revision is in (see [`Entity`]'s "Stages").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
+    /// When the item was made, for one brought in from elsewhere; now, when absent. Never read
+    /// from input (the kernel sets it, and only for whoever may set dates).
+    #[serde(skip)]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 impl NewEntity {
@@ -351,7 +355,15 @@ impl NewEntity {
             data,
             translation_of: None,
             stage: None,
+            created_at: None,
         }
+    }
+
+    /// The new entity as made at `created_at`, when given.
+    #[must_use]
+    pub fn made_at(mut self, created_at: Option<DateTime<Utc>>) -> Self {
+        self.created_at = created_at;
+        self
     }
 
     /// The new entity's first revision in `stage`.

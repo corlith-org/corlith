@@ -239,7 +239,7 @@ impl EntityService {
             language: String::new(),
             fields: serde_json::Map::new(),
             revision_id: new_revision_id(),
-            created_at: at,
+            created_at: new.created_at.unwrap_or(at),
             updated_at: at,
             translation_of: new.translation_of,
             stage: new.stage,

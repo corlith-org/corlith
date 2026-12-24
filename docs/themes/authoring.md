@@ -86,9 +86,10 @@ dependencies or `security_critical`: the manifest is refused if it does. A theme
 | `footer` | the bottom of the page | the `footer` menu and the site's name |
 
 **Arrangements** lay out the main area: `single`, `sidebar_start`, `sidebar_end`,
-`two_sidebars`. Choose one per **page kind**: `home`, `item` (an item's page and its preview),
-`term`, `error`, `account` (sign-in, sign-up and password pages). An arrangement that shows a
-sidebar needs that zone in `zones`.
+`two_sidebars`. Choose one per **page kind**: `home` (whatever `/` shows: the list, an item or a
+listing), `item` (an item's page and its preview), `term`, `listing`, `search`, `error`,
+`account` (sign-in, sign-up and password pages). An arrangement that shows a sidebar needs that
+zone in `zones`.
 
 ## The page you are styling
 
@@ -193,6 +194,26 @@ Options become classes on the root: a choice `density = "compact"` is `theme-den
 boolean that is on is `theme-banded_header`. A selector that starts with option classes only
 qualifies the root itself: `.theme-banded_header .site-header` is written out as
 `.corlith-themed.theme-banded_header .site-header`.
+
+So does one that starts with the page's kind or arrangement, alone or together with option
+classes: `[data-kind="item"] .entity__header` styles item pages only, and
+`[data-kind="home"][data-arrangement="single"] > .site-body` the home page without sidebars.
+
+### A dark colour set
+
+Visitors whose system asks for a dark colour scheme get your dark colours, if you give any:
+
+```toml
+[theme.dark]
+background = "#101418"
+surface = "#1b2128"
+text = "#e8eaed"
+```
+
+Only colour tokens go here; a token left out takes Corlith's own dark value, not your light
+one. The same contrast pairs are checked. A site builder can change the dark colours, or give
+a dark set to a theme without one, on the theme's settings page. The custom properties are the
+same, so a stylesheet that uses them needs nothing more.
 
 ## Files
 

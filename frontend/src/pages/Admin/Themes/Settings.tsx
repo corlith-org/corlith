@@ -1,7 +1,7 @@
 import { Link } from "@inertiajs/react";
 import type { SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
-import { CheckboxField, Field, FieldErrors } from "../../../components/Field";
+import { CheckboxField, Field, FieldErrors, type ControlProps } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { useAppForm } from "../../../hooks/useAppForm";
@@ -30,13 +30,59 @@ function tokenLabel(name: string, t: Translate): string {
   return id === undefined ? name : t(id);
 }
 
-export default function ThemeSettings({ package: theme, tokens, fonts, options, pairs, minimum_contrast, logo, images }: ThemeSettingsProps) {
+/** One colour, as a picker beside the `#rrggbb` text it stands for. */
+function ColourInput({ control, value, fallback, onChange }: { control: ControlProps; value: string; fallback: string; onChange: (value: string) => void }) {
+  return (
+    <span className="colour-input">
+      <input
+        type="color"
+        aria-hidden="true"
+        tabIndex={-1}
+        value={isColour(value) ? value : fallback}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+      />
+      <TextInput
+        {...control}
+        value={value}
+        pattern="#[0-9a-f]{6}"
+        onValueChange={(next) => {
+          onChange(next.trim().toLowerCase());
+        }}
+      />
+    </span>
+  );
+}
+
+function ContrastList({ pairs, colours, minimum }: { pairs: ThemeSettingsProps["pairs"]; colours: (name: string) => string; minimum: number }) {
+  const t = useT();
+  return (
+    <ul className="contrast-list">
+      {pairs.map((pair) => {
+        const ratio = contrast(colours(pair.foreground), colours(pair.background));
+        const low = ratio === null || ratio < minimum;
+        return (
+          <li key={`${pair.foreground}-${pair.background}`} className={low ? "text-danger" : undefined}>
+            {t("admin-themes-pair", { foreground: tokenLabel(pair.foreground, t), background: tokenLabel(pair.background, t) })}:{" "}
+            {ratio === null ? t("admin-themes-ratio-none") : `${ratio.toFixed(2)}:1`} ({low ? t("admin-themes-too-low") : t("admin-themes-enough")})
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export default function ThemeSettings({ package: theme, dark, dark_declared, tokens, fonts, options, pairs, minimum_contrast, logo, images }: ThemeSettingsProps) {
   const t = useT();
   const form = useAppForm<ThemeSettingsPayload>({
     tokens: Object.fromEntries(tokens.map((token) => [token.name, token.value])),
     options: Object.fromEntries(options.map((option) => [option.name, option.value])),
     logo,
+    dark,
   });
+  const darkOn = dark_declared || Object.keys(form.data.dark).length > 0;
+  const darkColour = (name: string) => form.data.dark[name] ?? tokens.find((token) => token.name === name)?.dark_default ?? "";
   const setToken = (name: string, value: string) => {
     form.update((previous) => ({ ...previous, tokens: { ...previous.tokens, [name]: value } }));
   };
@@ -68,43 +114,62 @@ export default function ThemeSettings({ package: theme, tokens, fonts, options, 
               errors={form.error(`tokens.${token.name}`)}
             >
               {(control) => (
-                <span className="colour-input">
-                  <input
-                    type="color"
-                    aria-hidden="true"
-                    tabIndex={-1}
-                    value={isColour(value) ? value : token.default}
-                    onChange={(event) => {
-                      setToken(token.name, event.target.value);
-                    }}
-                  />
-                  <TextInput
-                    {...control}
-                    value={value}
-                    pattern="#[0-9a-f]{6}"
-                    onValueChange={(next) => {
-                      setToken(token.name, next.trim().toLowerCase());
-                    }}
-                  />
-                </span>
+                <ColourInput
+                  control={control}
+                  value={value}
+                  fallback={token.default}
+                  onChange={(next) => {
+                    setToken(token.name, next);
+                  }}
+                />
               )}
             </Field>
           );
         })}
         <h3>{t("admin-themes-contrast")}</h3>
         <FieldErrors id="tokens-error" errors={form.error("tokens")} />
-        <ul className="contrast-list">
-          {pairs.map((pair) => {
-            const ratio = contrast(form.data.tokens[pair.foreground] ?? "", form.data.tokens[pair.background] ?? "");
-            const low = ratio === null || ratio < minimum_contrast;
-            return (
-              <li key={`${pair.foreground}-${pair.background}`} className={low ? "text-danger" : undefined}>
-                {t("admin-themes-pair", { foreground: tokenLabel(pair.foreground, t), background: tokenLabel(pair.background, t) })}:{" "}
-                {ratio === null ? t("admin-themes-ratio-none") : `${ratio.toFixed(2)}:1`} ({low ? t("admin-themes-too-low") : t("admin-themes-enough")})
-              </li>
-            );
-          })}
-        </ul>
+        <ContrastList pairs={pairs} minimum={minimum_contrast} colours={(name) => form.data.tokens[name] ?? ""} />
+        <h2>{t("admin-themes-dark")}</h2>
+        {dark_declared ? (
+          <p>{t("admin-themes-dark-declared")}</p>
+        ) : (
+          <CheckboxField
+            id="dark-own"
+            label={t("admin-themes-dark-own")}
+            description={t("admin-themes-dark-own-help")}
+            checked={darkOn}
+            onCheckedChange={(checked) => {
+              form.set("dark", checked ? Object.fromEntries(colours.map((token) => [token.name, token.dark_default ?? token.value])) : {});
+            }}
+          />
+        )}
+        {darkOn && (
+          <>
+            {colours.map((token) => (
+              <Field
+                key={token.name}
+                id={`dark-${token.name}`}
+                label={t("admin-themes-dark-label", { token: tokenLabel(token.name, t) })}
+                description={t("admin-themes-default", { value: token.dark_default ?? "" })}
+                errors={form.error(`dark.${token.name}`)}
+              >
+                {(control) => (
+                  <ColourInput
+                    control={control}
+                    value={darkColour(token.name)}
+                    fallback={token.dark_default ?? "#000000"}
+                    onChange={(next) => {
+                      form.update((previous) => ({ ...previous, dark: { ...previous.dark, [token.name]: next } }));
+                    }}
+                  />
+                )}
+              </Field>
+            ))}
+            <h3>{t("admin-themes-dark-contrast")}</h3>
+            <FieldErrors id="dark-error" errors={form.error("dark")} />
+            <ContrastList pairs={pairs} minimum={minimum_contrast} colours={darkColour} />
+          </>
+        )}
         <h2>{t("admin-themes-fonts")}</h2>
         {fontTokens.map((token) => (
           <Field key={token.name} id={`token-${token.name}`} label={tokenLabel(token.name, t)} errors={form.error(`tokens.${token.name}`)}>

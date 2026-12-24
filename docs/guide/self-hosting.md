@@ -5,7 +5,7 @@ starting, protecting and upgrading it.
 
 > **Status: pre-release.** Corlith is under construction and the README says not to deploy it.
 > This guide describes what the code does today. Prebuilt binaries, a browser installer and
-> upgrade and backup tooling do not exist yet; see [docs/ROADMAP.md](../ROADMAP.md) for what
+> upgrade tooling do not exist yet; see [docs/ROADMAP.md](../ROADMAP.md) for what
 > is planned.
 
 Other guides: [site builders](site-builders.md), [command line](command-line.md),
@@ -491,6 +491,12 @@ operator:
 - A theme that cannot be used (its files changed on disk, a stylesheet that no longer passes the
   checks) is logged at warning level and replaced by the built-in look; the site starts and every
   page renders. `corlith theme list` shows which theme is used and why one cannot be.
+
+### `[backup]`
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `key` | unset | The secret backups are encrypted with: at least 64 hexadecimal digits. Never printed. See [Backups](#the-key). |
 
 ### Other settings
 
@@ -1007,9 +1013,10 @@ an operator should know:
   copies of the two-step tables alone (an export, a log, a partial dump), not a full copy of the
   database: protect database backups as you would the accounts themselves. Recovery codes are
   stored only as keyed digests.
-- **Backups.** Restore the database as a whole: secrets sealed under one site key do not open
-  under another, so mixing tables from different backups locks those accounts out (reset them
-  with the command above).
+- **Backups.** `corlith restore` puts back secrets and site key together. If you restore by other
+  means, restore the database as a whole: secrets sealed under one site key do not open under
+  another, so mixing tables from different backups locks those accounts out (reset them with the
+  command above).
 - **A damaged key.** Corlith never replaces a stored site key it cannot read (a truncated
   restore, a manual change): two-step sign-in (or the web API's tokens) stops with an error
   naming the key, so nothing is lost silently. Restore the key from a backup, or replace it with
@@ -1023,23 +1030,149 @@ an operator should know:
 
 ## Backups
 
-Corlith has no backup tool yet. Back up these things yourself:
+> Written, awaiting independent verification.
+
+`corlith backup create` writes the whole site to one file, while it runs:
+
+```sh
+corlith backup create /backups/site-2026-12-23.corlith
+corlith backup verify /backups/site-2026-12-23.corlith
+```
+
+The file does not depend on the database: a backup of a PostgreSQL site restores into MySQL,
+MariaDB or SQLite, and the other way round. No dump program is needed. The commands are in the
+[command reference](command-line.md#corlith-backup).
+
+### The key
+
+Set a key, or whoever has the file has the site:
+
+```sh
+openssl rand -hex 32    # at least 64 hexadecimal digits
+```
+
+Put it in `backup.key` (`CORLITH_BACKUP__KEY`), or in a file named with `--key-file`. Backups are
+then encrypted with AES-256-GCM, and one that was changed, cut short or put together from others
+does not open. **Keep a copy of the key somewhere else than the backups and the server.** Without
+it an encrypted backup is lost. To change the key, set another one; keep the old one for as long as
+you keep backups made with it.
+
+Without a key a backup is written as it is, and the command says so. Damage is still found, but
+nothing proves who wrote the file. With a key set, a file that is not encrypted is refused unless
+you add `--unencrypted`.
+
+### What is in a backup
+
+| Part | Notes |
+|---|---|
+| The database | Every table of Corlith and of what plugins keep, as of one moment. Tables of your own in the same database are not in it; the command names them. |
+| Uploaded files | From `storage.files_dir` and the bucket of `[media.s3]`, whichever the site uses. Sizes of images made from them are made again when they are asked for. |
+| Installed plugins | Their packages, the keys revoked at run time (`.revoked-keys`) and the head of the ledger (`.ledger-head`). |
+| A manifest | Format, Corlith's version, the time, the migrations applied, each table with its columns, number of rows and digest, the sum of the files, and a few settings for you to read (addresses and directories, never a secret). |
+
+Left out, because the site makes them anew: sessions, links sent by mail that work once (a
+password reset, a confirmation), codes to set up two-step sign-in, counters of failed sign-ins and
+of mail, caches and the search index. The manifest names these tables.
+
+**Secrets.** A backup holds password hashes, the digests of API tokens, two-step secrets, secret
+settings of plugins, and the per-site keys the last two are sealed with (they are in the database).
+Treat it as you would the accounts. It never holds keys and passwords of the server's configuration:
+`backup.key`, `plugins.ledger_key` or the file `.ledger-key`, the database's, mail server's or
+bucket's passwords, `ai.api_key`. Keep those yourself, and with them:
 
 | What | Where | Why |
 |---|---|---|
-| The database | `database.url` | Everything: content, accounts, configuration, audit log, jobs, plugin state, the publisher ledger. For SQLite, copy the database file together with its `-wal` and `-shm` companions, or use SQLite's own backup method, while the site is stopped or quiet. For other databases, use the server's dump or snapshot tools. |
-| The plugin directory | `plugins.dir` (`storage/plugins`; `/app/storage/plugins` in the image) | The installed package files. Plugin state is in the database, but package files are on disk. A server without the files logs the failure and leaves the plugin inactive. It also holds `.ledger-head`, `.revoked-keys` and, unless the key is in the settings, `.ledger-key`: a backup without that file cannot be restored to a site that runs its plugins. |
-| The ledger head | `.ledger-head` in the plugin directory | The anchor outside the database that lets the ledger key be adopted without surplus entries. Back it up at the same time as the database. |
-| The ledger key | `plugins.ledger_key`, or `.ledger-key` in the plugin directory | Without it all plugins are held. Keep a copy apart from the database backups. |
-| The settings file and secrets | `corlith.toml` and your environment | Database passwords, `mail.password`, `ai.api_key`, trusted publisher keys. |
-| The uploaded files | `storage.files_dir` (and the bucket of `[media.s3]`, if you use one) | Every uploaded file and generated image rendition. The database holds only their records: restore the files directory (or bucket) together with the database from the same moment, or records point at missing files. |
+| The settings file and environment | `corlith.toml`, `CORLITH_…` | They are not in a backup. |
+| The ledger key | `plugins.ledger_key`, or `.ledger-key` in the plugin directory | Without it the plugins of a restored site are held. |
 | The audit head | printed by `corlith audit verify` | Lets you detect a rewrite of the whole audit log. |
 
-In the image, `/app/storage` is a volume and holds the SQLite database, the plugin directory
-and the files directory. Back up the whole volume.
+**Files that change meanwhile.** The database is read first, as of one moment, and then the files its
+rows name. A file uploaded after that moment is not in the backup, and neither is its row. A file
+deleted between the two is in the database's part but not among the files: the manifest counts and
+names it as missing, and so does the command. A file that was missing before is named in the same
+way. Do not install, upgrade or remove plugins during a backup: their packages are read last.
 
-Restore by putting the database, the plugin directory and the files directory back from the
-same moment, and start Corlith with the same ledger key.
+A backup keeps what is erased from the site later, a person's data and files too. Delete backups
+after a time you can answer for, and after restoring one, erase again what was erased since.
+
+`backup create` does not apply migrations, so it can be run with a new release before the upgrade.
+It is recorded in the audit log, with the digest it printed. While migrations are pending it is not,
+and it says so.
+
+### Restore
+
+Set up the server with its settings (any of the four databases), do not start it, and run:
+
+```sh
+corlith restore /backups/site-2026-12-23.corlith
+```
+
+- **Stop the server and its workers first**, all of them. Nothing stops a running server from
+  writing to the database that is being replaced.
+- The site must be empty: no accounts, content, files, plugins or audit records of anybody but the
+  site itself. A site whose server was started once and not used is empty. `--replace` restores into
+  a site in use and **deletes all it has**; make a backup of it first. Files only the replaced site
+  had stay in its storage.
+- Everything is checked before anything is written: every digest, every row against the tables of
+  this release, every path. The release must know all migrations of the backup, so it is the one
+  that made it or a later one. Later migrations are applied after the restore.
+- If it fails, it says what it leaves. The files it added are removed. On PostgreSQL and SQLite the
+  database is written in one transaction and is as it was. MySQL and MariaDB cannot undo making
+  tables: once that began, the tables are empty after a failure, and you run the restore again.
+- Files go into the storage they were in (`local` or `s3`). If that is not configured here,
+  `--files-to local` puts them all into another one.
+- With `database.owner_url` set, the restore uses that account.
+
+What does not come back as it was:
+
+| | After a restore | Otherwise |
+|---|---|---|
+| Sessions | Everybody has to sign in again. | |
+| Links sent by mail that work once | They do not work; people ask for new ones. | |
+| Passwords, two-step sign-in | As in the backup. | |
+| API tokens | All revoked: one may have been revoked after the backup because it leaked. | `--keep-api-tokens` |
+| Jobs that waited or ran | Cancelled, mail among them: most were done after the backup was made. `corlith jobs retry` runs one. | `--keep-jobs` |
+| Revoked publisher keys | Those of the backup and those of the server. | |
+
+**Maintenance mode** is part of the site, so a backup and a copy for development hold it as it was,
+and it comes back that way: a backup made during maintenance restores a site that is still in it.
+Run `corlith maintenance status`, and `corlith maintenance off` if you do not want it. Making a backup
+or restoring one turns it neither on nor off, and `corlith restore` asks you to stop the server
+anyway. A backup made while `corlith deploy` ran also says that a deploy runs; the next one then
+needs `--take-over`. The one-time steps a site has done are in the backup too: after you go back,
+the next deploy does again those that were done since.
+
+The audit log is restored with its chain, so `corlith audit verify` still holds, and the restore is
+its next record. A head you wrote down after the backup was made is not in it any more.
+
+Plugins need their ledger key: set the old site's `plugins.ledger_key`, or put its `.ledger-key` in
+the plugin directory. Until then they are held.
+
+### A copy for development
+
+```sh
+corlith backup sanitise /backups/site-2026-12-23.corlith --out dev.corlith
+```
+
+This writes a second file without personal data. It is not encrypted unless you name a key for it
+with `--out-key-file`.
+
+- Accounts stay, with their roles, as `user-…` with an address that reaches nobody and a password
+  nobody knows. Make yourself an account after restoring (`corlith user create`).
+- Gone: sign-in secrets, API tokens, the audit log, operational events, account cards, jobs, mail
+  and its lists, everything plugins keep (records, messages, uploads, connections, links) and their
+  settings, drafts being edited, the site's own keys.
+- Mail addresses in what is left, content and settings, are replaced.
+- Only files that are public and used by content keep their bytes. The others are left out, and
+  their names too.
+- A table this release does not know is emptied and named.
+
+**What it cannot do:** recognise a name, a telephone number or a face. What people wrote into content,
+unpublished items and old revisions too, stays, and so do the pictures in it. If content of your
+site is about people, do not pass the copy on without looking at it.
+
+In the image, `/app/storage` is a volume and holds the SQLite database, the plugin directory
+and the files directory. Write backups somewhere else, and copy them to another machine.
 
 Several servers must share one plugin directory today (a shared volume), because package files
 are on the local disk. This is listed as an open item in [docs/ROADMAP.md](../ROADMAP.md).
@@ -1055,15 +1188,27 @@ That is a good record of your structure, but it does not contain content, accoun
 
 ## Upgrade
 
-There is no upgrade tool yet. To upgrade:
+To upgrade:
 
-1. Back up as described above.
+1. Back up with `corlith backup create`, and check the file with `corlith backup verify`. There is no
+   downgrade: this file is the way back, with the release that made it.
 2. Stop every server and worker on the older version (see the notes for why), and build or fetch
    the new image.
-3. Start it. `corlith serve` applies pending database migrations and installs new modules
-   before it listens. `corlith migrate` does the same without starting the server, and prints
-   what it applied. Most other commands also migrate when they start.
-4. Check `/healthz` and the admin dashboard for warnings.
+3. Run `corlith deploy` with the new version (with the directory of your configuration files, if
+   you keep them: `corlith deploy ./config`). It turns maintenance mode on, applies the database
+   migrations, imports the configuration, runs the one-time steps of the new version, clears and
+   warms the caches, and turns maintenance mode off. If a step fails, it stops there and
+   maintenance mode stays on: put it right and run it again. See the
+   [command-line reference](command-line.md#corlith-deploy).
+4. Start the servers and workers.
+5. Run `corlith doctor`: it exits with a non-zero status if something is wrong.
+
+To look at the site yourself before visitors do, run `corlith deploy --keep-maintenance`, start the
+servers, sign in as an administrator, and then run `corlith maintenance off`.
+
+`corlith serve` still applies pending migrations and installs new modules before it listens, and
+`corlith migrate` does it without starting the server; neither runs one-time steps nor turns on
+maintenance mode. Most other commands also migrate when they start.
 
 Notes:
 

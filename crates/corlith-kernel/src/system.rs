@@ -478,11 +478,37 @@ impl Module for SystemModule {
             .restricted(),
             corlith_core::Permission::new(
                 SYSTEM,
+                crate::maintenance::SITE_MAINTENANCE,
+                corlith_core::msg!("kernel-system-permission-maintenance"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-maintenance-description"
+            ))
+            .restricted(),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::deploy::SITE_DEPLOY,
+                corlith_core::msg!("kernel-system-permission-deploy"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-deploy-description"
+            ))
+            .restricted(),
+            corlith_core::Permission::new(
+                SYSTEM,
                 crate::keys::SET_KEYS,
                 corlith_core::msg!("kernel-system-permission-set-keys"),
             )
             .description(corlith_core::msg!(
                 "kernel-system-permission-set-keys-description"
+            )),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::content_files::SET_DATES,
+                corlith_core::msg!("kernel-system-permission-set-dates"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-set-dates-description"
             )),
             corlith_core::Permission::new(
                 SYSTEM,

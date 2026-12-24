@@ -36,6 +36,9 @@ pub struct SiteConfig {
     /// in"). It hides links only: `/login` works either way.
     #[serde(default = "shown")]
     pub visitor_account_links: bool,
+    /// What `/` shows in place of the list of items ([`crate::home`]); empty for the list.
+    #[serde(default)]
+    pub home_page: String,
 }
 
 /// The default of a setting that shows something: documents made before it keep showing it.
@@ -134,6 +137,12 @@ pub struct Services {
     /// What the application was built from — its modules' migrations and routes — for the
     /// tools that report on the site (`site.status`, `routes.list`: [`crate::tools`]).
     pub facts: crate::tools::SiteFacts,
+    /// Maintenance mode as this process follows it ([`crate::maintenance`]).
+    pub maintenance: crate::maintenance::MaintenanceMode,
+    /// The application's modules, for what a deploy asks of them ([`crate::deploy`]).
+    pub(crate) modules: crate::deploy::Modules,
+    /// What of a deploy happened while the application was built.
+    pub(crate) deploying: crate::deploy::Deploying,
 }
 
 /// Shared application state handed to every handler (`State<AppContext>`).
@@ -317,6 +326,7 @@ impl AppContext {
             name: self.settings.app.name.clone(),
             front_page_subtype: String::new(),
             visitor_account_links: true,
+            home_page: String::new(),
         };
         Ok(match self.config.get_as::<SiteConfig>(SITE_CONFIG).await {
             Ok(site) => site.unwrap_or_else(defaults),
@@ -335,6 +345,7 @@ impl AppContext {
             name: site.name.trim().to_owned(),
             front_page_subtype: site.front_page_subtype.trim().to_owned(),
             visitor_account_links: site.visitor_account_links,
+            home_page: site.home_page.trim().to_owned(),
         };
         let mut errors = site_problems(&site);
         if !site.front_page_subtype.is_empty() && errors.get("front_page_subtype").is_empty() {
@@ -353,6 +364,15 @@ impl AppContext {
             if !known {
                 errors.add("front_page_subtype", msg!("kernel-site-front-page-subtype"));
             }
+        }
+        // A choice kept as it is stored is not judged again: an item unpublished since shows
+        // the list, and the other settings can still be saved.
+        if !site.home_page.is_empty()
+            && site.home_page != self.load_site().await?.home_page
+            && errors.get("home_page").is_empty()
+            && let Some(problem) = Box::pin(crate::home::problem(self, &site.home_page)).await?
+        {
+            errors.add("home_page", problem);
         }
         errors.into_result()?;
         // Under the authority gate's lock: the write moves the decision epoch and records the
@@ -389,6 +409,9 @@ pub fn site_problems(site: &SiteConfig) -> ValidationErrors {
     if !subtype.is_empty() && Identifier::new(subtype).is_err() {
         errors.add("front_page_subtype", msg!("kernel-site-front-page-subtype"));
     }
+    if crate::home::Named::parse(site.home_page.trim()).is_none() {
+        errors.add("home_page", msg!("kernel-site-home-page-form"));
+    }
     errors
 }
 
@@ -402,23 +425,34 @@ impl corlith_entity::ConfigSchema for SiteSchema {
         SITE_CONFIG
     }
 
-    /// The content type the front page lists.
+    /// The content type the front page lists, and the home item's type in `key:<type>/<key>`.
     fn rename_subtype(
         &self,
         name: &str,
         data: &serde_json::Value,
         rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, serde_json::Value)> {
-        let named = rename.entity_type.as_str() == crate::CONTENT
-            && data
-                .get("front_page_subtype")
-                .and_then(serde_json::Value::as_str)
-                == Some(rename.from.as_str());
-        named.then(|| {
-            let mut data = data.clone();
+        if rename.entity_type.as_str() != crate::CONTENT {
+            return None;
+        }
+        let text = |key: &str| data.get(key).and_then(serde_json::Value::as_str);
+        let listed = text("front_page_subtype") == Some(rename.from.as_str());
+        let home = text("home_page")
+            .and_then(|home| {
+                home.strip_prefix(&format!("{}{}/", crate::keys::KEY_PREFIX, rename.from))
+            })
+            .map(|key| format!("{}{}/{key}", crate::keys::KEY_PREFIX, rename.to));
+        if !listed && home.is_none() {
+            return None;
+        }
+        let mut data = data.clone();
+        if listed {
             data["front_page_subtype"] = serde_json::Value::String(rename.to.to_string());
-            (name.to_owned(), data)
-        })
+        }
+        if let Some(home) = home {
+            data["home_page"] = serde_json::Value::String(home);
+        }
+        Some((name.to_owned(), data))
     }
 
     fn validate(
@@ -437,6 +471,7 @@ impl corlith_entity::ConfigSchema for SiteSchema {
                 name: site.name,
                 front_page_subtype: site.front_page_subtype,
                 visitor_account_links: site.visitor_account_links,
+                home_page: site.home_page,
             }),
             Err(error) => {
                 errors.add(
@@ -473,4 +508,6 @@ struct StrictSite {
     front_page_subtype: String,
     #[serde(default = "shown")]
     visitor_account_links: bool,
+    #[serde(default)]
+    home_page: String,
 }

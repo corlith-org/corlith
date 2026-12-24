@@ -120,6 +120,20 @@ pub trait Module: Send + Sync + 'static {
     /// on the shared context looks one up (fifth review V11).
     fn job_producer(&self, _producer: corlith_jobs::Producer) {}
 
+    /// Work a site that already has this module needs once when it is brought to a version that
+    /// has it, beyond its [`migrations`](Self::migrations): a deploy runs each step this site has
+    /// not done ([`crate::deploy`]). Never remove the name of a step from use: what is recorded as
+    /// done is the name.
+    fn upgrade_steps(&self) -> Vec<crate::deploy::UpgradeStep> {
+        Vec::new()
+    }
+
+    /// Render what visitors ask this module for most into the caches (`corlith cache warm`, and
+    /// the end of a deploy). An error is reported and stops nothing else.
+    async fn warm(&self, _ctx: &AppContext) -> Result<crate::deploy::Warmed> {
+        Ok(crate::deploy::Warmed::default())
+    }
+
     /// Create default data. Runs once per site (the kernel records installed modules) but
     /// must also be safe to run again.
     async fn install(&self, _ctx: &AppContext) -> Result<()> {

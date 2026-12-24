@@ -35,6 +35,12 @@ auth-link-new = En demander un nouveau
 auth-link-not-now-title = Pas maintenant
 auth-link-not-now = Ce lien { $reason }.
 
+## A one-time sign-in link from the site's operator.
+auth-signin-link-title = Se connecter avec un lien
+auth-signin-link-description = Ce lien vous connecte une seule fois, sans votre mot de passe.
+auth-signin-link-submit = Se connecter
+auth-signin-link-password = Connectez-vous avec votre mot de passe.
+
 ## The second step of signing in.
 auth-twostep-title = Connexion en deux étapes
 auth-twostep-description = Votre mot de passe était correct. Encore une étape pour vous connecter.

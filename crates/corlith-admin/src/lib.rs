@@ -53,8 +53,8 @@ pub mod view;
 
 use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
-use corlith_core::{Permission, msg};
-use corlith_kernel::{MenuItem, Module, Registrar, Routes};
+use corlith_core::{Permission, Result, msg};
+use corlith_kernel::{AppContext, MenuItem, Module, Registrar, Routes};
 
 pub use crate::auth::{failed as login_failed, throttled as login_throttled};
 pub use crate::config::wrong_password as config_wrong_password;
@@ -72,6 +72,7 @@ pub const PROVIDER: &str = "admin";
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AdminModule;
 
+#[async_trait::async_trait]
 impl Module for AdminModule {
     fn name(&self) -> &'static str {
         PROVIDER
@@ -87,6 +88,10 @@ impl Module for AdminModule {
 
     fn permissions(&self) -> Vec<Permission> {
         permissions::declared()
+    }
+
+    async fn warm(&self, ctx: &AppContext) -> Result<corlith_kernel::deploy::Warmed> {
+        site::warm(ctx).await
     }
 
     fn register(&self, registrar: &mut Registrar) {
@@ -295,6 +300,9 @@ impl Module for AdminModule {
             .post("/forgot-password", account::forgot)
             .get("/reset-password", account::reset_page)
             .post("/reset-password", account::reset)
+            // A one-time sign-in link the operator made.
+            .get("/sign-in-link", account::sign_in_link_page)
+            .post("/sign-in-link", account::sign_in_link)
             // The second step of a sign-in, and setting up an authenticator a role requires.
             .get(two_step::CODE, two_step::code_page)
             .post(two_step::CODE, two_step::code)
@@ -311,6 +319,7 @@ impl Module for AdminModule {
             .no_store("/verify")
             .no_store("/forgot-password")
             .no_store("/reset-password")
+            .no_store("/sign-in-link")
             // Public pages: rendered on the server when `ssr` is enabled.
             .page("/", site::home)
             .page("/content/{id}", site::entity)

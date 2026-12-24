@@ -9,7 +9,7 @@
 //! language; signed-in visitors are rendered fresh).
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::response::Response;
 use corlith_core::{Error, Identifier, msg};
 use corlith_entity::FieldKind;
@@ -17,9 +17,9 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::display::Kind;
 use corlith_kernel::listings::{self, LISTED_TYPES, LISTINGS_ADMINISTER, Request, Row, Via};
-use corlith_kernel::pages::{CacheMetadata, Context, PageRequest};
+use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Tag};
 use corlith_kernel::paths::{self, LayoutPage};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, Principal, SITE_CONFIG};
 use corlith_listing::{AddressParameter, Listing, VisitorInput};
 use serde_json::{Map, Value, json};
 
@@ -330,10 +330,43 @@ pub async fn page(
     principal: Principal,
     Path(name): Path<String>,
     Query(query): Query<Vec<(String, String)>>,
+    RawQuery(raw): RawQuery,
     via: Via,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
-    render(&ctx, &principal, &name, None, &query, via, inertia).await
+    // A listing shown as the home page is at `/`: its own page's address goes there.
+    if corlith_kernel::home::listing(&ctx)
+        .await?
+        .is_some_and(|home| home.name.as_str() == name)
+    {
+        let mut location = localized(&ctx, "/").await?;
+        if let Some(raw) = raw.filter(|raw| !raw.is_empty()) {
+            location.push('?');
+            location.push_str(&raw);
+        }
+        return Ok(paths::found(&location));
+    }
+    let shown = Shown::Page(via);
+    render(&ctx, &principal, &name, None, &query, shown, inertia).await
+}
+
+/// `/` showing listing `name` (`corlith_kernel::home`).
+pub(crate) async fn home(
+    ctx: &AppContext,
+    principal: &Principal,
+    name: &str,
+    query: &[(String, String)],
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    render(ctx, principal, name, None, query, Shown::Home, inertia).await
+}
+
+/// Where a listing's results are shown.
+enum Shown {
+    /// Its own page, reached this way.
+    Page(Via),
+    /// The home page.
+    Home,
 }
 
 /// `Site/Listing` with the address parameter's value.
@@ -345,7 +378,17 @@ pub async fn page_with(
     via: Via,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
-    render(&ctx, &principal, &name, Some(&value), &query, via, inertia).await
+    let shown = Shown::Page(via);
+    render(
+        &ctx,
+        &principal,
+        &name,
+        Some(&value),
+        &query,
+        shown,
+        inertia,
+    )
+    .await
 }
 
 fn not_found() -> HttpError {
@@ -374,7 +417,7 @@ async fn render(
     name: &str,
     value: Option<&str>,
     pairs: &[(String, String)],
-    via: Via,
+    place: Shown,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     let listing = with_page(ctx, name).await?;
@@ -391,12 +434,14 @@ async fn render(
     else {
         return Err(not_found());
     };
+    let at_home = matches!(place, Shown::Home);
     let here = match value {
+        _ if at_home => "/".to_owned(),
         Some(value) => format!("{}/{}", spec.path, value.to_lowercase()),
         None => spec.path.clone(),
     };
     // A visit of the internal address goes to the page's own address.
-    if via.0.is_none() {
+    if matches!(&place, Shown::Page(via) if via.0.is_none()) {
         return Ok(paths::moved_to(&localized(ctx, &here).await?));
     }
     let prepared = listings::prepare(ctx, &listing).await?;
@@ -470,7 +515,11 @@ async fn render(
         }
     }
     let request = PageRequest {
-        page: corlith_kernel::pages::CachedPage::Listing,
+        page: if at_home {
+            corlith_kernel::pages::CachedPage::Home
+        } else {
+            corlith_kernel::pages::CachedPage::Listing
+        },
         path: here.clone(),
         query: input.canonical(&prepared.listing),
     };
@@ -501,6 +550,9 @@ async fn render(
                 .merged(&shown.media.metadata());
             for tag in listings::tags(&listing, &results.items)? {
                 metadata = metadata.with_tag(tag);
+            }
+            if at_home {
+                metadata = metadata.with_tag(Tag::config(SITE_CONFIG)?);
             }
             let mut props = Map::new();
             props.insert(
@@ -547,10 +599,12 @@ async fn render(
     }
     page.props.insert("markup".to_owned(), markup);
     page.props.insert("urls".to_owned(), urls);
-    page.props.insert(
-        "listing".to_owned(),
-        listings::describe(ctx, &prepared, &code, &languages).await,
-    );
+    let mut described = listings::describe(ctx, &prepared, &code, &languages).await;
+    // The choices and pages of a listing shown as the home page are links to `/`.
+    if at_home {
+        described["path"] = Value::String(languages.localized_path(&code, "/"));
+    }
+    page.props.insert("listing".to_owned(), described);
     page.props.insert("parameter".to_owned(), parameter_prop);
     page.props.insert(
         "chosen".to_owned(),
@@ -577,7 +631,7 @@ async fn render(
     }
     let mut response = inertia
         .without_forms()
-        .render("Site/Listing", props)
+        .render(if at_home { "Site/Home" } else { "Site/Listing" }, props)
         .await?;
     corlith_kernel::pages::apply_policy(&mut response, &page.policy);
     Ok(response)

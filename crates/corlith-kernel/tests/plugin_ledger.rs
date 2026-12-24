@@ -314,7 +314,17 @@ fn only_inserts_reach_the_ledger() {
                     || code.contains("plugin_ledger_seq_positive")
                     || code.contains("plugin_ledger_append_only()")))
     };
-    let unexpected: Vec<_> = uses.iter().filter(|(_, _, code)| !allowed(code)).collect();
+    // A restore puts the whole ledger back, in tables it has just made: the one other writer. It
+    // goes by the list of all tables, where the ledger stands once.
+    let restored = |file: &Path, code: &str| {
+        file.ends_with("corlith-backup/src/tables.rs") && code == "\"plugin_ledger\","
+    };
+    let classified = uses.iter().filter(|(file, _, code)| restored(file, code));
+    assert_eq!(classified.count(), 1, "{uses:#?}");
+    let unexpected: Vec<_> = uses
+        .iter()
+        .filter(|(file, _, code)| !allowed(code) && !restored(file, code))
+        .collect();
     assert!(
         unexpected.is_empty(),
         "statements other than the store's read and insert name the ledger: {unexpected:#?}"

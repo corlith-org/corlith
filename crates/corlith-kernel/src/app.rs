@@ -255,6 +255,8 @@ pub struct AppBuilder {
     follow_up_runner: bool,
     worker_adjust: Option<WorkerAdjust>,
     mail_transport: Option<Arc<dyn corlith_mail::Transport>>,
+    /// The deploy to begin before the migrations ([`Self::deploying`]).
+    deploying: Option<(governance::Actor, crate::deploy::Begin)>,
 }
 
 /// Adjusts the job worker's configuration before it starts.
@@ -303,6 +305,7 @@ impl AppBuilder {
             follow_up_runner: true,
             worker_adjust: None,
             mail_transport: None,
+            deploying: None,
         }
     }
 
@@ -486,6 +489,36 @@ impl AppBuilder {
         self
     }
 
+    /// Begin a deploy as `actor` before the migrations are applied ([`crate::deploy`]):
+    /// maintenance is on before anything of the site changes. On a site that does not have the
+    /// tables this needs yet, or whose pending migrations change them, it begins when the deploy
+    /// goes on ([`crate::deploy::run`]). A build that fails is recorded as the deploy's failure.
+    #[must_use]
+    pub fn deploying(mut self, actor: governance::Actor, begin: crate::deploy::Begin) -> Self {
+        self.deploying = Some((actor, begin));
+        self
+    }
+
+    /// The migrations this application would apply to its database, `provider/name`, changing
+    /// nothing: what a check asks before it builds the application, which applies them.
+    pub async fn pending_migrations(self) -> Result<Vec<String>> {
+        let found: Erased<'_, Result<Vec<String>>> = Box::pin(self.find_pending_migrations());
+        found.await
+    }
+
+    async fn find_pending_migrations(self) -> Result<Vec<String>> {
+        let settings = self.settings;
+        settings.validate()?;
+        let db = match self.db {
+            Some(db) => db,
+            None => Db::connect(&settings.database).await?,
+        };
+        let modules = built_in(&Producers::default(), self.modules)?;
+        let migrations = migrations_of(&modules);
+        db.pending(&migrations).await?;
+        pending(&db, &migrations).await
+    }
+
     /// Adjust the settings before building.
     pub fn settings(mut self, change: impl FnOnce(&mut Settings)) -> Self {
         change(&mut self.settings);
@@ -564,6 +597,11 @@ impl AppBuilder {
                 ctx.clone(),
                 crate::language::resolve::apply_preference,
             ))
+            // Inside the session: during maintenance only whoever may use the site then goes on.
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                crate::maintenance::pages,
+            ))
             .layer(axum::middleware::from_fn(body_limit::reject))
             .layer(axum::middleware::from_fn_with_state(
                 ctx.clone(),
@@ -634,7 +672,11 @@ impl AppBuilder {
         // Where mail programs unsubscribe a reader, and a new sender is confirmed: outside the session and the CSRF check.
         let unsubscribe = corlith_http::security::apply(
             crate::plugin_mail::router(ctx.clone())
-                .merge(crate::plugin_outside::senders::router(ctx.clone())),
+                .merge(crate::plugin_outside::senders::router(ctx.clone()))
+                .layer(axum::middleware::from_fn_with_state(
+                    ctx.clone(),
+                    crate::maintenance::outside,
+                )),
             security.clone(),
         );
         let health = corlith_http::security::apply(
@@ -713,8 +755,26 @@ impl AppBuilder {
         })
     }
 
-    /// Everything but the HTTP stack.
+    /// The migrations of every module of this application, in the order they are applied, without
+    /// a database: the schema this release has.
+    pub fn migrations(self) -> Result<Vec<Migration>> {
+        Ok(migrations_of(&built_in(
+            &Producers::default(),
+            self.modules,
+        )?))
+    }
+
+    /// Everything but the HTTP stack. A failure after a deploy began is recorded as the deploy's.
     async fn prepare(self) -> Result<Prepared> {
+        let mut unfinished = UnfinishedDeploy::default();
+        let prepared: Erased<'_, Result<Prepared>> = Box::pin(self.prepare_after(&mut unfinished));
+        match prepared.await {
+            Ok(prepared) => Ok(prepared),
+            Err(error) => Err(unfinished.failed(error).await),
+        }
+    }
+
+    async fn prepare_after(self, unfinished: &mut UnfinishedDeploy) -> Result<Prepared> {
         let mut settings = self.settings;
         #[cfg(feature = "testing")]
         let plugin_dir = if self.temporary_plugin_dir || self.temporary_files_dir {
@@ -768,45 +828,90 @@ impl AppBuilder {
             }
             _ => None,
         };
-        // The media module's job producer, shared with the media service.
-        let media_producer = Arc::new(std::sync::OnceLock::new());
-        // The paths module's job producer (alias regeneration), shared with its service.
-        let paths_producer = Arc::new(std::sync::OnceLock::new());
-        // The search module's job producer (index updates and rebuilds).
-        let search_producer = Arc::new(std::sync::OnceLock::new());
-        let mut modules: Vec<Arc<dyn Module>> = vec![
-            Arc::new(EntityModule),
-            Arc::new(AuthModule),
-            Arc::new(SystemModule),
-            Arc::new(JobsModule),
-            Arc::new(MailModule),
-            Arc::new(CacheModule),
-            Arc::new(crate::text::TextModule),
-            Arc::new(crate::media::MediaModule::new(Arc::clone(&media_producer))),
-            Arc::new(crate::paths::PathsModule::new(Arc::clone(&paths_producer))),
-            Arc::new(crate::api::ApiModule),
-            Arc::new(crate::display::DisplayModule),
-            Arc::new(crate::terms::TermsModule),
-            Arc::new(crate::composition::CompositionModule),
-            Arc::new(crate::editorial::EditorialModule),
-            Arc::new(crate::language::LanguageModule),
-            Arc::new(crate::themes::ThemesModule),
-            Arc::new(crate::listings::ListingsModule),
-            Arc::new(crate::stages::StagesModule),
-            Arc::new(crate::search::SearchModule::new(Arc::clone(
-                &search_producer,
-            ))),
-            Arc::new(crate::events::EventsModule),
-            Arc::new(crate::cards::CardsModule),
-            Arc::new(crate::plugin_services::PluginServicesModule),
-        ];
-        crate::module::reject_reserved(&self.modules)?;
-        modules.extend(self.modules);
-        let modules = order_modules(modules)?;
-        let migrations: Vec<Migration> = modules
-            .iter()
-            .flat_map(|module| module.migrations().iter().copied())
-            .collect();
+        let producers = Producers::default();
+        let modules = built_in(&producers, self.modules)?;
+        let migrations = migrations_of(&modules);
+        let permissions = Arc::new(PermissionRegistry::new());
+        let hashing = if self.cheap_hashing {
+            PasswordHashing::with_cost(8, 1, 1)?
+        } else {
+            PasswordHashing::default()
+        };
+        // The witness mint of the raw authority layer: made here, bound into the user and
+        // role services, and owned by the authority gate (no process-wide claim).
+        let mint = GateMint::new();
+        let users = mail::with_self_service(UserService::new(
+            db.clone(),
+            AuthConfig {
+                hashing,
+                throttle: self.throttle,
+            },
+        ))
+        .bound_to(&mint)?;
+        let roles = RoleService::new(db.clone(), Arc::clone(&permissions)).bound_to(&mint)?;
+        let access = AccessService::new(db.clone());
+        let clock: Arc<dyn corlith_cache::Clock> = self
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(corlith_cache::SystemClock));
+        let governance = Governance::new(
+            db.clone(),
+            users.clone(),
+            roles.clone(),
+            access.clone(),
+            Arc::clone(&permissions),
+            mint,
+            Arc::clone(&clock),
+        );
+        let kv = KvStore::new(db.clone());
+        // A deploy begins before anything of the site is changed: with the gate alone, which reads
+        // nothing until it is used.
+        let deploying = crate::deploy::Deploying::default();
+        if let Some((actor, begin)) = self.deploying {
+            let waiting = pending(&db, &migrations).await?;
+            // The tables of the gate and of the key/value store are there as this code knows them.
+            let ready = !waiting.iter().any(|migration| {
+                [
+                    corlith_entity::PROVIDER,
+                    corlith_auth::PROVIDER,
+                    crate::system::SYSTEM,
+                ]
+                .iter()
+                .any(|provider| {
+                    migration
+                        .strip_prefix(provider)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                })
+            });
+            if ready {
+                let deploy = governance::operations::begin_deploy(
+                    &governance,
+                    &kv,
+                    clock.as_ref(),
+                    &actor,
+                    &begin,
+                )
+                .await?;
+                unfinished.set(Unfinished {
+                    governance: governance.clone(),
+                    kv: kv.clone(),
+                    clock: Arc::clone(&clock),
+                    actor: actor.clone(),
+                    deploy: deploy.clone(),
+                });
+                // The other instances have seen it before the first change.
+                tokio::time::sleep(crate::maintenance::interval(&settings)).await;
+                *deploying
+                    .begun
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(crate::deploy::Begun {
+                        actor,
+                        deploy,
+                        migrations: Vec::new(),
+                    });
+            }
+        }
         let applied = match &owner {
             Some(owner) => {
                 let applied = owner.apply(&migrations).await?;
@@ -826,11 +931,11 @@ impl AppBuilder {
             None if db.pending(&migrations).await? == 0 => Vec::new(),
             None => db.apply(&migrations).await?,
         };
+        deploying.applied(&applied);
 
         let hooks = Arc::new(HookBus::new());
         // Closes the bus if this build fails, or when the application is dropped.
         let hook_owner = HookOwner::new(Arc::clone(&hooks));
-        let permissions = Arc::new(PermissionRegistry::new());
         let field_types = Arc::new(FieldTypeRegistry::new());
         let entity_types = Arc::new(EntityTypeRegistry::new());
         let menu = Arc::new(MenuRegistry::default());
@@ -868,11 +973,6 @@ impl AppBuilder {
             }
         }
 
-        let hashing = if self.cheap_hashing {
-            PasswordHashing::with_cost(8, 1, 1)?
-        } else {
-            PasswordHashing::default()
-        };
         let config = ConfigStore::new(db.clone());
         config.register_schema(Arc::new(crate::context::SiteSchema));
         config.register_schema(Arc::new(crate::editorial::SettingsSchema));
@@ -882,7 +982,6 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::search::SettingsSchema));
         config.register_schema(Arc::new(crate::cards::SettingsSchema));
         crate::media::start_renditions(&config, &settings, &mut media_settings).await?;
-        let kv = KvStore::new(db.clone());
         let subtypes = SubtypeStore::new(
             config.clone(),
             Arc::clone(&entity_types),
@@ -921,33 +1020,7 @@ impl AppBuilder {
             file_uses.clone(),
             content_records,
         );
-        // The witness mint of the raw authority layer: made here, bound into the user and
-        // role services, and owned by the authority gate (no process-wide claim).
-        let mint = GateMint::new();
-        let users = mail::with_self_service(UserService::new(
-            db.clone(),
-            AuthConfig {
-                hashing,
-                throttle: self.throttle,
-            },
-        ))
-        .bound_to(&mint)?;
-        let roles = RoleService::new(db.clone(), Arc::clone(&permissions)).bound_to(&mint)?;
-        let access = AccessService::new(db.clone());
         users.refold_identifiers().await?;
-        let clock: Arc<dyn corlith_cache::Clock> = self
-            .clock
-            .clone()
-            .unwrap_or_else(|| Arc::new(corlith_cache::SystemClock));
-        let governance = Governance::new(
-            db.clone(),
-            users.clone(),
-            roles.clone(),
-            access.clone(),
-            Arc::clone(&permissions),
-            mint,
-            Arc::clone(&clock),
-        );
         // What follows a change through the gate for the site's addresses is recorded with it
         // from the gate's first use on — the permissions synchronised below included — and
         // carried out after it (twenty-fourth review Q1).
@@ -1114,7 +1187,7 @@ impl AppBuilder {
             governance: governance.clone(),
             kv: kv.clone(),
             body_limit: self.body_limit,
-            producer: Arc::clone(&media_producer),
+            producer: Arc::clone(&producers.media),
             hooks: Arc::clone(&hooks),
             field_types: Arc::clone(&field_types),
             cache: cache.clone(),
@@ -1155,7 +1228,7 @@ impl AppBuilder {
             routed: routed.clone(),
             origin: BaseUrl::parse(&settings.app.base_url)?.origin().to_string(),
             default_site_name: settings.app.name.clone(),
-            producer: Arc::clone(&paths_producer),
+            producer: Arc::clone(&producers.paths),
             follow_ups: follow_ups.clone(),
         })?;
         // Term hierarchies: no term may become its own ancestor, no set too deep.
@@ -1228,7 +1301,7 @@ impl AppBuilder {
         // Site search: the index that fits the database; every save and delete of a searched
         // item queues its update.
         let search =
-            crate::search::SearchService::new(guarded.clone(), Arc::clone(&search_producer))
+            crate::search::SearchService::new(guarded.clone(), Arc::clone(&producers.search))
                 .await?;
         search.attach_jobs(job_system.jobs().clone());
         search.register_hooks(&hooks)?;
@@ -1278,6 +1351,13 @@ impl AppBuilder {
                 crate::warnings::LEDGER_KEY_MISSING_TEXT,
             );
         }
+        let site_modules = crate::deploy::Modules(modules.clone());
+        site_modules.check_steps()?;
+        let maintenance = crate::maintenance::MaintenanceMode::new(
+            KvStore::new(db.clone()),
+            Arc::clone(&clock),
+            crate::maintenance::interval(&settings),
+        );
         let ctx = AppContext::new(
             Services {
                 visits: crate::plugin_visits::VisitLog::default(),
@@ -1328,6 +1408,9 @@ impl AppBuilder {
                 clock,
                 pages,
                 facts: crate::tools::SiteFacts::of(&modules, &migrations),
+                maintenance,
+                modules: site_modules,
+                deploying,
             },
             hook_owner,
         );
@@ -1347,6 +1430,7 @@ impl AppBuilder {
             let marker = format!("system.module.{}", module.name());
             if config.get(&marker).await?.is_none() {
                 module.install(&ctx).await?;
+                crate::deploy::installed(&ctx, module.as_ref()).await?;
                 config
                     .set(&marker, &json!({ "version": module.version() }))
                     .await?;
@@ -1416,6 +1500,113 @@ impl AppBuilder {
             plugin_dir,
         })
     }
+}
+
+/// A future on the heap without its type: the futures of the commands that wait for it would
+/// otherwise be made of it, deeper than the compiler goes.
+type Erased<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The deploy that began while the application is built, until it is.
+#[derive(Default)]
+struct UnfinishedDeploy(Option<Box<Unfinished>>);
+
+struct Unfinished {
+    governance: Governance,
+    kv: KvStore,
+    clock: Arc<dyn corlith_cache::Clock>,
+    actor: governance::Actor,
+    deploy: crate::deploy::Deploy,
+}
+
+impl UnfinishedDeploy {
+    fn set(&mut self, unfinished: Unfinished) {
+        self.0 = Some(Box::new(unfinished));
+    }
+
+    /// `error`, with which the build failed: recorded as the deploy's failure, if one began.
+    async fn failed(self, error: Error) -> Error {
+        let Some(mut unfinished) = self.0 else {
+            return error;
+        };
+        crate::deploy::record_failure(
+            &unfinished.governance,
+            &unfinished.kv,
+            unfinished.clock.as_ref(),
+            &unfinished.actor,
+            &mut unfinished.deploy,
+            &error,
+        )
+        .await;
+        crate::deploy::stopped(&unfinished.deploy, error)
+    }
+}
+
+/// The job producers some modules share with the services that enqueue for them: the media
+/// module's, the paths module's (alias regeneration) and the search module's (index updates and
+/// rebuilds).
+#[derive(Default)]
+struct Producers {
+    media: Arc<std::sync::OnceLock<corlith_jobs::Producer>>,
+    paths: Arc<std::sync::OnceLock<corlith_jobs::Producer>>,
+    search: Arc<std::sync::OnceLock<corlith_jobs::Producer>>,
+}
+
+/// The kernel's own modules and `added`, in dependency order.
+fn built_in(producers: &Producers, added: Vec<Arc<dyn Module>>) -> Result<Vec<Arc<dyn Module>>> {
+    let mut modules: Vec<Arc<dyn Module>> = vec![
+        Arc::new(EntityModule),
+        Arc::new(AuthModule),
+        Arc::new(SystemModule),
+        Arc::new(JobsModule),
+        Arc::new(MailModule),
+        Arc::new(CacheModule),
+        Arc::new(crate::text::TextModule),
+        Arc::new(crate::media::MediaModule::new(Arc::clone(&producers.media))),
+        Arc::new(crate::paths::PathsModule::new(Arc::clone(&producers.paths))),
+        Arc::new(crate::api::ApiModule),
+        Arc::new(crate::display::DisplayModule),
+        Arc::new(crate::terms::TermsModule),
+        Arc::new(crate::composition::CompositionModule),
+        Arc::new(crate::editorial::EditorialModule),
+        Arc::new(crate::language::LanguageModule),
+        Arc::new(crate::themes::ThemesModule),
+        Arc::new(crate::listings::ListingsModule),
+        Arc::new(crate::stages::StagesModule),
+        Arc::new(crate::search::SearchModule::new(Arc::clone(
+            &producers.search,
+        ))),
+        Arc::new(crate::events::EventsModule),
+        Arc::new(crate::cards::CardsModule),
+        Arc::new(crate::plugin_services::PluginServicesModule),
+    ];
+    crate::module::reject_reserved(&added)?;
+    modules.extend(added);
+    order_modules(modules)
+}
+
+fn migrations_of(modules: &[Arc<dyn Module>]) -> Vec<Migration> {
+    modules
+        .iter()
+        .flat_map(|module| module.migrations().iter().copied())
+        .collect()
+}
+
+/// Those of `migrations` not completely applied to `db`, `provider/name`.
+pub(crate) async fn pending(db: &Db, migrations: &[Migration]) -> Result<Vec<String>> {
+    let applied = db.applied_steps().await?;
+    Ok(migrations
+        .iter()
+        .filter(|migration| {
+            let done = applied
+                .iter()
+                .filter(|(provider, name, _)| {
+                    provider == migration.provider && name == migration.name
+                })
+                .count();
+            done < migration.steps.len()
+        })
+        .map(|migration| format!("{}/{}", migration.provider, migration.name))
+        .collect())
 }
 
 /// The result of [`AppBuilder::prepare`].

@@ -40,7 +40,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use corlith_core::Result;
 
-use crate::backend::{BinSpec, CacheBackend, Entry, Stamp, TagVersions};
+use crate::backend::{BinSpec, BinUsage, CacheBackend, Entry, Stamp, TagVersions};
 use crate::clock::Clock;
 use crate::database::DatabaseBackend;
 use crate::memory::{MemoryLimits, MemoryStore};
@@ -222,5 +222,12 @@ impl CacheBackend for ChainBackend {
     /// its next sync (within `sync_interval`), like every other instance.
     async fn invalidate_in(&self, tx: &mut corlith_db::Tx, tags: &[Tag]) -> Result<bool> {
         self.back.invalidate_in(tx, tags).await
+    }
+
+    /// Both tiers: this process's memory and the shared database.
+    async fn usage(&self) -> Result<Vec<BinUsage>> {
+        let mut usage = self.front.usage_by_bin();
+        usage.extend(self.back.usage().await?);
+        Ok(usage)
     }
 }

@@ -332,6 +332,9 @@ pub struct PageSpec {
     /// Its feed (at `<path>/feed`), of what a visitor who is not signed in may view.
     #[serde(default)]
     pub feed: Feed,
+    /// The breadcrumbs of an item of a content type this listing shows name this page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub breadcrumbs: bool,
 }
 
 /// Plain one-line text of at most `max` characters, required unless `optional`.
