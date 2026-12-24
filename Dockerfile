@@ -18,7 +18,7 @@
 # tool moves both. Every file naming an image names the same digest (`cargo test -p xtask`).
 
 # --- Frontend: `npm ci && npm run build` writes ../public/build and ../public/ssr ---------
-FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS frontend
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -75,7 +75,7 @@ COPY LICENSE NOTICE /
 # The SSR bundle has every dependency inlined, so this image is plain Node plus one
 # directory: no npm, no node_modules. It listens on the private network only (never
 # publish its port: it is unauthenticated by design).
-FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS ssr
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS ssr
 WORKDIR /app
 COPY --from=frontend /src/public/ssr /app/ssr
 ENV NODE_ENV=production \
