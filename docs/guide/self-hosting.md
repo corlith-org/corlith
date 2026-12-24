@@ -846,6 +846,8 @@ replaces the file.
 denying); nothing is recorded meanwhile. Put the file back and restart: everything runs as before. Without
 a copy, move a damaged file away, run `corlith plugin ledger-key generate --file`, restart, and decide on each
 entry with `corlith plugin ledger-adopt` (below): a new key vouches for nothing the old one had vouched for.
+`corlith restore` makes the file too, on a server without a key, when nothing vouches for the record
+in the backup ([below](#restore)).
 **When you move a site,** take the whole plugin directory with the database.
  A key in the settings goes before the
 file. To keep the key further away from the site's data, copy the file's content into
@@ -1100,7 +1102,10 @@ A backup keeps what is erased from the site later, a person's data and files too
 after a time you can answer for, and after restoring one, erase again what was erased since.
 
 `backup create` does not apply migrations, so it can be run with a new release before the upgrade.
-It is recorded in the audit log, with the digest it printed. While migrations are pending it is not,
+It is recorded in the audit log, with the digest it printed. It stops at a row that is longer than
+256 MiB or would take more than about 512 MiB of memory, and names the row's table and key. No content
+gets there with the default `api.max_body_bytes`; raise that to 16 MiB or more and a document of very
+many short values can. While migrations are pending it is not,
 and it says so.
 
 ### Restore
@@ -1161,16 +1166,27 @@ the next deploy does again those that were done since.
 The audit log is restored with its chain, so `corlith audit verify` still holds, and the restore is
 its next record. A head you wrote down after the backup was made is not in it any more.
 
-Plugins need their ledger key: set the old site's `plugins.ledger_key`, or put its `.ledger-key` in
-the plugin directory. Until then they are held.
+If the old site had a ledger key, its plugins need it: set the old site's `plugins.ledger_key`, or put
+its `.ledger-key` in the plugin directory. Until then they are held (unless
+`plugins.allow_unauthenticated_ledger` is set).
 
-**The record of trusted publishers.** If the old site had no ledger key and this server has one, the
-server takes the record over as far as the `.ledger-head` in the backup vouches for it. It does so
-only for a backup that this server's own `backup.key` opens: set the old site's key there when you
-move a site. From a backup that is not encrypted, or that only a key named with `--key-file` opens,
-the head is not taken, since whoever wrote the file could have written both. The plugins are then
-held, the restore says so, and you decide with
-[`corlith plugin ledger-adopt`](command-line.md#plugins) on each entry.
+**The record of trusted publishers.** If the old site had no ledger key, what happens depends on
+whether this server's own `backup.key` opens the backup. Set the old site's key there when you move a
+site.
+
+- **It does.** The `.ledger-head` in the backup vouches for the record. A server with a ledger key
+  takes the record over that far; one without runs on it as the old site did, and in production asks
+  for a key first.
+- **It does not**: the backup is not encrypted, or only a key named with `--key-file` opens it.
+  Whoever wrote the file could have written the record and its head, so the head is not taken. The
+  plugins are held, the restore says so, and you decide with
+  [`corlith plugin ledger-adopt`](command-line.md#plugins) on each entry. A server without a ledger
+  key would hold nothing, so the restore makes one, `.ledger-key` in the plugin directory: keep a
+  copy of it apart from the database, and if several servers do not share that directory, set its
+  content as `plugins.ledger_key` on all of them.
+
+A copy made by `corlith backup sanitise` is judged by the backup it was made from: only from one that
+the site's own key opened does it take the head along.
 
 ### A copy for development
 
@@ -1179,7 +1195,8 @@ corlith backup sanitise /backups/site-2026-12-23.corlith --out dev.corlith
 ```
 
 This writes a second file without personal data. It is not encrypted unless you name a key for it
-with `--out-key-file`.
+with `--out-key-file`. Nothing proves who wrote one that is not encrypted, so its plugins are held
+where you restore it until you decide ([above](#restore)).
 
 - Accounts stay, with their roles, as `user-…` with an address that reaches nobody and a password
   nobody knows. Make yourself an account after restoring (`corlith user create`).

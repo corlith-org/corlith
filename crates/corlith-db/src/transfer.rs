@@ -33,6 +33,8 @@ use crate::{Db, DbResultExt, INTENTS, LEDGER, SqlxPool, Tx};
 pub struct TableShape {
     pub name: &'static str,
     pub columns: Vec<Column>,
+    /// The names of the columns of its primary key.
+    pub key: &'static [&'static str],
 }
 
 impl TableShape {
@@ -52,6 +54,7 @@ pub fn tables(migrations: &[Migration]) -> Result<Vec<TableShape>> {
             Step::CreateTable(table) => shapes.push(TableShape {
                 name: table.name,
                 columns: table.columns.to_vec(),
+                key: table.primary_key,
             }),
             Step::DropTable(name) => shapes.retain(|shape| shape.name != *name),
             Step::AddColumn { table, column } => {

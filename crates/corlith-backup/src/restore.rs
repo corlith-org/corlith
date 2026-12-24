@@ -5,15 +5,19 @@
 //! one transaction. Only when that is done does anything that was there give way.
 
 use std::io::Read;
+use std::path::PathBuf;
 
 use bytes::Bytes;
 use corlith_core::{Error, Result};
 use corlith_db::schema::{Migration, Type};
 use corlith_db::transfer::{self, Cell, Row, TableShape};
 use corlith_db::{Dialect, Timestamp, Tx};
-use corlith_kernel::plugins::{LEDGER_HEAD_FILE, LEDGER_KEY_FILE};
+use corlith_kernel::plugins::{
+    LEDGER_HEAD_FILE, LEDGER_KEY_FILE, LEDGER_TABLE, kept_ledger_key, replace_lost_ledger_key,
+};
 use corlith_media::storage::{ByteReader, Storage};
 use corlith_media::{StorageKey, StorageRegistry};
+use corlith_plugin::LedgerEntry;
 use futures::SinkExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -38,9 +42,6 @@ pub struct Options {
     pub keep_jobs: bool,
     /// Put every file into this storage, whichever it was in.
     pub files_to: Option<String>,
-    /// The site's own backup key opened the archive. Only then does the head of the plugins'
-    /// ledger come from it: it vouches for a ledger that anybody else could have written with it.
-    pub own_key: bool,
     /// Also a copy without personal data in place of a site that is in use.
     pub sanitised: bool,
     /// Also an archive that says it becomes very many times as large as it is.
@@ -56,12 +57,90 @@ pub struct Restored {
     pub plugin_files: u64,
     /// Whether there was a site before.
     pub replaced: bool,
-    /// Whether the plugins' ledger was made with a key that is not here.
-    pub needs_ledger_key: bool,
-    /// Whether the archive had a head of the ledger that was not taken ([`Options::own_key`]).
+    /// How the plugins' ledger and this server's key for it go together.
+    pub ledger: Ledger,
+    /// Whether the archive had a head of the ledger that was not taken ([`Archive::own_key`]).
     pub ledger_head_passed_over: bool,
     /// What could not be done after the database was written, if anything.
     pub unfinished: Vec<String>,
+}
+
+/// How the plugins' ledger of an archive goes together with the ledger key of the server it is
+/// restored to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Ledger {
+    /// The server has a key, or there is nothing to hold with one: opening the site decides.
+    #[default]
+    Settled,
+    /// It was written with a key, and the server has none: the plugins are held until the key is
+    /// there, unless `plugins.allow_unauthenticated_ledger` is set.
+    KeyMissing,
+    /// It was written without a key, the server has none, and the site's own backup vouches for
+    /// it: it is as good as it was where it comes from.
+    Unkeyed,
+    /// The server had no key, and nothing vouches for the ledger. A server without a key would
+    /// run on it as it is, so one was made in this file: the plugins are held until the operator
+    /// has decided on every entry (seventieth review BK2).
+    KeyMade(PathBuf),
+}
+
+/// What an archive has of plugins, as its first reading shows it.
+#[derive(Debug, Default)]
+struct Trust {
+    /// Entries in the ledger.
+    entries: bool,
+    /// One of them was authenticated with a key.
+    keyed: bool,
+    /// The head of the ledger.
+    head: bool,
+    /// Files of plugins.
+    packages: bool,
+}
+
+impl Trust {
+    fn row(&mut self, shape: &TableShape, row: &Row) {
+        if shape.name != LEDGER_TABLE {
+            return;
+        }
+        self.entries = true;
+        // Read as the kernel reads it: an entry only this looked upon as keyed would be held by
+        // nothing.
+        self.keyed |= matches!(
+            shape.index_of("entry").and_then(|at| row.get(at)),
+            Some(Cell::Json(entry)) if serde_json::from_value::<LedgerEntry>(entry.clone())
+                .is_ok_and(|entry| entry.mac().is_some())
+        );
+    }
+
+    fn plugin_file(&mut self, path: &str) {
+        self.head |= path == LEDGER_HEAD_FILE;
+        self.packages |= path.contains('/');
+    }
+
+    /// What becomes of the ledger. Nothing is made yet.
+    fn on(&self, site: &Site<'_>, own_key: bool) -> Result<Ledger> {
+        let settings = &site.settings.plugins;
+        if !self.entries && !self.packages {
+            return Ok(Ledger::Settled);
+        }
+        let vouched = own_key && self.head;
+        let has_key = settings.ledger_key.is_some()
+            || match kept_ledger_key(&settings.dir) {
+                Ok(key) => key.is_some(),
+                Err(_) if vouched => false,
+                // The site would open without a key, and hold nothing.
+                Err(error) => return Err(explained(error, "Nothing was changed.", &[])),
+            };
+        Ok(if has_key {
+            Ledger::Settled
+        } else if self.keyed && (vouched || !settings.allow_unauthenticated_ledger) {
+            Ledger::KeyMissing
+        } else if vouched {
+            Ledger::Unkeyed
+        } else {
+            Ledger::KeyMade(settings.dir.join(LEDGER_KEY_FILE))
+        })
+    }
 }
 
 /// An archive may become this many times as large as it is, or this large, without being asked
@@ -118,7 +197,7 @@ pub async fn restore(
     if !options.any_size {
         check_size(archive)?;
     }
-    plan.check(archive)?;
+    let ledger = plan.check(archive)?.on(site, archive.own_key())?;
 
     let mut work = Work {
         archive,
@@ -134,6 +213,14 @@ pub async fn restore(
             return Err(explained(error, "Nothing was changed.", &left));
         }
     };
+    // Before the database: at no moment, should this be killed, is the ledger there and the key
+    // that holds it back not.
+    if let Ledger::KeyMade(_) = ledger
+        && let Err(error) = replace_lost_ledger_key(&site.settings.plugins.dir)
+    {
+        let left = work.take_back().await;
+        return Err(explained(error, "Nothing was changed.", &left));
+    }
     // Whoever is signed in now is not when the accounts are others. Not in the transaction: the
     // table is that of another library, and nobody is worse off for signing in again.
     let written = match corlith_http::session::end_all(site.db).await {
@@ -143,7 +230,12 @@ pub async fn restore(
     let rows = match written {
         Ok(rows) => rows,
         Err((error, emptied)) => {
-            let left = work.take_back().await;
+            let mut left = work.take_back().await;
+            if let Ledger::KeyMade(file) = &ledger
+                && std::fs::remove_file(file).is_err()
+            {
+                left.push(file.display().to_string());
+            }
             let state = if emptied {
                 "The database's tables were made anew and may be empty now (MySQL and MariaDB \
                  cannot take that back): run the restore again."
@@ -161,9 +253,7 @@ pub async fn restore(
         files: work.archive.manifest().files.count,
         plugin_files: work.archive.manifest().plugins.count,
         replaced,
-        needs_ledger_key: work.archive.manifest().plugins.count > 0
-            && site.settings.plugins.ledger_key.is_none()
-            && !site.settings.plugins.dir.join(LEDGER_KEY_FILE).exists(),
+        ledger,
         ledger_head_passed_over: work.ledger_head_passed_over,
         unfinished: Vec::new(),
     };
@@ -325,12 +415,20 @@ impl<'a> Plan<'a> {
     }
 
     /// Read the whole archive, and refuse whatever could not be written.
-    fn check(&self, archive: &mut Archive) -> Result<()> {
+    fn check(&self, archive: &mut Archive) -> Result<Trust> {
         let encrypted = archive.encrypted();
+        let mut trust = Trust::default();
         walk(archive, &mut |seen| match seen {
-            Seen::Row(entry, row) => self.check_row(self.shape(&entry.name)?, row),
+            Seen::Row(entry, row) => {
+                let shape = self.shape(&entry.name)?;
+                trust.row(shape, row);
+                self.check_row(shape, row)
+            }
             Seen::File(name) => self.place(name).map(drop),
-            Seen::Plugin(path) if plugins::acceptable(path) => Ok(()),
+            Seen::Plugin(path) if plugins::acceptable(path) => {
+                trust.plugin_file(path);
+                Ok(())
+            }
             Seen::Plugin(path) => Err(damaged(format!("{path} is no file of a plugin"))),
         })
         .map_err(|error| {
@@ -340,7 +438,8 @@ impl<'a> Plan<'a> {
                 "Nothing was changed. The backup is not encrypted, so anybody may have written it."
             };
             explained(error, state, &[])
-        })
+        })?;
+        Ok(trust)
     }
 
     fn check_row(&self, shape: &TableShape, row: &Row) -> Result<()> {
@@ -557,7 +656,7 @@ impl Work<'_> {
 
     /// Add the files that are not there, and lay the plugins ready in `dir`.
     async fn files_and_plugins(&mut self, dir: &std::path::Path) -> Result<plugins::Staged> {
-        let staged = plugins::Staged::new(dir, self.options.own_key)?;
+        let staged = plugins::Staged::new(dir, self.archive.own_key())?;
         self.archive.rewind();
         while let Some((kind, name)) = self.archive.next_part()? {
             match kind {
@@ -583,7 +682,7 @@ impl Work<'_> {
                 }
                 Kind::Plugin => {
                     self.ledger_head_passed_over |=
-                        name == LEDGER_HEAD_FILE && !self.options.own_key;
+                        name == LEDGER_HEAD_FILE && !self.archive.own_key();
                     staged.add(self.archive, &name)?;
                 }
                 Kind::Table | Kind::Manifest => {

@@ -9,7 +9,7 @@ use corlith_auth::PasswordHashing;
 use corlith_core::{ACCOUNT_CARD, Error, Result};
 use corlith_db::schema::{Migration, Type};
 use corlith_db::transfer::{self, Cell, Row, TableShape};
-use corlith_kernel::plugins::REVOCATION_FILE;
+use corlith_kernel::plugins::{LEDGER_HEAD_FILE, REVOCATION_FILE};
 use uuid::Uuid;
 
 use crate::archive::{Adding, Archive, ArchiveWriter, Kind, Manifest};
@@ -36,6 +36,10 @@ pub struct Sanitised {
 
 /// Write a copy of `archive` without personal data to `out`, a file that must not exist,
 /// encrypted with `key`. `migrations` are those of this release, which must know the backup's.
+///
+/// The head of the plugins' ledger comes into the copy only if [`Archive::own_key`] says that it
+/// may be believed: the copy may be written with the site's own key, which would then vouch for
+/// whatever a foreign archive says (seventieth review BK1).
 pub async fn sanitise(
     archive: &mut Archive,
     migrations: &[Migration],
@@ -82,15 +86,14 @@ pub async fn sanitise(
                         continue;
                     }
                     bytes.clear();
-                    if !rows::encode(&row, &mut bytes) {
-                        return Err(Error::storage(format!("a row of {name} is too long")));
-                    }
+                    rows::encode_of(shape, &row, &mut bytes)?;
                     writer.write(&bytes)?;
                     count += 1;
                 }
                 entries.push(entry(shape, count, &writer.end()?));
             }
             Kind::File if !cleaner.gone.kept.contains(&name) => {}
+            Kind::Plugin if name == LEDGER_HEAD_FILE && !archive.own_key() => {}
             Kind::Plugin if name == REVOCATION_FILE => {
                 // Each key has a reason somebody wrote.
                 let mut text = String::new();

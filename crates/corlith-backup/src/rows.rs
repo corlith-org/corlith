@@ -9,10 +9,10 @@ use std::cell::Cell as Counter;
 use std::fmt;
 use std::io::{ErrorKind, Read};
 
-use corlith_core::Result;
+use corlith_core::{Error, Result};
 use corlith_db::Timestamp;
 use corlith_db::schema::Type;
-use corlith_db::transfer::{Cell, Row};
+use corlith_db::transfer::{Cell, Row, TableShape};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use uuid::Uuid;
@@ -140,7 +140,42 @@ pub(crate) fn type_named(name: &str) -> Option<Type> {
     })
 }
 
+/// [`encode`] for a row of the table `shape`: one that does not fit is an error that names it,
+/// so that whoever runs the backup can find it (seventieth review BK3).
+pub(crate) fn encode_of(shape: &TableShape, row: &Row, out: &mut Vec<u8>) -> Result<()> {
+    encode_of_within(shape, row, out, MAX_MEMORY)
+}
+
+fn encode_of_within(shape: &TableShape, row: &Row, out: &mut Vec<u8>, memory: usize) -> Result<()> {
+    if encode_within(row, out, memory) {
+        return Ok(());
+    }
+    Err(Error::storage(format!(
+        "the row of {} with {} is too long, or holds too many values, for a backup",
+        shape.name,
+        key_of(shape, row)
+    )))
+}
+
+/// The primary key of `row`, for a person to read: what is in it is quoted, with control
+/// characters written out.
+fn key_of(shape: &TableShape, row: &Row) -> String {
+    let columns = shape.key.iter().map(|name| {
+        let cell = shape.index_of(name).and_then(|at| row.get(at));
+        let value = match cell {
+            Some(Cell::Uuid(id)) => id.to_string(),
+            Some(Cell::Text(text)) => format!("{text:?}"),
+            Some(Cell::Int(number)) => number.to_string(),
+            Some(Cell::BigInt(number)) => number.to_string(),
+            other => format!("{other:?}"),
+        };
+        format!("{name} = {value}")
+    });
+    columns.collect::<Vec<_>>().join(", ")
+}
+
 /// Append `row` to `out`; false when it is longer, or takes more memory, than an archive's may.
+#[cfg(test)]
 pub(crate) fn encode(row: &Row, out: &mut Vec<u8>) -> bool {
     encode_within(row, out, MAX_MEMORY)
 }
@@ -320,5 +355,33 @@ mod tests {
         bytes[..4].copy_from_slice(&len.to_le_bytes());
         let read = decode(&mut bytes.as_slice(), &[Type::Json], &mut Vec::new());
         assert!(read.expect_err("refused").to_string().contains("more than"));
+    }
+
+    /// Seventieth review BK3: whoever has a row that no backup takes is told which one it is, and
+    /// what is in its key cannot steer the terminal.
+    #[test]
+    fn a_row_that_does_not_fit_is_named() {
+        let column = |name, ty| corlith_db::schema::Column::new(name, ty);
+        let shape = TableShape {
+            name: "drafts",
+            columns: vec![
+                column("data", Type::Json),
+                column("name", Type::Text { max: None }),
+                column("place", Type::Int),
+            ],
+            key: &["name", "place"],
+        };
+        let row = vec![
+            Cell::Json(json!([0, 0, 0])),
+            Cell::Text("a\u{1b}[2J\u{9b}\u{202e}b".to_owned()),
+            Cell::Int(7),
+        ];
+        let error = encode_of_within(&shape, &row, &mut Vec::new(), VALUE)
+            .expect_err("too much")
+            .to_string();
+        let named =
+            r#"the row of drafts with name = "a\u{1b}[2J\u{9b}\u{202e}b", place = 7 is too"#;
+        assert!(error.contains(named), "{error}");
+        encode_of(&shape, &row, &mut Vec::new()).expect("fits");
     }
 }

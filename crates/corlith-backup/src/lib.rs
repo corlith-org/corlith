@@ -31,7 +31,7 @@ mod verify;
 
 pub use archive::{Archive, Manifest, TableEntry, Together};
 pub use create::{Created, create};
-pub use restore::{Options, Restored, restore};
+pub use restore::{Ledger, Options, Restored, restore};
 pub use sanitise::{Sanitised, sanitise};
 pub use seal::{FORMAT, Key};
 pub use verify::verify;

@@ -155,12 +155,7 @@ async fn write_rows(
                 spool.add(&backend, &key)?;
             }
             bytes.clear();
-            if !rows::encode(&row, &mut bytes) {
-                return Err(Error::storage(format!(
-                    "a row of {} is too long, or holds too many values, for a backup",
-                    shape.name
-                )));
-            }
+            rows::encode_of(shape, &row, &mut bytes)?;
             writer.write(&bytes)?;
             count += 1;
         }

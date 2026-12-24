@@ -348,11 +348,18 @@ async fn bi7_what_a_deploy_installs_outlives_its_import(db: Db) {
             .count()
     };
     assert_eq!(named(&report), 1, "{:?}", report.warnings);
+    // Seventieth review BK4: the import's record names it too.
+    let kept = async || {
+        let imports = records(ctx, "config.import").await;
+        imports.last().expect("an import")["kept"].clone()
+    };
+    assert_eq!(kept().await, json!([MENU]));
     let last = deploy::last(ctx).await.expect("read").expect("a deploy");
     assert!(last.installed.is_empty(), "{last:?}");
 
     let report = deploy_orchard(&db, files, false).await.expect("again");
     assert_eq!(named(&report), 0, "{:?}", report.warnings);
+    assert_eq!(kept().await, Value::Null);
     assert_eq!(ctx.config.get(MENU).await.expect("read"), None);
 }
 

@@ -28,6 +28,10 @@ client_requests_per_minute = 1200
 max_body_bytes = 1048576
 ```
 
+At 16 MiB or more, somebody who may save content can store a document that `corlith backup create`
+refuses: one of very many short values, which takes more than about 512 MiB of memory once it is read.
+The backup then stops and names the row.
+
 or `CORLITH_API__ENABLED=true` in the environment. While it is off every `/api/…` request
 answers `404` with the code `api_disabled`. Tokens can be made either way.
 

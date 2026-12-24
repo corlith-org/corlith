@@ -338,8 +338,16 @@ async fn renders_under_way_are_bounded_and_error_pages_go_without_first() {
         let html = visit.await.expect("answered");
         assert!(html.contains("<h1>Held</h1>"), "{html}");
     }
-    // Every place is free again.
-    held.go.add_permits(1);
-    let html = visit("/missing").await.expect("answered");
-    assert!(html.contains("<h1>Held</h1>"), "{html}");
+    // Every place is free again: as many are under way at once as before, and no more
+    // (seventieth review BK5).
+    let mut again: Vec<_> = (0..4).map(|_| visit("/missing")).collect();
+    held.begun(4).await;
+    again.extend((0..12).map(|_| visit("/public")));
+    held.begun(12).await;
+    answered_at_once("/public").await;
+    held.go.add_permits(16);
+    for visit in again {
+        let html = visit.await.expect("answered");
+        assert!(html.contains("<h1>Held</h1>"), "{html}");
+    }
 }

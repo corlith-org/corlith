@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use corlith_backup::tables::{TABLES, Table, Treat};
-use corlith_backup::{Archive, Options, Site};
+use corlith_backup::{Archive, Ledger, Options, Site};
 use corlith_cli::{Cli, Environment, Io};
 use corlith_core::settings::SecretText;
 use corlith_core::{Error, Identifier, Result, Settings};
@@ -321,7 +321,8 @@ async fn every_table_goes_from_one_database_into_another(db: Db) {
             .await
             .expect("restores");
         assert!(!done.replaced && done.unfinished.is_empty(), "{done:?}");
-        assert!(done.needs_ledger_key);
+        let ledger_key = place(name).join("plugins/.ledger-key");
+        assert_eq!(done.ledger, Ledger::KeyMade(ledger_key.clone()));
         let after = everything(&to).await;
         for (table, rows) in &before {
             assert_eq!(rows, &after[table], "{table} in {name}");
@@ -333,8 +334,9 @@ async fn every_table_goes_from_one_database_into_another(db: Db) {
         assert!(std::fs::read(there.join("files").join(key(ids[0]))).expect("there") == contents);
         assert!(there.join("plugins/events/1.0.0/assets/a.js").exists());
         assert!(there.join("plugins/.revoked-keys").exists());
-        assert!(
-            !there.join("plugins/.ledger-key").exists(),
+        assert_ne!(
+            std::fs::read_to_string(ledger_key).expect("there"),
+            "secret",
             "never in a backup"
         );
         from = (to, there);
@@ -747,27 +749,49 @@ async fn a_backup_does_not_vouch_for_its_own_ledger(db: Db) {
     let target_db = target.db();
     let mut there = environment(&target_db, &place("two"));
     there.settings.plugins.ledger_key = Some(SecretText::new("07".repeat(32)));
-    let restored: [(&[&str], bool); 5] = [
-        (&[plain, "--unencrypted"], false),
-        (&[foreign, "--key-file", foreign_key], false),
+    // Seventieth review BK1: copies encrypted with the site's own key, of an archive that key did
+    // not open and of one that it did.
+    let [plain_copy, own_copy] = ["plain.copy", "own.copy"].map(&place);
+    let (plain_copy, own_copy) = (path(&plain_copy), path(&own_copy));
+    let copy = ["--out-key-file", own_key, "--out"];
+    let sanitise = ["backup", "sanitise", plain, "--unencrypted"];
+    ok(&there, &[&sanitise[..], &copy, &[plain_copy]].concat()).await;
+    let sanitise = ["backup", "sanitise", own];
+    ok(&there, &[&sanitise[..], &copy, &[own_copy]].concat()).await;
+
+    // Whether the ledger is vouched for, and whether a head was passed over.
+    let restored: [(&[&str], bool, bool); 7] = [
+        (&[plain, "--unencrypted"], false, true),
+        (&[foreign, "--key-file", foreign_key], false, true),
         // A site that moves to another server with its own backup.
-        (&[own], true),
-        (&[own, "--key-file", own_key], true),
+        (&[own], true, false),
+        (&[own, "--key-file", own_key], true, false),
+        (&[plain_copy, "--sanitised"], false, false),
+        (&[own_copy, "--sanitised"], true, false),
         // The server has a head of its own by now, of another ledger.
-        (&[plain, "--unencrypted"], false),
+        (&[plain, "--unencrypted"], false, true),
     ];
-    for (args, vouched) in restored {
+    for (args, vouched, passed_over) in restored {
         let args = [&["restore", "--replace"], args].concat();
         let out = ok(&there, &args).await;
         assert_eq!(!out.contains("plugin ledger-adopt"), vouched, "{out}");
-        assert_eq!(!out.contains(".ledger-head was not"), vouched, "{out}");
+        assert_eq!(out.contains(".ledger-head was not"), passed_over, "{out}");
         let setup = there.setup().await.expect("opens");
         let manager = setup.context().plugins.manager();
         assert_eq!(!manager.ledger_adoption_pending(), vouched, "{args:?}");
         assert_eq!(place("two/plugins/.ledger-head").exists(), vouched);
     }
     // The way out the command names.
-    let store = corlith_kernel::plugins::PluginStateTable::new(target_db.clone());
+    adopt(&there, &target_db).await;
+    let setup = there.setup().await.expect("opens");
+    assert!(!setup.context().plugins.manager().ledger_adoption_pending());
+    drop((setup, target_db, there));
+    target.drop_database().await.expect("dropped");
+}
+
+/// `corlith plugin ledger-adopt`, with every entry accepted.
+async fn adopt(env: &Environment, db: &Db) {
+    let store = corlith_kernel::plugins::PluginStateTable::new(db.clone());
     let entries = corlith_plugin::PluginStateStore::ledger(&store)
         .await
         .expect("reads")
@@ -777,11 +801,137 @@ async fn a_backup_does_not_vouch_for_its_own_ledger(db: Db) {
     for hash in &hashes {
         adopt.extend(["--accept", hash]);
     }
-    ok(&there, &adopt).await;
-    let setup = there.setup().await.expect("opens");
-    assert!(!setup.context().plugins.manager().ledger_adoption_pending());
-    drop((setup, store, target_db, there));
-    target.drop_database().await.expect("dropped");
+    ok(env, &adopt).await;
+}
+
+/// Whether the plugin `hello` runs, at a start of the site as the server makes it.
+async fn hello_runs(env: &Environment) -> bool {
+    let setup = env.setup().await.expect("opens");
+    let plugins = setup.context().plugins.list().await.expect("list");
+    assert_eq!(plugins.len(), 1);
+    plugins[0].active
+}
+
+/// Install and enable the example `hello`, signed by `key`.
+async fn install_hello(env: &Environment, dir: &Path, key: &ed25519_dalek::SigningKey) {
+    let manifest = corlith_plugin::testing::examples_dir().join("hello/plugin.toml");
+    let manifest = std::fs::read(manifest).expect("manifest");
+    let wasm = corlith_plugin::testing::example_guest("hello").expect("guest");
+    let mut package = corlith_plugin::Package::new(manifest, wasm).expect("package");
+    package.sign(key);
+    let file = dir.join("hello.tar.gz");
+    std::fs::write(&file, package.to_archive().expect("archive")).expect("written");
+    ok(env, &["plugin", "install", path(&file)]).await;
+    let review = ok(env, &["plugin", "review", "hello"]).await;
+    let digest = review
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("consent sha256: "))
+        .expect("the digest");
+    let enable = ["plugin", "enable", "hello", "--grant-all-requested"];
+    ok(env, &[&enable[..], &["--reviewed", digest]].concat()).await;
+}
+
+/// Seventieth review BK2: a server that was never started has no ledger key, and without one
+/// nothing holds the plugins of an archive that nothing vouches for. The restore makes the key;
+/// what it says is what is so, in development and in production. A site that moves with its own
+/// encrypted backup needs no decision, whether it had a ledger key or not.
+#[corlith_db::test]
+async fn a_server_without_a_ledger_key_holds_what_nothing_vouches_for(db: Db) {
+    let dir = tempfile::tempdir().expect("dir");
+    let place = |name: &str| dir.path().join(name);
+    let (key, public) = corlith_plugin::generate_keypair();
+    let mut from = environment(&db, &place("from"));
+    from.settings.plugins.trusted_keys = vec![public.clone()];
+    install_hello(&from, dir.path(), &key).await;
+    assert!(hello_runs(&from).await);
+    assert!(!place("from/plugins/.ledger-key").exists());
+    let [own, plain] = ["own", "plain"].map(&place);
+    ok(&from, &["backup", "create", path(&own)]).await;
+    from.settings.backup.key = None;
+    ok(&from, &["backup", "create", path(&plain)]).await;
+    let foreign_key = place("foreign.key");
+    std::fs::write(&foreign_key, "f".repeat(64)).expect("written");
+
+    for production in [false, true] {
+        let name = |name: &str| place(&format!("{name}-{production}"));
+        // A new machine: settings, and a server that was never started.
+        let server = async |name: &Path| {
+            let target = TestDatabase::create(&test_database_url().expect("a URL"))
+                .await
+                .expect("made");
+            let mut env = environment(&target.db(), name);
+            env.keep_ledger_key = true;
+            env.settings.plugins.trusted_keys = vec![public.clone()];
+            if production {
+                env.settings.app.environment = corlith_core::settings::Environment::Production;
+                env.settings.app.base_url = "https://site.example".to_owned();
+                env.settings.http.behind_proxy = Some(false);
+            }
+            (target, env)
+        };
+        let key_file = |name: &Path| name.join("plugins/.ledger-key");
+
+        // Somebody else's, written without a ledger key.
+        let one = name("one");
+        let (first, there) = server(&one).await;
+        let out = ok(&there, &["restore", path(&plain), "--unencrypted"]).await;
+        assert!(out.contains("Made a ledger key"), "{out}");
+        assert!(out.contains("Plugins are HELD"), "{out}");
+        assert!(out.contains("plugin ledger-adopt"), "{out}");
+        assert!(!out.contains("put the old site's key"), "{out}");
+        for _ in 0..2 {
+            assert!(!hello_runs(&there).await, "held at every start");
+        }
+        adopt(&there, &first.db()).await;
+        assert!(hello_runs(&there).await);
+
+        // The same site now has a key, and moves on to the next machine with its own backup.
+        let [keyed, keyed_foreign] = ["keyed", "keyed-foreign"].map(name);
+        ok(&there, &["backup", "create", path(&keyed)]).await;
+        let create = ["backup", "create", path(&keyed_foreign)];
+        let with_key = ["--key-file", path(&foreign_key)];
+        ok(&there, &[&create[..], &with_key].concat()).await;
+        let two = name("two");
+        let (second, there) = server(&two).await;
+        let out = ok(&there, &["restore", path(&keyed)]).await;
+        assert!(out.contains("put the old site's key"), "{out}");
+        assert!(!out.contains("ledger-adopt"), "{out}");
+        assert!(!key_file(&two).exists());
+        assert!(!hello_runs(&there).await, "held until the key is there");
+        std::fs::copy(key_file(&one), key_file(&two)).expect("copied");
+        assert!(hello_runs(&there).await);
+
+        // Somebody else's with a key, where plugins may run without one.
+        let three = name("three");
+        let (third, mut there) = server(&three).await;
+        there.settings.plugins.allow_unauthenticated_ledger = true;
+        let restore = ["restore", path(&keyed_foreign)];
+        let out = ok(&there, &[&restore[..], &with_key].concat()).await;
+        assert!(out.contains("Made a ledger key"), "{out}");
+        assert!(out.contains("plugin ledger-adopt"), "{out}");
+        assert!(!hello_runs(&there).await);
+
+        // The site's own, written without a key: the backup's head vouches for it.
+        let four = name("four");
+        let (fourth, mut there) = server(&four).await;
+        let (done, out) = exec(&there, &["restore", path(&own)]).await;
+        assert!(!out.contains("Made a ledger key"), "{out}");
+        assert!(out.contains("In production plugins do not run"), "{out}");
+        assert!(!key_file(&four).exists());
+        if production {
+            let error = done.expect_err("no key").to_string();
+            assert!(error.contains("plugins.ledger_key is not set"), "{error}");
+            there.settings.plugins.ledger_key = Some(SecretText::new("07".repeat(32)));
+        } else {
+            done.expect("restored");
+        }
+        assert!(hello_runs(&there).await, "nothing to decide");
+
+        drop(there);
+        for target in [first, second, third, fourth] {
+            target.drop_database().await.expect("dropped");
+        }
+    }
 }
 
 /// Sixty-ninth review BJ4: whoever made an archive chose the names in it, and none of them

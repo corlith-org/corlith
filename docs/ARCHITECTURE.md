@@ -3010,10 +3010,11 @@ order:
 2. **migrations**, and the installation of new modules;
 3. **configuration**: the documents given, if any, through the gate's one import. Documents that
    modules stored at their installation in phase 2, and that the files do not have, are kept and
-   named in a warning (`ImportScope::Keeping`; sixty-eighth review BI7): files exported before the
-   upgrade cannot know of them. They are remembered with the deploy's record until a deploy ends
-   well, so a deploy that goes on after a failed one still tells them apart. The next import of
-   the same files deletes them, so the configuration is to be exported again;
+   named in a warning and in the audit record of the import (`ImportScope::Keeping`; sixty-eighth
+   review BI7): files exported before the upgrade cannot know of them. They are remembered with the
+   deploy's record until a deploy ends well, so a deploy that goes on after a failed one still
+   tells them apart. The next import of the same files deletes them, so the configuration is to be
+   exported again;
 4. **one-time steps**: what modules declare (`Module::upgrade_steps`) and this site has not done;
 5. **caches**: every cache cleared, then the pages visitors ask for most warmed (`Module::warm`:
    the administration module warms the first five pages of the front page's list and the items on
@@ -3986,7 +3987,7 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
   in memory but one row, one frame and the manifest. A row is at most 256 MiB, above what any
   setting lets into one, and the JSON in it at most about 512 MiB once it is read (`rows.rs`): that
   is estimated from the text before anything is built, since a short text can become very much
-  larger, and `create` refuses to write what would not be read. The manifest is at most 32 MiB, under
+  larger, and `create` refuses to write what would not be read, naming the row by its key. The manifest is at most 32 MiB, under
   the same estimate. Text from an archive reaches the terminal without control characters.
 - **Every table is classified** (`tables.rs`): whether a backup carries it, and in a sanitised copy
   what becomes of each column. `crates/corlith-cli/tests/backup.rs` fails for a table or column
@@ -4001,9 +4002,15 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
   pass, `verify` and `sanitise` read such an archive to its end, however long that takes.
 - **An archive does not vouch for itself.** The head of the plugins' ledger (`.ledger-head`) is what
   a server's ledger key takes a ledger over by without asking (`adopt_ledger_key_at_startup`). It
-  comes from an archive only where the site's own `backup.key` opened it (`Options::own_key`; a key
-  named with `--key-file` that is another one does not count). Otherwise the server's head goes with
-  the ledger it belonged to, none takes its place, and the adoption waits for the operator.
+  comes from an archive only where the site's own `backup.key` opened it (`Archive::own_key`, decided
+  once, on the handle that is read from then on; a key named with `--key-file` that is another one
+  does not count). Otherwise the server's head goes with the ledger it belonged to, none takes its
+  place, and the adoption waits for the operator. `sanitise` asks the same, so a copy written with
+  the site's key does not vouch for a foreign archive it was made from. Without a ledger key there
+  is no adoption and a ledger runs as it is, so where nothing vouches for the ledger and the server
+  has no key, the restore makes one (`Ledger::KeyMade`), before the database is written: at no
+  moment is that ledger there without it. A ledger already written with a key that is not here holds
+  the plugins by itself, and no key is made: the old site's belongs there.
 - **Order of a restore.** Check; add files that are not there; lay plugins ready in a hidden
   directory; end all sessions; write the database in one transaction (on MySQL and MariaDB tables
   are made before it, and a failure then leaves them empty); only then replace files and plugins

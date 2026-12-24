@@ -1695,7 +1695,7 @@ pub const LEDGER_KEY_FILE: &str = ".ledger-key";
 /// The ledger key the plugin directory `dir` keeps, if it does. What is there but is no key
 /// is an error ([`keep_ledger_key`] goes on without one) and never replaced: entries may depend on
 /// what it was.
-fn kept_ledger_key(dir: &Path) -> Result<Option<SecretText>> {
+pub fn kept_ledger_key(dir: &Path) -> Result<Option<SecretText>> {
     let text = match std::fs::read_to_string(dir.join(LEDGER_KEY_FILE)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1735,7 +1735,8 @@ fn make_ledger_key(dir: &Path) -> Result<Option<SecretText>> {
 }
 
 /// Make a new ledger key in `dir`, for whoever has lost the one before
-/// (`corlith plugin ledger-key generate --file`). Refused while anything is there under its name.
+/// (`corlith plugin ledger-key generate --file`), or for a server without one that is given a
+/// ledger nothing vouches for (`corlith restore`): only a server with a key asks about it. Refused while anything is there under its name.
 /// The next start adopts it, or asks for a decision, as it does for a key in the settings.
 pub fn replace_lost_ledger_key(dir: &Path) -> Result<PathBuf> {
     let file = dir.join(LEDGER_KEY_FILE);

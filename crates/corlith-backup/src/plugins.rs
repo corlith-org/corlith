@@ -174,7 +174,7 @@ fn remove_left_over(dir: &Path) -> Result<()> {
 pub(crate) struct Staged {
     dir: PathBuf,
     new: tempfile::TempDir,
-    /// Whether the archive may bring the head of the ledger ([`crate::Options::own_key`]).
+    /// Whether the archive may bring the head of the ledger ([`Archive::own_key`]).
     takes_head: bool,
 }
 

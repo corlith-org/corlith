@@ -289,6 +289,8 @@ fn exists(path: &Path) -> Error {
 /// length and digest are compared.
 pub struct Archive {
     input: SealedReader<File>,
+    /// [`Self::own_key`].
+    own: bool,
     manifest: Manifest,
     digest: String,
     /// Where the manifest begins: the end of the other parts.
@@ -313,12 +315,39 @@ impl Archive {
     /// Open the archive at `path` and read its manifest. The rest is not looked at yet
     /// ([`crate::verify`]). `plain`: also one that is not encrypted although there is a key.
     pub fn open(path: &Path, key: Option<&Key>, plain: bool) -> Result<Self> {
-        let file = File::open(path)
-            .map_err(|error| Error::storage(format!("{}: {error}", path.display())))?;
+        Self::read_from(file_at(path)?, key, plain, false)
+    }
+
+    /// [`Self::open`] with the key `named`, or without one with `own`, the backup key of the site
+    /// that asks. Where the site's own opens the archive too, that is the one it is read with, so
+    /// [`Self::own_key`] is said of the very file that is read from then on: it is opened once,
+    /// and every chunk of it is proved by that key (seventieth review BK1).
+    pub fn open_for_site(
+        path: &Path,
+        own: Option<&Key>,
+        named: Option<&Key>,
+        plain: bool,
+    ) -> Result<Self> {
+        let file = file_at(path)?;
+        let opens = own.is_some_and(|own| {
+            SealedReader::open(&file, Some(own), false).is_ok_and(|reader| reader.encrypted())
+        });
+        if !opens {
+            return Self::read_from(file, named.or(own), plain, false);
+        }
+        if named.is_some() {
+            // Whoever names a wrong key is told so.
+            SealedReader::open(&file, named, plain)?;
+        }
+        Self::read_from(file, own, plain, true)
+    }
+
+    fn read_from(file: File, key: Option<&Key>, plain: bool, own: bool) -> Result<Self> {
         let input = SealedReader::open(file, key, plain)?;
         let mut archive = Self {
             end: input.len(),
             input,
+            own,
             manifest: Manifest {
                 format: FORMAT,
                 corlith: String::new(),
@@ -401,6 +430,14 @@ impl Archive {
 
     pub fn encrypted(&self) -> bool {
         self.input.encrypted()
+    }
+
+    /// Whether the site's own backup key opened it ([`Self::open_for_site`]), so that nobody
+    /// without that key wrote it. Only then does the head of the plugins' ledger come from it,
+    /// into a site or into a copy: the head vouches for a ledger that anybody else could have
+    /// written together with it.
+    pub fn own_key(&self) -> bool {
+        self.own
     }
 
     /// Begin again at the first part.
@@ -515,6 +552,10 @@ impl Archive {
             self.next_frame()?;
         }
     }
+}
+
+fn file_at(path: &Path) -> Result<File> {
+    File::open(path).map_err(|error| Error::storage(format!("{}: {error}", path.display())))
 }
 
 /// The contents of the part [`Archive::next_part`] returned.

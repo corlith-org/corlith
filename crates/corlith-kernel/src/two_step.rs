@@ -513,6 +513,42 @@ async fn stay_signed_in(ctx: &AppContext, session: &Session, user: Uuid) -> Resu
 mod tests {
     use super::*;
 
+    /// Seventieth review BK5: between ending the session and signing in anew, the old one is
+    /// already remembered as replaced, so a request that comes in that moment takes no cookie
+    /// away. Here the second part fails (there is no such account), which stops the time there.
+    #[corlith_db::test]
+    async fn staying_signed_in_remembers_the_session_before_the_new_one(db: corlith_db::Db) {
+        use corlith_db::sea_query::{Query, TableRef};
+        use tower_sessions::SessionStore;
+
+        let app = crate::AppBuilder::testing(db.clone())
+            .build()
+            .await
+            .expect("builds");
+        let store = session::store_for(&db).await.expect("store");
+        let session = Session::new(None, std::sync::Arc::new(store.clone()), None);
+        let user = Uuid::now_v7();
+        session::login(&session, user).await.expect("signed in");
+        session.save().await.expect("saved");
+        let old = session.id().expect("an id");
+        assert!(store.load(&old).await.expect("loads").is_some());
+
+        stay_signed_in(app.context(), &session, user)
+            .await
+            .expect_err("no such account");
+        assert!(store.load(&old).await.expect("loads").is_none());
+        let table: TableRef = match db.backend() {
+            corlith_db::Backend::Postgres => ("tower_sessions", "session").into(),
+            _ => session::SESSION_TABLE.into(),
+        };
+        let left: Vec<(String,)> = db
+            .fetch_all(&Query::select().column("id").from(table).to_owned())
+            .await
+            .expect("reads");
+        assert_eq!(left.len(), 1, "what is remembered of it");
+        assert_ne!(left[0].0, session::stored_id(&old).to_string());
+    }
+
     #[test]
     fn pending_sign_ins_expire_and_never_come_from_the_future() {
         let pending = PendingSignIn {

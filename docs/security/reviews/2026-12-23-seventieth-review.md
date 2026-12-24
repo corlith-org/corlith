@@ -178,3 +178,38 @@ Yes, with one exception: the restore's own messages in BK2. `--sanitised`, `--an
 6. `crates/corlith-kernel/src/state.rs`, `ENTRIES` and `put`: whoever adds an open entry later must know that it no longer moves the decision epoch.
 7. `crates/corlith-backup/src/rows.rs`, `Weigh`, and `check_size` in `restore.rs`.
 8. The result of one full run on the merged tree.
+
+## Status of the findings (added by the author of the fixes)
+
+"Fix written" means fix written, awaiting independent verification. Each finding was checked
+against the code first. One part was wrong: the sign-in stamp of BK5. `backup.rs` in the last column
+is `crates/corlith-cli/tests/backup.rs`.
+
+| Finding | Status | Where | Test |
+|---|---|---|---|
+| BK1 | Fix written. A copy takes the head of the ledger along only if the site's own `backup.key` opened the archive it is made from. Restore and copy ask the same function, `Archive::own_key`. It is decided when the archive is opened, on the one handle that is read from then on, and where the site's key opens the archive every chunk is proved by that key. A key named with `--key-file` must still open it as well | `corlith-backup/src/archive.rs` (`open_for_site`, `own_key`), `sanitise.rs`, `corlith-cli/src/backup.rs` (`open`) | `a_backup_does_not_vouch_for_its_own_ledger` (`backup.rs`), with a copy of a foreign archive and one of the site's own. The second opening itself has no test: there is none any more |
+| BK2 | Fix written. Where nothing vouches for the ledger, or for the plugins without one, and the server has no key, the restore makes `.ledger-key`, before the database is written, and takes it away again if that fails. So the adoption waits for `corlith plugin ledger-adopt`, in production too. This also covers an archive that has no head at all, which the finding does not name. No key is made for a ledger written with a key that is not here (its plugins are held for that, and the old site's key belongs there), nor for the site's own backup. A `.ledger-key` that cannot be read refuses the restore of such an archive before anything is changed. What the command prints now follows from the case. Before, it also pointed to `ledger-adopt` where the key was missing, which refuses without one | `corlith-backup/src/restore.rs` (`Trust`, `Ledger`), `corlith-cli/src/backup.rs` (`run_restore`, `held`); in the kernel's `plugins.rs` `kept_ledger_key` is public, no more | `a_server_without_a_ledger_key_holds_what_nothing_vouches_for` (`backup.rs`), in development and in production, with a plugin that runs; `a_restore_that_fails_half_way_leaves_nothing` (`hostile.rs`) |
+| BK3 | Fix written. The error names the table and the row's primary key, with control characters written out, for `create` and `sanitise`. The guide says it at `max_body_bytes` and at the backup. Whether field validation lets such a document through was not looked at | `corlith-backup/src/rows.rs` (`encode_of`), `corlith-db/src/transfer.rs` (`TableShape::key`) | `a_row_that_does_not_fit_is_named` (`rows.rs`) |
+| BK4 | Audit record written: `kept` names the documents, also when the import changed nothing else. What counts as installed is in the ROADMAP | `corlith-kernel/src/governance/mod.rs` (`ImportScope::kept`) | `bi7_what_a_deploy_installs_outlives_its_import` (`corlith-kernel/tests/deploy.rs`) |
+| BK5, sign-in stamp | No defect. `UserService` has no clock of its own: the password path takes `Utc::now()` (`authenticate_detailed` in `corlith-auth/src/user.rs`), the link `Timestamp::now()`, the same system clock. Nothing was changed | | |
+| BK5, remainders | BI13's is in the ROADMAP. `stay_signed_in` has a test: signing in anew is made to fail, which stops the time between the two statements | `corlith-kernel/src/two_step.rs` | `staying_signed_in_remembers_the_session_before_the_new_one` |
+| BK5, render test | Fix written. The last step fills all sixteen places again, four of them with error pages | | `renders_under_way_are_bounded_and_error_pages_go_without_first` (`corlith-http/tests/ssr.rs`) |
+| BK5, plugin directory | Not new, and no link is followed: left as it is | | |
+
+Each guard was removed once and the test run (rule 11), on SQLite. Those that different tests, or
+different places in one, show were removed together, in three builds.
+
+| Removed | Fails |
+|---|---|
+| BK1: a copy takes the head of any archive along | `a_backup_does_not_vouch_for_its_own_ledger` |
+| BK1: any key named with `--key-file` counts as the site's own | the same |
+| A named key that is wrong is passed over where the site's own opens the archive | `a_site_is_backed_up_and_put_back_by_the_operator` |
+| BK2: no key is made | `a_server_without_a_ledger_key_holds_what_nothing_vouches_for`, `a_restore_that_fails_half_way_leaves_nothing` |
+| BK2: the key stays when the restore fails | `a_restore_that_fails_half_way_leaves_nothing` |
+| BK2: a key that cannot be read stops nothing | the same |
+| BK2: a ledger written with a key is not told apart | `a_server_without_a_ledger_key_holds_what_nothing_vouches_for` |
+| BK2: `plugins.allow_unauthenticated_ledger` is not looked at | the same |
+| BK3: the error does not name the row | `a_row_that_does_not_fit_is_named` |
+| BK4: the audit record does not name what was kept | `bi7_what_a_deploy_installs_outlives_its_import` |
+| BK5: `stay_signed_in` ends the session without the mark | `staying_signed_in_remembers_the_session_before_the_new_one` |
+| BK5: one render does not give its place back | `renders_under_way_are_bounded_and_error_pages_go_without_first` |

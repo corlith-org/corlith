@@ -4565,6 +4565,21 @@ impl ImportScope {
         }
     }
 
+    /// The documents that stay in the store only because the import names them as installed by its
+    /// deploy: for its audit record (seventieth review BK4).
+    fn kept(
+        &self,
+        documents: &crate::config_transfer::Documents,
+        stored: &BTreeMap<String, Value>,
+    ) -> Option<BTreeSet<String>> {
+        let Self::Keeping(names) = self else {
+            return None;
+        };
+        let mut names = names.clone();
+        names.retain(|name| stored.contains_key(name) && !documents.0.contains_key(name));
+        (!names.is_empty()).then_some(names)
+    }
+
     /// What the store holds after `documents` are imported over `stored` by an actor holding
     /// `authority`.
     fn after(
@@ -4854,7 +4869,8 @@ pub async fn import_config_in(
         ctx.text.declare_from(lock.db()).await?;
         revoke_forbidden_locked(&lock, actor).await?;
     }
-    if !summary.is_empty() {
+    let kept = scope.kept(&documents, &stored);
+    if !summary.is_empty() || kept.is_some() {
         lock.record(
             actor,
             actions::CONFIG_IMPORT,
@@ -4864,6 +4880,7 @@ pub async fn import_config_in(
                 "updated": summary.updated,
                 "deleted": summary.deleted,
                 "only": scope.only(),
+                "kept": kept,
             }),
         )
         .await?;

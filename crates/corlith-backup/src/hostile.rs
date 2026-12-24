@@ -341,7 +341,24 @@ async fn a_restore_that_fails_half_way_leaves_nothing(db: Db) {
     once.rows("config").pop();
     let done = put_back(&fixture, &db, &once).await.expect("the next one");
     assert_eq!((done.files, done.plugin_files), (1, 1));
-    assert_eq!(fixture.left().len(), 2);
+    // And the key that holds the plugins of somebody else's archive (seventieth review BK2), of
+    // which the restore that failed left nothing either.
+    let key = fixture.settings.plugins.dir.join(".ledger-key");
+    assert_eq!(done.ledger, crate::Ledger::KeyMade(key));
+    assert_eq!(fixture.left().len(), 3);
+
+    // One that cannot be read is not replaced, and the site would open without any.
+    std::fs::write(fixture.path("plugins/.ledger-key"), "no key").expect("written");
+    let error = put_back(&fixture, &db, &once).await;
+    assert!(error.expect_err("in use").to_string().contains("--replace"));
+    let mut archive = Archive::open(&fixture.path("forged"), None, false).expect("opens");
+    let options = Options {
+        replace: true,
+        ..Options::default()
+    };
+    let done = restore(&fixture.site(&db), &mut archive, &options).await;
+    let error = done.expect_err("no key").to_string();
+    assert!(error.contains("no ledger key") && error.contains("Nothing was changed"));
 }
 
 /// The manifest is held against what is there, also when every digest is right.

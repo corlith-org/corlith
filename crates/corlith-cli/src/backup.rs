@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use corlith_backup::{Archive, Key, Manifest, Options, Site};
+use corlith_backup::{Archive, Key, Ledger, Manifest, Options, Site};
 use corlith_core::{Error, Result};
 use corlith_db::Db;
 use corlith_db::schema::Migration;
@@ -11,6 +11,7 @@ use corlith_kernel::backup::{self as kernel, Act};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::search;
 use corlith_kernel::tools::OperatorKey;
+use corlith_plugin::PluginManager;
 use corlith_tools::render;
 use serde_json::{Value, json};
 
@@ -30,20 +31,12 @@ fn key(env: &Environment, file: Option<&Path>) -> Result<Option<Key>> {
 }
 
 fn open(env: &Environment, file: &Path, options: &BackupKey) -> Result<Archive> {
-    let key = key(env, options.key_file.as_deref())?;
-    Archive::open(file, key.as_ref(), options.unencrypted)
-}
-
-/// Whether the site's own backup key opens `archive`, whichever one was named for it.
-fn own_key(env: &Environment, file: &Path, options: &BackupKey, archive: &Archive) -> Result<bool> {
-    if !archive.encrypted() {
-        return Ok(false);
-    }
-    if options.key_file.is_none() {
-        return Ok(true);
-    }
-    let own = key(env, None)?;
-    Ok(own.is_some_and(|own| Archive::open(file, Some(&own), false).is_ok()))
+    let (own, named) = match &options.key_file {
+        // One in the settings that is none is not needed then.
+        Some(file) => (key(env, None).ok().flatten(), key(env, Some(file))?),
+        None => (key(env, None)?, None),
+    };
+    Archive::open_for_site(file, own.as_ref(), named.as_ref(), options.unencrypted)
 }
 
 /// Print a line. What an archive says of itself is in most of them, so nothing in it reaches the
@@ -287,7 +280,6 @@ async fn run_restore(
         keep_api_tokens: command.keep_api_tokens,
         keep_jobs: command.keep_jobs,
         files_to: command.files_to,
-        own_key: own_key(env, &command.file, &command.key, &archive)?,
         sanitised: command.sanitised,
         any_size: command.any_size,
     };
@@ -326,13 +318,35 @@ async fn run_restore(
              restore again with --replace: it puts everything in its place.",
         )?;
     }
-    if done.needs_ledger_key {
-        say(
+    match &done.ledger {
+        Ledger::Settled => {}
+        Ledger::KeyMissing if env.settings.plugins.allow_unauthenticated_ledger => say(
             io,
-            "The backup has plugins, and this server has no key for their ledger: put the old \
-             site's key in plugins.ledger_key, or its .ledger-key into the plugin directory. \
-             Until then the plugins are held.",
-        )?;
+            "The record of trusted plugin publishers was written with a ledger key that this \
+             server does not have. Nothing is held for that, since \
+             plugins.allow_unauthenticated_ledger is set.",
+        )?,
+        Ledger::KeyMissing => say(
+            io,
+            "The record of trusted plugin publishers was written with a ledger key that this \
+             server does not have: put the old site's key in plugins.ledger_key, or its \
+             .ledger-key into the plugin directory. Until then the plugins are held.",
+        )?,
+        Ledger::Unkeyed => say(
+            io,
+            "The old site had no key for the record of trusted plugin publishers, and this server \
+             has none: the record is taken as it is. In production plugins do not run without a \
+             key: corlith plugin ledger-key generate makes one for plugins.ledger_key.",
+        )?,
+        Ledger::KeyMade(file) => say(
+            io,
+            format!(
+                "Made a ledger key for this server, which had none: {}. Without one, nothing \
+                 would hold the plugins of a backup whose record of trusted publishers nothing \
+                 vouches for. Keep a copy of it apart from the database.",
+                file.display()
+            ),
+        )?,
     }
     if done.ledger_head_passed_over {
         say(
@@ -364,10 +378,10 @@ async fn run_restore(
         });
         let actor = Actor::operator(operator);
         kernel::record(ctx, &actor, Act::Restore, detail).await?;
-        let undecided = ctx.plugins.manager().ledger_adoption_pending();
-        Ok((search::rebuild_as(ctx, &actor).await?, undecided))
+        let held = held(&ctx.plugins.manager());
+        Ok((search::rebuild_as(ctx, &actor).await?, held))
     };
-    let (indexed, undecided) = after.await.map_err(|error: Error| {
+    let (indexed, held) = after.await.map_err(|error: Error| {
         Error::conflict(format!(
             "the backup is restored, but opening the site, recording the restore in the audit \
              log or rebuilding the search index failed: {error}. Correct that, then run corlith \
@@ -390,12 +404,8 @@ async fn run_restore(
             },
         ),
     )?;
-    if undecided {
-        say(
-            io,
-            "Plugins are HELD: nothing outside the backup vouches for its record of trusted plugin \
-             publishers. Run corlith plugin ledger-adopt, and decide on each entry.",
-        )?;
+    if let Some(held) = held {
+        say(io, held)?;
     }
     if done.unfinished.is_empty() {
         Ok(())
@@ -404,6 +414,27 @@ async fn run_restore(
             "the restore is not finished: correct what is named above, then run it again with \
              --replace",
         ))
+    }
+}
+
+/// Why plugins are held, now that the site is open, and what to do; that the ledger's key is
+/// missing was said before.
+fn held(manager: &PluginManager) -> Option<String> {
+    if manager.ledger_key_missing() {
+        None
+    } else if manager.ledger_adoption_pending() {
+        Some(
+            "Plugins are HELD: nothing outside the backup vouches for its record of trusted plugin \
+             publishers. Run corlith plugin ledger-adopt, and decide on each entry."
+                .to_owned(),
+        )
+    } else {
+        manager.ledger_problem().map(|problem| {
+            format!(
+                "The record of trusted plugin publishers does not hold: {problem}. corlith plugin \
+                 list says which plugins are held."
+            )
+        })
     }
 }
 
