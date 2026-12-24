@@ -7,31 +7,31 @@ use libfuzzer_sys::fuzz_target;
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-const ELEMENTS: &[&[u8]] = &[
-    b"svg",
-    b"g",
-    b"defs",
-    b"symbol",
-    b"use",
-    b"title",
-    b"desc",
-    b"path",
-    b"rect",
-    b"circle",
-    b"ellipse",
-    b"line",
-    b"polyline",
-    b"polygon",
-    b"text",
-    b"tspan",
-    b"textPath",
-    b"linearGradient",
-    b"radialGradient",
-    b"stop",
-    b"pattern",
-    b"clipPath",
-    b"mask",
-    b"marker",
+const ELEMENTS: &[&str] = &[
+    "svg",
+    "g",
+    "defs",
+    "symbol",
+    "use",
+    "title",
+    "desc",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "text",
+    "tspan",
+    "textPath",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "pattern",
+    "clipPath",
+    "mask",
+    "marker",
 ];
 
 fuzz_target!(|data: &[u8]| {
@@ -52,7 +52,7 @@ fuzz_target!(|data: &[u8]| {
                     let attribute = attribute.expect("well-formed attributes");
                     let name = attribute.key.local_name();
                     assert!(
-                        !name.as_ref().to_ascii_lowercase().starts_with(b"on"),
+                        !name.as_ref().to_ascii_lowercase().starts_with("on"),
                         "event attribute accepted"
                     );
                 }

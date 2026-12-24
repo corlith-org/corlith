@@ -395,7 +395,7 @@ pub fn sync(command: &SyncCommand, env: &Environment, io: &mut Io<'_>) -> Result
         if into_production {
             confirm_by_name(&question, &to.name, env.terminal, io.input, io.out)?;
         } else {
-            confirm(&question, env.terminal, io)?;
+            confirm(&question, "add --yes", env.terminal, io)?;
         }
     }
 
@@ -403,12 +403,18 @@ pub fn sync(command: &SyncCommand, env: &Environment, io: &mut Io<'_>) -> Result
     pass_on(from, to, settings, how, io)
 }
 
-fn confirm(question: &str, terminal: bool, io: &mut Io<'_>) -> Result<()> {
+/// Ask at a terminal whether to go on; `instead` is what to do where nobody can be asked.
+pub(crate) fn confirm(
+    question: &str,
+    instead: &str,
+    terminal: bool,
+    io: &mut Io<'_>,
+) -> Result<()> {
     let question = render::printable(question);
     let unconfirmed = |why: String| Error::invalid(corlith_tools::CONFIRM_FIELD, why);
     if !terminal {
         return Err(unconfirmed(format!(
-            "{question} Nothing was done. Nobody is there to ask: add --yes"
+            "{question} Nothing was done. Nobody is there to ask: {instead}"
         )));
     }
     io.line(format!("{question} Type `yes` to go on:"))?;
@@ -604,28 +610,7 @@ async fn send(
         out: &mut beside,
         input: &mut *io.input,
     };
-    let file = work.dir().join("copy.corlith");
-    if whole {
-        // Not encrypted: the destination need not have this site's key, and the key would vouch
-        // for more than that the copy is one.
-        backup::create(env, &mut said, operator, (&file, &file), None).await?;
-    } else {
-        let first = work.dir().join("whole.corlith");
-        let create = BackupCommand::Create {
-            file: first.clone(),
-            key_file: None,
-        };
-        backup::run(create, env, &mut said, operator).await?;
-        let sanitise = BackupCommand::Sanitise {
-            file: first.clone(),
-            out: file.clone(),
-            key: BackupKey::default(),
-            out_key_file: None,
-        };
-        backup::run(sanitise, env, &mut said, operator).await?;
-        // At once: sending may take long.
-        std::fs::remove_file(&first).map_err(Error::storage)?;
-    }
+    let file = copy_here(whole, work, env, &mut said, operator).await?;
     let mut archive = File::open(&file).map_err(Error::storage)?;
     let header = Header {
         bytes: archive.metadata().map_err(Error::storage)?.len(),
@@ -633,6 +618,39 @@ async fn send(
     };
     marked(io, &header)?;
     copy(&mut archive, &mut *io.out, header.bytes)
+}
+
+/// Write a copy of the site here into `work`, without personal data unless it is to be `whole`.
+pub(crate) async fn copy_here(
+    whole: bool,
+    work: &Work,
+    env: &Environment,
+    said: &mut Io<'_>,
+    operator: &OperatorKey,
+) -> Result<PathBuf> {
+    let file = work.dir().join("copy.corlith");
+    if whole {
+        // Not encrypted: the destination need not have this site's key, and the key would vouch
+        // for more than that the copy is one.
+        backup::create(env, said, operator, (&file, &file), None).await?;
+    } else {
+        let first = work.dir().join("whole.corlith");
+        let create = BackupCommand::Create {
+            file: first.clone(),
+            key_file: None,
+        };
+        backup::run(create, env, said, operator).await?;
+        let sanitise = BackupCommand::Sanitise {
+            file: first.clone(),
+            out: file.clone(),
+            key: BackupKey::default(),
+            out_key_file: None,
+        };
+        backup::run(sanitise, env, said, operator).await?;
+        // At once: sending may take long.
+        std::fs::remove_file(&first).map_err(Error::storage)?;
+    }
+    Ok(file)
 }
 
 /// Refuse to take `bytes` bytes, which is only what their source says, where `free` are free:
@@ -738,7 +756,7 @@ async fn receive(
     };
     backup::restore_passing(restore, again, env, &mut said, operator).await?;
     if !how.keep_backups {
-        backups.keep_the_newest(&mut said)?;
+        backups.keep_the_newest("sync", &mut said)?;
     }
     said.line(if how.while_running {
         "Restart the server now: it still answers from what it remembers of the old site."
@@ -759,7 +777,7 @@ fn once_more(backed_up: bool) -> String {
 }
 
 /// How to put `file`, the backup of what was here, back.
-fn way_back(file: &str, there: &backup::Before) -> String {
+pub(crate) fn way_back(file: &str, there: &backup::Before) -> String {
     let mut text = format!(
         "Backed up what is here. To go back to it, whatever happens from now on, run here: corlith \
          restore {file} --replace --keep-api-tokens"
@@ -774,10 +792,11 @@ fn way_back(file: &str, there: &backup::Before) -> String {
     text
 }
 
-/// The backups `sync` made of the site here, in its own directory. Which they are is in a list
+/// The backups a command made of the site here before it changed it, in a directory of its own:
+/// `sync`'s, and those of what `corlith preview promote` brings. Which they are is in a list
 /// beside them, with the size and the time each had: a file of another name, one put there under
 /// such a name, and one changed since are somebody's own, and are never removed.
-struct Backups<'a>(&'a Path);
+pub(crate) struct Backups<'a>(pub(crate) &'a Path);
 
 /// One of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -794,7 +813,7 @@ const LIST: &str = "made.json";
 impl Backups<'_> {
     /// `before-<time>.corlith`, a name nothing has yet: one transfer at a time asks. To the
     /// millisecond, so that the names of two made in one second stand in the order of their making.
-    fn free_name(&self) -> PathBuf {
+    pub(crate) fn free_name(&self) -> PathBuf {
         let time = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
         let mut name = self.0.join(format!("before-{time}.corlith"));
         let mut number = 2;
@@ -848,7 +867,7 @@ impl Backups<'_> {
     }
 
     /// Note `file`, made just now.
-    fn remember(&self, file: &Path) -> Result<()> {
+    pub(crate) fn remember(&self, file: &Path) -> Result<()> {
         let name = file.file_name().and_then(|name| name.to_str());
         let made = name
             .and_then(|name| self.look(name))
@@ -858,8 +877,8 @@ impl Backups<'_> {
         self.write(&list)
     }
 
-    /// Remove all but the newest [`KEPT`], and say which.
-    fn keep_the_newest(&self, io: &mut Io<'_>) -> Result<()> {
+    /// Remove all but the newest [`KEPT`], and say which of those `whose` made here went.
+    pub(crate) fn keep_the_newest(&self, whose: &str, io: &mut Io<'_>) -> Result<()> {
         let mut list = self.list();
         let newest = list.split_off(list.len().saturating_sub(KEPT));
         if list.is_empty() {
@@ -883,7 +902,7 @@ impl Backups<'_> {
             return Ok(());
         }
         io.line(format!(
-            "Of the backups sync made here, the newest {KEPT} are kept. Removed: {}. \
+            "Of the backups {whose} made here, the newest {KEPT} are kept. Removed: {}. \
              --keep-backups keeps all.",
             removed.join(", ")
         ))
@@ -916,7 +935,7 @@ impl Write for Steady<'_> {
 
 /// The directory a transfer has its archives in, beside the site's files: as private as they are,
 /// and on a disk that has room for a site. One transfer at a time.
-struct Work {
+pub(crate) struct Work {
     place: PathBuf,
     dir: Option<tempfile::TempDir>,
     /// Given back by the system when this process ends, however that happens.
@@ -945,7 +964,7 @@ impl Point {
 const WORK: &str = "work-";
 
 impl Work {
-    fn begin(env: &Environment) -> Result<Self> {
+    pub(crate) fn begin(env: &Environment) -> Result<Self> {
         let beside = env.settings.storage.files_dir.parent();
         let place = std::path::absolute(beside.unwrap_or(Path::new("")).join("sync"))
             .map_err(Error::storage)?;
@@ -990,12 +1009,12 @@ impl Work {
         })
     }
 
-    fn dir(&self) -> &Path {
+    pub(crate) fn dir(&self) -> &Path {
         self.dir.as_ref().map_or(&self.place, |dir| dir.path())
     }
 
     /// Remove what was made, and say so when that fails.
-    fn end(&mut self) {
+    pub(crate) fn end(&mut self) {
         if let Some(dir) = self.dir.take() {
             let path = dir.path().to_owned();
             if let Err(error) = dir.close() {
@@ -1012,7 +1031,7 @@ impl Work {
 
 /// Let only the owner into `dir`.
 #[cfg(unix)]
-fn private(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
@@ -1020,7 +1039,7 @@ fn private(dir: &Path) -> std::io::Result<()> {
 /// On Windows it has the permissions of the directory it is in: those of the site's own data.
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "the other one fails")]
-fn private(_: &Path) -> std::io::Result<()> {
+pub(crate) fn private(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
@@ -1198,7 +1217,7 @@ mod tests {
                 out: &mut said,
                 input: &mut std::io::empty(),
             };
-            backups.keep_the_newest(&mut io).expect("keeps");
+            backups.keep_the_newest("sync", &mut io).expect("keeps");
             String::from_utf8(said.clone()).expect("text")
         };
         let make = |name: &str, text: &str| {

@@ -208,6 +208,59 @@ What is right, one line each:
 - The repeat after a CSRF refusal trusts the code `csrf` in any 403. Only the core's own check produces it today, before any handler.
 - The rendition test does not cover the bound of 1,024, the too-slow path or a second process.
 
+## Status of the findings after the fixes
+
+"Fix written" means fix written, awaiting independent verification. Each finding was checked against
+the code first, and none was wrong. Three details. BR1: the unit of the comparison is the output and the
+basis of a plan, not its lines, which are in the language of whoever planned. BR2: who may delete an item may see it by
+their rights, so only a module's access hook hides a part of what goes from its approver; the tests use one.
+BR10: taking an item down cancels its publish schedule, and an item rewritten by a deletion has no author, so
+of what may be asked for only a new key makes a save that a schedule could follow; the test uses that.
+
+| Finding | Status | Where | Test |
+|---|---|---|---|
+| BR1 | Fix written. The page's digest is that of the plan it describes, made anew for whoever looks; it says when that is another plan than the one asked with, and offers no digest while the call would be refused. The approval plans as the asker and runs only what the digest names. Looking writes nothing | `corlith-kernel/src/governance/approvals.rs` (`show`, `Shown::plan`, `plan_digest`, `approve`, `replan`), `tools/approvals.rs`, `corlith-admin/src/approvals.rs`, `frontend/src/pages/Admin/Approvals/Show.tsx` | `an_approval_is_of_what_the_page_showed_though_it_changed_back` (a field's `on_delete` changed and changed back), `what_changed_since_it_was_asked_is_approved_as_it_is_shown`; the page's own tests |
+| BR2 | Fix written. Told by number: files that lose their last use, addresses, redirects to the items, keys of the other items, items that show one of those that go inside their text; menu links to every item that goes. Bound: the ids of those embedding items, in the basis and in the deletion's transaction. The rest is told and not bound, and what plugins do is not told; the guide and ARCHITECTURE say which is which. A hidden translation refuses taking down too | `corlith-kernel/src/told.rs` (`follows`, `menus`, `unpublished`, `basis`), `corlith-entity/src/service.rs` (`DeletionEffects`, `DeletionHold`), `corlith-media/src/files.rs` (`named_only_by`), `corlith-paths/src/store.rs` (`going_with`) | `what_follows_a_deletion_is_told_by_number`, `an_embedding_added_after_asking_is_not_left_empty_unseen`, `a_hidden_translation_refuses_taking_an_item_down` |
+| BR3 | Fix written: the note is blank for whoever may not read the request, where every way out takes it from | `corlith-kernel/src/governance/approvals.rs` (`shown`) | `refusing_a_request_does_not_open_it` (a note, a second decider, `approval.show` and `approval.list`), `a_request_is_read_and_decided_in_the_admin` |
+| BR4 | Fix written. The task carries the key of the session, and ending just that session leaves a mark under it for a day, in the same transaction. Signing out, signing in anew and running out leave none: the work goes on, as decided for BQ2; the owner may decide otherwise | `corlith-http/src/session.rs` (`end_stored`, `was_ended`, `stored_key`), `corlith-kernel/src/principal.rs` (`BegunOn`), `tools/mod.rs` (`account_now`) | `a_rollback_ends_with_the_right_and_the_session_it_was_begun_with` (the case "one session") |
+| BR5 | Fix written. One function says whether an address changes, for the notice, the confirmation and the sessions: letter case alone is no change. A blocked account's change is told if the address had been confirmed | `corlith-auth/src/user.rs` (`same_address`), `corlith-kernel/src/governance/mod.rs` | `br5_no_detour_silences_the_notice_of_a_changed_address` |
+| BR6 | Fix written: work that ran out of time is not remembered; what the cost model would refuse with the whole budget is | `corlith-media/src/image.rs` (`Deadline::admit`, `ran_out_of_time`), `derivatives.rs`, `work.rs` | `br6_a_slow_moment_is_not_remembered` |
+| BR7 | Fix written: every value people wrote stands in the reader's quotation marks, and marks within it become `'`; a sentence in the guide | `corlith-kernel/src/told.rs` (`quoted`), both catalogues, `docs/guide/approvals.md` | `what_people_wrote_is_quoted_among_the_sites_words` (English and French) |
+| BR8 | Fix written: "another type" for a type the viewer may not see. The numbers stay, as designed | `corlith-kernel/src/told.rs` (`kind`) | `a_hidden_type_is_told_as_another_type` |
+| BR9 | Fix written: the plan is made as the approver first | `corlith-kernel/src/governance/approvals.rs` (`approve`) | `who_could_not_make_the_call_moves_nothing_by_approving` |
+| BR10 | Tests written | the tests | `the_asker_as_the_inbox_sees_them_writes_nothing` (with `content.update`), `an_end_that_comes_late_is_written_over_the_mark`, `what_goes_unseen_with_a_deletion_refuses_the_approval`, `an_approved_deletion_is_recorded_with_its_request`, `an_approved_save_moves_no_schedule`, and those of BR1 |
+| BR11 | Fix written for the timing (the secret is compared for a spent token too), the cost (the number decides before anything is described) and the note on a rolling deploy. Nothing done for the migration (development databases are made anew) and the shutdown (the request is marked `unknown`, rightly) | `corlith-kernel/src/governance/api_tokens.rs` (`authenticate`), `told.rs` (`deleted`), `docs/ARCHITECTURE.md` | `a_spent_token_is_compared_like_a_living_one`, `too_much_is_refused_before_it_is_looked_at` |
+| BR12 | The rendition's too-slow path is tested with BR6; the rest is in the ROADMAP | `docs/ROADMAP.md` | `br6_a_slow_moment_is_not_remembered` |
+
+The tests of BR1, BR3, BR5 to BR9, of the bound of BR11 and of the embedding items of BR2 were seen to fail
+against the code as it was. Those of BR4, of the numbers and the hidden translation of BR2 and of the spent
+token of BR11 took their present form later; each fails with its guard taken out.
+
+Each guard was taken out once and the test run (rule 11), on Windows and SQLite:
+
+| Removed | Fails |
+|---|---|
+| BR1: the page sends the stored digest | `an_approval_is_of_what_the_page_showed_though_it_changed_back`, `what_changed_since_it_was_asked_is_approved_as_it_is_shown` |
+| BR1: the page does not say that something changed | `what_changed_since_it_was_asked_is_approved_as_it_is_shown` |
+| BR1: the digest is not compared | the two tests of BR1's and BR2's exploits, and five older ones |
+| BR2: files that others use count; redirects do not; only the first item's menu links count (each by itself) | `what_follows_a_deletion_is_told_by_number` |
+| BR2: the embedding items are not in the basis; the transaction does not compare them (each by itself) | `an_embedding_added_after_asking_is_not_left_empty_unseen` |
+| BR2: hidden translations are not counted | `a_hidden_translation_refuses_taking_an_item_down` |
+| BR2, BR10: what is unseen does not refuse | `a_hidden_translation_refuses_taking_an_item_down`, `what_goes_unseen_with_a_deletion_refuses_the_approval`, `what_the_approver_may_not_see_is_counted_and_refuses_the_approval` |
+| BR3: the note is not blanked | `refusing_a_request_does_not_open_it`, `a_request_is_read_and_decided_in_the_admin` |
+| BR4: nobody asks whether the session was ended | `a_rollback_ends_with_the_right_and_the_session_it_was_begun_with` |
+| BR5: the store compares letter by letter; a blocked account's change is not told (each by itself) | `br5_no_detour_silences_the_notice_of_a_changed_address` |
+| BR6: running out of time is remembered; a cost beyond the budget is taken for it (each by itself) | `br6_a_slow_moment_is_not_remembered` |
+| BR7: marks within a value stay | `what_people_wrote_is_quoted_among_the_sites_words` |
+| BR8: every type is named | `a_hidden_type_is_told_as_another_type` |
+| BR9: the approver's refusal comes after the asker's plan | `who_could_not_make_the_call_moves_nothing_by_approving` |
+| BR10: the asker as planned with may write | `the_asker_as_the_inbox_sees_them_writes_nothing` |
+| BR10: an end is not written over `unknown` | `an_end_that_comes_late_is_written_over_the_mark` |
+| BR10: the record does not name the request | `an_approved_deletion_is_recorded_with_its_request`, `what_an_approved_call_records_names_its_request` |
+| BR10: a schedule follows an approved save | `an_approved_save_moves_no_schedule` |
+| BR11: a spent token is refused before its secret is compared | `a_spent_token_is_compared_like_a_living_one` |
+| BR11: the bound does not come first | `too_much_is_refused_before_it_is_looked_at` |
+
 ## What a person should read before release, in order
 
 1. `crates/corlith-kernel/src/governance/approvals.rs` 1203-1326: `approve` and `decided`, what is read before and under the lock.

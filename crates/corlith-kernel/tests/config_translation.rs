@@ -1567,7 +1567,8 @@ async fn every_translatable_document_kind_is_read_by_its_originals_readers(db: D
             &Actor::testing_operator(),
             "fr",
             &document,
-            texts(&[(&member.key, "Traduit")]),
+            // Each its own: two text formats may not share a label.
+            texts(&[(&member.key, &format!("Traduit {document}"))]),
         )
         .await
         .unwrap_or_else(|error| panic!("{document}: {error}"));
@@ -1615,4 +1616,96 @@ async fn every_translatable_document_kind_is_read_by_its_originals_readers(db: D
         actions::translation_update("unknown_kind.sample"),
         CONFIG_TRANSLATION_UNCLASSIFIED
     );
+}
+
+/// The names text formats are offered by follow the language of the request.
+#[corlith_db::test]
+async fn a_text_formats_label_is_offered_in_the_requests_language(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    configuration::save(
+        ctx,
+        &Actor::testing_operator(),
+        "fr",
+        "text.format.basic",
+        texts(&[("label", "Essentiel")]),
+    )
+    .await
+    .expect("translated");
+    let principal = anonymous(ctx).await;
+    let label = async || {
+        ctx.text
+            .choices(&principal)
+            .await
+            .expect("formats")
+            .into_iter()
+            .find(|choice| choice.name == "basic")
+            .expect("basic")
+            .label
+    };
+    let original = label().await;
+    assert_ne!(original, "Essentiel");
+    assert_eq!(in_language("fr", label()).await, "Essentiel");
+    assert_eq!(in_language("en", label()).await, original);
+}
+
+/// Exploit (BS13): whoever may translate gives the format that keeps more the name of the one that
+/// keeps little, and an author picks the wrong one.
+#[corlith_db::test]
+async fn a_text_format_does_not_get_the_name_of_another_by_translation(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    let principal = anonymous(ctx).await;
+    let choices = async || ctx.text.choices(&principal).await.expect("formats");
+    let formats = choices().await;
+    let basic = formats.iter().find(|choice| choice.name == "basic");
+    let basic = basic.expect("basic").label.clone();
+    let other = formats.iter().find(|choice| choice.name != "basic");
+    let other = other.expect("another format").clone();
+    let document = format!("text.format.{}", other.name);
+    let operator = Actor::testing_operator();
+    let translate = async |document: &str, code: &str, label: &str| {
+        configuration::save(ctx, &operator, code, document, texts(&[("label", label)])).await
+    };
+    let refused = |result: Result<(), Error>| match result {
+        Err(Error::Validation(errors)) => {
+            let said = errors.get("texts.label").to_vec();
+            assert!(said.iter().any(|text| text.contains("`basic`")), "{said:?}");
+        }
+        other => panic!("{other:?}"),
+    };
+    // The label it has in the site language, and the one it has in the translation's.
+    refused(translate(&document, "fr", &format!(" {} ", basic.to_uppercase())).await);
+    translate("text.format.basic", "fr", "Essentiel")
+        .await
+        .expect("a name of its own");
+    refused(translate(&document, "fr", "ESSENTIEL").await);
+    // What it is called in a third language is nobody's concern, and its own label is its own.
+    translate(&document, "de", "Essentiel").await.expect("free");
+    translate(&document, "fr", &other.label)
+        .await
+        .expect("its own");
+
+    // Renamed afterwards, the two share a label all the same: a form tells them apart.
+    let renamed = ctx.text.format("basic").await.expect("basic");
+    let mut renamed = renamed.format().clone();
+    renamed.label = "essentiel".to_owned();
+    corlith_kernel::text::save_format(ctx, &operator, renamed)
+        .await
+        .expect("renamed");
+    let shown = in_language("de", choices()).await;
+    let label = |name: &str| {
+        let found = shown.iter().find(|choice| choice.name == name);
+        found.expect("offered").label.clone()
+    };
+    assert_eq!(label("basic"), "essentiel (basic)");
+    assert_eq!(
+        label(&other.name),
+        format!("{} ({})", other.label, other.name)
+    );
+    let labels: std::collections::BTreeSet<_> = shown.iter().map(|choice| &choice.label).collect();
+    assert_eq!(labels.len(), shown.len(), "{shown:?}");
+    assert_eq!(in_language("en", choices()).await.len(), shown.len());
 }

@@ -14,8 +14,9 @@
 //! attributes in any namespace other than SVG (and `xlink:href`, `xml:space`,
 //! `xml:lang`), `script`, `style`, `foreignObject`, `a`, `image`, animation elements,
 //! event attributes, `href`/`xlink:href` to anything but a same-document fragment, and any
-//! value with a CSS `url(` other than `url(#id)`, `@import`, `expression(`, a backslash
-//! escape or a `javascript:`-style scheme.
+//! value with a CSS `url(` other than `url(#id)`, any other CSS function that is not on the
+//! list of those that load nothing (`image-set('https://…')` names a file without `url(`),
+//! `@import`, `expression(`, a backslash escape or a `javascript:`-style scheme.
 //!
 //! Accepted SVG is still never served inline (see [`sniff::SUPPORTED`](crate::sniff::SUPPORTED)):
 //! it is a download, with `nosniff` and a sandboxing CSP. Both layers stay because a
@@ -33,9 +34,9 @@ pub const MAX_DEPTH: usize = 64;
 /// Most elements in one document.
 pub const MAX_ELEMENTS: usize = 20_000;
 
-const SVG_NS: &[u8] = b"http://www.w3.org/2000/svg";
-const XLINK_NS: &[u8] = b"http://www.w3.org/1999/xlink";
-const XML_NS: &[u8] = b"http://www.w3.org/XML/1998/namespace";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// Elements of the SVG namespace that draw, group or define paint: nothing that runs,
 /// links, loads, animates or embeds.
@@ -168,6 +169,80 @@ const ATTRIBUTES: &[&str] = &[
     "isolation",
 ];
 
+/// CSS functions, and those of `transform`, that load nothing whatever is given to them; `url` is
+/// looked at on its own. In lower case, as they are compared.
+const FUNCTIONS: &[&str] = &[
+    "url",
+    // Colours.
+    "rgb",
+    "rgba",
+    "hsl",
+    "hsla",
+    "hwb",
+    "lab",
+    "lch",
+    "oklab",
+    "oklch",
+    "color",
+    "color-mix",
+    "icc-color",
+    "light-dark",
+    // Values.
+    "var",
+    "calc",
+    "min",
+    "max",
+    "clamp",
+    // Transformations.
+    "matrix",
+    "matrix3d",
+    "translate",
+    "translatex",
+    "translatey",
+    "translatez",
+    "translate3d",
+    "scale",
+    "scalex",
+    "scaley",
+    "scalez",
+    "scale3d",
+    "rotate",
+    "rotatex",
+    "rotatey",
+    "rotatez",
+    "rotate3d",
+    "skew",
+    "skewx",
+    "skewy",
+    "perspective",
+    // Shapes to clip to.
+    "inset",
+    "circle",
+    "ellipse",
+    "polygon",
+    "path",
+    "rect",
+    // Filters.
+    "alpha",
+    "blur",
+    "brightness",
+    "contrast",
+    "drop-shadow",
+    "grayscale",
+    "hue-rotate",
+    "invert",
+    "opacity",
+    "saturate",
+    "sepia",
+    // Gradients.
+    "linear-gradient",
+    "radial-gradient",
+    "conic-gradient",
+    "repeating-linear-gradient",
+    "repeating-radial-gradient",
+    "repeating-conic-gradient",
+];
+
 /// Why an SVG document was refused; `None` when it is acceptable.
 pub fn problem(document: &[u8]) -> Option<&'static str> {
     if document.len() > MAX_SVG_BYTES {
@@ -245,11 +320,10 @@ fn check(text: &str) -> Check {
                 }
                 let svg = matches!(namespace, ResolveResult::Bound(Namespace(ns)) if ns == SVG_NS);
                 let local = start.local_name();
-                let name = std::str::from_utf8(local.as_ref()).map_err(|_| "is not valid UTF-8")?;
-                if !svg || !ELEMENTS.contains(&name) {
+                if !svg || !ELEMENTS.contains(&local.as_ref()) {
                     return Err("contains an element that is not allowed in an SVG image");
                 }
-                if depth == 0 && name != "svg" {
+                if depth == 0 && local.as_ref() != "svg" {
                     return Err("is not an SVG document");
                 }
                 attributes(&reader, start)?;
@@ -263,8 +337,7 @@ fn check(text: &str) -> Check {
             }
             Event::End(_) => depth = depth.saturating_sub(1),
             Event::Text(text) => {
-                let raw = text.decode().map_err(|_| "is not valid UTF-8")?;
-                if depth == 0 && !raw.trim().is_empty() {
+                if depth == 0 && !text.trim().is_empty() {
                     return Err("has text outside the root element");
                 }
             }
@@ -276,8 +349,7 @@ fn check(text: &str) -> Check {
                     Ok(Some(c)) if !c.is_control() || matches!(c, '\t' | '\n' | '\r') => {}
                     Ok(Some(_)) | Err(_) => return Err("contains an invalid character reference"),
                     Ok(None) => {
-                        let name = reference.decode().map_err(|_| "is not valid UTF-8")?;
-                        if !matches!(name.as_ref(), "amp" | "lt" | "gt" | "quot" | "apos") {
+                        if !matches!(&*reference, "amp" | "lt" | "gt" | "quot" | "apos") {
                             return Err("uses an entity other than the XML built-ins");
                         }
                     }
@@ -291,13 +363,13 @@ fn check(text: &str) -> Check {
                     .version()
                     .map_err(|_| "is not well-formed XML")?
                     .as_ref()
-                    != b"1.0"
+                    != "1.0"
                 {
                     return Err("is not XML 1.0");
                 }
                 if let Some(encoding) = declaration.encoding() {
                     let encoding = encoding.map_err(|_| "is not well-formed XML")?;
-                    if !encoding.eq_ignore_ascii_case(b"utf-8") {
+                    if !encoding.eq_ignore_ascii_case("utf-8") {
                         return Err("declares an encoding other than UTF-8");
                     }
                 }
@@ -327,13 +399,13 @@ fn attributes(reader: &NsReader<&[u8]>, start: &BytesStart<'_>) -> Check {
             .map_err(|_| "uses an entity other than the XML built-ins")?;
         if attribute.key.as_namespace_binding().is_some() {
             // `xmlns` / `xmlns:p`: only the SVG and XLink namespaces may be declared.
-            if value.as_bytes() != SVG_NS && value.as_bytes() != XLINK_NS {
+            if value != SVG_NS && value != XLINK_NS {
                 return Err("declares a namespace that is not allowed in an SVG image");
             }
             continue;
         }
         let (namespace, local) = reader.resolver().resolve_attribute(attribute.key);
-        let local = std::str::from_utf8(local.as_ref()).map_err(|_| "is not valid UTF-8")?;
+        let local = local.as_ref();
         let allowed = match namespace {
             ResolveResult::Unbound => ATTRIBUTES.contains(&local),
             ResolveResult::Bound(Namespace(ns)) if ns == XLINK_NS => local == "href",
@@ -342,7 +414,12 @@ fn attributes(reader: &NsReader<&[u8]>, start: &BytesStart<'_>) -> Check {
             }
             _ => false,
         };
-        if !allowed && local.len() > 2 && local[..2].eq_ignore_ascii_case("on") {
+        // `get`, not a slice: the second byte of a name may be inside a character.
+        let handler = local.len() > 2
+            && local
+                .get(..2)
+                .is_some_and(|start| start.eq_ignore_ascii_case("on"));
+        if !allowed && handler {
             return Err("contains an event handler");
         }
         if !allowed {
@@ -354,6 +431,28 @@ fn attributes(reader: &NsReader<&[u8]>, start: &BytesStart<'_>) -> Check {
             }
         } else {
             safe_value(&value)?;
+            // Names, which no browser reads as CSS: drawing programs write `Layer (copy)`.
+            if !matches!(local, "id" | "class") {
+                safe_functions(&value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every CSS function in an attribute value must be one that loads nothing. A function is a name
+/// with its parenthesis right after it.
+fn safe_functions(value: &str) -> Check {
+    let lower = value.to_ascii_lowercase();
+    let mut parts = lower.split('(').peekable();
+    while let Some(before) = parts.next() {
+        if parts.peek().is_none() {
+            break;
+        }
+        let named = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii();
+        let name = &before[before.trim_end_matches(named).len()..];
+        if !name.is_empty() && !FUNCTIONS.contains(&name) {
+            return Err("references an external resource");
         }
     }
     Ok(())
@@ -418,6 +517,17 @@ mod tests {
             problem(br#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g/></s:svg>"#),
             None
         );
+        // What drawing programs write into a style, and names with parentheses.
+        for drawing in [
+            r#"<g id="Layer (copy)" class="a(b)" transform="translate(1 2) rotate(45), scale (2)"/>"#,
+            r#"<rect style="fill:rgb(1,2,3);stroke:hsl(120 50% 50% / .5);-inkscape-stroke:none;mix-blend-mode:normal"/>"#,
+            r#"<path style="enable-background:new 0 0 10 10;fill:var(--ink,#000);width:calc(1px + 2px)" d="M0 0"/>"#,
+            r##"<rect style="filter:drop-shadow(0 0 2px rgba(0,0,0,.5));clip-path:url(#c)"/>"##,
+            r#"<text style="font-family:'Foo (Bold)',sans-serif;line-height:1.25">x</text>"#,
+        ] {
+            let document = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{drawing}</svg>");
+            assert_eq!(problem(document.as_bytes()), None, "{drawing}");
+        }
     }
 
     #[test]
@@ -456,6 +566,13 @@ mod tests {
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect fill=\"url(https://evil.example/#x)\"/></svg>",
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect style=\"fill:URL ( 'x.svg' )\"/></svg>",
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect style=\"fill: u\\72l(x)\"/></svg>",
+            // Functions that name a file without `url(` (seventy-eighth review BS11).
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"background-image:image-set('https://evil.example/p.png' 1x)\"/>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"background-image:-webkit-IMAGE-SET('https://evil.example/p.png' 1x)\"/>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"background:image('https://evil.example/p.png')\"/>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"background:src('https://evil.example/p.png')\"/>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect mask=\"image-set('https://evil.example/p.png' 1x)\"/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"background:linear-gradient(red,blue),image-set('//evil.example/p' 1x)\"/>",
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect style=\"@import 'x.css'\"/></svg>",
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect style=\"width: expression(alert(1))\"/></svg>",
             "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect class=\"java script:x\" fill=\"java&#9;script:x\"/></svg>",
@@ -495,5 +612,20 @@ mod tests {
             "<g/>".repeat(MAX_ELEMENTS)
         );
         assert_eq!(problem(many.as_bytes()), Some("has too many elements"));
+    }
+
+    /// A name whose second byte is inside a character is refused like any other name, not a
+    /// panic in the upload's handler.
+    #[test]
+    fn an_attribute_name_outside_ascii_is_refused() {
+        for name in ["a\u{e9}", "o\u{e9}vent", "\u{20ac}x"] {
+            let document =
+                format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect {name}=\"x\"/></svg>");
+            assert_eq!(
+                problem(document.as_bytes()),
+                Some("has an attribute that is not allowed in an SVG image"),
+                "{name}"
+            );
+        }
     }
 }

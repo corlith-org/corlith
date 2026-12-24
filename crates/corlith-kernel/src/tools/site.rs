@@ -233,6 +233,14 @@ impl Reads<'_> {
         crate::config_transfer::compare(self.ctx, &authority, files).await
     }
 
+    /// The name of this preview and what was changed in it since it was made, as far as the invoker
+    /// may see it (`None`: this site is no preview).
+    pub(crate) async fn preview_changes(
+        &self,
+    ) -> Result<Option<(String, Vec<crate::preview::compare::Change>)>> {
+        crate::preview::changes_seen_by(self.ctx, self.invoker).await
+    }
+
     /// One configuration document the invoker administers (not found otherwise), a secret
     /// redacted for everyone.
     pub async fn configuration_document(&self, name: &str) -> Result<Value> {
@@ -1427,7 +1435,7 @@ impl Writes<'_> {
         request: NewItemRequest,
         created_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Entity> {
-        self.create_item_owned(request, created_at, None, None)
+        self.create_item_owned(request, created_at, None, None, None)
             .await
     }
 
@@ -1439,6 +1447,7 @@ impl Writes<'_> {
         created_at: Option<chrono::DateTime<chrono::Utc>>,
         owner: Option<(Uuid, &str)>,
         log: Option<&str>,
+        id: Option<Uuid>,
     ) -> Result<Entity> {
         let actor = author(self.invoker)?;
         let principal = self.invoker.principal();
@@ -1458,10 +1467,7 @@ impl Writes<'_> {
             Some(key) => Some(key_for(ctx, principal, &subtype, key, None).await?),
             None => None,
         };
-        let mut log = match (&key, log) {
-            (Some(key), _) => crate::keys::Keying::log_for(key, true),
-            (None, log) => log.unwrap_or("Created").to_owned(),
-        };
+        let mut log = keyed_log(key.as_ref(), true, log, "Created");
         // A date that is not now is said where the revision's hash covers it.
         if let Some(created_at) = created_at {
             principal.require(crate::content_files::SET_DATES)?;
@@ -1483,6 +1489,7 @@ impl Writes<'_> {
                 log: &log,
                 created_at,
                 owner: owner.map(|(id, _)| id).or_else(|| principal.user_id()),
+                id,
             },
         );
         let create = governance::authoring(actor, principal, create);
@@ -1521,10 +1528,7 @@ impl Writes<'_> {
             return Ok(None);
         }
         let principal = self.invoker.principal();
-        let log = match (&key, log) {
-            (Some((key, _)), _) => crate::keys::Keying::log_for(key, false),
-            (None, log) => log.unwrap_or("Updated").to_owned(),
-        };
+        let log = keyed_log(key.as_ref().map(|(key, _)| key), false, log, "Updated");
         let id = stored.id;
         let update = governance::authoring(
             actor,
@@ -1555,6 +1559,17 @@ impl Writes<'_> {
     /// Change an item as `request` says (`crate::items::changed_item`, decided again now, against
     /// the revision the plan read): the save made, or `None` when it changes nothing.
     pub async fn change_item(&self, request: ItemChangeRequest) -> Result<(Save, Option<Entity>)> {
+        self.change_item_saying(request, None, None).await
+    }
+
+    /// [`change_item`](Self::change_item), which publishes the item or takes it down in the same
+    /// save when `published` says so, and whose revision's log says `log`.
+    async fn change_item_saying(
+        &self,
+        request: ItemChangeRequest,
+        published: Option<bool>,
+        log: Option<&str>,
+    ) -> Result<(Save, Option<Entity>)> {
         author(self.invoker)?;
         let principal = self.invoker.principal();
         let subtype =
@@ -1584,12 +1599,26 @@ impl Writes<'_> {
             }
             None => None,
         };
+        if let Some(published) = published
+            && published != save.edit.published
+        {
+            if self
+                .ctx
+                .entity_access
+                .staged_type(&subtype.entity_type, &subtype.name)
+                .await?
+                .is_some()
+            {
+                return Err(corlith_core::Error::invalid(
+                    "published",
+                    crate::stages::needs_a_move(),
+                ));
+            }
+            save.edit.published = published;
+            save.changes.push("published".to_owned());
+        }
         let saved = self
-            .save_change(
-                save.clone(),
-                key.map(|key| (key, request.replace_key)),
-                None,
-            )
+            .save_change(save.clone(), key.map(|key| (key, request.replace_key)), log)
             .await?;
         Ok((save, saved))
     }
@@ -1978,6 +2007,64 @@ impl Reads<'_> {
 /// How many records of a run are read at a time.
 const IMPORT_PAGE: u64 = 200;
 
+/// The log of a revision that sets `key` (on a new item when `created`), or that does something
+/// else: `said`, or `usual`. A key is named first, where the revision's hash covers it.
+fn keyed_log(
+    key: Option<&corlith_core::Identifier>,
+    created: bool,
+    said: Option<&str>,
+    usual: &str,
+) -> String {
+    let keyed = key.map(|key| crate::keys::Keying::log_for(key, created));
+    match (keyed, said) {
+        (Some(keyed), Some(said)) => format!("{keyed}; {said}"),
+        (Some(log), None) => log,
+        (None, said) => said.unwrap_or(usual).to_owned(),
+    }
+}
+
+/// What bringing changes from a preview writes (`crate::preview::promote`): through the same
+/// saves as the tools', saying where they come from. The operator's only.
+impl<'a> Writes<'a> {
+    /// The handle a promotion works with: refused unless `invoker` is the command line's operator.
+    pub(crate) fn promoting(ctx: &'a AppContext, invoker: &'a Invoker) -> Result<Self> {
+        operator_only(invoker)?;
+        Ok(Self { ctx, invoker })
+    }
+
+    /// A new item under the id it has in the preview.
+    pub(crate) async fn promote_new(
+        &self,
+        request: NewItemRequest,
+        id: Uuid,
+        log: &str,
+    ) -> Result<Entity> {
+        self.operator_only()?;
+        self.create_item_owned(request, None, None, Some(log), Some(id))
+            .await
+    }
+
+    /// A change of an item, its publication with it.
+    pub(crate) async fn promote_change(
+        &self,
+        request: ItemChangeRequest,
+        published: Option<bool>,
+        log: &str,
+    ) -> Result<Option<Entity>> {
+        self.operator_only()?;
+        let (_, saved) = self
+            .change_item_saying(request, published, Some(log))
+            .await?;
+        Ok(saved)
+    }
+
+    /// Record a phase of bringing changes from preview `preview`, through the gate.
+    pub(crate) async fn record_promotion(&self, preview: Uuid, detail: Value) -> Result<()> {
+        self.operator_only()?;
+        governance::record_promotion(self.ctx, author(self.invoker)?, preview, detail).await
+    }
+}
+
 impl<'a> Writes<'a> {
     /// The handle the administration's page rolls an import back with
     /// (`super::roll_back_import`): `invoker` is bound to the tool as the executor binds
@@ -2092,7 +2179,7 @@ impl Writes<'_> {
             record,
             log: whole,
         };
-        let save = self.create_item_owned(request, created_at, owner, Some(log));
+        let save = self.create_item_owned(request, created_at, owner, Some(log), None);
         let saved = Box::pin(crate::imports::recording(recording, save)).await?;
         self.recorded(foreign, saved).await
     }
@@ -2159,6 +2246,27 @@ impl Writes<'_> {
             &self.ctx.db,
             &translated,
             &translation::original_language(&original, &settings),
+            original.latest_revision_id(),
+            false,
+        )
+        .await
+    }
+
+    /// Record that translation `id`, just brought up to date, is of item `original` as it
+    /// stands, so it is not shown as outdated.
+    pub(crate) async fn import_translation_current(&self, id: Uuid, original: Uuid) -> Result<()> {
+        use crate::language::translation;
+        self.importing()?;
+        let known = translation::states(&self.ctx.db, original).await?;
+        let Some(state) = known.into_iter().find(|state| state.translation_id == id) else {
+            return Ok(());
+        };
+        let translated = self.ctx.entities.get_raw(id).await?;
+        let original = self.ctx.entities.get_raw(original).await?;
+        translation::record(
+            &self.ctx.db,
+            &translated,
+            &state.source_language,
             original.latest_revision_id(),
             false,
         )

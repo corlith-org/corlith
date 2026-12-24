@@ -119,6 +119,17 @@ impl ChainWalk {
         }
         Ok(())
     }
+
+    /// The whole chain, when `before` (the longest of the paths already redirected to the
+    /// source, ending in the source) and this walk together send a request through more
+    /// than [`MAX_HOPS`] redirects.
+    pub fn joined(&self, mut before: Vec<String>) -> Option<Vec<String>> {
+        let hops = before.len().saturating_sub(1) + self.trail.len() - 1;
+        (hops > MAX_HOPS).then(|| {
+            before.extend(self.trail.iter().skip(1).cloned());
+            before
+        })
+    }
 }
 
 #[cfg(test)]

@@ -305,6 +305,64 @@ async fn g10_a_changed_address_is_told_to_the_one_it_was(db: Db) {
     assert_eq!(sent().await.len(), 1);
 }
 
+/// Exploit (seventy-seventh review BR5): the address is written with another letter case first, which
+/// is told to nobody, and then changed for good; or the account is blocked before. The address its
+/// owner confirmed hears of the change either way.
+#[corlith_db::test]
+async fn br5_no_detour_silences_the_notice_of_a_changed_address(db: Db) {
+    let transport = MemoryTransport::new();
+    let app = AppBuilder::testing(db)
+        .mail_transport(Arc::new(transport.clone()))
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    let user = alice(ctx).await;
+    let gate = corlith_auth::testing::authorized();
+    let bob = NewUser::new("bob", "bob@example.com", "correct horse battery staple");
+    let bob = ctx.users.create(&gate, bob).await.expect("creates");
+    let sent = async || {
+        InlineRunner::new(ctx.jobs.jobs().clone())
+            .run_due()
+            .await
+            .expect("runs");
+        transport.sent()
+    };
+    let update = async |user: &corlith_auth::User, email: &str, status: UserStatus| {
+        let to = governance::UserChange {
+            username: user.username.clone(),
+            email: email.to_owned(),
+            status,
+            roles: Vec::new(),
+            password: None,
+        };
+        governance::update_user(ctx, &Actor::testing_system(), user.id, to, &[])
+            .await
+            .expect("changed")
+    };
+    let confirmed = async || {
+        let at = ctx.users.email_verified_at(user.id).await.expect("read");
+        at.is_some()
+    };
+    let written = update(&user, "Alice@Example.com", UserStatus::Active).await;
+    assert_eq!(written.email, "Alice@Example.com");
+    assert!(sent().await.is_empty(), "the same address");
+    assert!(confirmed().await, "and as confirmed as before");
+
+    update(&user, "mallory@example.com", UserStatus::Active).await;
+    let mails = sent().await;
+    assert_eq!(mails.len(), 1, "told");
+    assert_eq!(mails[0].to[0].address(), "Alice@Example.com");
+    assert!(!confirmed().await);
+
+    update(&bob, "BOB@example.com", UserStatus::Blocked).await;
+    assert_eq!(sent().await.len(), 1, "the same address");
+    update(&bob, "third@example.com", UserStatus::Blocked).await;
+    let mails = sent().await;
+    assert_eq!(mails.len(), 2, "a blocked account's address is told too");
+    assert_eq!(mails[1].to[0].address(), "BOB@example.com");
+}
+
 #[corlith_db::test]
 async fn account_mail_follows_the_language_of_the_request_that_caused_it(db: Db) {
     let transport = MemoryTransport::new();

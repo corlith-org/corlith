@@ -2586,7 +2586,7 @@ mod tests {
     /// review AV8).
     #[test]
     fn no_problem_matcher_reads_the_output_of_a_job() {
-        const READ_AT: &str = "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 ";
+        const READ_AT: &str = "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce ";
         let mut found = 0;
         for file in ["ci.yml", "fuzz.yml", "release.yml"] {
             for (name, job) in jobs(file) {

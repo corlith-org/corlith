@@ -140,6 +140,7 @@ async fn a_request_is_read_and_decided_in_the_admin(db: corlith_db::Db) {
     let site = props["about"].to_string();
     assert!(site.contains("Doomed") && !site.contains("alert"), "{site}");
     assert_eq!(props["about"]["target"], json!(doomed.id));
+    assert_eq!(props["changed"], json!(false));
     let approve = format!("{path}/approve");
     // Without the plan that was shown nothing runs.
     post(&mut client, &approve, json!({})).await;
@@ -162,6 +163,9 @@ async fn a_request_is_read_and_decided_in_the_admin(db: corlith_db::Db) {
     let shown = page(&mut client, &path, "Admin/Approvals/Show").await;
     assert_eq!(shown.props["request"]["state"], "refused");
     assert_eq!(shown.props["note"], "No");
+    // Who may not read the request reads no note on it either.
+    let hidden = page(&mut dan, &path, "Admin/Approvals/Show").await;
+    assert_eq!(hidden.props["note"], json!(null));
     assert!(ctx.entities.get_raw(kept.id).await.is_ok());
 }
 

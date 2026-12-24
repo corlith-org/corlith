@@ -102,7 +102,7 @@ function SiteSays({ site, refuses }: { site: ApprovalDescription | null; refuses
  * One request: what the site says it is about, then what whoever asks wrote, each in a region with
  * a name of its own. Both are shown as text only.
  */
-export default function ApprovalShow({ request, readable, input, reason, about, refused_now, plan, note }: ApprovalShowProps) {
+export default function ApprovalShow({ request, readable, input, reason, about, refused_now, changed, plan, note }: ApprovalShowProps) {
   const t = useT();
   const { id, tool } = request;
   const waiting = request.state === "waiting";
@@ -141,6 +141,11 @@ export default function ApprovalShow({ request, readable, input, reason, about, 
       </dl>
       {readable ? (
         <>
+          {changed && (
+            <Notice level="info" title={t("admin-approvals-changed-title")}>
+              <p>{t("admin-approvals-changed-message")}</p>
+            </Notice>
+          )}
           <SiteSays site={about} refuses={refused_now} />
           <section aria-labelledby="approval-asker">
             <h2 id="approval-asker">{t("admin-approvals-outside-title")}</h2>

@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use corlith_core::{Error, Result, msg};
+use corlith_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -361,7 +361,7 @@ impl ImageWork {
                     ?requester,
                     "image work outran its deadline; answering now, the slot stays held until it returns"
                 );
-                Err(Error::invalid("file", msg!("media-too-slow")))
+                Err(crate::image::too_slow())
             }
         }
     }

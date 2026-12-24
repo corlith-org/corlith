@@ -33,6 +33,7 @@ use corlith_core::{Error, Permission, PermissionRegistry, Result, ValidationErro
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{ConfigSchema, ConfigStore};
+use corlith_paths::store::LANGUAGE_CLAIMS;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -579,9 +580,6 @@ fn route_problems(
     errors
 }
 
-/// The owner prefix of the languages' path claims (`language.<code>`).
-const CLAIM_OWNERS: &str = "language.";
-
 /// The path claims of `settings`' URL prefixes: each prefix and every path under it is the
 /// language's (twentieth review L5: a request for `/fr/x` is read as `/x` in French, so no
 /// alias, redirect or listing may be at `/fr/x`).
@@ -595,7 +593,7 @@ fn prefix_claims(settings: &LanguageSettings) -> Vec<(usize, String, corlith_pat
             (!prefix.is_empty()).then(|| {
                 (
                     index,
-                    format!("{CLAIM_OWNERS}{}", language.code),
+                    format!("{LANGUAGE_CLAIMS}{}", language.code),
                     corlith_paths::store::Claim {
                         path: format!("/{prefix}"),
                         parameter: false,
@@ -622,7 +620,7 @@ pub(crate) async fn sync_claims(db: &Db, settings: &LanguageSettings, checked: b
             .map(|(_, owner, claim)| (owner, claim))
             .collect();
         let left_out =
-            corlith_paths::store::replace_claims(&mut tx, CLAIM_OWNERS, &owned, false).await?;
+            corlith_paths::store::replace_claims(&mut tx, LANGUAGE_CLAIMS, &owned, false).await?;
         tx.commit().await?;
         // Another part of the site held its prefix (a listing's page stored before languages
         // claimed theirs): the alias writers, the alias editor and the redirect editor still
@@ -635,7 +633,7 @@ pub(crate) async fn sync_claims(db: &Db, settings: &LanguageSettings, checked: b
         }
         return Ok(());
     }
-    corlith_paths::store::replace_claims(&mut tx, CLAIM_OWNERS, &[], false).await?;
+    corlith_paths::store::replace_claims(&mut tx, LANGUAGE_CLAIMS, &[], false).await?;
     let mut errors = ValidationErrors::new();
     for (index, owner, claim) in &claims {
         match corlith_paths::store::claim_paths(&mut tx, owner, Some(claim)).await {

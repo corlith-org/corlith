@@ -604,18 +604,31 @@ async fn list_types(call: &Call) -> Outcome {
         .list(&content_type_name()?)
         .await
         .map_err(framework_error)?;
-    let items: Vec<Value> = subtypes
+    // Labels and descriptions in the request's language (configuration translation).
+    let mut items = Vec::new();
+    for subtype in subtypes
         .iter()
         .filter(|subtype| items::type_visible(call.principal(), subtype))
-        .map(shape::content_type)
-        .collect();
-    Ok(json(StatusCode::OK, &json!({ "items": items })))
+    {
+        let shown = call.ctx().display.shown_subtype(subtype).await;
+        items.push(shape::content_type(&shown));
+    }
+    in_language(call, json!({ "items": items })).await
 }
 
 async fn get_type(call: &Call) -> Outcome {
     call.no_query()?;
     let subtype = visible_type(call).await?;
-    Ok(json(StatusCode::OK, &shape::content_type(&subtype)))
+    let shown = call.ctx().display.shown_subtype(&subtype).await;
+    in_language(call, shape::content_type(&shown)).await
+}
+
+/// `value` with status 200, said to be in the request's language.
+async fn in_language(call: &Call, value: Value) -> Outcome {
+    let (code, _) = crate::language::translation::now(call.ctx())
+        .await
+        .map_err(framework_error)?;
+    Ok(served_in(json(StatusCode::OK, &value), [code.as_str()]))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1009,6 +1022,7 @@ async fn search(call: &Call) -> Outcome {
             entity_type,
             subtype: None,
             status: None,
+            restriction: None,
         },
     )
     .await

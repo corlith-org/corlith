@@ -467,6 +467,7 @@ impl JobSystem {
         &self,
         weak: &WeakContext,
         declared: Vec<(&'static str, JobDeclarations)>,
+        preview: &corlith_core::settings::PreviewSettings,
     ) -> Result<()> {
         for (module, declarations) in declared {
             let producer = self.minted(module)?;
@@ -486,6 +487,9 @@ impl JobSystem {
                             declared.name, declared.job_type
                         ),
                     )));
+                }
+                if !crate::preview::fires(preview, declared.job_type) {
+                    continue;
                 }
                 let schedule = (declared.build)(&producer).map_err(context)?;
                 self.jobs.add_schedule(schedule).map_err(context)?;

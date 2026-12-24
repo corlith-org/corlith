@@ -1822,6 +1822,61 @@ impl FileStore {
         Ok(counts)
     }
 
+    /// How many files only `entities` and their `revisions` name: those that lose their last
+    /// reference, and are removed after a while, when all of these are deleted
+    /// ([`forget_entities_in`](Self::forget_entities_in)).
+    pub async fn named_only_by(&self, entities: &[Uuid], revisions: &[Uuid]) -> Result<u64> {
+        let revision = Expr::col("entity_type").eq(REVISION_HOLDER);
+        let mut held: BTreeMap<Uuid, i64> = BTreeMap::new();
+        for (holders, of_revisions) in [(entities, false), (revisions, true)] {
+            for chunk in in_chunks(holders) {
+                let which = if of_revisions {
+                    revision.clone()
+                } else {
+                    revision.clone().not()
+                };
+                let rows: Vec<(Uuid, i64)> = self
+                    .db
+                    .fetch_all(
+                        &Query::select()
+                            .column("file_id")
+                            .expr(Func::count(Expr::col(Asterisk)))
+                            .from("file_references")
+                            .and_where(which)
+                            .and_where(Expr::col("entity_id").is_in(chunk.iter().copied()))
+                            .group_by_col("file_id")
+                            .to_owned(),
+                    )
+                    .await?;
+                for (file, count) in rows {
+                    *held.entry(file).or_default() += count;
+                }
+            }
+        }
+        let files: Vec<Uuid> = held.keys().copied().collect();
+        let mut alone = 0;
+        for chunk in in_chunks(&files) {
+            let rows: Vec<(Uuid, i64)> = self
+                .db
+                .fetch_all(
+                    &Query::select()
+                        .column("file_id")
+                        .expr(Func::count(Expr::col(Asterisk)))
+                        .from("file_references")
+                        .and_where(Expr::col("file_id").is_in(chunk.iter().copied()))
+                        .group_by_col("file_id")
+                        .to_owned(),
+                )
+                .await?;
+            // Every reference there is comes from what is deleted.
+            alone += rows
+                .into_iter()
+                .filter(|(file, count)| held.get(file) == Some(count))
+                .count() as u64;
+        }
+        Ok(alone)
+    }
+
     /// Which of `ids` nothing uses live, and only [`RECENT_CLAIM`] still keeps from
     /// [`delete_unused`](Self::delete_unused): a save claimed or released them within it.
     pub async fn just_released(&self, ids: &[Uuid]) -> Result<BTreeSet<Uuid>> {
@@ -2433,7 +2488,6 @@ impl FileStore {
                     .to_owned(),
             )
             .await?;
-        self.look_at_lost(storages, batch).await?;
         let due: Vec<(String, String, Uuid, Timestamp)> = self
             .db
             .fetch_all(
@@ -2522,6 +2576,9 @@ impl FileStore {
                 }
             }
         }
+        // After the looks that are due, which a store slow to answer for what is lost must
+        // not hold up.
+        self.look_at_lost(storages, batch).await?;
         Ok(lost)
     }
 
@@ -2529,6 +2586,8 @@ impl FileStore {
     /// command tells the operator to restore them from a backup, and one whose bytes are back is
     /// no longer lost — its record goes, and with it the warning of the health endpoint, the
     /// status page and the check command. One the store cannot answer for stays as it is.
+    /// Those examined longest ago come first (a lost row's `look_at`), so every one of them
+    /// is examined in its turn, however many there are.
     async fn look_at_lost(&self, storages: &StorageRegistry, batch: u64) -> Result<()> {
         let lost: Vec<(String, String, Uuid)> = self
             .db
@@ -2537,13 +2596,26 @@ impl FileStore {
                     .columns(["backend", "storage_key", "file_id"])
                     .from(LOOKS)
                     .and_where(Expr::col("lost_at").is_not_null())
-                    .order_by("lost_at", Order::Asc)
+                    .order_by("look_at", Order::Asc)
+                    .order_by("storage_key", Order::Asc)
                     .limit(batch)
                     .to_owned(),
             )
             .await?;
         let lease = self.detached.lease();
         for (backend, storage_key, file_id) in lost {
+            let examined = self.database_now().await?;
+            self.db
+                .execute(
+                    &Query::update()
+                        .table(LOOKS)
+                        .value("look_at", examined)
+                        .and_where(Expr::col("backend").eq(backend.as_str()))
+                        .and_where(Expr::col("storage_key").eq(storage_key.as_str()))
+                        .and_where(Expr::col("lost_at").is_not_null())
+                        .to_owned(),
+                )
+                .await?;
             let present = match (storages.get(&backend), StorageKey::parse(&storage_key)) {
                 (Ok(storage), Ok(key)) => tokio::time::timeout(lease, storage.exists(&key)).await,
                 _ => continue,

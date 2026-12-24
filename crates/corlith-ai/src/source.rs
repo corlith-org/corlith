@@ -1356,6 +1356,14 @@ mod tests {
                 "plain type",
             ),
             ("#[serde(from = \"(\")] struct S;", "plain type"),
+            (
+                "#[serde(from = \"(#[inline] u8,)\")] struct S;",
+                "plain type",
+            ),
+            (
+                "#[serde(into = \"Vec<(u8, #[inline] u8)>\")] struct S;",
+                "plain type",
+            ),
             ("#[serde(borrow)] struct S;", "not needed"),
             ("#[clippy::msrv = \"1\"] fn f() {}", "`#[clippy::msrv]`"),
             ("use std::include_str as vec;", "renames something to `vec`"),

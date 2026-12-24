@@ -73,8 +73,8 @@ pub use crate::two_step::{
 pub use crate::user::{
     AuthConfig, Confirmation, LOGIN_BUSY_RETRY, LoginOutcome, NewUser, PreparedPassword,
     RESERVED_USERNAME_PREFIX, ThrottleConfig, USERNAME_MAX_LEN, USERNAME_MIN_LEN, User, UserList,
-    UserQuery, UserService, UserStatus, UserSummary, UserUpdate, fold_identifier, validate_email,
-    validate_username,
+    UserQuery, UserService, UserStatus, UserSummary, UserUpdate, fold_identifier, same_address,
+    validate_email, validate_username,
 };
 
 /// The provider name used for this module's migrations and permissions.

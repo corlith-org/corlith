@@ -215,9 +215,9 @@ gone, or leave it: what stays is yours. What was rolled back wholly can be impor
 Or in the admin, under **Imports**: it lists the imports, what each counted and said, and rolls one
 back after you confirmed your password. It needs the permission `import.administer`; each deletion is
 made with the rights your account has at that moment. You may close the page or sign out: it goes on. It
-ends if your account loses the permission or is blocked, if your sessions are ended, or if your password
-or two-step sign-in changes. So to stop one that somebody else began with your account, change your
-password. The import then stands as partly rolled back, its messages say why, and the rollback can be begun
+ends if your account loses the permission or is blocked, if somebody ends your sessions or the one session
+that began it, or if your password or two-step sign-in changes. So to stop one that somebody else began with
+your account, change your password, or have that one session ended with `corlith user end-sessions`. The import then stands as partly rolled back, its messages say why, and the rollback can be begun
 again.
 
 ## What does not come over

@@ -60,6 +60,10 @@ impl SessionConfig {
 /// browser that never got the new session's cookies cannot start another one before it is over.
 pub const REPLACED_FOR: Duration = Duration::from_secs(10);
 
+/// How long the store remembers that somebody ended a session ([`end_stored`]): longer than any
+/// work goes on that the session began.
+pub const ENDED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
 tokio::task_local! {
     /// Whether the last write of the running request found no session to write to.
     static GONE: Cell<bool>;
@@ -118,6 +122,16 @@ fn replaced(key: &Id) -> Record {
         id: digest(b"corlith-replaced-session:", key),
         data: HashMap::new(),
         expiry_date: time::OffsetDateTime::now_utc() + REPLACED_FOR,
+    }
+}
+
+/// What the store remembers of the session stored under `key` when somebody ended it: a record like
+/// [`replaced`]'s. One its own browser signed out of leaves nothing behind.
+fn ended(key: &Id) -> Record {
+    Record {
+        id: digest(b"corlith-ended-session:", key),
+        data: HashMap::new(),
+        expiry_date: time::OffsetDateTime::now_utc() + ENDED_FOR,
     }
 }
 
@@ -281,6 +295,12 @@ pub async fn end_all(db: &Db) -> Result<()> {
 /// salt to resist guessing.
 pub fn stored_id(id: &Id) -> Id {
     digest(b"corlith-session-id:", id)
+}
+
+/// The key `session` is stored under ([`stored_id`]): it names the session and cannot be used as
+/// one. For work that goes on after the request and is to end with the session ([`was_ended`]).
+pub fn stored_key(session: &Session) -> Option<String> {
+    session.id().map(|id| stored_id(&id).to_string())
 }
 
 /// SHA-256 of `purpose` and `id`, truncated to an id's 128 bits.
@@ -520,7 +540,8 @@ fn of_user(data: &[u8], user: Uuid) -> Option<Record> {
 }
 
 /// End the session stored under `key`, if it is one of `user`'s: whether it was. A request that
-/// read it before cannot bring it back ([`DbSessionStore`]'s `save`).
+/// read it before cannot bring it back ([`DbSessionStore`]'s `save`). That it was ended is
+/// remembered ([`ENDED_FOR`]) with the deletion: `db` is to be a transaction.
 pub async fn end_stored(db: &Db, user: Uuid, key: &str) -> Result<bool> {
     let row: Option<(Vec<u8>,)> = db
         .fetch_optional(
@@ -542,7 +563,30 @@ pub async fn end_stored(db: &Db, user: Uuid, key: &str) -> Result<bool> {
                 .to_owned(),
         )
         .await?;
-    Ok(deleted > 0)
+    if deleted == 0 {
+        return Ok(false);
+    }
+    DbSessionStore(db.clone())
+        .insert(&ended(&parse_key(key)?))
+        .await
+        .map_err(|error| Error::storage(format!("session: {error}")))?;
+    Ok(true)
+}
+
+fn parse_key(key: &str) -> Result<Id> {
+    key.parse()
+        .map_err(|_| Error::internal("that is no session's key"))
+}
+
+/// Whether somebody ended the session stored under `key` ([`end_stored`]). Not so for one that its
+/// own browser signed out of or signed in anew from, nor for one that ran out: nobody took those
+/// away.
+pub async fn was_ended(db: &Db, key: &str) -> Result<bool> {
+    DbSessionStore(db.clone())
+        .load_stored(&ended(&parse_key(key)?).id)
+        .await
+        .map(|found| found.is_some())
+        .map_err(|error| Error::storage(format!("session: {error}")))
 }
 
 /// Spawn a task deleting expired sessions every `period`. Abort the handle to stop it.

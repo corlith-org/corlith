@@ -341,19 +341,19 @@ kernel-told-key-none = none so far
 kernel-told-key-retired = { $key }, which is retired for ever: no other item can take it
 kernel-told-key-new = New key
 kernel-told-not-all = This removes more than the item itself, and you may not delete all of it.
-kernel-told-removes = Deleted with it: “{ $title }” ({ $kind }, { $language }, { $published ->
+kernel-told-removes = Deleted with it: { $title } ({ $kind }, { $language }, { $published ->
     [yes] published
    *[no] not published
 })
-kernel-told-changes = Changed: “{ $title }” ({ $kind }) loses its reference to what is deleted
-kernel-told-moves-up = Changed: “{ $title }” ({ $kind }) moves to the top of its set
+kernel-told-changes = Changed: { $title } ({ $kind }) loses its reference to what is deleted
+kernel-told-moves-up = Changed: { $title } ({ $kind }) moves to the top of its set
 kernel-told-unseen-removes = Deleted with it, and you may not see it: { $count } ({ $kind })
 kernel-told-unseen-changes = Changed, and you may not see it: { $count } ({ $kind })
 kernel-told-menu = Menu
 kernel-told-link-title = Link
 kernel-told-link-untitled = without a title of its own
 kernel-told-link-target = Leads to
-kernel-told-link-item = “{ $title }” ({ $kind })
+kernel-told-link-item = { $title } ({ $kind })
 kernel-told-link-unseen = an item you may not see
 kernel-told-link-gone = an item that is gone
 kernel-told-link-shown = Shown
@@ -365,6 +365,19 @@ kernel-told-link-above = Below
 kernel-told-link-top = nothing: it is at the top of the menu
 kernel-told-link-below = Links below it
 kernel-told-link-nothing-below = none
+kernel-told-quoted = “{ $text }”
+kernel-told-another-type = another type
+kernel-told-unseen-hides = Taken down with it, and you may not see it: { $count } of its translations
+kernel-told-addresses = Addresses
+kernel-told-addresses-value = { $count } given up for good
+kernel-told-redirects = Redirects
+kernel-told-redirects-value = { $count } that lead to what is deleted, removed for good
+kernel-told-keys = Keys
+kernel-told-keys-value = { $count } of what is deleted with it, retired for ever
+kernel-told-files = Files
+kernel-told-files-value = { $count } that nothing else uses, removed for good after a while
+kernel-told-embeds = Shown inside
+kernel-told-embeds-value = { $count } of the items that stay: they show nothing in its place
 kernel-approvals-too-much = This would remove or change more than { $max } things at once, which cannot be asked for.
 kernel-approvals-unseen = This also removes or changes what you may not see. Somebody who may see all of it has to decide.
 

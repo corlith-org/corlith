@@ -699,3 +699,49 @@ pub async fn revertible(
     }
     Ok(stored)
 }
+
+/// What a run of deletions has done so far: what the later ones of the same run find changed by
+/// it (`content.prune`, and what a preview brings).
+#[derive(Debug, Default)]
+pub(crate) struct Gone {
+    pub removed: std::collections::BTreeSet<Uuid>,
+    /// The new revision of each item the run rewrote.
+    pub rewritten: BTreeMap<Uuid, Uuid>,
+}
+
+impl Gone {
+    /// The set a deletion is held to, after what the run did already: what was `listed` for it,
+    /// less what an earlier deletion of the run removed, each item the run rewrote at the
+    /// revision that gave it.
+    pub fn hold(&self, listed: &corlith_entity::DeletionHold) -> corlith_entity::DeletionHold {
+        let now = |id: &Uuid, revision: Uuid| self.rewritten.get(id).copied().unwrap_or(revision);
+        let left = |id: &Uuid| !self.removed.contains(id);
+        corlith_entity::DeletionHold {
+            removes: listed
+                .removes
+                .iter()
+                .filter(|(id, _)| left(id))
+                .map(|(id, held)| {
+                    let current = now(id, held.current);
+                    // A version in review is not changed by a deletion's rewriting.
+                    let latest = if held.latest == held.current {
+                        current
+                    } else {
+                        held.latest
+                    };
+                    (*id, corlith_entity::HeldVersions { current, latest })
+                })
+                .collect(),
+            rewrites: listed
+                .rewrites
+                .iter()
+                .filter(|(id, _)| left(id))
+                .map(|(id, revision)| (*id, now(id, *revision)))
+                .collect(),
+            embeds: listed
+                .embeds
+                .as_ref()
+                .map(|embeds| embeds.iter().filter(|id| left(id)).copied().collect()),
+        }
+    }
+}

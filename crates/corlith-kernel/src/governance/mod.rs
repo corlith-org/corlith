@@ -629,6 +629,63 @@ pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName)
     Ok(affected)
 }
 
+/// Take every key the site keeps for itself out of its database, with all that the old ones
+/// protect, so that the next start makes new ones: a site restored from another one's backup, as
+/// a preview is, signs and seals nothing the other site would believe. The operator's; audited.
+pub async fn forget_site_keys(ctx: &AppContext, actor: &Actor) -> Result<()> {
+    require_step_up(actor)?;
+    if !actor.is_operator() {
+        return Err(Error::access_denied(said(no_authority())));
+    }
+    for which in [
+        SiteKeyName::TwoStep,
+        SiteKeyName::ApiToken,
+        SiteKeyName::ListingContinuation,
+        SiteKeyName::PluginSecrets,
+    ] {
+        reset_site_key(ctx, actor, which).await?;
+    }
+    let lock = ctx.governance.lock().await?;
+    let store = ctx.kv.on(lock.db());
+    for (namespace, only) in crate::state::SITE_KEYS {
+        let namespace = Identifier::new(*namespace)?;
+        match only {
+            Some(name) => {
+                store.namespace(namespace).delete(name).await?;
+            }
+            None => {
+                store.delete_namespace(&namespace).await?;
+            }
+        }
+    }
+    lock.record(
+        actor,
+        SITE_KEY_RESET,
+        Target::of("site_key", "every"),
+        json!({ "key": "every" }),
+    )
+    .await?;
+    lock.release().await
+}
+
+/// Take the mark of a preview off the database of `ctx`, which from now on is this site's own: no
+/// preview is deleted with it ([`crate::preview`]). Which preview it was; a conflict when the
+/// database is none's. The operator's; audited.
+pub async fn adopt_preview(ctx: &AppContext, actor: &Actor) -> Result<Uuid> {
+    require_step_up(actor)?;
+    crate::preview::operator_only(actor)?;
+    let lock = ctx.governance.lock().await?;
+    let Some(preview) = crate::preview::marked_in(&lock.db()).await? else {
+        return Err(Error::conflict("this site's database is not a preview's"));
+    };
+    crate::preview::unmark_in(&lock.db()).await?;
+    let target = Target::of("preview", preview.to_string());
+    lock.record(actor, actions::PREVIEW_ADOPT, target, json!({}))
+        .await?;
+    lock.release().await?;
+    Ok(preview)
+}
+
 /// Hash `password` before the gate's lock is taken (fifth review V5), for an actor that could
 /// use it: one without authority, or a password that fails the policy, gets `None` and the
 /// change reports its error under the lock as before (the hash is then made there, if at all).
@@ -926,6 +983,21 @@ pub(crate) async fn record_backup(
 ) -> Result<()> {
     let lock = ctx.governance.lock().await?;
     lock.record(actor, action, Target::of("backup", "site"), detail)
+        .await?;
+    lock.release().await
+}
+
+/// Record a phase of bringing changes from preview `preview` to this site, as `actor`, the
+/// operator.
+pub(crate) async fn record_promotion(
+    ctx: &AppContext,
+    actor: &Actor,
+    preview: Uuid,
+    detail: Value,
+) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    let target = Target::of("preview", preview.to_string());
+    lock.record(actor, actions::PREVIEW_PROMOTE, target, detail)
         .await?;
     lock.release().await
 }
@@ -3619,11 +3691,12 @@ pub async fn update_user(
         .password
         .as_deref()
         .is_some_and(|password| !password.is_empty());
-    // Read before the change, which takes the confirmation away.
-    let known_there = target.is_active() && lock.users.email_verified_at(id).await?.is_some();
+    // Read before the change, which takes the confirmation away. Whoever confirmed the address is
+    // told also when the account is blocked: it may be unblocked with the new one (BR5).
+    let known_there = lock.users.email_verified_at(id).await?.is_some();
     let user = update_user_locked(&lock, actor, &target, change, prepared, keep).await?;
     lock.release().await?;
-    if known_there && !user.email.eq_ignore_ascii_case(&target.email) {
+    if known_there && !corlith_auth::same_address(&user.email, &target.email) {
         ctx.mail.address_changed(&target).await;
     }
     if password_changed {
@@ -3699,7 +3772,7 @@ async fn update_user_locked(
     // what its enrolment code goes to and what it signs in with, so whoever changes them for
     // it could enrol in its place — the same authority as issuing it a code
     // (`user.two_step.reset`; sixteenth review G10).
-    let email_changes = !target.email.eq_ignore_ascii_case(change.email.trim());
+    let email_changes = !corlith_auth::same_address(&target.email, &change.email);
     let password_changes = change
         .password
         .as_deref()
@@ -4704,6 +4777,10 @@ pub enum ImportScope {
     /// Change the stored documents as said, and leave every other one as it is: no documents
     /// are given with it.
     Edit(crate::config_transfer::Edit),
+    /// Import the documents given and delete those named that are not given, while each document
+    /// named holds what is said here (`None`: is not stored): a change made since the caller read
+    /// them refuses the import. Every other document stays (what a preview brings to its site).
+    Exactly(BTreeMap<String, Option<Value>>),
 }
 
 impl ImportScope {
@@ -4713,7 +4790,32 @@ impl ImportScope {
             Self::Everything | Self::Keeping(_) => None,
             Self::Only(names) => Some(names.clone()),
             Self::Edit(edit) => Some(BTreeSet::from([edit.name.clone()])),
+            Self::Exactly(held) => Some(held.keys().cloned().collect()),
         }
+    }
+
+    /// Refused when a document of [`Exactly`](Self::Exactly) is not `stored` as it was read, or
+    /// one is given that it does not name.
+    fn check_held(
+        &self,
+        documents: &crate::config_transfer::Documents,
+        stored: &BTreeMap<String, Value>,
+    ) -> Result<()> {
+        let Self::Exactly(held) = self else {
+            return Ok(());
+        };
+        if let Some(name) = documents.0.keys().find(|name| !held.contains_key(*name)) {
+            return Err(Error::internal(format!("`{name}` is given and not named")));
+        }
+        for (name, value) in held {
+            if stored.get(name) != value.as_ref() {
+                return Err(Error::conflict(format!(
+                    "`{name}` was changed since it was compared: nothing of the configuration was \
+                     imported"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The action and the summary under which an undo's document is recorded.
@@ -4767,6 +4869,11 @@ impl ImportScope {
                 }
                 after
             }
+            Self::Exactly(held) => {
+                let mut after = crate::config_transfer::overlaid(documents, stored);
+                after.retain(|name, _| !held.contains_key(name) || documents.0.contains_key(name));
+                after
+            }
         }
     }
 }
@@ -4803,6 +4910,7 @@ async fn check_import(
     if let ImportScope::Edit(edit) = scope {
         *documents = edit.of(ctx, &stored)?;
     }
+    scope.check_held(documents, &stored)?;
     // Text formats: widening one needs full authority, as in the admin.
     crate::text::check_import(authority, &documents.0, &stored)?;
     // **Every check below judges what the store will hold** (forty-first review AH2): the

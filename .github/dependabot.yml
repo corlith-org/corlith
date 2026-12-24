@@ -46,9 +46,22 @@ updates:
       - /docker
     schedule:
       interval: monthly
+    # Node.js stays on its long-term support line; a move to the next one is made by hand.
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
   # Compose service images (tag and digest). The update tool does not read
   # compose.e2e.sqlite.yaml: `cargo test -p xtask` fails until it names the same digests.
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: monthly
+    # The database servers stay on their long-term versions; a move to another major version is
+    # made by hand.
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: mysql
+        update-types: ["version-update:semver-major"]
+      - dependency-name: mariadb
+        update-types: ["version-update:semver-major"]

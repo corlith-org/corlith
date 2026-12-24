@@ -58,6 +58,7 @@ use crate::content_files::{
 };
 use crate::context::AppContext;
 use crate::governance::actions;
+use crate::items::Gone;
 
 /// Why the file tools are the command line's only.
 const ON_THE_SERVER: &str = "it reads or writes a directory on the server, which only the site's operator names on the command line";
@@ -2003,47 +2004,28 @@ struct Doomed {
     rewrites: Vec<Listed>,
 }
 
-/// What a prune has done so far: what later deletions of the same run find changed by it.
-#[derive(Debug, Default)]
-struct Gone {
-    removed: BTreeSet<Uuid>,
-    /// The new revision of each item the run rewrote.
-    rewritten: BTreeMap<Uuid, Uuid>,
-}
-
 impl Doomed {
     /// The set its deletion is held to, after what the run did already: what was listed for it,
     /// less what an earlier deletion of the run removed, each item the run rewrote at the
     /// revision that gave it.
     fn hold(&self, gone: &Gone) -> corlith_entity::DeletionHold {
-        let now = |item: &Listed| {
-            gone.rewritten
-                .get(&item.id)
-                .copied()
-                .unwrap_or(item.revision)
+        let versions = |item: &Listed| corlith_entity::HeldVersions {
+            current: item.revision,
+            latest: item.latest,
         };
-        let left = |item: &&Listed| !gone.removed.contains(&item.id);
-        corlith_entity::DeletionHold {
+        gone.hold(&corlith_entity::DeletionHold {
             removes: std::iter::once(&self.item)
-                .chain(self.with.iter().filter(left))
-                .map(|item| {
-                    let current = now(item);
-                    // A version in review is not changed by a deletion's rewriting.
-                    let latest = if item.latest == item.revision {
-                        current
-                    } else {
-                        item.latest
-                    };
-                    (item.id, corlith_entity::HeldVersions { current, latest })
-                })
+                .chain(&self.with)
+                .map(|item| (item.id, versions(item)))
                 .collect(),
             rewrites: self
                 .rewrites
                 .iter()
-                .filter(left)
-                .map(|item| (item.id, now(item)))
+                .map(|item| (item.id, item.revision))
                 .collect(),
-        }
+            // A prune lists what it removes and rewrites; what is left empty it does not tell.
+            embeds: None,
+        })
     }
 }
 

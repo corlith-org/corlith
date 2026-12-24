@@ -132,6 +132,10 @@ pub const ENTRIES: &[Entry] = &[
         "whether API tokens may ask for what needs a person (`corlith approval enable`)",
     ),
     refused_key(
+        Keys::Named(crate::preview::MARKER),
+        "which preview this database is of: only one that says so is emptied with it (`corlith preview delete`), and no other site opens it (`corlith preview adopt`)",
+    ),
+    refused_key(
         Keys::Named(crate::governance::first_run::KEY),
         "which setup the site belongs to (`corlith setup`)",
     ),
@@ -143,6 +147,17 @@ pub const ENTRIES: &[Entry] = &[
         Keys::StartingWith(crate::deploy::STEP_PREFIX),
         "a one-time step that was done, which keeps it from running again (`corlith deploy mark`)",
     ),
+];
+
+/// Where the site keeps the keys it signs and seals with: a namespace, and the one key of it that
+/// is such a key when it holds other things too.
+pub(crate) const SITE_KEYS: &[(&str, Option<&str>)] = &[
+    ("auth", None),
+    ("api", None),
+    ("plugins", None),
+    ("listings", None),
+    ("shared_preview", None),
+    ("media", Some(crate::media::KEY_NAME)),
 ];
 
 impl Entry {
@@ -282,11 +297,18 @@ mod tests {
         // Whether tokens may ask, read for each request and written by its switch.
         ("corlith-kernel/src/governance/approvals.rs", 1, &["kernel"]),
         ("corlith-kernel/src/governance/first_run.rs", 3, &["kernel"]),
-        // The site's keys: `site_key` and `reset_site_key`.
+        // The site's keys: `site_key`, `reset_site_key` and `forget_site_keys`.
         (
             "corlith-kernel/src/governance/mod.rs",
-            3,
-            &["auth", "api", "plugins", "listings", "shared_preview"],
+            4,
+            &[
+                "auth",
+                "api",
+                "plugins",
+                "listings",
+                "shared_preview",
+                "media",
+            ],
         ),
         (
             "corlith-kernel/src/governance/operations.rs",
@@ -305,6 +327,8 @@ mod tests {
         ),
         ("corlith-kernel/src/plugin_personal.rs", 1, &["plugin_acme"]),
         ("corlith-kernel/src/plugin_secrets.rs", 1, &["plugins"]),
+        // The mark of a preview's database, also asked of one no site is opened on.
+        ("corlith-kernel/src/preview/mod.rs", 1, &["kernel"]),
         ("corlith-kernel/src/search.rs", 2, &["search"]),
         // This module, held to the list.
         ("corlith-kernel/src/state.rs", 3, &[]),

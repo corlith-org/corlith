@@ -301,13 +301,13 @@ pub async fn old_number(
     query: Option<&str>,
     inertia: bool,
 ) -> Result<Option<Response>> {
-    let Some(number) = query.and_then(super::number_in) else {
+    let Some(number) = query.and_then(canonical::number_in) else {
         return Ok(None);
     };
     let code = crate::language::translation::current()
         .unwrap_or_default()
         .code;
-    let source = super::numbered(path, number);
+    let source = canonical::numbered(path, number);
     match ctx.paths.redirect_at_in(&source, &code).await? {
         Some(stored) => answer(ctx, principal, &stored, &code, inertia).await,
         None => Ok(None),
@@ -463,13 +463,18 @@ pub(crate) async fn robots(
     State(ctx): State<AppContext>,
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
-    let settings = ctx.paths.settings().await?;
-    let sitemap = settings.sitemap.then(|| ctx.paths.absolute("/sitemap.xml"));
+    let text = if ctx.settings.preview.is_on() {
+        crate::preview::ROBOTS_TXT.to_owned()
+    } else {
+        let settings = ctx.paths.settings().await?;
+        let sitemap = settings.sitemap.then(|| ctx.paths.absolute("/sitemap.xml"));
+        robots::render(&settings.robots, sitemap.as_deref())
+    };
     Ok(text_response(
         &ctx,
         &headers,
         "text/plain; charset=utf-8",
-        robots::render(&settings.robots, sitemap.as_deref()),
+        text,
         &corlith_cache::lifetime::Bounded::none(),
     ))
 }

@@ -22,6 +22,12 @@ const DO: Flags = Flags {
     dry_run: false,
 };
 
+/// The application with its sessions in the database, as a site has them: a rollback asks there
+/// whether somebody ended the one that began it.
+async fn app_with_sessions(db: Db) -> App {
+    app_with(db, corlith_kernel::AppBuilder::database_sessions).await
+}
+
 /// Import one page of another site: the run.
 async fn imported(ctx: &AppContext) -> String {
     imported_pages(ctx, &[("Brought", "https://old.example/brought/")]).await
@@ -124,7 +130,7 @@ async fn imports_are_shown_to_who_administers_them(db: Db) {
 /// A session somebody took over, and an account without the permission, roll nothing back.
 #[corlith_db::test]
 async fn a_rollback_needs_a_session_that_confirmed_itself(db: Db) {
-    let app = app(db).await;
+    let app = app_with_sessions(db).await;
     let ctx = app.context();
     role(ctx, "clerk", &["admin.access"]).await;
     user(ctx, "carla", &["clerk"]).await;
@@ -175,7 +181,7 @@ async fn a_rollback_needs_a_session_that_confirmed_itself(db: Db) {
 /// it, and it is said.
 #[corlith_db::test]
 async fn a_rollback_deletes_what_the_account_may_delete(db: Db) {
-    let app = app(db).await;
+    let app = app_with_sessions(db).await;
     let ctx = app.context();
     admin(ctx).await;
     role(ctx, "mover", &["admin.access", "import.administer"]).await;
@@ -285,7 +291,8 @@ async fn records(ctx: &AppContext, action: &str) -> Vec<AuditEntry> {
 }
 
 /// The records of `action` that are `wanted`, once there are `count`, or those there are after ten
-/// seconds: what is recorded of a change comes a moment after it can be seen.
+/// seconds: what is recorded of a change comes a moment after it can be seen, and the record of an
+/// item waits for the job of every minute when the gate was busy, which does not run here.
 async fn records_of(
     ctx: &AppContext,
     action: &str,
@@ -294,6 +301,9 @@ async fn records_of(
 ) -> Vec<AuditEntry> {
     let mut found = Vec::new();
     for _ in 0..100 {
+        corlith_kernel::revisions::carry_out(ctx)
+            .await
+            .expect("carried");
         found = records(ctx, action).await;
         found.retain(&wanted);
         if found.len() >= count {
@@ -306,10 +316,11 @@ async fn records_of(
 
 /// Seventy-sixth review BQ2: a rollback ends in the middle once the account may not do it, or the
 /// credentials of the session that began it are no longer good; and that it ended is recorded.
+/// So it does when somebody ends the one session that began it (seventy-seventh review BR4).
 /// Signing out in that browser alone ends no credentials, so the work goes on.
 #[corlith_db::test]
 async fn a_rollback_ends_with_the_right_and_the_session_it_was_begun_with(db: Db) {
-    let app = app(db).await;
+    let app = app_with_sessions(db.clone()).await;
     let ctx = app.context();
     admin(ctx).await;
     let gate = corlith_auth::testing::authorized;
@@ -321,7 +332,14 @@ async fn a_rollback_ends_with_the_right_and_the_session_it_was_begun_with(db: Db
         "content.page.edit_any",
         "content.page.delete_any",
     ];
-    for what in ["right", "blocked", "sessions", "password", "signed out"] {
+    for what in [
+        "right",
+        "blocked",
+        "one session",
+        "sessions",
+        "password",
+        "signed out",
+    ] {
         let name = format!("m{}", what.replace(' ', ""));
         role(ctx, &name, &held).await;
         let mona = user(ctx, &name, &[&name]).await;
@@ -345,6 +363,18 @@ async fn a_rollback_ends_with_the_right_and_the_session_it_was_begun_with(db: Db
                 };
                 let done = ctx.users.update(&gate(), mona.id, blocked).await;
                 done.map(drop).expect("blocked");
+            }
+            "one session" => {
+                let (stored, _) =
+                    corlith_http::session::stored_sessions(&db, mona.id, "none", 1_000)
+                        .await
+                        .expect("read");
+                assert_eq!(stored.len(), 1);
+                let by = corlith_kernel::governance::Actor::testing_operator();
+                let one = Some(stored[0].key.as_str());
+                corlith_kernel::governance::accounts::end_sessions(ctx, &by, mona.id, one)
+                    .await
+                    .expect("ended");
             }
             "sessions" => {
                 let ended = ctx.users.end_sessions(&gate(), mona.id).await;
@@ -398,7 +428,7 @@ async fn a_rollback_ends_with_the_right_and_the_session_it_was_begun_with(db: Db
 /// session, between the records of its beginning and its end; and of two begun at once through the page one works.
 #[corlith_db::test]
 async fn a_rollback_is_one_and_every_deletion_names_who_made_it(db: Db) {
-    let app = app(db).await;
+    let app = app_with_sessions(db).await;
     let ctx = app.context();
     admin(ctx).await;
     let run = imported_pages(ctx, &THREE).await;

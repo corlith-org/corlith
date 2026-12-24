@@ -356,6 +356,73 @@ async fn a7_a_refused_rendition_is_not_tried_again_for_a_while(db: Db) {
     assert!(!matches!(later, Error::Validation(_)), "{later:?}");
 }
 
+/// Seventy-seventh review BR6: a rendition that ran out of time is not the picture's fault, so the
+/// next page tries again. What no budget would allow is.
+#[corlith_db::test]
+async fn br6_a_slow_moment_is_not_remembered(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let rendition = || {
+        let scale = Operation::ScaleAndCrop {
+            width: 2,
+            height: 2,
+        };
+        ImageRendition::new(Identifier::new("tiny").expect("valid"), vec![scale])
+    };
+    let with = |limits: ImageLimits| {
+        let signer = UrlSigner::new(&KEY).expect("key");
+        Derivatives::new(bench.media.clone(), vec![rendition()], signer)
+            .expect("renditions")
+            .with_limits(limits)
+    };
+    for (what, limits, remembered) in [
+        // Every step costs next to nothing, and the time is over before the first.
+        (
+            "time",
+            ImageLimits {
+                max_millis: 1,
+                throughput_percent: u32::MAX,
+                ..ImageLimits::default()
+            },
+            false,
+        ),
+        // The model says that this picture takes longer than the whole budget, which is long enough
+        // to come to that.
+        (
+            "cost",
+            ImageLimits {
+                max_millis: 2_000,
+                throughput_percent: 1,
+                ..ImageLimits::default()
+            },
+            true,
+        ),
+    ] {
+        // Large enough that a millisecond is never enough for it.
+        let file = bench
+            .media
+            .upload(
+                &request("large.png", None, Some(Uuid::now_v7())),
+                &png(2_000, 400)[..],
+                &images_only(),
+            )
+            .await
+            .expect("uploaded")
+            .file;
+        let derivatives = with(limits);
+        let first = derivatives.generate("tiny", &file).await;
+        let first = first.expect_err(what);
+        assert!(matches!(first, Error::Validation(_)), "{what}: {first:?}");
+        // Whoever reads the original from now on finds it gone.
+        bench.plain.delete(&file.storage_key).await.expect("gone");
+        let again = derivatives.generate("tiny", &file).await.expect_err(what);
+        assert_eq!(
+            matches!(again, Error::Validation(_)),
+            remembered,
+            "{what}: {again:?}"
+        );
+    }
+}
+
 /// Z2 (exploit): an erasure whose store fails to delete. Before, the row was committed gone,
 /// the failures were logged and dropped, and nothing anywhere recorded the objects left
 /// behind. Now each object is recorded for removal with the row, the deletion reports them
@@ -2228,11 +2295,13 @@ async fn af8_a_lost_original_stays_listed_until_its_file_goes(db: Db) {
         assert_eq!(total, 1);
         assert_eq!(listed[0].file_id, file.id);
         bench.later(HOLD_LEASE);
-        bench
+        let report = bench
             .files
             .remove_pending(&bench.storages, 100)
             .await
             .expect("ran");
+        // When it was last looked at is no look that is due.
+        assert_eq!(report.lost, [] as [String; 0], "reported once");
     }
     bench
         .files
@@ -2425,4 +2494,49 @@ async fn af8_a_deletion_left_to_run_on_is_recorded_for_a_look_at_once(db: Db) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(cleared, "a deletion that ended needs no look");
+}
+
+/// Forty-second review AI11: the look at lost originals took the oldest of them on every run,
+/// so with more lost than one run takes, a restored one behind them stayed listed for good.
+#[corlith_db::test]
+async fn ai11_every_lost_original_is_examined_in_its_turn(db: Db) {
+    let bench = bench(db, Backend::Filesystem).await;
+    let (_, _) = lost_original(&bench, 236).await;
+    let (second, _) = bench.image(237).await;
+    let bytes = bytes_of(&bench, &second.storage_key).await;
+    bench
+        .files
+        .look_again_at(&second.backend, second.storage_key.as_str(), second.id)
+        .await
+        .expect("recorded");
+    bench
+        .plain
+        .delete(&second.storage_key)
+        .await
+        .expect("the bytes are gone");
+    bench.later(HOLD_LEASE);
+    bench
+        .files
+        .remove_pending(&bench.storages, 100)
+        .await
+        .expect("ran");
+    assert_eq!(bench.files.lost_originals(10).await.expect("listed").1, 2);
+    bench
+        .plain
+        .put(
+            &second.storage_key,
+            Box::pin(std::io::Cursor::new(bytes)) as ByteReader,
+        )
+        .await
+        .expect("restored");
+    // One at a time: the second run reaches the second file.
+    for _ in 0..2 {
+        bench.later(HOLD_LEASE);
+        bench
+            .files
+            .remove_pending(&bench.storages, 1)
+            .await
+            .expect("ran");
+    }
+    assert_eq!(bench.files.lost_originals(10).await.expect("listed").1, 1);
 }

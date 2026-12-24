@@ -376,6 +376,14 @@ pub fn fold_identifier(text: &str) -> String {
         .collect()
 }
 
+/// Whether `one` and `other` are one e-mail address, written with other letter case at most: the one
+/// comparison for whether an account's address changes, whether its confirmation goes, its sessions
+/// end and its owner is told (seventy-seventh review BR5). ASCII letters alone: any other variant
+/// that sign-in takes for the same ([`fold_identifier`]) may be another mailbox, so it is a change.
+pub fn same_address(one: &str, other: &str) -> bool {
+    one.trim().eq_ignore_ascii_case(other.trim())
+}
+
 pub(crate) fn fold(text: &str) -> String {
     fold_identifier(text)
 }
@@ -783,7 +791,7 @@ impl UserService {
             check_username(&mut errors, username);
             return Err(errors.into());
         }
-        let email_changed = email.is_some_and(|email| email != current.email);
+        let email_changed = email.is_some_and(|email| !same_address(email, &current.email));
         let status_changed = update.status.is_some_and(|status| status != current.status);
 
         let mut statement = Query::update();

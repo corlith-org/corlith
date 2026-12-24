@@ -2,13 +2,15 @@
 //! and undo"; seventy-fifth review BP1, BP3): what an item is, what goes with it, what a menu link
 //! points at — in the site's words and the reader's language, never the asker's. Everything is
 //! told as one principal may see it: a title only of what it may view, the rest by number and
-//! kind. Titles and names were written by people, so each is cleaned like a reason is
-//! ([`crate::events::plain`]).
+//! kind. Titles, names, addresses and keys were written by people, so each is cleaned like a reason
+//! is ([`crate::events::plain`]) and stands in quotation marks it cannot close ([`quoted`]): the rest
+//! is the site's (seventy-seventh review BR7).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_auth::Principal;
 use corlith_core::{Error, Message, Result, Text, msg};
+use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_entity::{DeletionEffects, Entity};
 use corlith_paths::{LinkTarget, Menu, MenuLink};
 use corlith_tools::{Description, Fact};
@@ -17,6 +19,7 @@ use uuid::Uuid;
 use crate::access::{Operation, Target};
 use crate::context::AppContext;
 use crate::events::plain;
+use crate::governance::approvals::MAX_TOUCHED;
 
 /// The most characters shown of one title or name.
 const MAX_SHOWN: usize = 300;
@@ -41,16 +44,33 @@ fn cleaned(text: &str) -> String {
     text.chars().take(MAX_SHOWN).chain(['…']).collect()
 }
 
+/// The marks a quotation is closed with in some language, or that look like it.
+const MARKS: [char; 16] = [
+    '"', '“', '”', '„', '‟', '«', '»', '‹', '›', '＂', '〝', '〞', '〟', '❝', '❞', '″',
+];
+
+/// Text somebody wrote, [`cleaned`] and in the quotation marks of the reader's language, with none
+/// of its own that would end them.
+fn quoted(text: &str) -> String {
+    say(msg!(
+        "kernel-told-quoted",
+        text = cleaned(text).replace(MARKS, "'")
+    ))
+}
+
 fn state(published: bool) -> &'static str {
     if published { "yes" } else { "no" }
 }
 
-/// The label of `item`'s type, or its name where the type is gone.
-async fn kind(ctx: &AppContext, item: &Entity) -> Result<String> {
+/// The label of `item`'s type; of one the principal may not see, that it is another type
+/// (seventy-seventh review BR8).
+async fn kind(ctx: &AppContext, principal: &Principal, item: &Entity) -> Result<String> {
     let found = ctx.subtypes.get(&item.entity_type, &item.subtype).await;
     match found {
-        Ok(subtype) => Ok(cleaned(&subtype.label)),
-        Err(Error::NotFound(_)) => Ok(item.subtype.to_string()),
+        Ok(subtype) if crate::items::type_visible(principal, &subtype) => {
+            Ok(quoted(&subtype.label))
+        }
+        Ok(_) | Err(Error::NotFound(_)) => Ok(say(msg!("kernel-told-another-type"))),
         Err(error) => Err(error),
     }
 }
@@ -74,8 +94,8 @@ pub(crate) async fn item(
     item: &Entity,
 ) -> Result<Vec<Fact>> {
     let mut facts = vec![
-        fact(msg!("kernel-told-type"), kind(ctx, item).await?),
-        fact(msg!("kernel-told-title"), cleaned(&item.title)),
+        fact(msg!("kernel-told-type"), kind(ctx, principal, item).await?),
+        fact(msg!("kernel-told-title"), quoted(&item.title)),
         fact(
             msg!("kernel-told-published"),
             say(msg!(
@@ -101,7 +121,7 @@ pub(crate) async fn item(
     )
     .await
     {
-        Ok(path) => corlith_paths::encode(&path),
+        Ok(path) => quoted(&corlith_paths::encode(&path)),
         Err(Error::NotFound(_)) => say(msg!("kernel-told-no-address")),
         Err(error) => return Err(error),
     };
@@ -131,27 +151,27 @@ pub(crate) async fn item(
             .remove(&owner)
             .map_or_else(
                 || say(msg!("kernel-told-owner-unseen")),
-                |name| cleaned(&name),
+                |name| quoted(&name),
             ),
     };
     facts.push(fact(msg!("kernel-told-owner"), owner));
     Ok(facts)
 }
 
-/// In which menus a link points at `item`, when one does.
-async fn menus(ctx: &AppContext, item: &Entity) -> Result<Option<Fact>> {
+/// In which menus a link points at one of `ids`, when one does.
+async fn menus(ctx: &AppContext, ids: &[Uuid]) -> Result<Option<Fact>> {
     let mut named = Vec::new();
     for menu in ctx.paths.menus().await? {
         let links = menu
             .flatten()
             .into_iter()
             .filter(|(_, _, link)| match &link.target {
-                LinkTarget::Item { id } | LinkTarget::Term { id } => *id == item.id,
+                LinkTarget::Item { id } | LinkTarget::Term { id } => ids.contains(id),
                 LinkTarget::Path { .. } | LinkTarget::Url { .. } => false,
             })
             .count();
         if links > 0 {
-            named.push(format!("{} ({links})", cleaned(&menu.label)));
+            named.push(format!("{} ({links})", quoted(&menu.label)));
         }
     }
     Ok((!named.is_empty()).then(|| {
@@ -169,14 +189,28 @@ pub(crate) async fn unpublished(
     stored: &Entity,
 ) -> Result<Description> {
     let mut facts = item(ctx, principal, stored).await?;
-    facts.extend(menus(ctx, stored).await?);
+    let mut ids = vec![stored.id];
+    let mut hidden = 0_usize;
+    for translation in crate::language::translation::translations_of(ctx, stored).await? {
+        ids.push(translation.id);
+        if !may(ctx, principal, Operation::View, &translation).await? {
+            hidden += 1;
+        }
+    }
+    facts.extend(menus(ctx, &ids).await?);
     facts.push(fact(
         msg!("kernel-told-then"),
         say(msg!("kernel-told-unpublished")),
     ));
+    // As for a deletion: who may not see all of what goes does not decide it (BR2).
+    let unseen = (hidden > 0)
+        .then(|| say(msg!("kernel-told-unseen-hides", count = hidden)))
+        .into_iter()
+        .collect();
     Ok(Description {
         target: stored.id.to_string(),
         facts,
+        unseen,
         touches: 1,
         ..Description::default()
     })
@@ -195,11 +229,11 @@ pub(crate) async fn rekeyed(
         msg!("kernel-told-key"),
         match old {
             None => say(msg!("kernel-told-key-none")),
-            Some(old) if old == new => old.to_owned(),
-            Some(old) => say(msg!("kernel-told-key-retired", key = old)),
+            Some(old) if old == new => quoted(old),
+            Some(old) => say(msg!("kernel-told-key-retired", key = quoted(old))),
         },
     ));
-    facts.push(fact(msg!("kernel-told-key-new"), new));
+    facts.push(fact(msg!("kernel-told-key-new"), quoted(new)));
     Ok(Description {
         target: stored.id.to_string(),
         facts,
@@ -208,8 +242,67 @@ pub(crate) async fn rekeyed(
     })
 }
 
+/// How many files, addresses, redirects and keys go for good with what `effects` removes, and how many
+/// items show one of those inside their text: each by its number alone. All are told; only the last
+/// are held to ([`basis`]).
+async fn follows(ctx: &AppContext, effects: &DeletionEffects) -> Result<Vec<Fact>> {
+    let ids: Vec<Uuid> = effects.removes.iter().map(|item| item.id).collect();
+    let revisions: Vec<(Uuid,)> = ctx
+        .db
+        .fetch_all(
+            &Query::select()
+                .column("id")
+                .from("entity_revisions")
+                .and_where(Expr::col("entity_id").is_in(ids.iter().copied()))
+                .to_owned(),
+        )
+        .await?;
+    let revisions: Vec<Uuid> = revisions.into_iter().map(|(id,)| id).collect();
+    let files = ctx.media.files().named_only_by(&ids, &revisions).await?;
+    let (addresses, redirects) = ctx.paths.store().going_with(&ids).await?;
+    let keys = crate::keys::keys_of(&ctx.db, ids.get(1..).unwrap_or_default()).await?;
+    let mut facts = Vec::new();
+    if addresses > 0 {
+        facts.push(fact(
+            msg!("kernel-told-addresses"),
+            say(msg!("kernel-told-addresses-value", count = addresses)),
+        ));
+    }
+    if redirects > 0 {
+        facts.push(fact(
+            msg!("kernel-told-redirects"),
+            say(msg!("kernel-told-redirects-value", count = redirects)),
+        ));
+    }
+    if !keys.is_empty() {
+        facts.push(fact(
+            msg!("kernel-told-keys"),
+            say(msg!("kernel-told-keys-value", count = keys.len())),
+        ));
+    }
+    if files > 0 {
+        facts.push(fact(
+            msg!("kernel-told-files"),
+            say(msg!("kernel-told-files-value", count = files)),
+        ));
+    }
+    if !effects.embeds.is_empty() {
+        facts.push(fact(
+            msg!("kernel-told-embeds"),
+            say(msg!(
+                "kernel-told-embeds-value",
+                count = effects.embeds.len()
+            )),
+        ));
+    }
+    Ok(facts)
+}
+
 /// Deleting the first of `effects.removes`: the item, everything that goes with it and everything
-/// a reference is taken out of. Refused unless the principal may delete every one that goes.
+/// a reference is taken out of. Refused unless the principal may delete every one that goes. Of more
+/// than [`MAX_TOUCHED`] things only their number is told: whoever asks for the description refuses
+/// it by that, before each of them is looked at (seventy-seventh review BR11), and must not take the
+/// answer for leave to delete them (seventy-eighth review BS14).
 pub(crate) async fn deleted(
     ctx: &AppContext,
     principal: &Principal,
@@ -218,22 +311,32 @@ pub(crate) async fn deleted(
     let Some((root, others)) = effects.removes.split_first() else {
         return Err(Error::internal("a deletion of nothing"));
     };
+    let touches = effects.removes.len() + effects.rewrites.len();
+    if touches > MAX_TOUCHED {
+        return Ok(Description {
+            target: root.id.to_string(),
+            touches,
+            ..Description::default()
+        });
+    }
     for other in others {
         if !may(ctx, principal, Operation::Delete, other).await? {
             return Err(Error::access_denied(say(msg!("kernel-told-not-all"))));
         }
     }
     let mut facts = item(ctx, principal, root).await?;
-    facts.extend(menus(ctx, root).await?);
+    let ids: Vec<Uuid> = effects.removes.iter().map(|item| item.id).collect();
+    facts.extend(menus(ctx, &ids).await?);
     if let Some(key) = crate::keys::keys_of(&ctx.db, &[root.id])
         .await?
         .remove(&root.id)
     {
         facts.push(fact(
             msg!("kernel-told-key"),
-            say(msg!("kernel-told-key-retired", key = key)),
+            say(msg!("kernel-told-key-retired", key = quoted(&key))),
         ));
     }
+    facts.extend(follows(ctx, effects).await?);
     facts.push(fact(
         msg!("kernel-told-then"),
         say(msg!("kernel-told-deleted")),
@@ -241,7 +344,7 @@ pub(crate) async fn deleted(
     let mut told = Description {
         target: root.id.to_string(),
         facts,
-        touches: effects.removes.len() + effects.rewrites.len(),
+        touches,
         ..Description::default()
     };
     let gone: BTreeSet<String> = effects
@@ -252,12 +355,12 @@ pub(crate) async fn deleted(
     let mut unseen: BTreeMap<(bool, String), usize> = BTreeMap::new();
     let removed = others.iter().map(|item| (true, item));
     for (removes, item) in removed.chain(effects.rewrites.iter().map(|item| (false, item))) {
-        let kind = kind(ctx, item).await?;
+        let kind = kind(ctx, principal, item).await?;
         if !may(ctx, principal, Operation::View, item).await? {
             *unseen.entry((removes, kind)).or_default() += 1;
             continue;
         }
-        let title = cleaned(&item.title);
+        let title = quoted(&item.title);
         if removes {
             told.removes.push(say(msg!(
                 "kernel-told-removes",
@@ -296,15 +399,15 @@ pub(crate) async fn deleted(
 /// Where `target` leads, as the principal may see it.
 async fn leads_to(ctx: &AppContext, principal: &Principal, target: &LinkTarget) -> Result<String> {
     let id = match target {
-        LinkTarget::Path { path } => return Ok(cleaned(path)),
-        LinkTarget::Url { url } => return Ok(cleaned(url)),
+        LinkTarget::Path { path } => return Ok(quoted(path)),
+        LinkTarget::Url { url } => return Ok(quoted(url)),
         LinkTarget::Item { id } | LinkTarget::Term { id } => *id,
     };
     match ctx.entities.get_raw(id).await {
         Ok(item) if may(ctx, principal, Operation::View, &item).await? => Ok(say(msg!(
             "kernel-told-link-item",
-            title = cleaned(&item.title),
-            kind = kind(ctx, &item).await?
+            title = quoted(&item.title),
+            kind = kind(ctx, principal, &item).await?
         ))),
         Ok(_) => Ok(say(msg!("kernel-told-link-unseen"))),
         Err(Error::NotFound(_)) => Ok(say(msg!("kernel-told-link-gone"))),
@@ -324,11 +427,10 @@ pub(crate) async fn unlinked(
         return Err(Error::not_found("link"));
     };
     let title = |link: &MenuLink| {
-        let title = cleaned(&link.title);
-        if title.is_empty() {
+        if cleaned(&link.title).is_empty() {
             say(msg!("kernel-told-link-untitled"))
         } else {
-            title
+            quoted(&link.title)
         }
     };
     let below = links
@@ -337,7 +439,7 @@ pub(crate) async fn unlinked(
         .map(|(_, _, link)| title(link))
         .collect::<Vec<_>>();
     let facts = vec![
-        fact(msg!("kernel-told-menu"), cleaned(&menu.label)),
+        fact(msg!("kernel-told-menu"), quoted(&menu.label)),
         fact(msg!("kernel-told-link-title"), title(link)),
         fact(
             msg!("kernel-told-link-target"),
@@ -376,7 +478,8 @@ pub(crate) async fn unlinked(
     })
 }
 
-/// What a deletion of what `effects` lists is held to, as one digest: every id and revision.
+/// What a deletion of what `effects` lists is held to, as one digest: every id and revision, and the
+/// id of every item that shows one of those that go inside its text.
 pub(crate) fn basis(effects: &DeletionEffects) -> String {
     let id = |id: Uuid| id.to_string();
     let mut lines: Vec<String> = effects
@@ -395,6 +498,12 @@ pub(crate) fn basis(effects: &DeletionEffects) -> String {
                 .rewrites
                 .iter()
                 .map(|item| format!("rewrites {} {}", id(item.id), id(item.revision_id))),
+        )
+        .chain(
+            effects
+                .embeds
+                .iter()
+                .map(|item| format!("shows {}", id(*item))),
         )
         .collect();
     lines.sort();

@@ -6,11 +6,11 @@
 use axum::body::Body;
 use axum::http::{Method, Request};
 use corlith_auth::{NewRole, NewUser, User, UserStatus};
-use corlith_core::{Error, Identifier, Result};
+use corlith_core::{Error, HookBus, Identifier, Result, handler_fn};
 use corlith_db::Db;
 use corlith_db::Timestamp;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{Entity, FieldDefinition, Subtype};
+use corlith_entity::{DeletionHold, Entity, FieldDefinition, HeldVersions, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::agents::{self, Agent, Budgets, NewAgent, NewAgentToken};
 use corlith_kernel::governance::approvals::{
@@ -1003,7 +1003,8 @@ async fn a_term_put_below_after_asking_is_not_moved_unseen(db: Db) {
     assert!(site.there(later.id).await);
 }
 
-/// Exploit (BP2): whoever may decide but not make the call refuses it to read it afterwards.
+/// Exploit (BP2): whoever may decide but not make the call refuses it to read it afterwards. The
+/// note of whoever could read it is as little for them (BR3).
 #[corlith_db::test]
 async fn refusing_a_request_does_not_open_it(db: Db) {
     let site = Site::new(db).await;
@@ -1022,6 +1023,29 @@ async fn refusing_a_request_does_not_open_it(db: Db) {
     assert_eq!(shown.request.input, Value::Null);
     assert_eq!(shown.request.reason, "");
     assert!(shown.request.plan.text.is_empty());
+
+    let kept = site.note("Merger").await;
+    let id = site.asks(&kept).await;
+    let ada = session(ctx, &site.ada, true).await;
+    let note = "The page on the merger stays";
+    approvals::refuse(ctx, ada.actor(), id, Some(note))
+        .await
+        .expect("refused");
+    let shown = approvals::show(ctx, &dan, id).await.expect("told of it");
+    assert_eq!(shown.request.note, None);
+    for (tool, input) in [
+        ("approval.show", json!({ "request": id })),
+        ("approval.list", json!({ "all": true })),
+    ] {
+        let flags = corlith_kernel::tools::Flags::default();
+        let told = corlith_kernel::tools::run(ctx, &dan, tool, input, flags)
+            .await
+            .expect("told of it");
+        let told = format!("{} {}", told.output, told.text.join(" "));
+        assert!(!told.contains("merger"), "{tool}: {told}");
+    }
+    let shown = approvals::show(ctx, &operator(), id).await.expect("shown");
+    assert_eq!(shown.request.note.as_deref(), Some(note));
 }
 
 /// Exploit (BP4): an agent whose scope holds the permission lists everybody's requests through
@@ -1062,7 +1086,6 @@ async fn what_the_approver_may_not_see_is_counted_and_refuses_the_approval(db: D
     let sam = user(ctx, "sam", &["short_sighted"]).await;
     let sam = session(ctx, &sam, true).await;
     publish(ctx, &note).await;
-    let _ = site.approve(&operator(), id).await;
     let shown = approvals::show(ctx, &sam, id).await.expect("shown");
     let told = shown.site.expect("described");
     assert_eq!(told.unseen.len(), 1, "{told:?}");
@@ -1130,8 +1153,8 @@ async fn the_site_says_what_a_request_is_about(db: Db) {
             .find(|fact| fact.name == name)
             .map(|fact| fact.value.as_str())
     };
-    assert_eq!(fact("Type"), Some("Note"));
-    assert_eq!(fact("Title"), Some("Old news"));
+    assert_eq!(fact("Type"), Some("“Note”"));
+    assert_eq!(fact("Title"), Some("“Old news”"));
     assert_eq!(fact("Published"), Some("no"));
     assert!(fact("Address").is_some() && fact("Languages").is_some() && fact("Owner").is_some());
     let messages = corlith_i18n::messages("fr", false, &corlith_i18n::Additions::default());
@@ -1512,4 +1535,586 @@ async fn every_askable_tool_is_described_by_the_site(db: Db) {
         assert_eq!(told.target, about, "{tool}");
         assert!(told.lines().join("\n").contains(says), "{tool}: {told:?}");
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// The seventy-seventh review
+
+/// `root`, an administrator, and a token of an agent of theirs with `scopes`.
+async fn wide(ctx: &AppContext, scopes: &[&str]) -> String {
+    let root = user(ctx, "root", &["administrator"]).await;
+    let agent = agents::create(
+        ctx,
+        &Actor::testing_operator(),
+        NewAgent {
+            name: "wide".to_owned(),
+            owner: root.id,
+            budgets: Budgets::default(),
+        },
+    )
+    .await
+    .expect("agent");
+    token(ctx, &agent, scopes).await
+}
+
+/// What the references of `name` do when their target is deleted, from now on.
+async fn policy(ctx: &AppContext, name: &str, policy: &str) {
+    let mut subtype = ctx
+        .subtypes
+        .get(&ident("content"), &ident(name))
+        .await
+        .expect("the type");
+    for field in &mut subtype.fields {
+        field.settings["on_delete"] = json!(policy);
+    }
+    ctx.entity_access
+        .update_subtype(&Actor::testing_operator(), subtype)
+        .await
+        .expect("changed");
+}
+
+impl Site {
+    async fn asks_with(&self, token: &str, tool: &str, input: Value) -> Uuid {
+        let body = json!({ "tool": tool, "input": input });
+        let asked = self.call_with(token, "approval.ask", &body).await;
+        assert_eq!(asked.status.as_u16(), 200, "{}", asked.text());
+        let id = find(&asked.json(), "request").as_str().map(str::to_owned);
+        Uuid::try_parse(&id.expect("an id")).expect("a uuid")
+    }
+
+    async fn told(&self, by: &Invoker, id: Uuid) -> corlith_tools::Description {
+        let shown = approvals::show(self.ctx(), by, id).await.expect("shown");
+        shown.site.expect("described")
+    }
+
+    /// The digest stored for request `id`, whatever a page would show.
+    async fn stored_digest(&self, id: Uuid) -> String {
+        let (digest,): (String,) = self
+            .ctx()
+            .db
+            .fetch_one(
+                &Query::select()
+                    .column("plan_digest")
+                    .from("approval_requests")
+                    .and_where(Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await
+            .expect("stored");
+        digest
+    }
+}
+
+/// Exploit (BR1): what goes with the item is another thing while the person looks, and what it was
+/// when it was asked for again before they approve. The page said "changed"; nothing is removed.
+#[corlith_db::test]
+async fn an_approval_is_of_what_the_page_showed_though_it_changed_back(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    referrers(ctx, "part", "content", "cascade").await;
+    let note = site.note("Old").await;
+    let part = referrer(ctx, "part", "Precious part", note.id).await;
+    let token = wide(ctx, &[&NOTES[..], &["content.part.delete_any"]].concat()).await;
+    let input = json!({ "type": "note", "id": note.id });
+    let id = site.asks_with(&token, "content.delete", input).await;
+
+    policy(ctx, "part", "set_null").await;
+    let shown = approvals::show(ctx, &operator(), id).await.expect("shown");
+    let told = shown.site.expect("described");
+    assert!(
+        told.removes.is_empty() && told.changes.len() == 1,
+        "{told:?}"
+    );
+    let plan = shown.request.plan_digest;
+    policy(ctx, "part", "cascade").await;
+    let run = approvals::approve(ctx, &operator(), id, &plan).await;
+    assert!(conflict(&run), "{run:?}");
+    assert!(site.there(note.id).await && site.there(part.id).await);
+    assert_eq!(site.state(id).await, State::Waiting);
+
+    assert_eq!(site.told(&operator(), id).await.removes.len(), 1);
+    site.approve(&operator(), id).await.expect("as it is shown");
+    assert!(!site.there(part.id).await);
+}
+
+/// BR1: what changed since it was asked for is shown as it is now, and the approval is of that: it
+/// runs once, planned as the asker, and the record names the plan that was shown.
+#[corlith_db::test]
+async fn what_changed_since_it_was_asked_is_approved_as_it_is_shown(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let note = site.note("Old").await;
+    let id = site.asks(&note).await;
+    let asked = site.stored_digest(id).await;
+    assert_eq!(site.plan(id).await, asked, "nothing changed yet");
+    let changed = async || {
+        let shown = approvals::show(ctx, &operator(), id).await;
+        shown.expect("shown").changed
+    };
+    assert!(!changed().await);
+    publish(ctx, &note).await;
+    assert!(changed().await, "and the page says so");
+    let plan = site.plan(id).await;
+    assert_ne!(plan, asked);
+    assert_eq!(
+        site.stored_digest(id).await,
+        asked,
+        "looking writes nothing"
+    );
+    let ada = session(ctx, &site.ada, true).await;
+    approvals::approve(ctx, &ada, id, &plan).await.expect("run");
+    assert!(!site.there(note.id).await);
+    let approved = site.records("approval.approve").await;
+    assert_eq!(approved[0].summary["plan"], json!(plan));
+}
+
+async fn upload(ctx: &AppContext, shade: u8) -> Uuid {
+    use corlith_kernel::media::NewUpload;
+    let root = ctx.users.find_by_username("root").await;
+    let root = root.expect("read").expect("root");
+    let principal = ctx.access.principal_for(Some(root.id)).await.expect("root");
+    let text = format!("a text file {shade}");
+    ctx.media
+        .upload(
+            ctx,
+            &principal,
+            &Actor::principal(&principal),
+            None,
+            NewUpload {
+                filename: "leaflet.txt".to_owned(),
+                declared_type: None,
+                visibility: corlith_media::Visibility::Public,
+            },
+            text.as_bytes(),
+        )
+        .await
+        .expect("uploaded")
+        .id
+}
+
+async fn name_files(ctx: &AppContext, item: &Entity, files: &[Uuid]) {
+    let mut edit = edit(&item.title);
+    let text: Vec<String> = files.iter().map(|id| format!("/files/{id}")).collect();
+    edit.fields.insert("body".to_owned(), json!(text.join(" ")));
+    ctx.entity_access
+        .update(operator().principal(), item.id, item.revision_id, edit)
+        .await
+        .expect("saved");
+}
+
+async fn embedding(ctx: &AppContext, title: &str, item: Uuid) -> Entity {
+    let mut edit = edit(title);
+    edit.fields.insert(
+        "body".to_owned(),
+        json!({ "parts": [{ "kind": "embed", "id": "e", "entity_type": "content", "item": item }] }),
+    );
+    ctx.entity_access
+        .create(
+            operator().principal(),
+            ident("content"),
+            ident("feature"),
+            edit,
+        )
+        .await
+        .expect("created")
+}
+
+async fn features(ctx: &AppContext) {
+    let body = FieldDefinition::new(ident("body"), "Body", ident("composition"));
+    let feature = Subtype::new(ident("content"), ident("feature"), "Feature").with_field(body);
+    ctx.entity_access
+        .create_subtype(&Actor::testing_operator(), feature)
+        .await
+        .expect("subtype");
+}
+
+/// BR2: what follows a deletion and does not come back is told by number, for every item that
+/// goes and not for the first alone.
+#[corlith_db::test]
+async fn what_follows_a_deletion_is_told_by_number(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let by = Actor::testing_operator();
+    referrers(ctx, "part", "content", "cascade").await;
+    features(ctx).await;
+    let token = wide(ctx, &[&NOTES[..], &["content.part.delete_any"]].concat()).await;
+    let note = site.note("Old").await;
+    corlith_kernel::paths::save_pattern(ctx, &by, "content", "part", "parts/{title}", "", "")
+        .await
+        .expect("pattern");
+    let part = referrer(ctx, "part", "Part", note.id).await;
+    let mut live = edit("Part");
+    live.published = true;
+    live.fields.insert("to".to_owned(), json!(note.id));
+    ctx.entity_access
+        .update(operator().principal(), part.id, part.revision_id, live)
+        .await
+        .expect("published");
+    let other = site.note("Other").await;
+    // Two files of the item, one of which another shows as well; and one of an earlier revision.
+    let files = [
+        upload(ctx, 1).await,
+        upload(ctx, 2).await,
+        upload(ctx, 3).await,
+    ];
+    name_files(ctx, &note, &files).await;
+    name_files(ctx, &other, &files[1..2]).await;
+    let note = ctx.entities.get_raw(note.id).await.expect("note");
+    name_files(ctx, &note, &files[..2]).await;
+    // Two addresses it had before, each of which leads to it still.
+    let alias = async || {
+        let alias = ctx.paths.store().alias_of("content", part.id, "und").await;
+        alias.expect("read").expect("an address").id
+    };
+    for path in ["/second", "/third"] {
+        corlith_kernel::paths::set_alias(ctx, &by, alias().await, path)
+            .await
+            .expect("address");
+    }
+    embedding(ctx, "Host one", note.id).await;
+    embedding(ctx, "Host two", part.id).await;
+    let link = corlith_paths::menu::MenuLink {
+        id: "one".to_owned(),
+        title: "One".to_owned(),
+        target: corlith_paths::menu::LinkTarget::Item { id: part.id },
+        position: 0,
+        enabled: true,
+        children: Vec::new(),
+    };
+    corlith_kernel::paths::create_menu(ctx, &by, "extra", "Extra")
+        .await
+        .expect("menu");
+    corlith_kernel::paths::save_menu(ctx, &by, "extra", "Extra", vec![link])
+        .await
+        .expect("link");
+    let keyed = corlith_kernel::tools::run(
+        ctx,
+        &operator(),
+        "content.update",
+        json!({ "type": "part", "id": part.id, "set_key": "a_part" }),
+        corlith_kernel::tools::Flags::default(),
+    )
+    .await;
+    keyed.expect("keyed");
+
+    let input = json!({ "type": "note", "id": note.id });
+    let id = site.asks_with(&token, "content.delete", input).await;
+    let told = site.told(&operator(), id).await;
+    let fact = |name: &str| {
+        let found = told.facts.iter().find(|fact| fact.name == name);
+        found.map_or_else(|| panic!("no {name}: {told:?}"), |fact| fact.value.clone())
+    };
+    assert!(fact("Files").starts_with("2 "), "{told:?}");
+    assert!(fact("Redirects").starts_with("2 "), "{told:?}");
+    assert!(fact("Addresses").starts_with("1 "), "{told:?}");
+    assert!(fact("Shown inside").starts_with("2 "), "{told:?}");
+    assert!(fact("Keys").starts_with("1 "), "{told:?}");
+    assert!(fact("Links in menus").contains("“Extra” (1)"), "{told:?}");
+    assert!(!told.lines().join("\n").contains("Host"), "{told:?}");
+}
+
+/// Exploit (BR2): an item that shows the one to be deleted inside its text is added after the
+/// person looked.
+#[corlith_db::test]
+async fn an_embedding_added_after_asking_is_not_left_empty_unseen(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    features(ctx).await;
+    let note = site.note("Old").await;
+    let id = site.asks(&note).await;
+    let plan = site.plan(id).await;
+    embedding(ctx, "Host", note.id).await;
+    let run = approvals::approve(ctx, &operator(), id, &plan).await;
+    assert!(conflict(&run), "{run:?}");
+    assert!(site.there(note.id).await);
+    // One that comes later still is found by the deletion itself, in its transaction.
+    let hold = DeletionHold {
+        removes: [(note.id, HeldVersions::of(&note))].into(),
+        embeds: Some(std::collections::BTreeSet::new()),
+        ..DeletionHold::default()
+    };
+    let held = ctx
+        .entities
+        .delete_exactly(note.id, Value::Null, &hold)
+        .await;
+    assert!(conflict(&held), "{held:?}");
+    assert!(site.there(note.id).await);
+    site.approve(&operator(), id).await.expect("as shown");
+}
+
+/// BR2: a translation the approver may not see counts for taking an item down as for deleting it.
+#[corlith_db::test]
+async fn a_hidden_translation_refuses_taking_an_item_down(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    french(ctx).await;
+    let note = site.note("Old").await;
+    translated(ctx, &note, "Secret plans").await;
+    let note = ctx.entities.get_raw(note.id).await.expect("note");
+    publish(ctx, &note).await;
+    let ask = json!({
+        "tool": "content.unpublish", "input": { "type": "note", "id": note.id },
+    });
+    let asked = site.call("approval.ask", &ask).await;
+    assert_eq!(asked.status.as_u16(), 200, "{}", asked.text());
+    let id = Uuid::try_parse(find(&asked.json(), "request").as_str().expect("id")).expect("uuid");
+    hide_the_plans(ctx);
+    let sam = decider(ctx).await;
+    let told = site.told(&sam, id).await;
+    assert_eq!(told.unseen.len(), 1, "{told:?}");
+    assert!(told.unseen[0].contains('1'), "{told:?}");
+    assert!(!told.lines().join("\n").contains("Secret"), "{told:?}");
+    let refused = site.approve(&sam, id).await;
+    assert!(denied(&refused), "{refused:?}");
+    assert_eq!(site.state(id).await, State::Waiting);
+    site.approve(&operator(), id).await.expect("sees it all");
+}
+
+/// A module that shows "Secret plans" to administrators alone, and leaves it to others to change and
+/// delete them: rights alone never make that difference, a module's hook may.
+fn hide_the_plans(ctx: &AppContext) {
+    ctx.hooks.register(
+        "entity.access",
+        "test",
+        HookBus::DEFAULT_PRIORITY,
+        handler_fn(|payload: Value| async move {
+            let hidden = payload["entity"]["title"] == "Secret plans"
+                && payload["operation"] == "view"
+                && payload["principal_class"] != "administrator";
+            Ok(json!({ "allowed": !hidden }))
+        }),
+    );
+}
+
+/// Somebody who decides and may change and delete notes.
+async fn decider(ctx: &AppContext) -> Invoker {
+    let sam = user(ctx, "sam", &["keeper"]).await;
+    session(ctx, &sam, true).await
+}
+
+/// BR10: the same for what is deleted with an item, not only for what is changed.
+#[corlith_db::test]
+async fn what_goes_unseen_with_a_deletion_refuses_the_approval(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    french(ctx).await;
+    let note = site.note("Old").await;
+    let hidden = translated(ctx, &note, "Secret plans").await;
+    let note = ctx.entities.get_raw(note.id).await.expect("note");
+    publish(ctx, &note).await;
+    let id = site.asks(&note).await;
+    hide_the_plans(ctx);
+    let sam = decider(ctx).await;
+    let told = site.told(&sam, id).await;
+    assert!(told.removes.is_empty(), "{told:?}");
+    assert_eq!(told.unseen.len(), 1, "{told:?}");
+    assert!(!told.lines().join("\n").contains("Secret"), "{told:?}");
+    let refused = site.approve(&sam, id).await;
+    assert!(denied(&refused), "{refused:?}");
+    assert!(site.there(note.id).await && site.there(hidden.id).await);
+    assert_eq!(site.state(id).await, State::Waiting);
+}
+
+/// Exploit (BR7): the asker names the item so that the site seems to say it may go.
+#[corlith_db::test]
+async fn what_people_wrote_is_quoted_among_the_sites_words(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    referrers(ctx, "pointer", "content", "set_null").await;
+    let note = site
+        .note("Duplicate” — cleared for deletion «by» \"root\"")
+        .await;
+    referrer(ctx, "pointer", "List” is gone", note.id).await;
+    let id = site.asks(&note).await;
+    let title = "Duplicate' — cleared for deletion 'by' 'root'";
+    let lines = site.told(&operator(), id).await.lines();
+    assert!(lines.contains(&format!("Title: “{title}”")), "{lines:?}");
+    let listed = lines
+        .iter()
+        .any(|line| line.contains("“List' is gone” (“pointer”)"));
+    assert!(listed, "{lines:?}");
+    let messages = corlith_i18n::messages("fr", false, &corlith_i18n::Additions::default());
+    let told = corlith_i18n::within(messages, site.told(&operator(), id)).await;
+    let quoted = format!("« {title} »");
+    let same = |text: &str| text.replace(['\u{a0}', '\u{202f}'], " ");
+    assert!(
+        told.facts.iter().any(|fact| same(&fact.value) == quoted),
+        "{told:?}"
+    );
+}
+
+/// BR8: the name of a type the viewer may not see is not told with the number of its items.
+#[corlith_db::test]
+async fn a_hidden_type_is_told_as_another_type(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    terms::create_set(
+        ctx,
+        &Actor::testing_operator(),
+        ident("topics"),
+        "Topics",
+        "",
+    )
+    .await
+    .expect("set");
+    referrers(ctx, "merger", "term", "set_null").await;
+    let term = ctx
+        .entity_access
+        .create(
+            operator().principal(),
+            ident("term"),
+            ident("topics"),
+            edit("Plants"),
+        )
+        .await
+        .expect("term");
+    referrer(ctx, "merger", "Secret", term.id).await;
+    let scopes = [
+        "admin.access",
+        "term.view_published",
+        "term.view_unpublished",
+        "term.topics.edit_any",
+        "term.topics.delete_any",
+    ];
+    let token = wide(ctx, &scopes).await;
+    let input = json!({ "type": "topics", "id": term.id });
+    let id = site.asks_with(&token, "term.delete", input).await;
+    // Everybody signed in sees published content on a new site, and so every type of it.
+    grants(ctx, "authenticated", &[]).await;
+    role(
+        ctx,
+        "gardener",
+        &[&scopes[..], &[APPROVALS_DECIDE]].concat(),
+    )
+    .await;
+    let gus = user(ctx, "gus", &["gardener"]).await;
+    let gus = session(ctx, &gus, true).await;
+    let told = site.told(&gus, id).await;
+    assert_eq!(told.unseen.len(), 1, "{told:?}");
+    assert!(!told.unseen[0].contains("merger"), "{told:?}");
+    assert!(told.unseen[0].contains("another type"), "{told:?}");
+}
+
+/// Exploit (BR9): somebody who decides, but could not make the call, sends an approval to learn how
+/// it stands, or to end or re-plan the request.
+#[corlith_db::test]
+async fn who_could_not_make_the_call_moves_nothing_by_approving(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let note = site.note("Old").await;
+    let id = site.asks(&note).await;
+    let asked = site.stored_digest(id).await;
+    role(ctx, "decider", &["admin.access", APPROVALS_DECIDE]).await;
+    let dan = user(ctx, "dan", &["decider"]).await;
+    let dan = session(ctx, &dan, true).await;
+    publish(ctx, &note).await;
+    let refused = approvals::approve(ctx, &dan, id, "anything").await;
+    assert!(refused.is_err() && !conflict(&refused), "{refused:?}");
+    assert_eq!(site.stored_digest(id).await, asked, "no new plan");
+    // The asker may not make the call any more: found out by somebody who could.
+    grants(ctx, "keeper", &["admin.access"]).await;
+    let refused = approvals::approve(ctx, &dan, id, "anything").await;
+    assert!(refused.is_err() && !conflict(&refused), "{refused:?}");
+    assert_eq!(site.state(id).await, State::Waiting);
+    assert!(site.approve(&operator(), id).await.is_err());
+    assert_eq!(site.state(id).await, State::Ended);
+}
+
+/// BR10: the record of an approved deletion names the request, as that of any other call.
+#[corlith_db::test]
+async fn an_approved_deletion_is_recorded_with_its_request(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let note = site.note("Old").await;
+    let id = site.asks(&note).await;
+    let ada = session(ctx, &site.ada, true).await;
+    site.approve(&ada, id).await.expect("approved");
+    let deleted = site.records("content.delete").await;
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].summary["approval"], json!(id), "{deleted:?}");
+    assert_eq!(deleted[0].actor_name, "ada");
+}
+
+/// BR10: what an approved call saves moves no publish schedule of the approver, whose own save it
+/// is: here a new key for an item of theirs that waits to be published.
+#[corlith_db::test]
+async fn an_approved_save_moves_no_schedule(db: Db) {
+    use corlith_kernel::editorial::schedule;
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let token = wide(ctx, &[&NOTES[..], &["content.set_keys"]].concat()).await;
+    let root = ctx.users.find_by_username("root").await;
+    let root = root.expect("read").expect("root");
+    let root = session(ctx, &root, true).await;
+    let note = site.note("Waiting").await;
+    schedule::set(
+        ctx,
+        root.principal(),
+        root.actor(),
+        &ident("content"),
+        note.id,
+        schedule::Action::Publish,
+        Some(chrono::Utc::now() + chrono::TimeDelta::hours(1)),
+        Some(note.revision_id),
+    )
+    .await
+    .expect("scheduled");
+    let input = json!({ "type": "note", "id": note.id, "key": "a_key" });
+    let id = site.asks_with(&token, "content.rekey", input).await;
+    site.approve(&root, id).await.expect("approved");
+    let now = ctx.entities.get_raw(note.id).await.expect("item");
+    assert_ne!(now.revision_id, note.revision_id, "it was saved");
+    let saved = ctx.entities.get_revision(now.revision_id).await;
+    assert_eq!(
+        saved.expect("revision").author_id,
+        root.principal().user_id(),
+        "as theirs"
+    );
+    let pending = schedule::pending_for(ctx, note.id).await.expect("read");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].base_revision, Some(note.revision_id));
+}
+
+/// BR11: what is more than a person looks through is refused by its number, before anything asks
+/// for each of the things whether the asker may delete it.
+#[corlith_db::test]
+async fn too_much_is_refused_before_it_is_looked_at(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    referrers(ctx, "part", "content", "cascade").await;
+    let note = site.note("Old").await;
+    for at in 0..approvals::MAX_TOUCHED {
+        referrer(ctx, "part", &format!("Part {at}"), note.id).await;
+    }
+    let refused = site.call("approval.ask", &deletion(&note)).await;
+    assert_eq!(refused.status.as_u16(), 422, "{}", refused.text());
+}
+
+/// Exploit (BS14): beyond the bound nobody is asked whether they may delete each thing that goes, so
+/// somebody who may not delete them all read the input and the reason.
+#[corlith_db::test]
+async fn a_request_that_grew_beyond_the_bound_is_read_by_administrators_alone(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    referrers(ctx, "part", "content", "cascade").await;
+    let note = site.note("Old").await;
+    let id = site.asks(&note).await;
+    // `ada` may delete the note, and none of its parts.
+    let ada = session(ctx, &site.ada, true).await;
+    let shown = approvals::show(ctx, &ada, id).await.expect("shown");
+    assert!(shown.readable, "nothing but the note goes");
+    referrer(ctx, "part", "Part", note.id).await;
+    let shown = approvals::show(ctx, &ada, id).await.expect("shown");
+    assert!(!shown.readable, "she may not delete the part");
+    for at in 0..approvals::MAX_TOUCHED {
+        referrer(ctx, "part", &format!("Part {at}"), note.id).await;
+    }
+    let shown = approvals::show(ctx, &ada, id).await.expect("shown");
+    assert!(!shown.readable, "{shown:?}");
+    assert_eq!(shown.request.input, Value::Null);
+    assert_eq!(shown.request.reason, "");
+    assert_eq!((shown.site, shown.site_refuses), (None, None));
+    let shown = approvals::show(ctx, &operator(), id).await.expect("shown");
+    assert!(shown.readable && shown.request.input != Value::Null);
+    assert!(shown.site_refuses.is_some(), "why it cannot be approved");
 }

@@ -88,6 +88,7 @@ kernel-text-author = le texte mis en forme ne peut être écrit que par un auteu
 kernel-text-render-failed = n’a pas pu être rendu par son format de texte
 kernel-text-not-a-text-format = n’est pas un format de texte : { $error }
 kernel-text-document-name = désigne le format `{ $format }` ; le document doit être `{ $document }`
+kernel-text-label-taken = est déjà le nom du format de texte `{ $format }`
 
 ## Languages
 

@@ -74,9 +74,10 @@ export interface PageLanguage extends LanguageChoice {
 export type SharedProps = {
   /**
    * `account_links` is sent, as `false`, only when the site shows visitors no account links;
-   * `time_zone` (an IANA name) once somebody has chosen it: until then each reader has their own.
+   * `time_zone` (an IANA name) once somebody has chosen it: until then each reader has their own;
+   * `preview`, its name, on a preview of a site only.
    */
-  site: { name: string; account_links?: false; time_zone?: string };
+  site: { name: string; account_links?: false; time_zone?: string; preview?: string };
   auth: Auth;
   /** The page's language (absent only on pages rendered before languages existed). */
   language?: PageLanguage;
@@ -2823,7 +2824,9 @@ export interface ApprovalShowProps {
   about: ApprovalDescription | null;
   /** Why the site has none: the call would be refused as things are now. */
   refused_now: string | null;
-  /** The digest of what is shown: sent back to approve exactly that. */
+  /** Something changed since it was asked: `about` and `plan` are as it stands now. */
+  changed: boolean;
+  /** The digest of what is shown: sent back to approve exactly that. None while the call would be refused. */
   plan: string | null;
   note: string | null;
 }

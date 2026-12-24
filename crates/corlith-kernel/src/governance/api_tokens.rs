@@ -698,13 +698,16 @@ async fn revoke_descendants(
     Ok(unrevoked)
 }
 
-/// The stored token that `which` selects, with its digest, if it is neither revoked nor expired
-/// at `now`. Whom it stands for is the web API's to say (`crate::api::token_caller`).
-async fn unspent(
-    db: &Db,
-    which: Expr,
-    now: DateTime<Utc>,
-) -> Result<Option<(String, Authenticated)>> {
+/// A token as stored: whom it stands for is the web API's to say (`crate::api::token_caller`).
+struct Held {
+    digest: String,
+    /// Revoked, or past its time.
+    spent: bool,
+    token: Authenticated,
+}
+
+/// The stored token that `which` selects, as it stands at `now`.
+async fn held(db: &Db, which: Expr, now: DateTime<Utc>) -> Result<Option<Held>> {
     let row: Option<Stored> = db
         .fetch_optional(
             &Query::select()
@@ -740,12 +743,10 @@ async fn unspent(
     else {
         return Ok(None);
     };
-    if revoked_at.is_some() || expires_at.as_datetime() <= now {
-        return Ok(None);
-    }
-    Ok(Some((
+    Ok(Some(Held {
         digest,
-        Authenticated {
+        spent: revoked_at.is_some() || expires_at.as_datetime() <= now,
+        token: Authenticated {
             id,
             prefix: token::display_prefix(&prefix),
             name,
@@ -755,7 +756,7 @@ async fn unspent(
             expires_at: expires_at.as_datetime(),
             agent,
         },
-    )))
+    }))
 }
 
 /// The stored token `presented` stands for, if it exists, its digest matches (compared in
@@ -767,20 +768,28 @@ pub async fn authenticate(
     presented: &Presented,
     now: DateTime<Utc>,
 ) -> Result<Option<Authenticated>> {
-    Ok(
-        unspent(db, Expr::col("prefix").eq(presented.prefix.as_str()), now)
-            .await?
-            .filter(|(digest, _)| key.verify(presented, digest))
-            .map(|(_, token)| token),
-    )
+    let found = held(db, Expr::col("prefix").eq(presented.prefix.as_str()), now).await?;
+    // The secret is compared first, for a spent token as for a living one: how long the refusal
+    // takes tells nothing of which it is (seventy-seventh review BR11).
+    Ok(found
+        .filter(|held| genuine(key, presented, &held.digest) && !held.spent)
+        .map(|held| held.token))
+}
+
+/// Whether `presented` is the token whose `digest` is stored.
+fn genuine(key: &TokenKey, presented: &Presented, digest: &str) -> bool {
+    #[cfg(test)]
+    tests::COMPARED.with(|compared| compared.set(compared.get() + 1));
+    key.verify(presented, digest)
 }
 
 /// Token `id` as stored in `db`, if it is neither revoked nor expired at `now`: for a call asked
 /// for with it earlier, when nobody presents it ([`super::approvals`]).
 pub(crate) async fn living(db: &Db, id: Uuid, now: DateTime<Utc>) -> Result<Option<Authenticated>> {
-    Ok(unspent(db, Expr::col("id").eq(id), now)
+    Ok(held(db, Expr::col("id").eq(id), now)
         .await?
-        .map(|(_, token)| token))
+        .filter(|held| !held.spent)
+        .map(|held| held.token))
 }
 
 /// Tokens, newest first: `owner`'s, or every account's (`None`); one page and the total. An
@@ -916,6 +925,45 @@ mod tests {
     use corlith_db::schema::render;
 
     use super::*;
+
+    thread_local! {
+        /// How often a presented secret was compared on this thread.
+        pub(super) static COMPARED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// BR11: the secret is compared for a token that is spent, too, and it lets nobody in.
+    #[corlith_db::test]
+    async fn a_spent_token_is_compared_like_a_living_one(db: Db) {
+        let app = crate::AppBuilder::testing(db)
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        let by = crate::tools::Invoker::operator_in_unit_tests();
+        let gate = corlith_auth::testing::authorized();
+        let new = corlith_auth::NewUser::new("ada", "ada@example.com", "correct horse battery");
+        let ada = ctx.users.create(&gate, new).await.expect("ada");
+        let new = NewToken {
+            owner: ada.id,
+            name: "worker".to_owned(),
+            scopes: None,
+            expires_in_days: None,
+        };
+        let made = create(ctx, by.actor(), new).await.expect("token");
+        let key = token_key(ctx).await.expect("the key");
+        let presented = token::parse(made.token.expose()).expect("a token");
+        let mut later = Utc::now();
+        for (living, by_then) in [
+            (true, chrono::TimeDelta::zero()),
+            (false, chrono::TimeDelta::days(4_000)),
+        ] {
+            later += by_then;
+            let before = COMPARED.with(std::cell::Cell::get);
+            let found = authenticate(&ctx.db, &key, &presented, later).await;
+            assert_eq!(found.expect("read").is_some(), living);
+            assert_eq!(COMPARED.with(std::cell::Cell::get), before + 1, "{living}");
+        }
+    }
 
     #[test]
     fn schema_renders_on_every_dialect() {

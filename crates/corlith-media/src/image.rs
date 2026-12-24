@@ -39,7 +39,7 @@ use std::io::{self, BufRead, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use corlith_core::{Error, Result, msg};
+use corlith_core::{Error, Result, ValidationErrors, msg};
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
@@ -224,12 +224,20 @@ fn invalid(message: impl Into<corlith_core::Text>) -> Error {
     Error::invalid("file", message)
 }
 
-fn too_slow() -> Error {
+/// The refusal of work that ran out of time, which says as much of the machine at that moment as
+/// of the picture: it is not remembered ([`ran_out_of_time`]).
+pub(crate) fn too_slow() -> Error {
     invalid(msg!("media-too-slow"))
 }
 
+/// The refusal of work that no moment would have the time for.
 fn too_costly() -> Error {
     invalid("would take too long to process")
+}
+
+/// Whether `why` is [`too_slow`]'s refusal and nothing the picture itself decides.
+pub(crate) fn ran_out_of_time(why: &ValidationErrors) -> bool {
+    matches!(too_slow(), Error::Validation(slow) if slow == *why)
 }
 
 fn io_error(error: io::Error) -> Error {
@@ -238,17 +246,25 @@ fn io_error(error: io::Error) -> Error {
 
 /// When a job must stop. Every read and write after it fails.
 #[derive(Debug, Clone, Copy)]
-struct Deadline(Instant);
+struct Deadline {
+    at: Instant,
+    /// The whole budget, in milliseconds.
+    budget: u64,
+}
 
 impl Deadline {
     fn new(limits: &ImageLimits) -> Self {
         let now = Instant::now();
-        let budget = Duration::from_millis(limits.max_millis.max(1));
-        Self(now.checked_add(budget).unwrap_or(now))
+        let budget = limits.max_millis.max(1);
+        let at = now.checked_add(Duration::from_millis(budget));
+        Self {
+            at: at.unwrap_or(now),
+            budget,
+        }
     }
 
     fn passed(self) -> bool {
-        Instant::now() >= self.0
+        Instant::now() >= self.at
     }
 
     fn check(self) -> Result<()> {
@@ -262,9 +278,11 @@ impl Deadline {
     /// Refuse a step the cost model says needs `millis` when less than that is left: the
     /// step would hold its slot past the deadline, and codec compute cannot be interrupted.
     fn admit(self, millis: u64) -> Result<()> {
-        let left = self.0.saturating_duration_since(Instant::now());
-        if u128::from(millis) > left.as_millis() {
+        let left = self.at.saturating_duration_since(Instant::now());
+        if millis > self.budget {
             Err(too_costly())
+        } else if u128::from(millis) > left.as_millis() {
+            Err(too_slow())
         } else {
             Ok(())
         }

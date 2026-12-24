@@ -349,6 +349,10 @@ pub struct NewEntity {
     /// from input (the kernel sets it, and only for whoever may set dates).
     #[serde(skip)]
     pub created_at: Option<DateTime<Utc>>,
+    /// The id the item had in a preview of this site it is brought from; a new one, when absent.
+    /// Never read from input. One that is taken fails the save.
+    #[serde(skip)]
+    pub id: Option<Uuid>,
 }
 
 impl NewEntity {
@@ -360,7 +364,15 @@ impl NewEntity {
             translation_of: None,
             stage: None,
             created_at: None,
+            id: None,
         }
+    }
+
+    /// The new entity with the id `id`, when given.
+    #[must_use]
+    pub fn with_id(mut self, id: Option<Uuid>) -> Self {
+        self.id = id;
+        self
     }
 
     /// The new entity as made at `created_at`, when given.

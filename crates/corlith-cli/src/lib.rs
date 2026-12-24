@@ -21,6 +21,7 @@ mod logging;
 pub mod mail;
 mod personal;
 pub mod plugin;
+pub mod preview;
 pub mod reference;
 pub mod remote;
 pub mod scaffold;
@@ -178,6 +179,10 @@ pub enum Command {
     /// Put a copy of one target's site in place of another's: database, files and plugins. From
     /// production without personal data. What is replaced is backed up first.
     Sync(sync::SyncCommand),
+    /// A copy of this site to try changes on: make, serve and compare one, and bring chosen
+    /// changes over to this site.
+    #[command(subcommand)]
+    Preview(preview::PreviewCommand),
     /// What `sync` runs at a target.
     #[command(subcommand, hide = true)]
     Transfer(sync::TransferCommand),
@@ -210,6 +215,7 @@ impl Command {
             | Self::Menu(tool::MenuTools(command))
             | Self::State(tool::StateTools(command))
             | Self::Log(LogCommand::Tool(tool::LogTools(command)))
+            | Self::Preview(preview::PreviewCommand::Tool(tool::PreviewTools(command)))
             | Self::Media(MediaCommand::Renditions(tool::RenditionTools(command)))
             | Self::Translations(tool::TranslationTools(command))
             | Self::User(UserCommand::Tool(tool::UserTools(command)))
@@ -1151,6 +1157,7 @@ pub async fn run(
         | Command::Menu(tool::MenuTools(command))
         | Command::State(tool::StateTools(command))
         | Command::Log(LogCommand::Tool(tool::LogTools(command)))
+        | Command::Preview(preview::PreviewCommand::Tool(tool::PreviewTools(command)))
         | Command::Media(MediaCommand::Renditions(tool::RenditionTools(command)))
         | Command::Translations(tool::TranslationTools(command))
         | Command::Search(SearchCommand::Tool(tool::SearchTools(command)))
@@ -1165,6 +1172,7 @@ pub async fn run(
         Command::Targets(command) => targets::run(&command, env, io),
         Command::Sync(command) => sync::sync(&command, env, io),
         Command::Transfer(command) => boxed(|| sync::transfer(command, env, io, operator)).await,
+        Command::Preview(command) => boxed(|| preview::run(command, env, io, operator)).await,
         Command::Scaffold(command) => scaffold::run(&command, io),
         Command::User(command) => boxed(|| user::run(command, env, io, operator)).await,
         Command::Plugin(command) => boxed(|| plugin::run(command, env, io, operator)).await,
@@ -1301,10 +1309,13 @@ fn run_main() -> ExitCode {
     let cli = Cli::parse();
     let default_level = match cli.command {
         Command::Serve | Command::Setup(_) | Command::Jobs(JobsCommand::Work) => "info",
+        Command::Preview(ref command) if command.serves() => "info",
         _ => "warn",
     };
     logging::init(cli.log_format, default_level);
-    let told_apart = cli.command.tool().is_some() || cli.unless_production.is_some();
+    let told_apart = cli.command.tool().is_some()
+        || matches!(cli.command, Command::Preview(_))
+        || cli.unless_production.is_some();
     let runtime = match runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -1485,6 +1496,8 @@ mod tests {
                 + (1 + 12)
                 + (1 + 5)
                 + (1 + 4)
+                // preview: create, list, serve, run, diff, promote, delete, adopt, changes
+                + (1 + 9)
         );
     }
 

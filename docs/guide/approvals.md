@@ -31,16 +31,43 @@ configuration stay with you. `corlith approval tools` lists every such tool with
 Whoever holds the permission **Decide what API tokens ask for** sees the list. To read a request and
 to approve it you must also be allowed to make the call yourself.
 
-The page has two parts. **What this site says** tells what the call is about: the item's type and title,
-whether it is published, its address, its languages and its owner, and everything else that would be
-deleted or changed with it. **Written by whoever asks, not by this site** holds the reason and the call
-itself. Decide by the first part, not by what the second one says.
+The page has two parts. **What this site says** tells what the call is about, as it stands when you open the
+page. **Written by whoever asks, not by this site** holds the reason and the call itself. Decide by the
+first part, not by what the second one says.
+
+What stands in quotation marks in the first part was written by people: titles, names of types and menus,
+addresses, keys. Whoever asks may have written the title of the item too. "Duplicate, may go" as a title is
+not something the site says.
+
+For a deletion the site tells:
+
+- the item's type, title and owner, whether it is published, its address, its languages and its key
+- each item that is deleted with it, and each item that is changed because it refers to one of them or
+  stands below it
+- the menus with links to any item that goes, with the number of links
+- by their number: the addresses that are given up, the redirects from earlier addresses, the keys of the
+  other items that are retired, the files that nothing else uses and that are removed after a while, and
+  the items that show one of those that go inside their text
+
+It does not tell what a plugin does when something is deleted or saved, nor what links to the item as plain
+text or from another site. A redirect that you wrote yourself to the item's address stays, and leads
+nowhere.
 
 If something would go that you are not allowed to see, the page tells how many things of what kind, and
-you cannot approve the request: somebody who may see all of it has to decide.
+you cannot approve the request: somebody who may see all of it has to decide. That holds for taking an item
+down as well, when it has a translation that you may not see.
 
-- **Approve and run** runs the call once, in your name. If anything it is about changed since you
-  opened the page, or something new would go with it, nothing runs and you see how it stands now.
+A request that would delete or change more than 100 things by now cannot be approved any more, and only
+an administrator can still read it.
+
+If something changed since the request was made, the page says so. You see how it stands now, and that is
+what you approve.
+
+- **Approve and run** runs the call once, in your name. If an item that would go or be changed was changed
+  since you opened the page, or another one would go, change or lose what it shows, nothing runs and you
+  see how it stands now. The item's own address and its owner, and the numbers of addresses, redirects,
+  keys, files and menu links are told as they were when you opened the page; a change of one of those does
+  not stop the call.
 - **Refuse** ends the request. Your note is shown to whoever asked. You cannot read more of the request
   afterwards than before.
 
@@ -62,7 +89,8 @@ corlith approval approve REQUEST PLAN
 corlith approval refuse REQUEST --note "Still needed"
 ```
 
-`PLAN` is the last line that `show` prints: it names exactly what you looked at.
+`PLAN` is the last line that `show` prints: it names exactly what you looked at. There is none while the
+call would be refused.
 
 ## How a program asks
 

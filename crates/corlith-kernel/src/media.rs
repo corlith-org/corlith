@@ -116,7 +116,7 @@ const ACCESS_REFERENCES: usize = 50;
 /// Key/value namespace and key of the URL signing key (plugins' namespaces are
 /// `plugin_<id>`, so none can reach it).
 const KEY_NAMESPACE: &str = "media";
-const KEY_NAME: &str = "url_signing_key";
+pub(crate) const KEY_NAME: &str = "url_signing_key";
 
 // ---------------------------------------------------------------------------------------
 // Settings

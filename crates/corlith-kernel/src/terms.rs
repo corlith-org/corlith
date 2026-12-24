@@ -903,29 +903,44 @@ pub async fn create_typed_terms(
     Ok(fields)
 }
 
-/// The term of `set` named `name` (any letter case) that `principal` may view, if any.
+/// The term of `set` named `name` (any letter case) that `principal` may view, if any. Every
+/// term whose name holds `name` is looked at, a page at a time: the one of exactly that name
+/// need not be among the first.
 async fn existing_term(
     ctx: &AppContext,
     principal: &Principal,
     set: &Identifier,
     name: &str,
 ) -> Result<Option<Uuid>> {
-    let page = ctx
-        .entity_access
-        .query(
-            principal,
-            EntityQuery::new(term()?)
-                .subtype(set.clone())
-                .title_contains(name)
-                .limit(corlith_entity::MAX_LIMIT),
-        )
-        .await?;
+    let query = EntityQuery::new(term()?)
+        .subtype(set.clone())
+        .title_contains(name);
     let wanted = name.to_lowercase();
-    Ok(page
-        .items
-        .iter()
-        .find(|item| item.title.to_lowercase() == wanted)
-        .map(|item| item.id))
+    let mut offset = 0;
+    while offset < MAX_TERMS as u64 {
+        let page = ctx
+            .entity_access
+            .query(
+                principal,
+                query
+                    .clone()
+                    .limit(corlith_entity::MAX_LIMIT)
+                    .offset(offset),
+            )
+            .await?;
+        if let Some(found) = page
+            .items
+            .iter()
+            .find(|item| item.title.to_lowercase() == wanted)
+        {
+            return Ok(Some(found.id));
+        }
+        offset += page.items.len() as u64;
+        if page.items.is_empty() || offset >= page.total {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------------------------

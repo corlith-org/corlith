@@ -30,6 +30,7 @@ mod imports;
 mod menus;
 mod operate;
 mod operations;
+mod preview;
 #[cfg(test)]
 mod scan;
 mod site;
@@ -40,6 +41,7 @@ mod undo;
 pub(crate) use crate::governance::accounts::Change;
 /// What a tool asks the audit log and is answered: data, nothing that acts.
 pub(crate) use crate::governance::{AuditEntry, AuditQuery, Source};
+use crate::principal::BegunOn;
 pub use site::{AccountFacts, ItemChangeRequest, NewItemRequest, Reads, Writes};
 
 pub use defs::{PASSWORD_ENV, SITE_STATUS};
@@ -91,9 +93,9 @@ pub struct Invoker {
     principal: Principal,
     actor: Actor,
     front: Front,
-    /// The credential epoch of the session whose request began this work, when it goes on after
-    /// the request ([`roll_back_import`]): it ends with that session's credentials.
-    session_epoch: Option<i64>,
+    /// The session whose request began this work, when it goes on after the request
+    /// ([`roll_back_import`]): it ends with that session's credentials, and when somebody ends it.
+    begun_on: Option<BegunOn>,
 }
 
 impl Invoker {
@@ -107,7 +109,7 @@ impl Invoker {
             },
             actor: Actor::operator(key),
             front: Front::Cli,
-            session_epoch: None,
+            begun_on: None,
         }
     }
 
@@ -149,7 +151,7 @@ impl Invoker {
             principal,
             actor,
             front,
-            session_epoch: None,
+            begun_on: None,
         }
     }
 
@@ -210,13 +212,19 @@ impl Invoker {
 
     /// The invoker's account as it stands now; anonymous when it was blocked or deleted, and, for
     /// work that a session began and that goes on after its request, when that session's
-    /// credentials are no longer good (its sessions were ended, its password changed).
+    /// credentials are no longer good (its sessions were ended, its password changed) or somebody
+    /// ended that one session (seventy-seventh review BR4).
     pub(super) async fn account_now(&self, ctx: &AppContext) -> Result<Principal> {
         let account = self.actor.user_id();
-        match self.session_epoch {
-            Some(epoch) => ctx.access.principal_for_session(account, epoch).await,
-            None => ctx.access.principal_for(account).await,
+        let Some(begun_on) = &self.begun_on else {
+            return ctx.access.principal_for(account).await;
+        };
+        if corlith_http::session::was_ended(&ctx.db, &begun_on.key).await? {
+            return Ok(Principal::default());
         }
+        ctx.access
+            .principal_for_session(account, begun_on.epoch)
+            .await
     }
 
     /// The actor the tool acts as through the authority gate.
@@ -370,9 +378,9 @@ impl SiteFacts {
 /// an import over the same site works. Each deletion is made with the rights the account has at
 /// that moment, and what stays is among the run's messages. It ends early when the account loses
 /// the right or is blocked, and when the credentials of the session that began it are no longer
-/// good: its sessions were ended or its password changed. Signing out in the one browser changes
-/// no credentials, and the work goes on (seventy-sixth review BQ2). What the administration's
-/// page of imports calls: the tool `import.rollback` is on the command line only.
+/// good: its sessions were ended, all or that one, or its password changed. Signing out in the one
+/// browser changes no credentials, and the work goes on (seventy-sixth review BQ2). What the
+/// administration's page of imports calls: the tool `import.rollback` is on the command line only.
 pub async fn roll_back_import(
     ctx: &AppContext,
     principal: &crate::principal::Principal,
@@ -381,7 +389,7 @@ pub async fn roll_back_import(
     let actor = principal.actor();
     crate::governance::require_step_up(&actor)?;
     let invoker = Invoker {
-        session_epoch: Some(principal.credential_epoch().ok_or_else(|| {
+        begun_on: Some(principal.begun_on().ok_or_else(|| {
             Error::access_denied("only a person signed in rolls an import back here")
         })?),
         ..Invoker::made((**principal).clone(), actor, Front::Api)

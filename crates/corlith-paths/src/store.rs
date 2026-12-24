@@ -452,6 +452,28 @@ impl PathStore {
         Ok(found)
     }
 
+    /// How many addresses the items `ids` have, and how many redirects lead to them: what goes when
+    /// they are deleted ([`forget_item`]).
+    pub async fn going_with(&self, ids: &[Uuid]) -> Result<(u64, u64)> {
+        let count = |table: &'static str, chunk: &[Uuid]| {
+            Query::select()
+                .expr(Expr::col("id").count())
+                .from(table)
+                .and_where(Expr::col("entity_id").is_in(chunk.iter().copied()))
+                .to_owned()
+        };
+        let (mut addresses, mut redirects) = (0, 0);
+        for chunk in ids.chunks(500) {
+            let (found,): (i64,) = self.db.fetch_one(&count(ALIASES, chunk)).await?;
+            addresses += u64::try_from(found).unwrap_or_default();
+            let mut leading = count(REDIRECTS, chunk);
+            leading.and_where(Expr::col("target_kind").eq("item"));
+            let (found,): (i64,) = self.db.fetch_one(&leading).await?;
+            redirects += u64::try_from(found).unwrap_or_default();
+        }
+        Ok((addresses, redirects))
+    }
+
     /// The automatic redirects to item `id` of `entity_type` in slot `language` that name other
     /// items' titles (whose [`Redirect::sources`] are not empty).
     pub async fn redirects_with_sources(
@@ -941,6 +963,9 @@ pub struct Claim {
     pub feed: bool,
     pub below: bool,
 }
+
+/// The owner prefix of the languages' claims (`language.<code>`).
+pub const LANGUAGE_CLAIMS: &str = "language.";
 
 /// The last segment of a feed's address.
 pub const FEED_SEGMENT: &str = "feed";
@@ -1739,9 +1764,83 @@ pub struct RedirectWrite {
     pub status: Status,
 }
 
-/// Follow `target` through the stored redirects from a redirect at `source`: a loop back
-/// to `source` (or any cycle) or a chain longer than allowed is refused (errors keyed
-/// `target`).
+/// A redirect by its slot and source.
+type Place = (String, String);
+
+/// Where a visitor sent to a stored target arrives.
+struct Arrival {
+    /// The address as the visitor has it, canonical.
+    shown: String,
+    /// The redirects that may answer there, in the order they are asked.
+    places: Vec<Place>,
+}
+
+/// Every language's URL prefix (`/fr`) and code, as claimed.
+async fn language_prefixes(tx: &mut Tx) -> Result<Vec<(String, String)>> {
+    let rows: Vec<(String, String)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["path", "owner"])
+                .from(CLAIMS)
+                .and_where(Expr::col("below").eq(true))
+                .to_owned(),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(path, owner)| {
+            let code = owner.strip_prefix(LANGUAGE_CLAIMS)?.to_owned();
+            Some((path, code))
+        })
+        .collect())
+}
+
+/// Where the redirect in slot `language` to the path `target` leads, spelled as sources are:
+/// targets are stored encoded (`/caf%C3%A9`), with their query and with a language's prefix;
+/// sources decoded, without a query but the number of an entry of another site, and without a
+/// prefix, since a request for `/fr/x` is one for `/x` in French (tenth review A12,
+/// seventy-eighth review).
+fn arrival(prefixes: &[(String, String)], language: &str, target: &str) -> Arrival {
+    let whole = target.split('#').next().unwrap_or(target);
+    let (path, query) = whole
+        .split_once('?')
+        .map_or((whole, None), |(path, query)| (path, Some(query)));
+    let path = crate::canonical::canonicalise(path).unwrap_or_else(|| path.to_owned());
+    let prefixed = prefixes.iter().find_map(|(prefix, code)| {
+        let rest = path.strip_prefix(prefix.as_str())?;
+        (rest.is_empty() || rest.starts_with('/')).then_some((code.as_str(), rest))
+    });
+    let (slot, inner) = match prefixed {
+        Some((code, "")) => (code, "/"),
+        Some((code, rest)) => (code, rest),
+        // Without a prefix only the language that has none is known to be asked for.
+        None if prefixes.iter().any(|(_, code)| code == language) => (NO_LANGUAGE, path.as_str()),
+        None => (language, path.as_str()),
+    };
+    let number = query.and_then(crate::canonical::number_in);
+    let mut places = Vec::new();
+    for source in number
+        .map(|number| crate::canonical::numbered(inner, number))
+        .into_iter()
+        .chain([inner.to_owned()])
+    {
+        if slot != NO_LANGUAGE {
+            places.push((slot.to_owned(), source.clone()));
+        }
+        places.push((NO_LANGUAGE.to_owned(), source));
+    }
+    Arrival {
+        shown: number.map_or_else(
+            || path.clone(),
+            |number| crate::canonical::numbered(&path, number),
+        ),
+        places,
+    }
+}
+
+/// Follow `target` through the stored redirects from a redirect at `source`, as a visitor
+/// would go: a loop back to `source` (or any cycle) or a chain longer than allowed, counted
+/// with the redirects that already lead to `source`, is refused (errors keyed `target`).
 pub async fn check_chain(
     tx: &mut Tx,
     language: &str,
@@ -1751,29 +1850,91 @@ pub async fn check_chain(
     let StoredTarget::Path { path } = target else {
         return Ok(());
     };
-    // Targets are stored in their encoded spelling (`/caf%C3%A9`), sources canonical and
-    // decoded (`/café`): every hop is looked up, and compared, canonical (tenth review A12),
-    // or a loop through a source with a character that is encoded would go unseen.
-    let hop_path = |target: &str| {
-        let path = target.split(['?', '#']).next().unwrap_or(target);
-        crate::canonical::canonicalise(path).unwrap_or_else(|| path.to_owned())
-    };
+    let refused = |error: ChainError| Error::invalid("target", error.message());
+    let prefixes = language_prefixes(tx).await?;
+    let own: Place = (language.to_owned(), source.to_owned());
     let mut walk = ChainWalk::new(source);
-    let mut next = hop_path(path);
+    let mut next = arrival(&prefixes, language, path);
     loop {
-        walk.step(&next)
-            .map_err(|error: ChainError| Error::invalid("target", error.message()))?;
-        let hop: Option<RedirectRow> = tx
-            .fetch_optional(&redirect_at_query(language, &next))
-            .await?;
-        match hop.map(redirect).transpose()? {
+        let mut hop = None;
+        for place in &next.places {
+            if *place == own {
+                // Two spellings of one address are both named.
+                if next.shown != source {
+                    walk.step(&next.shown).map_err(refused)?;
+                }
+                return walk.step(source).map_err(refused);
+            }
+            let row: Option<RedirectRow> = tx
+                .fetch_optional(&redirect_at_query(&place.0, &place.1))
+                .await?;
+            if let Some(row) = row {
+                hop = Some(redirect(row)?);
+                break;
+            }
+        }
+        walk.step(&next.shown).map_err(refused)?;
+        match hop {
             Some(Redirect {
+                language,
                 target: StoredTarget::Path { path },
                 ..
-            }) => next = hop_path(&path),
-            _ => return Ok(()),
+            }) => next = arrival(&prefixes, &language, &path),
+            _ => break,
         }
     }
+    // The new redirect may also continue a chain: the longest that ends at its source.
+    let rows: Vec<(String, String, String)> = tx
+        .fetch_all(
+            &Query::select()
+                .columns(["language", "source", "target"])
+                .from(REDIRECTS)
+                .and_where(Expr::col("target_kind").eq("path"))
+                .to_owned(),
+        )
+        .await?;
+    let known: HashSet<Place> = rows
+        .iter()
+        .map(|(slot, from, _)| (slot.clone(), from.clone()))
+        .chain([own.clone()])
+        .collect();
+    let mut leading: std::collections::BTreeMap<Place, Vec<Place>> = Default::default();
+    for (slot, from, to) in rows {
+        let answers = arrival(&prefixes, &slot, &to)
+            .places
+            .into_iter()
+            .find(|place| known.contains(place));
+        if let Some(place) = answers {
+            leading.entry(place).or_default().push((slot, from));
+        }
+    }
+    let mut seen = HashSet::from([own.clone()]);
+    let mut longest = vec![own];
+    let mut level = vec![longest.clone()];
+    while !level.is_empty() {
+        let mut further = Vec::new();
+        for chain in &level {
+            for from in chain
+                .first()
+                .and_then(|first| leading.get(first))
+                .into_iter()
+                .flatten()
+            {
+                if seen.insert(from.clone()) {
+                    let mut chain = chain.clone();
+                    chain.insert(0, from.clone());
+                    longest.clone_from(&chain);
+                    further.push(chain);
+                }
+            }
+        }
+        level = further;
+    }
+    let before = longest.into_iter().map(|(_, source)| source).collect();
+    if let Some(trail) = walk.joined(before) {
+        return Err(refused(ChainError::TooLong(trail)));
+    }
+    Ok(())
 }
 
 /// Store a manually managed redirect (created or changed). Refused, keyed `source`: a path

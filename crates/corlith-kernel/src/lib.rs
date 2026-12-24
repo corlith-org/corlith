@@ -116,6 +116,7 @@ pub mod plugin_visitors;
 pub mod plugin_visits;
 pub mod plugins;
 pub mod presented;
+pub mod preview;
 mod principal;
 pub mod revisions;
 pub mod routes;

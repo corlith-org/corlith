@@ -322,6 +322,18 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     ("kernel/backup.rs", "record", Exempt(AUDIT)),
     ("kernel/governance/mod.rs", "record_backup", Exempt(AUDIT)),
+    ("kernel/governance/mod.rs", "forget_site_keys", Held),
+    ("kernel/governance/mod.rs", "adopt_preview", Held),
+    (
+        "kernel/governance/mod.rs",
+        "record_promotion",
+        Exempt(AUDIT),
+    ),
+    ("kernel/preview/mod.rs", "operator_only", Exempt(CHECK)),
+    ("kernel/preview/mod.rs", "compared", Exempt(READ)),
+    ("kernel/preview/mod.rs", "mark", Held),
+    ("kernel/preview/state.rs", "documents", Exempt(READ)),
+    ("kernel/preview/state.rs", "of", Exempt(READ)),
     ("kernel/governance/mod.rs", "create_user", Held),
     (
         "kernel/governance/mod.rs",
@@ -1893,7 +1905,7 @@ fn tool_problems(source: &str) -> Vec<String> {
         let is_tool = implemented
             .trait_
             .as_ref()
-            .and_then(|(_, path, _)| path.segments.last())
+            .and_then(|(path, _)| path.segments.last())
             .is_some_and(|segment| segment.ident == "Tool");
         if !is_tool {
             continue;

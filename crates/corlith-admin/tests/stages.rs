@@ -320,6 +320,25 @@ async fn a_pending_version_is_edited_while_the_published_one_stays_public(db: Db
             .iter()
             .any(|stage| stage["name"] == json!("in_review"))
     );
+    // With a full-text search too: both narrow the list, and both are shown as chosen.
+    corlith_kernel::search::rebuild(ctx, None)
+        .await
+        .expect("indexed");
+    for (stage, found) in [("published", true), ("retired", false)] {
+        let list = page(
+            &mut pete,
+            &format!("/admin/content/content?text=report&stage={stage}"),
+            "Admin/Content/Index",
+        )
+        .await;
+        assert_eq!(list.props["filters"]["stage"], json!(stage));
+        assert_eq!(
+            list.props["items"].to_string().contains("Live report"),
+            found,
+            "{}",
+            list.props["items"]
+        );
+    }
 }
 
 #[corlith_db::test]

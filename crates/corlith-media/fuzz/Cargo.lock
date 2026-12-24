@@ -359,6 +359,7 @@ dependencies = [
  "chrono",
  "corlith-core",
  "corlith-db-macros",
+ "futures",
  "sea-query",
  "sea-query-sqlx",
  "serde_json",
@@ -375,7 +376,7 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -413,6 +414,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unic-langid",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -433,7 +435,8 @@ dependencies = [
  "hmac",
  "image",
  "object_store",
- "quick-xml",
+ "quick-xml 0.42.0",
+ "reqwest",
  "same-file",
  "serde",
  "serde_json",
@@ -452,7 +455,7 @@ version = "0.0.0"
 dependencies = [
  "corlith-media",
  "libfuzzer-sys",
- "quick-xml",
+ "quick-xml 0.42.0",
  "tempfile",
 ]
 
@@ -1564,7 +1567,7 @@ dependencies = [
  "md-5",
  "parking_lot",
  "percent-encoding",
- "quick-xml",
+ "quick-xml 0.41.0",
  "rand",
  "reqwest",
  "rustls-pki-types",
@@ -1728,6 +1731,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1859,6 +1871,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

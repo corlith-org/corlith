@@ -307,6 +307,8 @@
     ],
     "admin-approvals-asked": "Asked",
     "admin-approvals-asker": "Asked by",
+    "admin-approvals-changed-message": "Something changed since whoever asks made this request. You see how it stands now, and that is what you approve.",
+    "admin-approvals-changed-title": "Changed since it was asked",
     "admin-approvals-decide": "Decide",
     "admin-approvals-decided-by": "Decided by",
     "admin-approvals-description": "Agents and other API tokens may not delete or take down anything themselves. Here is what they ask a person to do.",
@@ -5487,6 +5489,13 @@
           "v": "count"
         }
       }
+    ],
+    "admin-shell-preview": [
+      "This is the preview “",
+      {
+        "v": "name"
+      },
+      "”, not the live site. It sends no mail and asks no other server for anything."
     ],
     "admin-shell-second-step-description": "Or one of your recovery codes.",
     "admin-shell-second-step-label": "Code from your authenticator app",

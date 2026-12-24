@@ -1055,3 +1055,58 @@ async fn a_failed_run_records_a_fixed_text_only(db: Db) {
             .contains("embargoed")
     );
 }
+
+/// Twelfth review C12: the soonest rows were read and only then filtered by what the reader
+/// may view, so enough schedules of hidden items emptied their list.
+#[corlith_db::test]
+async fn hidden_schedules_do_not_push_viewable_ones_out_of_the_list(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    stories(ctx).await;
+    let account = writer(ctx, "ada").await;
+    let author = principal(ctx, Some(&account)).await;
+    let shown = story(ctx, &author, "Shown", true).await;
+    let anonymous = principal(ctx, None).await;
+    let insert = async |entity: Uuid, hours: i64| {
+        let at = Timestamp::saturating(chrono::Utc::now() + chrono::TimeDelta::hours(hours));
+        let now = Timestamp::now();
+        ctx.db
+            .execute(
+                &Query::insert()
+                    .into_table(SCHEDULES)
+                    .columns([
+                        "id",
+                        "entity_id",
+                        "entity_type",
+                        "action",
+                        "run_at",
+                        "scheduled_by",
+                        "state",
+                        "created_at",
+                    ])
+                    .values([
+                        Uuid::now_v7().into(),
+                        entity.into(),
+                        "content".into(),
+                        "unpublish".into(),
+                        at.into(),
+                        account.id.into(),
+                        "pending".into(),
+                        now.into(),
+                    ])
+                    .expect("values")
+                    .to_owned(),
+            )
+            .await
+            .expect("inserted");
+    };
+    for _ in 0..corlith_kernel::editorial::schedule::LIST_LIMIT {
+        insert(Uuid::now_v7(), 1).await;
+    }
+    insert(shown.id, 2).await;
+    let list = corlith_kernel::editorial::schedule::pending_list(ctx, &anonymous)
+        .await
+        .expect("listed");
+    let titles: Vec<&str> = list.iter().map(|(_, title)| title.as_str()).collect();
+    assert_eq!(titles, ["Shown"]);
+}

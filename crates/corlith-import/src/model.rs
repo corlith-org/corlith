@@ -97,8 +97,15 @@ impl Term {
     }
 }
 
+/// `set/slug`, which records of earlier imports hold. Where a part has a `/` of its own the two
+/// could be cut elsewhere, so the set's length leads (and the id has more than one `/`, as no
+/// plain one has).
 pub(crate) fn term_id(set: &str, slug: &str) -> String {
-    format!("{set}/{slug}")
+    if set.contains('/') || slug.contains('/') {
+        format!("{}/{set}/{slug}", set.len())
+    } else {
+        format!("{set}/{slug}")
+    }
 }
 
 /// A term as an entry names it.
@@ -237,22 +244,50 @@ fn selects_a_form(c: char) -> bool {
         | '\u{E0100}'..='\u{E01EF}')
 }
 
+/// U+200C and U+200D, the joiners: unseen themselves, but Persian and Indic words and joined
+/// emoji are spelled with them.
+fn joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+/// Whether a text (a body) leaves `c` out: what cannot be seen, but for the joiners.
+pub(crate) fn left_out_of_text(c: char) -> bool {
+    unseen(c) && !joiner(c)
+}
+
 /// `text` as one line fit for a title or a message: whitespace made single spaces, characters
-/// that cannot be seen or reorder text left out, at most `max` characters.
+/// that cannot be seen or reorder text left out, at most `max` characters. A joiner is kept
+/// only between two characters outside ASCII, where a script may need it: in `ad\u{200D}min`
+/// it would only hide a difference.
 pub fn plain_line(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut count = 0;
     let mut space = false;
+    let mut join = None;
     for c in text.chars() {
         if c.is_whitespace() {
             space = count > 0;
+            join = None;
+            continue;
+        }
+        if joiner(c) {
+            join = out
+                .chars()
+                .last()
+                .filter(|last| !space && !last.is_ascii())
+                .and(Some(c));
             continue;
         }
         if unseen(c) || selects_a_form(c) {
             continue;
         }
-        if count + usize::from(space) >= max {
+        let join = join.take().filter(|_| !c.is_ascii());
+        if count + usize::from(space) + usize::from(join.is_some()) >= max {
             break;
+        }
+        if let Some(join) = join {
+            out.push(join);
+            count += 1;
         }
         if std::mem::take(&mut space) {
             out.push(' ');
@@ -284,6 +319,30 @@ mod tests {
             "ab"
         );
         assert_eq!(plain_line("ab cd", 3), "ab");
+    }
+
+    #[test]
+    fn a_line_keeps_the_joiners_a_script_is_spelled_with() {
+        let persian = "\u{645}\u{6CC}\u{200C}\u{631}\u{648}\u{645}";
+        assert_eq!(plain_line(persian, 100), persian);
+        let family = "\u{1F468}\u{200D}\u{1F469}";
+        assert_eq!(plain_line(family, 100), family);
+        // Where no script needs one, it is left out: in a Latin name, at either end.
+        assert_eq!(plain_line("ad\u{200D}mi\u{200C}n", 100), "admin");
+        assert_eq!(
+            plain_line("\u{200D}\u{645}\u{200C} \u{200C}\u{645}\u{200D}", 100),
+            "\u{645} \u{645}"
+        );
+        // A line cut at its length ends on no joiner.
+        assert_eq!(plain_line(family, 2), "\u{1F468}");
+    }
+
+    #[test]
+    fn two_terms_never_share_an_id() {
+        assert_eq!(term_id("tags", "news"), "tags/news");
+        assert_ne!(term_id("a/b", "c"), term_id("a", "b/c"));
+        assert_ne!(term_id("a/b", "c"), term_id("3", "a/b/c"));
+        assert_ne!(term_id("1", "a/b"), term_id("1/a", "b"));
     }
 
     #[test]

@@ -494,25 +494,51 @@ pub async fn pending_for(ctx: &AppContext, id: Uuid) -> Result<Vec<Scheduled>> {
     Ok(rows.into_iter().filter_map(from_row).collect())
 }
 
-/// The pending schedules of the items `principal` may view (the soonest [`LIST_LIMIT`]),
-/// with each item's title.
+/// Most pending schedules [`pending_list`] looks at, the viewable ones and the others.
+const LIST_SCANNED: u64 = 10 * LIST_LIMIT;
+
+/// The pending schedules of the items `principal` may view (the soonest [`LIST_LIMIT`] of
+/// them, among the soonest [`LIST_SCANNED`] of all), with each item's title.
 pub async fn pending_list(
     ctx: &AppContext,
     principal: &Principal,
 ) -> Result<Vec<(Scheduled, String)>> {
-    let rows: Vec<Row> = ctx
-        .db
-        .fetch_all(
-            &Query::select()
-                .columns(COLUMNS)
-                .from(SCHEDULES)
-                .and_where(Expr::col("state").eq("pending"))
-                .order_by("run_at", Order::Asc)
-                .order_by("id", Order::Asc)
-                .limit(LIST_LIMIT)
-                .to_owned(),
-        )
-        .await?;
+    let mut list = Vec::new();
+    let mut offset = 0;
+    // A page at a time: schedules of items the principal may not view must not push the
+    // ones they may out of the list.
+    while offset < LIST_SCANNED {
+        let rows: Vec<Row> = ctx
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(COLUMNS)
+                    .from(SCHEDULES)
+                    .and_where(Expr::col("state").eq("pending"))
+                    .order_by("run_at", Order::Asc)
+                    .order_by("id", Order::Asc)
+                    .limit(LIST_LIMIT)
+                    .offset(offset)
+                    .to_owned(),
+            )
+            .await?;
+        let read = rows.len() as u64;
+        list.extend(viewable(ctx, principal, rows).await?);
+        offset += LIST_LIMIT;
+        if read < LIST_LIMIT || list.len() as u64 >= LIST_LIMIT {
+            break;
+        }
+    }
+    list.truncate(usize::try_from(LIST_LIMIT).unwrap_or(usize::MAX));
+    Ok(list)
+}
+
+/// Those of `rows` whose item `principal` may view, with its title, in order.
+async fn viewable(
+    ctx: &AppContext,
+    principal: &Principal,
+    rows: Vec<Row>,
+) -> Result<Vec<(Scheduled, String)>> {
     let schedules: Vec<Scheduled> = rows.into_iter().filter_map(from_row).collect();
     let mut wanted: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
     for schedule in &schedules {

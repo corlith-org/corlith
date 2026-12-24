@@ -148,6 +148,10 @@ impl<'a> Xml<'a> {
                         ReadError::Io(io::Error::new(error.kind(), error.to_string()))
                     });
                 }
+                // The reader checks that each piece it gives is UTF-8.
+                Err(quick_xml::Error::Encoding(_)) => {
+                    return Err(self.malformed("it is not written in UTF-8"));
+                }
                 Err(quick_xml::Error::IllFormed(_)) => {
                     return Err(self.malformed("a tag is not closed, or not opened"));
                 }
@@ -167,10 +171,10 @@ impl<'a> Xml<'a> {
                     self.depth = self.depth.saturating_sub(1);
                     return Ok(Piece::End);
                 }
-                Event::Text(text) => self.utf8(&text)?,
-                Event::CData(text) => self.utf8(&text)?,
+                Event::Text(text) => cleaned(&text),
+                Event::CData(text) => cleaned(&text),
                 Event::GeneralRef(reference) => {
-                    let name = self.utf8(&reference)?;
+                    let name = cleaned(&reference);
                     resolved(&name).unwrap_or_else(|| format!("&{name};"))
                 }
                 Event::DocType(_) => {
@@ -180,7 +184,7 @@ impl<'a> Xml<'a> {
                     if let Some(encoding) = declaration.encoding() {
                         let encoding =
                             encoding.map_err(|_| self.malformed("its first line is not XML"))?;
-                        if !encoding.eq_ignore_ascii_case(b"utf-8") {
+                        if !encoding.eq_ignore_ascii_case("utf-8") {
                             return Err(self.malformed("it is not written in UTF-8"));
                         }
                     }
@@ -207,19 +211,13 @@ impl<'a> Xml<'a> {
         }
     }
 
-    fn utf8(&self, bytes: &[u8]) -> Result<String, ReadError> {
-        std::str::from_utf8(bytes)
-            .map(cleaned)
-            .map_err(|_| self.malformed("it is not written in UTF-8"))
-    }
-
     fn start(&self, start: &quick_xml::events::BytesStart<'_>) -> Result<Piece, ReadError> {
-        let name = self.utf8(start.name().as_ref())?;
+        let name = cleaned(start.name().as_ref());
         let mut attributes = Vec::new();
         for attribute in start.attributes().with_checks(false).take(MAX_ATTRIBUTES) {
             let attribute =
                 attribute.map_err(|_| self.malformed("an attribute is not written as XML"))?;
-            let key = self.utf8(attribute.key.as_ref())?;
+            let key = cleaned(attribute.key.as_ref());
             let value = attribute
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|_| self.malformed("an attribute is not written as XML"))?;
@@ -354,5 +352,31 @@ mod tests {
         let mut xml = Xml::new(&mut latin, &Limits::DEFAULT);
         assert!(xml.next().is_ok());
         assert!(xml.next().is_err());
+    }
+
+    /// Wherever a byte that is not UTF-8 stands, the file is refused and said to be so.
+    #[test]
+    fn a_byte_that_is_not_utf8_is_refused_wherever_it_stands() {
+        let broken: [&[u8]; 7] = [
+            b"<a>\xe9</a>",
+            b"<\xe9/>",
+            b"<a \xe9=\"x\"/>",
+            b"<a b=\"\xe9\"/>",
+            b"<a><![CDATA[\xe9]]></a>",
+            b"<a>&\xe9;</a>",
+            b"<a><!--\xe9--></a>",
+        ];
+        for mut input in broken {
+            let shown = String::from_utf8_lossy(input).into_owned();
+            let mut xml = Xml::new(&mut input, &Limits::DEFAULT);
+            let error = loop {
+                match xml.next() {
+                    Ok(Piece::Done) => panic!("{shown} was read"),
+                    Ok(_) => {}
+                    Err(error) => break error,
+                }
+            };
+            assert!(error.to_string().contains("UTF-8"), "{shown}: {error}");
+        }
     }
 }

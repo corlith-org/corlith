@@ -11,7 +11,6 @@ edition = "2024"
 # `cargo metadata` when updating them.
 rust-version = "1.97"
 license = "Apache-2.0"
-repository = "https://corlith.org"
 publish = false
 
 [workspace.lints.rust]
@@ -73,6 +72,7 @@ libc = "0.2"
 http-body = "1"
 http-body-util = "0.1"
 # The route matcher axum uses; the kernel checks module routes with it before assembly.
+# It moves with axum (which requires =0.8.4), never by itself.
 matchit = "0.8.4"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
@@ -109,7 +109,7 @@ sea-query = { version = "1.0.2", default-features = false, features = ["backend-
 sea-query-sqlx = { version = "0.9.1", default-features = false, features = ["sqlx-postgres", "sqlx-mysql", "sqlx-sqlite", "with-json", "with-uuid", "with-chrono"] }
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 proptest = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
@@ -124,10 +124,10 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 # Whether an opened file is the one at a path, on every platform (corlith-media's local store).
 same-file = "1.0.6"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
-quick-xml = "0.41"
+quick-xml = "0.42"
 cap = { version = "0.1.2", features = ["stats"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
-croner = "5.0.2"
+croner = "5.1.0"
 # Empty components of each plugin interface version, for corlith-plugin's tests.
 wit-component = { version = "0.263", features = ["dummy-module"] }
 wit-parser = "0.263"

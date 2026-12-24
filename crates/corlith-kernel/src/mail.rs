@@ -148,7 +148,9 @@ pub fn check(settings: &Settings) -> Result<()> {
 
 pub(crate) fn plan(settings: &Settings, has_transport: bool) -> Result<(MailSettings, bool)> {
     let mail = mail_settings(settings)?;
-    let configured = has_transport || mail.transport == TransportKind::Smtp;
+    // A preview sends none, whatever there is to send it with ([`crate::preview`]).
+    let configured =
+        !settings.preview.is_on() && (has_transport || mail.transport == TransportKind::Smtp);
     if settings.accounts.registration == Registration::Open && !configured {
         return Err(Error::config(
             "accounts.registration = \"open\" needs a mail transport to send the verification \
@@ -305,8 +307,10 @@ impl MailService {
     pub(crate) fn build(settings: &Settings, wiring: MailWiring) -> Result<Self> {
         let (mail, configured) = plan(settings, wiring.transport.is_some())?;
         let registration = settings.accounts.registration == Registration::Open;
-        let custom_transport = wiring.transport.is_some();
+        let preview = settings.preview.is_on();
+        let custom_transport = wiring.transport.is_some() && !preview;
         let transport = match wiring.transport {
+            _ if preview => Arc::new(corlith_mail::LogTransport),
             Some(transport) => transport,
             None => mail.transport()?,
         };

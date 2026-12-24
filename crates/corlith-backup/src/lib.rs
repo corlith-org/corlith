@@ -101,6 +101,35 @@ pub async fn in_use(db: &Db) -> Result<bool> {
     Ok(false)
 }
 
+/// Whether the database of `db` holds nothing: no table, or only ones Corlith has beside those of a
+/// site, without a row. Nothing else is taken for a preview.
+pub async fn holds_nothing(db: &Db) -> Result<bool> {
+    use corlith_db::sea_query::{Expr, Query};
+    for table in db.table_names().await? {
+        if !tables::is_beside_the_tables(&table) {
+            return Ok(false);
+        }
+        let mut one = Query::select();
+        one.expr(Expr::val(1_i32)).from(table).limit(1);
+        let row: Option<(i32,)> = db.fetch_optional(&one).await?;
+        if row.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Take the whole site out of its database: every table of Corlith, and who is signed in. Tables
+/// that are not Corlith's stay. The caller has made sure whose site it is.
+pub async fn clear(site: &Site<'_>) -> Result<()> {
+    let gone = site
+        .db
+        .begin_replacement(site.migrations, tables::UNDO, &[], &[])
+        .await?;
+    gone.commit().await?;
+    corlith_http::session::end_all(site.db).await
+}
+
 /// Whether anybody has an account on the site in the database of `db`.
 pub async fn has_account(db: &Db) -> Result<bool> {
     Ok(db.table_exists("users").await? && tables::has_rows(db, "users").await?)

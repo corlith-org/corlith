@@ -364,6 +364,42 @@ fn autocomplete_offer(create_new: bool) -> FormOffer {
     }])
 }
 
+/// A typed name finds the term of that name even when more terms than one page of a query
+/// holds contain its words, so no second term of the name is made.
+#[corlith_db::test]
+async fn a_typed_name_finds_its_term_among_many_that_contain_it(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    topics(ctx).await;
+    let existing = term(ctx, "Rust", None).await;
+    for n in 0..=corlith_entity::MAX_LIMIT {
+        term(ctx, &format!("Rust {n}"), None).await;
+    }
+    let stories = Subtype::new(name("content"), name("story"), "Story").with_field(
+        FieldDefinition::new(name("topic"), "Topic", name("entity_reference"))
+            .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
+    );
+    let stories = ctx
+        .entity_access
+        .create_subtype(&Actor::testing_operator(), stories)
+        .await
+        .expect("subtype");
+    role(
+        ctx,
+        "curator",
+        &["term.view_published", "term.topics.create"],
+    )
+    .await;
+    let curator = principal(ctx, Some(&user(ctx, "cat", &["curator"]).await)).await;
+    let Value::Object(fields) = json!({ "topic": { "new": "rust" } }) else {
+        panic!("object")
+    };
+    let saved = create_typed_terms(ctx, &curator, &stories, &autocomplete_offer(true), fields)
+        .await
+        .expect("found");
+    assert_eq!(saved["topic"], json!(existing.id.to_string()));
+}
+
 #[corlith_db::test]
 async fn typed_new_terms_need_the_sets_create_permission(db: Db) {
     let app = app(db).await;

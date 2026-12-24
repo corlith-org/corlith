@@ -91,7 +91,8 @@ pub async fn show(
                 .value("reason", &request.reason)
                 .value("about", &shown.site)
                 .value("refused_now", &shown.site_refuses)
-                .value("plan", shown.readable.then_some(&request.plan_digest))
+                .value("changed", shown.changed)
+                .value("plan", shown.plan())
                 .value("note", &request.note),
         )
         .await

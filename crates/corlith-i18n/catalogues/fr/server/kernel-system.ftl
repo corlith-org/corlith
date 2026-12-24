@@ -343,19 +343,19 @@ kernel-told-key-none = aucune pour l’instant
 kernel-told-key-retired = { $key }, retirée pour toujours : aucun autre élément ne pourra la prendre
 kernel-told-key-new = Nouvelle clé
 kernel-told-not-all = Cela supprime plus que l’élément lui-même, et vous n’avez pas le droit de tout supprimer.
-kernel-told-removes = Supprimé avec lui : « { $title } » ({ $kind }, { $language }, { $published ->
+kernel-told-removes = Supprimé avec lui : { $title } ({ $kind }, { $language }, { $published ->
     [yes] publié
    *[no] non publié
 })
-kernel-told-changes = Modifié : « { $title } » ({ $kind }) perd sa référence à ce qui est supprimé
-kernel-told-moves-up = Modifié : « { $title } » ({ $kind }) passe au premier niveau de son ensemble
+kernel-told-changes = Modifié : { $title } ({ $kind }) perd sa référence à ce qui est supprimé
+kernel-told-moves-up = Modifié : { $title } ({ $kind }) passe au premier niveau de son ensemble
 kernel-told-unseen-removes = Supprimé avec lui, sans que vous puissiez le voir : { $count } ({ $kind })
 kernel-told-unseen-changes = Modifié, sans que vous puissiez le voir : { $count } ({ $kind })
 kernel-told-menu = Menu
 kernel-told-link-title = Lien
 kernel-told-link-untitled = sans titre propre
 kernel-told-link-target = Mène à
-kernel-told-link-item = « { $title } » ({ $kind })
+kernel-told-link-item = { $title } ({ $kind })
 kernel-told-link-unseen = un élément que vous ne pouvez pas voir
 kernel-told-link-gone = un élément qui n’existe plus
 kernel-told-link-shown = Affiché
@@ -367,6 +367,19 @@ kernel-told-link-above = Sous
 kernel-told-link-top = rien : il est au premier niveau du menu
 kernel-told-link-below = Liens en dessous
 kernel-told-link-nothing-below = aucun
+kernel-told-quoted = « { $text } »
+kernel-told-another-type = un autre type
+kernel-told-unseen-hides = Retiré avec lui, sans que vous puissiez le voir : { $count } de ses traductions
+kernel-told-addresses = Adresses
+kernel-told-addresses-value = { $count } abandonnées définitivement
+kernel-told-redirects = Redirections
+kernel-told-redirects-value = { $count } qui mènent à ce qui est supprimé, retirées définitivement
+kernel-told-keys = Clés
+kernel-told-keys-value = { $count } de ce qui est supprimé avec lui, retirées pour toujours
+kernel-told-files = Fichiers
+kernel-told-files-value = { $count } que rien d’autre n’utilise, supprimés définitivement après un certain temps
+kernel-told-embeds = Affiché dans
+kernel-told-embeds-value = { $count } des éléments qui restent : ils n’affichent plus rien à sa place
 kernel-approvals-too-much = Cela supprimerait ou modifierait plus de { $max } éléments à la fois : on ne peut pas le demander.
 kernel-approvals-unseen = Cela supprime ou modifie aussi ce que vous ne pouvez pas voir. Quelqu’un qui peut tout voir doit décider.
 

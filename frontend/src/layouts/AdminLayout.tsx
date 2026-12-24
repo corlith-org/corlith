@@ -166,6 +166,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
           <MenuList items={menu} active={activeHref(menu, url)} />
         </nav>
         <main id="main" className="admin__main" tabIndex={-1}>
+          {site.preview !== undefined && <p className="notice notice--warning">{t("admin-shell-preview", { name: site.preview })}</p>}
           <FlashMessages />
           <StepUpDialog />
           <PageBoundary>{children}</PageBoundary>

@@ -173,7 +173,7 @@ fn offences(source: &str) -> Vec<(String, String, usize)> {
         /// generic argument of the trait is its declaration, not a use; everything else in it
         /// is scanned.
         fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-            if let Some((_, path, _)) = &item.trait_ {
+            if let Some((path, _)) = &item.trait_ {
                 for segment in &path.segments {
                     self.check(&segment.ident);
                     if let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments {
@@ -690,6 +690,10 @@ const READS: &[(&str, &str)] = &[
     (
         "configuration_document",
         "the configuration store and the invoker's authority now",
+    ),
+    (
+        "preview_changes",
+        "the file beside a preview that says what it was made from, the configuration store with the invoker's authority now, and the stored items through entity access and field access",
     ),
     ("last_deploy", "one stored key/value entry"),
     (

@@ -1599,6 +1599,23 @@ Change one link of a menu: its title, where it points, its position, whether it 
 | `--title` | The text shown (an item's or a term's title when empty). |
 | `--url` | Point at this URL of another site (`https:`, `mailto:`, `tel:`). |
 
+## `corlith preview changes`
+
+What was changed in this preview since it was made: which items the caller may view, which of their fields it may see, and which configuration it administers. Names only, no values. At a site that is no preview `preview` is null and nothing is named. An item deleted in the preview is not named here.
+
+| | |
+|---|---|
+| Tool | `preview.changes` |
+| Needs | `content.view_published` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
 ## `corlith role create`
 
 Create a role (not an administrator role) with the given permissions.

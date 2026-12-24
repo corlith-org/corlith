@@ -471,7 +471,7 @@ struct Inner {
     subtypes: SubtypeStore,
     permissions: Arc<PermissionRegistry>,
     /// The stored documents, cached until an authority change (every format change is one).
-    documents: CacheBin,
+    document_cache: CacheBin,
     /// Rendered output.
     rendered: CacheBin,
     /// The compiled formats (shared with [`FormatsNow`] handles).
@@ -479,6 +479,7 @@ struct Inner {
     previews: PreviewLimiter,
     /// The kernel's clock, which times the previews' budget.
     clock: Arc<dyn corlith_cache::Clock>,
+    translations: crate::language::configuration::ConfigTranslations,
     /// Digest of the documents the format permissions were last declared from.
     declared: Mutex<String>,
     memory: Mutex<Memory>,
@@ -493,9 +494,11 @@ pub(crate) struct TextWiring {
     pub config: ConfigStore,
     pub subtypes: SubtypeStore,
     pub permissions: Arc<PermissionRegistry>,
-    pub documents: CacheBin,
+    pub document_cache: CacheBin,
     pub cache: corlith_cache::Cache,
     pub clock: Arc<dyn corlith_cache::Clock>,
+    /// The labels formats are offered by, in the request's language.
+    pub translations: crate::language::configuration::ConfigTranslations,
 }
 
 impl TextService {
@@ -507,11 +510,12 @@ impl TextService {
                 config: wiring.config,
                 subtypes: wiring.subtypes,
                 permissions: wiring.permissions,
-                documents: wiring.documents,
+                document_cache: wiring.document_cache,
                 rendered: wiring.cache.bin(Identifier::new(RENDER_BIN)?),
                 table: Arc::default(),
                 previews: PreviewLimiter::default(),
                 clock: wiring.clock,
+                translations: wiring.translations,
                 declared: Mutex::new(String::new()),
                 memory: Mutex::new(Memory::default()),
                 permits: Arc::new(tokio::sync::Semaphore::new(RENDER_PERMITS)),
@@ -593,7 +597,7 @@ impl TextService {
         };
         let cached = self
             .inner
-            .documents
+            .document_cache
             .get_or_compute_json(FORMATS_KEY, || async {
                 Ok(Computed::value(
                     self.inner.config.list(FORMAT_PREFIX).await?,
@@ -715,18 +719,28 @@ impl TextService {
     }
 
     /// The formats offered to `principal` in a form: every format, marked with whether the
-    /// principal may write in it.
+    /// principal may write in it. No two are offered by one label: those that would be bear
+    /// the label they were given, with their own name in brackets (seventy-eighth review BS13).
     pub async fn choices(&self, principal: &Principal) -> Result<Vec<FormatChoice>> {
-        Ok(self
-            .formats()
-            .await?
-            .iter()
-            .map(|format| FormatChoice {
+        let mut choices = Vec::new();
+        let mut plain = Vec::new();
+        for format in self.formats().await?.iter() {
+            // Its label in the request's language (configuration translation).
+            let document = format!("{FORMAT_PREFIX}{}", format.format().name);
+            let shown = self
+                .inner
+                .translations
+                .shown(&document, format.format().clone())
+                .await;
+            choices.push(FormatChoice {
                 name: format.format().name.to_string(),
-                label: format.format().label.clone(),
+                label: shown.label,
                 permitted: principal.can(&format.permission_name()),
-            })
-            .collect())
+            });
+            plain.push(format.format().label.clone());
+        }
+        tell_apart(&mut choices, &plain);
+        Ok(choices)
     }
 
     // -- rendering -------------------------------------------------------------------
@@ -1159,6 +1173,84 @@ fn text_error(field: &str, error: &TextError) -> Error {
     }
 }
 
+/// A label as an eye reads it: without the spaces around it, any others as one, in one letter case.
+fn read_label(label: &str) -> String {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    words.join(" ").to_lowercase()
+}
+
+/// Give those of `choices` that share a label their `original` one with their name in brackets;
+/// should one of those be another's label in turn, all of them. Names are unique, so labels that
+/// end in them are.
+fn tell_apart(choices: &mut [FormatChoice], originals: &[String]) {
+    fn shared(choices: &[FormatChoice]) -> Vec<bool> {
+        let read: Vec<String> = choices.iter().map(|c| read_label(&c.label)).collect();
+        read.iter()
+            .map(|label| read.iter().filter(|other| *other == label).count() > 1)
+            .collect()
+    }
+    let named = |choice: &mut FormatChoice, original: &String| {
+        choice.label = format!("{original} ({})", choice.name);
+    };
+    let alike = shared(choices);
+    for ((choice, original), alike) in choices.iter_mut().zip(originals).zip(alike) {
+        if alike {
+            named(choice, original);
+        }
+    }
+    if shared(choices).contains(&true) {
+        for (choice, original) in choices.iter_mut().zip(originals) {
+            named(choice, original);
+        }
+    }
+}
+
+/// Why `overlay`, a translation of `document` into `code`, may not be stored, if `document` is a
+/// text format: its label would read like another format's, in the site language or in `code`
+/// (forms show the label alone, and formats differ in what they keep; seventy-eighth review
+/// BS13). `config`: as it stands under the caller's lock.
+pub(crate) async fn label_problem(
+    config: &ConfigStore,
+    code: &str,
+    document: &str,
+    overlay: &corlith_entity::config_translation::Overlay,
+) -> Result<Option<Text>> {
+    if !document.starts_with(FORMAT_PREFIX) {
+        return Ok(None);
+    }
+    let Some(label) = overlay.texts.get("label").map(|label| read_label(label)) else {
+        return Ok(None);
+    };
+    for (name, mut data) in config.list(FORMAT_PREFIX).await? {
+        if name == document {
+            continue;
+        }
+        let reads_so = |data: &Value| {
+            data.get("label")
+                .and_then(Value::as_str)
+                .is_some_and(|other| read_label(other) == label)
+        };
+        let mut taken = reads_so(&data);
+        if let Some(other) = config
+            .get_as(&corlith_entity::overlay_document(code, &name))
+            .await?
+        {
+            config.localize(&name, &mut data, &other);
+            taken |= reads_so(&data);
+        }
+        if taken {
+            return Ok(Some(
+                msg!(
+                    "kernel-text-label-taken",
+                    format = name.trim_start_matches(FORMAT_PREFIX)
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
 fn digest_documents(documents: &BTreeMap<String, Value>) -> Result<String> {
     let bytes = serde_json::to_vec(documents).map_err(Error::internal)?;
     Ok(hex::encode(Sha256::digest(bytes)))
@@ -1207,9 +1299,15 @@ impl ConfigSchema for FormatSchema {
         None
     }
 
-    /// A format's label is not translated yet (docs/ROADMAP.md, open items).
-    fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
-        Vec::new()
+    fn translatable(&self, _name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
+        let mut members = corlith_entity::Members::new(data);
+        members.line(
+            "label",
+            corlith_entity::config_translation::pointer(&["label"]),
+            // The longest a format's own label may be.
+            128,
+        );
+        members.finish()
     }
 
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {

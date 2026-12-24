@@ -259,32 +259,34 @@ pub async fn index(
         }
     }
     let stage = text(&params, "stage");
+    let mut staged = None;
     if stage_filters
         .iter()
         .any(|known| known["name"] == json!(stage))
     {
         let current = Restriction::Stages(vec![stage.clone()]);
         let unpublished = corlith_kernel::access::view_permission(entity_type.as_str(), false);
-        query = query.restrict(if principal.can(&unpublished) {
+        let restriction = if principal.can(&unpublished) {
             Restriction::AnyOf(vec![
                 current,
                 Restriction::PendingStages(vec![stage.clone()]),
             ])
         } else {
             current
-        });
+        };
+        query = query.restrict(restriction.clone());
+        staged = Some(restriction);
         filters["stage"] = json!(stage);
     }
     // Full-text search: the items whose text the principal may see holds every word, most
     // relevant first (every result through the item's own view decision, as on the search
-    // page); every language, each item once as its original. The index holds current versions
-    // only, so the stage filter (which may match a pending version's stage) is not combined
-    // with it: a text search lists every stage, and says so by clearing the filter.
+    // page); every language, each item once as its original. The stage filter restricts the
+    // rows searched; the words are matched in the current version, which is what the index
+    // holds, also where it is the pending version that has the stage.
     let words = text(&params, "text");
     if !words.is_empty() && corlith_search::settings::SEARCHED_TYPES.contains(&entity_type.as_str())
     {
         filters["text"] = json!(words);
-        filters["stage"] = json!("");
         let parts = inertia.parts();
         let client =
             corlith_kernel::client::request_client_ip(&ctx, &parts.extensions, &parts.headers);
@@ -309,6 +311,7 @@ pub async fn index(
                 entity_type: Some(entity_type.as_str()),
                 subtype: filters["subtype"].as_str().filter(|b| !b.is_empty()),
                 status: published,
+                restriction: staged.as_ref(),
             },
         )
         .await?;

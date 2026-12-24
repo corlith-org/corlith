@@ -91,6 +91,7 @@ pub async fn page(
                         entity_type: None,
                         subtype: None,
                         status: None,
+                        restriction: None,
                     },
                 )
                 .await?;

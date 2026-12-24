@@ -72,7 +72,7 @@ services:
   # API the tests read messages back through. Recipients outside example.com/example.test are
   # refused with a permanent (5xx) error. Messages live in memory.
   mail:
-    image: axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     environment:
       MP_SMTP_TLS_CERT: /tls/server.pem
       MP_SMTP_TLS_KEY: /tls/server.key
@@ -112,7 +112,7 @@ services:
   # localhost, and it refuses recipients outside example.com and example.test.
   devmail:
     profiles: ["app"]
-    image: axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     ports:
       - "127.0.0.1:18260:8025"
     healthcheck:

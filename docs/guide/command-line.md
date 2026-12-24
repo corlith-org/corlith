@@ -409,6 +409,23 @@ corlith sync @production @local
 corlith sync @production @staging --yes --while-running
 ```
 
+### `corlith preview`
+
+A copy of this site to try changes on: what differs, and chosen changes brought over
+([Previews](previews.md)).
+
+| Command | What it does |
+|---|---|
+| `corlith preview create NAME` | Copy this site, without personal data unless `--whole` is given. `--port`, `--bind`, `--address`, `--database-url-env VARIABLE` (an empty database), `--web-api`, `--keep-days`. At a production target `--whole` asks for its name. |
+| `corlith preview list` | The previews of this site. `--json`. |
+| `corlith preview serve NAME` | Run its web server until Ctrl-C, or until the preview is over. |
+| `corlith preview run NAME COMMAND…` | Run a command there, such as `corlith preview run spring status`. |
+| `corlith preview diff NAME` | What changed there, here, or on both since it was made: names, never values. `--json`. |
+| `corlith preview promote NAME` | Show what would be brought here, ask, back this site up and bring it. `--only`, `--delete`, `--dry-run`, `--expect DIGEST`, `--json`. |
+| `corlith preview delete NAME` | Delete it, or with `--expired` every one that is over. `--leave-database` leaves a database you named as it is. |
+| `corlith preview adopt` | Make a preview's database, which `database.url` was pointed at, this site's own: it is no longer emptied with the preview. Asks, or `--yes`. |
+| `corlith preview changes` | Run at a preview (`corlith preview run NAME preview changes`): what was changed there. A tool. |
+
 ### `corlith api token`
 
 Tokens of the [web API](web-api.md). Each acts as its account, narrowed to its scope, until it

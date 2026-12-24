@@ -82,6 +82,17 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
     ("transfer about", WHOLE_SITE),
     ("transfer send", WHOLE_SITE),
     ("transfer receive", WHOLE_SITE),
+    ("preview create", WHOLE_SITE),
+    ("preview list", PREVIEW_PLACE),
+    (
+        "preview serve",
+        "runs a preview's server; not an operation on the site",
+    ),
+    ("preview run", PREVIEW_PLACE),
+    ("preview diff", TWO_SITES),
+    ("preview promote", TWO_SITES),
+    ("preview delete", PREVIEW_PLACE),
+    ("preview adopt", PREVIEW_PLACE),
     ("targets", "reads a file of this machine; no site"),
     ("scaffold theme", SCAFFOLD),
     ("scaffold content-type", SCAFFOLD),
@@ -220,6 +231,10 @@ const SCAFFOLD: &str = "writes files on this machine; no site";
 const WHOLE_SITE: &str = "carries everything in the site, password hashes and private files among \
                           it, past every permission; only who runs the server may, with files on \
                           the server's own disk";
+const PREVIEW_PLACE: &str =
+    "works on the copies beside the site, in the server's own directory; no operation on this site";
+const TWO_SITES: &str = "reads the whole of two sites past every view check and brings one into the \
+                         other: a person's, as the operator; an agent reads `preview.changes`";
 const ARCHIVE_FILE: &str =
     "reads a file on the operator's own disk with the operator's key; no site";
 const PACKAGE_PARTS: &str = "a package's part of the administration, asked by the page of the person who looks at it: \
@@ -1095,7 +1110,8 @@ fn refusal(result: &Value) -> Value {
 }
 
 /// Every tool whose input is empty and that changes nothing.
-const READS: [&str; 18] = [
+const READS: [&str; 19] = [
+    "preview.changes",
     "agent.list",
     "agent.policy",
     "approval.tools",
@@ -1183,6 +1199,7 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         ("site.status", json!({})),
         ("routes.list", json!({})),
         ("content.types", json!({})),
+        ("preview.changes", json!({})),
         ("content.list", json!({ "type": "article" })),
         (
             "content.show",
@@ -1838,6 +1855,7 @@ async fn a_principal_without_the_permission_is_refused_identically_everywhere(db
             "content.update",
             "log.list",
             "log.show",
+            "preview.changes",
             "term.create",
             "term.delete",
             "term.list",

@@ -1430,6 +1430,29 @@ pub struct Settings {
     pub api: ApiSettings,
     /// Backups made with `corlith backup`.
     pub backup: BackupSettings,
+    /// Whether this site is a preview of another one (`corlith preview`).
+    pub preview: PreviewSettings,
+}
+
+/// What makes a site a preview (`[preview]`): with a name it sends no mail, asks no other server
+/// for anything, runs no schedule that acts on content or on the world, and is not indexed by
+/// search engines (`corlith_kernel::preview`). `corlith preview` sets it; a copy made by hand may
+/// have it too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PreviewSettings {
+    /// What the preview is called: the administration shows it on every page. Unset: this site is
+    /// no preview.
+    pub name: Option<String>,
+    /// The file that says what the preview held when it was made. `corlith preview` writes it.
+    pub made_from: Option<PathBuf>,
+}
+
+impl PreviewSettings {
+    /// Whether the site is a preview.
+    pub fn is_on(&self) -> bool {
+        self.name.is_some()
+    }
 }
 
 /// Backups (`[backup]`; see `docs/guide/self-hosting.md`).

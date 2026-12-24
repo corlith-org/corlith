@@ -16,7 +16,7 @@ members = ["."]
 [dependencies]
 corlith-media = { path = ".." }
 libfuzzer-sys = "0.4"
-quick-xml = "0.41"
+quick-xml = "0.42"
 tempfile = "3"
 
 [[bin]]

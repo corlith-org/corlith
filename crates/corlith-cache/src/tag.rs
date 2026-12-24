@@ -86,10 +86,10 @@ impl TryFrom<String> for Tag {
     }
 }
 
-impl TryFrom<&str> for Tag {
-    type Error = Error;
+impl std::str::FromStr for Tag {
+    type Err = Error;
 
-    fn try_from(value: &str) -> Result<Self> {
+    fn from_str(value: &str) -> Result<Self> {
         Self::new(value)
     }
 }
@@ -123,7 +123,7 @@ mod tests {
         ] {
             assert!(Tag::new(bad).is_err(), "{bad}");
         }
-        let tag = Tag::try_from("a:b").expect("valid");
+        let tag = "a:b".parse::<Tag>().expect("valid");
         assert_eq!(tag.to_string(), "a:b");
         assert_eq!(tag.as_ref(), "a:b");
         assert_eq!(String::from(tag.clone()), "a:b");

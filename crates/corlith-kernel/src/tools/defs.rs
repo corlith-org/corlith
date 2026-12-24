@@ -65,6 +65,7 @@ pub(super) fn registry() -> Result<Tools> {
         .and_then(super::agents::register)
         .and_then(super::approvals::register)
         .and_then(super::undo::register)
+        .and_then(super::preview::register)
 }
 
 /// `lines` as a dry run says them: what would be so, and that nothing was changed.

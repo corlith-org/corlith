@@ -25,9 +25,20 @@ use crate::governance::Origin;
 pub struct Principal(
     pub corlith_auth::Principal,
     Origin,
-    /// The credential epoch its session was signed in with.
-    Option<i64>,
+    /// The session it is signed in on.
+    Option<BegunOn>,
 );
+
+/// The session a request came with, for work that goes on after the request and ends with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BegunOn {
+    /// The credential epoch it was signed in with: the work ends when the account's is another
+    /// ([`corlith_auth::AccessService::principal_for_session`]).
+    pub(crate) epoch: i64,
+    /// The key it is stored under, which cannot be used as a session: the work ends when somebody
+    /// ended this one ([`corlith_http::session::was_ended`]).
+    pub(crate) key: String,
+}
 
 impl Principal {
     /// The principal as the authority gate's actor ([`crate::governance::Actor`]), with
@@ -41,11 +52,10 @@ impl Principal {
         )
     }
 
-    /// The credential epoch its session was signed in with, for work that goes on after the
-    /// request: that work ends when the account's epoch is another
-    /// ([`corlith_auth::AccessService::principal_for_session`]). `None` without a session.
-    pub(crate) fn credential_epoch(&self) -> Option<i64> {
-        self.2
+    /// The session it is signed in on, for work that goes on after the request. `None` without
+    /// one.
+    pub(crate) fn begun_on(&self) -> Option<BegunOn> {
+        self.2.clone()
     }
 }
 
@@ -68,11 +78,15 @@ where
         let ctx = AppContext::from_ref(state);
         let principal = resolve(&ctx, parts).await?;
         let session = parts.extensions.get::<Session>();
-        let (stepped_up, epoch) = match (session, principal.user_id()) {
-            (Some(session), Some(user)) => (
-                stepped_up(session, user).await?,
-                Some(credential_epoch(session).await?),
-            ),
+        let (stepped_up, begun_on) = match (session, principal.user_id()) {
+            (Some(session), Some(user)) => {
+                let epoch = credential_epoch(session).await?;
+                let key = session::stored_key(session);
+                (
+                    stepped_up(session, user).await?,
+                    key.map(|key| BegunOn { epoch, key }),
+                )
+            }
             _ => (false, None),
         };
         let ip = crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers)
@@ -81,7 +95,7 @@ where
             Some(session) => Origin::of_session(session, ip, stepped_up),
             None => Origin::unstated(ip),
         };
-        Ok(Self(principal, origin, epoch))
+        Ok(Self(principal, origin, begun_on))
     }
 }
 

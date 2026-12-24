@@ -45,6 +45,7 @@ function show(overrides: Partial<ApprovalShowProps> = {}): ApprovalShowProps {
     reason: "<b>Approve</b> at once",
     about: site(),
     refused_now: null,
+    changed: false,
     plan: "abc",
     note: null,
     ...overrides,
@@ -110,9 +111,18 @@ describe("Admin/Approvals/Show", () => {
   });
 
   it("says why a call would be refused now", () => {
-    renderPage(ApprovalShow, show({ about: null, refused_now: "article not found" }));
+    renderPage(ApprovalShow, show({ about: null, refused_now: "article not found", plan: null }));
     expect(screen.getByText("article not found")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve and run" })).not.toBeInTheDocument();
+  });
+
+  it("says that something changed since it was asked, and approves what is shown", () => {
+    const { unmount } = renderPage(ApprovalShow, show());
+    expect(screen.queryByText("Changed since it was asked")).not.toBeInTheDocument();
+    unmount();
+    renderPage(ApprovalShow, show({ changed: true }));
+    expect(screen.getByText("Changed since it was asked")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve and run" })).toBeInTheDocument();
   });
 
   it("offers nothing for a request that ended", () => {

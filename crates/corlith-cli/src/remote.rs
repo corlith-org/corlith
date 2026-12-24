@@ -408,6 +408,7 @@ fn grave(args: &[String]) -> Option<&'static str> {
 }
 
 const LOSES: &str = "cannot be undone";
+const COPIES: &str = "copies everybody's personal data into a preview there";
 const POWER: &str = "changes who may do what, or what may run";
 const STARTS: &str = "applies pending migrations and starts work beside the site's own server";
 
@@ -431,6 +432,12 @@ fn weigh(command: &Command) -> Option<&'static str> {
         Command::Migrate => Some(LOSES),
         Command::Restore(_) | Command::Sync(_) => Some(LOSES),
         Command::Transfer(command) => command.changes().then_some(LOSES),
+        Command::Preview(command) => match command.weighs() {
+            crate::preview::Weight::Light => None,
+            crate::preview::Weight::Copies => Some(COPIES),
+            crate::preview::Weight::Starts => Some(STARTS),
+            crate::preview::Weight::Loses => Some(LOSES),
+        },
         Command::User(command) => match command {
             UserCommand::Password { .. }
             | UserCommand::TwoStepReset { .. }

@@ -1702,24 +1702,6 @@ pub(crate) async fn language_prefix(ctx: &AppContext, path: &str) -> Result<Opti
         .map(str::to_owned))
 }
 
-/// The number of an entry of another site in `query`: that of its one `p` or `page_id`, digits
-/// alone. Anything else in the query is not looked at.
-fn number_in(query: &str) -> Option<&str> {
-    let mut numbers = query
-        .split('&')
-        .filter_map(|pair| pair.split_once('='))
-        .filter(|(name, _)| matches!(*name, "p" | "page_id"))
-        .map(|(_, number)| number);
-    let number = numbers.next()?;
-    let digits = (1..=20).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
-    (digits && numbers.next().is_none()).then_some(number)
-}
-
-/// The source of the redirect for entry `number` of another site at the canonical path `path`.
-fn numbered(path: &str, number: &str) -> String {
-    format!("{path}?p={number}")
-}
-
 /// A stored alias or redirect at or under a language's URL prefix (stored before the language
 /// claimed it): unreachable, because a request there is read in that language.
 #[derive(Debug, Clone, PartialEq, Eq)]

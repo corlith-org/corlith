@@ -140,19 +140,19 @@ pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<(
 // ---------------------------------------------------------------------------------------
 
 /// A redirect source as typed: a path of this site, canonical, not reserved; or such a path or
-/// `/` with the number of an entry of another site (`/blog?p=12`, [`super::numbered`]). No other
+/// `/` with the number of an entry of another site (`/blog?p=12`, [`corlith_paths::canonical::numbered`]). No other
 /// source holds a `?` or a `#`: written `%3F`, one would give the text of a numbered source
 /// without the checks of its path (seventy-sixth review BQ5).
 fn redirect_source(reserved: &Reserved, source: &str) -> Result<String> {
     let source = source.trim();
     if let Some((path, query)) = source.split_once('?')
-        && let Some(number) = super::number_in(query)
+        && let Some(number) = corlith_paths::canonical::number_in(query)
     {
         let path = match path {
             "" | "/" => "/".to_owned(),
             path => redirect_source(reserved, path)?,
         };
-        return Ok(super::numbered(&path, number));
+        return Ok(corlith_paths::canonical::numbered(&path, number));
     }
     let canonical = canonicalise(source)
         .filter(|path| !path.contains(['?', '#']))
@@ -173,16 +173,26 @@ fn redirect_source(reserved: &Reserved, source: &str) -> Result<String> {
 }
 
 /// A redirect target as typed: a checked path of this site, or a checked external URL (a URL
-/// of this site's own origin counts as a path).
+/// of this site's own host counts as a path, whether written with `http` or `https`).
 fn redirect_target(ctx: &AppContext, target: &str) -> Result<StoredTarget> {
     let checked =
         parse_target(target).map_err(|error| Error::invalid("target", error.message()))?;
     Ok(match checked {
         LinkTargetCheck::Internal(path) => StoredTarget::Path { path },
         LinkTargetCheck::External(url) => {
+            let other_scheme = url.strip_prefix("https://").map_or_else(
+                || {
+                    url.strip_prefix("http://")
+                        .map(|rest| format!("https://{rest}"))
+                },
+                |rest| Some(format!("http://{rest}")),
+            );
             let local = corlith_http::BaseUrl::parse(&ctx.settings.app.base_url)
                 .ok()
-                .and_then(|base| base.local_target(&url));
+                .and_then(|base| {
+                    base.local_target(&url)
+                        .or_else(|| base.local_target(other_scheme.as_deref()?))
+                });
             match local.map(|path| parse_target(&path)) {
                 Some(Ok(LinkTargetCheck::Internal(path))) => StoredTarget::Path { path },
                 _ => StoredTarget::Url { url },

@@ -19,7 +19,7 @@ use corlith_display::tree::{Mark, Run};
 use corlith_text::{Limits, MarkupNode as Node, TextError, read_markup};
 use uuid::Uuid;
 
-use crate::model::{plain_line, unseen};
+use crate::model::{left_out_of_text, plain_line};
 
 /// What a body held that its new form does not, or holds otherwise. In the order they are told.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -360,7 +360,9 @@ fn all_text(nodes: &[Node]) -> String {
     let mut out = String::new();
     for node in nodes {
         match node {
-            Node::Text(text) => out.extend(text.chars().filter(|c| *c == '\n' || !unseen(*c))),
+            Node::Text(text) => {
+                out.extend(text.chars().filter(|c| *c == '\n' || !left_out_of_text(*c)))
+            }
             Node::Comment(_) => {}
             Node::Element { name, children, .. } => {
                 if name == "br" {
@@ -658,7 +660,7 @@ impl Line {
                 }
                 continue;
             }
-            if unseen(c) {
+            if left_out_of_text(c) {
                 continue;
             }
             if let Some((marks, link)) = self.space.take() {
@@ -1208,7 +1210,7 @@ fn escaped(text: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
-            c if c != '\n' && c != '\t' && unseen(c) => {}
+            c if c != '\n' && c != '\t' && left_out_of_text(c) => {}
             c => out.push(c),
         }
     }
@@ -1358,6 +1360,16 @@ mod tests {
 
     fn markup(text: &str) -> String {
         Body::read(text).expect("reads").markup(&Old).value
+    }
+
+    #[test]
+    fn a_body_keeps_the_joiners_a_script_is_spelled_with() {
+        let persian = "\u{645}\u{6CC}\u{200C}\u{631}\u{648}\u{645}";
+        let text = format!("<p>{persian} \u{1F468}\u{200D}\u{1F469}\u{200B}\u{202E}</p>");
+        let kept = format!("{persian} \u{1F468}\u{200D}\u{1F469}");
+        assert_eq!(parts(&text).0[0]["text"], json!([{ "text": kept }]));
+        assert_eq!(markup(&text), format!("<p>{kept}</p>"));
+        assert_eq!(Body::read(&text).expect("reads").text(), kept);
     }
 
     #[test]

@@ -1596,6 +1596,48 @@ async fn translations_are_joined_where_the_file_says_so(db: Db) {
     assert!(!site.items("page").await["Autre"].is_translation());
 }
 
+/// A later run that brings both an original and its translation up to date leaves the
+/// translation current, not marked as outdated; where only the original changed, it is marked.
+#[corlith_db::test]
+async fn a_translation_brought_up_to_date_is_not_outdated(db: Db) {
+    use corlith_kernel::language::translation;
+    let site = site(db).await;
+    french_too(&site).await;
+    let one = |id: u32, title: &str, language: &str, body: &str| {
+        with(
+            &page(id, title, 0, &format!("<p>{body}</p>")),
+            &(in_set("language", language) + &in_set("post_translations", "g1")),
+        )
+    };
+    let items = |english: &str, french: &str| {
+        export(&(one(1, "Hello", "en", english) + &one(2, "Bonjour", "fr", french)))
+    };
+    site.import(&items("there", "la"), json!({}))
+        .await
+        .expect("run");
+    let original = site.items("page").await.remove("Hello").expect("original");
+    let outdated = async || {
+        let states = translation::states(&site.ctx().db, original.id)
+            .await
+            .expect("states");
+        assert_eq!(states.len(), 1, "{states:?}");
+        states[0].outdated
+    };
+    let did = site
+        .import(&items("here", "ici"), json!({}))
+        .await
+        .expect("both");
+    assert_eq!(
+        did["counts"]["entries of type page"]["updated"], 2,
+        "{did:#}"
+    );
+    assert!(!outdated().await);
+    site.import(&items("elsewhere", "ici"), json!({}))
+        .await
+        .expect("the original alone");
+    assert!(outdated().await);
+}
+
 /// Seventy-sixth review BQ4: names that hold the signs of anchors and aliases, a login name among
 /// them, stop neither the proposal nor its use; and BQ3: a list keyed by addresses shows none.
 #[corlith_db::test]

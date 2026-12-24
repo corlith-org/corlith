@@ -59,6 +59,16 @@ describe("AdminLayout", () => {
     expect(visit(visits)).toMatchObject({ url: "/logout", method: "post" });
   });
 
+  it("says on every page of a preview that it is one", () => {
+    renderWithPage(<AdminLayout>x</AdminLayout>, { site: { name: "Test Site", preview: "spring" } }, { url: "/admin" });
+    expect(within(screen.getByRole("main")).getByText(/This is the preview “spring”/)).toBeInTheDocument();
+  });
+
+  it("says nothing of previews on a site that is none", () => {
+    renderWithPage(<AdminLayout>x</AdminLayout>, { menu: MENU }, { url: "/admin" });
+    expect(screen.queryByText(/preview/)).not.toBeInTheDocument();
+  });
+
   const plugins = (count: number) => ({
     label: "From your plugins",
     children: Array.from({ length: count }, (_, at) => ({ label: `Plugin ${String(at + 1)}`, href: `/plugins/p${String(at + 1)}/` })),

@@ -209,6 +209,8 @@ const WAYS: &[(AuditAction, Way)] = &[
     (actions::CONTENT_KEY_RELEASE, Way::Never(Event)),
     (actions::CONTENT_IMPORT, Way::Never(History)),
     (actions::CONTENT_EXPORT, Way::Never(Event)),
+    (actions::PREVIEW_PROMOTE, Way::Never(History)),
+    (actions::PREVIEW_ADOPT, Way::Never(Event)),
     (actions::IMPORT_RUN, Way::Never(OwnPage)),
     (actions::IMPORT_ROLLBACK, Way::Never(Deleted)),
     (actions::CONTENT_RECORD_INVALID, Way::Never(Event)),

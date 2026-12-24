@@ -223,6 +223,13 @@ audit_actions! {
     /// check, unpublished ones and values access hides included; how many items, terms, menus
     /// and files were written.
     CONTENT_EXPORT = "content.export", Auditors;
+    /// Changes brought from a preview (`corlith preview promote`): recorded `started` before
+    /// anything is written and `completed` or `failed` after, each naming the preview, the run
+    /// and the digest of its plan; the last one with the documents, the ids of the revisions
+    /// written and how much was deleted.
+    PREVIEW_PROMOTE = "preview.promote", Auditors;
+    /// The database of a preview became this site's own (`corlith preview adopt`).
+    PREVIEW_ADOPT = "preview.adopt", Auditors;
     /// A run of `import.run`: recorded `started` before anything is written (naming the source,
     /// the old site and the file's digest) and `completed` after, each naming the run; the
     /// `completed` one with how it ended and its counts. Every revision it writes names the
@@ -669,6 +676,11 @@ mod tests {
             "content.export",
             "counts of the items, terms, menus and files written: no title or value",
         ),
+        (
+            "preview.promote",
+            "a preview's id and the name the operator gave it, the run's id and phase, a digest, the names of configuration documents, the ids of the revisions written and counts: no title or value",
+        ),
+        ("preview.adopt", "a preview's id"),
         (
             "import.run",
             "the run's id, phase and state, the source's name, the old site's address, the file's digest and counts: no title or value",

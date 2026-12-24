@@ -238,8 +238,8 @@ fn format_problems(authority: &Authority, formats: &[String]) -> ValidationError
 /// by key; empty texts are left out, and no text removes the overlay. Refused: a language that
 /// is not the site's or is the site language, an original that does not exist or has nothing
 /// translatable, any key the original does not mark, text that is too long or holds a control,
-/// bidirectional-override or invisible formatting character, and a formatted member's text in
-/// a format the actor may not use.
+/// bidirectional-override or invisible formatting character, a formatted member's text in
+/// a format the actor may not use, and for a text format the label of another one.
 pub async fn save(
     ctx: &AppContext,
     actor: &Actor,
@@ -286,6 +286,9 @@ pub async fn save(
         for message in messages {
             errors.add(key, message.clone());
         }
+    }
+    if let Some(problem) = crate::text::label_problem(&config, code, original, &overlay).await? {
+        errors.add("texts.label", problem);
     }
     errors.into_result()?;
     let before = config.get(&document).await?;

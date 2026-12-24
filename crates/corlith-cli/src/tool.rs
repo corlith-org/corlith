@@ -490,6 +490,11 @@ tool_group!(
     "state"
 );
 tool_group!(
+    /// `preview …` tool commands.
+    PreviewTools,
+    "preview"
+);
+tool_group!(
     /// `log …` tool commands.
     LogTools,
     "log"

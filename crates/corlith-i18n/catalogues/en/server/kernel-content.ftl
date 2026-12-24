@@ -88,6 +88,7 @@ kernel-text-author = formatted text can only be written by a signed-in author or
 kernel-text-render-failed = could not be rendered by its text format
 kernel-text-not-a-text-format = is not a text format: { $error }
 kernel-text-document-name = names the format `{ $format }`; the document must be `{ $document }`
+kernel-text-label-taken = is already the name of the text format `{ $format }`
 
 ## Languages
 

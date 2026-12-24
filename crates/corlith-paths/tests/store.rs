@@ -387,6 +387,67 @@ async fn loops_and_long_chains_are_refused(db: Db) {
     .expect("external");
 }
 
+/// Exploit (seventy-eighth review, traced after it): a target is not spelled as a source is. A
+/// visit to `/fr/news` is one to `/news` in French, so a site-wide redirect from `/news` to it
+/// answers itself for ever; so does one from an address with a number to that very address.
+#[corlith_db::test]
+async fn a_loop_through_a_language_or_a_number_is_refused(db: Db) {
+    use corlith_paths::store::{Claim, claim_paths};
+    let store = store(db).await;
+    let fr = Claim {
+        path: "/fr".into(),
+        parameter: false,
+        feed: false,
+        below: true,
+    };
+    let mut tx = store.db().begin_write().await.expect("tx");
+    claim_paths(&mut tx, "language.fr", Some(&fr))
+        .await
+        .expect("claimed");
+    tx.commit().await.expect("commit");
+
+    for (source, target) in [
+        ("/news", "/fr/news"),
+        ("/news", "/FR/News/?x=1#top"),
+        ("/caf\u{e9}", "/fr/caf%C3%A9/"),
+        ("/blog?p=12", "/blog?p=12"),
+        ("/blog?p=12", "/fr/blog?page_id=12&x=1"),
+        ("/?p=12", "/fr?p=12"),
+    ] {
+        let error = save(&store, source, path(target)).await.expect_err(target);
+        assert!(field_error(&error, "target").contains("loop"), "{error}");
+    }
+    // Through another one.
+    save(&store, "/a", path("/fr/b"))
+        .await
+        .expect("a leads to b");
+    let error = save(&store, "/b", path("/a")).await.expect_err("loop");
+    assert!(field_error(&error, "target").contains("loop"), "{error}");
+    // What only looks like one: another number, no number, a segment that begins like a prefix.
+    for (source, target) in [
+        ("/shop?p=1", "/shop?p=2"),
+        ("/shop?p=3", "/shop"),
+        ("/free", "/french/free"),
+        ("/start", "/fr"),
+    ] {
+        save(&store, source, path(target)).await.expect(target);
+    }
+    // The redirects that lead to a new one count through a language too.
+    for n in 1..MAX_HOPS {
+        save(&store, &format!("/h{n}"), path(&format!("/fr/h{}", n + 1)))
+            .await
+            .expect("hop");
+    }
+    let end = format!("/h{MAX_HOPS}");
+    save(&store, &end, path("/end"))
+        .await
+        .expect("the last hop");
+    let error = save(&store, "/end", path("/x"))
+        .await
+        .expect_err("too long");
+    assert!(field_error(&error, "target").contains("chain"), "{error}");
+}
+
 #[corlith_db::test]
 async fn removing_forgetting_and_pruning(db: Db) {
     let store = store(db).await;
@@ -795,4 +856,33 @@ async fn addresses_from_before_sources_are_unknown(db: Db) {
     );
     assert!(redirect_sources("/kept-by-hand").await.is_empty());
     assert!(redirect_sources("/old-about").await.is_empty());
+}
+
+/// Two chains may not be joined into one longer than allowed: what already leads to the new
+/// redirect's source counts, and so does what it leads on to.
+#[corlith_db::test]
+async fn joining_two_chains_is_refused_when_they_are_too_long_together(db: Db) {
+    let store = store(db).await;
+    // /a0 → /a1 → /a2 → /café (the address is stored encoded, sources are not).
+    save(&store, "/a0", path("/a1")).await.expect("hop");
+    save(&store, "/a1", path("/a2")).await.expect("hop");
+    save(&store, "/a2", path("/caf%C3%A9?x=1"))
+        .await
+        .expect("hop");
+    // A shorter way in as well: the longest counts.
+    save(&store, "/other", path("/a2")).await.expect("branch");
+    // /b1 → … as many hops as are left over.
+    let onward = MAX_HOPS - 3;
+    for n in 1..onward {
+        save(&store, &format!("/b{n}"), path(&format!("/b{}", n + 1)))
+            .await
+            .expect("hop");
+    }
+    let joined = save(&store, "/caf\u{e9}", path("/b1")).await;
+    assert!(joined.is_ok(), "exactly {MAX_HOPS} hops: {joined:?}");
+    let error = save(&store, &format!("/b{onward}"), path("/end"))
+        .await
+        .expect_err("one too many");
+    let message = field_error(&error, "target");
+    assert!(message.contains("/a0"), "{message}");
 }

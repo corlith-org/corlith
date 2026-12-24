@@ -657,6 +657,8 @@ pub(crate) struct Made<'a> {
     /// When it was made, if not now.
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
     pub owner: Option<Uuid>,
+    /// Its id, when it is brought from a preview of this site; else a new one.
+    pub id: Option<Uuid>,
 }
 
 impl EntityAccess {
@@ -1652,6 +1654,7 @@ impl EntityAccess {
             log,
             created_at: None,
             owner: principal.user_id(),
+            id: None,
         };
         self.create_made(principal, entity_type, subtype, edit, request, made)
             .await
@@ -1672,6 +1675,7 @@ impl EntityAccess {
             log,
             created_at,
             owner,
+            id,
         } = made;
         self.authorize(
             principal,
@@ -1708,7 +1712,9 @@ impl EntityAccess {
                 .stage_create(
                     principal,
                     &set,
-                    NewEntity::new(entity_type, subtype, data).made_at(created_at),
+                    NewEntity::new(entity_type, subtype, data)
+                        .made_at(created_at)
+                        .with_id(id),
                     request,
                     log,
                 )
@@ -1721,7 +1727,9 @@ impl EntityAccess {
         crate::text::as_author(
             principal,
             self.inner.entities.create(
-                NewEntity::new(entity_type, subtype, data).made_at(created_at),
+                NewEntity::new(entity_type, subtype, data)
+                    .made_at(created_at)
+                    .with_id(id),
                 crate::revisions::meta(principal, log),
             ),
         )

@@ -157,9 +157,9 @@ program, so it does not collide with a database or mail server you already run.
 | `db` | none (always) | `postgres:17-alpine` | `127.0.0.1:54329` | Postgres. Login `corlith` / `corlith`, database `corlith`. Allows 400 connections for the parallel tests. |
 | `mysql` | none | `mysql:8.4` | `127.0.0.1:33069` | Throwaway MySQL test server. Root password `corlith`. Data is in memory. |
 | `mariadb` | none | `mariadb:11.4` | `127.0.0.1:33079` | Throwaway MariaDB test server. Root password `corlith`. Data is in memory. |
-| `mail` | none | `axllent/mailpit:v1.35.0` | SMTP `127.0.0.1:10259`, web API `127.0.0.1:18259` | Mail catcher for the mail crate's tests. It refuses recipients outside `example.com` and `example.test`, so the application cannot use it. |
+| `mail` | none | `axllent/mailpit:v1.35.1` | SMTP `127.0.0.1:10259`, web API `127.0.0.1:18259` | Mail catcher for the mail crate's tests. It refuses recipients outside `example.com` and `example.test`, so the application cannot use it. |
 | `objectstore` | none | `versity/versitygw:v1.12.0` | `127.0.0.1:39009` | S3-compatible storage for the media crate's tests. |
-| `devmail` | `app` | `axllent/mailpit:v1.35.0` | web inbox `127.0.0.1:18260` | Mail catcher for the running application. Shows sign-up and reset links. |
+| `devmail` | `app` | `axllent/mailpit:v1.35.1` | web inbox `127.0.0.1:18260` | Mail catcher for the running application. Shows sign-up and reset links. |
 | `app` | `app` | built from `Dockerfile` | `127.0.0.1:8000` | The application, on `db` and `devmail`. |
 | `workspace` | `tools` | built from `docker/dev.Dockerfile` | none | Rust, `wasm32-wasip2` and Node, for building plugins without installing them. |
 
@@ -619,6 +619,16 @@ operator:
 | Setting | Default | Meaning |
 |---|---|---|
 | `key` | unset | The secret backups are encrypted with: at least 64 hexadecimal digits. Never printed. See [Backups](#the-key). |
+
+### `[preview]`
+
+Set by `corlith preview` for the copies it makes ([Previews](previews.md)); leave it out of your
+site's settings file. You may set it for a copy you made by hand.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `name` | unset | Makes this site a preview of that name: it sends no mail, asks no other server for anything (the render service of `[ssr]` neither), publishes nothing by schedule, is closed to search engines and answers at the host of `app.base_url` only. |
+| `made_from` | unset | The file that says what the preview held when it was made. `corlith preview` writes it. |
 
 ### Other settings
 

@@ -66,7 +66,9 @@ To add someone, choose to create a person and give a username, email address, st
 roles and a password. The password must be at least 12 characters.
 
 Changing a person's email address, status, roles or password ends all of their sessions, so they
-have to sign in again. A changed address also has to be confirmed again.
+have to sign in again. A changed address also has to be confirmed again, and if the old one was
+confirmed, a mail there says that it was changed, also when the account is blocked. Writing the same
+address with other capital letters changes none of this.
 
 You cannot block or delete your own account, and you cannot remove your own administrator
 access. The site never goes from having an active administrator to having none.

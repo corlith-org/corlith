@@ -2263,3 +2263,49 @@ async fn an_api_add_asks_each_hook_once(db: Db) {
         );
     }
 }
+
+/// Content types and their fields are described in the request's language, where the site has
+/// translated them.
+#[corlith_db::test]
+async fn content_types_are_described_in_the_language_of_the_request(db: Db) {
+    let site = site(db).await;
+    corlith_kernel::language::configuration::save(
+        site.app.context(),
+        &Actor::testing_operator(),
+        "fr",
+        "subtype.content.story",
+        std::collections::BTreeMap::from([
+            ("label".to_owned(), "Histoire".to_owned()),
+            ("fields.summary.label".to_owned(), "Resume".to_owned()),
+        ]),
+    )
+    .await
+    .expect("translated");
+    let token = Some(site.reader_token.as_str());
+    for (query, language, label, field) in [
+        ("?language=fr", "fr", "Histoire", "Resume"),
+        ("?language=en", "en", "Story", "Summary"),
+    ] {
+        let one = get(&site.app, &format!("/api/v1/types/story{query}"), token).await;
+        assert_eq!(one.header("content-language"), Some(language));
+        let all = get(&site.app, &format!("/api/v1/types{query}"), token).await;
+        assert_eq!(all.header("content-language"), Some(language));
+        let all = all.json()["items"]
+            .as_array()
+            .expect("types")
+            .iter()
+            .find(|item| item["name"] == "story")
+            .expect("story")
+            .clone();
+        for story in [one.json(), all] {
+            assert_eq!(story["label"], label, "{story}");
+            let summary = story["fields"]
+                .as_array()
+                .expect("fields")
+                .iter()
+                .find(|item| item["name"] == "summary")
+                .expect("summary");
+            assert_eq!(summary["label"], field, "{story}");
+        }
+    }
+}

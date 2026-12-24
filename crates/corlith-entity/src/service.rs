@@ -101,6 +101,8 @@ struct DeletePlan {
     deletes: Vec<Entity>,
     /// Referrers that lose references, with the fields to clear.
     detach: Vec<(Entity, BTreeSet<Identifier>)>,
+    /// The entities that hold one of those deleted inside a structured value: not changed.
+    embeds: BTreeSet<Uuid>,
 }
 
 /// What a deletion does ([`EntityService::deletion_effects`]).
@@ -112,6 +114,9 @@ pub struct DeletionEffects {
     /// What it rewrites: the entities a `set_null` reference is taken out of, each saved as a new
     /// revision, as they are stored now.
     pub rewrites: Vec<Entity>,
+    /// The entities that stay and hold one of the removed inside a structured value (a
+    /// composition's embedded item), which then shows nothing in its place: they are not changed.
+    pub embeds: BTreeSet<Uuid>,
 }
 
 /// The versions of an entity a deletion that removes it is held to: both of them, for a version
@@ -142,6 +147,9 @@ pub struct DeletionHold {
     /// Every entity it may rewrite: its current revision. (Fewer may be rewritten: a reference
     /// already gone needs no rewriting.)
     pub rewrites: BTreeMap<Uuid, Uuid>,
+    /// Exactly the entities that are left holding a removed one inside a structured value, when
+    /// whoever planned the deletion told of them; `None` does not look at those.
+    pub embeds: Option<BTreeSet<Uuid>>,
 }
 
 impl DeletionHold {
@@ -158,6 +166,7 @@ impl DeletionHold {
                 .iter()
                 .map(|entity| (entity.id, entity.revision_id))
                 .collect(),
+            embeds: Some(effects.embeds.clone()),
         }
     }
 }
@@ -249,7 +258,7 @@ impl EntityService {
         let subtype = self.subtype_for(&new.entity_type, &new.subtype).await?;
         let at = now();
         let mut entity = Entity {
-            id: Uuid::now_v7(),
+            id: new.id.unwrap_or_else(Uuid::now_v7),
             entity_type: new.entity_type,
             subtype: new.subtype,
             title: String::new(),
@@ -945,17 +954,32 @@ impl EntityService {
             .flat_map(|(entity, fields)| fields.iter().map(|field| (entity.id, field)))
             .collect();
         let mut subtypes = BTreeMap::new();
+        let mut embeds = BTreeSet::new();
         for referrer in tx.references_to(&ids).await? {
-            if !deleting.contains(&referrer.source_id)
-                && !allowed.contains(&(referrer.source_id, &referrer.field))
-                && self.policy(&mut subtypes, &referrer).await?.is_some()
+            if deleting.contains(&referrer.source_id)
+                || allowed.contains(&(referrer.source_id, &referrer.field))
             {
+                continue;
+            }
+            if self.policy(&mut subtypes, &referrer).await?.is_some() {
                 return Err(Error::conflict(format!(
                     "entity {} gained a reference from entity {} while being deleted; try \
                      again",
                     referrer.target_id, referrer.source_id
                 )));
             }
+            embeds.insert(referrer.source_id);
+        }
+        if let Held::Set(DeletionHold {
+            embeds: Some(listed),
+            ..
+        }) = held
+            && *listed != embeds
+        {
+            return Err(Error::conflict(format!(
+                "what shows entity {id} inside its text is not what was listed: something \
+                 changed meanwhile"
+            )));
         }
         for (original, prepared, subtype) in detached {
             self.recheck_with(tx.as_mut(), prepared, subtype, None, None)
@@ -986,6 +1010,7 @@ impl EntityService {
         Ok(DeletionEffects {
             removes: plan.deletes,
             rewrites: plan.detach.into_iter().map(|(entity, _)| entity).collect(),
+            embeds: plan.embeds,
         })
     }
 
@@ -1057,13 +1082,16 @@ impl EntityService {
         }
 
         let mut detach: BTreeMap<Uuid, BTreeSet<Identifier>> = BTreeMap::new();
+        let mut embeds = BTreeSet::new();
         for referrer in edges {
             if deleting.contains(&referrer.source_id) {
                 continue;
             }
             match self.policy(&mut subtypes, &referrer).await? {
-                // Held inside a structured value: left dangling (twelfth review C7).
-                None => {}
+                // Held inside a structured value: left dangling (twelfth review C7), and told.
+                None => {
+                    embeds.insert(referrer.source_id);
+                }
                 // A pending version is not changed by someone else's delete, and a version
                 // under review never deletes its item: what it references stays until the
                 // version is published or changed (sixteenth review G15).
@@ -1108,7 +1136,11 @@ impl EntityService {
             .into_iter()
             .filter_map(|(id, fields)| originals.remove(&id).map(|entity| (entity, fields)))
             .collect();
-        Ok(DeletePlan { deletes, detach })
+        Ok(DeletePlan {
+            deletes,
+            detach,
+            embeds,
+        })
     }
 
     /// The stored translations of those of `entities` that are originals.

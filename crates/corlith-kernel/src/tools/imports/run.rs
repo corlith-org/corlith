@@ -565,8 +565,14 @@ impl Engine<'_> {
             && matches!(done, Outcome::New(_) | Outcome::Updated(_))
         {
             let new = matches!(done, Outcome::New(_));
-            self.of_original(named, *original, &joined.original, (new, published))
+            let stands = self
+                .of_original(named, *original, &joined.original, (new, published))
                 .await?;
+            // A translation brought up to date is of its original as that stands, where
+            // the original is as the import left it: changed here, nobody has compared them.
+            if let (Outcome::Updated(id), true) = (&done, stands) {
+                self.site.import_translation_current(*id, *original).await?;
+            }
         }
         if let Some(id) = done.id() {
             if later {
@@ -597,25 +603,29 @@ impl Engine<'_> {
     /// Say what a translation that was saved meets in its original `here`, the entry `there` of
     /// the file: it is not published here, so a `published` translation is not shown, or somebody
     /// changed it here, and a `new` language came to it all the same (seventy-sixth review BQ6).
+    /// Whether the original is as the import left it.
     async fn of_original(
         &mut self,
         named: (Kind, &str, &str),
         here: Uuid,
         there: &str,
         (new, published): (bool, bool),
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(stands) = self.reads.import_stands(here).await? else {
-            return Ok(());
+            return Ok(false);
         };
         if published && !stands.published {
             self.say(NOTE, named, ORIGINAL_UNPUBLISHED.to_owned())
                 .await?;
         }
         let record = self.recorded(&self.foreign(Kind::Entry, there)).await?;
-        if new && record.is_some_and(|record| record.revision != Some(stands.revision)) {
+        let changed_here = record
+            .as_ref()
+            .is_some_and(|record| record.revision != Some(stands.revision));
+        if new && changed_here {
             self.say(NOTE, named, ORIGINAL_CHANGED.to_owned()).await?;
         }
-        Ok(())
+        Ok(record.is_some() && !changed_here)
     }
 
     /// Map the entries once more that named some that came after them, now that those are here.

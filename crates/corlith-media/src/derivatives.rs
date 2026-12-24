@@ -36,8 +36,9 @@ const BUSY_POLL: Duration = Duration::from_millis(100);
 const BUSY_POLL_MOST: Duration = Duration::from_secs(2);
 
 /// How long a picture that no rendition could be made of is refused without another try: every
-/// one reads the whole original, and pages ask with each visit (tenth review A7). Not for ever,
-/// since a machine that was too busy to finish in time is not always.
+/// one reads the whole original, and pages ask with each visit (tenth review A7). Only for what the
+/// picture itself decides: work that ran out of time is tried again by the next page
+/// (seventy-seventh review BR6), within the places there are for it.
 pub const REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
 /// The refusals remembered at most.
 const MOST_REFUSED: usize = 1024;
@@ -211,8 +212,11 @@ impl Derivatives {
             }
             self.not_refused(&flight)?;
             let made = self.render(file, source, definition, digest).await;
-            // The picture's own fault. What the store or a full queue refuses is tried again.
-            if let Err(Error::Validation(why)) = &made {
+            // The picture's own fault. What the store, a full queue or a slow moment refuses is
+            // tried again.
+            if let Err(Error::Validation(why)) = &made
+                && !image::ran_out_of_time(why)
+            {
                 self.refuse(flight.clone(), why.clone());
             }
             made

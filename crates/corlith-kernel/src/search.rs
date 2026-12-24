@@ -965,6 +965,9 @@ pub struct Request<'a> {
     pub subtype: Option<&'a str>,
     /// Only published (`true`) or unpublished (`false`) rows.
     pub status: Option<bool>,
+    /// A further restriction of the rows, applied in the database with the others (the
+    /// admin content list's review stage).
+    pub restriction: Option<&'a Restriction>,
 }
 
 /// One result.
@@ -1112,6 +1115,9 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
         }
         if let Some(status) = request.status {
             query = query.status(status);
+        }
+        if let Some(restriction) = request.restriction {
+            query = query.restrict(restriction.clone());
         }
         let mut revisions: Option<BTreeMap<Uuid, Uuid>> = None;
         query = match ctx

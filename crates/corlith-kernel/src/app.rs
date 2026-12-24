@@ -264,6 +264,8 @@ pub struct AppBuilder {
     deploying: Option<(governance::Actor, crate::deploy::Begin)>,
     /// A new site's `article` and `page` have a plain body ([`Self::testing`]).
     plain_bodies: bool,
+    /// Open a database that says it is a preview's ([`Self::adopting_preview`]).
+    adopting_preview: bool,
 }
 
 /// Adjusts the job worker's configuration before it starts.
@@ -314,6 +316,7 @@ impl AppBuilder {
             mail_transport: None,
             deploying: None,
             plain_bodies: false,
+            adopting_preview: false,
         }
     }
 
@@ -519,6 +522,13 @@ impl AppBuilder {
         self
     }
 
+    /// Open the site although its database says that it is a preview's, which is otherwise refused:
+    /// for the one command that takes that mark off ([`governance::adopt_preview`]).
+    pub fn adopting_preview(mut self) -> Self {
+        self.adopting_preview = true;
+        self
+    }
+
     /// What building this application would do to its database first, changing nothing: what a
     /// check asks before it builds the application, which does it.
     pub async fn waiting(self) -> Result<Waiting> {
@@ -660,7 +670,12 @@ impl AppBuilder {
         inertia.encrypt_history = base_url.is_secure_context().then_some("Admin/");
         // Server-side rendering of the pages declared with `Routes::page` (public pages
         // only; the admin is never rendered on the server).
-        let rendering = ServerRendering::from_settings(&ctx.settings.ssr)?;
+        // A preview's pages are rendered in the browser: they are not sent to another service.
+        let rendering = if ctx.settings.preview.is_on() {
+            None
+        } else {
+            ServerRendering::from_settings(&ctx.settings.ssr)?
+        };
         if let Some(rendering) = &rendering {
             inertia = inertia.with_ssr(rendering.renderer());
         }
@@ -763,6 +778,15 @@ impl AppBuilder {
                 ))
                 .service(router),
         );
+        let router = if ctx.settings.preview.is_on() {
+            let answers = crate::preview::Answers::at(&ctx.settings.app.base_url)?;
+            router.layer(axum::middleware::from_fn_with_state(
+                answers,
+                crate::preview::guard,
+            ))
+        } else {
+            router
+        };
         let plugin_watch =
             plugin_watch.map(|period| governance::plugins::spawn_watch(&ctx, period));
         // Pending invalidations are this process's own state: it retries them itself.
@@ -855,6 +879,11 @@ impl AppBuilder {
             Some(db) => db,
             None => Db::connect(&settings.database).await?,
         };
+        // Before anything is written: a preview's database is emptied with the preview, so no other
+        // site runs on it (seventy-eighth review BS1).
+        if !self.adopting_preview {
+            crate::preview::refuse_marked(&settings.preview, &db).await?;
+        }
         // A hardened site (`database.owner_url`): the schema owner migrates and grants the
         // runtime role its privileges; the application itself runs as `database.url`.
         let owner = match settings.database.owner_url.as_deref() {
@@ -1198,9 +1227,13 @@ impl AppBuilder {
             config: config.clone(),
             subtypes: subtypes.clone(),
             permissions: Arc::clone(&permissions),
-            documents: pages.kernel_bin().clone(),
+            document_cache: pages.kernel_bin().clone(),
             cache: cache.clone(),
             clock: Arc::clone(&clock),
+            translations: crate::language::configuration::ConfigTranslations::new(
+                config.clone(),
+                pages.kernel_bin().clone(),
+            ),
         })?;
         text.register_hooks(&hooks);
         {
@@ -1408,9 +1441,11 @@ impl AppBuilder {
                 visits: crate::plugin_visits::VisitLog::default(),
                 browse: crate::browse::Memory::default(),
                 visitors: crate::plugin_visitors::Visiting::default(),
-                outbound: self
-                    .outbound
-                    .unwrap_or_else(|| Arc::new(crate::plugin_outside::Network)),
+                outbound: match self.outbound {
+                    _ if settings.preview.is_on() => Arc::new(crate::preview::Closed),
+                    Some(outbound) => outbound,
+                    None => Arc::new(crate::plugin_outside::Network),
+                },
                 settings,
                 // Modules get a handle that cannot write the authority tables.
                 db: guarded,
@@ -1463,7 +1498,8 @@ impl AppBuilder {
         kernel_host.attach(ctx.downgrade());
         crate::plugins::mark_secret_settings(&ctx).await?;
         // The handlers capture the application weakly: the jobs system lives inside it.
-        ctx.jobs.register(&ctx.downgrade(), declared_jobs)?;
+        ctx.jobs
+            .register(&ctx.downgrade(), declared_jobs, &ctx.settings.preview)?;
         crate::plugins::invalidate_decisions_on_changes(&ctx);
         ctx.entity_access.attach_plugins(&ctx.plugins);
         // Generated aliases follow every save of an item with a public page.

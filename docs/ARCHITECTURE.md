@@ -1098,7 +1098,9 @@ REST layer for the UI.
   signed (rendition, rendering digest and file id; private files' URLs expire), generated
   within the limits above, single flight, stored and recorded with the file. A picture none can be
   made of is refused for five minutes without another try (`derivatives::REFUSED_FOR`; per
-  process, tenth review A7).
+  process, tenth review A7). Only what the picture itself decides is remembered so: its form, its
+  limits, a cost beyond the whole budget. Work that ran out of time is tried again with the next page
+  (seventy-seventh review BR6).
 - **Records.** `files` (backend, key, size, SHA-256, sniffed type, owner, visibility,
   temporary/permanent), `file_references` (what names a file → the file), `file_derivatives`,
   `file_quota`. Entity hooks validate references (existence, ownership of newly attached
@@ -1599,8 +1601,11 @@ SQLite or several instances against one server behave the same.
   `Referrer-Policy: no-referrer` (the response of the security layer keeps a stricter policy a handler set), and
   a reset ends every session through the credential epoch. A password changed by a reset or by an
   administrator mails the owner (`MailService::password_changed`, only for an active account with a confirmed
-  address). A changed address is told to the address the account had, if that was confirmed and the account
-  active (`MailService::address_changed`); the mail names neither the new address nor who changed it. The pages exist only when enabled (`accounts.registration`, `accounts.password_reset`, a configured
+  address). A changed address is told to the address the account had, if that was confirmed, whether the
+  account is active or blocked: it may be unblocked with the new one (`MailService::address_changed`). The
+  mail names neither the new address nor who changed it. What a change of address is, is one function's to
+  say for the notice, the confirmation and the sessions (`corlith_auth::same_address`, seventy-seventh review
+  BR5): the same letters in another case are the same address. The pages exist only when enabled (`accounts.registration`, `accounts.password_reset`, a configured
   transport); the mail administration (suppression list, queue counts) is audited under `mail.*`.
 - **Language of account mail** (`corlith_kernel::mail::MailLanguages`): the account's own
   language choice when the mail is about an account that made one, else the language of the
@@ -3972,7 +3977,8 @@ came through, no address —, the reason, and when it ends. **The plan** is the 
 by the executor (`Registry::propose`: its permissions, its input, its plan, its rehearsal), and what
 the plan stands on (`Preview::basis`: the revision of the item, the menu as read), so a thing changed
 since is a changed plan also where the dry run would read the same. Its digest covers the tool, the
-input, the plan and the basis; not the request's id, the asker or the reason, so two requests for the
+input, the plan and the basis; not the plan's lines, which are in somebody's language, nor the request's
+id, the asker or the reason, so two requests for the
 same call share one. It says *what* was approved. It is no proof of who saw which request, and nothing
 may use it as one: the session and the request in the address say that.
 
@@ -3980,30 +3986,52 @@ may use it as one: the session and the request in the address say that.
 points at the item through a `cascade` reference, what loses a `set_null` reference, a term's children
 that move up. The basis holds the id and the revision of every one of them, and the deletion itself is
 held to exactly that set inside its transaction (`DeletionHold`), so one that joins later is a conflict
-and a new plan, never a surprise. A call that touches more than 100 things cannot be asked for, and a
-request that grows past that ends: nobody looks through more. Of the other tools, taking an item down
-hides its translations too, a new key retires the old one for good, and a menu link with links below it
+and a new plan, never a surprise. So are the ids of the items that stay and show one of those that go
+inside a structured value, a composition's embedded item: they are not changed and show nothing in its
+place (seventy-seventh review BR2).
+
+*Told and not bound*, each by number: the addresses of everything that goes and the redirects to the items
+themselves, the keys of the other items (retired for good), the files whose last use is one of these items or a revision of them (they
+become temporary and are collected), and the links in menus to any of them. One of these that comes between
+the look and the click goes too, and stops nothing. The same holds for the item's address, owner, languages
+and the label of its type as the page tells them. *Not told*: what a plugin does on `entity.deleted` or in a
+`before_save` filter of an item that is changed.
+
+A call that touches more than 100 things cannot be asked for, and a
+request that grows past that ends: nobody looks through more. The number decides before any of the things is
+described or its access is asked. Of the other tools, taking an item down
+hides its translations too (one the approver may not see refuses their approval, as for a deletion), a new
+key retires the old one for good, and a menu link with links below it
 is not removed at all; each is said.
 
 *The site says what a request is about* (`Preview::describe`, `crate::told`; BP3), made anew for every
 reader with their rights and in their language, and never stored: type, title, whether it is published,
 address, languages, owner, the menus that link to it, keys, where a menu link leads, and what goes or
-changes beside it. Titles are cleaned like the asker's reason. What the reader may not see is told by
-number and kind only.
+changes beside it. What people wrote — titles, labels, names, addresses, keys — is cleaned like the asker's
+reason and stands in the quotation marks of the reader's language, which it cannot close: marks within it
+become `'` (`told::quoted`, BR7). The asker may have written the title. What the reader may not see is told by
+number and kind only, and a type they may not see is "another type".
+
+*What is shown is what is approved* (BR1). `show` plans the call anew as whoever looks; the description is of
+that plan, and the digest beside it names that plan, not the stored one. If the two differ, it says that
+something changed since it was asked. While the call would be refused there is no digest to send. Looking
+writes nothing.
 
 *Approving*, in this order; a refusal at any step runs nothing:
 
 1. The approver is a person present (a session, or the operator), never a token or an agent; holds
-   `approvals.decide` (restricted) and every permission of the tool. The digest they send is the one
-   they were shown.
+   `approvals.decide` (restricted) and every permission of the tool. The call is planned as them before
+   anything else: whoever could not make it, or to whom **part of what goes or changes is not visible**,
+   is refused here, learns nothing of the asker and moves nothing (BR9). The request goes on waiting:
+   somebody who sees all of it decides.
 2. The asker is looked up as it stands now: the token there, not revoked or expired, of the
    credential epoch it was made under; its account active; its agent neither paused nor deleted, and
    agents not paused as a whole; its scope and its account's permissions still enough. If not, the
    request ends for good.
-3. The plan is made again as the asker. If it is not the one shown, it takes the old one's place,
-   within the same bounds, and the approval is refused as a conflict: the person looks at the new one.
-   It is made as the approver too. **If part of what goes or changes is not visible to them, the
-   approval is refused** and the request goes on waiting: somebody who sees all of it decides.
+3. The plan is made again as the asker. If it is not the stored one, it takes that one's place, within
+   the same bounds. The digest the approver sent must name it: if it does not, the approval is refused as
+   a conflict, and the person looks at the new one. The plans made as the approver, and within what both
+   may do, must be the same.
 4. Under the gate's lock the asker is looked up once more and the request is moved from `waiting` to
    `approved`, with the record `approval.approve`, which names the asker and is made by the approver.
    One statement moves it, so of two approvals at once one finds nothing to move.
@@ -4037,7 +4065,8 @@ without any of these, by a change of roles say, is found at step 2 or 3.
 who wrote them and that the site did not, on the page as on the command line; the reason is one bounded
 paragraph without anything unseen: no control, format or default-ignorable character
 (`events::plain`). Whoever may not make the call themselves is shown that a request exists, for which
-tool and from whom, and none of its text or plan. Once it is decided, a full administrator and whoever
+tool and from whom, and none of its text, its plan or the note of whoever refused it.
+Once it is decided, a full administrator and whoever
 approved it read on, the latter only while they could still make such a call; refusing a request opens
 it to nobody. The list and the page are for people: refused to every token, by any front. The audit log
 holds the digests and the id of what a call is about, never the text.
@@ -4062,6 +4091,11 @@ may not), `approval.list`, `approval.show`, `approval.approve { request, plan }`
 `/admin/approvals` and `/admin/approvals/{id}`. Turning requests on takes a full administrator and the
 step-up. Turning them off is open to whoever decides, without the step-up in the admin: it only takes
 away.
+
+*A rolling deploy.* The revision made by an approved call names the request, and is hashed in a form of
+its own (`corlith_entity::chain`, form 4) that a binary from before the inbox does not know: it reports
+such a revision as changed. While two versions serve one site, leave requests off, or approve none until the
+last old process is gone. Nothing is damaged: the new binary verifies the same history.
 
 ### Undo
 
@@ -4102,12 +4136,12 @@ way; `log.undo { id }` and `corlith log undo ID`, with a dry run. None of it is 
 | Threat | Held by |
 |---|---|
 | An agent approves its own request, or another's | Deciding takes a person present, asked by the front, the executor and the module |
-| The thing, or what goes with it, is changed between the look and the approval | The plan and its basis, every id and revision of what goes or changes, are made again and compared, and once more by the run itself; the deletion is held to that set |
+| The thing, or what goes with it, is changed between the look and the approval, or changed and changed back | The digest names the plan that was shown; the plan and its basis, every id and revision of what goes or changes, are made again and compared, and once more by the run itself; the deletion is held to that set |
 | A deletion takes more than the approver knows | All of it is listed; what they may not see is counted and refuses the approval |
 | The approver goes away, or the server stops, half way | The run is a task of its own; what has no end is marked `unknown` and recorded, never run again |
 | Two people approve at once, or one twice | One conditional statement under the gate's lock |
 | A request outlives the rights it was made with | It ends in the transaction that takes them away; everything is read again at the approval; the run is within what both hold |
-| A request that talks the approver into it | Its text is marked as the asker's, bounded and plain; what the call is about is said by the site, apart from it |
+| A request that talks the approver into it | Its text is marked as the asker's, bounded and plain; what the call is about is said by the site, apart from it, and a title the asker wrote stands there in quotation marks |
 | A flooded inbox | The bounds, the agent's budgets, and nothing is asked by accident |
 | Secrets in a stored input | No tool with a secret in its input can be asked for |
 | Undo as a way to a right | Step-up, the same gate function as by hand, the actor's own authority |
@@ -4230,8 +4264,13 @@ with their password, and a task of the server does it with that account's rights
 deletion. The task carries the credential epoch of the session that began it, and reads the account with
 it before each deletion (`Invoker::account_now`): it ends when the account lost the permission or was
 blocked, when its sessions were ended, and when its password or its two-step sign-in changed, by whomever.
-**Signing out in the one browser does not end it**: that changes no credentials, only that browser's
-session, and the work was confirmed. The end is recorded in the audit log whatever ended it, with the
+It carries the key of that session too, which cannot be used as one, and ends when somebody ended just that
+session (seventy-seventh review BR4): `session::end_stored` leaves a mark under that key for a day
+(`ENDED_FOR`), in the transaction that deletes the session.
+**Signing out in the one browser does not end it**, nor signing in anew there, nor a session that runs out:
+these leave no mark and change no credentials, and the work was confirmed. So a browser that signed in
+anew since then has another session, and ending that one does not end the work; ending all of them, or a new
+password, does. The end is recorded in the audit log whatever ended it, with the
 reason (`ended_early`): the lease allows that record, not the permission. What it kept, and that it
 ended early, is written as messages (`kept`). If the server stops, the page says so after
 thirty seconds, and it can be begun again.
@@ -4252,7 +4291,7 @@ parts pass `corlith_composition::check`, markup the format's sanitiser, and both
 | Taking over an account or an address | No account is made, an author is an account only by the operator's mapping; an address in use is never moved, and a redirect leads only to an item the run brought |
 | A serialised value that makes an object, or one built to use memory | `values` knows no objects or references and bounds depth, elements and bytes; the length a text gives is checked against what is there before it is taken |
 | A web or agent caller naming a file on the server | `run`, `inspect` and the `rollback` tool are on the command line only and refuse everyone but its operator; `status` and `messages` name unpublished items: they need the restricted `import.administer`, and refuse an agent whatever its token's scope and through whichever front it asks (`imports::by_a_person`, asked of the actor) |
-| A stolen session, or a token, rolling an import back | The page's rollback is refused without a recent step-up of a signed-in session, and asks for `import.administer`, and whether the session's credentials are good still, again at each deletion |
+| A stolen session, or a token, rolling an import back | The page's rollback is refused without a recent step-up of a signed-in session, and asks for `import.administer`, and whether the session's credentials are good still and nobody ended that session, again at each deletion |
 
 ## Testing
 
@@ -4634,6 +4673,121 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
 - **Scaffolds** are made from what is tested here anyway: the theme `themes/harbour`, the plugin
   `examples/plugins/hello` (through the writer and the checks of `ai draft`), and for a content type
   the types of the entity crate. A file or directory that exists is never written over.
+
+## Preview environments (`corlith preview`)
+
+*(Written, awaiting independent verification.)* Somebody tries changes on a copy of the site, sees
+what differs, and a person brings chosen changes to the live site. The copy is a whole site of its
+own; what is new here is the point it was branched from, the comparison and the way back. The
+command line (`corlith-cli`, `preview.rs`) makes, serves and removes previews; the kernel
+(`corlith-kernel`, `preview/`) says what a site holds, compares and promotes, and holds back what a
+preview must not do. For site builders: `docs/guide/previews.md`.
+
+- **A preview is made with what exists.** `preview create` makes the copy `sync` makes, by the same
+  function (a backup, then `backup sanitise`; `--whole` leaves personal data in), and restores it into
+  an environment of its own: a SQLite file, a files directory and a plugin directory below
+  `previews/<id>/` beside `storage.files_dir`. The operator may name another database with
+  `--database-url-env VARIABLE`; it must hold nothing. Plugins are held as after any restore of an
+  archive that nothing vouches for.
+- **Known by a record.** `previews/<id>/preview.json` is written before anything else is made and
+  says `ready` last. One that is not ready was stopped half way, and the next `create` removes it, as
+  it does one that is over its age. A preview is removed by its record: its directory, and the tables
+  of a named database that itself says (`kv`, `kernel/preview`) that it is this preview's. A
+  directory without a record of its own id, and a link, are somebody's own. A named database that
+  holds something and has no mark is one whose `create` was killed after the restore: it is not
+  emptied, for whose it is cannot be known, and the record stays so that the copy is not forgotten
+  (`--leave-database` lets go of it). A lock lets one command at
+  a time make, remove or promote; another is held while a preview is served or worked in.
+- **No other site runs on a preview's database.** The kernel refuses to start a site without
+  `preview.name` on a database that carries the mark (`preview::refuse_marked`, before a migration is
+  applied), since that database is emptied when the preview is over. `corlith preview adopt` makes it
+  the site's own: it forgets the record first, then takes the mark off through the gate (audited,
+  `preview.adopt`), so that a kill in between leaves the mark. Deleting asks the live environment's
+  database for the mark as well and refuses when it is this preview's: the question goes to the
+  database, for two addresses may lead to one. A backup is written of such a site and says that it is
+  not recorded.
+- **The settings are derived, never read.** An environment variable wins over a settings file, so a
+  settings file for the preview would open the live database wherever the live site is configured by
+  the environment. `corlith preview …` builds the preview's settings in memory from the built-in
+  defaults, a list of settings taken from the live site, and the record. The list is closed: a setting
+  added later, a secret among them, stays behind until somebody puts it on the list. The development server
+  of the frontend, the render service and the web API are off; `--web-api` turns the last one on, is
+  kept in the record, and takes the live site's limits of requests, never `api.cors_origins`.
+- **Its secrets are its own.** Sessions, API tokens and two-step secrets are not in the copy, a
+  ledger key is made by the restore, and `governance::forget_site_keys` takes every key the site keeps
+  in its database out (`state::SITE_KEYS`), so that the preview makes new ones. The address is
+  `http://<name>.localhost:<port>`, because browsers send a cookie to every port of a host; an address
+  given with `--address` must have a host of its own.
+- **No effect outside, held in the kernel** for every site with `preview.name`: mail goes to the log
+  whatever transport there is, every request to another server through the site's way out
+  (`plugin_outside::Outbound`: plugins, the catalogue, the check of links) is refused, no page is sent
+  to the render service (`ssr.enabled` has no effect; the browser renders), only schedules on a list of housekeeping run, a request for another
+  host is refused before a cookie is read, `robots.txt` refuses everything and every answer carries
+  `X-Robots-Tag: noindex, nofollow`. One way out is not closed yet: a plugin call that outlives its
+  application finds the site's context gone, and `KernelHost::outbound` (`host.rs`) then answers with
+  the open network (ROADMAP). A server that runs stops when the preview's time is over; a job worker
+  started with `preview run` does not. The administration says on every page that it is a preview.
+- **The point of branching is two states.** `preview::state::State` holds digests: of each
+  configuration document, of each part (title, published, key, stage, each field) of each content item
+  and term, of each address and file. One is taken of the live site before the copy is written and one
+  of the preview once it is made; both are kept beside the preview (`begun.json`). A part changed in
+  the preview when its digest is not the one the preview began with, and on the live site likewise;
+  an item is *both* when both changed something of it and they do not agree. That the two did not
+  begin alike (personal data was taken out) is thereby no change, and what changes on the live site
+  while the copy is written counts as a change of the live site.
+- **The diff names, it does not quote.** Ids, types, stable keys, names of documents, fields and
+  configuration values, counts. No title, value, path or file name is in it. Accounts, roles, plugins
+  and their configuration, public cards and secrets are not compared, and it says so.
+- **Promotion is a run of the ordinary services.** Configuration goes through the gate's import with
+  `ImportScope::Exactly`, which names what each document held when the plan was made and refuses
+  under the lock when one holds something else. Items go through the tools' saves: only the parts the
+  preview changed, against the revision the plan read; a new item keeps its id, so references need no
+  translation and a second run finds what the first one made. Documents that name items (menus,
+  placements, `system.site`) come after the items. Each revision's log names the preview.
+- **What a save becomes is in the plan.** Where the live type has review stages (the stages the plan
+  itself brings counted), what is brought is a version in review: the plan says so, and the published
+  state is left for a person. Where it has none and the preview's version waits in review, a change of
+  a published item is left out, since the save would make it public. Documents that govern access carry
+  a note of what they decide (`decides`; a test holds every configuration namespace to a decision).
+- **A plan that is shown and then run.** The digest is over everything the run would do, the values
+  and what they are written over included. `--dry-run` prints it, `--expect <digest>` runs exactly
+  that, and fails when the plan is another one by now, an empty one included; at a terminal the plan is shown and `yes` asked for. A backup is written, then the plan is
+  made again and must have the same digest.
+- **What stops, and what is left.** A thing changed on both sides is not brought, also when it is
+  named. Nor is a part whose value the copy had replaced, or one that holds a stand-in address, since
+  the stand-in would take the address's place. A deletion is brought only with `--delete` and its whole
+  name, held to the set the plan listed. Translations, addresses, files, stages, page metadata and
+  changed keys are said and left for a person.
+- **A kill in the middle** leaves what was already brought, each save in its own transaction, and an
+  audit record `preview.promote` with the phase `started` and no other. The next diff finds the parts
+  that came the same on both sides, and the next run brings the rest.
+- **Agents** work over the web API of a preview made with `--web-api`, with a token made there, and read `preview.changes`: what was changed in
+  the preview since it was made, of the configuration the token administers, the items it may view and
+  the fields it may see. The tool knows nothing of the live site. The comparison with it, and
+  promotion, are no tools and take no actor but the command line's operator, so no token, no page and
+  no approval reaches them. The data policy (`[ai.data]`) covers what the site itself sends to a model;
+  what an agent of somebody else's reads is bounded by its token's scope, as everywhere.
+
+| Threat | What holds | Test |
+|---|---|---|
+| The live database is opened as the preview's, by an environment variable or a relative path | Settings derived in memory with absolute paths; nothing read from the environment | `a_preview_is_not_opened_by_the_live_sites_environment` |
+| A secret or a signing key of the live site is in the preview | A closed list of settings; `forget_site_keys` | `a_preview_has_secrets_of_its_own` |
+| The live site's session cookie comes to the preview, or the other way round | A host of its own; 421 for any other before a cookie is read | `a_preview_answers_at_its_own_host_only_and_to_no_search_engine`, `a_preview_is_reached_by_its_own_commands_and_at_its_own_host` |
+| Mail, requests or scheduled work leave the preview | Held in the kernel over any transport given | `nothing_leaves_a_preview`, `no_schedule_of_a_preview_acts`, `a_preview_has_no_setting_that_leads_out_of_it` |
+| The database of a preview became the live site's, and is emptied with the preview | The site does not start on a marked database; deleting asks the live site's database for the mark | `a_previews_database_that_became_the_sites_is_not_emptied`, `a_previews_file_that_became_the_sites_database_is_not_deleted` |
+| A `create` that was killed leaves a copy nobody knows of | The record stays until the database is empty or let go of | `a_copy_that_was_never_marked_stays_listed` |
+| What waits in review in the preview is public on the live site | Left out where the live type has no stages | `a_version_in_review_does_not_come_out_as_published` |
+| A named database that holds something is overwritten | Refused unless it holds nothing | `a_named_database_is_taken_empty_and_left_empty` |
+| `delete` removes what `create` did not make | Record of the same id, no link, the database's own mark | `only_what_create_made_is_deleted`, `a_named_database_is_taken_empty_and_left_empty` |
+| A preview is removed under who works in it | A shared lock while it is used | `a_preview_in_use_is_not_deleted` |
+| Personal data in the copy, in the states kept beside it or in the diff | The sanitised copy by default; digests; names only | `a_copy_has_no_personal_data_and_its_stand_ins_stay_there`, `changes_tried_in_a_preview_come_to_the_live_site` |
+| A stand-in takes the place of an address on the live site | Such parts and values are refused | `a_copy_has_no_personal_data_and_its_stand_ins_stay_there` |
+| Something else is run than was shown | The digest, checked again after the backup; each save held to what the plan read | `a_promotion_is_held_to_the_plan_that_was_shown`, `an_expected_plan_that_became_empty_is_refused`, `what_changed_since_the_plan_is_not_written_over` |
+| Work on the live site is lost | A conflict stops the item, also when it is named | `a_conflict_stops_that_item_and_no_other` |
+| A deletion nobody asked for | `--delete` with the whole name | `a_deletion_comes_only_by_its_name` |
+| A run that is killed leaves a site nobody understands | Each save whole; the comparison goes on from there; the backup | `a_promotion_that_stopped_half_way_goes_on` |
+| Accounts, roles or plugins come with the content | Not compared, no part of a plan | `authority_and_accounts_stay_in_the_preview` |
+| An agent compares or promotes, or learns of what it may not see | The operator only; view and field access for `preview.changes` | `an_agent_reads_the_changes_it_may_see_and_brings_nothing`, `an_agent_works_in_a_preview_that_was_made_for_it` |
 
 ## Databases
 

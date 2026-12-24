@@ -367,9 +367,21 @@ fn call_digest(tool: &str, input: &str) -> String {
     crate::tools::digest(&format!("corlith.approval-call.1\n{tool}\n{input}"))
 }
 
-/// What an approver sends back: the call and the plan they were shown.
-fn plan_digest(call: &str, plan: &str) -> String {
-    crate::tools::digest(&format!("corlith.approval-plan.1\n{call}\n{plan}"))
+/// What an approver sends back: the call and the plan they were shown. Of the plan it holds what
+/// two are compared by ([`Proposal::same_as`]), not its lines, which are in somebody's language: it
+/// is the same digest whoever the plan was made as.
+fn plan_digest(call: &str, plan: &Proposal) -> Result<String> {
+    let plan = serde_json::to_string(&json!({ "output": plan.output, "basis": plan.basis }))
+        .map_err(Error::internal)?;
+    Ok(crate::tools::digest(&format!(
+        "corlith.approval-plan.2\n{call}\n{plan}"
+    )))
+}
+
+/// The digest of `request`'s call with `plan`.
+fn digest_with(request: &Request, plan: &Proposal) -> Result<String> {
+    let input = serde_json::to_string(&request.input).map_err(Error::internal)?;
+    plan_digest(&call_digest(&request.tool, &input), plan)
 }
 
 /// `text` as one bounded paragraph with nothing in it that is not seen (`crate::events::plain`).
@@ -804,7 +816,7 @@ pub(crate) async fn ask(ctx: &AppContext, actor: &Actor, asked: Asked) -> Result
     }
     let call = call_digest(asked.tool, &asked.input);
     let plan = plan_text(&asked.plan)?;
-    let digest = plan_digest(&call, &plan);
+    let digest = plan_digest(&call, &asked.plan)?;
     let lock = ctx.governance.lock_for_records().await?;
     let db = lock.0.db();
     let result = async {
@@ -965,6 +977,18 @@ pub struct Shown {
     pub site: Option<Description>,
     /// Why the site cannot say it: the call would be refused as things are now.
     pub site_refuses: Option<String>,
+    /// Whether what is shown is another plan than the one it was asked with: something changed
+    /// since. The request's plan and digest here are those of what is shown.
+    pub changed: bool,
+}
+
+impl Shown {
+    /// The digest an approval of what is shown names: none while nothing is, since the call would
+    /// be refused, and none for whoever may not read the request.
+    pub fn plan(&self) -> Option<&str> {
+        let shown = self.request.state != State::Waiting || self.site.is_some();
+        (self.readable && shown).then_some(self.request.plan_digest.as_str())
+    }
 }
 
 async fn username(ctx: &AppContext, id: Option<Uuid>) -> Option<String> {
@@ -978,6 +1002,8 @@ async fn shown(ctx: &AppContext, mut request: Request, readable: bool) -> Result
     if !readable {
         request.input = Value::Null;
         request.reason = String::new();
+        // Whoever refused it could read it, and may have written of what it says (BR3).
+        request.note = None;
         request.plan = Proposal {
             output: Value::Null,
             text: Vec::new(),
@@ -995,6 +1021,7 @@ async fn shown(ctx: &AppContext, mut request: Request, readable: bool) -> Result
         readable,
         site: None,
         site_refuses: None,
+        changed: false,
         request,
     })
 }
@@ -1064,19 +1091,40 @@ async fn still_may(ctx: &AppContext, viewer: &Invoker, request: &Request) -> Res
 /// Request `id` as `viewer`, a person who may decide, may see it: whole for a full administrator,
 /// while it waits for whoever could make the call themselves, and afterwards for whoever approved
 /// it and could make such a call still. Refusing a request opens it to nobody (seventy-fifth
-/// review BP2).
+/// review BP2), nor does one that touches more than [`MAX_TOUCHED`] things by now: only a full
+/// administrator reads it (seventy-eighth review BS14).
+///
+/// While it waits the call is planned anew, and that plan is what the page describes, what its
+/// digest names and what an approval is of ([`approve`] compares it with the plan as it is then,
+/// made as the asker), whatever plan the request was asked with (seventy-seventh review BR1).
+/// Nothing is written: looking at a request does not change it.
 pub async fn show(ctx: &AppContext, viewer: &Invoker, id: Uuid) -> Result<Shown> {
     let actor = viewer.actor();
     person(actor)?;
     require_now(ctx, actor, APPROVALS_DECIDE).await?;
-    let request = find(ctx, id).await?;
+    let mut request = find(ctx, id).await?;
     let everything = viewer.principal().is_admin;
     if request.state == State::Waiting {
         let told = crate::tools::registry()?
             .describe(ctx, viewer, &request.tool, request.input.clone())
             .await;
+        let (mut changed, mut could) = (false, false);
         let (site, refused) = match told {
-            Ok((_, told)) => (Some(told), None),
+            Ok((plan, told)) => {
+                // Of a call beyond the bound nobody was asked whether they may delete each of
+                // the things that go ([`crate::told::deleted`]): it opens to nobody by that.
+                could = told.touches <= MAX_TOUCHED;
+                match beyond(&plan, told.touches)? {
+                    Some(refused) => (None, Some(refused.to_string())),
+                    None => {
+                        let digest = digest_with(&request, &plan)?;
+                        changed = digest != request.plan_digest;
+                        request.plan = plan;
+                        request.plan_digest = digest;
+                        (Some(told), None)
+                    }
+                }
+            }
             Err(
                 error @ (Error::NotFound(_)
                 | Error::AccessDenied(_)
@@ -1085,10 +1133,11 @@ pub async fn show(ctx: &AppContext, viewer: &Invoker, id: Uuid) -> Result<Shown>
             ) => (None, Some(error.to_string())),
             Err(error) => return Err(error),
         };
-        let readable = everything || site.is_some();
+        let readable = everything || could;
         let mut shown = shown(ctx, request, readable).await?;
         shown.site = site;
         shown.site_refuses = refused.filter(|_| readable);
+        shown.changed = changed && readable;
         return Ok(shown);
     }
     let approved = matches!(
@@ -1139,22 +1188,21 @@ async fn decide(
     Ok(db.execute(&update).await? == 1)
 }
 
-/// Put `plan`, which touches `touches` things, in the place of the one `request` was stored with,
-/// while it waits: what to answer whoever approved the old one. A plan that could not have been
-/// asked for ends the request.
+/// Put `plan`, made as the asker and touching `touches` things, in the place of the one `request`
+/// was stored with, while it waits: the request with it. A plan that could not have been asked for
+/// ends the request, and is refused.
 async fn replan(
     ctx: &AppContext,
-    request: &Request,
+    request: Request,
     plan: &Proposal,
     touches: usize,
-) -> Result<Error> {
+) -> Result<Request> {
     if let Some(refused) = beyond(plan, touches)? {
         end_for_good(ctx, request.id, TOO_MUCH).await?;
-        return Ok(refused);
+        return Err(refused);
     }
-    let input = serde_json::to_string(&request.input).map_err(Error::internal)?;
     let text = plan_text(plan)?;
-    let digest = plan_digest(&call_digest(&request.tool, &input), &text);
+    let digest = digest_with(&request, plan)?;
     let lock = ctx.governance.lock_for_records().await?;
     let done = lock
         .0
@@ -1163,7 +1211,7 @@ async fn replan(
             &Query::update()
                 .table(REQUESTS_TABLE)
                 .value("plan", text)
-                .value("plan_digest", digest)
+                .value("plan_digest", digest.as_str())
                 .and_where(Expr::col("id").eq(request.id))
                 .and_where(Expr::col("state").eq(State::Waiting.as_str()))
                 .and_where(Expr::col("plan_digest").eq(request.plan_digest.as_str()))
@@ -1172,8 +1220,11 @@ async fn replan(
         .await
         .map(drop);
     settle(lock, done).await?;
-    // Said to be so only to whoever may see it: the page shows the new plan.
-    Ok(conflict(msg!("kernel-approvals-plan-changed")))
+    Ok(Request {
+        plan: plan.clone(),
+        plan_digest: digest,
+        ..request
+    })
 }
 
 /// End request `id`, which nobody can approve any more, and record it.
@@ -1217,6 +1268,13 @@ pub async fn approve(
     let tools = crate::tools::registry()?;
     let (tool, input) = (request.tool.as_str(), request.input.clone());
 
+    // The approver first, with their own eyes: whoever could not make the call themselves, or does
+    // not see all of what goes, learns nothing here and changes nothing (BR9). The request goes on
+    // waiting for somebody who may.
+    let (seen, told) = tools.describe(ctx, approver, tool, input.clone()).await?;
+    if !told.unseen.is_empty() {
+        return Err(Error::access_denied(said(msg!("kernel-approvals-unseen"))));
+    }
     // The asker as it stands now, and the plan as it is now.
     let Some(held) = standing_now(ctx, &request.asker).await? else {
         return Err(asker_gone(ctx, id).await?);
@@ -1229,22 +1287,23 @@ pub async fn approve(
         Err(Error::AccessDenied(_)) => return Err(asker_gone(ctx, id).await?),
         Err(error) => return Err(error),
     };
-    if !plan.same_as(&request.plan) {
-        return Err(replan(ctx, &request, &plan, touches).await?);
-    }
+    // What the request stands on is that plan from now on, and the approval is of it only if it is
+    // what the page showed.
+    let request = if digest_with(&request, &plan)? == request.plan_digest {
+        request
+    } else {
+        replan(ctx, request, &plan, touches).await?
+    };
     if shown != request.plan_digest {
         return Err(conflict(msg!("kernel-approvals-plan-changed")));
     }
     // What both may do: refused here, the request goes on waiting for somebody who may.
     let both = approver.within_both(&held.principal);
-    let (theirs, _) = tools.describe(ctx, &both, tool, input.clone()).await?;
-    // And all of it seen by the approver, with their own eyes.
-    let (seen, told) = tools.describe(ctx, approver, tool, input).await?;
+    let (theirs, _) = tools
+        .describe(ctx, &both, request.tool.as_str(), input)
+        .await?;
     if !theirs.same_as(&plan) || !seen.same_as(&plan) {
         return Err(conflict(msg!("kernel-approvals-plan-changed")));
-    }
-    if !told.unseen.is_empty() {
-        return Err(Error::access_denied(said(msg!("kernel-approvals-unseen"))));
     }
 
     // From the decision on it runs in a task of its own: whoever goes away — a browser, a request
@@ -1710,6 +1769,20 @@ mod tests {
         )
         .await;
         assert!(matches!(run, Err(Error::AccessDenied(_))), "{run:?}");
+        // What a token may run itself: nothing but the binding refuses it here (BR10).
+        let input = json!({ "type": "note", "id": site.item.id, "title": "Written" });
+        let flags = crate::tools::Flags::default();
+        let written = crate::tools::run(ctx, &site.asker, "content.update", input.clone(), flags);
+        let written = written.await;
+        assert!(
+            matches!(written, Err(Error::AccessDenied(_))),
+            "{written:?}"
+        );
+        let now = ctx.entities.get_raw(site.item.id).await.expect("item");
+        assert_eq!(now.revision_id, site.item.revision_id);
+        let own = Invoker::caller(&site.caller, corlith_tools::Front::Api);
+        let written = crate::tools::run(ctx, &own, "content.update", input, flags).await;
+        written.expect("the token itself may");
         let settings = crate::editorial::Settings::default();
         let saved = crate::editorial::save_settings(ctx, site.asker.actor(), settings).await;
         assert!(matches!(saved, Err(Error::AccessDenied(_))), "{saved:?}");
@@ -1785,6 +1858,38 @@ mod tests {
         panic!("{:?}", find(ctx, request.id).await);
     }
 
+    /// BP10, BR10: how an approved call ended may be known only after it was marked `unknown`; it is
+    /// written over the mark, once, and over nothing else.
+    #[corlith_db::test]
+    async fn an_end_that_comes_late_is_written_over_the_mark(db: Db) {
+        let site = Fixture::new(db.clone()).await;
+        let ctx = site.app.context();
+        let request = site.asks().await;
+        let long_ago = Timestamp::from_datetime(Utc::now() - MAX_RUNNING * 2).expect("a time");
+        db.execute(
+            &Query::update()
+                .table(REQUESTS_TABLE)
+                .value("state", State::Approved.as_str())
+                .value("ended_at", long_ago)
+                .to_owned(),
+        )
+        .await
+        .expect("changed");
+        assert_eq!(sweep(ctx).await.expect("swept").unknown, 1);
+        let state = async || find(ctx, request.id).await.expect("kept").state;
+        assert_eq!(state().await, State::Unknown);
+        let by = operator();
+        outcome(ctx, by.actor(), &request, None)
+            .await
+            .expect("told");
+        assert_eq!(state().await, State::Done);
+        let failed = Error::conflict("later");
+        outcome(ctx, by.actor(), &request, Some(&failed))
+            .await
+            .expect("told");
+        assert_eq!(state().await, State::Done);
+    }
+
     /// BP5: a plan too large to keep is not kept in the place of the old one either.
     #[corlith_db::test]
     async fn a_new_plan_is_bounded_like_the_first(db: Db) {
@@ -1793,7 +1898,8 @@ mod tests {
         let request = site.asks().await;
         let mut plan = request.plan.clone();
         plan.text = vec!["x".repeat(MAX_PLAN_BYTES)];
-        replan(ctx, &request, &plan, 1).await.expect("answered");
+        let refused = replan(ctx, request.clone(), &plan, 1).await;
+        assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
         let now = find(ctx, request.id).await.expect("kept");
         assert_eq!(now.state, State::Ended);
         assert_eq!(now.plan_digest, request.plan_digest);

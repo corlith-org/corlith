@@ -153,6 +153,10 @@ impl KernelSharedProps {
         if !site.visitor_account_links {
             shown["account_links"] = Value::Bool(false);
         }
+        // Every page of the administration says so (`crate::preview`).
+        if let Some(name) = &self.ctx.settings.preview.name {
+            shown["preview"] = Value::String(name.clone());
+        }
         // Said once somebody chose it: every page then shows times on this clock.
         if let Some(zone) = crate::editorial::chosen_zone(&self.ctx).await? {
             shown["time_zone"] = Value::String(zone);

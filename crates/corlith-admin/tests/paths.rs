@@ -630,6 +630,17 @@ async fn managed_redirects_and_every_open_redirect_shape(db: Db) {
     .await;
     assert_eq!(local.status.as_u16(), 302);
     assert_redirect(&visitor.get("/home-again").await, 302, "/");
+    // Written with the other scheme it is still this site: no address outside it.
+    let other = send(
+        &mut mover,
+        Method::POST,
+        "/admin/redirects",
+        post("/home-secure", "https://localhost:8080/"),
+        referer,
+    )
+    .await;
+    assert_eq!(other.status.as_u16(), 302);
+    assert_redirect(&visitor.get("/home-secure").await, 302, "/");
     // Reserved sources, loops.
     // Nor a question mark or a hash that is written so that the check of the path does not see
     // what it stands for (seventy-sixth review BQ5); a query but the number of an entry is none.

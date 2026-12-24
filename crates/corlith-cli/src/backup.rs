@@ -144,6 +144,11 @@ pub(crate) async fn create(
         )?;
         return Ok(made);
     }
+    // Such a site does not start, so nothing is recorded; the backup is as good as any.
+    if let Err(error) = corlith_kernel::preview::refuse_marked(&env.settings.preview, &db).await {
+        say(io, format!("Not recorded in the audit log: {error}"))?;
+        return Ok(made);
+    }
     let detail = json!({
         "digest": made.digest,
         "encrypted": key.is_some(),
