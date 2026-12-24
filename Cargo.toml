@@ -109,7 +109,7 @@ sea-query = { version = "1.0.2", default-features = false, features = ["backend-
 sea-query-sqlx = { version = "0.9.1", default-features = false, features = ["sqlx-postgres", "sqlx-mysql", "sqlx-sqlite", "with-json", "with-uuid", "with-chrono"] }
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 proptest = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
