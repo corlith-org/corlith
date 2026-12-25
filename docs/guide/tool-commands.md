@@ -299,7 +299,7 @@ Approve a request: the call runs once, now, as yours, within what you and whoeve
 | `REQUEST` (required) | The request's id. |
 | `PLAN` (required) | The plan you were shown, as `approval.show` names it. |
 
-## `corlith approval ask`
+## `approval.ask` (not a command)
 
 Ask a person to run a tool that an API token may not run itself: the call is planned as its dry run and stored, and nothing runs until a person approves exactly that plan. `approval.tools` says what may be asked for, `approval.mine` what became of it.
 
@@ -377,7 +377,7 @@ The requests that wait for a person (with `all`, those that ended too, as long a
 |---|---|
 | `--all` | Those that ended too. |
 
-## `corlith approval mine`
+## `approval.mine` (not a command)
 
 What this API token, or its agent, asked a person for, newest first, and what became of each request.
 
@@ -1320,6 +1320,54 @@ Fire the schedules that are due and run the jobs that are due, one after another
 |---|---|
 | `--limit` | Run at most this many jobs (1000 unless given). |
 
+## `corlith listing create`
+
+Make a listing of content items: which types, under which conditions, in which order, and the page that shows it. Each reader sees only the items they may view. Refused when the name or the address is in use.
+
+| | |
+|---|---|
+| Tool | `listing.create` |
+| Needs | `listings.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `listing.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | Its key, e.g. `coming_events`. |
+| `LABEL` (required) | What the administration calls it. |
+| `--condition` | What every listed item fulfils (none: every item). |
+| `--description` |  |
+| `--empty-text` | Shown when nothing is listed. |
+| `--page-size` | Items on one page (10 unless given). |
+| `--path` | The address of its page, e.g. `/events` (none: it has no page). |
+| `--show-field` | Show these fields beside the title in a table; none: each item in its summary. |
+| `--sort` | Earlier ones first (none: newest first). |
+| `--title` | The title of its page (the label unless given). |
+| `--type` (required) | The content types it lists, by key. |
+
+## `corlith listing list`
+
+Every listing: what it lists and the address of its page, if it has one.
+
+| | |
+|---|---|
+| Tool | `listing.list` |
+| Needs | `listings.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
 ## `corlith log list`
 
 List the records of the application log, or of the audit log, newest first (each needs its own page's permission, and an audit record shows what you may read of it).
@@ -1868,7 +1916,7 @@ Write a value into the site's key/value store, for a repair (never a secret, nor
 
 ## `corlith status`
 
-The site's version, database and its migrations, storage, mail, jobs, search and cache backend.
+The site's version, database and its migrations, storage, mail, jobs, search, cache backend and scheduled backups.
 
 | | |
 |---|---|
@@ -2076,6 +2124,53 @@ How much of the interface each language of the site has wording for, and how muc
 | Argument | |
 |---|---|
 | `--language` | Only this language, by its code (`fr`). |
+
+## `corlith type add-field`
+
+Add one field to a content type, after the ones it has. Items keep their values; the new field is empty in each.
+
+| | |
+|---|---|
+| Tool | `type.add_field` |
+| Needs | `structure.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `subtype.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type, by its key. |
+| `--field` (required) | The field. |
+
+## `corlith type create`
+
+Make a content type with its fields, ready for items. Refused when the name is in use.
+
+| | |
+|---|---|
+| Tool | `type.create` |
+| Needs | `structure.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `subtype.create` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | Its key, e.g. `event`: lower-case letters, digits and `_`, beginning with a
+letter. It cannot be changed here later. |
+| `LABEL` (required) | What people call it, e.g. `Event`. |
+| `--description` |  |
+| `--field` | Its fields, in the order of the form. Every item has a title beside them: give none here. |
 
 ## `corlith user assign-role`
 

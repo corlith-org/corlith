@@ -763,6 +763,55 @@ async fn a_preview_has_secrets_of_its_own(db: Db) {
     }
 }
 
+/// A preview has no way to a language model unless the operator lends it one for a command, and
+/// then the plan is made and carried out there: the live site stays as it is.
+#[corlith_db::test]
+async fn the_assistant_works_in_a_preview_only_when_it_is_lent_the_model(db: Db) {
+    use corlith_ai::testing::{MockProvider, text_reply, tool_call};
+    let mut world = World::new(&db).await;
+    let model = std::sync::Arc::new(MockProvider::new());
+    world.env.settings.ai.api_key = Some("the-key-of-the-model".to_owned());
+    world.env.provider = Some(model.clone());
+    world.ok(&["preview", "create", "spring"]).await;
+    let off = world
+        .fails(&["preview", "run", "spring", "assist", "A menu link"])
+        .await;
+    assert!(off.contains("not available"), "{off}");
+    assert!(model.requests().is_empty());
+
+    model.push(Ok(tool_call(
+        "menu_add",
+        json!({ "menu": "main", "id": "tried", "title": "Tried", "path": "/tried" }),
+    )));
+    model.push(Ok(text_reply("One link.")));
+    let assist = |more: &'static [&'static str]| {
+        let start = ["preview", "run", "--with-assistant", "spring", "assist"];
+        [&start[..], more].concat()
+    };
+    let out = world.ok(&assist(&["A menu link"])).await;
+    assert!(out.contains("[menu.add]"), "{out}");
+    let record = std::fs::read_to_string(world.only().join("preview.json")).expect("reads");
+    assert!(!record.contains("the-key-of-the-model"), "{record}");
+    let live = world.ok(&["menu", "list"]).await;
+    assert!(!live.contains("Tried"), "{live}");
+
+    // It is lent to the site assistant alone: nothing else sends the live site's provider anything
+    // (seventy-ninth review BT1).
+    let asked = model.requests().len();
+    let start = ["preview", "run", "--with-assistant", "spring"];
+    let draft = [
+        "ai",
+        "draft",
+        "--instructions",
+        "Greet",
+        "--out",
+        "never-made",
+    ];
+    let refused = world.fails(&[&start[..], &draft[..]].concat()).await;
+    assert!(refused.contains("not configured"), "{refused}");
+    assert_eq!(model.requests().len(), asked);
+}
+
 /// The URL of the database of `db`.
 async fn url(test: &TestDatabase) -> String {
     let base = test_database_url().expect("a URL");

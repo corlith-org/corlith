@@ -156,7 +156,7 @@ settings such as unsigned plugins enabled (development is opt-in:
 
 Background jobs (`[jobs]`): `jobs.workers` (default `true`) runs workers and the scheduler inside `serve`;
 `jobs.queues` names the queues and how many of their jobs run at once in one process (default
-`default = 4`, `mail = 2`, `packages = 2`); `lease_secs`, `heartbeat_secs`, `poll_interval_ms`,
+`backups = 1`, `default = 4`, `mail = 2`, `mail_resets = 4`, `packages = 2`); `lease_secs`, `heartbeat_secs`, `poll_interval_ms`,
 `schedule_interval_secs`, `recovery_interval_secs` and `shutdown_grace_secs` tune the workers; `max_attempts`,
 `timeout_secs` and `max_payload_bytes` are the defaults of a job; `[jobs.retention]` (`succeeded_hours`,
 `dead_days`, `cancelled_hours`, `max_succeeded_per_type`) says how long finished jobs are kept and

@@ -130,7 +130,10 @@ discarding the component *and every compiler message* — when:
 - the compiler read any file outside the draft's `src/` and `assets/` (dep-info inputs);
 - the draft crate read an environment variable at compile time (`# env-dep:`).
 
-A successful build without dep-info is an internal error, not a success.
+A successful build without dep-info, or whose dep-info does not name the draft's `src/lib.rs`, is
+an internal error, not a success. The build script knows the two places Cargo writes dep-info to
+(`deps/` until 1.99, `build/<package>/<hash>/out/` from 1.100); with a Cargo that has a third,
+nothing is built until the script knows it too.
 
 ## 4. Compiler output is untrusted
 

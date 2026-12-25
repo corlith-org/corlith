@@ -1,4 +1,5 @@
-//! `Admin/People/PersonalData`: what plugins keep about the person with one e-mail address, shown
+//! `Admin/People/PersonalData`: what plugins and the site assistant keep
+//! about the person with one e-mail address, shown
 //! (and kept as a file by the browser) or erased. Gated by the restricted `user.administer` and
 //! the session's step-up; audited as `personal.export` and `personal.erase`, never with the
 //! address, which is no part of any URL either. The site's own account of a person is deleted on
@@ -12,7 +13,8 @@ use axum::response::Response;
 use corlith_core::msg;
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
-use corlith_kernel::plugin_personal::{self, Erased, PersonalData};
+use corlith_kernel::plugin_personal::Erased;
+use corlith_kernel::site_assistant::personal::{self, Export};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
 
@@ -31,7 +33,7 @@ pub struct AddressInput {
 async fn page(
     inertia: Inertia,
     email: &str,
-    found: Option<PersonalData>,
+    found: Option<Export>,
     erased: Option<Erased>,
 ) -> Result<Response, HttpError> {
     inertia
@@ -58,7 +60,7 @@ pub async fn export(
 ) -> Result<Response, HttpError> {
     admin(&principal, USER_ADMINISTER)?;
     let input: AddressInput = input.parse()?;
-    let found = plugin_personal::export(&ctx, &principal.actor(), &input.email).await?;
+    let found = personal::export(&ctx, &principal.actor(), &input.email).await?;
     page(inertia, input.email.trim(), Some(found), None).await
 }
 
@@ -71,7 +73,7 @@ pub async fn erase(
 ) -> Result<Response, HttpError> {
     admin(&principal, USER_ADMINISTER)?;
     let input: AddressInput = input.parse()?;
-    let erased = plugin_personal::erase(&ctx, &principal.actor(), &input.email).await?;
+    let (erased, _) = personal::erase(&ctx, &principal.actor(), &input.email).await?;
     if !erased.is_complete() {
         // Never a passing "done": what is left stays on the page, with why.
         return page(inertia, input.email.trim(), None, Some(erased)).await;

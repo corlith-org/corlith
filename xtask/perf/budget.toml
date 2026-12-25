@@ -1,0 +1,76 @@
+# What a page and a request may cost. `cargo xtask perf` holds the pages to it and `cargo xtask bench`
+# the requests, both nightly. Raise a number only in the change that makes it grow, and say why
+# there. Times are never here: they say as much about the machine as about Corlith.
+
+# What a first visit downloads, compressed (gzip): in all, the scripts, the styles, the document.
+# Each number is what was measured on 2026-12-24 and 3% more.
+
+[pages.home]
+total_gzip_bytes = 159_500
+script_gzip_bytes = 145_000
+style_gzip_bytes = 8_200
+html_gzip_bytes = 3_400
+
+[pages.item]
+total_gzip_bytes = 156_000
+script_gzip_bytes = 142_500
+style_gzip_bytes = 8_200
+html_gzip_bytes = 2_600
+
+[pages.dashboard]
+total_gzip_bytes = 232_500
+script_gzip_bytes = 174_000
+style_gzip_bytes = 14_300
+
+[pages."content list"]
+total_gzip_bytes = 231_500
+script_gzip_bytes = 173_500
+style_gzip_bytes = 14_300
+
+[pages.editor]
+total_gzip_bytes = 251_500
+script_gzip_bytes = 193_000
+style_gzip_bytes = 14_300
+
+# Statements sent to the database and bytes answered (not compressed), on a site of 150 items; what
+# was measured on SQLite on 2026-12-24 and a little more. "cold": nothing is cached, not even the
+# configuration. "cached": the same visitor again. "reader": signed in, without the page cache.
+#
+# A request that sends more statements on the large site than on the one of three items fails,
+# whatever its budget, unless `per_row` says what the growth is and what bounds it.
+
+[requests]
+"front page, cold" = { queries = 226, bytes = 15_000, per_row = "bylines: three for each author on the page" }
+"front page, cached" = { queries = 8, bytes = 15_000 }
+"front page, reader" = { queries = 33, bytes = 15_200, per_row = "bylines: three for each author on the page" }
+"item, cold" = { queries = 326, bytes = 10_000 }
+"item, cached" = { queries = 8, bytes = 10_000 }
+"item, reader" = { queries = 46, bytes = 10_200 }
+"listing, cold" = { queries = 246, bytes = 33_700, per_row = "bylines: three for each author on the page" }
+# 9, and one more now and then: a statement of the background falls into the measurement.
+"listing, cached" = { queries = 10, bytes = 33_700 }
+"listing, reader" = { queries = 37, bytes = 33_900, per_row = "bylines: three for each author on the page" }
+"term, cold" = { queries = 351, bytes = 28_700, per_row = "bylines: three for each author on the page" }
+"term, cached" = { queries = 16, bytes = 28_700 }
+"term, reader" = { queries = 70, bytes = 28_900, per_row = "bylines: three for each author on the page" }
+"search, cold" = { queries = 188, bytes = 8_600 }
+"search, cached" = { queries = 8, bytes = 8_600 }
+"search, reader" = { queries = 23, bytes = 8_800 }
+"feed, cold" = { queries = 140, bytes = 11_700, per_row = "bylines: three for each author on the page" }
+"feed, cached" = { queries = 6, bytes = 11_700 }
+# The sitemap (from 153) and the dashboard (from 24) grew when the designer and what plugins close
+# came in with 0.2.0; which statements are new was not looked into (docs/ROADMAP.md).
+"sitemap, cold" = { queries = 168, bytes = 300 }
+"sitemap, cached" = { queries = 7, bytes = 300 }
+"dashboard, administrator" = { queries = 26, bytes = 6_700 }
+"content list, administrator" = { queries = 13, bytes = 16_500 }
+"content list, searched, administrator" = { queries = 21, bytes = 16_600 }
+"editor, administrator" = { queries = 21, bytes = 9_500 }
+"new item, administrator" = { queries = 11, bytes = 6_500 }
+"revisions, administrator" = { queries = 11, bytes = 5_000 }
+"terms, administrator" = { queries = 12, bytes = 6_500 }
+"people, administrator" = { queries = 11, bytes = 5_800 }
+"audit log, administrator" = { queries = 12, bytes = 34_000 }
+"web API, items, token" = { queries = 32, bytes = 141_100, per_row = "translations: a pair for every six items on the page" }
+"web API, item, token" = { queries = 19, bytes = 2_900 }
+"web API, search, token" = { queries = 23, bytes = 5_800 }

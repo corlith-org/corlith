@@ -242,6 +242,19 @@ impl Registrar {
         self
     }
 
+    /// [`schedule`](Self::schedule) for work that takes hours: each job has `limits`, how many
+    /// attempts and how long one may take, instead of those of `[jobs]`.
+    pub fn long_schedule<J: Job>(
+        &mut self,
+        name: &str,
+        every: Every,
+        job: J,
+        limits: (u32, std::time::Duration),
+    ) -> &mut Self {
+        self.jobs.long_schedule(name, every, job, limits);
+        self
+    }
+
     pub(crate) fn finish(self) -> Result<JobDeclarations> {
         match self.errors.into_iter().next() {
             None => Ok(self.jobs),

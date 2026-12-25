@@ -1097,6 +1097,49 @@ async fn a_site_without_renditions_is_told_of_them(db: Db) {
     }
 }
 
+// -- originals found missing (thirty-ninth review AF8) -----------------------------------------
+
+/// Thirty-ninth review AF8 (a test it named as missing): the dashboard says that a file's stored
+/// bytes are gone.
+#[corlith_db::test]
+async fn af8_the_dashboard_says_that_a_files_bytes_are_missing(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let mut root = login(&app, "root").await;
+    let id = file_id(&upload(&mut root, "a.png", &png(), None).await);
+    let file = ctx
+        .media
+        .files()
+        .get(id.parse().expect("uuid"))
+        .await
+        .expect("uploaded");
+    ctx.media
+        .files()
+        .look_again_at(&file.backend, file.storage_key.as_str(), file.id)
+        .await
+        .expect("a look recorded");
+    ctx.media
+        .media()
+        .service
+        .storages()
+        .get(&file.backend)
+        .expect("its store")
+        .delete(&file.storage_key)
+        .await
+        .expect("the bytes are gone");
+    ctx.media
+        .remove_objects(ctx)
+        .await
+        .expect("the removal job");
+    let dashboard = page(&mut root, "/admin", "Admin/Dashboard").await;
+    let warnings = dashboard.props["warnings"].to_string();
+    assert!(
+        warnings.contains("missing their stored bytes"),
+        "{warnings}"
+    );
+}
+
 /// A film elsewhere is a link until its service is allowed; then a page of this site frames that
 /// service and nothing else, for films this site named only, and for as long as it is allowed.
 #[corlith_db::test]

@@ -50,12 +50,24 @@ async fn save(
     source: &str,
     target: StoredTarget,
 ) -> Result<store::Redirect, Error> {
+    save_in(store, None, NO_LANGUAGE, source, target).await
+}
+
+/// [`save`] in the slot `language` of a site whose language without a prefix is `unprefixed`.
+async fn save_in(
+    store: &PathStore,
+    unprefixed: Option<&str>,
+    language: &str,
+    source: &str,
+    target: StoredTarget,
+) -> Result<store::Redirect, Error> {
     let mut tx = store.db().begin_write().await.expect("tx");
-    let saved = store::save_redirect(
+    let saved = store::save_redirect_in(
         &mut tx,
+        unprefixed,
         &RedirectWrite {
             id: None,
-            language: NO_LANGUAGE.into(),
+            language: language.into(),
             source: source.into(),
             target,
             status: Status::Moved,
@@ -370,7 +382,7 @@ async fn loops_and_long_chains_are_refused(db: Db) {
     assert!(field_error(&error, "target").contains("chain"), "{error}");
     // Editing a redirect onto a loop is refused too.
     let mut tx = store.db().begin_write().await.expect("tx");
-    let error = check_chain(&mut tx, NO_LANGUAGE, "/b", &path("/a"))
+    let error = check_chain(&mut tx, None, NO_LANGUAGE, "/b", &path("/a"))
         .await
         .expect_err("loop");
     assert!(field_error(&error, "target").contains("loop"));
@@ -446,6 +458,26 @@ async fn a_loop_through_a_language_or_a_number_is_refused(db: Db) {
         .await
         .expect_err("too long");
     assert!(field_error(&error, "target").contains("chain"), "{error}");
+    // Through the language that has no prefix (BS17): a request for a path without one is in
+    // it, whether the redirect that sends there is site-wide or another language's.
+    for (number, first, second) in [(1, "en", NO_LANGUAGE), (2, NO_LANGUAGE, "en")] {
+        let (a, b) = (format!("/round{number}"), format!("/back{number}"));
+        save_in(&store, Some("en"), first, &a, path(&b))
+            .await
+            .expect("one way");
+        let error = save_in(&store, Some("en"), second, &b, path(&a))
+            .await
+            .expect_err("loop");
+        assert!(field_error(&error, "target").contains("loop"), "{error}");
+    }
+    // From a prefixed language to an unprefixed address, and back through the other.
+    save_in(&store, Some("en"), "en", "/tour", path("/fr/tour"))
+        .await
+        .expect("to French");
+    let error = save_in(&store, Some("en"), "fr", "/tour", path("/tour"))
+        .await
+        .expect_err("loop");
+    assert!(field_error(&error, "target").contains("loop"), "{error}");
 }
 
 #[corlith_db::test]

@@ -403,29 +403,62 @@ pub async fn shown(
     original: &Entity,
     language: Option<&str>,
 ) -> Result<Option<Entity>> {
-    if original.is_translation() {
-        return Ok(None);
-    }
+    Ok(
+        shown_all(ctx, principal, std::slice::from_ref(original), language)
+            .await?
+            .remove(&original.id),
+    )
+}
+
+/// [`shown`] for each of `originals` (as stored), by the item's id: an item with no version
+/// `principal` may view is left out. Items shown as written are decided and read together, so
+/// a list of them costs the same however many it shows.
+pub async fn shown_all(
+    ctx: &AppContext,
+    principal: &Principal,
+    originals: &[Entity],
+    language: Option<&str>,
+) -> Result<BTreeMap<Uuid, Entity>> {
     let (code, settings) = wanted(ctx, language).await?;
-    let written_in = original_language(original, &settings);
-    let mut versions = if settings.languages.len() > 1 && code != written_in {
-        viewable_versions(ctx, principal, std::slice::from_ref(original)).await?
+    let originals: Vec<Entity> = originals
+        .iter()
+        .filter(|original| !original.is_translation())
+        .cloned()
+        .collect();
+    let written_elsewhere: Vec<Entity> = originals
+        .iter()
+        .filter(|original| original_language(original, &settings) != code)
+        .cloned()
+        .collect();
+    let versions = if settings.languages.len() > 1 && !written_elsewhere.is_empty() {
+        viewable_versions(ctx, principal, &written_elsewhere).await?
     } else {
         BTreeMap::new()
     };
-    let versions = versions.remove(&original.id).unwrap_or_default();
-    if let Some(translation) = pick(original, &code, &settings, &versions) {
+    let none = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    let mut as_written = Vec::new();
+    for original in originals {
+        let versions = versions.get(&original.id).unwrap_or(&none);
+        let Some(translation) = pick(&original, &code, &settings, versions) else {
+            as_written.push(original);
+            continue;
+        };
         let loaded = ctx.entities.get(translation.id).await?;
-        return completed(ctx, principal, translation, &loaded).await;
+        if let Some(version) = completed(ctx, principal, translation, &loaded).await? {
+            out.insert(original.id, version);
+        }
     }
-    if ctx
+    let viewable: Vec<Uuid> = ctx
         .entity_access
-        .allows(principal, Operation::View, &Target::entity(original))
+        .viewable_ids(principal, &as_written)
         .await?
-    {
-        return Ok(Some(ctx.entities.get(original.id).await?));
+        .into_iter()
+        .collect();
+    for item in ctx.entities.get_many(&viewable).await? {
+        out.insert(item.id, item);
     }
-    Ok(None)
+    Ok(out)
 }
 
 /// The translations of each of `originals` (stored items) that `principal` may view, by

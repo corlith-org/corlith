@@ -399,7 +399,7 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
 | `workers` | `CORLITH_JOBS__WORKERS` | `true` | Run workers and the scheduler inside `corlith serve`. Set `false` to run them with `corlith jobs work`. |
-| `queues` | file only | `default = 4`, `mail = 2`, `mail_resets = 4`, `packages = 2`, `notifications = 2` | A table of queue name to how many of its jobs run at once in one process. Names are lower-case snake case. Values from 1 to 1024. `mail_resets` carries password-reset requests on a lane of their own (four at once, and each send cut off after 15 s whatever `mail.timeout_secs` is, so one slow relay transaction cannot hold the lane); a worker process that serves mail should serve it too. `notifications` holds what plugins could not be told at once, apart from the jobs they made themselves. `/healthz` reports password-reset requests that have waited more than five minutes, the sign that no worker serves this queue. |
+| `queues` | file only | `backups = 1`, `default = 4`, `mail = 2`, `mail_resets = 4`, `packages = 2`, `notifications = 2` | A table of queue name to how many of its jobs run at once in one process. The queues you name are added to these; one of these that you name gets your number. `backups` makes the [scheduled backups](#backups-on-a-schedule). Names are lower-case snake case. Values from 1 to 1024. `mail_resets` carries password-reset requests on a lane of their own (four at once, and each send cut off after 15 s whatever `mail.timeout_secs` is, so one slow relay transaction cannot hold the lane); a worker process that serves mail should serve it too. `notifications` holds what plugins could not be told at once, apart from the jobs they made themselves. `/healthz` reports password-reset requests that have waited more than five minutes, the sign that no worker serves this queue. |
 | `poll_interval_ms` | `CORLITH_JOBS__POLL_INTERVAL_MS` | `1000` | How often an idle queue looks for due jobs. |
 | `lease_secs` | `CORLITH_JOBS__LEASE_SECS` | `60` | How long a claimed job stays valid without renewal. |
 | `heartbeat_secs` | `CORLITH_JOBS__HEARTBEAT_SECS` | `15` | How often a running job renews its lease. At most half of `lease_secs`. |
@@ -491,6 +491,8 @@ See [agents.md](agents.md) for what these settings do.
 | `max_retries` | `CORLITH_AI__MAX_RETRIES` | provider default | Retries after a failed attempt. |
 | `allow_insecure_http` | `CORLITH_AI__ALLOW_INSECURE_HTTP` | `false` | Lets production use plain `http://` to a host that is not this machine. |
 | `self_hosted` | `CORLITH_AI__SELF_HOSTED` | `false` | Says that the provider is your own, so `data.self_hosted` holds for it and not `data.outside`. Needs `base_url`. |
+| `site_assistant` | `CORLITH_AI__SITE_ASSISTANT` | `false` | Lets people with the permission describe in plain language what the site should have and carry out the plan the model draws up. See [the site assistant](site-assistant.md). |
+| `site_assistant_daily_tokens` | `CORLITH_AI__SITE_ASSISTANT_DAILY_TOKENS` | `500000` | How many tokens the site assistant may use in a day (UTC) for one person: at least 30000. |
 | `data.outside` | `CORLITH_AI__DATA__OUTSIDE` (e.g. `'["published_content"]'`) | `["published_content", "package_source"]` | The kinds of the site's data an outside provider may be sent. A list replaces the default. See [which data a model may be sent](agent-identities.md#which-data-a-model-may-be-sent). |
 | `data.self_hosted` | `CORLITH_AI__DATA__SELF_HOSTED` | `["published_content", "configuration", "package_source"]` | The kinds a provider of your own may be sent. |
 
@@ -619,6 +621,32 @@ operator:
 | Setting | Default | Meaning |
 |---|---|---|
 | `key` | unset | The secret backups are encrypted with: at least 64 hexadecimal digits. Never printed. See [Backups](#the-key). |
+
+`[backup.schedule]`, for [backups the site makes by itself](#backups-on-a-schedule):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `when` | unset | When, as a cron expression: `0 3 * * *` is every night at three. At least an hour apart. Unset: never. |
+| `time_zone` | UTC | The time zone of `when`, such as `Europe/Paris`. |
+| `dir` | unset | The directory they are written to, as an absolute path. It must exist. Either this or `bucket`. |
+| `work_dir` | `backup-work` beside `storage.files_dir` | With `bucket`: where a backup is written before it is sent, as an absolute path that exists. The same rules as for `dir`. |
+| `keep` | `7` | How many are kept. |
+| `keep_days` | unset | For how many days each is kept, instead of `keep`. The newest always is. |
+| `contents` | `whole` | `whole`, or `sanitised` for [copies without personal data](#a-copy-for-development), which do not bring the site back. Without `backup.key` a sanitised copy is **not encrypted**, whatever `unencrypted` says. |
+| `unencrypted` | `false` | Write whole backups although there is no `backup.key`. Without it the site does not start with such settings. Whoever has the file of a backup that is not encrypted can read it. |
+
+`[backup.schedule.bucket]`, to write to S3-compatible object storage instead of a directory:
+`endpoint`, `region`, `bucket`, `prefix`, `virtual_hosted_style`, `allow_http` and `timeout_secs`
+(120) mean what they do in [`[media.s3]`](#media). Give `access_key_id` and `secret_access_key` in the
+environment (`CORLITH_BACKUP__SCHEDULE__BUCKET__ACCESS_KEY_ID`,
+`CORLITH_BACKUP__SCHEDULE__BUCKET__SECRET_ACCESS_KEY`).
+
+### `[approvals]`
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `notices` | `true` | Tell those who may decide a [request](approvals.md) of new ones by mail. On by itself, but requests are off on a new site, so nobody gets mail before you turn them on. |
+| `notice_interval_minutes` | `60` | The least time between two such messages to one person: 5 to 10080. |
 
 ### `[preview]`
 
@@ -1075,7 +1103,9 @@ Content saves are recorded as revisions, not in the audit log. Each revision rec
 it (the kind of actor, the API token's id, the front, the tool) and the database's time, and
 each item's revisions form a hash chain of their own, in the order of each revision's place in
 it (never a server's clock). `corlith audit verify --content` checks every item's chain as well
-and lists each break by item and revision. The chain is not keyed: someone who can write the
+and lists each break by item and revision. It also names every `content import` that has no
+record of its end (cut short, or still running), and fails when the revisions an import wrote no
+longer give the digest its record carries. The chain is not keyed: someone who can write the
 database can rewrite a history and recompute its hashes, or cut its newest revisions. What
 catches that is the audit log, which the check compares each chain with:
 
@@ -1257,6 +1287,56 @@ It is recorded in the audit log, with the digest it printed. It stops at a row t
 gets there with the default `api.max_body_bytes`; raise that to 16 MiB or more and a document of very
 many short values can. While migrations are pending it is not,
 and it says so.
+
+### Backups on a schedule
+
+The site can make its backups itself. Off until you say when and where:
+
+```toml
+[backup]
+key = "..."               # or CORLITH_BACKUP__KEY
+
+[backup.schedule]
+when = "0 3 * * *"
+time_zone = "Europe/Paris"
+dir = "/srv/corlith-backups"
+keep = 14
+```
+
+- **The directory** must exist: it is never made, so a disk that is not mounted is a failure you see
+  and not a full system disk. The server's account must be able to write to it. It may not be inside
+  `assets.build_dir`, `storage.files_dir` or `plugins.dir`, nor below a directory with a name web
+  servers use (`public`, `www`, `htdocs` and the like). Corlith cannot see what else your web server
+  serves: choose a place it does not. Best is another disk or machine; a backup beside the site is lost
+  with it.
+- **A bucket** instead: set `[backup.schedule.bucket]`. It may not be the one of `[media.s3]`, and must
+  not be readable by the public, which Corlith cannot check. Give the key the right to read, write and
+  delete there and nothing else, and let a lifecycle rule abort incomplete uploads. While a backup is
+  made it is on this server's disk: in the directory `backup-work` beside `storage.files_dir`, or in
+  `work_dir`. That directory is held to the rules of `dir` above. If the files directory is itself below a
+  directory a web server may serve, the site does not start until you set `work_dir` to a place that is
+  not. A backup whose run is stopped after it was sent is taken out of the bucket again; when the bucket
+  does not answer just then, the next run finds it and counts it.
+- **Each backup is read back** before it gets its name, and only then counts. Until then it is in a
+  directory `.corlith-backup-…` beside the others, which the next run clears away should the server stop.
+- **Old ones are deleted** only after a new one succeeded, and only those this schedule made: it keeps a
+  record of each, and deletes a file only if its contents are still what was written (in a bucket: its
+  size, beginning and end). Backups you made yourself, files that were changed, links, and whatever else
+  is there stay. So do the ones made before you changed `dir` or `bucket`, or restored the site: delete
+  those yourself.
+- **None is made** in a preview, in maintenance mode, or while `corlith restore` runs on the same server;
+  one that is due is made afterwards.
+- **A failure** is tried again twice. Then administrators are told by mail, once a day at most. The
+  dashboard, `corlith status` and `corlith doctor` say when the last good one was made, what went wrong,
+  and when none was made although it was due. They also say when backups are **not encrypted**, all or some
+  of those kept: set `backup.key`, and the unencrypted ones go as new ones take their place.
+- **Do not start a second server on a raw copy of the database** with the same `dir` or bucket: the copy
+  has the records too, and would delete the first one's backups by its own count. `corlith restore` and
+  `corlith preview` leave the records out.
+
+Backups are made by the [background workers](#background-workers), in a queue of their own (`backups`):
+one at a time, however many servers there are, and no other job waits for them. With several, each must see the directory at the same path. Try a restore now and
+then: a backup nobody restored is a hope.
 
 ### Restore
 

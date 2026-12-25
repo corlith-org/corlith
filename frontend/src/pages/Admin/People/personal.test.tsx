@@ -61,6 +61,12 @@ describe("Admin/People/PersonalData", () => {
     expect(screen.queryByRole("button", { name: "Erase" })).not.toBeInTheDocument();
   });
 
+  it("says that a conversation with the site assistant is kept, and offers to erase it", () => {
+    renderPage(PersonalDataPage, { email: "ann@example.com", found: { ...NOTHING, site_assistant: { conversation: {} } }, erased: null });
+    expect(screen.getByText(/conversation of theirs with the site assistant/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Erase" })).toBeInTheDocument();
+  });
+
   it("shows files, jobs and other values, what is kept on purpose and where there may be more", () => {
     const at = "2027-01-31T08:00:00Z";
     renderPage(PersonalDataPage, {

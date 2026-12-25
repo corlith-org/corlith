@@ -293,7 +293,7 @@ fn bound(kind: FieldKind, value: &Value) -> Result<Comparable, Text> {
 }
 
 /// The condition `op value` on a field of `kind`: the operators its kind takes (and
-/// `within_days` for dates and times), each value typed by the kind.
+/// `within_days` and `upcoming` for dates and times), each value typed by the kind.
 pub fn field_condition(
     kind: FieldKind,
     op: Op,
@@ -301,7 +301,7 @@ pub fn field_condition(
     cx: &Context<'_>,
 ) -> Result<Condition, Text> {
     let allowed = kind.operators().contains(&op.name())
-        || (op == Op::WithinDays && kind == FieldKind::DateTime);
+        || (op.counts_from_now() && kind == FieldKind::DateTime);
     if !allowed {
         return Err(match kind.operators() {
             [] => msg!("listing-field-no-select"),
@@ -336,6 +336,10 @@ pub fn field_condition(
             Condition::IsNotNull
         }
         Op::WithinDays => Condition::Gte(Comparable::DateTime(days_ago(value, cx.now)?)),
+        Op::Upcoming => {
+            none(value)?;
+            Condition::Gte(Comparable::DateTime(cx.now))
+        }
     })
 }
 

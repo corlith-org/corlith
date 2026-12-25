@@ -10,6 +10,7 @@ import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { peopleUrl, rolesUrl } from "../../../lib/routes";
 import type { PermissionInfo, PermissionsPayload, PermissionsProps } from "../../../types/contract";
+import { TableWrap } from "../../../components/TableWrap";
 
 function byProvider(permissions: readonly PermissionInfo[]): [string, PermissionInfo[]][] {
   const groups = new Map<string, PermissionInfo[]>();
@@ -91,7 +92,7 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
         {roles.map((role) => (
           <FieldErrors key={role.name} id={undefined} errors={form.error(`grants.${role.name}`)} />
         ))}
-        <div className="table-wrap">
+        <TableWrap name={t("admin-people-permissions-by-role")}>
           <table className="table matrix">
             <caption className="visually-hidden">{t("admin-people-permissions-by-role")}</caption>
             <thead>
@@ -140,7 +141,7 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
               </tbody>
             ))}
           </table>
-        </div>
+        </TableWrap>
         <div className="form__actions">
           <Button type="submit" variant="primary" disabled={form.processing}>
             {t("admin-people-save-permissions")}

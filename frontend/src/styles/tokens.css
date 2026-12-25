@@ -1,4 +1,5 @@
-/* Design tokens. Colours meet WCAG AA contrast for text on their paired backgrounds. */
+/* Design tokens. Colours meet WCAG AA contrast: 4.5 to 1 for text on its backgrounds, 3 to 1 for
+ * what shows a control or the focus (`contrast.test.ts`). `--color-border` only separates. */
 @layer corlith-protect, corlith-look;
 
 @layer corlith-look {
@@ -27,6 +28,7 @@
   --color-bg: #ffffff;
   --color-surface: #f5f6f8;
   --color-border: #c9ced6;
+  --color-control: #7d8694;
   --color-text: #1b1f24;
   --color-muted: #4f5966;
   --color-link: #0b57d0;
@@ -34,7 +36,7 @@
   --color-on-primary: #ffffff;
   --color-danger: #b3261e;
   --color-on-danger: #ffffff;
-  --color-focus: #e8710a;
+  --color-focus: #d06000;
 
   --color-success-bg: #e6f4ea;
   --color-success-fg: #13652e;
@@ -51,6 +53,7 @@
     --color-bg: #15181c;
     --color-surface: #1f2329;
     --color-border: #3c434d;
+    --color-control: #6f7885;
     --color-text: #e8eaed;
     --color-muted: #aab2bd;
     --color-link: #8ab4f8;

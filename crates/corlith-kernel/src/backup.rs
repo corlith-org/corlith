@@ -9,6 +9,8 @@ use crate::AppContext;
 use crate::governance::audit::actions;
 use crate::governance::{self, Actor};
 
+pub mod schedule;
+
 /// What was done with the whole site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {

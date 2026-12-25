@@ -1,5 +1,5 @@
-// Page weight and server-side render time of the default theme's home and item pages
-// (`cargo xtask perf`, which builds the frontend first). Node built-ins only.
+// Page weight and server-side render time of the default theme's home and item pages, and the
+// weight of three pages of the administration (`cargo xtask perf`, which builds the frontend first). Node built-ins only.
 //
 // * Page weight: the HTML document (the server's shell around the render service's markup and
 //   the page data), the frontend's entry script with its imported chunks and stylesheets (from
@@ -27,6 +27,7 @@ const THEME_CSS = join(ROOT, "themes/harbour/assets/theme.css");
 // The public English catalogue as the server serves it (compact JSON; `cargo xtask catalogues`
 // writes it pretty-printed for the frontend's tests): fetched once per language and cached.
 const CATALOGUE_FILE = join(ROOT, "frontend/src/test/catalogues/en.public.json");
+const ADMIN_CATALOGUE_FILE = join(ROOT, "frontend/src/test/catalogues/en.admin.json");
 const RUNS = Number(process.env.PERF_RUNS ?? 200);
 const WARMUP = 20;
 const PORT = 13800 + Math.floor(Math.random() * 100);
@@ -214,6 +215,7 @@ async function measure(name, pageObject, pageModule, theme, catalogue, { loads =
     `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n${(output.head ?? []).join("\n")}\n${shared.tags}</head>\n<body>\n<script data-page="app" type="application/json">${JSON.stringify(pageObject)}</script>\n<div data-server-rendered="true" id="app">${output.body}</div>\n</body>\n</html>\n`,
   );
   const htmlSize = sizes(html);
+  const of = (kind) => files.filter((file) => file.file.endsWith(kind)).reduce((sum, file) => sum + file.gzip, 0);
   const raw = htmlSize.raw + shared.raw;
   const gzip = htmlSize.gzip + shared.gzip;
   return {
@@ -222,6 +224,8 @@ async function measure(name, pageObject, pageModule, theme, catalogue, { loads =
     html_gzip_bytes: htmlSize.gzip,
     total_bytes: raw,
     total_gzip_bytes: gzip,
+    script_gzip_bytes: of(".js"),
+    style_gzip_bytes: of(".css") + theme.gzip,
     ssr_ms_p50: Number(percentile(times, 0.5).toFixed(2)),
     ssr_ms_p95: Number(percentile(times, 0.95).toFixed(2)),
     catalogue_gzip_bytes: catalogue.gzip,
@@ -230,8 +234,23 @@ async function measure(name, pageObject, pageModule, theme, catalogue, { loads =
   };
 }
 
+/** A page of the administration, drawn in the browser: its scripts and stylesheets, and the catalogue. */
+function administration(name, pageModule, catalogue) {
+  const files = assets(pageModule);
+  const of = (kind) => files.filter((file) => file.file.endsWith(kind)).reduce((sum, file) => sum + file.gzip, 0);
+  return {
+    page: name,
+    total_bytes: files.reduce((sum, file) => sum + file.raw, 0) + catalogue.raw,
+    total_gzip_bytes: files.reduce((sum, file) => sum + file.gzip, 0) + catalogue.gzip,
+    script_gzip_bytes: of(".js"),
+    style_gzip_bytes: of(".css"),
+    catalogue_gzip_bytes: catalogue.gzip,
+    assets: files,
+  };
+}
+
 async function main() {
-  for (const required of [join(BUILD, ".vite/manifest.json"), SSR, THEME_CSS, CATALOGUE_FILE]) {
+  for (const required of [join(BUILD, ".vite/manifest.json"), SSR, THEME_CSS, CATALOGUE_FILE, ADMIN_CATALOGUE_FILE]) {
     if (!existsSync(required)) throw new Error(`missing ${required}: build the frontend first (cargo xtask perf does)`);
   }
   const css = sizes(readFileSync(THEME_CSS));
@@ -240,6 +259,7 @@ async function main() {
   const theme = { raw: css.raw + tokens.raw, gzip: css.gzip + tokens.gzip };
   CATALOGUE = JSON.parse(readFileSync(CATALOGUE_FILE, "utf8"));
   const catalogue = sizes(Buffer.from(JSON.stringify(CATALOGUE)));
+  const adminCatalogue = sizes(Buffer.from(JSON.stringify(JSON.parse(readFileSync(ADMIN_CATALOGUE_FILE, "utf8")))));
   const service = spawn(process.execPath, [SSR], {
     env: { ...process.env, SSR_PORT: String(PORT), SSR_HOST: "127.0.0.1", NODE_ENV: "production" },
     stdio: "ignore",
@@ -250,6 +270,9 @@ async function main() {
     const pages = [
       await measure("home", HOME, "src/pages/Site/Home.tsx", theme, catalogue),
       await measure("item", ITEM, "src/pages/Site/Entity.tsx", theme, catalogue),
+      administration("dashboard", "src/pages/Admin/Dashboard.tsx", adminCatalogue),
+      administration("content list", "src/pages/Admin/Content/Index.tsx", adminCatalogue),
+      administration("editor", "src/pages/Admin/Content/Form.tsx", adminCatalogue),
     ];
     for (const { name, page: sent, module, ...more } of others) {
       pages.push(await measure(name, sent, module, theme, catalogue, more));

@@ -228,9 +228,9 @@ fn listing_work_never_leaves_its_task() {
         ),
         (
             "corlith-kernel/src/paths/follow_ups.rs",
-            15,
+            16,
             "carrying out address follow-ups, and its tests (two of them the pauses of the \
-             tests' own clock)",
+             tests' own clock, one a content change whose commit is slow)",
         ),
         (
             "corlith-kernel/src/paths/mod.rs",
@@ -264,6 +264,12 @@ fn listing_work_never_leaves_its_task() {
             1,
             "running the call a person approved, one of a few that write: it answers with what it \
              did, and no page or listing is made of it",
+        ),
+        (
+            "corlith-kernel/src/site_assistant/mod.rs",
+            2,
+            "carrying out a plan of the site assistant, whose steps write, and giving a \
+             conversation back whose window was closed: no page or listing is made of either",
         ),
         ("corlith-cache/src/cache.rs", 2, "the cache's own tests"),
         (

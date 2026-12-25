@@ -1,7 +1,9 @@
-import AxeBuilder from "@axe-core/playwright";
 import { existsSync } from "node:fs";
 import type { Page } from "@playwright/test";
-import { ADMIN_PASSWORD, confirm, expect, login, logout, openDrawn, test, unique } from "./support";
+import { FORMATTED, VIEWS, VIEWS_IN_FRENCH, component, expectAccessible } from "./accessible";
+import { PAGES, type Opened } from "./accessible-pages";
+import { arrange } from "./accessible-site";
+import { ADMIN_PASSWORD, confirm, expect, login, logout, openDrawn, test } from "./support";
 
 /**
  * The default theme (`themes/harbour`), packed and signed with the dev key by
@@ -32,28 +34,6 @@ async function useDefaultTheme(page: Page): Promise<void> {
     await use.click();
     await expect(card.getByText("Used by the site")).toBeVisible();
   }
-}
-
-function described(results: Awaited<ReturnType<AxeBuilder["analyze"]>>): string[] {
-  return results.violations.map(
-    (violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(" ")).join(", ")})`,
-  );
-}
-
-async function scan(page: Page, path: string): Promise<void> {
-  await page.goto(path);
-  // Authors' own markup (formatted text: the text-formats spec saves hostile markup on purpose,
-  // an image without `alt` among it) is the author's, not the theme's: the full scan covers the
-  // rest.
-  const results = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-    .exclude(".formatted-text")
-    .analyze();
-  expect(described(results), path).toEqual([]);
-  // The colours of formatted text are the theme's, not the author's: contrast is scanned
-  // everywhere, formatted text included (fourteenth review E11).
-  const contrast = await new AxeBuilder({ page }).withRules(["color-contrast"]).analyze();
-  expect(described(contrast), `${path} (contrast)`).toEqual([]);
 }
 
 test.describe("themes", () => {
@@ -120,6 +100,7 @@ test.describe("themes", () => {
     await useDefaultTheme(page);
     await page.getByRole("article", { name: /^Harbour/ }).getByRole("link", { name: "Settings" }).click();
     await expect(page.getByRole("heading", { name: "Settings of harbour" })).toBeVisible();
+    await expectAccessible(page, "Admin/Themes/Settings");
     const text = page.getByRole("textbox", { name: "Text", exact: true });
     await text.fill("#eeeeee");
     await expect(page.getByText(/Text on Background: .* \(too low\)/)).toBeVisible();
@@ -162,33 +143,31 @@ test.describe("themes", () => {
     }
   });
 
-  test.describe("accessibility of the default theme's pages (axe)", () => {
-    for (const scheme of ["light", "dark"] as const) {
-      test(`${scheme} colour scheme`, async ({ page, browser }) => {
-        await useDefaultTheme(page);
-        // An item page to scan.
-        await page.goto("/admin/content/content/new/article");
-        const title = unique("Themed article");
-        await page.getByLabel("Title", { exact: true }).fill(title);
-        await page.getByRole("checkbox", { name: "Published" }).check();
-        await page.getByRole("button", { name: "Save" }).click();
-        await expect(page.getByText(/Saved|Created/).first()).toBeVisible();
-        await page.goto("/");
-        const itemHref = await page.getByRole("link", { name: title }).getAttribute("href");
-        // Axe needs a page of a context of its own.
-        const context = await browser.newContext({ colorScheme: scheme });
-        const visitor = await context.newPage();
-        for (const path of ["/", itemHref ?? "/", "/login", "/no-such-page"]) {
-          await scan(visitor, path);
+  test("every kind of public page is accessible in the theme, in both languages", async ({ page, browser }) => {
+    test.setTimeout(300_000);
+    await useDefaultTheme(page);
+    const site = await arrange(page);
+    const context = await browser.newContext();
+    const visitor = await context.newPage();
+    const kinds = Object.entries(PAGES).filter((entry): entry is [string, Opened] => "at" in entry[1] && entry[1].as === "visitor");
+    for (const [name, { at }] of kinds) {
+      for (const each of at) {
+        const address = typeof each === "string" ? each : each(site);
+        for (const [there, views] of [[address, VIEWS], [`/fr${address}`, VIEWS_IN_FRENCH]] as const) {
+          await visitor.goto(there);
+          await expect(visitor.locator(".corlith-site")).toBeVisible();
+          expect(await component(visitor), there).toBe(name);
+          await expectAccessible(visitor, `${there} in the theme`, { views, exclude: FORMATTED });
         }
-        await context.close();
-      });
+      }
     }
+    await context.close();
   });
 
   test("the themes page itself is accessible and a theme can be removed and reinstalled", async ({ page }) => {
     await useDefaultTheme(page);
-    await scan(page, "/admin/themes");
+    await openDrawn(page, "/admin/themes");
+    await expectAccessible(page, "/admin/themes");
     await page.getByRole("button", { name: "Use the built-in look" }).click();
     await confirm(page, "Uninstall Harbour", "Uninstall");
     await expect(page.getByRole("article", { name: /^Harbour/ })).toHaveCount(0);

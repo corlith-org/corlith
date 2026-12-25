@@ -24,6 +24,18 @@ admin-dashboard-recent = Modifiés récemment
 admin-dashboard-recent-caption = Contenus modifiés récemment
 admin-dashboard-empty = Aucun contenu pour l’instant.
 admin-dashboard-updated = Modifié
+admin-dashboard-backups-waiting = Aucune sauvegarde planifiée n’a encore été faite
+admin-dashboard-backups-good = Les sauvegardes planifiées fonctionnent
+admin-dashboard-backups-failed = La dernière sauvegarde planifiée a échoué
+admin-dashboard-backups-overdue = Aucune sauvegarde planifiée n’a été faite à l’heure prévue
+admin-dashboard-backups-overdue-text = Les tâches de fond ne tournent peut-être pas sur le serveur.
+admin-dashboard-backups-last = Dernière bonne sauvegarde :
+admin-dashboard-backups-none = aucune pour l’instant
+admin-dashboard-backups-next = Prochaine :
+admin-dashboard-backups-kept = Sauvegardes conservées : { $count }
+admin-dashboard-backups-unencrypted = Elles ne sont pas chiffrées : quiconque possède un des fichiers peut le lire.
+admin-dashboard-backups-kept-unencrypted = Dont non chiffrées : { $count }
+admin-dashboard-backups-running = Une sauvegarde est en cours d’écriture.
 
 ## Configuration.
 admin-config-title = Configuration
@@ -54,6 +66,7 @@ admin-config-archive = Archive de configuration
 admin-config-archive-description = Un fichier .tar.gz exporté depuis un site, de { $size } au plus.
 admin-config-preview = Prévisualiser l’import
 admin-config-changes = Changements
+admin-config-warnings = Avertissements
 admin-config-no-changes = Rien ne changerait : la configuration correspond déjà à cette archive.
 admin-config-created = Créés
 admin-config-updated = Modifiés

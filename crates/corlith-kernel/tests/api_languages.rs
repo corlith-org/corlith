@@ -1269,6 +1269,41 @@ async fn the_batched_translation_decision_is_the_per_item_one(db: Db) {
             }
         }
         assert_eq!(batched, single, "{who}");
+        // The same for a list of rows, items and translations alike (`viewable_ids`), among
+        // them a row its caller read before it changed (its copy says otherwise than the row).
+        let mut rows = stored.clone();
+        for original in &stored {
+            rows.extend(
+                translation::translations_of(ctx, original)
+                    .await
+                    .expect("translations"),
+            );
+        }
+        if let Some(changed) = rows.iter_mut().rev().find(|row| row.status) {
+            changed.status = false;
+        }
+        let mut single = BTreeSet::new();
+        for row in &rows {
+            if ctx
+                .entity_access
+                .allows(
+                    principal,
+                    corlith_kernel::Operation::View,
+                    &corlith_kernel::Target::entity(row),
+                )
+                .await
+                .expect("decided")
+            {
+                single.insert(row.id);
+            }
+        }
+        let batched = ctx
+            .entity_access
+            .viewable_ids(principal, &rows)
+            .await
+            .expect("batched rows");
+        assert_eq!(batched, single, "{who}: a list of rows");
+        assert!(!batched.is_empty(), "{who} sees something");
     }
     assert_eq!(decided, principals.len() * originals.len() * 3);
 }

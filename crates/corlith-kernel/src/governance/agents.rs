@@ -400,7 +400,7 @@ pub async fn find(ctx: &AppContext, id: Uuid) -> Result<Option<Agent>> {
 
 /// Refuse an actor that names an agent: no agent makes or changes a credential or an agent, also
 /// where its token's own limits would not say so.
-pub(super) fn refuse_agent(actor: &Actor) -> Result<()> {
+pub(crate) fn refuse_agent(actor: &Actor) -> Result<()> {
     if actor.origin.agent.is_some() {
         Err(Error::access_denied(said(msg!("kernel-agents-not-by-one"))))
     } else {

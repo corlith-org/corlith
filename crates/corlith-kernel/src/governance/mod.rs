@@ -112,6 +112,7 @@ use crate::context::AppContext;
 pub mod accounts;
 pub mod agents;
 pub mod api_tokens;
+pub mod approval_notices;
 pub mod approvals;
 pub mod audit;
 pub mod browse;
@@ -987,6 +988,20 @@ pub(crate) async fn record_backup(
     lock.release().await
 }
 
+/// Record a backup the site made by itself ([`crate::backup::schedule`]), as the site. It is no
+/// authority change, so no cached page is forgotten for it.
+pub(crate) async fn record_scheduled_backup(ctx: &AppContext, detail: Value) -> Result<()> {
+    let lock = ctx.governance.lock_for_records().await?;
+    let site = Target::of("backup", "site");
+    match lock
+        .record(&Actor::system(), actions::BACKUP_CREATE, site, detail)
+        .await
+    {
+        Ok(()) => lock.release().await,
+        Err(error) => Err(lock.abandon(error).await),
+    }
+}
+
 /// Record a phase of bringing changes from preview `preview` to this site, as `actor`, the
 /// operator.
 pub(crate) async fn record_promotion(
@@ -1581,6 +1596,9 @@ pub struct Actor {
     /// The approval request whose one call this actor makes ([`for_approval`](Self::for_approval)):
     /// named by every audit record and revision of that call.
     approval: Option<Uuid>,
+    /// The run of a plan the site assistant drew up whose step this actor carries out
+    /// ([`for_assistant_plan`](Self::for_assistant_plan)): named by every audit record of it.
+    assistant_plan: Option<Uuid>,
 }
 
 /// The witness that a password proof admitted one tool call ([`Actor::witnessed`]): shared by
@@ -1689,6 +1707,7 @@ impl Actor {
             witness: CallWitness::default(),
             tool: None,
             approval: None,
+            assistant_plan: None,
         }
     }
 
@@ -1736,6 +1755,14 @@ impl Actor {
             .bound_to(false, true)
     }
 
+    /// `principal`, whom no request carries, asked only what it may see: bound to reading here
+    /// where it is made, so that the gate and every content write refuse it whatever it is
+    /// handed to.
+    pub(crate) fn only_reading(principal: &corlith_auth::Principal) -> Self {
+        Self::for_request(principal, Origin::unstated(None), Source::Unattended)
+            .bound_to(false, false)
+    }
+
     /// The request's principal, with no origin (anonymous visitors have no authority). A request
     /// path uses [`for_request`](Self::for_request); this is for code acting for a principal
     /// outside one, and for the gate's own tests.
@@ -1753,6 +1780,7 @@ impl Actor {
                 witness: CallWitness::default(),
                 tool: None,
                 approval: None,
+                assistant_plan: None,
             },
         }
     }
@@ -1783,6 +1811,7 @@ impl Actor {
             witness: CallWitness::default(),
             tool: None,
             approval: None,
+            assistant_plan: None,
         }
     }
 
@@ -1807,6 +1836,7 @@ impl Actor {
             witness: CallWitness::default(),
             tool: None,
             approval: None,
+            assistant_plan: None,
         }
     }
 
@@ -1823,6 +1853,7 @@ impl Actor {
             witness: CallWitness::default(),
             tool: None,
             approval: None,
+            assistant_plan: None,
         }
     }
 
@@ -1839,6 +1870,7 @@ impl Actor {
             witness: CallWitness::default(),
             tool: None,
             approval: None,
+            assistant_plan: None,
         }
     }
 
@@ -2028,6 +2060,20 @@ impl Actor {
         self
     }
 
+    /// The same actor, carrying out the steps of plan run `id` of the site assistant
+    /// ([`crate::site_assistant`]): the person acts, with their own rights, and what is recorded
+    /// says beside them that a model drew the plan up.
+    #[must_use]
+    pub(crate) fn for_assistant_plan(mut self, id: Uuid) -> Self {
+        self.assistant_plan = Some(id);
+        self
+    }
+
+    /// The site assistant's plan this actor carries out, if it does.
+    pub(crate) fn assistant_plan(&self) -> Option<Uuid> {
+        self.assistant_plan
+    }
+
     /// The approval request this actor's call was asked for in, if it was.
     pub(crate) fn approval(&self) -> Option<Uuid> {
         self.approval
@@ -2169,6 +2215,9 @@ pub(crate) struct Recorded {
     /// The approval request the change was asked for in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Uuid>,
+    /// The site assistant's plan the change was a step of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_plan: Option<Uuid>,
 }
 
 impl Recorded {
@@ -2208,6 +2257,8 @@ impl Recorded {
             ip: None,
             session: None,
             approval: attribution.approval,
+            // A revision names the plan in its log.
+            assistant_plan: None,
         }
     }
 }
@@ -2234,6 +2285,7 @@ impl Actor {
             ip: self.origin.ip.clone(),
             session: self.origin.session.clone(),
             approval: self.approval,
+            assistant_plan: self.assistant_plan,
         }
     }
 
@@ -2282,6 +2334,7 @@ impl Actor {
             witness: CallWitness::default(),
             tool: None,
             approval: recorded.approval,
+            assistant_plan: recorded.assistant_plan,
         };
         actor.bound.no_authority = true;
         actor
@@ -5003,6 +5056,9 @@ pub async fn preview_import_in(
     )
     .await?
     .0;
+    summary
+        .warnings
+        .extend(crate::text::deleted_in_use(&ctx.db, &checked.stored, &summary.deleted).await?);
     for name in given {
         if !checked.target.contains_key(&name) {
             continue;
@@ -5181,6 +5237,15 @@ pub async fn import_config_in(
         .collect();
     if !formats.is_empty() {
         crate::text::after_change(ctx, &formats).await;
+    }
+    // Counted once the lock is released: it reads every item of the types with formatted text,
+    // and every other change would wait (seventy-ninth review BT14). The import is done by now,
+    // so a count that fails is noted and does not fail it.
+    match crate::text::deleted_in_use(&ctx.db, &stored, &summary.deleted).await {
+        Ok(warnings) => summary.warnings.extend(warnings),
+        Err(error) => {
+            tracing::warn!(%error, "the content written in the deleted text formats could not be counted");
+        }
     }
     Ok(summary)
 }

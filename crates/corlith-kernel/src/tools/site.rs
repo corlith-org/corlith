@@ -30,6 +30,8 @@ use crate::language::exchange;
 
 /// Who may read the audit log (declared by the administration module).
 const AUDIT_VIEW: &str = "audit.view";
+/// Who may see and change content types with every field (declared by the system module).
+const STRUCTURE_ADMINISTER: &str = "structure.administer";
 
 impl corlith_tools::Site<Invoker> for AppContext {
     type Reads<'a> = Reads<'a>;
@@ -216,6 +218,11 @@ impl Reads<'_> {
     /// Whether the site is in maintenance, as stored now.
     pub async fn maintenance(&self) -> Result<Option<crate::maintenance::Maintenance>> {
         crate::maintenance::stored(&self.ctx.kv).await
+    }
+
+    /// How the backups the site makes by itself stand.
+    pub async fn scheduled_backups(&self) -> Result<Option<crate::backup::schedule::Report>> {
+        crate::backup::schedule::report(self.ctx).await
     }
 
     /// Every check of the site's health ([`crate::doctor`]).
@@ -667,6 +674,89 @@ impl Reads<'_> {
     /// Menu `name`, as stored (not found if there is none).
     pub async fn menu(&self, name: &str) -> Result<Menu> {
         self.ctx.paths.menu(name).await
+    }
+}
+
+/// Content types and listings, for the tools that make them.
+impl Reads<'_> {
+    /// Type `name` of entity type `entity_type` as stored, every field of it: for whoever
+    /// administers the structure.
+    pub async fn stored_type(&self, entity_type: &str, name: &str) -> Result<Subtype> {
+        self.require(STRUCTURE_ADMINISTER).await?;
+        let name = corlith_core::Identifier::new(name.trim())
+            .map_err(|_| Error::not_found("content type"))?;
+        self.ctx
+            .subtypes
+            .get(&corlith_core::Identifier::new(entity_type)?, &name)
+            .await
+    }
+
+    /// Refused unless `subtype` could be stored as a new type.
+    pub async fn new_type_fits(&self, subtype: &Subtype) -> Result<()> {
+        self.require(STRUCTURE_ADMINISTER).await?;
+        self.ctx.subtypes.check(subtype, None)?;
+        let types = self.ctx.subtypes.list(&subtype.entity_type).await?;
+        if types.iter().any(|known| known.name == subtype.name) {
+            return Err(Error::conflict(format!(
+                "a type `{}` exists already",
+                subtype.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Refused unless the stored type `before` could become `after`.
+    pub fn changed_type_fits(&self, before: &Subtype, after: &Subtype) -> Result<()> {
+        self.ctx.subtypes.check(after, Some(before))
+    }
+
+    /// Every listing, as stored.
+    pub async fn listings(&self) -> Result<Vec<corlith_listing::Listing>> {
+        crate::listings::stored(self.ctx).await
+    }
+
+    /// Refused unless `listing` could be stored as a new one: every check of the save, against
+    /// the site as it is now.
+    pub async fn new_listing_fits(&self, listing: &corlith_listing::Listing) -> Result<()> {
+        let others = self.listings().await?;
+        if others.iter().any(|other| other.name == listing.name) {
+            return Err(Error::invalid(
+                "name",
+                corlith_core::msg!("kernel-listings-name-used"),
+            ));
+        }
+        crate::listings::check_site(self.ctx, listing, &others)
+            .await?
+            .into_result()
+    }
+}
+
+impl Writes<'_> {
+    /// Store a new content type through the gate (`structure.administer`), recorded as
+    /// `subtype.create`.
+    pub async fn create_type(&self, subtype: Subtype) -> Result<Subtype> {
+        self.ctx
+            .entity_access
+            .create_subtype(self.invoker.actor(), subtype)
+            .await
+    }
+
+    /// Replace the type `base` by `after` through the gate, recorded as `subtype.update`: a
+    /// conflict when the stored type is no longer `base`.
+    pub async fn change_type(&self, base: &Subtype, after: Subtype) -> Result<Subtype> {
+        self.ctx
+            .entity_access
+            .update_subtype_over(self.invoker.actor(), base, after)
+            .await
+    }
+
+    /// Store a new listing through the gate (`listings.administer`), recorded as
+    /// `listing.update`.
+    pub async fn create_listing(
+        &self,
+        listing: corlith_listing::Listing,
+    ) -> Result<corlith_listing::Listing> {
+        crate::listings::save(self.ctx, self.invoker.actor(), listing, true).await
     }
 }
 
@@ -1425,7 +1515,9 @@ impl Writes<'_> {
     /// (`crate::items::new_item`), its revision recorded as made by the bound actor (its tool,
     /// its token, its front).
     pub async fn create_item(&self, request: NewItemRequest) -> Result<Entity> {
-        self.create_item_made(request, None).await
+        let log = self.plan_log("Created");
+        self.create_item_owned(request, None, None, log.as_deref(), None)
+            .await
     }
 
     /// [`create_item`](Self::create_item) for an item made at `created_at`, when given (needs
@@ -1511,6 +1603,15 @@ impl Writes<'_> {
         }
     }
 
+    /// What a revision's log says when the save is a step of a plan the site assistant drew up:
+    /// said where the revision's hash covers it.
+    fn plan_log(&self, done: &str) -> Option<String> {
+        self.invoker
+            .actor()
+            .assistant_plan()
+            .map(|plan| format!("{done} by plan {plan} of the site assistant"))
+    }
+
     /// Make `save` — a change of an item, decided as the invoker just now — as the invoker,
     /// giving it `key` (and whether that may replace a key it has: the re-key tools only):
     /// nothing is written when it changes nothing (`None`).
@@ -1559,7 +1660,8 @@ impl Writes<'_> {
     /// Change an item as `request` says (`crate::items::changed_item`, decided again now, against
     /// the revision the plan read): the save made, or `None` when it changes nothing.
     pub async fn change_item(&self, request: ItemChangeRequest) -> Result<(Save, Option<Entity>)> {
-        self.change_item_saying(request, None, None).await
+        let log = self.plan_log("Updated");
+        self.change_item_saying(request, None, log.as_deref()).await
     }
 
     /// [`change_item`](Self::change_item), which publishes the item or takes it down in the same
@@ -1640,7 +1742,8 @@ impl Writes<'_> {
         if expected.is_some() && save.expected != expected {
             return Err(items::stale_revision());
         }
-        let saved = self.save_change(save.clone(), None, None).await?;
+        let log = self.plan_log("Updated");
+        let saved = self.save_change(save.clone(), None, log.as_deref()).await?;
         Ok((save, saved))
     }
 

@@ -864,8 +864,11 @@ fn made_by_the_person(by: &Attribution) -> bool {
         // the seventy-sixth review): they agreed to that change, not to publish what it left.
         && by.approval.is_none()
         && match Source::named(&by.source) {
-            // The form, and the web API with the person's own session or token.
-            Some(Source::Admin | Source::Api) => true,
+            // The form: a tool run there carries out what somebody else worded (an approval, a
+            // plan of the site assistant), whose words are no promise to publish either.
+            Some(Source::Admin) => by.tool.is_none(),
+            // The web API with the person's own session or token.
+            Some(Source::Api) => true,
             // A program on the agent interface, an import of many items and a package's code may
             // all hold a person's name for what the person has not looked at; at the others there
             // is no person, or none present.
@@ -1157,6 +1160,14 @@ mod tests {
             ..by("account", Source::Admin)
         };
         assert!(!made_by_the_person(&approved), "an approved call");
+        let drafted = Attribution {
+            tool: Some("content.update".to_owned()),
+            ..by("account", Source::Admin)
+        };
+        assert!(
+            !made_by_the_person(&drafted),
+            "a step of an assistant's plan"
+        );
         let new = Attribution {
             source: "telegraph".to_owned(),
             ..by("account", Source::Api)

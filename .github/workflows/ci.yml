@@ -152,6 +152,8 @@ jobs:
           key: db
       - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask test-db ${{ matrix.backend }}
+      # What each kind of request costs, against xtask/perf/budget.toml.
+      - run: cargo xtask bench ${{ matrix.backend }}
 
   # The media crate's hostile-image corpus and codec cost-model checks once more, inside a
   # 1 GiB memory cgroup with no swap: an image job that allocated past its budget would be
@@ -232,6 +234,8 @@ jobs:
         run: npm ci && npx playwright install --with-deps chromium webkit firefox
       - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask e2e --db sqlite
+      # What a first visit downloads, against xtask/perf/budget.toml.
+      - run: cargo xtask perf
 
   # Dependency audits (`cargo xtask audit`): cargo-deny (advisories, licences, bans,
   # sources; deny.toml) on every Rust workspace, and npm audit of the frontend.

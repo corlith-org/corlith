@@ -1799,8 +1799,15 @@ async fn language_prefixes(tx: &mut Tx) -> Result<Vec<(String, String)>> {
 /// targets are stored encoded (`/caf%C3%A9`), with their query and with a language's prefix;
 /// sources decoded, without a query but the number of an entry of another site, and without a
 /// prefix, since a request for `/fr/x` is one for `/x` in French (tenth review A12,
-/// seventy-eighth review).
-fn arrival(prefixes: &[(String, String)], language: &str, target: &str) -> Arrival {
+/// seventy-eighth review). `unprefixed` is the code of the language that has no prefix, when
+/// the caller knows it: a request for a path without one is in that language, whichever slot
+/// the redirect that sent there is in (BS17).
+fn arrival(
+    prefixes: &[(String, String)],
+    unprefixed: Option<&str>,
+    language: &str,
+    target: &str,
+) -> Arrival {
     let whole = target.split('#').next().unwrap_or(target);
     let (path, query) = whole
         .split_once('?')
@@ -1813,6 +1820,7 @@ fn arrival(prefixes: &[(String, String)], language: &str, target: &str) -> Arriv
     let (slot, inner) = match prefixed {
         Some((code, "")) => (code, "/"),
         Some((code, rest)) => (code, rest),
+        None if unprefixed.is_some() => (unprefixed.unwrap_or(NO_LANGUAGE), path.as_str()),
         // Without a prefix only the language that has none is known to be asked for.
         None if prefixes.iter().any(|(_, code)| code == language) => (NO_LANGUAGE, path.as_str()),
         None => (language, path.as_str()),
@@ -1841,8 +1849,10 @@ fn arrival(prefixes: &[(String, String)], language: &str, target: &str) -> Arriv
 /// Follow `target` through the stored redirects from a redirect at `source`, as a visitor
 /// would go: a loop back to `source` (or any cycle) or a chain longer than allowed, counted
 /// with the redirects that already lead to `source`, is refused (errors keyed `target`).
+/// `unprefixed` names the language that has no URL prefix, if the site's languages are known.
 pub async fn check_chain(
     tx: &mut Tx,
+    unprefixed: Option<&str>,
     language: &str,
     source: &str,
     target: &StoredTarget,
@@ -1854,7 +1864,7 @@ pub async fn check_chain(
     let prefixes = language_prefixes(tx).await?;
     let own: Place = (language.to_owned(), source.to_owned());
     let mut walk = ChainWalk::new(source);
-    let mut next = arrival(&prefixes, language, path);
+    let mut next = arrival(&prefixes, unprefixed, language, path);
     loop {
         let mut hop = None;
         for place in &next.places {
@@ -1879,7 +1889,7 @@ pub async fn check_chain(
                 language,
                 target: StoredTarget::Path { path },
                 ..
-            }) => next = arrival(&prefixes, &language, &path),
+            }) => next = arrival(&prefixes, unprefixed, &language, &path),
             _ => break,
         }
     }
@@ -1900,7 +1910,7 @@ pub async fn check_chain(
         .collect();
     let mut leading: std::collections::BTreeMap<Place, Vec<Place>> = Default::default();
     for (slot, from, to) in rows {
-        let answers = arrival(&prefixes, &slot, &to)
+        let answers = arrival(&prefixes, unprefixed, &slot, &to)
             .places
             .into_iter()
             .find(|place| known.contains(place));
@@ -1941,6 +1951,16 @@ pub async fn check_chain(
 /// that is an alias, or that another redirect already answers. Loops and long chains are
 /// refused, keyed `target`.
 pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirect> {
+    save_redirect_in(tx, None, write).await
+}
+
+/// [`save_redirect`] for a site whose language without a URL prefix is `unprefixed`, so that
+/// a loop through that language's own redirects is seen.
+pub async fn save_redirect_in(
+    tx: &mut Tx,
+    unprefixed: Option<&str>,
+    write: &RedirectWrite,
+) -> Result<Redirect> {
     lock_writes(tx).await?;
     // An alias in any slot a request for this source reaches answers before the redirect
     // (thirteenth review D4).
@@ -1973,7 +1993,14 @@ pub async fn save_redirect(tx: &mut Tx, write: &RedirectWrite) -> Result<Redirec
     {
         return Err(Error::invalid("source", msg!("paths-source-redirects")));
     }
-    check_chain(tx, &write.language, &write.source, &write.target).await?;
+    check_chain(
+        tx,
+        unprefixed,
+        &write.language,
+        &write.source,
+        &write.target,
+    )
+    .await?;
     let id = match write.id {
         Some(id) => {
             let (kind, value, entity_type, entity_id) = write.target.columns();

@@ -70,7 +70,7 @@ async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
                     let kind = FieldKind::of(field.field_type.as_str());
                     let mut operators: Vec<&str> = kind.operators().to_vec();
                     if kind == FieldKind::DateTime {
-                        operators.push("within_days");
+                        operators.extend(["within_days", "upcoming"]);
                     }
                     json!({
                         "name": field.name,

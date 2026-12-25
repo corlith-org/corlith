@@ -54,7 +54,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use corlith_ai::policy::SNAPSHOT_LOCK;
+use corlith_ai::policy::{LIB_FILE, SNAPSHOT_LOCK};
 use corlith_ai::{
     AssistantConfig, Diagnostic, DraftCheck, MANIFEST_FILE, ModelGateway, PluginAssistant,
     PluginDraft, build_tree, read_draft_dir, verify_draft,
@@ -162,6 +162,9 @@ const TOO_LARGE: i32 = 90;
 /// toolchain called directly (no rustup, so no toolchain file can apply). Cargo's JSON
 /// messages go to standard error, followed by rustc's dep-info for the draft crate (the
 /// files the compiler read) between two marker lines; the component goes to standard output.
+/// Where the dep-info is depends on the image's Cargo: until 1.99 in `deps/`, from 1.100 in
+/// `build/<package>/<hash>/out/`, with no `deps/` at all. The draft's package has the name of
+/// its crate, which is that of no package of the snapshot, so neither place names another's.
 /// `$DRAFT` is the package name. Nothing here is shown to anyone as it is: the host parses
 /// it into a [`BuildReport`] and re-renders sanitised diagnostics.
 const BUILD_SCRIPT: &str = r#"set -eu
@@ -178,8 +181,9 @@ env -i PATH="$toolchain:/usr/bin:/bin" HOME=/build/home TMPDIR=/build/tmp \
     CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 \
     "$toolchain/cargo" build --release --locked --offline --lib --message-format=json \
     --target wasm32-wasip2 1>&2 || status=$?
-for info in /build/target/wasm32-wasip2/release/deps/"$DRAFT".d \
-    /build/target/wasm32-wasip2/release/deps/"$DRAFT"-*.d; do
+release=/build/target/wasm32-wasip2/release
+for info in "$release/deps/$DRAFT.d" "$release/deps/$DRAFT"-*.d \
+    "$release/build/$DRAFT"/*/out/"$DRAFT.d" "$release/build/$DRAFT"/*/out/"$DRAFT"-*.d; do
     if [ -f "$info" ]; then
         echo "corlith-dep-info-begin" 1>&2
         cat "$info" 1>&2
@@ -187,7 +191,7 @@ for info in /build/target/wasm32-wasip2/release/deps/"$DRAFT".d \
     fi
 done
 if [ "$status" -ne 0 ]; then exit "$status"; fi
-artifact="/build/target/wasm32-wasip2/release/$DRAFT.wasm"
+artifact="$release/$DRAFT.wasm"
 if [ "$(stat -c %s "$artifact")" -gt "$MAX_COMPONENT" ]; then exit 90; fi
 cat "$artifact"
 "#;
@@ -516,6 +520,14 @@ impl BuildReport {
             report.env_dependencies = env;
         }
         report
+    }
+
+    /// Whether the build reported what rustc read for the draft crate: dep-info that does not
+    /// name the crate's own root is no report of it.
+    fn names_the_crate_root(&self) -> bool {
+        self.inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.contains(LIB_FILE))
     }
 
     /// What the build did that a draft build may not: a procedural macro outside
@@ -977,9 +989,11 @@ impl CompileCheck {
                     "the build sandbox returned no component, or one larger than allowed",
                 ));
             }
-            Some(0) if report.inputs.is_none() => {
+            Some(0) if !report.names_the_crate_root() => {
                 return Err(Error::internal(
-                    "the build sandbox did not report the files the compiler read",
+                    "the build sandbox did not report the files the compiler read: rustc's \
+                     dep-info for the draft is not where the build script looks (has the image a \
+                     Cargo with another layout of the target directory?)",
                 ));
             }
             Some(0) => self.load(output.stdout).await?,
@@ -1701,6 +1715,126 @@ mod tests {
         assert_eq!(normalise_input("/build/draft/src/a/../b.rs"), "src/b.rs");
         assert_eq!(normalise_input("../x"), "../x");
         assert_eq!(normalise_input("/etc/passwd"), "/etc/passwd");
+    }
+
+    /// `sh`, which on Windows comes with Git but need not be on the path.
+    fn shell() -> std::process::Command {
+        if cfg!(windows) {
+            let git = std::process::Command::new("git")
+                .arg("--exec-path")
+                .output()
+                .expect("git runs");
+            // <Git>/mingw64/libexec/git-core
+            let exec = PathBuf::from(String::from_utf8_lossy(&git.stdout).trim());
+            let root = exec.ancestors().nth(3).expect("where Git is installed");
+            return std::process::Command::new(root.join("bin/sh.exe"));
+        }
+        std::process::Command::new("sh")
+    }
+
+    /// What the build script reports of the dep-info in `release`, by its own lines.
+    fn reported_dep_info(release: &Path, draft: &str) -> BuildReport {
+        let start = BUILD_SCRIPT.find("for info in ").expect("the loop");
+        let end = start + BUILD_SCRIPT[start..].find("\ndone\n").expect("its end") + 6;
+        let output = shell()
+            .args(["-c", &format!("set -eu\n{}", &BUILD_SCRIPT[start..end])])
+            .env("release", release.to_string_lossy().replace('\\', "/"))
+            .env("DRAFT", draft)
+            .output()
+            .expect("sh runs");
+        assert!(output.status.success(), "{output:?}");
+        BuildReport::parse(&String::from_utf8_lossy(&output.stderr))
+    }
+
+    /// Cargo 1.100 moved rustc's dep-info out of `deps/`; the build script looked only there, so
+    /// no draft could be built with it. Both places are read, and no other package's.
+    #[test]
+    fn the_dep_info_of_the_draft_is_found_in_either_layout() {
+        for (place, found) in [
+            ("deps/greeter.d", true),
+            ("deps/greeter-0123456789abcdef.d", true),
+            ("build/greeter/0123456789abcdef/out/greeter.d", true),
+            (
+                "build/greeter/0123456789abcdef/out/greeter-0123456789abcdef.d",
+                true,
+            ),
+            ("deps/greeter_two.d", false),
+            (
+                "build/hex/0123456789abcdef/out/hex-0123456789abcdef.d",
+                false,
+            ),
+            (
+                "build/greeter_two/0123456789abcdef/out/greeter_two.d",
+                false,
+            ),
+            ("somewhere/new/greeter.d", false),
+        ] {
+            let release = tempfile::tempdir().expect("directory");
+            let info = release.path().join(place);
+            std::fs::create_dir_all(info.parent().expect("parent")).expect("made");
+            std::fs::write(&info, "x.d: src/lib.rs /etc/passwd\n").expect("written");
+            let report = reported_dep_info(release.path(), "greeter");
+            assert_eq!(report.names_the_crate_root(), found, "{place}");
+            // What is found is also held to the rules.
+            assert_eq!(!report.violations().is_empty(), found, "{place}");
+        }
+        for unsaid in ["", "corlith-dep-info-begin\ncorlith-dep-info-end\n"] {
+            assert!(!BuildReport::parse(unsaid).names_the_crate_root());
+        }
+    }
+
+    /// The same with a real build by the Cargo that runs this test, so that one with yet another
+    /// layout fails here, by name and without Docker, and not only in the sandbox's image.
+    #[test]
+    fn the_dep_info_of_the_draft_is_where_this_cargo_writes_it() {
+        let dir = tempfile::tempdir().expect("directory");
+        std::fs::create_dir(dir.path().join("src")).expect("made");
+        for (path, contents) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"greeter\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+                 [lib]\ncrate-type = [\"cdylib\"]\n[workspace]\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub const WORD: &str = include_str!(\"word.txt\");\n",
+            ),
+            ("src/word.txt", "hello"),
+        ] {
+            std::fs::write(dir.path().join(path), contents).expect("written");
+        }
+        let target = dir.path().join("target");
+        let mut cargo =
+            std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        // None of the settings of the build this test is part of.
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy();
+            if text.starts_with("CARGO_BUILD_")
+                || text.starts_with("CARGO_PROFILE_")
+                || text.contains("RUSTFLAGS")
+                || (text.starts_with("RUSTC") && text.contains("WRAPPER"))
+            {
+                cargo.env_remove(&name);
+            }
+        }
+        let built = cargo
+            .args(["build", "--release", "--offline", "--lib"])
+            .env("CARGO_TARGET_DIR", &target)
+            .current_dir(dir.path())
+            .output()
+            .expect("cargo runs");
+        assert!(built.status.success(), "{built:?}");
+        let report = reported_dep_info(&target.join("release"), "greeter");
+        let inputs: BTreeSet<String> = report
+            .inputs
+            .expect("the dep-info is where the build script looks")
+            .iter()
+            .map(|input| input.replace('\\', "/"))
+            .collect();
+        assert_eq!(
+            inputs,
+            ["src/lib.rs", "src/word.txt"].map(str::to_owned).into()
+        );
     }
 
     #[tokio::test]

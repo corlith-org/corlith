@@ -87,7 +87,7 @@ export function operatorsFor(options: ListingOptions, on: ListingOn, field: List
 export type ValueInput = "none" | "days" | "boolean" | "number" | "integer" | "datetime" | "language" | "list" | "text";
 
 export function valueInput(on: ListingOn, kind: ListingFieldKind | undefined, op: ListingOp): ValueInput {
-  if (op === "is_null" || op === "is_not_null") {
+  if (op === "is_null" || op === "is_not_null" || op === "upcoming") {
     return "none";
   }
   if (op === "within_days") {

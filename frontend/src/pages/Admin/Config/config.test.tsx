@@ -130,7 +130,7 @@ describe("Admin/Config/Index", () => {
     await userEvent.upload(screen.getByLabelText(/Configuration archive/), file);
     await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
     fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
-    const preview = { digest: "abc123", created: ["subtype.content.news"], updated: ["system.site"], deleted: [] };
+    const preview = { digest: "abc123", created: ["subtype.content.news"], updated: ["system.site"], deleted: [], warnings: ["content is still written in it"] };
     act(() => {
       visit(visits).options.onSuccess?.({ props: { import_preview: preview } } as never);
     });
@@ -138,6 +138,7 @@ describe("Admin/Config/Index", () => {
     expect(within(changes).getByRole("region", { name: "Created" })).toHaveTextContent("subtype.content.news");
     expect(within(changes).getByRole("region", { name: "Updated" })).toHaveTextContent("system.site");
     expect(within(changes).queryByRole("region", { name: "Deleted" })).not.toBeInTheDocument();
+    expect(within(changes).getByRole("region", { name: "Warnings" })).toHaveTextContent("content is still written in it");
     const apply = screen.getByRole("button", { name: "Apply import" });
     // The password given for the preview applies it; without one, nothing is applied.
     await userEvent.clear(screen.getByLabelText(/Your current password/));
@@ -159,7 +160,7 @@ describe("Admin/Config/Index", () => {
 
   it("says when a previewed archive changes nothing, and drops the preview for another file", async () => {
     const visits = spyVisits();
-    renderPage(ConfigIndex, { ...base, import_preview: { digest: "x", created: ["a"], updated: [], deleted: [] } });
+    renderPage(ConfigIndex, { ...base, import_preview: { digest: "x", created: ["a"], updated: [], deleted: [], warnings: [] } });
     // A preview prop alone (no file previewed in this page) shows nothing.
     expect(screen.queryByRole("heading", { name: "Changes" })).not.toBeInTheDocument();
     const input = screen.getByLabelText(/Configuration archive/);
@@ -167,7 +168,7 @@ describe("Admin/Config/Index", () => {
     await userEvent.type(screen.getByLabelText(/Your current password/), "secret");
     fireEvent.submit(screen.getByRole("button", { name: "Preview import" }).closest("form")!);
     act(() => {
-      visit(visits).options.onSuccess?.({ props: { import_preview: { digest: "d", created: [], updated: [], deleted: [] } } } as never);
+      visit(visits).options.onSuccess?.({ props: { import_preview: { digest: "d", created: [], updated: [], deleted: [], warnings: [] } } } as never);
     });
     expect(screen.getByText(/Nothing would change/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Apply import" })).not.toBeInTheDocument();

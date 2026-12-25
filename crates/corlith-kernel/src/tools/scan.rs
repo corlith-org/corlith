@@ -663,6 +663,10 @@ const READS: &[(&str, &str)] = &[
          memory, takes no lock of the gate's and stages nothing on disk",
     ),
     (
+        "scheduled_backups",
+        "the records of scheduled backups and the job queue's schedules; the settings' directory is resolved, not opened",
+    ),
+    (
         "search_status",
         "the search index's document count and rebuild state",
     ),
@@ -767,6 +771,20 @@ const READS: &[(&str, &str)] = &[
         "one stored item, through entity access and its `load` handlers",
     ),
     ("menus", "the stored menus"),
+    (
+        "stored_type",
+        "one stored content type with every field, for whoever administers the structure",
+    ),
+    (
+        "new_type_fits",
+        "the stored types and the registered field types, for whoever administers the structure",
+    ),
+    ("changed_type_fits", "the registered field types, in memory"),
+    ("listings", "the stored listings"),
+    (
+        "new_listing_fits",
+        "the stored listings, types, presentations and page addresses",
+    ),
     ("menu", "one stored menu"),
     (
         "operator_only",

@@ -175,7 +175,19 @@ async fn verify_content(ctx: &corlith_kernel::AppContext, io: &mut Io<'_>) -> Re
             found.problem.as_str()
         ))?;
     }
+    for (run, at) in &report.unfinished_imports {
+        io.line(format!(
+            "content import {run}, started {at}, has no record of its end: it was cut short, \
+             or is still running (see its items' latest revisions)"
+        ))?;
+    }
     let mut problems = Vec::new();
+    for run in &report.changed_imports {
+        problems.push(format!(
+            "the content history was tampered with: the revisions content import {run} wrote no \
+             longer give its record's digest"
+        ));
+    }
     if report.stuck_records > 0 {
         problems.push(format!(
             "{} content record(s) have waited too long to reach the audit log: they count as \

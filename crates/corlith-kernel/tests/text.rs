@@ -7,6 +7,8 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use std::collections::BTreeMap;
+
 use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, HookBus, Identifier, handler_fn};
 use corlith_db::Db;
@@ -987,6 +989,87 @@ async fn configuration_import_of_formats_is_checked_and_widening_needs_full_auth
             .len(),
         1
     );
+}
+
+/// An import that deletes a format content is written in says so, at its dry run and after.
+#[corlith_db::test]
+async fn an_import_that_deletes_a_format_in_use_warns(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    notes(ctx).await;
+    let mut kept = ctx
+        .text
+        .format("basic")
+        .await
+        .expect("basic")
+        .format()
+        .clone();
+    kept.name = name("mine");
+    kept.label = "Mine".to_owned();
+    let operator = Actor::testing_operator();
+    let export = async || {
+        corlith_kernel::config_transfer::export_documents(ctx, &operator)
+            .await
+            .expect("export")
+    };
+    let import = async |all: BTreeMap<String, Value>, dry_run| {
+        let all: Vec<(&str, Value)> = all
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.clone()))
+            .collect();
+        governance::import_config(ctx, &operator, documents(&all), dry_run)
+            .await
+            .expect("import")
+    };
+    let mut all = export().await;
+    all.insert(
+        "text.format.mine".to_owned(),
+        serde_json::to_value(&kept).expect("json"),
+    );
+    import(all, false).await;
+    role(
+        ctx,
+        "writer",
+        &[
+            NOTE_PERMISSIONS[0],
+            NOTE_PERMISSIONS[1],
+            "text.format.mine.use",
+        ],
+    )
+    .await;
+    let writer = user(ctx, "wim", &["writer"]).await;
+    let writer = principal(ctx, &writer).await;
+    let without = async |dry_run| {
+        let mut all = export().await;
+        all.remove("text.format.mine");
+        import(all, dry_run).await
+    };
+    assert!(
+        without(true).await.warnings.is_empty(),
+        "nothing uses it yet"
+    );
+    for text in ["one", "two"] {
+        ctx.entity_access
+            .create(
+                &writer,
+                name("content"),
+                name("note"),
+                edit(json!({ "body": text_value("mine", text) })),
+            )
+            .await
+            .expect("note");
+    }
+    for dry_run in [true, false] {
+        let summary = without(dry_run).await;
+        assert_eq!(summary.deleted, ["text.format.mine"]);
+        assert!(
+            summary.warnings.iter().any(|warning| {
+                warning.contains("mine") && warning.contains('2') && warning.contains("plain text")
+            }),
+            "{:?}",
+            summary.warnings
+        );
+    }
 }
 
 #[corlith_db::test]

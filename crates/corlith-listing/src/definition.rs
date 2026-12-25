@@ -127,9 +127,16 @@ pub enum Op {
     IsNotNull,
     /// Within the last so many days (a number of days, 1 to `MAX_WITHIN_DAYS`).
     WithinDays,
+    /// From now on, for a date and time field (no value): what is still to come.
+    Upcoming,
 }
 
 impl Op {
+    /// Whether the comparison is with the time of the request.
+    pub fn counts_from_now(self) -> bool {
+        matches!(self, Self::WithinDays | Self::Upcoming)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Eq => "eq",
@@ -143,6 +150,7 @@ impl Op {
             Self::IsNull => "is_null",
             Self::IsNotNull => "is_not_null",
             Self::WithinDays => "within_days",
+            Self::Upcoming => "upcoming",
         }
     }
 }
@@ -383,11 +391,11 @@ impl Listing {
     }
 
     /// Whether what the listing shows can change with time alone: a criterion, or a filter a
-    /// visitor may set, counts from now (`within_days`).
+    /// visitor may set, counts from now ([`Op::counts_from_now`]).
     pub fn relative_to_now(&self) -> bool {
         fn walk(items: &[Criterion]) -> bool {
             items.iter().any(|item| match item {
-                Criterion::Condition { op, .. } => *op == Op::WithinDays,
+                Criterion::Condition { op, .. } => op.counts_from_now(),
                 Criterion::Group { items, .. } => walk(items),
             })
         }
@@ -395,7 +403,7 @@ impl Listing {
             || self
                 .visitor_filters
                 .iter()
-                .any(|filter| filter.op == Op::WithinDays)
+                .any(|filter| filter.op.counts_from_now())
     }
 
     /// Problems of the definition on its own (errors keyed by path within it).

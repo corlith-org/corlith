@@ -271,3 +271,7 @@ admin-audit-undone = The change is undone.
 
 ## Imports.
 admin-imports-rolling-back = The import is being rolled back.
+
+# The site assistant.
+admin-menu-site-assistant = Site assistant
+admin-site-assistant-will-stop = The plan stops after the step it is at.

@@ -8,6 +8,7 @@ use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::editorial::{self, PUBLISHING_ADMINISTER};
 use corlith_kernel::governance::first_run;
+use corlith_kernel::tools::SITE_STATUS;
 use corlith_kernel::{AppContext, CONTENT, Principal};
 use serde_json::json;
 
@@ -86,6 +87,11 @@ pub async fn index(
     } else {
         crate::editor::SCHEDULED_URL
     });
+    let backups = if principal.can(SITE_STATUS) {
+        corlith_kernel::backup::schedule::report(&ctx).await?
+    } else {
+        None
+    };
     inertia
         .render(
             "Admin/Dashboard",
@@ -103,6 +109,7 @@ pub async fn index(
                 // Configuration the running site found unsafe (sixth review W6), and what holds the
                 // collection of unused files.
                 .value("warnings", corlith_kernel::warnings::standing(&ctx).await)
+                .value("backups", backups)
                 .value("time_zone_settings", time_zone_settings)
                 .value("first_steps", first_steps(&ctx, &principal).await?),
         )

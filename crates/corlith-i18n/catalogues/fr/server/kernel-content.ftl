@@ -74,6 +74,10 @@ kernel-terms-may-not-add = vous ne pouvez pas ajouter de termes à cet ensemble 
 ## Text formats
 
 kernel-text-loosen-by-admins = Seuls les administrateurs peuvent permettre à un format de texte de conserver plus de balisage (nouveaux éléments, attributs, schémas d’URL ou hôtes d’images, limites plus larges, ou balisage qui n’est plus échappé).
+kernel-text-deleted-in-use = Le format de texte « { $format } » disparaît, et { $items ->
+    [one] un élément est encore écrit dans ce format : son texte sera ensuite affiché
+   *[other] { $items } éléments sont encore écrits dans ce format : leur texte sera ensuite affiché
+} comme du texte brut.
 kernel-text-permission-administer = Administrer les formats de texte
 kernel-text-permission-administer-description = Modifier ce que chaque format de texte conserve (ses filtres, éléments, attributs, hôtes d’images et limites) et qui peut l’utiliser, y compris par l’import et l’export de configuration (`text.format.*`). Permettre à un format de conserver plus nécessite un administrateur.
 kernel-text-permission-use = Utiliser le format de texte « { $label } »

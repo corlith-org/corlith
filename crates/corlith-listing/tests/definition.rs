@@ -337,7 +337,8 @@ fn criteria_compile_to_typed_bound_restrictions() {
             { "kind": "group", "match": "any", "items": [
                 { "kind": "condition", "on": "field", "field": "rating", "op": "gte", "value": 3 },
                 { "kind": "condition", "on": "field", "field": "tags", "op": "in", "value": [tag.to_string().to_uppercase()], "quantifier": "all" },
-                { "kind": "condition", "on": "field", "field": "due", "op": "within_days", "value": 7 }
+                { "kind": "condition", "on": "field", "field": "due", "op": "within_days", "value": 7 },
+                { "kind": "condition", "on": "field", "field": "due", "op": "upcoming" }
             ] }
         ] }
     }));
@@ -389,6 +390,12 @@ fn criteria_compile_to_typed_bound_restrictions() {
                     quantifier: Quantifier::Any,
                     condition: Condition::Gte(at("2026-05-25T00:00:00Z").into()),
                 }),
+                Restriction::Field(FieldRestriction {
+                    name: name("due"),
+                    quantifier: Quantifier::Any,
+                    // From the time of the request on.
+                    condition: Condition::Gte(context().now.into()),
+                }),
             ]),
         ]))
     );
@@ -398,6 +405,26 @@ fn criteria_compile_to_typed_bound_restrictions() {
         panic!("a group");
     };
     assert_eq!(parts[2], Restriction::Ids(Vec::new()));
+}
+
+#[test]
+fn what_is_to_come_counts_from_now_and_takes_no_value() {
+    let of = |criterion: serde_json::Value| with(json!({ "criteria": { "items": [criterion] } }));
+    let coming =
+        of(json!({ "kind": "condition", "on": "field", "field": "due", "op": "upcoming" }));
+    assert!(coming.problems_against(&subtypes()).is_empty());
+    assert!(coming.relative_to_now(), "its results change with time");
+    for refused in [
+        json!({ "kind": "condition", "on": "field", "field": "due", "op": "upcoming", "value": 3 }),
+        json!({ "kind": "condition", "on": "field", "field": "rating", "op": "upcoming" }),
+        json!({ "kind": "condition", "on": "created", "op": "upcoming" }),
+    ] {
+        assert!(
+            !of(refused.clone()).problems_against(&subtypes()).is_empty()
+                || !of(refused.clone()).problems().is_empty(),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

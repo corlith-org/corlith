@@ -55,6 +55,7 @@ const HOUSEKEEPING: &[&str] = &[
     "media.collect_garbage",
     "paths.follow_ups",
     "approvals.sweep",
+    "site_assistant.sweep",
 ];
 
 /// Whether the schedule of `job_type` runs on a site with `settings`.

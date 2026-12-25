@@ -174,6 +174,7 @@ async fn export_preview_and_apply(db: Db) {
             "created": ["system.site"],
             "updated": [],
             "deleted": ["presentation.content.page.full", "subtype.content.page"],
+            "warnings": [],
         })
     );
     assert!(

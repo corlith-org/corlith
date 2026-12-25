@@ -9,6 +9,7 @@
 
 pub mod ai;
 pub mod api;
+mod assist;
 pub mod audit;
 mod backup;
 pub mod catalogue;
@@ -135,6 +136,15 @@ pub enum Command {
     /// Terms of a term set: list, create, change, delete.
     #[command(subcommand)]
     Term(tool::TermTools),
+    /// Content types: make one, add a field to one.
+    #[command(subcommand)]
+    Type(tool::TypeTools),
+    /// Listings: list them, make one.
+    #[command(subcommand)]
+    Listing(tool::ListingTools),
+    /// Say in plain language what the site should have, read the plan a language model draws up,
+    /// and carry it out.
+    Assist(assist::AssistArgs),
     /// Menus: list their links, add, change and remove one.
     #[command(subcommand)]
     Menu(tool::MenuTools),
@@ -216,6 +226,8 @@ impl Command {
             | Self::Content(tool::ContentTools(command))
             | Self::Import(tool::ImportTools(command))
             | Self::Term(tool::TermTools(command))
+            | Self::Type(tool::TypeTools(command))
+            | Self::Listing(tool::ListingTools(command))
             | Self::Menu(tool::MenuTools(command))
             | Self::State(tool::StateTools(command))
             | Self::Log(LogCommand::Tool(tool::LogTools(command)))
@@ -982,6 +994,8 @@ pub struct Environment {
     pub db: Option<Db>,
     /// Use this model provider instead of the one configured by `ai` settings.
     pub provider: Option<Arc<dyn ModelProvider>>,
+    /// The model is lent, for the site-owner assistant alone: nothing else may ask it.
+    pub site_assistant_only: bool,
     /// The value of [`PASSWORD_ENV`].
     pub password_env: Option<String>,
     /// Whether a person at a terminal can be asked something.
@@ -1046,7 +1060,11 @@ impl Environment {
 
     /// The application builder, configured exactly as the server's.
     pub fn builder(&self) -> AppBuilder {
-        let mut builder = App::builder(self.settings.clone()).module(AdminModule);
+        let mut builder = App::builder(self.settings.clone())
+            .module(AdminModule)
+            .module(corlith_backup::schedule::ScheduledBackups::new(
+                &self.settings,
+            ));
         if self.keep_ledger_key {
             builder = builder.keep_ledger_key();
         }
@@ -1055,6 +1073,9 @@ impl Environment {
         }
         if let Some(provider) = &self.provider {
             builder = builder.model_provider(Arc::clone(provider));
+        }
+        if self.site_assistant_only {
+            builder = builder.model_for_the_site_assistant_only();
         }
         if let Some(transport) = &self.mail_transport {
             builder = builder.mail_transport(Arc::clone(transport));
@@ -1069,6 +1090,9 @@ impl Environment {
 
     /// The plugin assistant, without touching the database.
     pub fn assistant(&self) -> Result<Option<PluginAssistant>> {
+        if self.site_assistant_only {
+            return Ok(None);
+        }
         match &self.provider {
             Some(provider) => Ok(Some(corlith_kernel::assistant::plugin_assistant(
                 self.gateway(Arc::clone(provider)),
@@ -1096,6 +1120,9 @@ impl Environment {
 
     /// The way to the model: to the injected provider, else to the one `ai` settings configure.
     pub fn model_gateway(&self) -> Result<Option<corlith_ai::ModelGateway>> {
+        if self.site_assistant_only {
+            return Ok(None);
+        }
         if let Some(provider) = &self.provider {
             return Ok(Some(self.gateway(Arc::clone(provider))));
         }
@@ -1166,6 +1193,8 @@ pub async fn run(
         | Command::Content(tool::ContentTools(command))
         | Command::Import(tool::ImportTools(command))
         | Command::Term(tool::TermTools(command))
+        | Command::Type(tool::TypeTools(command))
+        | Command::Listing(tool::ListingTools(command))
         | Command::Menu(tool::MenuTools(command))
         | Command::State(tool::StateTools(command))
         | Command::Log(LogCommand::Tool(tool::LogTools(command)))
@@ -1179,6 +1208,7 @@ pub async fn run(
         Command::User(UserCommand::Tool(tool::UserTools(command))) => {
             boxed(|| user::tool(&command, env, io, operator)).await
         }
+        Command::Assist(args) => boxed(|| assist::run(args, env, io, operator)).await,
         Command::Log(command) => boxed(|| log::run(command, env, io, operator)).await,
         Command::Completion { shell } => completion(shell, io),
         Command::Targets(command) => targets::run(&command, env, io),
@@ -1475,7 +1505,8 @@ mod tests {
         // menu(4: list, add, update,
         // remove), agent(12: create, list, show, set-budgets, pause, resume, delete, pause-all,
         // resume-all, create-token, revoke-token, policy), approval(7: tools, list, show,
-        // approve, refuse, enable, disable) and their groups.
+        // approve, refuse, enable, disable), type(2: create, add-field), listing(2: list, create),
+        // assist and their groups.
         assert_eq!(
             seen,
             1 + 8 + (1 + 7) + 1
@@ -1510,6 +1541,9 @@ mod tests {
                 + (1 + 12)
                 + (1 + 5)
                 + (1 + 4)
+                + (1 + 2)
+                + (1 + 2)
+                + 1
                 // preview: create, list, serve, run, diff, promote, delete, adopt, changes
                 + (1 + 9)
         );

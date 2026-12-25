@@ -16,9 +16,10 @@ use corlith_kernel::terms::{self, MAX_DEPTH, PAGE_SIZE, TERM, TreeEntry};
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 use crate::permissions::{ADMIN_ACCESS, STRUCTURE_ADMINISTER};
-use crate::presented::{Finished, fields_by_id, finish_page, present, trees_of};
+use crate::presented::{Finished, fields_by_id, finish_page, present, present_as, trees_of};
 use crate::support::{Params, admin, done, offset, parse_id, parse_name};
 use crate::view::{Paginated, SubtypeView};
 
@@ -310,14 +311,28 @@ pub async fn page(
             let mut shown = Vec::new();
             let mut displays = Map::new();
             let mut media = presented.media.clone();
+            // The items as stored and their types, each read once for the page.
+            let stored = crate::presented::stored(&ctx, &listed.items).await?;
+            let mut subtypes: BTreeMap<Identifier, Subtype> = BTreeMap::new();
             for item in &listed.items {
                 metadata = metadata.with_tag(Tag::entity(&content, item.id));
-                let subtype = ctx.subtypes.get(&content, &item.subtype).await?;
-                let summary = corlith_kernel::design::live::among_others(present(
+                // Deleted since the list was read.
+                let Some(raw) = stored.get(&item.id) else {
+                    continue;
+                };
+                if !subtypes.contains_key(&item.subtype) {
+                    let subtype = ctx.subtypes.get(&content, &item.subtype).await?;
+                    subtypes.insert(item.subtype.clone(), subtype);
+                }
+                let Some(subtype) = subtypes.get(&item.subtype) else {
+                    continue;
+                };
+                let summary = corlith_kernel::design::live::among_others(present_as(
                     &ctx,
                     &principal,
                     item,
-                    &subtype,
+                    raw,
+                    subtype,
                     corlith_display::SUMMARY,
                 ))
                 .await?;

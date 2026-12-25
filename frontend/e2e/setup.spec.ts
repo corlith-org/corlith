@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
+import { expectAccessible } from "./accessible";
 import { expect, test } from "./support";
 
 /**
@@ -25,16 +25,7 @@ function setupCode(): string {
   return execFileSync("docker", args, { encoding: "utf8", timeout: 60_000 }).trim();
 }
 
-async function accessible(page: Page): Promise<void> {
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme });
-    const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
-    expect(
-      results.violations.map((violation) => `${violation.id}: ${violation.help}`),
-      `${page.url()} ${colorScheme}`,
-    ).toEqual([]);
-  }
-}
+const accessible = (page: Page) => expectAccessible(page, page.url());
 
 const next = (page: Page) => page.getByRole("button", { name: "Continue" }).click();
 const heading = (page: Page, name: string) => expect(page.getByRole("heading", { level: 1, name })).toBeVisible();

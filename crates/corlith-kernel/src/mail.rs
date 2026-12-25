@@ -502,6 +502,79 @@ impl MailService {
         })
     }
 
+    /// Tell `user`, an administrator, that the site's scheduled backup failed (run `run`); `good`
+    /// is when the last good one was made.
+    pub(crate) async fn backup_failed(
+        &self,
+        user: &User,
+        run: uuid::Uuid,
+        good: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        let name = if good.is_some() {
+            template::BACKUP_FAILED
+        } else {
+            template::BACKUP_FAILED_FIRST
+        };
+        let context = json!({
+            "link": format!("{}/admin", self.links.base_url),
+            "last_good": good.map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string()),
+        });
+        self.site_notice(user, name, &format!("backup-{run}"), context)
+            .await
+            .map(drop)
+    }
+
+    /// Tell `user` of `count` requests that wait for a decision they may make, with a `links` to
+    /// the page of each (not all, when there are many) and `inbox` to the list. `key` names this
+    /// message: queued twice, it is sent once. Whether it was queued.
+    pub(crate) async fn requests_waiting(
+        &self,
+        user: &User,
+        key: &str,
+        count: usize,
+        links: &[String],
+        inbox: &str,
+    ) -> Result<bool> {
+        let base = &self.links.base_url;
+        let context = json!({
+            "count": count,
+            "links": links.iter().map(|path| format!("{base}{path}")).collect::<Vec<_>>(),
+            "inbox": format!("{base}{inbox}"),
+        });
+        self.site_notice(user, template::REQUESTS_WAITING, key, context)
+            .await
+    }
+
+    /// Queue `name` for `user`, as mail the site decides to send, in their own language or the
+    /// site's: `false` when mail does not leave the site or they get none ([`Self::may_notify`]).
+    /// The same `key` for the same person is one message.
+    async fn site_notice(
+        &self,
+        user: &User,
+        name: &str,
+        key: &str,
+        mut context: Value,
+    ) -> Result<bool> {
+        if !self.configured || !self.may_notify(user).await? {
+            return Ok(false);
+        }
+        if let Value::Object(context) = &mut context {
+            context.insert("site_name".to_owned(), json!(self.site_name));
+        }
+        let to = Mailbox::parse(&user.email)?;
+        let messages = self.languages.messages(Some(user.id), None).await;
+        let mut email = corlith_i18n::within(messages, async {
+            self.mailer.compose(name, to, &context, false)
+        })
+        .await?;
+        let unique = crate::tools::digest(&format!("corlith.notice.1\n{name}\n{}\n{key}", user.id));
+        if let Some((_, domain)) = email.message_id.split_once('@') {
+            email.message_id = format!("<{unique}@{domain}");
+        }
+        self.mailer.send(email).await?;
+        Ok(true)
+    }
+
     /// Whether `user` gets account mail: active, with an address its owner confirmed (an
     /// administrator-created account counts as confirmed; changing the address clears it).
     pub async fn may_notify(&self, user: &User) -> Result<bool> {

@@ -751,7 +751,7 @@ pub enum AiToolCalling {
     Prompted,
 }
 
-/// Settings for the AI plugin-authoring assistant.
+/// Settings for the model provider and what uses it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AiSettings {
@@ -782,7 +782,19 @@ pub struct AiSettings {
     pub self_hosted: bool,
     /// Which classes of the site's data a provider may be sent.
     pub data: AiDataSettings,
+    /// Offer the site-owner assistant (plain language to a plan of changes) to accounts with its
+    /// permission. Off unless a provider is configured too.
+    pub site_assistant: bool,
+    /// The most tokens one person uses with the site-owner assistant in a day (UTC). Unset:
+    /// [`SITE_ASSISTANT_DAILY_TOKENS`].
+    pub site_assistant_daily_tokens: Option<u64>,
 }
+
+/// The most tokens one person uses with the site-owner assistant in a day when no setting says so.
+pub const SITE_ASSISTANT_DAILY_TOKENS: u64 = 500_000;
+/// With fewer left than this the site-owner assistant begins no answer, so a day's limit below it
+/// would turn it off without saying so.
+pub const SITE_ASSISTANT_LEAST_TOKENS: u64 = 30_000;
 
 /// A class of site data, as the data policy for models tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -863,9 +875,22 @@ impl AiSettings {
         non_blank(self.api_key.as_deref())
     }
 
+    /// The most tokens one person uses with the site-owner assistant in a day.
+    pub fn site_assistant_daily_tokens(&self) -> u64 {
+        self.site_assistant_daily_tokens
+            .unwrap_or(SITE_ASSISTANT_DAILY_TOKENS)
+    }
+
     fn validate(&self, production: bool) -> Result<()> {
         if self.timeout_secs == Some(0) {
             return Err(Error::config("ai.timeout_secs must be greater than zero"));
+        }
+        if self.site_assistant_daily_tokens() < SITE_ASSISTANT_LEAST_TOKENS {
+            return Err(Error::config(format!(
+                "ai.site_assistant_daily_tokens must be at least {SITE_ASSISTANT_LEAST_TOKENS}: \
+                 one answer may take that many. Turn the assistant off with ai.site_assistant = \
+                 false"
+            )));
         }
         if let Some(url) = self.base_url() {
             check_service_url("ai.base_url", url, production, self.allow_insecure_http)?;
@@ -1062,8 +1087,10 @@ impl Default for JobsSettings {
             // `mail_resets`: password-reset requests have their own lane, so slow mail on
             // `mail` never holds the workers that send them (eighth review Y1); four at once,
             // so one slow relay transaction does not hold it either (ninth review Z2).
+            // `backups`: a scheduled backup may take hours, and holds no place of the others.
             queues: [
                 ("default", 4),
+                ("backups", 1),
                 ("mail", 2),
                 ("mail_resets", 4),
                 ("packages", 2),
@@ -1430,8 +1457,10 @@ pub struct Settings {
     pub media: MediaSection,
     /// The web API (`corlith_kernel::api`).
     pub api: ApiSettings,
-    /// Backups made with `corlith backup`.
+    /// Backups made with `corlith backup`, and by the site itself on a schedule.
     pub backup: BackupSettings,
+    /// What the site does about requests that wait for a person's decision.
+    pub approvals: ApprovalSettings,
     /// Whether this site is a preview of another one (`corlith preview`).
     pub preview: PreviewSettings,
 }
@@ -1465,6 +1494,183 @@ pub struct BackupSettings {
     /// without which they cannot be read. Unset, backups are written as they are and anybody who
     /// has one reads the whole site. Keep a copy apart from the backups. Never logged.
     pub key: Option<SecretText>,
+    /// Backups the site makes by itself. Off until `when` is set.
+    pub schedule: BackupScheduleSettings,
+}
+
+/// What is in a backup made on a schedule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupContents {
+    /// Everything, so that the site can be put back.
+    #[default]
+    Whole,
+    /// A copy without personal data (`corlith backup sanitise`): it does not bring the site back.
+    Sanitised,
+}
+
+/// Backups the site makes by itself (`[backup.schedule]`; `corlith_kernel::backup::schedule`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackupScheduleSettings {
+    /// When, as a cron expression: `0 3 * * *` is every night at three. Unset: never.
+    pub when: Option<String>,
+    /// The time zone of `when` (`Europe/Paris`). Unset: UTC.
+    pub time_zone: Option<String>,
+    /// The directory backups are written to. It must be there already and must not be one a web
+    /// server serves. Either this or `bucket`.
+    pub dir: Option<PathBuf>,
+    /// The object storage backups are written to instead.
+    pub bucket: Option<BackupBucketSettings>,
+    /// With `bucket`: the directory on this server a backup is written in before it is sent. An
+    /// absolute path; it must be there already and is held to the rule of `dir`. Unset: a
+    /// directory `backup-work` beside `storage.files_dir`, which is made. With `dir`, backups are
+    /// written there.
+    pub work_dir: Option<PathBuf>,
+    /// How many are kept: the newest ones. Unset, without `keep_days`: 7.
+    pub keep: Option<u32>,
+    /// For how many days each is kept, instead of `keep`. The newest one always is.
+    pub keep_days: Option<u32>,
+    pub contents: BackupContents,
+    /// Write whole backups although there is no `backup.key`: whoever has one of the files then
+    /// has the whole site.
+    pub unencrypted: bool,
+}
+
+/// How many backups are kept when no setting says so.
+pub const BACKUPS_KEPT: u32 = 7;
+
+impl BackupScheduleSettings {
+    pub fn is_on(&self) -> bool {
+        self.when.is_some()
+    }
+
+    fn validate(&self, has_key: bool) -> Result<()> {
+        if !self.is_on() {
+            return Ok(());
+        }
+        let wrong = |what: &str| Err(Error::config(format!("backup.schedule: {what}")));
+        match (&self.dir, &self.bucket) {
+            (None, None) => return wrong("say where backups go: set dir, or bucket"),
+            (Some(_), Some(_)) => return wrong("set dir or bucket, not both"),
+            (Some(dir), None) if !dir.is_absolute() => {
+                return wrong("dir must be an absolute path");
+            }
+            (None, Some(bucket)) => bucket.validate()?,
+            _ => {}
+        }
+        match &self.work_dir {
+            Some(_) if self.dir.is_some() => {
+                return wrong("work_dir goes with bucket: with dir, backups are written there");
+            }
+            Some(work) if !work.is_absolute() => {
+                return wrong("work_dir must be an absolute path");
+            }
+            _ => {}
+        }
+        if self.keep.is_some() && self.keep_days.is_some() {
+            return wrong("set keep or keep_days, not both");
+        }
+        if self.keep == Some(0) || self.keep_days == Some(0) {
+            return wrong("keep and keep_days must be at least 1");
+        }
+        if self.contents == BackupContents::Whole && !has_key && !self.unencrypted {
+            return wrong(
+                "whole backups hold everything, password hashes and private files too, and there \
+                 is no backup.key to encrypt them with. Set backup.key (openssl rand -hex 32 makes \
+                 one), or unencrypted = true if they are to be readable by whoever has the files, \
+                 or contents = \"sanitised\" for copies without personal data",
+            );
+        }
+        Ok(())
+    }
+}
+
+/// An S3-compatible bucket for backups. Give the credentials in the environment
+/// (`CORLITH_BACKUP__SCHEDULE__BUCKET__ACCESS_KEY_ID`, `…__SECRET_ACCESS_KEY`). Never logged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupBucketSettings {
+    /// Such as `https://s3.eu-west-1.amazonaws.com`.
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    /// What stands before every name, such as `example-org`.
+    #[serde(default)]
+    pub prefix: String,
+    pub access_key_id: SecretText,
+    pub secret_access_key: SecretText,
+    /// Address the bucket as a host name instead of the first part of the path.
+    #[serde(default)]
+    pub virtual_hosted_style: bool,
+    /// Allow a plain `http://` endpoint, on a private network.
+    #[serde(default)]
+    pub allow_http: bool,
+    /// How long one request may take, seconds: each sends at most a few megabytes.
+    #[serde(default = "BackupBucketSettings::default_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl BackupBucketSettings {
+    fn default_timeout() -> u64 {
+        120
+    }
+
+    fn validate(&self) -> Result<()> {
+        // It is shown as the place backups go to.
+        if self.endpoint.contains(['@', '?', '#']) {
+            return Err(Error::config(
+                "backup.schedule.bucket.endpoint holds more than an address: credentials have \
+                 settings of their own",
+            ));
+        }
+        for (name, value) in [
+            ("region", self.region.as_str()),
+            ("bucket", self.bucket.as_str()),
+            ("access_key_id", self.access_key_id.expose()),
+            ("secret_access_key", self.secret_access_key.expose()),
+        ] {
+            if value.trim().is_empty() {
+                return Err(Error::config(format!(
+                    "backup.schedule.bucket.{name} must not be empty"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the site does about requests that wait for a person (`[approvals]`;
+/// `corlith_kernel::governance::approval_notices`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApprovalSettings {
+    /// Whether those who may decide a request are told of it by mail. On by default: there is
+    /// nothing to tell until a person turns requests on (`approval.enable`).
+    pub notices: bool,
+    /// The least time between two such messages to one person, minutes: what comes in between is
+    /// in the next one.
+    pub notice_interval_minutes: u32,
+}
+
+impl Default for ApprovalSettings {
+    fn default() -> Self {
+        Self {
+            notices: true,
+            notice_interval_minutes: 60,
+        }
+    }
+}
+
+impl ApprovalSettings {
+    fn validate(&self) -> Result<()> {
+        if !(5..=7 * 24 * 60).contains(&self.notice_interval_minutes) {
+            return Err(Error::config(
+                "approvals.notice_interval_minutes must be from 5 minutes to a week (10080)",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Whether `key` is a secret of at least 32 bytes, in hexadecimal digits.
@@ -1679,6 +1885,8 @@ impl Settings {
                 "backup.key must be at least 64 hexadecimal digits (openssl rand -hex 32 makes one)",
             ));
         }
+        self.backup.schedule.validate(self.backup.key.is_some())?;
+        self.approvals.validate()?;
         for key in &self.plugins.revoked_keys {
             let key = key.trim();
             if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -1837,6 +2045,76 @@ mod tests {
 
     fn from_toml(toml: &str) -> Result<Settings> {
         checked(Figment::from(Toml::string(toml)))
+    }
+
+    #[test]
+    fn scheduled_backups_say_where_and_whether_they_are_open_to_read() {
+        let dir = if cfg!(windows) {
+            "C:/backups"
+        } else {
+            "/backups"
+        };
+        let key = format!("[backup]\nkey = \"{}\"\n", "ab".repeat(32));
+        let on = format!("[backup.schedule]\nwhen = \"0 3 * * *\"\ndir = \"{dir}\"\n");
+        assert!(!Settings::default().backup.schedule.is_on());
+        // Without a key they are only written if somebody says so.
+        let refused = from_toml(&on).expect_err("open to read").to_string();
+        assert!(refused.contains("unencrypted"), "{refused}");
+        for more in ["unencrypted = true", "contents = \"sanitised\""] {
+            from_toml(&format!("{on}{more}")).expect(more);
+        }
+        from_toml(&format!("{key}{on}")).expect("with a key");
+        let bucket = "[backup.schedule.bucket]\nregion = \"r\"\nbucket = \"b\"\n\
+                      access_key_id = \"AKID\"\nsecret_access_key = \"very-secret\"\n";
+        let when = "[backup.schedule]\nwhen = \"0 3 * * *\"\n";
+        let good = format!("{key}{when}{bucket}endpoint = \"https://s3.example.com\"");
+        let settings = from_toml(&good).expect("a bucket");
+        let shown = format!(
+            "{settings:?} {}",
+            serde_json::to_string(&settings).expect("serialises")
+        );
+        assert!(!shown.contains("very-secret") && !shown.contains("AKID"));
+        for bad in [
+            when.to_owned(),
+            format!("{when}dir = \"backups\""),
+            format!("{on}keep = 0"),
+            format!("{on}keep_days = 0"),
+            format!("{on}keep = 2\nkeep_days = 2"),
+            format!("{on}{bucket}endpoint = \"https://s3.example.com\""),
+            format!("{when}{bucket}endpoint = \"https://a:b@s3.example.com\""),
+            format!("{on}work_dir = \"{dir}\""),
+            format!("{when}work_dir = \"work\"\n{bucket}endpoint = \"https://s3.example.com\""),
+        ] {
+            let error = from_toml(&format!("{key}{bad}")).expect_err(&bad);
+            assert!(matches!(error, Error::Config(_)), "{bad}: {error}");
+        }
+        for bad in ["4", "10081"] {
+            let bad = format!("[approvals]\nnotice_interval_minutes = {bad}");
+            assert!(from_toml(&bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Decided by the owner (seventy-ninth review BT5): whoever turns requests on is told of them.
+    #[test]
+    fn deciders_are_told_unless_a_setting_says_not_to() {
+        assert!(Settings::default().approvals.notices);
+        assert!(from_toml("").expect("nothing said").approvals.notices);
+        let off = from_toml("[approvals]\nnotices = false").expect("valid");
+        assert!(!off.approvals.notices);
+    }
+
+    #[test]
+    fn a_day_of_the_site_assistant_has_a_limit_a_setting_moves() {
+        assert_eq!(
+            Settings::default().ai.site_assistant_daily_tokens(),
+            500_000
+        );
+        let set = |tokens: u64| from_toml(&format!("[ai]\nsite_assistant_daily_tokens = {tokens}"));
+        let more = set(2_000_000).expect("valid");
+        assert_eq!(more.ai.site_assistant_daily_tokens(), 2_000_000);
+        set(SITE_ASSISTANT_LEAST_TOKENS).expect("one answer");
+        let refused = set(SITE_ASSISTANT_LEAST_TOKENS - 1).expect_err("none");
+        assert!(refused.to_string().contains("site_assistant_daily_tokens"));
     }
 
     /// Somebody may choose the address that is the default; not saying any stays refused.
@@ -2294,6 +2572,7 @@ mod tests {
         assert!(settings.jobs.workers);
         assert_eq!(settings.jobs.queues.get("default"), Some(&4));
         assert_eq!(settings.jobs.queues.get("mail_resets"), Some(&4));
+        assert_eq!(settings.jobs.queues.get("backups"), Some(&1));
         assert_eq!(settings.jobs.retention.max_succeeded_per_type, 10_000);
         assert_eq!(settings.cache.backend, CacheBackendSetting::Chain);
         assert!(settings.cache.pages);

@@ -1331,25 +1331,14 @@ async fn visible_at(
     code: &str,
 ) -> Result<Vec<(usize, Entity)>> {
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let stored: BTreeMap<Uuid, Entity> = ctx
-        .entities
-        .get_many_raw(&ids)
-        .await?
+    let stored = ctx.entities.get_many_raw(&ids).await?;
+    let mut versions =
+        crate::language::translation::shown_all(ctx, principal, &stored, Some(code)).await?;
+    Ok(ids
         .into_iter()
-        .map(|row| (row.id, row))
-        .collect();
-    let mut out = Vec::with_capacity(rows.len());
-    for (index, id) in ids.into_iter().enumerate() {
-        let Some(row) = stored.get(&id) else {
-            continue;
-        };
-        if let Some(version) =
-            crate::language::translation::shown(ctx, principal, row, Some(code)).await?
-        {
-            out.push((index, version));
-        }
-    }
-    Ok(out)
+        .enumerate()
+        .filter_map(|(index, id)| Some((index, versions.remove(&id)?)))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1561,7 +1550,12 @@ async fn shown(
     results: &Results,
 ) -> Result<Shown> {
     let mut shown = Shown::default();
+    let stored = crate::presented::stored(ctx, &results.items).await?;
     for item in &results.items {
+        // Deleted since the listing read it.
+        let Some(raw) = stored.get(&item.id) else {
+            continue;
+        };
         let Some(subtype) = prepared
             .subtypes
             .iter()
@@ -1576,12 +1570,13 @@ async fn shown(
                     .show
                     .presentation()
                     .unwrap_or(corlith_display::SUMMARY);
-                match crate::presented::present(ctx, principal, item, subtype, name).await {
+                match crate::presented::present_as(ctx, principal, item, raw, subtype, name).await {
                     Err(Error::NotFound(_)) => {
-                        crate::presented::present(
+                        crate::presented::present_as(
                             ctx,
                             principal,
                             item,
+                            raw,
                             subtype,
                             corlith_display::SUMMARY,
                         )
@@ -1592,7 +1587,7 @@ async fn shown(
             }
             Show::Fields { fields, layout } => {
                 let presentation = fields_presentation(ctx, subtype, fields, *layout)?;
-                crate::presented::present_through(ctx, principal, item, subtype, &presentation)
+                crate::presented::present_through(ctx, principal, item, raw, subtype, &presentation)
                     .await?
             }
         };

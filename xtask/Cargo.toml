@@ -19,7 +19,8 @@ tar.workspace = true
 toml.workspace = true
 # The token that ends a stretch of the log without workflow commands.
 rand.workspace = true
-# `cargo xtask perf` reads the measurement report.
+# `cargo xtask perf` and `bench` read the measurement's report and the budget.
+serde.workspace = true
 serde_json.workspace = true
 # `cargo xtask package` says which sources its results are of.
 sha2.workspace = true

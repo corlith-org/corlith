@@ -505,6 +505,10 @@ fn weigh(command: &Command) -> Option<&'static str> {
         | Command::Content(_)
         | Command::Import(_)
         | Command::Term(_)
+        | Command::Type(_)
+        | Command::Listing(_)
+        // Its plans hold nothing that destroys or gives power, and it asks before it runs one.
+        | Command::Assist(_)
         | Command::Menu(_)
         | Command::State(_)
         | Command::Translations(_)

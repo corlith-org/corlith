@@ -193,6 +193,9 @@ pub(super) struct ItemChange {
     item: Option<Item>,
     /// The item's id (none for an item a dry run would create).
     id: Option<String>,
+    /// The revision this change made, or left as it was: `item` is read afterwards and may
+    /// already be somebody else's (none in a dry run, or once deleted).
+    revision: Option<String>,
 }
 
 fn change_text(output: &ItemChange) -> Vec<String> {
@@ -684,12 +687,14 @@ impl Tool<AppContext, Invoker> for ItemCreate {
             .await?;
         let saved = site.create_item(plan.request).await?;
         let id = saved.id.to_string();
+        let revision = Some(saved.latest_revision_id().to_string());
         Ok(ItemChange {
             outcome: "created".to_owned(),
             dry_run: false,
             changes: plan.changes,
             item: shown(site, &subtype, saved).await?,
             id: Some(id),
+            revision,
         })
     }
 
@@ -706,6 +711,7 @@ impl Preview<AppContext, Invoker> for ItemCreate {
             changes: plan.changes.clone(),
             item: None,
             id: None,
+            revision: None,
         }
     }
 }
@@ -787,6 +793,9 @@ async fn finished(
     (save, saved): (Save, Option<corlith_entity::Entity>),
 ) -> Result<ItemChange> {
     let subtype = site.item_type(entity_type, type_name).await?;
+    let revision = saved
+        .as_ref()
+        .map(|saved| saved.latest_revision_id().to_string());
     let item = match saved {
         Some(saved) => shown(site, &subtype, saved).await?,
         None => None,
@@ -801,6 +810,7 @@ async fn finished(
         changes: save.changes,
         item,
         id: Some(id.to_string()),
+        revision,
     })
 }
 
@@ -815,6 +825,7 @@ fn preview_change(changes: &[String], outcome: &str, id: Uuid) -> ItemChange {
         changes: changes.to_vec(),
         item: None,
         id: Some(id.to_string()),
+        revision: None,
     }
 }
 
@@ -898,6 +909,10 @@ impl Tool<AppContext, Invoker> for ItemUpdate {
 impl Preview<AppContext, Invoker> for ItemUpdate {
     fn preview(&self, plan: &ChangePlan) -> ItemChange {
         preview_change(&plan.changes, "updated", plan.request.id)
+    }
+
+    fn footing(&self, plan: &ChangePlan) -> String {
+        format!("revision {}", plan.request.expected)
     }
 }
 
@@ -1085,6 +1100,7 @@ fn deleted(plan: &DeletePlan, dry_run: bool) -> ItemChange {
         changes: vec![format!("{} ({})", plan.title, plan.item_type)],
         item: None,
         id: Some(plan.id.to_string()),
+        revision: None,
     }
 }
 
@@ -1327,13 +1343,18 @@ pub(super) struct RevertPlan {
     expected: Uuid,
 }
 
-fn reverted(plan: &RevertPlan, dry_run: bool, item: Option<Item>) -> ItemChange {
+fn reverted(
+    plan: &RevertPlan,
+    dry_run: bool,
+    (item, revision): (Option<Item>, Option<String>),
+) -> ItemChange {
     ItemChange {
         outcome: "reverted".to_owned(),
         dry_run,
         changes: vec![format!("revision {}", plan.revision)],
         item,
         id: Some(plan.id.to_string()),
+        revision,
     }
 }
 
@@ -1373,8 +1394,9 @@ impl Tool<AppContext, Invoker> for ContentRevert {
             )
             .await?;
         let subtype = site.item_type(CONTENT, &plan.item_type).await?;
+        let revision = saved.latest_revision_id().to_string();
         let item = shown(site, &subtype, saved).await?;
-        Ok(reverted(&plan, false, item))
+        Ok(reverted(&plan, false, (item, Some(revision))))
     }
 
     fn text(&self, output: &ItemChange) -> Vec<String> {
@@ -1384,7 +1406,7 @@ impl Tool<AppContext, Invoker> for ContentRevert {
 
 impl Preview<AppContext, Invoker> for ContentRevert {
     fn preview(&self, plan: &RevertPlan) -> ItemChange {
-        reverted(plan, true, None)
+        reverted(plan, true, (None, None))
     }
 }
 

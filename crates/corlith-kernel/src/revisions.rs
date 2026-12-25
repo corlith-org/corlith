@@ -171,8 +171,12 @@ impl BeforeCommit for ContentRecords {
             let Some(revision) = corlith_entity::revision_in(tx, write.revision_id).await? else {
                 continue;
             };
-            // A stage move is recorded by the move itself.
-            if revision.stage.is_some() {
+            // A stage move is recorded by the move itself. Only the engine's own write is
+            // left to it: an item whose type has no stages any more keeps the stage it had,
+            // and publishing it is recorded here (forty-third review AJ16).
+            if revision.stage.is_some()
+                && crate::stages::writing_in_stage(write.entity_id, revision.parent_id.is_none())
+            {
                 continue;
             }
             let before = match revision.parent_id {
@@ -268,6 +272,12 @@ pub struct ContentReport {
     pub unchained: u64,
     /// Where an item's chain breaks.
     pub breaks: Vec<Break>,
+    /// Runs of `content.import` with a record of their start and none of their end: cut short,
+    /// or still running. The run and when it started.
+    pub unfinished_imports: Vec<(Uuid, String)>,
+    /// Runs of `content.import` whose record does not give the digest of the revisions it
+    /// names: what the run wrote was changed since.
+    pub changed_imports: Vec<Uuid>,
     /// The latest record of the chain heads, if one was taken: its id and when.
     pub heads: Option<(Uuid, String)>,
     /// How many records of the chain heads were checked (every one: forty-third review AJ1).
@@ -329,6 +339,85 @@ fn heads_digest(heads: &BTreeMap<Uuid, Head>) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// The digest a `completed` record of `content.import` carries over every (item, revision,
+/// hash) its run wrote.
+fn import_digest<'a>(written: impl Iterator<Item = (Uuid, Uuid, &'a str)>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut lines: Vec<String> = written
+        .map(|(item, revision, hash)| format!("{item}|{revision}|{hash}\n"))
+        .collect();
+    lines.sort();
+    let mut hasher = Sha256::new();
+    hasher.update(b"corlith.content-import.1\n");
+    for line in &lines {
+        hasher.update(line.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// What the records of `content.import` show of its runs: those with a `started` record and no
+/// `completed` one, and those whose `completed` record does not give the digest of the revisions
+/// it names (forty-fifth review AL3). A run that names a revision that is no longer there is not
+/// compared: what may be gone is the chains' to say.
+async fn import_runs(ctx: &AppContext, report: &mut ContentReport) -> Result<()> {
+    let records = records_of(ctx, actions::CONTENT_IMPORT).await?;
+    let run = |summary: &Value| {
+        summary["run"]
+            .as_str()
+            .and_then(|id| Uuid::try_parse(id).ok())
+    };
+    let ended: BTreeSet<Uuid> = records
+        .iter()
+        .filter(|record| record.summary["phase"] == "completed")
+        .filter_map(|record| run(&record.summary))
+        .collect();
+    for record in &records {
+        let Some(run) = run(&record.summary) else {
+            continue;
+        };
+        if record.summary["phase"] == "started" {
+            if !ended.contains(&run) {
+                report
+                    .unfinished_imports
+                    .push((run, record.at.to_rfc3339()));
+            }
+            continue;
+        }
+        let Some(named) = record.summary["revision_ids"].as_array() else {
+            continue;
+        };
+        let named: Vec<Uuid> = named
+            .iter()
+            .filter_map(|id| id.as_str().and_then(|id| Uuid::try_parse(id).ok()))
+            .collect();
+        let mut rows: Vec<(Uuid, Uuid, Option<String>)> = Vec::new();
+        for chunk in named.chunks(500) {
+            rows.extend(
+                ctx.db
+                    .fetch_all::<(Uuid, Uuid, Option<String>)>(
+                        &Query::select()
+                            .columns(["entity_id", "id", "hash"])
+                            .from("entity_revisions")
+                            .and_where(Expr::col("id").is_in(chunk.iter().copied()))
+                            .to_owned(),
+                    )
+                    .await?,
+            );
+        }
+        if rows.len() != named.len() {
+            continue;
+        }
+        let digest =
+            import_digest(rows.iter().map(|(item, revision, hash)| {
+                (*item, *revision, hash.as_deref().unwrap_or_default())
+            }));
+        if record.summary["digest"].as_str() != Some(&digest) {
+            report.changed_imports.push(run);
+        }
+    }
+    Ok(())
+}
+
 /// **Record a run of `content.import`** (forty-first review, the record of a content save,
 /// condition 4; forty-fifth review AL3): an audit record through the gate as `actor` (who needs
 /// [`crate::content_files::CONTENT_FILES`] under its lock), twice per run — `started` before
@@ -346,7 +435,6 @@ pub(crate) async fn record_import(
     (written, menus): (&[(Uuid, Uuid)], &[String]),
     mut summary: Value,
 ) -> Result<()> {
-    use sha2::{Digest, Sha256};
     let mut hashes = BTreeMap::new();
     for chunk in written.chunks(500) {
         let rows: Vec<(Uuid, Option<String>)> = ctx
@@ -361,24 +449,10 @@ pub(crate) async fn record_import(
             .await?;
         hashes.extend(rows);
     }
-    let mut lines: Vec<String> = written
-        .iter()
-        .map(|(item, revision)| {
-            format!(
-                "{item}|{revision}|{}\n",
-                hashes
-                    .get(revision)
-                    .and_then(Option::as_deref)
-                    .unwrap_or_default()
-            )
-        })
-        .collect();
-    lines.sort();
-    let mut hasher = Sha256::new();
-    hasher.update(b"corlith.content-import.1\n");
-    for line in &lines {
-        hasher.update(line.as_bytes());
-    }
+    let digest = import_digest(written.iter().map(|(item, revision)| {
+        let hash = hashes.get(revision).and_then(Option::as_deref);
+        (*item, *revision, hash.unwrap_or_default())
+    }));
     let mut revisions: Vec<String> = written
         .iter()
         .map(|(_, revision)| revision.to_string())
@@ -389,7 +463,7 @@ pub(crate) async fn record_import(
         fields.insert("revisions".to_owned(), json!(written.len()));
         fields.insert("revision_ids".to_owned(), json!(revisions));
         fields.insert("menus".to_owned(), json!(menus));
-        fields.insert("digest".to_owned(), json!(hex::encode(hasher.finalize())));
+        fields.insert("digest".to_owned(), json!(digest));
     }
     record_content_files(ctx, actor, actions::CONTENT_IMPORT, "import", summary).await
 }
@@ -795,6 +869,7 @@ pub async fn verify(ctx: &AppContext) -> Result<ContentReport> {
         stuck_records: found.stuck,
         ..ContentReport::default()
     };
+    import_runs(ctx, &mut report).await?;
     // Every record of the chain heads, each held to its digest (AJ1, AJ12: the baseline's rows
     // too, whatever came after it).
     let mut heads = Vec::with_capacity(anchors.len());

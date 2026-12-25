@@ -95,7 +95,7 @@ describe("FileInput", () => {
   it("removes the current file", async () => {
     const spy = vi.fn();
     render(<Controlled def={IMAGE} initial={{ file_id: FILE_ID, alt: "x" }} media={{ [FILE_ID]: fileView() }} spy={spy} />);
-    await userEvent.click(screen.getByRole("button", { name: "Remove the file from Photo" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove file from Photo" }));
     expect(spy).toHaveBeenCalledWith(null);
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });

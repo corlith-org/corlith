@@ -8,7 +8,7 @@ import { PluginNews } from "../../components/PluginNews";
 import { useBrowserZone } from "../../components/TimeZoneForm";
 import { useT } from "../../hooks/useMessages";
 import { ACCOUNT_SECURITY_URL, contentUrl, MAIL_URL, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
-import type { DashboardProps, EntitySummary, FirstStep } from "../../types/contract";
+import type { DashboardProps, EntitySummary, FirstStep, ScheduledBackups } from "../../types/contract";
 
 /** Asks whoever may choose the site's time zone for it: this browser's with one press, or another. */
 function NoTimeZone({ settings }: { settings: string }) {
@@ -54,7 +54,49 @@ function FirstSteps({ steps }: { steps: readonly FirstStep[] }) {
   );
 }
 
-export default function Dashboard({ stats, recent, warnings, cards = [], plugin_news, time_zone_settings, first_steps = [] }: DashboardProps) {
+/** The backups the site makes by itself: loud when there is none to go back to. */
+function Backups({ backups }: { backups: ScheduledBackups }) {
+  const t = useT();
+  const titles: Record<ScheduledBackups["health"], string> = {
+    waiting: t("admin-dashboard-backups-waiting"),
+    good: t("admin-dashboard-backups-good"),
+    failed: t("admin-dashboard-backups-failed"),
+    overdue: t("admin-dashboard-backups-overdue"),
+  };
+  const bad = backups.health === "failed" || backups.health === "overdue";
+  return (
+    <Notice level={bad ? "error" : backups.note ? "warning" : "info"} title={titles[backups.health]}>
+      {backups.health === "overdue" && <p>{t("admin-dashboard-backups-overdue-text")}</p>}
+      {backups.error && (
+        <p>
+          <code>{backups.error}</code>
+        </p>
+      )}
+      {backups.note && (
+        <p>
+          <code>{backups.note}</code>
+        </p>
+      )}
+      <ul>
+        <li>
+          {t("admin-dashboard-backups-last")}{" "}
+          {backups.last_good ? <Time value={backups.last_good} /> : t("admin-dashboard-backups-none")}
+        </li>
+        {backups.next && (
+          <li>
+            {t("admin-dashboard-backups-next")} <Time value={backups.next} />
+          </li>
+        )}
+        <li>{t("admin-dashboard-backups-kept", { count: backups.kept })}</li>
+        {!backups.encrypted && <li>{t("admin-dashboard-backups-unencrypted")}</li>}
+        {backups.encrypted && backups.kept_unencrypted > 0 && <li>{t("admin-dashboard-backups-kept-unencrypted", { count: backups.kept_unencrypted })}</li>}
+        {backups.running && <li>{t("admin-dashboard-backups-running")}</li>}
+      </ul>
+    </Notice>
+  );
+}
+
+export default function Dashboard({ stats, recent, warnings, backups, cards = [], plugin_news, time_zone_settings, first_steps = [] }: DashboardProps) {
   const t = useT();
   return (
     <>
@@ -68,6 +110,7 @@ export default function Dashboard({ stats, recent, warnings, cards = [], plugin_
           </ul>
         </Notice>
       )}
+      {backups && <Backups backups={backups} />}
       {first_steps.length > 0 && <FirstSteps steps={first_steps} />}
       <PluginNews news={plugin_news} />
       {time_zone_settings && <NoTimeZone settings={time_zone_settings} />}

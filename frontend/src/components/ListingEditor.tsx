@@ -94,6 +94,7 @@ export const OP_LABELS: Record<ListingOp, string> = {
   is_null: messageId("admin-listings-op-is-null"),
   is_not_null: messageId("admin-listings-op-is-not-null"),
   within_days: messageId("admin-listings-op-within-days"),
+  upcoming: messageId("admin-listings-op-upcoming"),
 };
 
 /** Problems the server reported for one key, as `Field` takes them. */

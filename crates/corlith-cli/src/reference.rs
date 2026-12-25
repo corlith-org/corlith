@@ -66,12 +66,13 @@ pub fn command_reference() -> String {
     described.sort_by_key(|described| described.definition.cli.command.join(" "));
     for tool in described {
         let definition = tool.definition;
-        let _ = write!(
-            out,
-            "\n## `corlith {}`\n\n{}\n\n",
-            definition.cli.command.join(" "),
-            definition.summary
-        );
+        // A tool that is not on the command line has no command to name.
+        let heading = if definition.on(Front::Cli) {
+            format!("`corlith {}`", definition.cli.command.join(" "))
+        } else {
+            format!("`{}` (not a command)", definition.name)
+        };
+        let _ = write!(out, "\n## {heading}\n\n{}\n\n", definition.summary);
         out.push_str("| | |\n|---|---|\n");
         let fronts: Vec<&str> = Front::ALL
             .into_iter()

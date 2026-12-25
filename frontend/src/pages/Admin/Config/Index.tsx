@@ -336,6 +336,16 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
               <ChangeList title={t("admin-config-created")} names={preview.created} />
               <ChangeList title={t("admin-config-updated")} names={preview.updated} />
               <ChangeList title={t("admin-config-deleted")} names={preview.deleted} />
+              {preview.warnings.length > 0 && (
+                <section aria-label={t("admin-config-warnings")}>
+                  <h3>{t("admin-config-warnings")}</h3>
+                  <ul>
+                    {preview.warnings.map((warning) => (
+                      <li key={warning}>{warning}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               <div className="form__actions">
                 <Button
                   variant="danger"

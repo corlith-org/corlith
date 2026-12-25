@@ -165,7 +165,7 @@ test.describe("account self-service", () => {
     await page.goto(`/admin/people?q=${pending}`);
     const row = page.getByRole("row", { name: new RegExp(pending) });
     await expect(row).toContainText("Pending");
-    await row.getByRole("button", { name: `Send ${address} a new verification link` }).click();
+    await row.getByRole("button", { name: `Resend link to ${address}` }).click();
     await expect(page.locator(".flash__message")).toContainText(`A new verification link will be sent to ${address}`);
     const second = await mailTo(request, address, 1);
     expect(linkTo(second.text, "/verify")).not.toBe(linkTo((await mailTo(request, address, 0)).text, "/verify"));

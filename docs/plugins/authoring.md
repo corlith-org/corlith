@@ -420,6 +420,12 @@ file grants and submissions. A job that names them is deleted whole, so queue on
 Mail sent *from* their address (a `sender`) belongs to its readers: it is neither exported nor deleted
 unless it is to them too, and what still waits goes out from the site's own address.
 
+**Do not keep what visitors sent as content items** (`content-save`), not even unpublished ones: a form's
+answers, an order, an application. Keep them in a collection with `personal` or `personal_id`. Content is
+the site's own text: the host does not search it for a person, so it is in no export and no erasure of
+theirs; everybody who may read drafts sees it; and a language model that the site allows
+`unpublished_content` is sent it as content, never as `personal_data`.
+
 What is in the key/value store only the package understands, and so are records that name people
 somewhere in a text or a list: declare such a collection `personal_by_hook = true`. If the package
 keeps anything about people in either, declare **both** hooks, `<id>.personal_export` and `<id>.personal_erase`:

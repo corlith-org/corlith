@@ -133,7 +133,6 @@ function PruneForm() {
       <div className="filters__actions">
         <ConfirmAction
           label={t("admin-redirects-prune-button")}
-          ariaLabel={t("admin-redirects-prune")}
           title={t("admin-redirects-prune-title")}
           message={t("admin-redirects-prune-message", { days: form.data.unused_days })}
           confirmLabel={t("common-delete")}

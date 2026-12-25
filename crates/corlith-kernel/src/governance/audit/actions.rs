@@ -134,6 +134,11 @@ audit_actions! {
     APPROVAL_END = "approval.end", Auditors;
     APPROVAL_ENABLE = "approval.enable", Auditors;
     APPROVAL_DISABLE = "approval.disable", Auditors;
+    /// A person began to carry out a plan the site assistant drew up; each step is recorded
+    /// beside it as what it is, naming the plan.
+    ASSISTANT_RUN = "site_assistant.run", Auditors;
+    /// How far such a plan came.
+    ASSISTANT_OUTCOME = "site_assistant.outcome", Auditors;
     /// A recorded change taken back: which record, beside the record of the change that did it.
     AUDIT_UNDO = "audit.undo", Auditors;
     // Roles and grants.
@@ -457,6 +462,14 @@ mod tests {
         (
             "approval.disable",
             "that tokens may not ask, and how many requests ended",
+        ),
+        (
+            "site_assistant.run",
+            "a plan's id and digest and the names of its tools; never what was said or drafted",
+        ),
+        (
+            "site_assistant.outcome",
+            "the same id, how many steps were done, how it ended and the kind of the error",
         ),
         (
             "audit.undo",

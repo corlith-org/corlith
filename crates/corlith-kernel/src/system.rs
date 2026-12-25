@@ -175,6 +175,8 @@ pub const SCHEMA: &[Migration] = &[
     ENTITY_KEYS,
     IMPORTS,
     APPROVALS,
+    SITE_ASSISTANT,
+    SCHEDULED_BACKUPS,
 ];
 
 /// The stable keys of content items and terms, current and retired (`crate::keys`): unique
@@ -295,6 +297,27 @@ const APPROVALS: Migration = Migration::new(
         Step::CreateTable(crate::governance::approvals::REQUESTS),
         Step::CreateIndex(crate::governance::approvals::STATE_INDEX),
         Step::CreateIndex(crate::governance::approvals::ASKER_INDEX),
+    ],
+);
+
+/// People's conversations with the site-owner assistant (`crate::site_assistant`).
+const SITE_ASSISTANT: Migration = Migration::new(
+    SYSTEM,
+    "0013_site_assistant",
+    &[
+        Step::CreateTable(crate::site_assistant::CONVERSATIONS),
+        Step::CreateIndex(crate::site_assistant::EXPIRY_INDEX),
+    ],
+);
+
+/// The backups the site made by itself (`crate::backup::schedule`).
+const SCHEDULED_BACKUPS: Migration = Migration::new(
+    SYSTEM,
+    "0014_scheduled_backups",
+    &[
+        Step::CreateTable(crate::backup::schedule::RUNS),
+        Step::CreateIndex(crate::backup::schedule::SLOT_INDEX),
+        Step::CreateIndex(crate::backup::schedule::STATE_INDEX),
     ],
 );
 
@@ -674,11 +697,21 @@ impl Module for SystemModule {
                 "kernel-system-permission-approvals-description"
             ))
             .restricted(),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::site_assistant::SITE_ASSISTANT_USE,
+                corlith_core::msg!("kernel-system-permission-site-assistant"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-site-assistant-description"
+            ))
+            .restricted(),
         ]
     }
 
-    /// The record of every item's chain head, daily (`crate::revisions::anchor_heads`), and the
-    /// approval requests that ran out, hourly.
+    /// The record of every item's chain head, daily (`crate::revisions::anchor_heads`); the
+    /// approval requests that ran out and the assistant's old conversations, hourly; and who is
+    /// to be told of new requests.
     fn register(&self, registrar: &mut crate::module::Registrar) {
         use crate::jobs::{Job, JobError};
         use crate::revisions::AnchorHeads;
@@ -701,6 +734,21 @@ impl Module for SystemModule {
         if let Ok(hourly) = crate::jobs::Every::interval(std::time::Duration::from_secs(60 * 60)) {
             registrar.schedule(SweepApprovals::TYPE, hourly, SweepApprovals::default());
         }
+        use crate::site_assistant::{self, SweepConversations};
+        registrar.job::<SweepConversations, _, _>(|_, _, app| async move {
+            site_assistant::sweep(&app)
+                .await
+                .map(drop)
+                .map_err(JobError::retry)
+        });
+        if let Ok(hourly) = crate::jobs::Every::interval(std::time::Duration::from_secs(60 * 60)) {
+            registrar.schedule(
+                SweepConversations::TYPE,
+                hourly,
+                SweepConversations::default(),
+            );
+        }
+        crate::governance::approval_notices::register(registrar);
     }
 
     /// Content items have public pages at `/content/<id>`.

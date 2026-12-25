@@ -129,6 +129,7 @@ main:focus {
 
 .topbar__user {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
   margin-left: auto;
@@ -343,6 +344,20 @@ main:focus {
 
 .corlith-site a {
   color: var(--corlith-link, var(--color-link));
+}
+
+/* A link drawn as a button has the button's colours, or its text is lost on them. This outweighs a
+ * colour a theme gives to every link (`a`), not one it gives to buttons (`.btn`). */
+body .corlith-site a:where(.btn:not(.btn--ghost)) {
+  color: var(--color-text);
+}
+
+body .corlith-site a:where(.btn--primary) {
+  color: var(--color-on-primary);
+}
+
+body .corlith-site a:where(.btn--danger) {
+  color: var(--color-on-danger);
 }
 }
 
@@ -817,6 +832,7 @@ main:focus {
 /* Forms */
 .form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
   max-width: 44rem;
 }
@@ -839,6 +855,7 @@ main:focus {
 }
 
 .fieldset {
+  min-width: 0;
   margin: 0;
   padding: var(--space-3);
   border: 1px solid var(--color-border);
@@ -847,6 +864,7 @@ main:focus {
 
 .fieldset--plain {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
   margin: 0;
   padding: 0;
@@ -881,6 +899,8 @@ main:focus {
 }
 
 .field__check {
+  /* A key in its label may be longer than a telephone is wide. */
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -897,7 +917,7 @@ main:focus {
   font: inherit;
   color: var(--color-text);
   background: var(--color-bg);
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-control);
   border-radius: var(--radius);
 }
 
@@ -1615,7 +1635,7 @@ input[type="checkbox"] {
 .key-value__item,
 .entity-fields__item {
   display: grid;
-  grid-template-columns: minmax(8rem, 14rem) 1fr;
+  grid-template-columns: minmax(8rem, 14rem) minmax(0, 1fr);
   gap: var(--space-3);
 }
 
@@ -1626,6 +1646,8 @@ input[type="checkbox"] {
 
 .key-value dd,
 .entity-fields dd {
+  /* A checksum or an address has no place to break. */
+  overflow-wrap: anywhere;
   margin: 0;
 }
 
@@ -1695,7 +1717,7 @@ input[type="checkbox"] {
   .file-viewer,
   .key-value__item,
   .entity-fields__item {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

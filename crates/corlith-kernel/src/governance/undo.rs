@@ -149,6 +149,9 @@ const WAYS: &[(AuditAction, Way)] = &[
     (actions::APPROVAL_END, Way::Never(Event)),
     (actions::APPROVAL_ENABLE, Way::Never(OwnPage)),
     (actions::APPROVAL_DISABLE, Way::Never(OwnPage)),
+    // What the steps changed is recorded beside these, and undone there where it can be.
+    (actions::ASSISTANT_RUN, Way::Never(Event)),
+    (actions::ASSISTANT_OUTCOME, Way::Never(Event)),
     // The record beside it, of the change that was made, is the one to undo.
     (actions::AUDIT_UNDO, Way::Never(Event)),
     (actions::ROLE_CREATE, Way::Never(OwnPage)),

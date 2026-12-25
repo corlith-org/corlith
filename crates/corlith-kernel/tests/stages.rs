@@ -1617,6 +1617,54 @@ async fn assigning_a_set_settles_existing_items_without_publishing_any(db: Db) {
     assert_eq!(found.total, 1);
 }
 
+/// Forty-third review AJ16: an item keeps its stage when its type stops having stages, and the
+/// record at the sink was left to a stage move that no longer happens.
+#[corlith_db::test]
+async fn publishing_is_recorded_once_a_type_has_no_stages_any_more(db: Db) {
+    let app = app(db).await;
+    let site = Site::new(app.context().clone()).await;
+    let ctx = &site.ctx;
+    let published = site.published("Once staged").await;
+    let mut set = editorial();
+    set.subtypes = Vec::new();
+    stages::config::save(ctx, &Actor::testing_operator(), set, false)
+        .await
+        .expect("no type left in stages");
+    assert!(site.row(published.id).await.stage.is_some());
+    let unpublished = async || {
+        corlith_kernel::revisions::carry_out(ctx)
+            .await
+            .expect("carried out");
+        let query = governance::AuditQuery {
+            action: Some("content.unpublish".into()),
+            limit: 50,
+            ..governance::AuditQuery::default()
+        };
+        governance::audit_log(ctx, &query)
+            .await
+            .expect("audit log")
+            .entries
+    };
+    let before = unpublished().await.len();
+    let publisher = site.as_user(&site.publisher).await;
+    let saved = ctx
+        .entity_access
+        .update(
+            &publisher,
+            published.id,
+            published.revision_id,
+            edit("Once staged", false, "one"),
+        )
+        .await
+        .expect("taken down");
+    let records = unpublished().await;
+    assert_eq!(records.len(), before + 1, "{records:?}");
+    assert_eq!(
+        records[0].summary["revision"],
+        saved.revision_id.to_string()
+    );
+}
+
 #[corlith_db::test]
 async fn the_review_queue_lists_what_one_may_move_and_see(db: Db) {
     let app = app(db).await;

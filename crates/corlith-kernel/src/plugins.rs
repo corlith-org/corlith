@@ -801,12 +801,14 @@ impl Plugins {
                 (id, handlers)
             })
             .collect();
-        let opened = match open {
-            Open::Gated(joined) => Self::open_gated(&self.wiring, &self.outside_gate, joined).await,
-            Open::WithoutWrites => {
-                Self::open_current(&self.wiring, &self.outside_gate, None, true).await
-            }
+        // Loading the plugins is the deepest work there is, and any request may come to it: it
+        // ends here for the compiler (`crate::boxed`).
+        let (wiring, outside) = (&self.wiring, &self.outside_gate);
+        let opening: crate::boxed::Boxed<'_, Result<Current>> = match open {
+            Open::Gated(joined) => Box::pin(Self::open_gated(wiring, outside, joined)),
+            Open::WithoutWrites => Box::pin(Self::open_current(wiring, outside, None, true)),
         };
+        let opened = opening.await;
         // A manager opened without writes that needed one is dropped like a failed attempt;
         // the gated paths (the background watch, the next lifecycle operation) rebuild.
         let (opened, skipped) = match opened {

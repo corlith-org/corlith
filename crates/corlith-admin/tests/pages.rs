@@ -27,6 +27,7 @@ async fn dashboard(db: Db) {
             "stats",
             "recent",
             "warnings",
+            "backups",
             "time_zone_settings",
             "first_steps",
             "cards",
@@ -34,6 +35,7 @@ async fn dashboard(db: Db) {
         ],
     );
     assert_eq!(page.props["warnings"], json!([]));
+    assert_eq!(page.props["backups"], json!(null), "it makes none");
     // Not a site `corlith setup` made.
     assert_eq!(page.props["first_steps"], json!([]));
     assert_eq!(
@@ -44,6 +46,31 @@ async fn dashboard(db: Db) {
     assert_eq!(recent.len(), 2);
     assert_keys(&recent[0], &SUMMARY_KEYS);
     assert_eq!(recent[0]["title"], json!("Two"));
+}
+
+/// Where backups go and why one failed is for whoever may see the site's status.
+#[corlith_db::test]
+async fn the_dashboard_says_how_scheduled_backups_stand(db: Db) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let backups = dir.path().join("backups");
+    let app = app_with(db, |builder| {
+        builder.settings(|settings| {
+            settings.backup.schedule.when = Some("0 3 * * *".to_owned());
+            settings.backup.schedule.dir = Some(backups.clone());
+            settings.backup.schedule.unencrypted = true;
+        })
+    })
+    .await;
+    let ctx = app.context();
+    admin(ctx).await;
+    role(ctx, "writer", &["admin.access"]).await;
+    user(ctx, "wanda", &["writer"]).await;
+    let mut root = login(&app, "root").await;
+    let shown = page(&mut root, "/admin", "Admin/Dashboard").await;
+    assert_eq!(shown.props["backups"]["health"], "waiting");
+    let mut wanda = login(&app, "wanda").await;
+    let shown = page(&mut wanda, "/admin", "Admin/Dashboard").await;
+    assert_eq!(shown.props["backups"], json!(null));
 }
 
 #[corlith_db::test]

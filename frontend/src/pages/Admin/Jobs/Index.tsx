@@ -13,6 +13,7 @@ import { messageId } from "../../../lib/messages";
 import { JOBS_PURGE_URL, JOBS_URL, jobUrl } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
 import type { JobRow, JobState, JobsIndexProps, ScheduleRow } from "../../../types/contract";
+import { TableWrap } from "../../../components/TableWrap";
 
 const TONES: Record<JobState, Tone> = {
   pending: "info",
@@ -38,7 +39,7 @@ function Counts({ counts, queues, states }: Pick<JobsIndexProps, "counts" | "que
   const count = (queue: string, state: JobState) =>
     counts.find((row) => row.queue === queue && row.state === state)?.count ?? 0;
   return (
-    <div className="table-wrap">
+    <TableWrap name={t("admin-jobs-counts-caption")}>
       <table className="table">
         <caption className="visually-hidden">{t("admin-jobs-counts-caption")}</caption>
         <thead>
@@ -62,7 +63,7 @@ function Counts({ counts, queues, states }: Pick<JobsIndexProps, "counts" | "que
           ))}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 }
 

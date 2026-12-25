@@ -85,6 +85,52 @@ describe("Admin/Dashboard", () => {
     expect(screen.getByText("No content yet.")).toBeInTheDocument();
   });
 
+  it("says loudly that the scheduled backup failed, and why", () => {
+    const backups = {
+      health: "failed" as const,
+      place: "dir:/srv/backups",
+      kept: 2,
+      encrypted: true,
+      kept_unencrypted: 0,
+      last_good: null,
+      failed_at: "2026-12-24T03:00:00Z",
+      error: "/srv/backups is not a directory that is there",
+      note: null,
+      next: null,
+      running: false,
+    };
+    const props = { stats: { content: 0, users: 1, plugins: 0 }, recent: [], warnings: [] };
+    renderPage(Dashboard, { ...props, backups });
+    expect(screen.getByText("The last scheduled backup failed")).toBeInTheDocument();
+    expect(screen.getByText("/srv/backups is not a directory that is there")).toBeInTheDocument();
+    expect(screen.getByText(/none yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/not encrypted/)).not.toBeInTheDocument();
+  });
+
+  it("says that scheduled backups are not encrypted, all or some", () => {
+    const backups = {
+      health: "good" as const,
+      place: "dir:/srv/backups",
+      kept: 3,
+      encrypted: false,
+      kept_unencrypted: 3,
+      last_good: "2026-12-24T03:00:00Z",
+      failed_at: null,
+      error: null,
+      note: null,
+      next: null,
+      running: false,
+    };
+    const props = { stats: { content: 0, users: 1, plugins: 0 }, recent: [], warnings: [] };
+    const { unmount } = renderPage(Dashboard, { ...props, backups });
+    expect(screen.getByText(/^They are not encrypted/)).toBeInTheDocument();
+    unmount();
+    // A key was set since.
+    renderPage(Dashboard, { ...props, backups: { ...backups, encrypted: true, kept_unencrypted: 2 } });
+    expect(screen.queryByText(/^They are not encrypted/)).not.toBeInTheDocument();
+    expect(screen.getByText("Of those kept, not encrypted: 2")).toBeInTheDocument();
+  });
+
   it("lists configuration warnings", () => {
     renderPage(Dashboard, {
       stats: { content: 0, users: 1, plugins: 0 },

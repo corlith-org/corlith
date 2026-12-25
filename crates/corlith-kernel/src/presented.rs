@@ -38,6 +38,19 @@ pub struct Presented {
     pub byline: bool,
 }
 
+/// The rows of `items` as stored, by id, read together: what [`present_as`] decides each
+/// item of a list on. An item deleted meanwhile is left out.
+pub async fn stored(ctx: &AppContext, items: &[Entity]) -> Result<BTreeMap<Uuid, Entity>> {
+    let ids: Vec<Uuid> = items.iter().map(|item| item.id).collect();
+    Ok(ctx
+        .entities
+        .get_many_raw(&ids)
+        .await?
+        .into_iter()
+        .map(|row| (row.id, row))
+        .collect())
+}
+
 /// `entity` (as the `load` hooks left it) in presentation `name` for `principal`.
 pub async fn present(
     ctx: &AppContext,
@@ -73,20 +86,21 @@ pub async fn present_as(
 }
 
 /// `entity` through `presentation` itself (not a stored one): a listing's table or list of
-/// chosen fields. Field access decided on the item as stored, as [`present`] does.
+/// chosen fields. Field access decided on `decided_on` (the item as stored), as
+/// [`present_as`] does.
 pub async fn present_through(
     ctx: &AppContext,
     principal: &corlith_auth::Principal,
     entity: &Entity,
+    decided_on: &Entity,
     subtype: &Subtype,
     presentation: &corlith_display::Presentation,
 ) -> Result<Presented> {
-    let stored = ctx.entities.get_raw(entity.id).await?;
     present_with(
         ctx,
         principal,
         entity,
-        &stored,
+        decided_on,
         subtype,
         Through::Given(presentation),
     )

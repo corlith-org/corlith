@@ -653,6 +653,13 @@ pub(crate) async fn with_ticket<F: Future>(
         .await
 }
 
+/// Whether this task is writing item `id` under a ticket, a new item when `new`: a write of
+/// the stage engine, whose moves record what they publish. A save its hook handlers make is
+/// none (seventy-ninth review BT16).
+pub(crate) fn writing_in_stage(id: uuid::Uuid, new: bool) -> bool {
+    current_ticket().is_some_and(|ticket| ticket.entity.map_or(new, |entity| entity == id))
+}
+
 /// The ticket of the operation being validated, if it is the one it was issued for.
 fn current_ticket() -> Option<Ticket> {
     TICKET

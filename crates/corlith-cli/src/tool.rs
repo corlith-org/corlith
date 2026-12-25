@@ -207,6 +207,9 @@ pub fn command(described: &Described) -> Command {
             .help(help);
         if kinds.contains(&"array") {
             arg = arg.action(ArgAction::Append);
+            if holds_objects(&schema) {
+                arg = arg.value_name("JSON");
+            }
         } else if kinds.contains(&"object") {
             arg = arg.value_name("JSON");
         } else if kinds.contains(&"boolean") {
@@ -470,6 +473,16 @@ tool_group!(
     "term"
 );
 tool_group!(
+    /// `type …` tool commands.
+    TypeTools,
+    "type"
+);
+tool_group!(
+    /// `listing …` tool commands.
+    ListingTools,
+    "listing"
+);
+tool_group!(
     /// `menu …` tool commands.
     MenuTools,
     "menu"
@@ -619,7 +632,17 @@ fn input(
             continue;
         }
         let kinds = types(&schema);
-        let value = if kinds.contains(&"array") {
+        let value = if kinds.contains(&"array") && holds_objects(&schema) {
+            // Each is an option holding a JSON object.
+            match matches.try_get_many::<String>(&field).ok().flatten() {
+                Some(texts) => {
+                    let name = option_name(described, &field);
+                    let each = texts.map(|text| json_object(&name, text));
+                    Some(Value::Array(each.collect::<Result<_>>()?))
+                }
+                None => None,
+            }
+        } else if kinds.contains(&"array") {
             matches
                 .try_get_many::<String>(&field)
                 .ok()
@@ -664,6 +687,11 @@ fn input(
         }
     }
     Ok(Value::Object(input))
+}
+
+/// Whether `schema` is a list of objects.
+fn holds_objects(schema: &Value) -> bool {
+    types(&schema["items"]).contains(&"object")
 }
 
 /// Whether `schema` takes any JSON value: on the command line it is written as YAML.

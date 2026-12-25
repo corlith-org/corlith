@@ -71,6 +71,10 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
         "completion",
         "prints a script for this machine's shell; no site",
     ),
+    (
+        "assist",
+        "asks a language model for a plan of tool calls and a person at the terminal whether to run it",
+    ),
     ("personal export", PERSONAL_DATA),
     ("personal erase", PERSONAL_DATA),
     ("backup create", WHOLE_SITE),
@@ -254,6 +258,9 @@ const OWN_ACCOUNT: &str = "the signed-in account's own settings, made by its own
 /// Why a plugin's own pages are not tools.
 const PLUGIN_PAGES: &str = "a plugin's own pages, which act only through the capabilities it \
                             was granted; not an operation of the site";
+/// Why talking with the site assistant is not a tool.
+const SITE_ASSISTANT: &str = "a person's own conversation with the site assistant, whose steps are \
+                              tools; a tool that ran them would let a model approve a model";
 /// Why an admin preview or a draft is not a tool.
 const PREVIEWS: &str = "shows or drafts what a form would do and changes nothing lasting; \
                         not an operation on the site";
@@ -313,6 +320,10 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/approvals/{id}/approve", ADMIN_FORMS),
     ("POST /admin/approvals/{id}/refuse", ADMIN_FORMS),
     ("POST /admin/audit/{id}/undo", ADMIN_FORMS),
+    ("POST /admin/site-assistant/ask", SITE_ASSISTANT),
+    ("POST /admin/site-assistant/clear", SITE_ASSISTANT),
+    ("POST /admin/site-assistant/remove", SITE_ASSISTANT),
+    ("POST /admin/site-assistant/run", SITE_ASSISTANT),
     ("PUT /admin/agents/{id}", ADMIN_FORMS),
     ("POST /admin/assistant", PREVIEWS),
     ("POST /admin/assistant/stream", PREVIEWS),
@@ -1105,7 +1116,8 @@ fn sample_args(name: &str, dir: &std::path::Path) -> Vec<String> {
                 |(_, option)| (*option).to_owned(),
             );
         args.push(format!("--{option}"));
-        args.push("something".to_owned());
+        let object = described.input["properties"][field]["type"] == "object";
+        args.push(if object { "{}" } else { "something" }.to_owned());
     }
     args
 }
@@ -1133,7 +1145,8 @@ fn refusal(result: &Value) -> Value {
 }
 
 /// Every tool whose input is empty and that changes nothing.
-const READS: [&str; 19] = [
+const READS: [&str; 20] = [
+    "listing.list",
     "preview.changes",
     "agent.list",
     "agent.policy",
@@ -1268,6 +1281,25 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         (
             "term.delete",
             json!({ "type": "tags", "id": content.doomed_term }),
+        ),
+        (
+            "type.create",
+            json!({ "name": "sampled", "label": "Sampled", "new_fields": [
+                { "name": "date", "label": "Date", "field_type": "datetime" }
+            ] }),
+        ),
+        (
+            "type.add_field",
+            json!({ "type": "article", "field": {
+                "name": "place", "label": "Place", "field_type": "text"
+            } }),
+        ),
+        ("listing.list", json!({})),
+        (
+            "listing.create",
+            json!({ "name": "sampled", "label": "Sampled", "types": ["article"], "path": "/sampled",
+                "conditions": [{ "on": "published", "op": "eq", "value": true }],
+                "sort": [{ "by": "created", "descending": true }] }),
         ),
         ("menu.list", json!({})),
         (
@@ -3851,7 +3883,9 @@ fn carried(schema: &Value) -> bool {
     match kinds.as_slice() {
         // A map is one option holding a JSON object (`corlith_cli::tool`).
         ["string" | "integer" | "boolean" | "object"] => true,
-        ["array"] => schema["items"]["type"] == "string",
+        // A list of texts repeats its option; one of objects does too, each a JSON object
+        // (`corlith_cli::tool`; tried in `tests/assist.rs`).
+        ["array"] => matches!(schema["items"]["type"].as_str(), Some("string" | "object")),
         _ => false,
     }
 }
@@ -3951,8 +3985,11 @@ fn the_fronts_read_one_schema() {
     assert!(!carried(
         &json!({ "type": "array", "items": { "type": "integer" } })
     ));
-    assert!(!carried(
+    assert!(carried(
         &json!({ "type": "array", "items": { "type": "object" } })
+    ));
+    assert!(!carried(
+        &json!({ "type": "array", "items": { "type": "array" } })
     ));
     assert!(carried(&json!({ "type": ["string", "null"] })));
     assert!(!a_reason("x"));
@@ -4040,6 +4077,8 @@ fn only_the_binary_claims_the_operators_key() {
             &[
                 "corlith-kernel/src/governance/mod.rs",
                 "corlith-kernel/src/tools/mod.rs",
+                // The tests of a private module, compiled for them alone (`#[cfg(test)]`).
+                "corlith-backup/src/schedule_tests.rs",
             ],
         );
         assert!(found.is_empty(), "{testing}: {found:?}");

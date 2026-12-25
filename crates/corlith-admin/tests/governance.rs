@@ -506,6 +506,7 @@ async fn the_audit_log_lists_authority_changes(db: Db) {
             "listing.",
             "agent.",
             "approval.",
+            "site_assistant.",
             "audit."
         ])
     );

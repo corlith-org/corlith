@@ -2,9 +2,9 @@
 //! ([`Labelled`]).
 //!
 //! The data policy judges a request by what its maker says is in it, so the label is made where
-//! the data is put into words and not beside it: **one constructor per source of data**, today
-//! the one there is ([`Labelled::package_source`]). A path that sends another kind adds its own
-//! here. A request whose maker says nothing is refused by the gateway; one that holds nothing of
+//! the data is put into words and not beside it: **one constructor per source of data** — the
+//! source of packages ([`Labelled::package_source`]) and what the site's own tools answered
+//! ([`SiteData::read_by_tools`]). A path that sends another kind adds its own here. A request whose maker says nothing is refused by the gateway; one that holds nothing of
 //! the site says so with [`SiteData::nothing`] (seventy-second review BM14).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +23,12 @@ impl SiteData {
     /// theirs to send.
     pub fn nothing() -> Self {
         Self(Some(BTreeSet::new()))
+    }
+
+    /// It holds what tools of the site answered in this conversation: `classes`, as each answer
+    /// stated them ([`crate::site_assistant::Answer::holds`]).
+    pub(crate) fn read_by_tools(classes: impl IntoIterator<Item = DataClass>) -> Self {
+        Self(Some(classes.into_iter().collect()))
     }
 
     /// It holds `class`, or more than one, for tests of the policy by itself.

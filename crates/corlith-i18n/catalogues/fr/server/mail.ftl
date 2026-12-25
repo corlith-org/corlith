@@ -37,6 +37,20 @@ mail-two-step-text-warning = Si ce n’était pas vous, quelqu’un connaît peu
 mail-two-step-html-warning = Si ce n’était pas vous, quelqu’un connaît peut-être votre mot de passe : { $reset } et vérifiez votre compte.
 mail-two-step-reset-label = réinitialisez-le maintenant
 
+### Ce que le site dit à ceux qui s’en occupent.
+
+mail-backup-subject = La sauvegarde planifiée de { $site_name } a échoué
+mail-backup-intro = { $site_name } n’a pas pu faire sa sauvegarde planifiée, malgré plusieurs essais.
+mail-backup-last = La dernière bonne sauvegarde date du { $last_good }.
+mail-backup-never = La planification n’a encore produit aucune bonne sauvegarde.
+mail-backup-look = L’administration en donne la raison, tout comme la commande corlith doctor sur le serveur :
+mail-backup-link-label = Ouvrir l’administration
+mail-requests-subject = Des demandes attendent votre décision sur { $site_name }
+mail-requests-intro = Sur { $site_name }, des programmes ont demandé des changements dont une personne décide. Nouvelles demandes que vous pouvez trancher : { $count }.
+mail-requests-all = Toutes celles qui attendent :
+mail-requests-all-label = Toutes celles qui attendent
+mail-requests-sign-in = Connectez-vous, regardez ce que ferait une demande, puis approuvez-la ou refusez-la sur le site. Ouvrir un lien ne déclenche rien.
+
 ### Problèmes d’une adresse e-mail.
 
 mail-address-control = l’adresse contient un caractère de contrôle ou de saut de ligne

@@ -237,6 +237,13 @@ async fn site(ctx: &AppContext) {
         )
         .await
         .expect("stage set");
+    // A front page, so that the settings hold a name a translation might go for (AM9).
+    ctx.save_site(corlith_kernel::SiteConfig {
+        front_page_subtype: "report".into(),
+        ..ctx.site().await.expect("site")
+    })
+    .await
+    .expect("front page");
 }
 
 /// The resolved link `id` of a menu (links are ordered by position, then title).
@@ -315,6 +322,11 @@ fn structural_keys() -> Vec<(&'static str, &'static str, &'static str)> {
             "placements.hello.conditions.roles",
             "administrator",
         ),
+        // The site's settings: one language shows what every language shows but the name
+        // (forty-sixth review AM9).
+        ("system.site", "visitor_account_links", "false"),
+        ("system.site", "home_page", "/admin"),
+        ("system.site", "front_page_subtype", "report"),
         // An HTML-capable document (a text format's allow-list): nothing in it is text.
         ("text.format.basic", "policy.elements", "script"),
     ]
@@ -1650,7 +1662,8 @@ async fn a_text_formats_label_is_offered_in_the_requests_language(db: Db) {
     };
     let original = label().await;
     assert_ne!(original, "Essentiel");
-    assert_eq!(in_language("fr", label()).await, "Essentiel");
+    // A translator may write anything, so the format's own name follows (BS18).
+    assert_eq!(in_language("fr", label()).await, "Essentiel (basic)");
     assert_eq!(in_language("en", label()).await, original);
 }
 

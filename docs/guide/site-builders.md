@@ -1021,7 +1021,8 @@ scripts, styles, event handlers, forms, frames or embedded objects.
   (2000 pixels by default) are removed.
 - Formats are configuration: [export and import](#configuration-export-and-import) carries them
   (`text.format.<name>`), and an import that makes a format keep more needs an administrator.
-- If a format is deleted (only an import can), text written in it is shown as plain text.
+- If a format is deleted (only an import can), text written in it is shown as plain text. The
+  import's preview and its dry run say how many items are still written in it.
 
 ## Site configuration
 

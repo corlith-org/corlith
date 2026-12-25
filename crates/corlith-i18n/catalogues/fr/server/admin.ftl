@@ -272,3 +272,7 @@ admin-audit-undone = Le changement est annulé.
 
 ## Imports.
 admin-imports-rolling-back = L’importation est en cours d’annulation.
+
+# L’assistant du site.
+admin-menu-site-assistant = Assistant du site
+admin-site-assistant-will-stop = Le plan s’arrête après l’étape en cours.

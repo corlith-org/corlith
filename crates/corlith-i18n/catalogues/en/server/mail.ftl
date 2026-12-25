@@ -36,6 +36,20 @@ mail-two-step-text-warning = If this was not you, someone may know your password
 mail-two-step-html-warning = If this was not you, someone may know your password: { $reset } and review your account.
 mail-two-step-reset-label = reset it now
 
+### What the site tells those who run it.
+
+mail-backup-subject = The scheduled backup of { $site_name } failed
+mail-backup-intro = { $site_name } could not make its scheduled backup, and tried more than once.
+mail-backup-last = The last good backup was made on { $last_good }.
+mail-backup-never = There is no good backup from the schedule yet.
+mail-backup-look = The administration says why, as does the command corlith doctor on the server:
+mail-backup-link-label = Open the administration
+mail-requests-subject = Requests wait for your decision on { $site_name }
+mail-requests-intro = On { $site_name }, programs have asked for changes that a person decides on. New requests you may decide: { $count }.
+mail-requests-all = All that wait:
+mail-requests-all-label = All that wait
+mail-requests-sign-in = You sign in, look at what a request would do, and approve or refuse it there. Nothing happens by opening a link.
+
 ### Problems with an email address.
 
 mail-address-control = the address contains a control or line-break character

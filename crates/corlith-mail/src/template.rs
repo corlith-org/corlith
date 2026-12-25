@@ -96,6 +96,16 @@ pub const TWO_STEP_ENROLMENT: &str = "account.two_step_enrolment";
 /// Variables: `site_name`, `change` (one sentence), `reset_link`.
 pub const TWO_STEP_CHANGED: &str = "account.two_step_changed";
 
+/// Template names of what the site tells those who run it.
+pub const SITE_TEMPLATES: [&str; 3] = [BACKUP_FAILED, BACKUP_FAILED_FIRST, REQUESTS_WAITING];
+/// The scheduled backup failed. Variables: `site_name`, `link`, `last_good`.
+pub const BACKUP_FAILED: &str = "site.backup_failed";
+/// The same, and none ever succeeded. Variables: `site_name`, `link`.
+pub const BACKUP_FAILED_FIRST: &str = "site.backup_failed_first";
+/// Requests wait for a decision the reader may make. Variables: `site_name`, `count`, `links` (a
+/// list), `inbox`. A link opens a page; none decides.
+pub const REQUESTS_WAITING: &str = "site.requests_waiting";
+
 /// The registry of named templates. Cheap to clone; clones share templates.
 #[derive(Clone)]
 pub struct Templates {
@@ -174,10 +184,10 @@ impl Templates {
         }
     }
 
-    /// The built-in account templates.
+    /// The built-in templates: of account mail and of what the site tells those who run it.
     pub fn with_defaults() -> Self {
         let templates = Self::new();
-        for name in ACCOUNT_TEMPLATES {
+        for name in ACCOUNT_TEMPLATES.into_iter().chain(SITE_TEMPLATES) {
             let Some(template) = default_template(name) else {
                 continue;
             };
@@ -602,6 +612,59 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                 ),
             ]))
         }
+        BACKUP_FAILED | BACKUP_FAILED_FIRST => {
+            let intro = || msg!("mail-backup-intro", site_name = site());
+            let last = || match name {
+                BACKUP_FAILED => msg!("mail-backup-last", last_good = var("last_good")),
+                _ => msg!("mail-backup-never"),
+            };
+            let look = || msg!("mail-backup-look");
+            MailTemplate::new(
+                text(msg!("mail-backup-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(intro()),
+                    text(last()),
+                    text(look()),
+                    "{{ link }}".to_owned(),
+                ]),
+            )
+            .html(html_body(&[
+                hello_html,
+                html(intro()),
+                html(last()),
+                html(look()),
+                link("link", msg!("mail-backup-link-label")),
+            ]))
+        }
+        REQUESTS_WAITING => {
+            let intro = || {
+                msg!(
+                    "mail-requests-intro",
+                    site_name = site(),
+                    count = var("count")
+                )
+            };
+            let sign_in = || msg!("mail-requests-sign-in");
+            MailTemplate::new(
+                text(msg!("mail-requests-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(intro()),
+                    "{% for link in links %}{{ link }}\n{% endfor %}".to_owned(),
+                    format!("{}\n{{{{ inbox }}}}", text(msg!("mail-requests-all"))),
+                    text(sign_in()),
+                ]),
+            )
+            .html(html_body(&[
+                hello_html,
+                html(intro()),
+                "{% for link in links %}<a href=\"{{ link }}\">{{ link }}</a><br>{% endfor %}"
+                    .to_owned(),
+                link("inbox", msg!("mail-requests-all-label")),
+                html(sign_in()),
+            ]))
+        }
         _ => return None,
     })
 }
@@ -687,8 +750,11 @@ mod tests {
     #[test]
     fn overrides_replace_parts_and_defaults_render() {
         let templates = Templates::with_defaults();
-        assert_eq!(templates.names().len(), ACCOUNT_TEMPLATES.len());
-        for name in ACCOUNT_TEMPLATES {
+        assert_eq!(
+            templates.names().len(),
+            ACCOUNT_TEMPLATES.len() + SITE_TEMPLATES.len()
+        );
+        for name in ACCOUNT_TEMPLATES.into_iter().chain(SITE_TEMPLATES) {
             let rendered = templates
                 .render(
                     name,
@@ -702,6 +768,10 @@ mod tests {
                         "username": "alice",
                         "code": "ABCD-EFGH-JKLM-NPQR",
                         "change": "An authenticator was set up.",
+                        "last_good": "2026-01-01 00:00 UTC",
+                        "count": 2,
+                        "links": ["https://example.com/1", "https://example.com/2"],
+                        "inbox": "https://example.com/all",
                     }),
                 )
                 .expect(name);

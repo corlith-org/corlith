@@ -116,6 +116,11 @@ pub const ENTRIES: &[Entry] = &[
         "the language an account chose for the administration, by its id",
     ),
     open(
+        "approval_notices",
+        Keys::StartingWith("told:"),
+        "which of the requests that wait for a person an account was told of, by its id",
+    ),
+    open(
         "link_check",
         Keys::Named("after"),
         "the item the check of outside links goes on after",
@@ -316,6 +321,12 @@ mod tests {
         ("corlith-kernel/src/file_uses.rs", 7, &["media"]),
         // The entry that pauses every agent, read for each request of one.
         ("corlith-kernel/src/governance/agents.rs", 1, &["kernel"]),
+        // Who was told of which requests: not whether tokens may ask.
+        (
+            "corlith-kernel/src/governance/approval_notices.rs",
+            1,
+            &["approval_notices"],
+        ),
         // Whether tokens may ask, read for each request and written by its switch.
         ("corlith-kernel/src/governance/approvals.rs", 1, &["kernel"]),
         ("corlith-kernel/src/governance/first_run.rs", 3, &["kernel"]),

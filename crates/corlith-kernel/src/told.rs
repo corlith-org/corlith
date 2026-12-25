@@ -36,7 +36,7 @@ fn fact(name: Message, value: impl Into<String>) -> Fact {
 }
 
 /// Text somebody wrote, as one line with nothing in it that is not seen.
-fn cleaned(text: &str) -> String {
+pub(crate) fn cleaned(text: &str) -> String {
     let text = plain(text);
     if text.chars().count() <= MAX_SHOWN {
         return text;

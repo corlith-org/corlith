@@ -144,7 +144,7 @@ describe("Admin/Content/Form", () => {
     expect(screen.getByRole("link", { name: "photo.png" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(visit(visits).data).toMatchObject({ fields: { hero: { file_id: FILE_ID, alt: "A mountain" } } });
-    await userEvent.click(screen.getByRole("button", { name: "Remove the file from Hero" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove file from Hero" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(visit(visits).data).toMatchObject({ fields: { hero: null } });
   });

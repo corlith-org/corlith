@@ -66,6 +66,7 @@ pub(super) fn registry() -> Result<Tools> {
         .and_then(super::approvals::register)
         .and_then(super::undo::register)
         .and_then(super::preview::register)
+        .and_then(super::structure::register)
 }
 
 /// `lines` as a dry run says them: what would be so, and that nothing was changed.
@@ -1331,7 +1332,7 @@ pub const SITE_STATUS: &str = "site.status";
 
 const SITE_STATUS_TOOL: Definition = Definition {
     name: "site.status",
-    summary: "The site's version, database and its migrations, storage, mail, jobs, search and cache backend.",
+    summary: "The site's version, database and its migrations, storage, mail, jobs, search, cache backend and scheduled backups.",
     permissions: &[SITE_STATUS],
     authority: false,
     effect: Effect::Read,
@@ -1384,6 +1385,8 @@ pub(super) struct Status {
     search: IndexStatus,
     /// The cache backend: `none`, `memory`, `database` or `chain`.
     cache: String,
+    /// The backups the site makes by itself, when it does.
+    backups: Option<crate::backup::schedule::Report>,
 }
 
 struct SiteStatus;
@@ -1448,6 +1451,7 @@ impl Tool<AppContext, Invoker> for SiteStatus {
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
+            backups: site.scheduled_backups().await?,
         })
     }
 
@@ -1494,6 +1498,10 @@ impl Tool<AppContext, Invoker> for SiteStatus {
                 output.search.index, output.search.documents
             ),
             format!("Cache: {}", output.cache),
+            match &output.backups {
+                Some(report) => format!("Backups: {report} ({})", report.place),
+                None => "Backups: none on a schedule".to_owned(),
+            },
         ]
     }
 }

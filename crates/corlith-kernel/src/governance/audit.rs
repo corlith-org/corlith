@@ -339,13 +339,14 @@ impl Content<'_> {
     }
 }
 
-/// `summary` naming `approval`, the approval request the actor's call was asked for in, if it was
-/// (seventy-fifth review BP7). A part of the summary, which every form of the hash covers: a
-/// record without one is what it always was.
-fn with_approval(summary: Value, approval: Option<Uuid>) -> Value {
-    match (summary, approval) {
-        (Value::Object(mut summary), Some(approval)) => {
-            summary.insert("approval".to_owned(), json!(approval));
+/// `summary` naming what the actor's call came from: the approval request it was asked for in
+/// (`approval`, seventy-fifth review BP7), the site assistant's plan it was a step of
+/// (`assistant_plan`). A part of the summary, which every form of the hash covers: a record
+/// without one is what it always was.
+fn with_origin(summary: Value, name: &str, id: Option<Uuid>) -> Value {
+    match (summary, id) {
+        (Value::Object(mut summary), Some(id)) => {
+            summary.insert(name.to_owned(), json!(id));
             Value::Object(summary)
         }
         (summary, _) => summary,
@@ -409,7 +410,8 @@ impl GovernanceLock {
             actor.refuse_read_only()?;
         }
         let action = action.name();
-        let summary = with_approval(summary, actor.approval());
+        let summary = with_origin(summary, "approval", actor.approval());
+        let summary = with_origin(summary, "assistant_plan", actor.assistant_plan());
         let (actor_id, actor_name) = match &actor.kind {
             ActorKind::User(id) => (
                 Some(id.to_string()),

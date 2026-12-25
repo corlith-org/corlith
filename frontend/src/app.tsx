@@ -11,6 +11,7 @@ import { HTTP_OPTIONS, SiteHttpClient } from "./lib/csrf";
 import { isHeld } from "./lib/held-page";
 import { drawArrived, pageArrives, watchHistoryKey } from "./lib/history-key";
 import { catalogueHref, fallbackMessages, loadMessages, setFallbackMessages, type Messages } from "./lib/messages";
+import { watchReadingPosition } from "./lib/reading-position";
 import { awaitSheets } from "./lib/theme";
 import { recall } from "./lib/written";
 import type { SharedProps } from "./types/contract";
@@ -198,6 +199,7 @@ export async function boot(doc: Document = document): Promise<void> {
   });
   // Before the client library starts: it reads the history's key at once.
   watchHistoryKey();
+  watchReadingPosition();
   return createInertiaApp({
     resolve: (name, page) => resolveOrSay(name, page, async (wanted, shown) => {
       const [component] = await Promise.all([resolveFor(wanted, shown), partsOf(shown?.props, document), awaitSheets(doc, wanted, shown?.props)]);

@@ -613,6 +613,14 @@ impl Preview<AppContext, Invoker> for MenuChange {
             .map(|menu| format!("menu {}", super::digest(&menu)))
     }
 
+    /// Any change of a link stands on the whole menu.
+    fn footing(&self, plan: &MenuPlan) -> String {
+        format!(
+            "menu {}",
+            super::digest(&serde_json::json!(plan.base).to_string())
+        )
+    }
+
     async fn describe(&self, site: &Reads<'_>, plan: &MenuPlan) -> Result<Description> {
         match &plan.change {
             LinkChange::Remove { id } => site.describe_unlinking(&plan.base, id).await,

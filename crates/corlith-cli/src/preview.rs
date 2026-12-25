@@ -43,10 +43,20 @@ pub enum PreviewCommand {
         json: bool,
     },
     /// Run a preview's web server until Ctrl-C or SIGTERM.
-    Serve { name: String },
+    Serve {
+        name: String,
+        /// Let the site assistant of the preview ask the language model this site is set up with
+        /// (`[ai]`): it is sent what you type and what the model reads of the copy.
+        #[arg(long)]
+        with_assistant: bool,
+    },
     /// Run a command at a preview, such as `corlith preview run spring status`.
     Run {
         name: String,
+        /// Let the site assistant of the preview ask the language model this site is set up with
+        /// (`[ai]`): it is sent what you type and what the model reads of the copy.
+        #[arg(long)]
+        with_assistant: bool,
         /// The command and what it takes.
         #[arg(
             value_name = "COMMAND",
@@ -440,18 +450,31 @@ pub async fn run(
             boxed(|| create(&command, &previews, env, io, operator)).await
         }
         PreviewCommand::List { json } => list(&previews, json, io),
-        PreviewCommand::Serve { name } => {
+        PreviewCommand::Serve {
+            name,
+            with_assistant,
+        } => {
             let (record, _used) = previews.open(&name)?;
-            let there = previews.environment(&record, env)?;
+            let mut there = previews.environment(&record, env)?;
+            if with_assistant {
+                lend_the_model(&mut there, env);
+            }
             io.line(format!("{} is at {}", record.name, record.address))?;
             io.out.flush().map_err(Error::internal)?;
             let expires = record.expires;
             boxed(|| serve::run(&there, until(expires))).await
         }
-        PreviewCommand::Run { name, command } => {
+        PreviewCommand::Run {
+            name,
+            with_assistant,
+            command,
+        } => {
             let command = parsed(command)?;
             let (record, _used) = previews.open(&name)?;
-            let there = previews.environment(&record, env)?;
+            let mut there = previews.environment(&record, env)?;
+            if with_assistant {
+                lend_the_model(&mut there, env);
+            }
             boxed(|| crate::run(command, &there, io, operator)).await
         }
         PreviewCommand::Diff { name, json } => {
@@ -470,6 +493,17 @@ pub async fn run(
             boxed(|| tool::run(&command, env, io, operator)).await
         }
     }
+}
+
+/// Give `preview` the way to the language model of `live`, for the site assistant alone (the package
+/// assistant stays without one) and only as long as this process runs: nothing of it is written to
+/// the preview. Only where the operator says
+/// so on the command line, since a preview asks no other server by itself.
+fn lend_the_model(preview: &mut Environment, live: &Environment) {
+    preview.settings.ai = live.settings.ai.clone();
+    preview.settings.ai.site_assistant = true;
+    preview.site_assistant_only = true;
+    preview.provider.clone_from(&live.provider);
 }
 
 /// Completes when the server is told to stop, or when the preview is over (`expires`). Asked of the
@@ -529,6 +563,9 @@ fn parsed(words: Vec<String>) -> Result<Command> {
         | Command::Content(_)
         | Command::Import(_)
         | Command::Term(_)
+        | Command::Type(_)
+        | Command::Listing(_)
+        | Command::Assist(_)
         | Command::Menu(_)
         | Command::Mail(_)
         | Command::Backup(_)

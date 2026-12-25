@@ -407,9 +407,16 @@ async fn write_redirect(
         .media
         .namer()
         .named(&serde_json::to_value(&target).map_err(Error::internal)?);
+    // A request for a path without a prefix is in this language (seventy-eighth review BS17).
+    let settings = ctx.languages.settings().await?;
+    let unprefixed = settings
+        .languages
+        .iter()
+        .find(|language| settings.prefix_of(language).is_empty());
     let mut tx = lock.db().begin_write().await?;
-    let saved = store::save_redirect(
+    let saved = store::save_redirect_in(
         &mut tx,
+        unprefixed.map(|language| language.code.as_str()),
         &RedirectWrite {
             id,
             language: language.to_owned(),

@@ -124,6 +124,7 @@ admin-listings-op-lte = jusqu'à / au plus
 admin-listings-op-is-null = est vide
 admin-listings-op-is-not-null = n'est pas vide
 admin-listings-op-within-days = dans les derniers jours
+admin-listings-op-upcoming = est encore à venir
 
 ## L'aperçu.
 admin-listings-preview-heading = Aperçu

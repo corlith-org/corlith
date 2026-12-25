@@ -172,3 +172,40 @@ async fn aliases_a_listings_page_shadows_are_reported_from_the_command_line(db: 
     assert!(out.contains("listing news"), "{out}");
     assert!(!out.contains(&z.to_string()), "{out}");
 }
+
+/// Twenty-fifth review (a test it named as missing): what waits too long to be carried out, a
+/// content record among it, is listed and fails the check.
+#[corlith_db::test]
+async fn follow_ups_that_wait_too_long_are_reported_from_the_command_line(db: Db) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let env = environment(&db, dir.path());
+    let (result, out) = exec(&env, &["db", "check-paths"]).await;
+    assert!(result.is_ok(), "{result:?}: {out}");
+    // Of an action this release does not know, so that no start carries it out.
+    let at = Timestamp::from_datetime(chrono::Utc::now() - chrono::TimeDelta::minutes(11))
+        .expect("a time");
+    db.execute(
+        &Query::insert()
+            .into_table(corlith_kernel::revisions::RECORDS_TABLE)
+            .columns(["id", "action", "item", "summary", "created_at"])
+            .values([
+                Uuid::now_v7().into(),
+                "content.newer".into(),
+                Uuid::now_v7().into(),
+                serde_json::json!({ "summary": {}, "by": { "kind": "system", "source": "system" } })
+                    .into(),
+                at.into(),
+            ])
+            .expect("values")
+            .to_owned(),
+    )
+    .await
+    .expect("waiting");
+    let (result, out) = exec(&env, &["db", "check-paths"]).await;
+    let said = result.expect_err("stuck").to_string();
+    assert!(said.contains("1 follow-up(s)"), "{said}");
+    assert!(
+        out.contains("a follow-up (record) recorded at ") && out.contains("is still waiting"),
+        "{out}"
+    );
+}

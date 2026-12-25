@@ -78,6 +78,9 @@ pub struct Services {
     pub menu: Arc<MenuRegistry>,
     /// The plugin-authoring assistant; `None` when no model provider is configured.
     pub assistant: Option<Arc<PluginAssistant>>,
+    /// The site-owner assistant ([`crate::site_assistant`]); `None` unless a model provider is
+    /// configured and `ai.site_assistant` is on.
+    pub site_assistant: Option<Arc<crate::site_assistant::SiteAssistantService>>,
     /// The plugin manager, kept in step with changes made by other processes.
     pub plugins: Arc<Plugins>,
     /// What plugins show to everyone: their addresses and the clients' limits

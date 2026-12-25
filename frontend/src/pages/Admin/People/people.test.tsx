@@ -23,8 +23,8 @@ describe("Admin/People/Index", () => {
     expect(screen.getByRole("link", { name: "bob" })).toHaveAttribute("href", "/admin/people/u2/edit");
     expect(screen.getByText("Blocked")).toBeInTheDocument();
     // The card of an account that has one, for whoever reads the list.
-    expect(screen.getByRole("link", { name: "View the account card of bob" })).toHaveAttribute("href", "/cards/c2");
-    expect(screen.queryByRole("link", { name: "View the account card of admin" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View card of bob" })).toHaveAttribute("href", "/cards/c2");
+    expect(screen.queryByRole("link", { name: "View card of admin" })).not.toBeInTheDocument();
     expect(screen.getByText("Pending")).toBeInTheDocument();
     expect(screen.getAllByText("Never")).toHaveLength(2);
     expect(screen.getByRole("link", { name: "Add user" })).toHaveAttribute("href", "/admin/people/new");
@@ -41,12 +41,12 @@ describe("Admin/People/Index", () => {
     const page = { users: { items: users, total: 3, limit: 20, offset: 0 }, filters: { q: "" } };
     const { unmount } = renderPage(PeopleIndex, { ...page, registration_open: false });
     expect(screen.getByText("waiting for the address to be confirmed")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Send newbie@example.com a new verification link" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resend link to newbie@example.com" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete newbie" })).toBeInTheDocument();
     unmount();
     renderPage(PeopleIndex, { ...page, registration_open: true });
-    expect(screen.queryByRole("button", { name: "Send bob@example.com a new verification link" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Send newbie@example.com a new verification link" }));
+    expect(screen.queryByRole("button", { name: "Resend link to bob@example.com" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Resend link to newbie@example.com" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/people/u3/resend-verification", method: "post" });
   });
 

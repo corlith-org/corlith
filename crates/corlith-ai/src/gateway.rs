@@ -208,6 +208,12 @@ impl ModelGateway {
         (wrapped, provider)
     }
 
+    /// Whether the policy lets this provider receive `class` (for offering only what can be
+    /// sent; every request is judged again).
+    pub fn may_receive(&self, class: DataClass) -> bool {
+        self.destination.allowed(&self.policy).contains(&class)
+    }
+
     /// Run one model turn ([`ModelProvider::complete`]), if the policy and the budget allow it.
     pub async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
         let (request, reserved) = self.admit(request).await?;
@@ -277,7 +283,7 @@ impl ModelGateway {
 
 /// The most tokens `request` can cost: a token stands for at least one byte, so the bytes of all it
 /// carries (and some for what the provider puts around each part), and what it may answer.
-fn most(request: &CompletionRequest) -> u64 {
+pub(crate) fn most(request: &CompletionRequest) -> u64 {
     const AROUND: usize = 32;
     let blocks = request.messages.iter().flat_map(|message| &message.content);
     let bytes = request.system.len()

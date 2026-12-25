@@ -1,5 +1,5 @@
 import { Link, router } from "@inertiajs/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { FlashMessages } from "../components/FlashMessages";
 import { PageBoundary } from "../components/PageFailed";
@@ -108,6 +108,14 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const url = useCurrentUrl();
   const can = useCan();
   const [navOpen, setNavOpen] = useState(false);
+  // On a telephone the open menu is longer than the screen: the next page would lie below it.
+  useEffect(
+    () =>
+      router.on("navigate", () => {
+        setNavOpen(false);
+      }),
+    [],
+  );
   const signOut = useLogout();
   useDocumentLanguage(language);
   const choices = language?.enabled ?? [];

@@ -13,6 +13,13 @@ on the command line:
 corlith approval enable
 ```
 
+Once requests are on, whoever may decide a request, and sees all it would change, is told of it by mail:
+at most once an hour, however many come in. This needs no setting of its own; before you turn requests on,
+nobody gets such mail. Somebody who is given the right to decide later is told of what still waits. The message has the number of new requests and links to them, and nothing of
+what they ask for; you sign in and decide on the site. `approvals.notices` and
+`approvals.notice_interval_minutes` in the [settings](self-hosting.md#approvals) turn this off or change
+how often.
+
 `corlith approval disable` turns them off again and ends every request that waits. Everybody who decides
 requests may do that; only an administrator turns them on.
 

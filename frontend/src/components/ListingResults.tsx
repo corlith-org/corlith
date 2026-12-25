@@ -4,6 +4,7 @@ import { useT } from "../hooks/useMessages";
 import { buildUrl, type QueryValue } from "../lib/url";
 import type { ListingDescription, RenderContext, RenderField, RenderTree } from "../types/contract";
 import { RenderTreeView, RenderedNode } from "./RenderTree";
+import { TableWrap } from "./TableWrap";
 
 function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
@@ -100,7 +101,7 @@ export function ListingResults({
   }
   if (show.layout === "table") {
     return (
-      <div className="table-wrap">
+      <TableWrap name={listing.title}>
         <table className="table listing-table">
           <caption className="visually-hidden">{listing.title}</caption>
           <thead>
@@ -131,7 +132,7 @@ export function ListingResults({
             })}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
     );
   }
   return (

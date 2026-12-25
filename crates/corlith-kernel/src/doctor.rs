@@ -41,7 +41,7 @@ impl Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Check {
     /// What was looked at: `database`, `migrations`, `modules`, `deploy`, `maintenance`, `warnings`,
-    /// `plugins`, `storage`, `mail`, `cache`, `search` or `jobs`.
+    /// `plugins`, `storage`, `mail`, `cache`, `search`, `jobs` or `backups`.
     pub check: String,
     pub outcome: Outcome,
     /// What was found.
@@ -87,6 +87,7 @@ pub async fn examine(ctx: &AppContext) -> Vec<Check> {
     made("cache", cache(ctx).await, &mut checks);
     made("search", search(ctx).await, &mut checks);
     made("jobs", jobs(ctx).await, &mut checks);
+    made("backups", backups(ctx).await, &mut checks);
     checks
 }
 
@@ -333,6 +334,27 @@ async fn search(ctx: &AppContext) -> Result<Vec<Check>> {
             Outcome::Ok,
             format!("{} documents", status["documents"]),
         )
+    }])
+}
+
+/// The backups the site makes by itself.
+async fn backups(ctx: &AppContext) -> Result<Vec<Check>> {
+    use crate::backup::schedule::{Health, report};
+    Ok(vec![match report(ctx).await? {
+        None => Check::new(
+            "backups",
+            Outcome::Ok,
+            "the site makes none by itself (backup.schedule)",
+        ),
+        Some(report) => Check::new(
+            "backups",
+            match report.health {
+                Health::Good if report.note.is_none() => Outcome::Ok,
+                Health::Good | Health::Waiting => Outcome::Warning,
+                Health::Failed | Health::Overdue => Outcome::Problem,
+            },
+            report.to_string(),
+        ),
     }])
 }
 

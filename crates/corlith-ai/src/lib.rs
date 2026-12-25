@@ -10,6 +10,8 @@
 //! * [`PluginAssistant::draft`] turns a [`PluginBrief`] into a [`PluginDraft`] through a
 //!   validate-and-repair loop of [`DraftCheck`]s. It never installs or enables anything, and
 //!   lists requested capabilities separately for an administrator's consent.
+//! * [`site_assistant`]: one turn of the site-owner assistant, in which a model reads a site
+//!   through tools and drafts the steps of a plan. It changes nothing.
 //! * [`policy`]: code produced by a model is untrusted input. A draft is source files plus
 //!   declared dependencies from an allow-list; `Cargo.toml` and `Cargo.lock` are generated
 //!   ([`build_tree`]), and every file is checked ([`verify_draft`]) on every path.
@@ -36,6 +38,7 @@ pub mod qualification;
 mod read;
 pub mod retry;
 mod schema;
+pub mod site_assistant;
 mod site_data;
 pub mod source;
 mod sse;

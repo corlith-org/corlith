@@ -48,6 +48,7 @@ mod roles;
 mod search;
 mod shared_preview;
 mod site;
+mod site_assistant;
 mod stages;
 mod structure;
 pub mod support;
@@ -301,6 +302,14 @@ impl Module for AdminModule {
                 .icon("shield")
                 .requires(corlith_kernel::governance::approvals::APPROVALS_DECIDE)
                 .position(94),
+            MenuItem::new(
+                "site_assistant",
+                msg!("admin-menu-site-assistant"),
+                site_assistant::INDEX,
+            )
+            .icon("sparkles")
+            .requires(corlith_kernel::site_assistant::SITE_ASSISTANT_USE)
+            .position(89),
         ];
         for item in items {
             registrar.menu_item(item.requires(ADMIN_ACCESS));
@@ -659,6 +668,12 @@ impl Module for AdminModule {
             .get(approvals::REQUEST, approvals::show)
             .post(approvals::APPROVE, approvals::approve)
             .post(approvals::REFUSE, approvals::refuse)
+            .get(site_assistant::INDEX, site_assistant::index)
+            .post(site_assistant::ASK, site_assistant::ask)
+            .post(site_assistant::REMOVE, site_assistant::remove)
+            .post(site_assistant::RUN, site_assistant::run)
+            .post(site_assistant::CLEAR, site_assistant::clear)
+            .no_store(site_assistant::INDEX)
             .no_store(approvals::INDEX)
             .no_store(approvals::REQUEST)
             // The account's API tokens; a new token's text is in one response only.

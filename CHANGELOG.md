@@ -50,10 +50,21 @@ upgrade".
 - A slogan and an icon for the site, and films of YouTube and Vimeo that play on the page if you
   allow it.
 - A web API with scoped tokens, and an assistant that drafts plugins with a model you choose.
+- An assistant for the site itself: say what you want, read the plan, carry it out. It is off until
+  you turn it on. One person can use 500,000 tokens a day, which a setting changes, and the admin's
+  menu shows it only while it is on.
+- Backups on a schedule, into a directory or a bucket. The dashboard, `corlith status` and `corlith
+  doctor` say when they are not encrypted.
+- Requests that a person decides, and mail to those who may decide them. The mail is on by itself
+  (`approvals.notices`), but requests are off on a new site, so nobody is mailed before you turn
+  them on.
 - Preview environments, a first version on the command line: `corlith preview` copies a site, without
   personal data unless asked, shows what changed on either side and brings chosen changes over.
 - A command line for operators, encrypted backup and restore, deploys and maintenance mode,
   copying between environments, and an importer for WordPress export files.
+- The administration, the account pages and the default theme are held to WCAG 2.2 AA by browser
+  tests in English and French, light and dark, down to 320 pixels; what a page and a request may
+  cost is held to a budget; what a site keeps about a person is accounted for table by table.
 
 ### Changed
 

@@ -61,7 +61,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::access::{Operation, Target};
 use crate::context::AppContext;
 use crate::governance::{Actor, Target as AuditTarget};
 use crate::module::{Module, Registrar};
@@ -1300,24 +1299,25 @@ async fn decide_rows(
             .into_iter()
             .map(|document| (document.entity_id, document))
             .collect();
-    for row in rows {
-        if items.contains(&row.item_id()) {
+    // Decided for all the rows at once: a search costs the same however many rows match.
+    let asked: Vec<Entity> = rows
+        .iter()
+        .filter(|row| {
+            !items.contains(&row.item_id())
+                && plan.subtypes.contains_key(row.subtype.as_str())
+                // A translation into a language that is not shown is never the version shown.
+                && (language_enabled || !row.is_translation())
+        })
+        .cloned()
+        .collect();
+    let viewable = ctx.entity_access.viewable_ids(principal, &asked).await?;
+    for row in &asked {
+        if items.contains(&row.item_id()) || !viewable.contains(&row.id) {
             continue;
         }
         let Some(subtype) = plan.subtypes.get(row.subtype.as_str()) else {
             continue;
         };
-        // A translation into a language that is not shown is never the version shown.
-        if row.is_translation() && !language_enabled {
-            continue;
-        }
-        if !ctx
-            .entity_access
-            .allows(principal, Operation::View, &Target::entity(row))
-            .await?
-        {
-            continue;
-        }
         let open = plan.open.iter().any(|name| name == row.subtype.as_str());
         let shown = if open {
             open_text(ctx, settings, row, documents.get(&row.id)).await?

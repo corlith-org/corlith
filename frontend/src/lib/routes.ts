@@ -199,6 +199,10 @@ export function agentTokenUrl(id: string, token: string): string {
   return `${agentUrl(id, "tokens")}/${seg(token)}`;
 }
 
+export const SITE_ASSISTANT_ASK_URL = "/admin/site-assistant/ask";
+export const SITE_ASSISTANT_REMOVE_URL = "/admin/site-assistant/remove";
+export const SITE_ASSISTANT_RUN_URL = "/admin/site-assistant/run";
+export const SITE_ASSISTANT_CLEAR_URL = "/admin/site-assistant/clear";
 export const APPROVALS_URL = "/admin/approvals";
 export const APPROVALS_ENABLE_URL = "/admin/approvals/enable";
 export const APPROVALS_DISABLE_URL = "/admin/approvals/disable";

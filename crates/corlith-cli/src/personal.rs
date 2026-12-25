@@ -1,9 +1,10 @@
-//! `personal export|erase`: what plugins keep about one person. Thin: the kernel's
-//! [`corlith_kernel::plugin_personal`] does the work, audited as the command-line operator.
+//! `personal export|erase`: what plugins and the site assistant keep about one person.
+//! Thin: the kernel's [`corlith_kernel::site_assistant::personal`] does the work, audited as the command-line operator.
 
 use corlith_core::{Error, Result};
 use corlith_kernel::governance::Actor;
-use corlith_kernel::plugin_personal::{self, Left, Unreached, Why};
+use corlith_kernel::plugin_personal::{Left, Unreached, Why};
+use corlith_kernel::site_assistant::personal;
 use corlith_kernel::tools::OperatorKey;
 
 use crate::{Environment, Io, PersonalCommand};
@@ -19,14 +20,15 @@ pub async fn run(
     let actor = Actor::operator(operator);
     match command {
         PersonalCommand::Export { address } => {
-            let found = plugin_personal::export(ctx, &actor, &address).await?;
+            let found = personal::export(ctx, &actor, &address).await?;
             io.line(serde_json::to_string_pretty(&found).map_err(Error::internal)?)
         }
         PersonalCommand::Erase {
             address,
             yes: false,
         } => {
-            let found = plugin_personal::export(ctx, &actor, &address).await?;
+            let export = personal::export(ctx, &actor, &address).await?;
+            let found = export.plugins;
             io.line(format!(
                 "Plugins keep {} records, {} queued messages, {} jobs, {} files, {} links to \
                  private files, {} notes of forms sent and {} other values about {address}. \
@@ -39,13 +41,16 @@ pub async fn run(
                 found.submissions.len(),
                 found.values.len()
             ))?;
+            if export.site_assistant.is_some() {
+                io.line("Their conversation with the site assistant would be deleted too.")?;
+            }
             if found.sender.is_some() {
                 io.line("The site's mail may be from the address; that would end.")?;
             }
             say_unreached(io, &found.unreached)
         }
         PersonalCommand::Erase { address, yes: true } => {
-            let erased = plugin_personal::erase(ctx, &actor, &address).await?;
+            let (erased, conversation) = personal::erase(ctx, &actor, &address).await?;
             io.line(format!(
                 "Erased {} records, {} queued messages, {} jobs, {} files, {} links to private \
                  files, {} notes of forms sent and {} other values.",
@@ -57,6 +62,9 @@ pub async fn run(
                 erased.submissions,
                 erased.values
             ))?;
+            if conversation {
+                io.line("Their conversation with the site assistant was deleted.")?;
+            }
             if erased.sender {
                 io.line("The site's mail can no longer be from the address.")?;
             }

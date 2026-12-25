@@ -123,6 +123,7 @@ admin-listings-op-lte = until / at most
 admin-listings-op-is-null = is empty
 admin-listings-op-is-not-null = is not empty
 admin-listings-op-within-days = within the last days
+admin-listings-op-upcoming = is still to come
 
 ## The preview.
 admin-listings-preview-heading = Preview

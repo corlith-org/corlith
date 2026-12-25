@@ -56,6 +56,29 @@ fn events(response: &TestResponse) -> Vec<Value> {
         .collect()
 }
 
+/// A site that has its model for the site assistant alone, as a preview it is lent to, sends it
+/// nothing from here (seventy-ninth review BT1).
+#[corlith_db::test]
+async fn a_model_for_the_site_assistant_alone_is_not_this_ones(db: Db) {
+    let provider = Arc::new(MockProvider::new());
+    let app = app_with(db, |builder| {
+        builder
+            .settings(|settings| settings.ai.site_assistant = true)
+            .model_provider(provider.clone())
+            .assistant_config(placeholder_config())
+            .model_for_the_site_assistant_only()
+    })
+    .await;
+    assert!(app.context().site_assistant.is_some());
+    admin(app.context()).await;
+    let mut client = login(&app, "root").await;
+    let shown = page(&mut client, "/admin/assistant", "Admin/Assistant").await;
+    assert_eq!(shown.props["configured"], json!(false));
+    let answer = post(&mut client, &json!({ "instructions": "Greet visitors" })).await;
+    assert!(!answer.text().contains("\"draft\""), "{}", answer.text());
+    assert!(provider.requests().is_empty());
+}
+
 #[corlith_db::test]
 async fn streams_progress_then_the_draft(db: Db) {
     let good = plugin_files("greeter");

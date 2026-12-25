@@ -126,6 +126,7 @@ pub mod revisions;
 pub mod routes;
 pub mod search;
 pub mod shared;
+pub mod site_assistant;
 pub mod ssr;
 pub mod stages;
 pub mod state;

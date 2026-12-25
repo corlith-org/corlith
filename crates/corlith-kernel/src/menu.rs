@@ -137,6 +137,15 @@ impl MenuRegistry {
         Ok(())
     }
 
+    /// Take out the entries that ask for `permission`: what it is for is turned off on this site,
+    /// and nobody is led to it.
+    pub(crate) fn remove_requiring(&self, permission: &str) {
+        self.items
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(_, item)| !item.permissions.iter().any(|one| one == permission));
+    }
+
     pub fn remove_provider(&self, provider: &str) {
         self.items
             .write()

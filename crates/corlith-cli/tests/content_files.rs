@@ -26,7 +26,7 @@ use corlith_auth::{NewUser, User};
 use corlith_cli::{Cli, Environment, Io};
 use corlith_core::{Error, Identifier, Result};
 use corlith_db::Db;
-use corlith_db::sea_query::Query;
+use corlith_db::sea_query::{Expr, Query};
 use corlith_kernel::governance::{self, Actor, AuditQuery, Bearer, Origin, Source};
 use corlith_kernel::tools::{self, Front, Invoker, OperatorKey};
 use corlith_kernel::{App, AppBuilder, AppContext};
@@ -225,6 +225,7 @@ async fn fresh_database() -> corlith_db::testing::TestDatabase {
 /// one `content.import` audit record naming every revision it wrote.
 #[corlith_db::test]
 async fn content_goes_out_and_comes_back_as_the_same_files(db: Db) {
+    use corlith_db::sea_query::ExprTrait;
     let from = site(db).await;
     fill(from.context()).await;
     let first = tempfile::tempdir().expect("tempdir");
@@ -328,6 +329,75 @@ async fn content_goes_out_and_comes_back_as_the_same_files(db: Db) {
             .as_str()
             .is_some_and(|digest| digest.len() == 64)
     );
+    // AL3: the digest is recomputed, and a run without a record of its end is named.
+    let environment = Environment {
+        db: Some(database.db()),
+        ..Environment::default()
+    };
+    let verify = async || {
+        let parsed = Cli::try_parse_from(["corlith", "audit", "verify", "--content"]);
+        let mut out = Vec::new();
+        let mut input = "".as_bytes();
+        let ran = corlith_cli::run(
+            parsed.expect("parses").command,
+            &environment,
+            &mut Io {
+                out: &mut out,
+                input: &mut input,
+            },
+            &OperatorKey::testing(),
+        )
+        .await;
+        (ran, String::from_utf8(out).expect("utf-8"))
+    };
+    let (ran, out) = verify().await;
+    ran.expect("intact");
+    assert!(!out.contains("content import"), "{out}");
+    let run = completed.summary["run"].as_str().expect("a run").to_owned();
+    let revision = made[0].id;
+    let hash = made[0].hash.clone().expect("hashed");
+    let set_hash = async |value: &str| {
+        let update = Query::update()
+            .table("entity_revisions")
+            .value("hash", value)
+            .and_where(Expr::col("id").eq(revision))
+            .to_owned();
+        to.context().db.execute(&update).await.expect("updated");
+    };
+    set_hash(&"0".repeat(64)).await;
+    let (ran, _) = verify().await;
+    let said = ran.expect_err("changed").to_string();
+    assert!(
+        said.contains(&format!("content import {run} wrote no longer give")),
+        "{said}"
+    );
+    set_hash(&hash).await;
+    // Past the handle that keeps the log to the gate, as a crash before the record would leave it.
+    let end = format!(
+        "DELETE FROM {} WHERE seq >= {}",
+        governance::audit::AUDIT_TABLE,
+        completed.seq.expect("chained")
+    );
+    // The guard that keeps the log whole goes first.
+    let guard = match database.db().backend() {
+        corlith_db::Backend::Postgres => {
+            "DROP TRIGGER authority_audit_append_only ON authority_audit"
+        }
+        _ => "DROP TRIGGER authority_audit_no_delete",
+    };
+    corlith_db::testing::execute_raw(&database.db(), guard)
+        .await
+        .expect("unguarded");
+    corlith_db::testing::execute_raw(&database.db(), &end)
+        .await
+        .expect("cut short");
+    let (ran, out) = verify().await;
+    ran.expect("a run cut short is no break");
+    assert!(
+        out.contains(&format!("content import {run}, started ")),
+        "{out}"
+    );
+
     // Export is recorded too (forty-fifth review AL4).
     let exports = audit(from.context(), "content.export").await;
     assert_eq!(exports.len(), 1);

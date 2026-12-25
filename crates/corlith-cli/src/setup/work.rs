@@ -296,6 +296,7 @@ fn site(env: &Environment, settings: Settings) -> Environment {
         settings,
         db: None,
         provider: env.provider.clone(),
+        site_assistant_only: env.site_assistant_only,
         password_env: None,
         terminal: env.terminal,
         time_zone: env.time_zone.clone(),

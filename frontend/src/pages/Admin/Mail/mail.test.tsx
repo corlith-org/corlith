@@ -80,7 +80,7 @@ describe("Admin/Mail/Index", () => {
   it("removes a suppression after confirmation", async () => {
     const visits = spyVisits();
     renderPage(MailIndex, props());
-    await userEvent.click(screen.getByRole("button", { name: "Allow mail to bounced@example.com again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Allow again: mail to bounced@example.com" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Allow again" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/mail/unsuppress", method: "post", data: { email: "bounced@example.com" } });
   });

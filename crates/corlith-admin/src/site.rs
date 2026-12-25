@@ -47,7 +47,9 @@ use corlith_kernel::{AppContext, CONTENT, Principal, SITE_CONFIG};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::presented::{Finished, fields_by_id, finish, finish_page, present, trees_of};
+use crate::presented::{
+    Finished, fields_by_id, finish, finish_page, present, present_as, trees_of,
+};
 use crate::support::{Params, offset, parse_id};
 use crate::view::{Paginated, SubtypeView, public_entity_view, public_entity_views};
 
@@ -183,8 +185,13 @@ async fn home_page(
             let mut displays = Map::new();
             let mut media = PageMedia::default();
             let mut subtypes: BTreeMap<Identifier, Subtype> = BTreeMap::new();
+            let stored = crate::presented::stored(ctx, &page.items).await?;
             for entity in &page.items {
                 metadata = metadata.with_tag(Tag::entity(&content, entity.id));
+                // Deleted since the list was read.
+                let Some(raw) = stored.get(&entity.id) else {
+                    continue;
+                };
                 if !subtypes.contains_key(&entity.subtype) {
                     let subtype = ctx.subtypes.get(&content, &entity.subtype).await?;
                     metadata = metadata.with_tag(Tag::config(&Subtype::config_name(
@@ -196,10 +203,11 @@ async fn home_page(
                 let Some(subtype) = subtypes.get(&entity.subtype) else {
                     continue;
                 };
-                let presented = live::among_others(present(
+                let presented = live::among_others(present_as(
                     ctx,
                     principal,
                     entity,
+                    raw,
                     subtype,
                     corlith_display::SUMMARY,
                 ))

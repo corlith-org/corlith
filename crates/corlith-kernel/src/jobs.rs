@@ -276,12 +276,38 @@ impl JobDeclarations {
     /// Declare a schedule firing `job` (of a type this module declared) on `every`. `name`
     /// is dot-separated lower-case `snake_case`, unique within the module.
     pub fn schedule<J: Job + 'static>(&mut self, name: &str, every: Every, job: J) {
+        self.schedule_as(name, every, job, |job| job);
+    }
+
+    /// [`schedule`](Self::schedule), each job with at most `attempts` attempts of at most
+    /// `timeout` instead of the configured ones.
+    pub fn long_schedule<J: Job + 'static>(
+        &mut self,
+        name: &str,
+        every: Every,
+        job: J,
+        (attempts, timeout): (u32, Duration),
+    ) {
+        self.schedule_as(name, every, job, move |job| {
+            job.max_attempts(attempts).timeout(timeout)
+        });
+    }
+
+    fn schedule_as<J: Job + 'static>(
+        &mut self,
+        name: &str,
+        every: Every,
+        job: J,
+        with: impl FnOnce(NewJob) -> NewJob + Send + 'static,
+    ) {
         let name = name.to_owned();
         let schedule_name = name.clone();
         self.schedules.push(ScheduleDeclaration {
             name,
             job_type: J::TYPE,
-            build: Box::new(move |producer| Schedule::new(producer, schedule_name, every, &job)),
+            build: Box::new(move |producer| {
+                Schedule::with_job(schedule_name, every, with(NewJob::new(producer, &job)?))
+            }),
         });
     }
 

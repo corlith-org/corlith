@@ -1023,7 +1023,25 @@ impl EntityAccess {
             actor,
             crate::governance::actions::SUBTYPE_UPDATE,
             subtype,
-            Some(()),
+            Some(None),
+            None,
+        )
+        .await
+    }
+
+    /// [`update_subtype`](Self::update_subtype) of the type as the caller read it (`base`): a
+    /// conflict when it was changed since, so a change of one field cannot undo another's.
+    pub(crate) async fn update_subtype_over(
+        &self,
+        actor: &Actor,
+        base: &Subtype,
+        subtype: Subtype,
+    ) -> Result<Subtype> {
+        self.change_subtype(
+            actor,
+            crate::governance::actions::SUBTYPE_UPDATE,
+            subtype,
+            Some(Some(base)),
             None,
         )
         .await
@@ -1034,14 +1052,15 @@ impl EntityAccess {
         actor: &Actor,
         action: crate::governance::AuditAction,
         subtype: Subtype,
-        update: Option<()>,
+        // `Some` for an update; within it, the type the update was made on, if it says one.
+        update: Option<Option<&Subtype>>,
         page: Option<&Presentation>,
     ) -> Result<Subtype> {
         let _guard = self.inner.sync.lock().await;
         // An update may delete fields plugin restrictions depend on: read under the lock with
         // the plugin state this process holds being the stored one (sixth review W7).
         let plugins = match update {
-            Some(()) => self.inner.plugins.get().and_then(Weak::upgrade),
+            Some(_) => self.inner.plugins.get().and_then(Weak::upgrade),
             None => None,
         };
         // The gate, the structure store and the audit each run deep chains of database
@@ -1055,9 +1074,16 @@ impl EntityAccess {
         Box::pin(lock.require(actor, STRUCTURE_ADMINISTER)).await?;
         let subtypes = self.subtypes().on(lock.db());
         let before = match update {
-            Some(()) => Some(Box::pin(subtypes.get(&subtype.entity_type, &subtype.name)).await?),
+            Some(_) => Some(Box::pin(subtypes.get(&subtype.entity_type, &subtype.name)).await?),
             None => None,
         };
+        if let (Some(Some(base)), Some(before)) = (update, &before)
+            && base != before
+        {
+            return Err(Error::conflict(
+                "the content type was changed meanwhile: look at it again",
+            ));
+        }
         // Deleting a field a plugin's restriction may branch on is refused while a plugin
         // restricting the subtype (at type level or by name) runs, and recorded against those
         // installed but not running (sixth review W7).
@@ -1095,7 +1121,7 @@ impl EntityAccess {
             }
         }
         let stored = match update {
-            Some(()) => Box::pin(subtypes.update(subtype)).await?,
+            Some(_) => Box::pin(subtypes.update(subtype)).await?,
             None => Box::pin(subtypes.create(subtype)).await?,
         };
         drop(subtypes);
@@ -1411,6 +1437,88 @@ impl EntityAccess {
             );
         }
         Ok(visible)
+    }
+
+    /// The ids among `rows` (stored rows, items and translations alike) that `principal` may
+    /// view, each decided exactly as [`allows`](Self::allows) decides `View` on it, with the
+    /// statements shared by the whole set: a list of items costs the same however many it
+    /// shows. (The access hooks are asked for each row, as they are for one.)
+    pub async fn viewable_ids(
+        &self,
+        principal: &Principal,
+        rows: &[Entity],
+    ) -> Result<BTreeSet<Uuid>> {
+        let mut out = BTreeSet::new();
+        // One row is the single decision, with the answer this request may have already.
+        if let [row] = rows {
+            if self
+                .allows(principal, Operation::View, &Target::entity(row))
+                .await?
+            {
+                out.insert(row.id);
+            }
+            return Ok(out);
+        }
+        let class = principal_class(principal);
+        let (versions, items): (Vec<&Entity>, Vec<&Entity>) =
+            rows.iter().partition(|row| row.is_translation());
+        let mut by_type: std::collections::BTreeMap<&Identifier, Vec<&Entity>> =
+            std::collections::BTreeMap::new();
+        for item in items {
+            if self.permitted(principal, Operation::View, &Target::entity(item)) {
+                by_type.entry(&item.entity_type).or_default().push(item);
+            }
+        }
+        for (entity_type, group) in by_type {
+            let ids: Vec<Uuid> = group.iter().map(|item| item.id).collect();
+            // Boxed: lists of pages are deep work already (`crate::boxed`).
+            let restricted: Boxed<'_, Result<BTreeSet<Uuid>>> =
+                Box::pin(self.restricted_visible_ids(principal, entity_type, &ids));
+            let restricted = restricted.await?;
+            for item in group {
+                if restricted.contains(&item.id)
+                    && self
+                        .hooks_allow(Operation::View, &Target::entity(item), None, class)
+                        .await?
+                {
+                    out.insert(item.id);
+                }
+            }
+        }
+        if versions.is_empty() {
+            return Ok(out);
+        }
+        let originals: BTreeSet<Uuid> = versions
+            .iter()
+            .filter_map(|version| version.translation_of)
+            .collect();
+        let originals = self
+            .inner
+            .entities
+            .get_many_raw(&originals.into_iter().collect::<Vec<_>>())
+            .await?;
+        let translations: Boxed<'_, Result<Vec<Entity>>> =
+            Box::pin(self.viewable_translations(principal, &originals));
+        let decided: std::collections::BTreeMap<Uuid, Entity> = translations
+            .await?
+            .into_iter()
+            .map(|version| (version.id, version))
+            .collect();
+        for version in versions {
+            let viewable = match decided.get(&version.id) {
+                None => false,
+                Some(stored) if stored == version => true,
+                // Changed since the caller read it: decided on the row the caller holds.
+                Some(_) => {
+                    self.allows(principal, Operation::View, &Target::entity(version))
+                        .await?
+                }
+            };
+            if viewable {
+                out.insert(version.id);
+            }
+        }
+        Ok(out)
     }
 
     /// The stored translations of `originals` (stored items that are not translations) that

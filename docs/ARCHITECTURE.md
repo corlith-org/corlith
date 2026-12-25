@@ -1500,8 +1500,9 @@ SQLite or several instances against one server behave the same.
     `is_cancelled()` / `cancelled()`) and the application, held weakly between runs (the
     jobs system lives inside the services). Two handlers for one type, or a schedule
     without a handler, fail the build and name the module.
-  - *Workers.* `corlith serve` starts workers for `[jobs.queues]` (default `default`,
-    `mail`, `mail_resets`, `packages`, `notifications`), the scheduler and lease recovery (`jobs.workers = false` leaves
+  - *Workers.* `corlith serve` starts workers for `[jobs.queues]` (default `backups`,
+    `default`, `mail`, `mail_resets`, `packages`,
+    `notifications`), the scheduler and lease recovery (`jobs.workers = false` leaves
     that to `corlith jobs work` processes), and shuts them down after the server has
     drained its requests: running jobs finish within `jobs.shutdown_grace_secs`, the rest are
     handed back with the attempt uncounted. Several instances on one database are safe
@@ -2452,8 +2453,10 @@ translated per language without copying the configuration.
 - **Admin.** `Admin/ConfigTranslation/Index` and `Edit` (`/admin/config-translation`) show each
   member beside its translation (`lang`/`dir` on both, bounded inputs); configuration pages link
   to it ("Translate").
-- **Not covered** (open items): text format labels, presenter and input settings text, admin
-  lists of content type labels, mail texts (not configuration).
+- **Text formats**: a form shows a translated label with the format's own name in brackets,
+  since a translator may write anything; labels that would read alike are told apart the same way.
+- **Not covered** (open items): presenter and input settings text, admin lists of content type
+  labels, mail texts (not configuration).
 
 ### Interface translation (`corlith-i18n`, `corlith_kernel::language::interface`)
 
@@ -2747,27 +2750,62 @@ arrangement (labelled `aside` sidebars only when they have pieces), `main` with 
 and after the content, and `footer` (contentinfo: the footer zone, else the `footer` menu and
 the site's name). Server-rendered by the render service and hydrated; the admin is drawn by its
 own layout and carries no theme. Corlith's base styles keep focus visible and honour
-`prefers-reduced-motion` over any theme. Measured: `src/themes.a11y.test.tsx` runs axe-core
-(WCAG 2.0–2.2 A/AA and best practices, layout-dependent rules excepted) over the default theme's
-home, item, sign-in and error pages: no violations (2026-12-14), and proves the check finds an
-image without `alt`, a button without a name and skipped heading levels; the default theme's
-text pairs measure 15.06, 13.83, 7.28, 6.68, 6.80 and 7.89 to 1. `frontend/e2e/themes.spec.ts`
-runs axe with colour contrast in a browser, light and dark (written, not yet run).
+`prefers-reduced-motion` over any theme.
+
+**The standard is WCAG 2.2 AA** for the admin, the account pages and the public pages in the built-in
+look and in the default theme, in English and French, light and dark, at a desktop's width and at 320
+pixels. What is checked, and how ([guide/quality.md](guide/quality.md) says it for site owners):
+
+- `frontend/e2e/accessible-pages.ts` is the list of every page (component → how to reach it), and
+  `frontend/e2e/a11y.spec.ts` checks each through `expectAccessible` (`accessible.ts`): axe-core with
+  the WCAG 2.0 to 2.2 A and AA rules, colour contrast and target size included, and at 320 pixels
+  nothing that scrolls sideways but a table in its own box. States no address opens (a confirmation,
+  the step-up dialog, a form with errors, the phone menu, an empty list) and keyboard paths are tests
+  of their own. `themes.spec.ts` does the public pages in Harbour, `two-step.spec.ts` and
+  `setup.spec.ts` the pages only they reach.
+- `frontend/src/accessible-pages.test.ts` (in the checks per push) fails when a file under
+  `src/pages` or a component in [PAGES.md](PAGES.md) has no entry in that list, or an entry names a
+  page that is gone. The pages of plugins are listed with who owns them, not checked.
+- `frontend/src/styles/contrast.test.ts` holds the tokens to 4.5:1 for text and 3:1 for the edge of a
+  control (`--color-control`) and the focus ring (`--color-focus`), which axe does not measure.
+- After a visit within the app the focus goes to the new page's `main` (`lib/reading-position.ts`), so a
+  screen reader starts there and the next Tab is in the page; on the same page it stays where it is
+  unless what had it is gone. A table that scrolls in its box is reached by keyboard while it
+  does (`TableWrap`).
+- `src/themes.a11y.test.tsx` runs axe-core over the default theme's home, item, sign-in and error pages
+  without a browser, per push, and proves that the check finds an image without `alt`, a button without
+  a name and skipped heading levels.
 
 ### Performance
 
-`cargo xtask perf` builds the frontend, starts the render service as the server does, renders
-the default theme's home page (10 teasers) and an item page (a 12-paragraph composition) 200
-times each after 20 warm-up renders, and adds up the first visit's bytes (the HTML document,
-the entry script with its chunks and stylesheets, the theme's stylesheet and token
-stylesheet). It fails when a page exceeds `PERF_BUDGETS` in `xtask/src/main.rs`: 160 KiB gzip for
-everything a first visit downloads, 24 KiB gzip for the HTML document, 60 ms for the render
-service's 95th percentile. Measured 2026-12-14 (Windows 11 development machine, Node 24.18,
-other builds running): home page 135 151 bytes gzip in all (478 827 raw; the HTML document
-2 988 gzip, 46 379 raw), render 15.2 ms median and 15.9 ms at the 95th percentile; item page
-133 037 bytes gzip (453 160 raw; the HTML document 2 285 gzip), render 15.2 ms and 15.9 ms.
-The theme's own stylesheet is 823 bytes gzip of that; the rest is the frontend's entry script,
-React and the page's chunk.
+Two measurements, one budget file, `xtask/perf/budget.toml`; both run in the nightly workflow. What
+depends on the machine (times) is printed and never fails.
+
+- `cargo xtask perf` builds the frontend, renders the home page, an item, the dashboard, the content
+  list and the editor through the render service as the server does, and adds up what a first visit
+  downloads, compressed: the document, the scripts, the styles.
+- `cargo xtask bench [sqlite|postgres|mysql|mariadb]` runs `crates/corlith-admin/tests/bench.rs`: the
+  same site is built with 3 items and with 150, and each kind of request (front page, item, listing,
+  term, search, feed, sitemap, the admin's lists and editor, the web API; signed out with nothing
+  cached, signed out from the cache, signed in) is counted: statements sent and bytes answered. It
+  fails when a request exceeds its budget, when it sends more than a few statements more on the larger
+  site (`GROWTH` in `xtask/src/bench.rs`: one per row is a defect) unless its entry says why in
+  `per_row`, and when a request has no entry. `CORLITH_BENCH_TRACE="search, reader"` with
+  `--nocapture` prints the statements of one of them.
+
+**A list is decided as one set.** `EntityAccess::viewable_ids` decides `View` for the rows of a list
+exactly as `allows` decides it for one (held together by a test over every kind of principal, with
+hooks), in a few statements for all of them; search, listings (`translation::shown_all`) and the
+titles of referenced items go through it, and the loops that present a list read the stored rows once
+(`presented::stored`). A new list does the same.
+
+Measured 2026-12-24 (Windows 11 development machine, SQLite, a build without optimisation). A first
+visit, compressed: home page 155 KB (scripts 141, styles 8, document 3), item 151 KB, dashboard
+225 KB, content list 225 KB, editor 244 KB. Statements on the site of 3 items and on that of 150: a
+search by a signed-in reader 21 and 22 (29 and 618 before lists were decided as one set), a listing 29
+and 35 (41 and 179), the content list searched 19 and 20 (27 and 616), the editor 20 and 20, any public
+page from the cache 5 to 15. What still grows does so by the authors a page names, three statements
+each, and in the web API's lists by a pair for every six items.
 
 ## Listings (`corlith-listing`)
 
@@ -2874,7 +2912,7 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   (`listings::feed`) is built for the anonymous principal whatever the requester, carries titles,
   addresses and times only, and is cached for anonymous visitors keyed by the epoch and language.
   The web API read (`ListListingItems`) is the page's run for the token's or session's principal.
-- **Time-relative criteria** (`within_days`) count from the kernel's clock (`AppContext::clock`,
+- **Time-relative criteria** (`within_days`, `upcoming`) count from the kernel's clock (`AppContext::clock`,
   which tests set), rounded down to the minute, so a listing's results change with time alone only
   on a minute's boundary; the listing declares them valid until the next one
   (`corlith_cache::valid_until`), and the cache keeps the page, piece or feed showing them — and
@@ -4026,6 +4064,24 @@ that plan, and the digest beside it names that plan, not the stored one. If the 
 something changed since it was asked. While the call would be refused there is no digest to send. Looking
 writes nothing.
 
+*Notices of new requests* (`governance::approval_notices`; written, awaiting independent verification).
+Every five minutes the job `approvals.tell` looks for requests more than a minute old that wait. The
+people are the active accounts with a role, their own or lent, that is an administrator's or holds
+`approvals.decide`; a permission given to everybody who signs in mails nobody. For each of them each
+request is described with their own rights (`Invoker::looking_as`, bound to reading), and counts only if
+they could approve it as it stands: they may make the call and nothing in it is hidden from them. The
+message has the count, up to ten links to requests and one to the list, and nothing else: no tool, title,
+asker or reason. No link decides. An account gets one message in `approvals.notice_interval_minutes`,
+whatever was filed. A hundred requests are looked at per person and turn. The message's id is made of the
+account and the last request, so a job delivered twice sends one. On by default; requests themselves are
+off on a new site.
+
+Which requests an account was told of, and which it could not decide, is in the key/value store
+(`approval_notices`), by id and only while they wait, so at most as many as may wait (BT8). Not "up to this
+id": ids come from the clocks of several servers. What an account could not decide is looked at again when
+its roles or permissions have changed; a change of other things (an item's own rule, say) does not cause a
+second look. The entry of an account that decides no longer goes, also while notices are off.
+
 *Approving*, in this order; a refusal at any step runs nothing:
 
 1. The approver is a person present (a session, or the operator), never a token or an agent; holds
@@ -4312,6 +4368,9 @@ parts pass `corlith_composition::check`, markup the format's sanitiser, and both
 | Plugin sandbox | real guest components from `examples/plugins`, including hostile ones (infinite loop, memory bomb, undeclared capability) |
 | Frontend unit | Vitest + Testing Library |
 | Browser end-to-end | Playwright against the full Docker stack |
+| Accessibility | axe-core in a browser over every page (`frontend/e2e/a11y.spec.ts`; [Rendering and accessibility](#rendering-and-accessibility)) |
+| Speed | statements and bytes per request and bytes per page against `xtask/perf/budget.toml` ([Performance](#performance)) |
+| Privacy | `frontend/e2e/privacy.spec.ts` (a first visit sets no cookie and asks no other host), `crates/corlith-cli/tests/personal_tables.rs` (every table is exported and erased, or says why not) |
 | Coverage | `cargo llvm-cov` and Vitest coverage, thresholds enforced in CI |
 
 `cargo xtask test` runs all of it.
@@ -4623,6 +4682,54 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
 - **Migrations.** The tables are those of the backup's own migrations. Later ones run at the next
   start, as in an upgrade. A backup with a migration this release does not know is refused.
 
+### Backups on a schedule
+
+*(Written, awaiting independent verification.)* `[backup.schedule]`: off until `when` is set. The kernel
+has the settings' meaning, the records and what is said of them (`corlith_kernel::backup::schedule`);
+`corlith_backup::schedule` has the job, as a module (`backup`) the command line adds to the application,
+since the kernel cannot depend on the crate that writes archives.
+
+- **One at a time.** A run takes the one `slot` of `scheduled_backups` (unique, null for all others) and
+  says every thirty seconds that it is alive; after fifteen silent minutes, or when its own job is
+  delivered again, it was killed and has failed. A tick that finds another at work is left out, as is one
+  within thirty minutes of a good backup.
+- **What counts.** The archive is written in `.corlith-backup-<run id>` beside the backups, verified,
+  digested, and the digest recorded; then it is renamed to a name nothing has (a bucket: uploaded, and
+  its size and both ends compared); then the record moves from `running` to `kept`. Only `kept` counts.
+  A run that ends in another way after the digest was recorded takes its file back if it is there, and
+  its record stays open (`cleared` is false): the next run looks once more, and adopts a file that matches
+  its record, as it does for a server killed between the rename and the record (BT4). So no backup lies
+  in the place without a record that will have it deleted, but for one that is there with other contents
+  than were sent: the error names it, and it is left.
+- **For a bucket** the archive is written in `work_dir`, by default `backup-work` beside
+  `storage.files_dir`, never inside it: a web server set up to serve the files would serve the site's
+  database (BT7).
+- **A queue of its own** (`backups`, one at a time), so a backup of hours takes no worker from other jobs.
+- **What is deleted.** Nothing before the new backup is `kept` and looked at in its place. Then, of the
+  `kept` rows of this very place, those beyond `keep` or `keep_days`, never the one just made (after a
+  clock was set back it is not the latest by date), if the file is a regular one of the
+  recorded size and digest (a bucket: size and both ends, not to download it all). Otherwise the row
+  becomes `changed` or `missing` and the file is left. No directory is listed to find something to delete;
+  a run's own directory is emptied of the names a run writes, never recursively and never through a link.
+- **After a restore** the table is empty (`Anew` in `tables.rs`): the old site's backups are not the new
+  one's to delete, and a run that began before finds no record of itself and withdraws its file. The
+  restore and a run also exclude each other by a lock file in `storage.files_dir` (`lock.rs`), on one
+  server; a restore already requires that no server runs.
+- **Where not.** `check_place` refuses, with links resolved, at the start and before each run, a directory
+  inside what the site serves or keeps files in or below a name web servers use, and the media's bucket.
+  With a bucket the directory the archive is written in is held to the same rule.
+  Whether something else serves the place cannot be known here.
+- **Unencrypted** whole backups are a configuration error without `unencrypted = true`. A sanitised one
+  without `backup.key` is not encrypted and asks for no such setting. Either way the report says "not
+  encrypted", with the number of those kept that are not (`doctor`, `site.status`, dashboard; BT6). The
+  whole archive a sanitised one is made from is always encrypted, with a key of the moment if there is
+  none.
+- **Previews and maintenance.** The schedule is not in the preview's list, and the job looks itself, too.
+  Maintenance defers it, and stops one at work.
+- **Said**: `doctor` (`backups`), `site.status`, the dashboard for holders of `site.status`, and mail to
+  administrators after the last attempt, once a day at most, without the reason. `/healthz` says nothing:
+  it is public. The bucket's credentials are taken out of every error before it is kept.
+
 ## Targets, sync and scaffolds (`corlith-cli`)
 
 *(Written, awaiting independent verification.)* `corlith @NAME <command>`, `corlith targets`,
@@ -4797,6 +4904,81 @@ preview must not do. For site builders: `docs/guide/previews.md`.
 | A run that is killed leaves a site nobody understands | Each save whole; the comparison goes on from there; the backup | `a_promotion_that_stopped_half_way_goes_on` |
 | Accounts, roles or plugins come with the content | Not compared, no part of a plan | `authority_and_accounts_stay_in_the_preview` |
 | An agent compares or promotes, or learns of what it may not see | The operator only; view and field access for `preview.changes` | `an_agent_reads_the_changes_it_may_see_and_brings_nothing`, `an_agent_works_in_a_preview_that_was_made_for_it` |
+
+## The site-owner assistant (`corlith_ai::site_assistant`, `corlith_kernel::site_assistant`)
+
+*First slice written, awaiting independent verification.* A person describes in plain language what
+they want of their site and gets a plan of ordinary tool calls to read, change and carry out.
+
+**The model never acts.** It is offered the tools of one written list (`offer.rs`), reading ones and
+changing ones. A reading call is run by the ordinary executor; a changing call is checked and *written
+down as a step*. The list is an allow-list: a tool added to the registry is not offered until somebody
+puts it there, and a test holds the list as it is. Behind it stands a second line (`fit`, and
+`Registry::draft`/`run_drafted`): a tool that changes authority, takes a secret or destroys something is
+no step, listed or not. A person is offered only what they could call themselves.
+
+**What the model reads.** The gateway's data policy decides, per class. Tools that answer with the
+site's configuration are offered only to a model that may have `configuration`. Content is read as an
+anonymous visitor, not as the person, unless the policy allows `unpublished_content`; items that are not
+published are taken out once more, and the owner of an item always. Without drafts, one that is hidden
+reads as one that is not there. A refusal that would tell of the site's state is given only to a model that
+may have its configuration.
+
+A step is dry-run as the person, so whether it fits may tell of drafts, types and fields. `plan::reads` says
+which classes the dry run of a call may read; a model that may not have all of them gets one text whatever
+was found, and the step is written down with its result for the person to see (BT2). A step that could not
+be checked because of a fault is treated alike. What the person carried out, and that a step of it failed,
+the model is told in the next turn: a person decided to try it. Each answer says which classes it
+holds; the classes add up over the conversation and are stated with every request, so the gateway judges
+what is really in it.
+
+`personal_data` is stated for what the person writes and nothing else. No type of the tree stores what
+visitors sent as content items; a package that did would have it read as content, so its authors are told
+not to (`docs/plugins/authoring.md`, "A person's data"; BT12).
+
+| Threat | Answer |
+|---|---|
+| A text on the site, or in an answer of the model, orders the model to do something | It goes to the model between marks, as data. That is advice, not a guard. The guard: the model has nothing that acts, and nothing grave among what it can draft. The worst outcome is a wrong step, which the person reads (`an_order_found_on_the_site_ends_as_a_wrong_step_the_person_sees`) |
+| The model describes a step as something else than it is | The person reads the site's own account: a sentence made of tool and input, **every** value of the input with invisible characters written out, what the dry run said, and what the site knows of the item (`told`). The model's words are shown in a region of their own, as text |
+| Something runs that was not shown | The digest covers the conversation and each step's tool, input, dry run and what it stood on (`Preview::footing`: an item's revision, a menu's or a type's content). It is sent back to carry the plan out; every step is checked anew first, and when the digest is another one nothing runs and the plan as it is now is shown. A step that did not depend on another is then held to the dry run that was shown (`run_drafted`) |
+| A step depends on an earlier one (a listing of a type the plan makes) | It cannot be dry-run before. It is marked as checked later; the person sees all of its input, and at its turn it is dry-run and held to that. Only a step whose names an earlier one changes gets this; any other failing step is refused at once, or shown as refused where the model may not know why. A field that the drafted type does not have, and an item of a drafted type its person would have no right to make, are found at once too |
+| A step changes what a later one was checked against, and somebody else changes it in between (a plan updates an item and publishes it) | The later step is marked "checked, and again at its turn" (`again`). At its turn it is dry-run anew and held to that. If an earlier step of the plan wrote the same item or term, the new dry run must stand on the revision that step's answer says it made (`ItemChange::revision`, of the save itself, not of the item read afterwards; `plan::Written`), or the plan stops: nobody publishes unread what somebody else saved (BT3) |
+| The rights of the person change meanwhile | Before each step the account is read again with the credentials of the session that began the run; blocked, signed out or without the right, it stops |
+| Two windows, two servers, a double click | One row per account (`site_assistant_conversations`), taken by conditional updates with a lease only its holder knows. A plan is carried out once |
+| Somebody else's conversation | There is no address that names one: every function works on the caller's own. Tokens, agents and unattended work are refused (`person_present`), so no model can approve a model |
+
+**Failure.** The run is a task of its own, so a closed window does not end it. It stops at the first step
+that fails; the ones after it are `not_run`, the ones before stay done. How far it is is written before
+and after each step, and a long step renews the row's lease every five minutes, for two hours at most. After
+a server that stopped, the lease runs out: the step it was at is
+`unknown`, that is recorded, and nothing is repeated.
+
+**Limits.** A turn: 16 requests to the model, 40 calls, 400,000 tokens, 8,000 tokens an answer, 24,000
+bytes a tool's answer, 5 minutes. A plan: 20 steps, 32 KiB each. A conversation: 20 messages of 4,000
+characters. A person: 500,000 tokens a day (UTC, `ai.site_assistant_daily_tokens`), booked before the turn at the most it can use and
+corrected after it, so a turn that is broken off counts in full. The budgets of agents do not apply: no
+agent gets here.
+
+**Records.** `site_assistant.run` (the person, a plan id, the digest, the tools' names) is written before
+the first step, or nothing runs; `site_assistant.outcome` says how far it came. Each step is recorded as
+what it is, by the person, with `assistant_plan` in its summary, and a revision's log names the plan where
+its hash covers it. Undo is the audit log's, per record. What the model wrote does not count as the
+person's own promise to publish (`editorial::schedule`).
+
+**What is kept.** What was said, the steps, and how far they came: never what the tools answered the
+model. Deleted 24 hours after the last change, with the account, and by an erasure of personal data; part
+of its export; in no backup.
+
+**In a preview** there is no way to a model: its settings are a closed list without `ai`, and nothing
+leaves it. The operator can lend it the live site's for one process (`preview serve --with-assistant`,
+`preview run --with-assistant`); it is held in memory and written nowhere, and it is lent to this
+assistant alone: the one for packages stays off there (`model_for_the_site_assistant_only`; BT1). The
+preview counts the tokens of a day in its own database.
+
+**Off** unless a provider is configured and `ai.site_assistant` is on; the restricted permission
+`site_assistant.use`. While it is off the menu has no entry for it, and its page says how it is turned
+on. The tools it brought along (`type.create`, `type.add_field`, `listing.create`,
+`listing.list`) are ordinary ones with the permissions of the pages that do the same.
 
 ## Databases
 

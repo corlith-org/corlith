@@ -273,6 +273,7 @@ pub struct AppBuilder {
     temporary_files_dir: bool,
     throttle: ThrottleConfig,
     provider: Option<Arc<dyn ModelProvider>>,
+    site_assistant_only: bool,
     assistant_config: Option<AssistantConfig>,
     vite: Option<Vite>,
     body_limit: usize,
@@ -329,6 +330,7 @@ impl AppBuilder {
             temporary_files_dir: false,
             throttle: ThrottleConfig::default(),
             provider: None,
+            site_assistant_only: false,
             assistant_config: None,
             vite: None,
             body_limit: SecurityConfig::DEFAULT_BODY_LIMIT,
@@ -427,6 +429,14 @@ impl AppBuilder {
 
     pub fn throttle(mut self, throttle: ThrottleConfig) -> Self {
         self.throttle = throttle;
+        self
+    }
+
+    /// Whatever model there is, the site-owner assistant alone may ask it: the package assistant
+    /// is not there. For a preview that is lent the live site's model (`corlith preview serve
+    /// --with-assistant`), whose operator agreed to that one use.
+    pub fn model_for_the_site_assistant_only(mut self) -> Self {
+        self.site_assistant_only = true;
         self
     }
 
@@ -903,6 +913,8 @@ impl AppBuilder {
         // mail the links stops the start here, before the database is touched.
         mail::plan(&settings, self.mail_transport.is_some())?;
         crate::text::plan(&settings)?;
+        // A time that never comes, or a directory the web server serves.
+        crate::backup::schedule::plan(&settings)?;
         // `[media]`, and no files directory inside the served static root.
         let mut media_settings = crate::media::plan(&settings)?;
         // `[api] cors_origins` are origins (never `*`).
@@ -1139,6 +1151,7 @@ impl AppBuilder {
         // carried out after it (twenty-fourth review Q1).
         crate::paths::follow_gate_changes(&governance, follow_ups.clone());
         crate::governance::approvals::follow_askers(&governance);
+        crate::site_assistant::follow_accounts(&governance);
         let entity_access = EntityAccess::new(
             Arc::clone(&hooks),
             Arc::clone(&permissions),
@@ -1234,14 +1247,22 @@ impl AppBuilder {
         let assistant_config = self
             .assistant_config
             .unwrap_or_else(default_assistant_config);
-        let assistant = provider.map(|provider| {
+        let models = provider.map(|provider| {
             let purse = crate::governance::agents::Purse::new(db.clone(), governance.clone());
             let meter = Arc::new(crate::governance::agents::AgentMeter(purse));
-            Arc::new(crate::assistant::plugin_assistant(
-                corlith_ai::ModelGateway::new(provider, &settings.ai, meter),
-                assistant_config,
-            ))
+            corlith_ai::ModelGateway::new(provider, &settings.ai, meter)
         });
+        let site_assistant = models
+            .clone()
+            .filter(|_| settings.ai.site_assistant)
+            .map(|models| Arc::new(crate::site_assistant::SiteAssistantService::new(models)));
+        if site_assistant.is_none() {
+            // Its page is still there, and says how it is turned on.
+            menu.remove_requiring(crate::site_assistant::SITE_ASSISTANT_USE);
+        }
+        let assistant = models
+            .filter(|_| !self.site_assistant_only)
+            .map(|models| Arc::new(crate::assistant::plugin_assistant(models, assistant_config)));
 
         let plugins = Arc::new(plugins);
         if ledger_adopted && let Err(error) = crate::plugins::export_ledger_head(&plugins).await {
@@ -1509,6 +1530,7 @@ impl AppBuilder {
                 entity_access,
                 menu,
                 assistant,
+                site_assistant,
                 plugins,
                 install_policy,
                 governance,

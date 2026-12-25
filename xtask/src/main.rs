@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod bench;
 mod failures;
 mod package;
 mod release;
@@ -98,11 +99,20 @@ enum Task {
     /// `cargo install cargo-deny --locked`) and `npm audit` of the frontend's production
     /// dependencies (high severity fails); the full npm tree is reported, not enforced.
     Audit,
-    /// Page weight and server-side render time of the default theme's home and item pages:
-    /// builds the frontend, runs `xtask/perf/measure.mjs` against the built render service and
-    /// fails when a page is over its budget ([`PERF_BUDGETS`]). Needs Node and the frontend's
-    /// `node_modules` (`npm ci`).
+    /// What a first visit downloads, and the server-side render time, of the default theme's home
+    /// and item pages and of pages of the administration: builds the frontend, runs
+    /// `xtask/perf/measure.mjs` against the built render service and fails when a page is larger
+    /// than `xtask/perf/budget.toml` allows. Needs Node and the frontend's `node_modules`
+    /// (`npm ci`).
     Perf,
+    /// What each kind of request costs on a site of fixed size: statements sent to the database,
+    /// bytes, time. Fails when statements or bytes are more than `xtask/perf/budget.toml` allows;
+    /// a time never fails.
+    Bench {
+        /// The database the site is on.
+        #[arg(default_value = "sqlite")]
+        database: DbBackend,
+    },
     /// Check and pack one plugin, wherever its folder is (docs/plugins/authoring.md, "Checking a
     /// plugin"): format, lints, unit tests with coverage, the component, its signature and, where
     /// it has them, its tests in the real host and its journey in a browser. Writes
@@ -827,6 +837,7 @@ impl Task {
             Self::Plugins => vec![PLUGINS],
             Self::PackagePlugins => vec![PLUGINS, KEYGEN, PACK_HELLO, VERIFY_HELLO, PACK_THEME],
             Self::Perf => vec![FRONTEND_BUILD, BUILT_FRONTEND],
+            Self::Bench { database } => bench::steps(*database),
             Self::Dev => vec![UP, DEV],
             Self::Lint => vec![FMT, CLIPPY, FRONTEND_LINT, FRONTEND_TYPES],
             Self::TestRust => vec![
@@ -1089,64 +1100,6 @@ fn execute(
     outcome.and(cleaned)
 }
 
-/// The budget of one page (`cargo xtask perf`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PerfBudget {
-    page: &'static str,
-    /// Everything a first visit downloads, gzip: the document, the frontend's entry script
-    /// with its chunks and stylesheets, the theme's stylesheets.
-    max_total_gzip_bytes: u64,
-    /// The HTML document alone, gzip.
-    max_html_gzip_bytes: u64,
-    /// The render service's round trip, 95th percentile.
-    max_ssr_p95_ms: f64,
-}
-
-/// The default theme's budgets (measured values and the method: docs/ARCHITECTURE.md,
-/// "Themes, zones and placements").
-const PERF_BUDGETS: [PerfBudget; 2] = [
-    PerfBudget {
-        page: "home",
-        max_total_gzip_bytes: 160 * 1024,
-        max_html_gzip_bytes: 24 * 1024,
-        max_ssr_p95_ms: 60.0,
-    },
-    PerfBudget {
-        page: "item",
-        max_total_gzip_bytes: 160 * 1024,
-        max_html_gzip_bytes: 24 * 1024,
-        max_ssr_p95_ms: 60.0,
-    },
-];
-
-/// Every way the measured `report` (the JSON `measure.mjs` prints) exceeds `budgets`, one
-/// sentence each; a page missing from the report is a problem too.
-fn perf_problems(report: &serde_json::Value, budgets: &[PerfBudget]) -> Vec<String> {
-    let pages = report["pages"].as_array().cloned().unwrap_or_default();
-    let mut problems = Vec::new();
-    for budget in budgets {
-        let Some(page) = pages.iter().find(|page| page["page"] == budget.page) else {
-            problems.push(format!("{}: not measured", budget.page));
-            continue;
-        };
-        let number = |key: &str| page[key].as_f64().unwrap_or(f64::INFINITY);
-        for (key, limit) in [
-            ("total_gzip_bytes", budget.max_total_gzip_bytes as f64),
-            ("html_gzip_bytes", budget.max_html_gzip_bytes as f64),
-            ("ssr_ms_p95", budget.max_ssr_p95_ms),
-        ] {
-            if number(key) > limit {
-                problems.push(format!(
-                    "{}: {key} is {} (budget {limit})",
-                    budget.page,
-                    number(key)
-                ));
-            }
-        }
-    }
-    problems
-}
-
 /// The features only tests may enable: each gives a test a way in (the operator's testing key,
 /// the whole app on a test pool, a statement counter, cache observation).
 const TEST_ONLY_FEATURES: [&str; 3] = ["testing", "observe", "statement-count"];
@@ -1211,36 +1164,6 @@ fn release_features(root: &Path) -> Result<(), String> {
     }
 }
 
-/// `cargo xtask perf`: build, measure, compare with the budget.
-fn perf(root: &Path) -> Result<(), String> {
-    for step in Task::Perf.steps() {
-        run(root, &step)?;
-    }
-    let output = Command::new("node")
-        .arg("xtask/perf/measure.mjs")
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("could not run node: {error}"))?;
-    if !output.status.success() {
-        return Err(captured("measure.mjs failed", &output.stderr));
-    }
-    perf_result(&output.stdout, failures::on_github(), std::io::stdout())
-}
-
-/// Print the report `measure.mjs` made to `out`, standard output, and compare it with the budget.
-fn perf_result(output: &[u8], github: bool, out: impl std::io::Write) -> Result<(), String> {
-    let report: serde_json::Value = serde_json::from_slice(output)
-        .map_err(|error| format!("measure.mjs printed no report: {error}"))?;
-    failures::print_to(&String::from_utf8_lossy(output), github, out);
-    let problems = perf_problems(&report, &PERF_BUDGETS);
-    if problems.is_empty() {
-        println!("xtask: every page is within its budget");
-        Ok(())
-    } else {
-        Err(format!("over budget:\n{}", problems.join("\n")))
-    }
-}
-
 /// `cargo xtask annotate-log`: report what `log` says went wrong.
 fn annotate_log(title: &str, log: &Path) -> Result<(), String> {
     let bytes = std::fs::read(log).map_err(|error| format!("could not read the log: {error}"))?;
@@ -1258,8 +1181,12 @@ fn annotate_log(title: &str, log: &Path) -> Result<(), String> {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let root = repo_root();
-    if let Task::Perf = &cli.task {
-        return match perf(&root) {
+    if let Task::Perf | Task::Bench { .. } = &cli.task {
+        let outcome = match &cli.task {
+            Task::Bench { database } => bench::requests(&root, *database),
+            _ => bench::pages(&root),
+        };
+        return match outcome {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 failures::report(&message);
@@ -1386,58 +1313,6 @@ mod tests {
             ]
         );
         assert!(test_only_features("corlith-kernel feature \"default\"\n").is_empty());
-    }
-
-    /// Fifty-fifth review AV8: the report goes to standard output, as it is where nobody obeys
-    /// commands in it and fenced where the runner would.
-    #[test]
-    fn the_perf_report_is_printed_to_standard_output() {
-        let report = "{ \"pages\": [] }";
-        let printed = |github: bool| {
-            let mut out = Vec::new();
-            perf_result(report.as_bytes(), github, &mut out).expect_err("no page was measured");
-            String::from_utf8(out).expect("text")
-        };
-        assert_eq!(printed(false), format!("{report}\n"));
-        let fenced = printed(true);
-        assert!(fenced.starts_with("::stop-commands::"), "{fenced}");
-        assert!(fenced.contains(&format!("\n{report}\n::")), "{fenced}");
-    }
-
-    #[test]
-    fn perf_budgets_fail_pages_over_them_and_pages_not_measured() {
-        let within = serde_json::json!({ "pages": [
-            { "page": "home", "total_gzip_bytes": 90_000, "html_gzip_bytes": 9_000, "ssr_ms_p95": 4.5 },
-            { "page": "item", "total_gzip_bytes": 91_000, "html_gzip_bytes": 8_000, "ssr_ms_p95": 3.0 },
-        ]});
-        assert!(perf_problems(&within, &PERF_BUDGETS).is_empty());
-        let over = serde_json::json!({ "pages": [
-            { "page": "home", "total_gzip_bytes": 900_000, "html_gzip_bytes": 9_000, "ssr_ms_p95": 400.0 },
-            { "page": "item", "html_gzip_bytes": 8_000, "ssr_ms_p95": 3.0 },
-        ]});
-        let problems = perf_problems(&over, &PERF_BUDGETS);
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.starts_with("home: total_gzip_bytes")),
-            "{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.starts_with("home: ssr_ms_p95")),
-            "{problems:?}"
-        );
-        // A value that is missing counts as over.
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.starts_with("item: total_gzip_bytes")),
-            "{problems:?}"
-        );
-        assert_eq!(
-            perf_problems(&serde_json::json!({}), &PERF_BUDGETS).len(),
-            2
-        );
-        assert_eq!(Task::Perf.steps(), vec![FRONTEND_BUILD, BUILT_FRONTEND]);
     }
 
     #[test]

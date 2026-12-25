@@ -252,7 +252,8 @@ async fn a_worker_runs_jobs_until_it_is_told_to_stop(db: Db) {
     let out = String::from_utf8(out).expect("utf-8");
     assert!(
         out.contains(
-            "serving default (4), mail (2), mail_resets (4), notifications (2), packages (2)"
+            "serving backups (1), default (4), mail (2), mail_resets (4), notifications (2), \
+             packages (2)"
         ),
         "{out}"
     );

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { cx } from "../lib/cx";
 import { AS, FOLDS_FROM } from "../lib/table";
+import { TableWrap } from "./TableWrap";
 
 export interface Column<T> {
   key: string;
@@ -29,7 +30,7 @@ export function DataTable<T>({ caption, columns, rows, rowKey, empty }: DataTabl
     return <p className="empty-state">{empty}</p>;
   }
   return (
-    <div className="table-wrap">
+    <TableWrap name={caption}>
       <table className={columns.length >= FOLDS_FROM ? "table table--folds" : "table"} {...AS.table}>
         <caption className="visually-hidden">{caption}</caption>
         <thead {...AS.group}>
@@ -59,6 +60,6 @@ export function DataTable<T>({ caption, columns, rows, rowKey, empty }: DataTabl
           ))}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 }

@@ -73,12 +73,13 @@ function Found({ email, found }: { email: string; found: PersonalData }) {
       content: <code>{JSON.stringify(entry.key === null ? entry.value : { [entry.key]: entry.value })}</code>,
     })),
   ];
-  const nothing = found.records.length === 0 && found.messages.length === 0 && others.length === 0 && found.sender === null;
+  const nothing = found.records.length === 0 && found.messages.length === 0 && others.length === 0 && found.sender === null && found.site_assistant === undefined;
   return (
     <>
       <Unreached title={t("admin-personal-maybe-more")} unreached={found.unreached} />
       {found.no_mail !== null && <p>{t("admin-personal-no-mail")}</p>}
       {found.sender !== null && <p>{t("admin-personal-sender")}</p>}
+      {found.site_assistant !== undefined && <p>{t("admin-personal-site-assistant")}</p>}
       {nothing ? <p role="status">{t("admin-personal-none")}</p> : <Tables email={email} found={found} others={others} />}
     </>
   );

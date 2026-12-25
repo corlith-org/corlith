@@ -420,8 +420,16 @@ pub const TABLES: &[(&str, Table)] = &[
         Emptied("what API tokens asked for, in their words, with tokens that are not copied"),
     ),
     (
+        "site_assistant_conversations",
+        Anew("what people said to the site assistant, private to them and gone after a day"),
+    ),
+    (
         "api_idempotency",
         Anew("answers kept for a client that asks twice within the day"),
+    ),
+    (
+        "scheduled_backups",
+        Anew("the backups the old site made: a new one must not take them for its own to delete"),
     ),
     ("working_copies", Emptied("what people have not saved yet")),
     (

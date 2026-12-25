@@ -34,7 +34,7 @@ mod preview;
 #[cfg(test)]
 mod scan;
 mod site;
-
+mod structure;
 mod translations;
 mod undo;
 
@@ -94,7 +94,8 @@ pub struct Invoker {
     actor: Actor,
     front: Front,
     /// The session whose request began this work, when it goes on after the request
-    /// ([`roll_back_import`]): it ends with that session's credentials, and when somebody ends it.
+    /// ([`roll_back_import`], a plan of the site assistant): it ends with that session's
+    /// credentials, and when somebody ends it.
     begun_on: Option<BegunOn>,
 }
 
@@ -158,7 +159,24 @@ impl Invoker {
     /// The person signed in to the administration, as the request resolved them: for the pages
     /// that run a tool on their behalf (the approval inbox). Its front is the web's.
     pub fn signed_in(principal: &crate::Principal) -> Self {
-        Self::made(principal.0.clone(), principal.actor(), Front::Api)
+        Self {
+            begun_on: principal.begun_on(),
+            ..Self::made(principal.0.clone(), principal.actor(), Front::Api)
+        }
+    }
+
+    /// Whoever looks at the site without signing in, `visitor`: for reading what everybody may
+    /// read on behalf of someone who may read more (the site assistant).
+    pub(crate) fn visiting(visitor: &Principal) -> Self {
+        Self::looking_as(visitor.clone())
+    }
+
+    /// The same invoker, carrying out a step of the site assistant's plan run `id`.
+    pub(crate) fn for_assistant_plan(&self, id: uuid::Uuid) -> Self {
+        Self {
+            actor: self.actor.clone().for_assistant_plan(id),
+            ..self.clone()
+        }
     }
 
     /// Whoever asks for a call that a person makes, as the web API would let them in now: bound
@@ -167,6 +185,13 @@ impl Invoker {
     pub(crate) fn asking(caller: &crate::api::Caller) -> Self {
         let actor = caller.actor(Source::Api).bound_to(false, false);
         Self::made(caller.principal.clone(), actor, Front::Api)
+    }
+
+    /// An account nobody is signed in to at the moment, asked what it may see: bound to reading,
+    /// like [`asking`](Self::asking).
+    pub(crate) fn looking_as(principal: Principal) -> Self {
+        let actor = Actor::only_reading(&principal);
+        Self::made(principal, actor, Front::Api)
     }
 
     /// The same invoker, making the one call that approval request `id` asked for.
@@ -203,7 +228,7 @@ impl Invoker {
 
     /// The same invoker with `principal`, its account as it stands now, narrowed to what the
     /// actor may do at most.
-    pub(super) fn standing_as(&self, principal: Principal) -> Self {
+    pub(crate) fn standing_as(&self, principal: Principal) -> Self {
         Self {
             principal: self.actor.narrowed_principal(principal),
             ..self.clone()
@@ -214,7 +239,7 @@ impl Invoker {
     /// work that a session began and that goes on after its request, when that session's
     /// credentials are no longer good (its sessions were ended, its password changed) or somebody
     /// ended that one session (seventy-seventh review BR4).
-    pub(super) async fn account_now(&self, ctx: &AppContext) -> Result<Principal> {
+    pub(crate) async fn account_now(&self, ctx: &AppContext) -> Result<Principal> {
         let account = self.actor.user_id();
         let Some(begun_on) = &self.begun_on else {
             return ctx.access.principal_for(account).await;

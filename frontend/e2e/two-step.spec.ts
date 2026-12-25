@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
 import { type Page } from "@playwright/test";
+import { expectAccessible } from "./accessible";
+import { corlith } from "./corlith";
 import { confirm, expect, login, logout, submit, test, unique } from "./support";
 
 /**
@@ -115,6 +117,7 @@ test.describe("two-step sign-in", () => {
     await enterCode(page, "000000");
     await expect(page.locator(".field__errors")).toContainText("This code is not valid.");
     await expect(page.locator("#otp")).toHaveValue("");
+    await expectAccessible(page, "Auth/TwoStep");
 
     // The step used during setup is spent: take the next one (accepted a step ahead).
     await enterCode(page, codeForStep(secret, Math.max(currentStep(), usedStep) + 1));
@@ -165,5 +168,37 @@ test.describe("two-step sign-in", () => {
     await login(page, username, PASSWORD);
     await expect(page).toHaveURL(/\/admin/);
     await logout(page);
+  });
+
+  test("an account whose role asks for two steps sets them up as it signs in", async ({ page }) => {
+    await login(page);
+    const role = unique("Careful");
+    await page.goto("/admin/people/roles/new");
+    await page.getByLabel("Label").fill(role);
+    await page.locator("#two_step_required").check();
+    await submit(page, () => page.getByRole("button", { name: "Save role" }).click());
+    const careful = unique("careful").toLowerCase();
+    await page.goto("/admin/people/new");
+    await page.getByLabel("Username").fill(careful);
+    await page.getByLabel("Email").fill(`${careful}@example.com`);
+    await page.getByRole("checkbox", { name: role, exact: true }).check();
+    await page.getByLabel("Password", { exact: false }).fill(PASSWORD);
+    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await logout(page);
+
+    await login(page, careful, PASSWORD);
+    await expect(page).toHaveURL(/\/login\/two-step\/setup$/);
+    await expect(page.locator("#enrolment-code")).toBeVisible();
+    await expectAccessible(page, "Auth/TwoStepSetup");
+    const code = /[A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+/.exec(corlith("user", "two-step-enrolment-code", careful))?.[0];
+    await page.locator("#enrolment-code").fill(code ?? "");
+    await submit(page, () => page.getByRole("button", { name: "Continue" }).click());
+    await expect(page.getByRole("img", { name: "QR code for your authenticator app" })).toBeVisible();
+    await expectAccessible(page, "Auth/TwoStepSetup");
+    const key = (await page.getByLabel("Setup key").innerText()).replaceAll(/\s/g, "");
+    await page.locator("#enrol-otp").fill(codeForStep(key, currentStep()));
+    await submit(page, () => page.locator('#main button[type="submit"], main button[type="submit"]').first().click());
+    await expect(page.getByRole("list", { name: "Recovery codes" })).toBeVisible();
+    await expectAccessible(page, "Auth/TwoStepCodes");
   });
 });

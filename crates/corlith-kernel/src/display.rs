@@ -57,7 +57,7 @@ use corlith_text::SafeHtml;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::access::{Operation, Target, query_context};
+use crate::access::query_context;
 use crate::context::AppContext;
 use crate::governance::{Actor, STRUCTURE_ADMINISTER, Target as AuditTarget};
 use crate::module::Module;
@@ -1046,22 +1046,13 @@ pub(crate) async fn viewable_titles(
                     .limit(limit.clamp(1, corlith_entity::MAX_LIMIT)),
             )
             .await?;
-        let stored: BTreeMap<Uuid, Entity> = ctx
+        let stored = ctx
             .entities
             .get_many_raw(&page.items.iter().map(|item| item.id).collect::<Vec<_>>())
-            .await?
-            .into_iter()
-            .map(|raw| (raw.id, raw))
-            .collect();
+            .await?;
+        let viewable = ctx.entity_access.viewable_ids(principal, &stored).await?;
         for shown in &page.items {
-            let Some(raw) = stored.get(&shown.id) else {
-                continue;
-            };
-            if ctx
-                .entity_access
-                .allows(principal, Operation::View, &Target::entity(raw))
-                .await?
-            {
+            if viewable.contains(&shown.id) {
                 titles.insert(shown.id, shown.title.clone());
             }
         }

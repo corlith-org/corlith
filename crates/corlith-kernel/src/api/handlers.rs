@@ -162,10 +162,15 @@ pub(super) async fn dispatch(
     request: Request,
 ) -> Response {
     match prepare(state, op, request).await {
-        Ok(call) => match run(call).await {
-            Ok(response) => response,
-            Err(error) => error_response(&error),
-        },
+        Ok(call) => {
+            // The deepest work there is ends here for the compiler (`crate::boxed`).
+            let answer: crate::boxed::Boxed<'_, std::result::Result<Response, ApiError>> =
+                Box::pin(run(call));
+            match answer.await {
+                Ok(response) => response,
+                Err(error) => error_response(&error),
+            }
+        }
         Err(error) => error_response(&error),
     }
 }

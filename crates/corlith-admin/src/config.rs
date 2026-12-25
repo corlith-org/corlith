@@ -44,6 +44,7 @@ pub struct ImportPreview {
     created: Vec<String>,
     updated: Vec<String>,
     deleted: Vec<String>,
+    warnings: Vec<String>,
 }
 
 impl ImportPreview {
@@ -53,6 +54,7 @@ impl ImportPreview {
             created: summary.created,
             updated: summary.updated,
             deleted: summary.deleted,
+            warnings: summary.warnings,
         }
     }
 }

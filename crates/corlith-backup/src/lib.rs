@@ -3,7 +3,8 @@
 //! One archive ([`archive`]) holds the rows of every table, the uploaded files and the installed
 //! plugins, whichever database and storage they come from, and goes back into any other.
 //! [`create`] writes one while the site runs, [`verify`] reads one to its end, [`restore`] puts
-//! one into a site, and [`sanitise`] makes a copy of one without personal data. What each table
+//! one into a site, and [`sanitise`] makes a copy of one without personal data; [`schedule`] is
+//! the module with which a site makes them by itself. What each table
 //! is to them stands in one list, [`tables`].
 //!
 //! Nothing here asks who may do this: these are the operator's commands (`corlith backup`,
@@ -20,11 +21,13 @@ pub mod archive;
 mod create;
 #[cfg(test)]
 mod hostile;
+mod lock;
 mod mail;
 mod plugins;
 mod restore;
 mod rows;
 mod sanitise;
+pub mod schedule;
 mod seal;
 pub mod tables;
 mod verify;

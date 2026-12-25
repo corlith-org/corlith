@@ -62,6 +62,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     (
         "kernel/access.rs",
+        "EntityAccess::update_subtype_over",
+        Exempt(CONTENT),
+    ),
+    (
+        "kernel/access.rs",
         "EntityAccess::change_subtype",
         Exempt(CONTENT),
     ),
@@ -292,6 +297,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/plugin_personal.rs", "export", Held),
     ("kernel/plugin_personal.rs", "erase", Held),
     ("kernel/plugin_personal.rs", "erase_within", Held),
+    // The site assistant.
+    ("kernel/site_assistant/personal.rs", "export", Held),
+    ("kernel/site_assistant/personal.rs", "erase", Held),
+    ("kernel/site_assistant/mod.rs", "record", Exempt(AUDIT)),
+    ("kernel/site_assistant/mod.rs", "account_of", Exempt(READ)),
     // Maintenance mode and deploys.
     ("kernel/governance/operations.rs", "maintenance_on", Held),
     ("kernel/governance/operations.rs", "maintenance_off", Held),

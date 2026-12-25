@@ -245,6 +245,8 @@ export interface ImportPreview {
   created: string[];
   updated: string[];
   deleted: string[];
+  /** Things worth knowing that do not stop the import, in words. */
+  warnings: string[];
 }
 
 export interface Revision {
@@ -557,10 +559,32 @@ export interface DashboardProps {
   warnings: string[];
   /** New versions of the installed plugins, for whoever may administer plugins. */
   plugin_news?: PluginNews | null;
+  /** For whoever may see the site's status, when the site makes backups by itself. */
+  backups?: ScheduledBackups | null;
   /** Where to choose the site's time zone, for whoever may, until one is chosen. */
   time_zone_settings?: string | null;
   /** What is left to do on a site set up a short while ago, for its administrators. */
   first_steps?: FirstStep[];
+}
+
+/** How the backups the site makes by itself stand. */
+export interface ScheduledBackups {
+  health: "waiting" | "good" | "failed" | "overdue";
+  /** The directory (`dir:…`) or the bucket (`bucket:…`) they go to. */
+  place: string;
+  kept: number;
+  /** Whether the next one is encrypted: whoever has the file of one that is not can read it. */
+  encrypted: boolean;
+  /** How many of those kept are not encrypted. */
+  kept_unencrypted: number;
+  last_good: string | null;
+  failed_at: string | null;
+  /** Why the last one failed, in the server's words. */
+  error: string | null;
+  /** What could not be done after the last good one, in the server's words. */
+  note: string | null;
+  next: string | null;
+  running: boolean;
 }
 
 export type FirstStep = "two_step" | "mail" | "content";
@@ -1220,6 +1244,8 @@ export interface PersonalData {
   /** Their address as one the site's mail may be from. */
   sender: MailSender | null;
   unreached: PersonalUnreached[];
+  /** Their conversation with the site assistant, if one is kept. */
+  site_assistant?: unknown;
 }
 
 /** Where a plugin may keep more than was found or erased. */
@@ -1740,6 +1766,65 @@ export type AssistantEvent =
   | { type: "rejected"; round: number; problems: number }
   | { type: "draft"; draft: PluginDraft }
   | { type: "error"; code: string; message: string; fields: Record<string, string[]> };
+
+export interface SiteAssistantFact {
+  name: string;
+  value: string;
+}
+
+/** A step of a plan as the site describes it, from the tool and its input alone. */
+export interface SiteAssistantStep {
+  tool: string;
+  sentence: string;
+  /** Every value of the call. */
+  input: SiteAssistantFact[];
+  /** What the site knows of the item it is about. */
+  about: SiteAssistantFact[];
+  /**
+   * `again`: it was checked, and is checked once more at its turn, since an earlier step changes what
+   * it stands on. `later`: it can be checked only once an earlier step was carried out.
+   */
+  check: "ready" | "again" | "later" | "refused";
+  /** What its dry run said, or why it is refused. */
+  lines: string[];
+  progress: "waiting" | "running" | "done" | "failed" | "not_run" | "unknown";
+  /** What it did, or why it failed. */
+  result: string[];
+}
+
+/** The viewer's own conversation with the site assistant. */
+export interface SiteConversation {
+  state: "ready" | "thinking" | "running" | "stopping";
+  /** `model`: the language model's own words, never the site's. */
+  said: { who: "person" | "model"; text: string }[];
+  /** Why the last answer is not whole. */
+  note: string | null;
+  steps: SiteAssistantStep[];
+  /** The digest of the plan shown: sent back to carry out exactly that. `null`: it cannot be. */
+  digest: string | null;
+  /** The same digest for removing a step, there also when a step is refused. */
+  plan: string | null;
+  ended: "done" | "failed" | "stopped" | "unknown" | null;
+  messages_left: number;
+  expires_at: string | null;
+  /** What of the site the language model may not be sent. */
+  withheld: ("configuration" | "published_content" | "unpublished_content")[];
+}
+
+/** `Admin/SiteAssistant`. */
+export interface SiteAssistantProps {
+  /** `null`: the assistant is not available on this site. */
+  conversation: SiteConversation | null;
+  max_message: number;
+}
+
+/** One line of `POST /admin/site-assistant/ask`; the last is `done` or `error`. */
+export type SiteAssistantEvent =
+  | { type: "asking"; round: number }
+  | { type: "reading"; tool: string }
+  | { type: "drafted"; tool: string; accepted: boolean }
+  | { type: "done" }
+  | { type: "error"; message: string; fields: Record<string, string[]> };
 
 export type JobState = "pending" | "running" | "succeeded" | "dead" | "cancelled";
 
@@ -2647,7 +2732,7 @@ export interface ListingPiece {
 }
 
 /** A condition operator of a listing's criteria. */
-export type ListingOp = "eq" | "ne" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "is_null" | "is_not_null" | "within_days";
+export type ListingOp = "eq" | "ne" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "is_null" | "is_not_null" | "within_days" | "upcoming";
 /** What a condition is about. */
 export type ListingOn = "title" | "published" | "author" | "created" | "updated" | "language" | "field";
 export type ListingMatch = "all" | "any";

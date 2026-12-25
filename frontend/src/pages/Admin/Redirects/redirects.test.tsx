@@ -124,7 +124,7 @@ describe("Admin/Redirects/Index", () => {
     expect(days).toHaveAccessibleDescription(/must be between 1 and 3650/);
     await userEvent.clear(days);
     await userEvent.type(days, "90");
-    await userEvent.click(screen.getByRole("button", { name: "Delete unused automatic redirects" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete unused…" }));
     expect(visits).not.toHaveBeenCalled();
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/redirects/prune", method: "post", data: { unused_days: 90 } });

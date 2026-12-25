@@ -25,7 +25,7 @@ use tokio_util::io::StreamReader;
 
 use crate::archive::{Archive, ColumnEntry, Kind, Manifest, TableEntry};
 use crate::verify::{Seen, types, walk};
-use crate::{Site, both, damaged, plugins, rows, tables};
+use crate::{Site, both, damaged, lock, plugins, rows, tables};
 
 /// The most rows, and about the most bytes, inserted at once.
 const BATCH_ROWS: usize = 256;
@@ -212,6 +212,21 @@ pub async fn restore(
     }
     let ledger = plan.check(archive)?.on(site, archive.own_key())?;
 
+    // From here on the site is neither the old one nor the new one: nothing to make a backup of.
+    let _held = match lock::for_restore(site.settings) {
+        Ok(Some(held)) => Some(held),
+        Ok(None) => {
+            return Err(Error::conflict(
+                "a scheduled backup of this site is being written, or another restore runs. \
+                 Nothing was changed. Stop the server first",
+            ));
+        }
+        Err(error) => {
+            // Then no scheduled backup can hold it either.
+            tracing::warn!(%error, "scheduled backups are not kept from running meanwhile");
+            None
+        }
+    };
     let mut work = Work {
         archive,
         storages: &storages,

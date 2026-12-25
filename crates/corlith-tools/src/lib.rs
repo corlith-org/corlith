@@ -436,6 +436,14 @@ pub trait Preview<C: Site<I>, I: Invoker>: Tool<C, I> {
         None
     }
 
+    /// What the plan stands on, for a step of a plan that a person reads now and carries out
+    /// later themselves ([`Registry::draft`]): as [`basis`](Self::basis), for the tools that no
+    /// token may ask for too. Default: the basis, and nothing (an empty text) without one — the
+    /// preview is then all that the step is held to.
+    fn footing(&self, plan: &Self::Plan) -> String {
+        self.basis(plan).unwrap_or_default()
+    }
+
     /// What the site says of the call to the person who decides it, as the planning invoker may
     /// see it ([`Registry::describe`]): what the thing is, and everything else the call removes
     /// or changes. Refused when the invoker could not carry the whole call out. Default: the
@@ -552,9 +560,17 @@ trait Erased<C: Site<I>, I: Invoker>: Send + Sync {
         input: Value,
         dry_run: bool,
     ) -> Result<Ran>;
+    /// Decode `input`, nothing else.
+    fn check_input(&self, input: Value) -> Result<()>;
     /// Decode `input`, plan as `planner` and rehearse it: what the call would do, committed
     /// never.
-    async fn propose_value(&self, site: &C, planner: &I, input: Value) -> Result<Proposal>;
+    async fn propose_value(
+        &self,
+        site: &C,
+        planner: &I,
+        input: Value,
+        purpose: Purpose,
+    ) -> Result<Proposal>;
     /// [`propose_value`](Self::propose_value), and the same plan described.
     async fn describe_value(
         &self,
@@ -571,6 +587,7 @@ trait Erased<C: Site<I>, I: Invoker>: Send + Sync {
         committer: &I,
         input: Value,
         approved: &Proposal,
+        purpose: Purpose,
     ) -> Result<Approved>;
     /// Decode `input` and plan as `planner`, nothing else (the purity test).
     #[cfg(any(test, feature = "testing"))]
@@ -598,8 +615,28 @@ fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
 /// The output of tool `T` previewed from its plan.
 type PreviewFn<C, I, T> = fn(&T, &<T as Tool<C, I>>::Plan) -> <T as Tool<C, I>>::Output;
 
-/// What tool `T`'s plan stands on ([`Preview::basis`]).
-type BasisFn<C, I, T> = fn(&T, &<T as Tool<C, I>>::Plan) -> Option<String>;
+/// Whom a proposal is made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A person who approves what a token asked for ([`Preview::basis`]).
+    Approval,
+    /// The person who carries it out themselves ([`Preview::footing`]).
+    Draft,
+}
+
+/// What tool `T`'s plan stands on ([`Preview::basis`], [`Preview::footing`]).
+type BasisFn<C, I, T> = fn(&T, &<T as Tool<C, I>>::Plan, Purpose) -> Option<String>;
+
+fn basis<C: Site<I>, I: Invoker, T: Preview<C, I>>(
+    tool: &T,
+    plan: &T::Plan,
+    purpose: Purpose,
+) -> Option<String> {
+    match purpose {
+        Purpose::Approval => tool.basis(plan),
+        Purpose::Draft => Some(tool.footing(plan)),
+    }
+}
 
 /// The rehearsal of tool `T`'s plan ([`Preview::rehearse`]).
 type RehearseFn<C, I, T> =
@@ -660,7 +697,13 @@ struct Holder<C: Site<I>, I: Invoker, T: Tool<C, I>> {
 
 impl<C: Site<I>, I: Invoker, T: Tool<C, I>> Holder<C, I, T> {
     /// The plan of `input` as `planner`, rehearsed, and the proposal it makes.
-    async fn proposed(&self, site: &C, planner: &I, input: Value) -> Result<(T::Plan, Proposal)> {
+    async fn proposed(
+        &self,
+        site: &C,
+        planner: &I,
+        input: Value,
+        purpose: Purpose,
+    ) -> Result<(T::Plan, Proposal)> {
         let input: T::Input = decode(input)?;
         let tool = &self.tool;
         let name = tool.definition().name;
@@ -675,7 +718,8 @@ impl<C: Site<I>, I: Invoker, T: Tool<C, I>> Holder<C, I, T> {
             .await?;
         site.acting(planner, (dry_run.rehearse)(tool, site, planner, &plan))
             .await?;
-        let basis = (dry_run.basis)(tool, &plan).ok_or_else(|| cannot_be_asked_for(name))?;
+        let basis =
+            (dry_run.basis)(tool, &plan, purpose).ok_or_else(|| cannot_be_asked_for(name))?;
         let output = (dry_run.preview)(tool, &plan);
         let proposal = Proposal {
             text: tool.text(&output),
@@ -756,8 +800,18 @@ where
         Ok(Ran { output, text })
     }
 
-    async fn propose_value(&self, site: &C, planner: &I, input: Value) -> Result<Proposal> {
-        self.proposed(site, planner, input)
+    fn check_input(&self, input: Value) -> Result<()> {
+        decode::<T::Input>(input).map(drop)
+    }
+
+    async fn propose_value(
+        &self,
+        site: &C,
+        planner: &I,
+        input: Value,
+        purpose: Purpose,
+    ) -> Result<Proposal> {
+        self.proposed(site, planner, input, purpose)
             .await
             .map(|(_, proposal)| proposal)
     }
@@ -768,7 +822,9 @@ where
         planner: &I,
         input: Value,
     ) -> Result<(Proposal, Description)> {
-        let (plan, proposal) = self.proposed(site, planner, input).await?;
+        let (plan, proposal) = self
+            .proposed(site, planner, input, Purpose::Approval)
+            .await?;
         let Some(dry_run) = self.preview else {
             return Err(cannot_be_asked_for(self.tool.definition().name));
         };
@@ -788,8 +844,9 @@ where
         committer: &I,
         input: Value,
         approved: &Proposal,
+        purpose: Purpose,
     ) -> Result<Approved> {
-        let (plan, now) = self.proposed(site, planner, input).await?;
+        let (plan, now) = self.proposed(site, planner, input, purpose).await?;
         if !now.same_as(approved) {
             return Ok(Approved::Changed(now));
         }
@@ -981,6 +1038,18 @@ fn admit_asking<I: Invoker>(described: &Described, invoker: &I) -> Result<()> {
     check_permissions(definition, invoker)
 }
 
+/// Whether a call of `definition` may be a step of a drafted plan ([`Registry::draft`]): not one
+/// that destroys something, changes authority or takes a secret.
+fn admit_draft(definition: &Definition) -> Result<()> {
+    if needs_approval(definition) || definition.cli.secret.is_some() {
+        return Err(Error::access_denied(format!(
+            "the tool `{}` cannot be a step of a plan",
+            definition.name
+        )));
+    }
+    Ok(())
+}
+
 /// Whether `definition` destroys something or changes authority: what only a person may
 /// approve (the agent front's rule and the token's, [`Definition::off`] and [`admit`]).
 pub fn needs_approval(definition: &Definition) -> bool {
@@ -1016,7 +1085,7 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
                 describe: describe::<C, I, T>,
                 rehearse: rehearse::<C, I, T>,
                 preview: <T as Preview<C, I>>::preview,
-                basis: <T as Preview<C, I>>::basis,
+                basis: basis::<C, I, T>,
             }),
             types: PhantomData,
         })
@@ -1104,7 +1173,8 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
         let described = tool.described();
         admit_asking(&described, invoker)?;
         let planner = invoker.planning(described.definition);
-        tool.propose_value(site, &planner, input).await
+        tool.propose_value(site, &planner, input, Purpose::Approval)
+            .await
     }
 
     /// [`propose`](Self::propose), with the site's description of that very plan as `invoker`
@@ -1142,7 +1212,65 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
         let call = prepared.as_ref().unwrap_or(invoker);
         let planner = call.planning(described.definition);
         let committer = call.bound(described.definition);
-        tool.run_approved_value(site, &planner, &committer, input, approved)
+        tool.run_approved_value(
+            site,
+            &planner,
+            &committer,
+            input,
+            approved,
+            Purpose::Approval,
+        )
+        .await
+    }
+
+    /// Whether `input` is an input of tool `name` by its form alone (the error says what is
+    /// wrong in words of the input and the schema: nothing of the site is read).
+    pub fn check_input(&self, name: &str, input: Value) -> Result<()> {
+        self.tool(name)?.check_input(input)
+    }
+
+    /// What tool `name` would do with `input` for `invoker`, as a step of a plan that `invoker`
+    /// reads and carries out themselves later ([`run_drafted`](Self::run_drafted)): its dry run,
+    /// with every check of one, and what the plan stands on. Never for a tool that destroys
+    /// something, changes authority or takes a secret.
+    pub async fn draft(&self, site: &C, invoker: &I, name: &str, input: Value) -> Result<Proposal> {
+        let tool = self.tool(name)?;
+        let described = tool.described();
+        let flags = Flags {
+            confirmed: false,
+            dry_run: true,
+        };
+        admit(&described, invoker, flags)?;
+        admit_draft(described.definition)?;
+        let prepared = site.prepare(invoker, described.definition, true).await?;
+        let planner = prepared
+            .as_ref()
+            .unwrap_or(invoker)
+            .planning(described.definition);
+        tool.propose_value(site, &planner, input, Purpose::Draft)
+            .await
+    }
+
+    /// Run a drafted step: tool `name` for `invoker` with `input`, through every check of
+    /// [`run`](Self::run), unconfirmed, and the commit only if the plan made now is still the
+    /// one that was `shown`.
+    pub async fn run_drafted(
+        &self,
+        site: &C,
+        invoker: &I,
+        name: &str,
+        input: Value,
+        shown: &Proposal,
+    ) -> Result<Approved> {
+        let tool = self.tool(name)?;
+        let described = tool.described();
+        admit(&described, invoker, Flags::default())?;
+        admit_draft(described.definition)?;
+        let prepared = site.prepare(invoker, described.definition, false).await?;
+        let call = prepared.as_ref().unwrap_or(invoker);
+        let planner = call.planning(described.definition);
+        let committer = call.bound(described.definition);
+        tool.run_approved_value(site, &planner, &committer, input, shown, Purpose::Draft)
             .await
     }
 
@@ -1594,6 +1722,70 @@ mod tests {
             .await
             .expect("ran");
         assert!(matches!(ran, Approved::Ran(_)), "{ran:?}");
+    }
+
+    /// A step of a plan: drafted as a dry run, never for what destroys something, changes
+    /// authority or takes a secret, whoever asks and whatever they confirmed elsewhere; run only
+    /// as it was shown, and only for whom the call itself would run.
+    #[tokio::test]
+    async fn a_drafted_step_is_a_dry_run_and_runs_only_as_shown() {
+        let held = ["thing.administer"];
+        let person = api(&held, true);
+        let site = Log::default();
+        for name in ["thing.wipe", "thing.prune", "thing.trim"] {
+            let drafted = registry().draft(&site, &person, name, input()).await;
+            assert!(drafted.is_err(), "{name}: {drafted:?}");
+            let any = Proposal {
+                output: Value::Null,
+                text: vec![],
+                basis: String::new(),
+            };
+            let ran = registry()
+                .run_drafted(&site, &person, name, input(), &any)
+                .await;
+            assert!(ran.is_err(), "{name}: {ran:?}");
+        }
+        assert!(site.log.lock().expect("lock").is_empty());
+        let shown = registry()
+            .draft(&site, &person, "thing.note", input())
+            .await
+            .expect("drafted");
+        assert_eq!(shown.output["done"], false);
+        // What no token may ask for (it stands on nothing) can still be a step.
+        let baseless = serde_json::json!({ "name": "baseless" });
+        let drafted = registry()
+            .draft(&site, &person, "thing.note", baseless)
+            .await;
+        assert_eq!(drafted.expect("drafted").basis, "");
+        let refused = registry()
+            .draft(&site, &api(&[], true), "thing.note", input())
+            .await;
+        assert!(matches!(refused, Err(Error::AccessDenied(_))));
+
+        let other = Proposal {
+            basis: "something else".to_owned(),
+            ..shown.clone()
+        };
+        let changed = registry()
+            .run_drafted(&site, &person, "thing.note", input(), &other)
+            .await
+            .expect("compared");
+        assert!(matches!(changed, Approved::Changed(_)), "{changed:?}");
+        let log = site.log.lock().expect("lock").clone();
+        assert!(!log.iter().any(|line| line.contains("commit")), "{log:?}");
+        let refused = registry()
+            .run_drafted(&site, &api(&[], true), "thing.note", input(), &shown)
+            .await;
+        assert!(matches!(refused, Err(Error::AccessDenied(_))));
+        let ran = registry()
+            .run_drafted(&site, &person, "thing.note", input(), &shown)
+            .await
+            .expect("ran");
+        assert!(matches!(ran, Approved::Ran(_)), "{ran:?}");
+        // An input is checked by its form alone.
+        assert!(registry().check_input("thing.note", input()).is_ok());
+        assert!(registry().check_input("thing.note", Value::Null).is_err());
+        assert!(registry().check_input("thing.gone", input()).is_err());
     }
 
     #[tokio::test]

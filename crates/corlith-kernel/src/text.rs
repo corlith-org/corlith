@@ -36,7 +36,7 @@
 //!   Output reaches pages only as the typed `SafeHtml` prop the frontend's one
 //!   `FormattedText` component renders as element content (eighth review Y4).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -49,6 +49,9 @@ use corlith_core::{
     Error, HookBus, Identifier, Permission, PermissionRegistry, Result, Settings, Text,
     ValidationErrors, handler_fn, msg,
 };
+use corlith_db::Db;
+use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
+use corlith_db::sqlx::types::Json;
 use corlith_entity::{
     Cardinality, ConfigSchema, ConfigStore, EntityHook, FORMATTED_TEXT, FormattedText, Subtype,
     SubtypeStore, hook_depth,
@@ -724,8 +727,10 @@ impl TextService {
     }
 
     /// The formats offered to `principal` in a form: every format, marked with whether the
-    /// principal may write in it. No two are offered by one label: those that would be bear
-    /// the label they were given, with their own name in brackets (seventy-eighth review BS13).
+    /// principal may write in it. A translated label is followed by the format's own name in
+    /// brackets, since a translator may say anything in it (seventy-eighth review BS18). No two
+    /// are offered by one label: those that would be bear the label they were given, with
+    /// their name in brackets (BS13).
     pub async fn choices(&self, principal: &Principal) -> Result<Vec<FormatChoice>> {
         let mut choices = Vec::new();
         let mut plain = Vec::new();
@@ -1197,9 +1202,10 @@ fn read_label(label: &str) -> String {
     words.join(" ").to_lowercase()
 }
 
-/// Give those of `choices` that share a label their `original` one with their name in brackets;
-/// should one of those be another's label in turn, all of them. Names are unique, so labels that
-/// end in them are.
+/// Give those of `choices` that share a label their `original` one with their name in brackets,
+/// and put the name after every other label that is not the `original`; should one of those be
+/// another's label in turn, give all of them theirs. Names are unique, so labels that end in them
+/// are.
 fn tell_apart(choices: &mut [FormatChoice], originals: &[String]) {
     fn shared(choices: &[FormatChoice]) -> Vec<bool> {
         let read: Vec<String> = choices.iter().map(|c| read_label(&c.label)).collect();
@@ -1216,11 +1222,106 @@ fn tell_apart(choices: &mut [FormatChoice], originals: &[String]) {
             named(choice, original);
         }
     }
+    for (choice, original) in choices.iter_mut().zip(originals) {
+        let own = format!("({})", choice.name);
+        if read_label(&choice.label) != read_label(original) && !choice.label.ends_with(&own) {
+            choice.label = format!("{} {own}", choice.label);
+        }
+    }
     if shared(choices).contains(&true) {
         for (choice, original) in choices.iter_mut().zip(originals) {
             named(choice, original);
         }
     }
+}
+
+/// A warning for each text format among `deleted` (names of configuration documents) that
+/// content of the site is still written in: without its format that text is shown as plain text.
+/// `documents`: the stored configuration, which names the fields that hold formatted text. An
+/// item counts once, for its current or its pending version.
+pub(crate) async fn deleted_in_use(
+    db: &Db,
+    documents: &BTreeMap<String, Value>,
+    deleted: &[String],
+) -> Result<Vec<String>> {
+    let formats: BTreeSet<&str> = deleted
+        .iter()
+        .filter_map(|name| name.strip_prefix(FORMAT_PREFIX))
+        .collect();
+    let mut warnings = Vec::new();
+    if formats.is_empty() {
+        return Ok(warnings);
+    }
+    let mut used: BTreeMap<&str, BTreeSet<Uuid>> = BTreeMap::new();
+    for subtype in documents
+        .iter()
+        .filter(|(name, _)| name.starts_with("subtype."))
+        .filter_map(|(_, data)| serde_json::from_value::<Subtype>(data.clone()).ok())
+    {
+        let fields = formatted_fields(&subtype);
+        if fields.is_empty() {
+            continue;
+        }
+        let mut note = |item: Uuid, stored: &Value| {
+            for text in fields
+                .iter()
+                .flat_map(|field| values(stored.get(field.as_str())))
+            {
+                if let Some(format) = formats.get(text.format.as_str()) {
+                    used.entry(format).or_default().insert(item);
+                }
+            }
+        };
+        let mut after = Uuid::nil();
+        loop {
+            let rows: Vec<(Uuid, Json<Value>, Option<Uuid>)> = db
+                .fetch_all(
+                    &Query::select()
+                        .columns(["id", "fields", "pending_revision_id"])
+                        .from("entities")
+                        .and_where(Expr::col("entity_type").eq(subtype.entity_type.as_str()))
+                        .and_where(Expr::col("subtype").eq(subtype.name.as_str()))
+                        .and_where(Expr::col("id").gt(after))
+                        .order_by("id", Order::Asc)
+                        .limit(200)
+                        .to_owned(),
+                )
+                .await?;
+            let Some((last, _, _)) = rows.last() else {
+                break;
+            };
+            after = *last;
+            for (item, Json(stored), _) in &rows {
+                note(*item, stored);
+            }
+            let pending: Vec<Uuid> = rows.iter().filter_map(|row| row.2).collect();
+            if !pending.is_empty() {
+                let waiting: Vec<(Uuid, Json<Value>)> = db
+                    .fetch_all(
+                        &Query::select()
+                            .columns(["entity_id", "fields"])
+                            .from("entity_revisions")
+                            .and_where(Expr::col("id").is_in(pending))
+                            .to_owned(),
+                    )
+                    .await?;
+                for (item, Json(stored)) in &waiting {
+                    note(*item, stored);
+                }
+            }
+        }
+    }
+    for (format, items) in used {
+        warnings.push(
+            Text::from(msg!(
+                "kernel-text-deleted-in-use",
+                format = format,
+                items = items.len()
+            ))
+            .current(),
+        );
+    }
+    Ok(warnings)
 }
 
 /// Why `overlay`, a translation of `document` into `code`, may not be stored, if `document` is a

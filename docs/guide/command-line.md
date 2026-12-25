@@ -60,7 +60,7 @@ The `RUST_LOG` environment variable sets the log level. `serve` and `jobs work` 
 | `corlith setup --non-interactive [--answers <FILE>]` | The same from a TOML file and `CORLITH_SETUP__…` variables, for scripts and containers; it ends when the site is there. When its database has an account already it changes nothing and succeeds. |
 | `corlith healthcheck` | Exit successfully only if the server on `http.bind` answers `GET /healthz` with 200. A wildcard bind address is tried on this machine. Gives up after 5 seconds. |
 | `corlith migrate` | Apply pending database migrations and install new modules, then say what changed, or that nothing was to do. |
-| `corlith status` | The site's version, database and its migrations (applied, pending), storage, mail, jobs by state, search and cache backend. |
+| `corlith status` | The site's version, database and its migrations (applied, pending), storage, mail, jobs by state, search, cache backend and how [scheduled backups](self-hosting.md#backups-on-a-schedule) stand. |
 | `corlith doctor [--strict]` | Check the site: pending migrations, modules not installed yet and one-time steps, plugins that do not run, warnings, storage, mail, cache, search and jobs. Exits with 1 when it finds a problem, with `--strict` also for a warning. |
 | `corlith routes` | Every route with what it needs: the modules' pages (their handlers decide), the web API's operations and the tools (their permissions). |
 
@@ -330,7 +330,7 @@ Changes are audited as the operator.
 
 | Command | Purpose |
 |---|---|
-| `personal export <ADDRESS>` | Print as JSON what plugins keep about the person with that e-mail address: records about them, queued messages and jobs, files they sent or that were made for them, links to private files, forms sent within the day, and what plugins tell of their own values. Includes plugins that are turned off. `unreached` lists where there may be more. |
+| `personal export <ADDRESS>` | Print as JSON what plugins and the site assistant keep about the person with that e-mail address: records about them, queued messages and jobs, files they sent or that were made for them, links to private files, forms sent within the day, and what plugins tell of their own values. Includes plugins that are turned off. `unreached` lists where there may be more. |
 | `personal erase <ADDRESS> [--yes]` | Delete that for good. Without `--yes` it only says how much there is. Fails, after saying what is left (also in the words of the plugin that had to leave it), unless everything went. |
 
 Both are audited as the operator, without the address. They do not touch the person's own account.
@@ -420,7 +420,7 @@ A copy of this site to try changes on: what differs, and chosen changes brought 
 | `corlith preview create NAME` | Copy this site, without personal data unless `--whole` is given. `--port`, `--bind`, `--address`, `--database-url-env VARIABLE` (an empty database), `--web-api`, `--keep-days`. At a production target `--whole` asks for its name. |
 | `corlith preview list` | The previews of this site. `--json`. |
 | `corlith preview serve NAME` | Run its web server until Ctrl-C, or until the preview is over. |
-| `corlith preview run NAME COMMAND…` | Run a command there, such as `corlith preview run spring status`. |
+| `corlith preview run NAME COMMAND…` | Run a command there, such as `corlith preview run spring status`. `--with-assistant` before the name, here and with `serve`, lends the preview your site's language model for [the site assistant](site-assistant.md), and for nothing else there. |
 | `corlith preview diff NAME` | What changed there, here, or on both since it was made: names, never values. `--json`. |
 | `corlith preview promote NAME` | Show what would be brought here, ask, back this site up and bring it. `--only`, `--delete`, `--dry-run`, `--expect DIGEST`, `--json`. |
 | `corlith preview delete NAME` | Delete it, or with `--expired` every one that is over. `--leave-database` leaves a database you named as it is. |
@@ -558,6 +558,18 @@ refused.
 corlith ai draft --instructions "Log every saved article" --out drafts/save_logger
 corlith ai qualify --no-compile
 corlith ai build drafts/save_logger --out save_logger.wasm
+```
+
+## The site assistant
+
+| Command | Options | Purpose |
+|---|---|---|
+| `assist [WISH]` | `--new`, `--remove <STEP>` | Say in plain language what the site should have. A language model draws up a plan, the command prints it as the site describes it, and carries it out only when you type `yes`. Without a wish it shows the plan there is. `--new` begins again, `--remove` takes one step out. Needs `ai.site_assistant`. |
+
+See [the site assistant](site-assistant.md).
+
+```sh
+corlith assist "Add a listing of coming events at /events"
 ```
 
 ## The interface's wording

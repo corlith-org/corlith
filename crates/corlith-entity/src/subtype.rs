@@ -575,6 +575,12 @@ impl SubtypeStore {
         Ok(next)
     }
 
+    /// The checks a subtype passes before it is stored, without storing it; `previous` is the
+    /// stored version it would replace.
+    pub fn check(&self, subtype: &Subtype, previous: Option<&Subtype>) -> Result<()> {
+        self.validate(subtype, previous)
+    }
+
     /// Check a subtype against the registries. `previous` is the stored version when updating.
     fn validate(&self, subtype: &Subtype, previous: Option<&Subtype>) -> Result<()> {
         check_subtype(&self.entity_types, &self.field_types, subtype, previous).into_result()
