@@ -124,7 +124,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 # Whether an opened file is the one at a path, on every platform (corlith-media's local store).
 same-file = "1.0.6"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 cap = { version = "0.1.2", features = ["stats"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 croner = "5.1.0"
