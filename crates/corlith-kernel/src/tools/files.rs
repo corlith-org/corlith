@@ -19,6 +19,12 @@
 //!   refused). The saves are then made one by one, each in its own transaction: a save refused
 //!   part way (a change made meanwhile) leaves the earlier ones made, and the run's records say
 //!   which.
+//! * **What an item has besides its values.** A file carries the item's translations, the address
+//!   somebody typed and the review stage of the version written. Each is given through what gives it
+//!   by hand: a translation through its editor's save and its language's rights, an address through
+//!   the gate with `paths.administer` — the very one the file says, never another item's —, a stage by
+//!   moves the importer may make itself (`crate::stages::items::route`), each decided again as it is
+//!   made. One the importer may not give refuses the file.
 //! * **A file says everything an import acts on** (forty-fifth review AL1). Export writes every
 //!   value it can name; one it cannot (a reference to an item without a key, a file, an image, a
 //!   composition) is listed under `kept`, which import leaves as it is. Import changes only the
@@ -45,7 +51,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use async_trait::async_trait;
 use corlith_core::{Error, Identifier, KeyName, Result, ValidationErrors};
 use corlith_entity::{Entity, Subtype};
+use corlith_paths::NO_LANGUAGE;
 use corlith_paths::menu::{LinkTarget, Menu, MenuLink};
+use corlith_paths::store::slots_meet;
 use corlith_tools::{CliShape, Definition, Effect, Files, Front, Preview, Stability, Tool};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -54,11 +62,13 @@ use uuid::Uuid;
 
 use super::{Invoker, ItemChangeRequest, NewItemRequest, Reads, Tools, Writes};
 use crate::content_files::{
-    self, BODY, ItemFile, Kind, LinkFile, MANIFEST, Manifest, MenuFile, Place, refused,
+    self, BODY, ItemFile, Kind, LinkFile, MANIFEST, Manifest, MenuFile, Place, TranslationFile,
+    refused,
 };
 use crate::context::AppContext;
 use crate::governance::actions;
 use crate::items::Gone;
+use crate::stages::items::{MoveRequest, Version};
 
 /// Why the file tools are the command line's only.
 const ON_THE_SERVER: &str = "it reads or writes a directory on the server, which only the site's operator names on the command line";
@@ -176,9 +186,12 @@ fn item_file(
             item.created_at
                 .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
         ),
+        address: None,
+        stage: None,
         body_format: None,
         values: BTreeMap::new(),
         kept: BTreeSet::new(),
+        translations: BTreeMap::new(),
         body: None,
     };
     for (name, value) in &item.fields {
@@ -342,13 +355,25 @@ impl ContentExport {
                 continue;
             }
             let (stored, latest) = site.latest_item(*id).await?;
-            let file = item_file(
+            let mut file = item_file(
                 subtype,
                 (&latest, stored.status),
                 key,
                 keys,
                 (&mut *skipped, &mut *kept),
             )?;
+            file.address = site
+                .typed_address((entity_type.as_str(), *id, NO_LANGUAGE))
+                .await?;
+            file.stage = site.latest_stage(&stored).await?;
+            Self::translation_files(
+                site,
+                (subtype, &stored),
+                keys,
+                &mut file,
+                (&mut *skipped, &mut *kept),
+            )
+            .await?;
             let place = Place::Item {
                 kind,
                 type_name: subtype.name.clone(),
@@ -363,6 +388,48 @@ impl ContentExport {
             keyed += 1;
         }
         Ok(keyed)
+    }
+
+    /// The translations of `stored` (of `subtype`) added to its `file`: each into a language the
+    /// site has.
+    async fn translation_files(
+        site: &Reads<'_>,
+        (subtype, stored): (&Subtype, &Entity),
+        keys: &KeyIndex,
+        file: &mut ItemFile,
+        (skipped, kept): (&mut Vec<String>, &mut Vec<String>),
+    ) -> Result<()> {
+        let settings = site.language_settings().await?;
+        let written_in = crate::language::translation::original_language(stored, &settings);
+        if written_in != settings.default {
+            skipped.push(format!(
+                "{}/{}: that it is written in `{written_in}` (an import makes it in the site's language)",
+                subtype.name, file.key
+            ));
+        }
+        for (language, translation) in site.translations(stored).await? {
+            if settings.language(&language).is_none() {
+                skipped.push(format!(
+                    "{}/{}: its translation into `{language}`, which is no language of the site",
+                    subtype.name, file.key
+                ));
+                continue;
+            }
+            let (translation, latest) = site.latest_item(translation.id).await?;
+            let mut own = item_file(
+                subtype,
+                (&latest, translation.status),
+                &format!("{} ({language})", file.key),
+                keys,
+                (&mut *skipped, &mut *kept),
+            )?;
+            own.address = site
+                .typed_address((stored.entity_type.as_str(), stored.id, &language))
+                .await?;
+            own.stage = site.latest_stage(&translation).await?;
+            file.translations.insert(language, own.into());
+        }
+        Ok(())
     }
 }
 
@@ -601,7 +668,7 @@ fn placed(files: &BTreeMap<String, String>) -> Result<Placed<'_>> {
 
 const IMPORT_TOOL: Definition = Definition {
     name: "content.import",
-    summary: "Create or update the items, terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty; a value the file does not give stays, and is named); nothing is deleted or taken down and no key is changed. Run it with --dry-run first; --expect with the digest it prints holds the run to it. The operator's only; recorded when it starts and when it ends, naming every revision written.",
+    summary: "Create or update the items (with their translations, typed addresses and review stages), terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty; a value the file does not give stays, and is named); nothing is deleted or taken down and no key is changed. Run it with --dry-run first; --expect with the digest it prints holds the run to it. The operator's only; recorded when it starts and when it ends, naming every revision written.",
     permissions: &[content_files::CONTENT_FILES, crate::keys::SET_KEYS],
     authority: false,
     effect: Effect::Write,
@@ -654,6 +721,24 @@ struct PlannedItem {
     source: String,
     /// When an item the import creates was made, if its file says.
     created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The moves to make after the save, in order.
+    moves: Vec<String>,
+    /// The address to give it.
+    address: Option<String>,
+    translations: Vec<PlannedTranslation>,
+}
+
+/// One translation of an item file, planned as the item is.
+#[derive(Debug, Clone)]
+struct PlannedTranslation {
+    language: String,
+    title: String,
+    published: bool,
+    fields: Map<String, Value>,
+    deferred: Map<String, Value>,
+    action: Action,
+    moves: Vec<String>,
+    address: Option<String>,
 }
 
 /// One menu file, planned: its links in the file's order, depth first, each with its parent.
@@ -683,10 +768,12 @@ pub(super) struct FileOutcome {
     outcome: String,
     /// What changes: `title`, `published`, `key`, `fields.<name>` (with ` (emptied)` when the
     /// file empties it, and for formatted text its format: `(format basic)`, or
-    /// `(format plain → basic)` when it changes), `links.<key>`.
+    /// `(format plain → basic)` when it changes), `address` and `stage` with what they were and
+    /// become, the same of a translation after `translations.<language>.`, `links.<key>`.
     changes: Vec<String>,
-    /// The fields (`fields.<name>`) whose value the item holds and its file neither gives nor
-    /// marks `kept`: left as they are.
+    /// What the item has and its file neither gives nor marks `kept`, left as it is: fields
+    /// (`fields.<name>`), `address`, translations (`translations.<language>`); and what the file
+    /// says that an import does not do to this item (`created`, `stage`, `published`).
     left: Vec<String>,
 }
 
@@ -1070,6 +1157,267 @@ fn named_changes(changes: Vec<String>, given: &Given) -> Vec<String> {
         .collect()
 }
 
+/// The note a stage move of an import leaves, where the move asks for one.
+const MOVE_NOTE: &str = "Moved by an import of content files";
+
+/// Whether `file` has the version published by its save: one with a stage is by its moves alone.
+fn published_by_save(file: &ItemFile) -> bool {
+    file.published && file.stage.is_none()
+}
+
+/// The refusal of a file that would take down what is published.
+fn no_takedown() -> Error {
+    Error::invalid(
+        "published",
+        corlith_core::Text::plain(
+            "an import never takes an item down: `corlith content unpublish` does",
+        ),
+    )
+}
+
+/// Where a version goes besides its values: its stage and its address.
+#[derive(Debug, Default)]
+struct InPlace {
+    moves: Vec<String>,
+    address: Option<String>,
+}
+
+/// The stage and the address `file` gives a version of an item of `subtype`: `stored` is the
+/// version's row (`None`: still to be made), `item` the item and `slot` where its address is.
+/// `changes` holds the content the import saves, and gets what is found; so does `left`.
+async fn placement(
+    site: &Reads<'_>,
+    (subtype, file): (&Subtype, &ItemFile),
+    stored: Option<&Entity>,
+    (item, slot): (Option<Uuid>, &str),
+    (changes, left): (&mut Vec<String>, &mut Vec<String>),
+) -> Result<InPlace> {
+    let mut out = InPlace::default();
+    let live = stored.is_some_and(|stored| stored.status);
+    match &file.stage {
+        Some(stage) => {
+            let route = site
+                .stage_route(
+                    subtype,
+                    stored,
+                    !changes.is_empty(),
+                    (stage, file.published),
+                )
+                .await?;
+            left.extend(route.left.iter().map(|name| (*name).to_owned()));
+            if !route.moves.is_empty() {
+                changes.push(format!(
+                    "stage ({} → {stage} by {})",
+                    route.from,
+                    route.moves.join(", ")
+                ));
+                if file.published && !live && !route.left.contains(&"published") {
+                    changes.push("published".to_owned());
+                }
+            }
+            out.moves = route.moves;
+        }
+        None if file.published && !live && site.staged(subtype).await? => {
+            return Err(Error::invalid("published", crate::stages::needs_a_move()));
+        }
+        None => {}
+    }
+    let entity_type = subtype.entity_type.as_str();
+    let current = match item {
+        Some(id) => site.typed_address((entity_type, id, slot)).await?,
+        None => None,
+    };
+    match (&file.address, current) {
+        (None, Some(_)) => left.push("address".to_owned()),
+        (Some(wanted), Some(current)) if *wanted == current => {}
+        (Some(wanted), current) => {
+            let path = site.address_for((entity_type, item, slot), wanted).await?;
+            if current.as_ref() != Some(&path) {
+                changes.push(match current {
+                    Some(current) => format!("address ({current} → {path})"),
+                    None => format!("address ({path})"),
+                });
+                out.address = Some(path);
+            }
+        }
+        (None, None) => {}
+    }
+    Ok(out)
+}
+
+/// `error` of the translation into `language`, its fields named as the file has them.
+fn in_translation(language: &str, error: Error) -> Error {
+    match error {
+        Error::Validation(errors) => {
+            let mut prefixed = ValidationErrors::new();
+            for (field, messages) in errors.iter() {
+                for message in messages {
+                    prefixed.add(format!("translations.{language}.{field}"), message.clone());
+                }
+            }
+            Error::Validation(prefixed)
+        }
+        Error::AccessDenied(why) => {
+            Error::access_denied(format!("the translation into `{language}`: {why}"))
+        }
+        other => other,
+    }
+}
+
+/// What the translations of a file come to, as its item's outcome names it.
+#[derive(Debug, Default)]
+struct Translated {
+    planned: Vec<PlannedTranslation>,
+    needs: BTreeSet<Named>,
+    changes: Vec<String>,
+    left: Vec<String>,
+}
+
+/// The translations of `file` (of `subtype`) planned, each over the one `original` has in its
+/// language (`None`: an item still to be made has none). One the item has and the file does not
+/// give is left as it is, and named.
+async fn plan_translations(
+    site: &Reads<'_>,
+    (subtype, file): (&Subtype, &ItemFile),
+    creating: &Creating<'_>,
+    original: Option<&Entity>,
+) -> Result<Translated> {
+    let held = match original {
+        Some(original) => site.translations(original).await?,
+        None => BTreeMap::new(),
+    };
+    let mut out = Translated::default();
+    for (language, given) in &file.translations {
+        let of = (original, held.get(language));
+        Box::pin(plan_translation(
+            site,
+            (subtype, file),
+            (language, given),
+            creating,
+            of,
+            &mut out,
+        ))
+        .await
+        .map_err(|error| in_translation(language, error))?;
+    }
+    out.left.extend(
+        held.keys()
+            .filter(|language| !file.translations.contains_key(*language))
+            .map(|language| format!("translations.{language}")),
+    );
+    Ok(out)
+}
+
+/// One translation planned, added to `out`: decided as adding or changing it by hand would be.
+async fn plan_translation(
+    site: &Reads<'_>,
+    (subtype, item): (&Subtype, &ItemFile),
+    (language, given): (&str, &TranslationFile),
+    creating: &Creating<'_>,
+    (original, held): (Option<&Entity>, Option<&Entity>),
+    out: &mut Translated,
+) -> Result<()> {
+    let file = given.as_item(item);
+    let body = file.body.as_ref().map(|_| BODY);
+    let named = file.values.keys().chain(&file.kept).map(String::as_str);
+    for name in named.chain(body) {
+        if subtype.field(name).is_some_and(|field| !field.per_language) {
+            return Err(Error::invalid(
+                format!("fields.{name}"),
+                corlith_core::msg!("kernel-api-field-shared"),
+            ));
+        }
+    }
+    let publish = published_by_save(&file);
+    let (action, given, mut changes, stored) = match held {
+        None => {
+            let unsaved = site
+                .unsaved_translation(subtype, original, language)
+                .await?;
+            let given = fields_of(site, subtype, &file, creating, Some(&unsaved)).await?;
+            let save = site
+                .new_translation(
+                    subtype,
+                    &unsaved,
+                    file.title.clone(),
+                    given.fields.clone(),
+                    publish,
+                )
+                .await?;
+            let mut changes = save.changes;
+            if publish {
+                changes.push("published".to_owned());
+            }
+            (Action::Create, given, changes, None)
+        }
+        Some(held) => {
+            if !site.knows_language(language).await? {
+                return Err(Error::invalid(
+                    "language",
+                    corlith_core::msg!("kernel-language-not-a-site-language"),
+                ));
+            }
+            let (stored, latest) = site.latest_item(held.id).await?;
+            if stored.status && !file.published {
+                return Err(no_takedown());
+            }
+            let given = fields_of(site, subtype, &file, creating, Some(&latest)).await?;
+            let publish = publish && !stored.status;
+            let save = site
+                .changed_translation(
+                    subtype,
+                    stored.id,
+                    latest.revision_id,
+                    file.title.clone(),
+                    given.fields.clone(),
+                    publish,
+                )
+                .await?;
+            let action = Action::Update {
+                id: stored.id,
+                expected: latest.revision_id,
+                publish,
+            };
+            (action, given, save.changes, Some(stored))
+        }
+    };
+    changes.extend(given.deferred.keys().map(|name| format!("fields.{name}")));
+    let mut changes = named_changes(changes, &given);
+    let mut left = given.left;
+    let place = placement(
+        site,
+        (subtype, &file),
+        stored.as_ref(),
+        (original.map(|original| original.id), language),
+        (&mut changes, &mut left),
+    )
+    .await?;
+    let action = match action {
+        Action::Update { id, expected, .. } if changes.is_empty() => {
+            Action::Unchanged { id, expected }
+        }
+        action => action,
+    };
+    let prefixed = |name: String| format!("translations.{language}.{name}");
+    if matches!(action, Action::Create) {
+        out.changes.push(format!("translations.{language} (new)"));
+    }
+    out.changes.extend(changes.into_iter().map(prefixed));
+    out.left.extend(left.into_iter().map(prefixed));
+    out.needs.extend(given.needs);
+    out.planned.push(PlannedTranslation {
+        language: language.to_owned(),
+        title: file.title,
+        published: publish,
+        fields: given.fields,
+        deferred: given.deferred,
+        action,
+        moves: place.moves,
+        address: place.address,
+    });
+    Ok(())
+}
+
 /// One item file planned: what it names, what it would change, decided as the save would.
 async fn plan_item(
     site: &Reads<'_>,
@@ -1098,7 +1446,7 @@ async fn plan_item(
     let subtype = site.item_type(entity_type, place_type.as_str()).await?;
     let held = site.key_holder(&subtype, place_key.as_str()).await?;
     let mut created_at = None;
-    let (action, given, changes) = match held {
+    let (action, mut given, changes, stored) = match held {
         crate::keys::Held::Retired => {
             return Err(Error::invalid(
                 "key",
@@ -1114,16 +1462,13 @@ async fn plan_item(
                 None => None,
             };
             let given = fields_of(site, &subtype, &file, creating, None).await?;
-            if file.published && site.staged(&subtype).await? {
-                return Err(Error::invalid("published", crate::stages::needs_a_move()));
-            }
             site.key_for(&subtype, place_key.as_str(), None).await?;
             let save = site
                 .new_item(
                     &subtype,
                     file.title.clone(),
                     given.fields.clone(),
-                    file.published,
+                    published_by_save(&file),
                 )
                 .await?;
             let mut changes = save.changes;
@@ -1131,11 +1476,11 @@ async fn plan_item(
             if created_at.is_some() {
                 changes.push("created".to_owned());
             }
-            if file.published {
+            if published_by_save(&file) {
                 changes.push("published".to_owned());
             }
             changes.extend(given.deferred.keys().map(|name| format!("fields.{name}")));
-            (Action::Create, given, changes)
+            (Action::Create, given, changes, None)
         }
         crate::keys::Held::By(id) => {
             // Compared with, and changed as, the version a change builds on (AL5).
@@ -1161,15 +1506,8 @@ async fn plan_item(
                 .ok_or_else(|| Error::internal("a change without its revision"))?;
             let mut changes = save.changes.clone();
             let publish = match (stored.status, file.published) {
-                (true, false) => {
-                    return Err(Error::invalid(
-                        "published",
-                        corlith_core::Text::plain(
-                            "an import never takes an item down: `corlith content unpublish` does",
-                        ),
-                    ));
-                }
-                (false, true) => {
+                (true, false) => return Err(no_takedown()),
+                (false, true) if published_by_save(&file) => {
                     site.published_item(&subtype, id, true).await?;
                     changes.push("published".to_owned());
                     true
@@ -1177,26 +1515,46 @@ async fn plan_item(
                 _ => false,
             };
             changes.extend(given.deferred.keys().map(|name| format!("fields.{name}")));
-            let action = if changes.is_empty() {
-                Action::Unchanged { id, expected }
-            } else {
-                Action::Update {
-                    id,
-                    expected,
-                    publish,
-                }
+            let action = Action::Update {
+                id,
+                expected,
+                publish,
             };
-            (action, given, changes)
+            (action, given, changes, Some(stored))
         }
     };
-    let changes = named_changes(changes, &given);
+    let mut changes = named_changes(changes, &given);
+    let place = placement(
+        site,
+        (&subtype, &file),
+        stored.as_ref(),
+        (stored.as_ref().map(|stored| stored.id), NO_LANGUAGE),
+        (&mut changes, &mut given.left),
+    )
+    .await?;
+    let translated = plan_translations(site, (&subtype, &file), creating, stored.as_ref()).await?;
+    changes.extend(translated.changes);
+    given.left.extend(translated.left);
+    given.needs.extend(translated.needs);
+    // Its translations come after the item itself.
+    given.needs.remove(&(
+        entity_type.to_owned(),
+        subtype.name.to_string(),
+        place_key.to_string(),
+    ));
+    let action = match action {
+        Action::Update { id, expected, .. } if changes.is_empty() => {
+            Action::Unchanged { id, expected }
+        }
+        action => action,
+    };
     Ok(PlannedItem {
         path: path.to_owned(),
         entity_type,
         type_name: subtype.name.to_string(),
         key: place_key.to_string(),
+        published: published_by_save(&file),
         title: file.title,
-        published: file.published,
         fields: given.fields,
         deferred: given.deferred,
         needs: given.needs,
@@ -1204,6 +1562,9 @@ async fn plan_item(
         changes,
         left: given.left,
         created_at,
+        moves: place.moves,
+        address: place.address,
+        translations: translated.planned,
         source: digest_of(&plain_lines(text)),
     })
 }
@@ -1216,6 +1577,38 @@ fn dated(text: &str) -> Result<chrono::DateTime<chrono::Utc>> {
             corlith_core::Text::plain("a date and time (RFC 3339) that is not in the future"),
         )
     })
+}
+
+/// Refuse a second item of the import that is given an address another one is given, as the store
+/// would: an item's own address answers in every language, a translation's in its language alone.
+/// An item and its own translations may share one.
+fn shared_addresses(items: &[PlannedItem], problems: &mut ValidationErrors) {
+    let mut given: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for item in items {
+        let translated = item
+            .translations
+            .iter()
+            .map(|one| (one.language.as_str(), one.address.as_ref()));
+        for (slot, address) in
+            std::iter::once((NO_LANGUAGE, item.address.as_ref())).chain(translated)
+        {
+            let Some(address) = address else { continue };
+            let others = given.entry(address).or_default();
+            let clash = others
+                .iter()
+                .find(|(path, other)| *path != item.path && slots_meet(slot, other))
+                .map(|(path, _)| *path);
+            others.push((&item.path, slot));
+            if let Some(first) = clash {
+                let why = format!("`{address}` is the address `{first}` gives its item");
+                file_problem(
+                    problems,
+                    &item.path,
+                    Error::invalid("address", corlith_core::Text::plain(why)),
+                );
+            }
+        }
+    }
 }
 
 /// `items` in an order where each comes after the items of the import it names; refused when
@@ -1601,14 +1994,19 @@ impl ContentImport {
         Ok(())
     }
 
-    /// The values `item` saves: those planned, each deferred reference resolved now.
-    async fn fields_now(site: &Writes<'_>, item: &PlannedItem) -> Result<Map<String, Value>> {
-        let mut fields = item.fields.clone();
-        if item.deferred.is_empty() {
+    /// The values an item (or a translation) of `item`'s type saves: those planned, each deferred
+    /// reference resolved now.
+    async fn fields_now(
+        site: &Writes<'_>,
+        item: &PlannedItem,
+        (fields, deferred): (&Map<String, Value>, &Map<String, Value>),
+    ) -> Result<Map<String, Value>> {
+        let mut fields = fields.clone();
+        if deferred.is_empty() {
             return Ok(fields);
         }
         let subtype = site.item_type(item.entity_type, &item.type_name).await?;
-        for (name, value) in &item.deferred {
+        for (name, value) in deferred {
             let target = subtype
                 .field(name)
                 .and_then(content_files::reference_target)
@@ -1623,9 +2021,10 @@ impl ContentImport {
 
     /// Save one planned item; what is done is added to `done`.
     async fn save_item(site: &Writes<'_>, item: &PlannedItem, done: &mut Done) -> Result<()> {
-        let fields = Box::pin(Self::fields_now(site, item)).await?;
-        match &item.action {
-            Action::Unchanged { .. } => {}
+        let fields = (&item.fields, &item.deferred);
+        let fields = Box::pin(Self::fields_now(site, item, fields)).await?;
+        let version = match &item.action {
+            Action::Unchanged { .. } => return Ok(()),
             Action::Create => {
                 let made = Box::pin(site.create_item_made(
                     NewItemRequest {
@@ -1641,6 +2040,7 @@ impl ContentImport {
                 .await?;
                 done.written.push((made.id, made.revision_id));
                 done.created += 1;
+                (made.id, made.revision_id)
             }
             Action::Update {
                 id,
@@ -1658,9 +2058,12 @@ impl ContentImport {
                     replace_key: false,
                 }))
                 .await?;
+                let mut at = *expected;
                 if let Some(made) = made {
-                    done.written.push((made.id, made.revision_id));
+                    at = made.revision_id;
+                    done.written.push((made.id, at));
                 }
+                done.updated += 1;
                 if *publish {
                     let (_, made) = Box::pin(site.publish_item(
                         (item.entity_type, &item.type_name),
@@ -1670,13 +2073,111 @@ impl ContentImport {
                     ))
                     .await?;
                     if let Some(made) = made {
-                        done.written.push((made.id, made.revision_id));
+                        at = made.revision_id;
+                        done.written.push((made.id, at));
                     }
                 }
-                done.updated += 1;
+                (*id, at)
             }
+        };
+        let address = item.address.as_deref();
+        let place = (version.0, NO_LANGUAGE);
+        Box::pin(Self::put_in_place(
+            site,
+            (item.entity_type, version),
+            &item.moves,
+            (place, address),
+            done,
+        ))
+        .await?;
+        for translation in &item.translations {
+            Box::pin(Self::save_translation(
+                site,
+                (item, version.0),
+                translation,
+                done,
+            ))
+            .await?;
         }
         Ok(())
+    }
+
+    /// Make `moves` on the version saved (`id` at revision `at`), then give its item its address.
+    async fn put_in_place(
+        site: &Writes<'_>,
+        (entity_type, (id, at)): (&str, (Uuid, Uuid)),
+        moves: &[String],
+        ((item, slot), address): ((Uuid, &str), Option<&str>),
+        done: &mut Done,
+    ) -> Result<()> {
+        let mut at = at;
+        for name in moves {
+            let request = MoveRequest::new(name, MOVE_NOTE);
+            let made = Box::pin(site.move_item((id, at), Version::Latest, &request)).await?;
+            at = made.revision_id;
+            done.written.push((id, at));
+        }
+        if let Some(address) = address {
+            Box::pin(site.give_address((entity_type, item, slot), address)).await?;
+        }
+        Ok(())
+    }
+
+    /// Save one planned translation of item `original`.
+    async fn save_translation(
+        site: &Writes<'_>,
+        (item, original): (&PlannedItem, Uuid),
+        translation: &PlannedTranslation,
+        done: &mut Done,
+    ) -> Result<()> {
+        let fields = (&translation.fields, &translation.deferred);
+        let language = translation.language.as_str();
+        let version = match &translation.action {
+            Action::Unchanged { .. } => return Ok(()),
+            Action::Create => {
+                let fields = Box::pin(Self::fields_now(site, item, fields)).await?;
+                let subtype = site.item_type(item.entity_type, &item.type_name).await?;
+                let edit = crate::EntityEdit {
+                    title: translation.title.clone(),
+                    published: translation.published,
+                    fields,
+                };
+                let made =
+                    Box::pin(site.add_translation(&subtype, (original, language), edit)).await?;
+                done.written.push((made.id, made.revision_id));
+                (made.id, made.revision_id)
+            }
+            Action::Update {
+                id,
+                expected,
+                publish,
+            } => {
+                let fields = Box::pin(Self::fields_now(site, item, fields)).await?;
+                let subtype = site.item_type(item.entity_type, &item.type_name).await?;
+                let made = Box::pin(site.change_translation(
+                    &subtype,
+                    (*id, *expected, original),
+                    translation.title.clone(),
+                    fields,
+                    *publish,
+                ))
+                .await?;
+                let at = made.map_or(*expected, |made| made.revision_id);
+                if at != *expected {
+                    done.written.push((*id, at));
+                }
+                (*id, at)
+            }
+        };
+        let address = translation.address.as_deref();
+        Box::pin(Self::put_in_place(
+            site,
+            (item.entity_type, version),
+            &translation.moves,
+            ((original, language), address),
+            done,
+        ))
+        .await
     }
 
     /// Change each planned menu as its file says, the links' items named by the ids they have
@@ -1727,12 +2228,16 @@ fn plan_digest(plan: &ImportPlan) -> String {
         .items
         .iter()
         .map(|item| {
-            let over = match &item.action {
-                Action::Create => "-".to_owned(),
-                Action::Update { id, expected, .. } | Action::Unchanged { id, expected } => {
-                    format!("{id}@{expected}")
-                }
-            };
+            let over = std::iter::once(&item.action)
+                .chain(item.translations.iter().map(|one| &one.action))
+                .map(|action| match action {
+                    Action::Create => "-".to_owned(),
+                    Action::Update { id, expected, .. } | Action::Unchanged { id, expected } => {
+                        format!("{id}@{expected}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             format!(
                 "{}|{}|{over}|{}|{}|{}",
                 item.path,
@@ -1754,7 +2259,7 @@ fn plan_digest(plan: &ImportPlan) -> String {
         .collect();
     lines.sort();
     digest_of(&format!(
-        "corlith.content-import-plan.2\n{}",
+        "corlith.content-import-plan.3\n{}",
         lines.join("\n")
     ))
 }
@@ -1831,6 +2336,7 @@ impl Tool<AppContext, Invoker> for ContentImport {
                 Place::Manifest => {}
             }
         }
+        shared_addresses(&items, &mut problems);
         problems.into_result()?;
         Ok(ImportPlan {
             items: in_order(items)?,
@@ -2916,6 +3422,9 @@ mod tests {
             changes: Vec::new(),
             left: Vec::new(),
             source: String::new(),
+            moves: Vec::new(),
+            address: None,
+            translations: Vec::new(),
         };
         let ordered =
             in_order(vec![item("a", &["b"]), item("b", &[]), item("c", &["a"])]).expect("ordered");

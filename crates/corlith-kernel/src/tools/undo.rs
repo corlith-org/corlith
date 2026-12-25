@@ -57,6 +57,10 @@ pub(super) struct Undone {
     before: Value,
     /// What is there after it.
     after: Value,
+    /// The languages whose translations come back with it, by code.
+    translations: Vec<String>,
+    /// What does not come back with it, and why.
+    left: Vec<String>,
     /// Nothing was changed: this is what would be.
     dry_run: bool,
 }
@@ -68,6 +72,8 @@ fn undone(found: &Undo, dry_run: bool) -> Undone {
         target: found.record.target.clone(),
         before: found.now.clone(),
         after: found.then.clone(),
+        translations: found.translations.clone(),
+        left: found.left.clone(),
         dry_run,
     }
 }
@@ -93,13 +99,16 @@ impl Tool<AppContext, Invoker> for LogUndo {
     }
 
     async fn commit(&self, site: &Writes<'_>, plan: Undo) -> Result<Undone> {
-        site.undo(plan.record.id).await?;
-        Ok(undone(&plan, false))
+        // What came back is what the change found, not what the plan did.
+        let done = site.undo(plan.record.id).await?;
+        let mut undone = undone(&plan, false);
+        (undone.translations, undone.left) = (done.translations, done.left);
+        Ok(undone)
     }
 
     fn text(&self, output: &Undone) -> Vec<String> {
         let what = format!("{} of {}", output.action, output.target);
-        vec![
+        let mut lines = vec![
             if output.dry_run {
                 format!("Dry run: {what} would be undone; nothing was changed.")
             } else {
@@ -107,7 +116,12 @@ impl Tool<AppContext, Invoker> for LogUndo {
             },
             format!("before: {}", output.before),
             format!("after: {}", output.after),
-        ]
+        ];
+        if !output.translations.is_empty() {
+            lines.push(format!("translations: {}", output.translations.join(", ")));
+        }
+        lines.extend(output.left.iter().cloned());
+        lines
     }
 }
 

@@ -55,6 +55,14 @@ export default function AuditShow({ record, undo }: AuditShowProps) {
         <>
           <State title={t("admin-audit-undo-now")} value={undo.now} />
           <State title={t("admin-audit-undo-then")} value={undo.then} />
+          {undo.translations.length > 0 && <p>{t("admin-audit-undo-translations", { languages: undo.translations.join(", ") })}</p>}
+          {undo.left.length > 0 && (
+            <ul>
+              {undo.left.map((why) => (
+                <li key={why}>{why}</li>
+              ))}
+            </ul>
+          )}
         </>
       )}
       {undo.ready && (

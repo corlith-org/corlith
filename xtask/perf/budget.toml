@@ -3,34 +3,39 @@
 # there. Times are never here: they say as much about the machine as about Corlith.
 
 # What a first visit downloads, compressed (gzip): in all, the scripts, the styles, the document.
-# Each number is what was measured on 2026-12-24 and 3% more.
+# Each number is what was measured on 2026-12-24 and 3% more; those raised on 2026-12-25 are what was
+# measured then and 1% more. The pages grew with the Page Designer's second part (the styles of its
+# parts on public pages, 0.4 kB, and in the administration, 1.1 kB; 2.8 kB of scripts everywhere in the
+# administration, 8.4 kB in the editor), with the wording for previews, model providers and content
+# named by its key (3.5 kB) and with the grouped menu (1 kB). The designer's own wording, 25 kB, is
+# sent to its pages alone.
 
 [pages.home]
 total_gzip_bytes = 159_500
 script_gzip_bytes = 145_000
-style_gzip_bytes = 8_200
+style_gzip_bytes = 8_720
 html_gzip_bytes = 3_400
 
 [pages.item]
 total_gzip_bytes = 156_000
 script_gzip_bytes = 142_500
-style_gzip_bytes = 8_200
+style_gzip_bytes = 8_720
 html_gzip_bytes = 2_600
 
 [pages.dashboard]
-total_gzip_bytes = 232_500
+total_gzip_bytes = 237_400
 script_gzip_bytes = 174_000
-style_gzip_bytes = 14_300
+style_gzip_bytes = 15_370
 
 [pages."content list"]
-total_gzip_bytes = 231_500
+total_gzip_bytes = 236_600
 script_gzip_bytes = 173_500
-style_gzip_bytes = 14_300
+style_gzip_bytes = 15_370
 
 [pages.editor]
-total_gzip_bytes = 251_500
-script_gzip_bytes = 193_000
-style_gzip_bytes = 14_300
+total_gzip_bytes = 262_000
+script_gzip_bytes = 199_800
+style_gzip_bytes = 15_370
 
 # Statements sent to the database and bytes answered (not compressed), on a site of 150 items; what
 # was measured on SQLite on 2026-12-24 and a little more. "cold": nothing is cached, not even the
@@ -47,8 +52,7 @@ style_gzip_bytes = 14_300
 "item, cached" = { queries = 8, bytes = 10_000 }
 "item, reader" = { queries = 46, bytes = 10_200 }
 "listing, cold" = { queries = 246, bytes = 33_700, per_row = "bylines: three for each author on the page" }
-# 9, and one more now and then: a statement of the background falls into the measurement.
-"listing, cached" = { queries = 10, bytes = 33_700 }
+"listing, cached" = { queries = 9, bytes = 33_700 }
 "listing, reader" = { queries = 37, bytes = 33_900, per_row = "bylines: three for each author on the page" }
 "term, cold" = { queries = 351, bytes = 28_700, per_row = "bylines: three for each author on the page" }
 "term, cached" = { queries = 16, bytes = 28_700 }
@@ -62,15 +66,17 @@ style_gzip_bytes = 14_300
 "sitemap, cached" = { queries = 7, bytes = 300 }
 # The dashboard grew from 24 with 0.2.0: what it says of plugins that cannot keep up with their
 # notifications takes two statements (docs/ROADMAP.md).
-"dashboard, administrator" = { queries = 26, bytes = 6_700 }
+# Every page of the administration carries some 350 bytes more since its menu is in groups: their
+# headings, in the reader's language. No statement is sent for them.
+"dashboard, administrator" = { queries = 26, bytes = 6_900 }
 "content list, administrator" = { queries = 13, bytes = 16_500 }
 "content list, searched, administrator" = { queries = 21, bytes = 16_600 }
 # With the item's key: for the form, and for a menu link that names the item by it.
 "editor, administrator" = { queries = 23, bytes = 9_500 }
-"new item, administrator" = { queries = 11, bytes = 6_500 }
-"revisions, administrator" = { queries = 11, bytes = 5_000 }
+"new item, administrator" = { queries = 11, bytes = 6_800 }
+"revisions, administrator" = { queries = 11, bytes = 5_200 }
 "terms, administrator" = { queries = 12, bytes = 6_500 }
-"people, administrator" = { queries = 11, bytes = 5_800 }
+"people, administrator" = { queries = 11, bytes = 6_000 }
 "audit log, administrator" = { queries = 12, bytes = 34_000 }
 "web API, items, token" = { queries = 32, bytes = 141_100, per_row = "translations: a pair for every six items on the page" }
 "web API, item, token" = { queries = 19, bytes = 2_900 }

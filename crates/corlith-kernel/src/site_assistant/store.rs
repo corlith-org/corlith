@@ -102,6 +102,9 @@ pub(super) struct Body {
     /// Which classes of the site's data the model's words may repeat: stated again with every
     /// request that carries them.
     pub holds: BTreeSet<DataClass>,
+    /// A digest of where the model was that said and drafted this: it goes to no other one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     /// Why the last turn ended before the model had finished, in the person's language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

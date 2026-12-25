@@ -529,8 +529,11 @@ impl AccountRequests {
         Ok(())
     }
 
-    /// The message for `notice`, rendered now (it holds the token, so it is never stored).
-    fn compose(&self, notice: &AccountNotice) -> Result<Email> {
+    /// The message for `notice`, rendered now. It is sensitive ([`Email::sensitive`]): the job
+    /// that carries it, with the address and any token, is erased once final. A flow's notices
+    /// are delivered by its job and never stored; a notice the application raises itself
+    /// ([`AccountNotice::PasswordChanged`]) is composed here and queued by it.
+    pub fn compose(&self, notice: &AccountNotice) -> Result<Email> {
         let to = Mailbox::parse(notice.email())?;
         let links = &self.inner.links;
         let site = self.inner.site_name.as_str();
@@ -561,6 +564,13 @@ impl AccountRequests {
                     "site_name": site,
                     "link": links.with_token(&links.reset_path, token),
                     "expires_at": expiry(expires_at),
+                }),
+            ),
+            AccountNotice::PasswordChanged { .. } => (
+                template::PASSWORD_CHANGED,
+                json!({
+                    "site_name": site,
+                    "reset_link": links.page(&links.forgot_path),
                 }),
             ),
             _ => {

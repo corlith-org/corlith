@@ -114,6 +114,102 @@ pub async fn set_alias(ctx: &AppContext, actor: &Actor, id: Uuid, path: &str) ->
     Ok(path)
 }
 
+/// The alias a content file gives item `id` of `entity_type` in `slot`: exactly `path`, taking over
+/// nobody's address.
+fn typed(
+    (entity_type, id, slot): (&str, Uuid, &str),
+    path: &str,
+    sources: Vec<Uuid>,
+    keep: u32,
+) -> AliasRequest {
+    AliasRequest {
+        entity_type: entity_type.to_owned(),
+        entity_id: id,
+        language: slot.to_owned(),
+        path: path.to_owned(),
+        manual: true,
+        sources,
+        leave_redirect: true,
+        displace: false,
+        keep_redirects: keep,
+    }
+}
+
+/// Assign `request` in `tx`, refused (keyed `address`) unless its very path is free: what a file
+/// says is given as it is said, never with a number behind it.
+async fn assign_exactly(
+    tx: &mut corlith_db::Tx,
+    request: &AliasRequest,
+) -> Result<store::AliasChange> {
+    let change = store::assign_alias(tx, request).await?;
+    if change.current.path != request.path {
+        return Err(address_taken(&request.path));
+    }
+    Ok(change)
+}
+
+fn address_taken(path: &str) -> Error {
+    let why = format!("`{path}` is taken on this site");
+    Error::invalid("address", Text::plain(why))
+}
+
+/// Refused as [`give_address`] would be when the address is taken. Only reads, so a dry run of
+/// many files holds up nobody's writes.
+pub(crate) async fn address_fits(
+    ctx: &AppContext,
+    item: (&str, Uuid, &str),
+    path: &str,
+) -> Result<()> {
+    let keep = ctx.paths.settings().await?.redirects_per_item;
+    let mut tx = ctx.db.begin().await?;
+    let free = store::is_free(&mut tx, &typed(item, path, Vec::new(), keep)).await?;
+    tx.rollback().await?;
+    if free {
+        Ok(())
+    } else {
+        Err(address_taken(path))
+    }
+}
+
+/// Give item `item` (its entity type, its id, and the language of the translation or
+/// [`NO_LANGUAGE`]) the typed address `path`, checked and canonical, as `actor` holding
+/// `paths.administer`; refused when anything else has it. Audited `paths.alias.update`.
+pub(crate) async fn give_address(
+    ctx: &AppContext,
+    actor: &Actor,
+    item: (&str, Uuid, &str),
+    path: &str,
+) -> Result<()> {
+    let cleaned = super::check_address(ctx, path, "address").await?;
+    let keep = ctx.paths.settings().await?.redirects_per_item;
+    let lock = ctx.governance.lock().await?;
+    lock.require(actor, PATHS_ADMINISTER).await?;
+    let (entity_type, id, slot) = item;
+    let current = PathStore::new(lock.db())
+        .alias_of(entity_type, id, slot)
+        .await?;
+    let sources = match &current {
+        Some(current) => super::generated::manual_sources(ctx, current, &cleaned).await?,
+        None => Vec::new(),
+    };
+    let mut tx = lock.db().begin_write().await?;
+    let change = assign_exactly(&mut tx, &typed(item, &cleaned, sources, keep)).await?;
+    finish(
+        ctx,
+        lock,
+        tx,
+        &[ALIASES_TAG, REDIRECTS_TAG],
+        actor,
+        ALIAS_UPDATE,
+        Target::of("alias", id.to_string()),
+        json!({
+            "before": current.map(|current| current.path), "after": change.current.path,
+            "displaced": change.displaced, "evicted": change.evicted,
+        }),
+    )
+    .await
+}
+
 /// Delete alias `id` (its path then redirects to the item), as `actor` holding
 /// `paths.administer`. Audited `paths.alias.delete`.
 pub async fn delete_alias(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<()> {
@@ -550,7 +646,7 @@ async fn write_documents_over(
     documents: Vec<(String, Option<Value>)>,
     action: crate::governance::AuditAction,
     target: Target,
-    summary: Value,
+    mut summary: Value,
 ) -> Result<()> {
     let lock = ctx.governance.lock().await?;
     lock.require(actor, permission).await?;
@@ -573,6 +669,8 @@ async fn write_documents_over(
         match value {
             Some(value) => config.set(name, value).await?,
             None => {
+                summary =
+                    crate::language::configuration::recorded_with(&config, name, summary).await?;
                 config.delete(name).await?;
             }
         }
@@ -1748,6 +1846,46 @@ mod tests {
             .expect("renamed");
         delete_menu_over(ctx, &system, now).await.expect("deleted");
         assert!(ctx.paths.menu("extra").await.is_err());
+    }
+
+    /// Exploit: an import gives an address only as somebody who administers them, and exactly the
+    /// one asked for: never another item's, nor one with a number behind it.
+    #[corlith_db::test]
+    async fn an_address_is_given_by_who_may_and_as_it_is_said(db: corlith_db::Db) {
+        let app = crate::AppBuilder::testing(db).build().await.expect("built");
+        let (ctx, system) = (app.context(), Actor::system());
+        let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+        let of = |id| (crate::CONTENT, id, NO_LANGUAGE);
+        let nobody = Actor::user(Uuid::now_v7());
+        let refused = give_address(ctx, &nobody, of(first), "/mine").await;
+        assert!(
+            matches!(refused, Err(Error::AccessDenied(_))),
+            "{refused:?}"
+        );
+        give_address(ctx, &system, of(first), "/mine")
+            .await
+            .expect("given");
+        for refused in [
+            give_address(ctx, &system, of(second), "/mine").await,
+            address_fits(ctx, of(second), "/mine").await,
+        ] {
+            assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+        }
+        address_fits(ctx, of(second), "/theirs")
+            .await
+            .expect("free");
+        let store = ctx.paths.store();
+        let held = store
+            .alias_of(crate::CONTENT, first, NO_LANGUAGE)
+            .await
+            .expect("read")
+            .expect("held");
+        assert_eq!((held.path.as_str(), held.manual), ("/mine", true));
+        let none = store
+            .alias_of(crate::CONTENT, second, NO_LANGUAGE)
+            .await
+            .expect("read");
+        assert!(none.is_none(), "neither the refusals nor the try wrote one");
     }
 
     #[test]

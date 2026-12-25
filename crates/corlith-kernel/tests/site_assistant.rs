@@ -2058,3 +2058,111 @@ async fn the_count_of_a_removal_tells_the_model_of_no_draft(db: Db) {
     assert_eq!(answers[0], answers[1]);
     assert_ne!(destroys[0], destroys[1], "the person reads the count");
 }
+
+/// What was said and drafted with one model goes to no other: after the address changed, a new
+/// conversation is begun, and said to be (eightieth review BU7).
+#[corlith_db::test]
+async fn a_conversation_does_not_follow_the_model_to_another_address(db: Db) {
+    let site = Site::new(db.clone()).await;
+    site.script(&[event_type()], "A type for events.");
+    site.ask(&operator(), "secret wish of before")
+        .await
+        .expect("a plan");
+    drop(site);
+
+    let elsewhere = Arc::new(MockProvider::new());
+    let app = AppBuilder::testing(db.clone())
+        .settings(|settings| {
+            settings.ai.site_assistant = true;
+            settings.ai.data.outside = BOTH.to_vec();
+            settings.ai.base_url = Some("https://elsewhere.example/v1".to_owned());
+        })
+        .model_provider(elsewhere.clone())
+        .module(Gated(Arc::new(Gate {
+            shut: AtomicBool::new(false),
+            waiting: Semaphore::new(0),
+            open: Semaphore::new(0),
+        })))
+        .build()
+        .await
+        .expect("builds");
+    elsewhere.push(Ok(text_reply("Hello.")));
+    let shown = ask(app.context(), &operator(), "a new wish")
+        .await
+        .expect("answered");
+    let sent = format!("{:?}", elsewhere.requests());
+    assert!(!sent.contains("secret wish of before"), "{sent}");
+    assert!(!sent.contains("A type for events."), "{sent}");
+    assert!(shown.steps.is_empty(), "{shown:#?}");
+    assert_eq!(shown.said.len(), 2);
+    let note = shown.note.expect("said to be");
+    assert!(note.contains("new conversation"), "{note}");
+
+    // The next message goes on where this one was said.
+    elsewhere.push(Ok(text_reply("Again.")));
+    let shown = ask(app.context(), &operator(), "and on")
+        .await
+        .expect("answered");
+    assert_eq!(shown.note, None);
+    assert_eq!(shown.said.len(), 4);
+}
+
+/// What a draft says of a private file may name people: a model that may have personal data is
+/// told it and the conversation holds that class; any other is told which file it is and no word
+/// about it (eightieth review BU8).
+#[corlith_db::test]
+async fn what_an_item_says_of_a_private_file_is_personal_data(db: Db) {
+    const DRAFTS: &[DataClass] = &[DataClass::PublishedContent, DataClass::UnpublishedContent];
+    let site = Site::allowing(db.clone(), DRAFTS).await;
+    let ctx = site.ctx();
+    let attachment = FieldDefinition::new(name("attachment"), "Attachment", name("file"));
+    ctx.entity_access
+        .create_subtype(
+            &Actor::testing_operator(),
+            Subtype::new(name("content"), name("card"), "Card").with_field(attachment),
+        )
+        .await
+        .expect("type");
+    let root = user(ctx, "root", &["administrator"]).await;
+    let public = file(ctx, Some(&root), "logo.txt", true).await;
+    let private = file(ctx, Some(&root), "contract.txt", false).await;
+    for (id, words) in [(public, "our logo"), (private, "contract of Jane Doe")] {
+        let principal = ctx.access.principal_for(Some(root.id)).await.expect("one");
+        ctx.entity_access
+            .create(
+                &principal,
+                name("content"),
+                name("card"),
+                EntityEdit {
+                    title: format!("card {id}"),
+                    published: false,
+                    fields: [(
+                        "attachment".to_owned(),
+                        json!({ "file_id": id, "description": words }),
+                    )]
+                    .into_iter()
+                    .collect(),
+                },
+            )
+            .await
+            .expect("created");
+    }
+    let person = session(ctx, &root).await;
+    site.script(&[("content_list", json!({ "type": "card" }))], "Two.");
+    site.ask(&person, "Which cards?").await.expect("answered");
+    let answer = answered(site.model.requests().last().expect("a request"));
+    assert!(answer.contains("our logo"), "{answer}");
+    assert!(answer.contains(&private.to_string()), "{answer}");
+    assert!(!answer.contains("Jane Doe"), "{answer}");
+    assert!(!site.personal().await);
+    site_assistant::clear(ctx, &person).await.expect("cleared");
+    drop(site);
+
+    let site = Site::again(db, &DataClass::ALL).await;
+    let person = session(site.ctx(), &root).await;
+    site.script(&[("content_list", json!({ "type": "card" }))], "Two.");
+    site.ask(&person, "And now?").await.expect("answered");
+    let answer = answered(site.model.requests().last().expect("a request"));
+    assert!(answer.contains("Jane Doe"), "{answer}");
+    assert!(site.personal().await);
+}

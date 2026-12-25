@@ -15,8 +15,10 @@ use corlith_ai::site_assistant::{Answer, SiteAssistant, Workbench};
 use corlith_auth::Principal;
 use corlith_core::settings::DataClass;
 use corlith_core::{Error, msg};
+use corlith_media::Visibility;
 use corlith_tools::Flags;
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::offer::{Holds, Offer, classes, offer};
 use super::plan::{self, Check, MAX_INPUT_BYTES, MAX_STEPS, Progress, Step};
@@ -64,7 +66,71 @@ fn withheld(output: &mut Value, unpublished: bool) {
     }
 }
 
+/// The words a person writes about a file, where an item holds one.
+const ABOUT_A_FILE: [&str; 3] = ["alt", "title", "description"];
+
+/// Every object of `value` that names a file (`{"file_id": …}`), however deep, with its id.
+fn files_named(
+    value: &mut Value,
+    take: &mut impl FnMut(Uuid, &mut serde_json::Map<String, Value>),
+) {
+    match value {
+        Value::Object(map) => {
+            if let Some(id) = map.get("file_id").and_then(Value::as_str)
+                && let Ok(id) = Uuid::try_parse(id)
+            {
+                take(id, map);
+            }
+            map.values_mut().for_each(|value| files_named(value, take));
+        }
+        Value::Array(values) => values.iter_mut().for_each(|value| files_named(value, take)),
+        _ => {}
+    }
+}
+
 impl Bench<'_> {
+    /// What items say of their private files may name people, as the names in the library do
+    /// (eightieth review BU8): a model that may have personal data is told it, and the answer is
+    /// said to hold that; any other is told which file it is and nothing about it. A file that
+    /// is not there counts as private.
+    async fn private_files(
+        &self,
+        output: &mut Value,
+        classes: &mut BTreeSet<DataClass>,
+    ) -> corlith_core::Result<()> {
+        let mut named = Vec::new();
+        files_named(output, &mut |id, map| {
+            if ABOUT_A_FILE.iter().any(|key| map.contains_key(*key)) {
+                named.push(id);
+            }
+        });
+        if named.is_empty() {
+            return Ok(());
+        }
+        let public: BTreeSet<Uuid> = self
+            .ctx
+            .media
+            .files()
+            .find(&named)
+            .await?
+            .into_iter()
+            .filter(|file| file.visibility == Visibility::Public)
+            .map(|file| file.id)
+            .collect();
+        let personal = self.model.may_receive(DataClass::PersonalData);
+        files_named(output, &mut |id, map| {
+            if public.contains(&id) || !ABOUT_A_FILE.iter().any(|key| map.contains_key(*key)) {
+                return;
+            }
+            if personal {
+                classes.insert(DataClass::PersonalData);
+            } else {
+                map.retain(|key, _| !ABOUT_A_FILE.contains(&key.as_str()));
+            }
+        });
+        Ok(())
+    }
+
     fn may_have(&self, classes: &BTreeSet<DataClass>) -> bool {
         classes.iter().all(|class| self.model.may_receive(*class))
     }
@@ -127,7 +193,7 @@ impl Workbench for Bench<'_> {
         let Some(Offer::Read(holds)) = offer(tool) else {
             return refused("There is no such tool.");
         };
-        let Some(classes) = classes(self.model, holds) else {
+        let Some(mut classes) = classes(self.model, holds) else {
             return refused("The site's settings keep this from you.");
         };
         let unpublished = classes.contains(&DataClass::UnpublishedContent);
@@ -153,6 +219,12 @@ impl Workbench for Bench<'_> {
                 }
                 if ran.output.is_null() {
                     return refused(NO_SUCH_ITEM);
+                }
+                if holds == Holds::Content
+                    && let Err(error) = self.private_files(&mut ran.output, &mut classes).await
+                {
+                    tracing::warn!(%error, tool, "the site assistant could not read");
+                    return refused("Refused: the site could not read it now.");
                 }
                 Answer {
                     text: ran.output.to_string(),

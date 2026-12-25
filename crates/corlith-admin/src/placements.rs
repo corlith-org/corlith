@@ -103,11 +103,8 @@ pub async fn index(
         .map(|language| json!({ "name": language.code, "label": language.name }))
         .collect();
     let plugin_pieces = corlith_kernel::plugin_public::pieces::choices(&ctx).await?;
-    let listings: Vec<Value> = corlith_kernel::listings::stored(&ctx)
-        .await?
-        .into_iter()
-        .map(|listing| json!({ "name": listing.name, "label": listing.label }))
-        .collect();
+    let listings = corlith_kernel::listings::stored(&ctx).await?;
+    let listings = corlith_kernel::listings::offered(&ctx, listings).await;
     inertia
         .render(
             "Admin/Placements/Index",

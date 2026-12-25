@@ -158,6 +158,79 @@ describe("Admin/Dashboard", () => {
     expect(screen.getByText("Of those kept, not encrypted: 2")).toBeInTheDocument();
   });
 
+  it("lists what became of each backup run", () => {
+    const run = {
+      state: "kept" as const,
+      started_at: "2026-12-24T03:00:00Z",
+      ended_at: "2026-12-24T03:01:00Z",
+      bytes: 2048,
+      encrypted: true,
+      asked: false,
+      place: "dir:/srv/backups",
+      error: null,
+    };
+    const failed = {
+      ...run,
+      state: "failed" as const,
+      started_at: "2026-12-23T03:00:00Z",
+      bytes: null,
+      encrypted: false,
+      asked: true,
+      place: "s3:bucket/site",
+      error: "the disk is full",
+    };
+    const props = { stats: { content: 0, users: 1, plugins: 0 }, recent: [], warnings: [] };
+    renderPage(Dashboard, { ...props, backup_records: [run, failed] });
+    const table = screen.getByRole("table", { name: "The newest runs, the newest first" });
+    const [header, kept, broken] = within(table).getAllByRole("row");
+    expect(within(header as HTMLElement).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Started",
+      "What became of it",
+      "Size",
+      "Encryption",
+      "Made",
+      "Where",
+      "Why, or what went wrong",
+    ]);
+    const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((cell) => cell.textContent);
+    expect((kept as HTMLElement).querySelector("time")).toHaveAttribute("datetime", run.started_at);
+    expect(cells(kept as HTMLElement)).toEqual(["Kept", expect.stringMatching(/^2(\.0)?\s?(KiB|kB|KB)$/), "Encrypted", "By the schedule", "dir:/srv/backups", ""]);
+    expect(cells(broken as HTMLElement)).toEqual(["Failed", "", "Not encrypted", "Asked for", "s3:bucket/site", "the disk is full"]);
+  });
+
+  it("shows no table of backup runs and no mail checkbox without them", () => {
+    const props = { stats: { content: 0, users: 1, plugins: 0 }, recent: [], warnings: [] };
+    const without = renderPage(Dashboard, props);
+    expect(screen.queryByRole("heading", { name: "Recent backups" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Mail me when a backup fails" })).not.toBeInTheDocument();
+    without.unmount();
+    // As the server sends them to whoever gets neither.
+    renderPage(Dashboard, { ...props, backup_records: [], backup_mail: null });
+    expect(screen.queryByRole("heading", { name: "Recent backups" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Mail me when a backup fails" })).not.toBeInTheDocument();
+  });
+
+  it("lets an administrator choose whether to be mailed about a failed backup", async () => {
+    const visits = spyVisits();
+    const props = { stats: { content: 0, users: 1, plugins: 0 }, recent: [], warnings: [] };
+    const toAll = /^Every administrator turned this mail off/;
+    const on = renderPage(Dashboard, { ...props, backup_mail: { wanted: true, to_all: false } });
+    const box = screen.getByRole("checkbox", { name: "Mail me when a backup fails" });
+    expect(box).toBeChecked();
+    expect(box).toHaveAccessibleDescription(/^For you alone\./);
+    expect(screen.queryByText(toAll)).not.toBeInTheDocument();
+    await userEvent.click(box);
+    expect(visit(visits)).toMatchObject({ url: "/admin/backups/notices", method: "put", data: { wanted: false } });
+    on.unmount();
+    visits.mockClear();
+    renderPage(Dashboard, { ...props, backup_mail: { wanted: false, to_all: true } });
+    expect(screen.getByText(toAll)).toBeInTheDocument();
+    const off = screen.getByRole("checkbox", { name: "Mail me when a backup fails" });
+    expect(off).not.toBeChecked();
+    await userEvent.click(off);
+    expect(visit(visits)).toMatchObject({ url: "/admin/backups/notices", method: "put", data: { wanted: true } });
+  });
+
   it("lists configuration warnings", () => {
     renderPage(Dashboard, {
       stats: { content: 0, users: 1, plugins: 0 },

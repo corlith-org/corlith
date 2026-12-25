@@ -27,7 +27,7 @@ use fluent_syntax::ast;
 
 pub use bundle::Messages;
 pub use catalogue::{Checked, Ids, Limits, Problems, Scope, package_prefix};
-pub use compile::ClientCatalogue;
+pub use compile::{ClientCatalogue, DESIGNER_PREFIX};
 /// The parsed form of a catalogue ([`Checked::resource`]).
 pub use fluent_bundle::FluentResource;
 pub use message::{Arg, MAX_ARG_BYTES, MAX_ARGS, Message, Text, stored};

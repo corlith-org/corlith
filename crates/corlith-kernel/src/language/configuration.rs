@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::context::AppContext;
+use crate::governance::actions::{CONFIG_TRANSLATION_UNCLASSIFIED, translation_update};
 use crate::governance::{Actor, Authority, Target as AuditTarget};
 
 /// The last segment of the per-language permission (`language.<key>.translate_configuration`).
@@ -302,7 +303,7 @@ pub async fn save(
     drop(config);
     lock.record(
         actor,
-        crate::governance::actions::translation_update(original),
+        translation_update(original),
         AuditTarget::config(&document),
         json!({ "before": before, "after": after }),
     )
@@ -408,6 +409,132 @@ pub(crate) fn check_import(
             problems.join("; "),
         ))
     }
+}
+
+/// Under which name the record of a deletion holds the translations that went with the document.
+const RECORDED: &str = "translations";
+/// Under which name it says for which languages (keys) one went that it does not hold.
+const UNRECORDED: &str = "translations_unrecorded";
+
+/// The overlays among `documents` that translate `original`.
+pub(crate) fn of_document(
+    documents: &BTreeMap<String, Value>,
+    original: &str,
+) -> BTreeMap<String, Value> {
+    documents
+        .iter()
+        .filter(|(name, _)| overlay_target(name).is_some_and(|(_, of)| of == original))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// `summary` (of a record of document `original`) with its `translations`, when there are any.
+///
+/// The record is read by the readers of `original`'s records, and holds a translation only where
+/// the translation's own records have the same readers. Where no action has them
+/// ([`CONFIG_TRANSLATION_UNCLASSIFIED`]: the documents of addresses, one no table classifies), it
+/// names the languages and nothing more (eighty-first review BV1).
+pub(crate) fn with(
+    mut summary: Value,
+    original: &str,
+    translations: &BTreeMap<String, Value>,
+) -> Value {
+    if translations.is_empty() {
+        return summary;
+    }
+    if translation_update(original) == CONFIG_TRANSLATION_UNCLASSIFIED {
+        let languages: Vec<&str> = translations
+            .keys()
+            .filter_map(|name| overlay_target(name))
+            .map(|(key, _)| key)
+            .collect();
+        summary[UNRECORDED] = json!(languages);
+    } else {
+        let mut held = recorded(&summary);
+        held.extend(translations.clone());
+        summary[RECORDED] = json!(held);
+    }
+    summary
+}
+
+/// What the record of the deletion of document `original` says: `summary`, with the translations
+/// that go with it as they are stored now, as far as [`with`] lets the record hold them.
+pub(crate) async fn recorded_with(
+    config: &ConfigStore,
+    original: &str,
+    summary: Value,
+) -> Result<Value> {
+    let stored = config.list(OVERLAY_PREFIX).await?;
+    Ok(with(summary, original, &of_document(&stored, original)))
+}
+
+/// The translations a record made by [`recorded_with`] holds.
+pub(crate) fn recorded(summary: &Value) -> BTreeMap<String, Value> {
+    summary
+        .get(RECORDED)
+        .and_then(|held| serde_json::from_value(held.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Why the translations a record made by [`recorded_with`] only names do not come back.
+pub(crate) fn unrecorded(summary: &Value) -> Vec<String> {
+    let languages = summary.get(UNRECORDED).and_then(Value::as_array);
+    languages
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|key| {
+            let why = corlith_core::Text::from(msg!("kernel-undo-translation-unrecorded"));
+            stays_out(key, &why.current())
+        })
+        .collect()
+}
+
+/// That the translation into the language of key `key` does not come back, and `why`.
+fn stays_out(key: &str, why: &str) -> String {
+    corlith_core::Text::from(msg!(
+        "kernel-undo-translation-left",
+        language = key.replace('_', "-"),
+        why = why
+    ))
+    .current()
+}
+
+/// Of `translations` that went with a document, those `authority` may put back over `after` (what
+/// the store will hold, the document with it), and why each other one stays out: each is held on
+/// its own to every rule of an import of it — its language's permission first, a language the
+/// site still has, the formats it uses.
+pub(crate) fn restorable(
+    ctx: &AppContext,
+    authority: &Authority,
+    translations: &BTreeMap<String, Value>,
+    after: &BTreeMap<String, Value>,
+) -> Result<(BTreeMap<String, Value>, BTreeMap<String, String>)> {
+    let (mut kept, mut left) = (BTreeMap::new(), BTreeMap::new());
+    for (name, value) in translations {
+        let mut one = BTreeMap::from([(name.clone(), value.clone())]);
+        let checked = if after.contains_key(name) {
+            Err(crate::governance::undo::changed_since())
+        } else {
+            let documents = crate::config_transfer::Documents(one.clone());
+            crate::config_transfer::check_namespaces(authority, &documents)
+                .and_then(|()| check_import(ctx, authority, &mut one, after))
+        };
+        match checked {
+            Ok(()) => kept.extend(one),
+            Err(error) if error.is_public() => {
+                let why = match &error {
+                    Error::Validation(errors) => errors.to_string(),
+                    Error::AccessDenied(why) | Error::Conflict(why) => why.clone(),
+                    other => other.public_message(),
+                };
+                let language = overlay_target(name).map_or(name.as_str(), |(key, _)| key);
+                left.insert(name.clone(), stays_out(language, &why));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((kept, left))
 }
 
 /// `documents` (an export) with every overlay held to its original as exported: keys the

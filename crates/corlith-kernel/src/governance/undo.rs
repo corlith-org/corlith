@@ -9,10 +9,12 @@
 //! change itself, in the same transaction, [`actions::AUDIT_UNDO`] names the record undone
 //! ([`undone`]).
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use corlith_auth::UserStatus;
 use corlith_core::{Error, Message, Result, Text, msg};
+use corlith_entity::config_translation::overlay_target;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -24,6 +26,7 @@ use super::{
 use crate::config_transfer::{Documents, Edit, EditChange};
 use crate::context::AppContext;
 use crate::items;
+use crate::language::configuration;
 use crate::tools::Invoker;
 
 /// Who reads the audit log (declared by the administration module).
@@ -302,6 +305,8 @@ pub(crate) enum How {
         name: String,
         expected: Option<Value>,
         value: Option<Value>,
+        /// The translations that went with the document, to put back with it.
+        translations: BTreeMap<String, Value>,
         /// The action and the summary of the change by hand.
         record: (AuditAction, Value),
     },
@@ -333,12 +338,14 @@ impl How {
                 name,
                 expected,
                 value,
+                translations,
                 record,
             } => Some(ImportScope::Edit(Edit {
                 name: name.clone(),
                 change: EditChange::Restore {
                     expected: expected.clone(),
                     value: value.clone(),
+                    translations: translations.clone(),
                     record: record.clone(),
                 },
             })),
@@ -423,6 +430,11 @@ fn how(entry: &AuditEntry) -> std::result::Result<How, Message> {
         }
         Ok(How::Document {
             name: entry.target.clone(),
+            translations: if after.is_none() {
+                configuration::recorded(summary)
+            } else {
+                BTreeMap::new()
+            },
             expected: after,
             value: before,
             record,
@@ -495,6 +507,10 @@ pub struct Undo {
     /// What is there now, and what would be after it (null: nothing).
     pub now: Value,
     pub then: Value,
+    /// The languages whose translations come back with a deleted document, by code.
+    pub translations: Vec<String>,
+    /// What does not come back with it, and why.
+    pub left: Vec<String>,
     pub(crate) how: Option<How>,
 }
 
@@ -597,6 +613,8 @@ pub async fn look(ctx: &AppContext, reader: &Invoker, id: Uuid) -> Result<Undo> 
         problem: None,
         now: Value::Null,
         then: Value::Null,
+        translations: Vec::new(),
+        left: Vec::new(),
         how: None,
         record,
     };
@@ -611,13 +629,52 @@ pub async fn look(ctx: &AppContext, reader: &Invoker, id: Uuid) -> Result<Undo> 
             found.possible = true;
             found.now = now;
             found.then = then;
-            if !same {
+            if same {
+                (found.translations, found.left) = translations(ctx, reader, &how).await?;
+                found
+                    .left
+                    .extend(configuration::unrecorded(&found.record.summary));
+            } else {
                 found.problem = Some(msg!("kernel-undo-changed-since").into());
             }
             found.how = Some(how);
         }
     }
     Ok(found)
+}
+
+/// The languages of the overlays `names`, by code.
+fn languages<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    names
+        .filter_map(|name| overlay_target(name))
+        .map(|(key, _)| key.replace('_', "-"))
+        .collect()
+}
+
+/// Of the translations undoing `how` puts back, the languages of those `reader` may, and why each
+/// other one stays out.
+async fn translations(
+    ctx: &AppContext,
+    reader: &Invoker,
+    how: &How,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let How::Document {
+        name,
+        value: Some(value),
+        translations,
+        ..
+    } = how
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    if translations.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let authority = super::authority_now(ctx, reader.actor()).await?;
+    let mut after = ctx.config.list("").await?;
+    after.insert(name.clone(), value.clone());
+    let (kept, left) = configuration::restorable(ctx, &authority, translations, &after)?;
+    Ok((languages(kept.keys()), left.into_values().collect()))
 }
 
 /// Item `id` as `invoker` would publish or unpublish it, at revision `revision`.
@@ -700,11 +757,12 @@ pub async fn undo(ctx: &AppContext, invoker: &Invoker, id: Uuid) -> Result<Undo>
     let mut found = look(ctx, invoker, id).await?;
     let how = found.change()?.clone();
     let undoing = Mutex::new(Some((id, found.record.action.clone())));
-    let made: crate::boxed::Boxed<'_, Result<()>> = Box::pin(async {
+    let made: crate::boxed::Boxed<'_, Result<Option<BTreeMap<String, String>>>> = Box::pin(async {
         if let Some(scope) = how.scope() {
+            // What stays out is decided again under the lock, and told as it was decided there.
             return super::import_config_in(ctx, actor, Documents::default(), false, &scope)
                 .await
-                .map(drop);
+                .map(|summary| Some(summary.left));
         }
         match &how {
             How::Publication {
@@ -743,12 +801,22 @@ pub async fn undo(ctx: &AppContext, invoker: &Invoker, id: Uuid) -> Result<Undo>
                         return Err(lock.abandon(error).await);
                     }
                 }
-                lock.release().await
+                lock.release().await?;
             }
-            _ => carry_out(ctx, actor, &how).await,
+            _ => carry_out(ctx, actor, &how).await?,
         }
+        Ok(None)
     });
-    UNDOING.scope(undoing, made).await?;
+    if let Some(left) = UNDOING.scope(undoing, made).await? {
+        if let How::Document { translations, .. } = &how {
+            found.translations =
+                languages(translations.keys().filter(|name| !left.contains_key(*name)));
+        }
+        found.left = left.into_values().collect();
+        found
+            .left
+            .extend(configuration::unrecorded(&found.record.summary));
+    }
     found.now = found.then.clone();
     Ok(found)
 }
@@ -806,6 +874,7 @@ mod tests {
             name: "menu.main".to_owned(),
             expected: Some(json!({ "somebody": "else's" })),
             value: None,
+            translations: BTreeMap::new(),
             record: (actions::MENU_DELETE, json!({})),
         };
         let scope = stale.scope().expect("a document");

@@ -187,13 +187,21 @@ async fn menus(ctx: &AppContext, ids: &[Uuid]) -> Result<Option<Fact>> {
     }))
 }
 
-/// Taking `stored` down: the item, and what goes out of sight with it.
+/// Taking `stored` down (`by` a stage move: its name and its note): the item, and what goes out of
+/// sight with it.
 pub(crate) async fn unpublished(
     ctx: &AppContext,
     principal: &Principal,
     stored: &Entity,
+    by: Option<(&str, &str)>,
 ) -> Result<Description> {
     let mut facts = item(ctx, principal, stored).await?;
+    if let Some((name, note)) = by {
+        facts.push(fact(msg!("kernel-told-move"), quoted(name)));
+        if !note.trim().is_empty() {
+            facts.push(fact(msg!("kernel-told-note"), quoted(note)));
+        }
+    }
     let mut ids = vec![stored.id];
     let mut hidden = 0_usize;
     for translation in crate::language::translation::translations_of(ctx, stored).await? {

@@ -326,7 +326,7 @@ const MENU_ADD_TOOL: Definition = Definition {
 
 const MENU_UPDATE_TOOL: Definition = Definition {
     name: "menu.update",
-    summary: "Change one link of a menu: its title, where it points, its position, whether it is shown.",
+    summary: "Change one link of a menu: its title, where it points, its position, whether it is shown, and the link it is below (`parent`, or `top` for none; the links below it move with it).",
     idempotent: true,
     cli: CliShape {
         positional: &["menu", "id"],
@@ -371,9 +371,12 @@ pub(super) struct LinkInput {
     /// Point at this URL of another site (`https:`, `mailto:`, `tel:`).
     #[serde(default)]
     url: Option<String>,
-    /// Put it below the link with this key (`menu.add` only; none: the top level).
+    /// Put it below the link with this key (`menu.add`, `menu.update`).
     #[serde(default)]
     parent: Option<String>,
+    /// Move it to the top level (`menu.update`).
+    #[serde(default)]
+    top: bool,
     /// Its position among its siblings (lower first).
     #[serde(default)]
     position: Option<i64>,
@@ -427,6 +430,8 @@ pub(super) enum LinkChange {
         target: Option<LinkTarget>,
         position: Option<i32>,
         enabled: Option<bool>,
+        /// The link to be below, or none for the top level (`None`: where it is).
+        parent: Option<Option<String>>,
     },
     Remove {
         id: String,
@@ -506,6 +511,39 @@ fn removed(links: &mut Vec<MenuLink>, id: &str) -> Result<bool> {
     Ok(false)
 }
 
+/// The link with key `id` taken out of `links`, with the links below it, and the key of the link it
+/// was below.
+fn taken(links: &mut Vec<MenuLink>, id: &str) -> Option<(Option<String>, MenuLink)> {
+    if let Some(at) = links.iter().position(|link| link.id == id) {
+        return Some((None, links.remove(at)));
+    }
+    links.iter_mut().find_map(|link| {
+        let (at, found) = taken(&mut link.children, id)?;
+        Some((at.or_else(|| Some(link.id.clone())), found))
+    })
+}
+
+/// The link with key `id`, and the links below it, moved below `parent` (none: to the top level);
+/// one that is there already keeps its place. Never below itself: taken out with everything below
+/// it, it leaves no such parent.
+fn moved(links: &mut Vec<MenuLink>, id: &str, parent: Option<&str>) -> Result<()> {
+    let mut left = links.clone();
+    let (at, link) = taken(&mut left, id).ok_or_else(|| unknown_link(id))?;
+    if at.as_deref() == parent {
+        return Ok(());
+    }
+    match parent {
+        None => left.push(link),
+        Some(parent) if find_mut(links, parent).is_none() => return Err(unknown_link(parent)),
+        Some(parent) => find_mut(&mut left, parent)
+            .ok_or_else(|| Error::invalid("parent", "a link cannot be below itself"))?
+            .children
+            .push(link),
+    }
+    *links = left;
+    Ok(())
+}
+
 fn unknown_link(id: &str) -> Error {
     Error::not_found(format!("link `{id}`"))
 }
@@ -537,7 +575,11 @@ pub(super) fn apply(menu: &Menu, change: &LinkChange) -> Result<Vec<MenuLink>> {
             target,
             position,
             enabled,
+            parent,
         } => {
+            if let Some(parent) = parent {
+                moved(&mut links, id, parent.as_deref())?;
+            }
             let link = find_mut(&mut links, id).ok_or_else(|| unknown_link(id))?;
             if let Some(title) = title {
                 link.title.clone_from(title);
@@ -621,6 +663,12 @@ impl MenuChange {
                         "a new link is shown unless `disable`",
                     ));
                 }
+                if input.top {
+                    return Err(Error::invalid(
+                        "top",
+                        "a new link is at the top level unless `parent`",
+                    ));
+                }
                 Ok(LinkChange::Add {
                     parent: input.parent.clone(),
                     link: MenuLink {
@@ -634,11 +682,8 @@ impl MenuChange {
                 })
             }
             "updated" => {
-                if input.parent.is_some() {
-                    return Err(Error::invalid(
-                        "parent",
-                        "a link is moved by removing it and adding it again",
-                    ));
+                if input.parent.is_some() && input.top {
+                    return Err(Error::invalid("parent", "not both `parent` and `top`"));
                 }
                 Ok(LinkChange::Update {
                     id: input.id.clone(),
@@ -652,12 +697,17 @@ impl MenuChange {
                     } else {
                         None
                     },
+                    parent: match &input.parent {
+                        Some(parent) => Some(Some(parent.trim().to_owned())),
+                        None => input.top.then_some(None),
+                    },
                 })
             }
             _ => {
                 let given = input.title.is_some()
                     || target.is_some()
                     || input.parent.is_some()
+                    || input.top
                     || position.is_some()
                     || input.enable
                     || input.disable;

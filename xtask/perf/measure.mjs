@@ -259,7 +259,10 @@ async function main() {
   const theme = { raw: css.raw + tokens.raw, gzip: css.gzip + tokens.gzip };
   CATALOGUE = JSON.parse(readFileSync(CATALOGUE_FILE, "utf8"));
   const catalogue = sizes(Buffer.from(JSON.stringify(CATALOGUE)));
-  const adminCatalogue = sizes(Buffer.from(JSON.stringify(JSON.parse(readFileSync(ADMIN_CATALOGUE_FILE, "utf8")))));
+  // Without the wording only the Page Designer's pages are sent (`DESIGNER_PREFIX` in corlith-i18n).
+  const wording = JSON.parse(readFileSync(ADMIN_CATALOGUE_FILE, "utf8"));
+  wording.m = Object.fromEntries(Object.entries(wording.m).filter(([id]) => !id.startsWith("admin-design-")));
+  const adminCatalogue = sizes(Buffer.from(JSON.stringify(wording)));
   const service = spawn(process.execPath, [SSR], {
     env: { ...process.env, SSR_PORT: String(PORT), SSR_HOST: "127.0.0.1", NODE_ENV: "production" },
     stdio: "ignore",

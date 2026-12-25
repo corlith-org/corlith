@@ -395,22 +395,6 @@ impl Jobs {
         }
     }
 
-    /// Whether a job of `producer` and type `J` holds the unique key `key`: it waits or runs.
-    pub async fn holds_key<J: Job>(&self, producer: &Producer, key: &str) -> Result<bool> {
-        let stored = UniqueKey::Producer(key.to_owned()).stored(producer, J::TYPE);
-        let found: Option<(Uuid,)> = self
-            .db()
-            .fetch_optional(
-                &Query::select()
-                    .column("id")
-                    .from(TABLE)
-                    .and_where(Expr::col("unique_key").eq(stored))
-                    .to_owned(),
-            )
-            .await?;
-        Ok(found.is_some())
-    }
-
     /// Cancel the pending job of `producer` and type `J` that holds the unique key `key`, if
     /// there is one; whether there was. One that runs already is left alone.
     pub async fn cancel_keyed<J: Job>(&self, producer: &Producer, key: &str) -> Result<bool> {

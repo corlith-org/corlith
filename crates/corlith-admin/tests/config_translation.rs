@@ -209,3 +209,126 @@ async fn a_document_is_translated_side_by_side_and_shown_in_its_language(db: Db)
     let menu = page(&mut editor, "/admin", "Admin/Dashboard").await.props["menu"].to_string();
     assert!(!menu.contains(TRANSLATE), "{menu}");
 }
+
+/// What the administration shows of listings and stages beside their own pages: the choice of a
+/// listing, the filter by stage, and the refusal of a move. The pages that change or delete
+/// them keep the original, whatever a translator writes.
+#[corlith_db::test]
+async fn labels_of_listings_and_stages_are_shown_in_the_readers_language(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let operator = Actor::testing_operator();
+    let report = corlith_entity::Subtype::new(name("content"), name("report"), "Report");
+    ctx.entity_access
+        .create_subtype(&operator, report)
+        .await
+        .expect("subtype");
+    let listing = json!({
+        "name": "news", "label": "News", "entity_type": "content", "subtypes": ["report"],
+        "page": { "path": "/news", "title": "News" },
+    });
+    let listing = serde_json::from_value(listing).expect("a listing");
+    corlith_kernel::listings::save(ctx, &operator, listing, true)
+        .await
+        .expect("saved");
+    let set = json!({
+        "name": "review", "label": "Review", "subtypes": ["report"], "start": "draft",
+        "stages": [
+            { "name": "draft", "label": "Draft", "live": false },
+            { "name": "published", "label": "Published", "live": true },
+        ],
+        "moves": [
+            { "name": "publish", "label": "Publish", "from": ["draft"], "to": "published" },
+        ],
+    });
+    let set = serde_json::from_value(set).expect("a stage set");
+    corlith_kernel::stages::config::save(ctx, &operator, set, true)
+        .await
+        .expect("saved");
+    for (document, texts) in [
+        ("listing.news", json!({ "label": "Nouvelles" })),
+        (
+            "stage_set.review",
+            json!({ "stages.draft.label": "Brouillon", "moves.publish.label": "Publier" }),
+        ),
+    ] {
+        let texts = serde_json::from_value(texts).expect("texts");
+        language::configuration::save(ctx, &operator, "fr", document, texts)
+            .await
+            .expect("translated");
+    }
+    admin(ctx).await;
+    let mut root = login(&app, "root").await;
+    let list = "/admin/content/content?subtype=report";
+    let mut seen = Vec::new();
+    // French first: what is cached of one language is not shown in another.
+    for language in ["fr", "ar", "en"] {
+        send(
+            &mut root,
+            Method::PUT,
+            "/admin/account/language",
+            json!({ "language": language }),
+            "/admin",
+        )
+        .await;
+        let shown = |page: &corlith_http::inertia::Page, at: &str| {
+            page.props[at][0]["label"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| panic!("{at}: {}", page.props[at]))
+        };
+        let content = page(&mut root, list, "Admin/Content/Index").await;
+        let config = page(&mut root, "/admin/config", "Admin/Config/Index").await;
+        let pieces = page(&mut root, "/admin/placements", "Admin/Placements/Index").await;
+        let listings = page(&mut root, "/admin/listings", "Admin/Listings/Index").await;
+        let stages = page(&mut root, "/admin/stages", "Admin/Stages/Index").await;
+        seen.push([
+            shown(&content, "stages"),
+            shown(&config, "home_listings"),
+            shown(&pieces, "listings"),
+            shown(&listings, "listings"),
+            shown(&stages, "sets"),
+        ]);
+    }
+    let original = ["Draft", "News", "News", "News", "Review"];
+    assert_eq!(
+        seen[0],
+        [
+            "Brouillon",
+            "Nouvelles (news)",
+            "Nouvelles (news)",
+            "News",
+            "Review"
+        ]
+    );
+    assert_eq!(seen[1], original, "no translation: the original");
+    assert_eq!(seen[2], original);
+
+    // A move somebody may not make is refused in their words.
+    let granted = [
+        "admin.access",
+        "languages.choose",
+        "content.view_unpublished",
+        "content.report.create",
+        "content.report.edit_any",
+    ];
+    role(ctx, "writer", &granted).await;
+    user(ctx, "wanda", &["writer"]).await;
+    let mut wanda = login(&app, "wanda").await;
+    for (language, step) in [("fr", "Publier"), ("en", "Publish")] {
+        send(
+            &mut wanda,
+            Method::PUT,
+            "/admin/account/language",
+            json!({ "language": language }),
+            "/admin",
+        )
+        .await;
+        let new = "/admin/content/content/new/report";
+        let asked = json!({ "title": "x", "published": false, "fields": {}, "move": "publish" });
+        let refused = send(&mut wanda, Method::POST, new, asked, new).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text());
+        let said = refused.page().props["message"].to_string();
+        assert!(said.contains(step), "{language}: {said}");
+    }
+}

@@ -71,6 +71,9 @@ pub struct Destination {
     pub setting: String,
     /// The classes it may receive.
     pub allowed: Vec<DataClass>,
+    /// Where requests go, whole: its name, its interface and its address. Two destinations that
+    /// differ in any of these differ here.
+    pub address: String,
 }
 
 impl Destination {
@@ -85,6 +88,11 @@ impl Destination {
             None => api.to_owned(),
         };
         Self {
+            address: format!(
+                "{}\n{api}\n{}",
+                source.name().unwrap_or_default(),
+                connection.base_url().unwrap_or_default()
+            ),
             name: match source.name() {
                 Some(name) => format!("{name} ({reached})"),
                 None => reached,
@@ -232,6 +240,11 @@ impl ModelGateway {
             ..self.clone()
         };
         (wrapped, provider)
+    }
+
+    /// Where requests go ([`Destination::address`]).
+    pub fn address(&self) -> &str {
+        &self.destination.address
     }
 
     /// Whether the policy lets this provider receive `class` (for offering only what can be

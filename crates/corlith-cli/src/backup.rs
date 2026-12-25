@@ -7,7 +7,7 @@ use corlith_backup::{Archive, Created, Key, Ledger, Manifest, Options, Site};
 use corlith_core::{Error, Result};
 use corlith_db::Db;
 use corlith_db::schema::Migration;
-use corlith_kernel::backup::{self as kernel, Act};
+use corlith_kernel::backup::{self as kernel, Act, schedule};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::plugins::{LEDGER_KEY_FILE, kept_ledger_key};
 use corlith_kernel::search;
@@ -209,6 +209,45 @@ async fn run_command(
                 "A backup was asked for. A worker makes it (`corlith serve`, or `corlith jobs \
                  work`); `corlith status` says how it went.",
             )
+        }
+        BackupCommand::List { json } => {
+            let setup = env.setup().await?;
+            let records = schedule::records(setup.context()).await?;
+            if json {
+                let text = serde_json::to_string_pretty(&records).map_err(Error::internal)?;
+                return io.line(render::printable_json(&text));
+            }
+            if records.is_empty() {
+                return say(io, "No scheduled backup is on record.");
+            }
+            for record in records {
+                let size = record
+                    .bytes
+                    .map_or_else(String::new, |bytes| format!("  {bytes} bytes"));
+                say(
+                    io,
+                    format!(
+                        "{}  {}{size}  {}  {}  {}",
+                        record.started_at,
+                        record.state,
+                        if record.encrypted {
+                            "encrypted"
+                        } else {
+                            "not encrypted"
+                        },
+                        if record.asked {
+                            "asked for"
+                        } else {
+                            "scheduled"
+                        },
+                        record.place,
+                    ),
+                )?;
+                if let Some(error) = record.error {
+                    say(io, format!("    {error}"))?;
+                }
+            }
+            Ok(())
         }
         BackupCommand::Create { file, key_file } => {
             let key = key(env, key_file.as_deref())?;

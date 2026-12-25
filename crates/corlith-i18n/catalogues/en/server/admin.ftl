@@ -72,6 +72,13 @@ admin-cards-settings-saved = Saved the card settings.
 admin-menu-permissions = Permissions
 admin-menu-browse-plugins = Browse plugins
 admin-menu-plugins = Plugins
+admin-menu-group-content = Content
+admin-menu-group-structure = Structure
+admin-menu-group-appearance = Appearance
+admin-menu-group-people = People
+admin-menu-group-languages = Languages
+admin-menu-group-system = System
+admin-menu-group-own = Your account
 admin-menu-plugin-pages = From your plugins
 admin-menu-assistant = Assistant
 admin-menu-config = Configuration
@@ -268,6 +275,7 @@ admin-approvals-refused = Refused the request.
 admin-approvals-enabled = API tokens may now ask for approval.
 admin-approvals-disabled = API tokens may not ask any more, and every waiting request has ended.
 admin-audit-undone = The change is undone.
+admin-audit-undone-partly = The change is undone. { $left }
 
 ## Imports.
 admin-imports-rolling-back = The import is being rolled back.

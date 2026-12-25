@@ -1,5 +1,6 @@
 //! Fiftieth review, second part (`docs/security/reviews`): bodies of requests to packages' pages.
-//! Memory is the whole process's: run each test alone (`-- --exact <name> --ignored --nocapture`).
+//! Memory is the whole process's: a test that measures it, or time, runs while no other of this file does
+//! ([`TURN`]).
 
 mod common;
 #[path = "../../corlith-kernel/tests/common_clerk/mod.rs"]
@@ -20,12 +21,15 @@ use corlith_db::Db;
 use corlith_http::testing::{TestClient, request};
 use corlith_kernel::App;
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{RwLock, watch};
 
 const MIB: usize = 1024 * 1024;
 const APPLY: &str = "/plugins/fairs/apply";
 const MULTIPART: &str = "multipart/form-data; boundary=b";
 const JSON: &str = "application/json";
+
+/// Held alone by a test that measures memory or time, and by the others together.
+static TURN: RwLock<()> = RwLock::const_new(());
 
 async fn site(db: Db) -> App {
     let app = app_with(db, |builder| {
@@ -137,6 +141,7 @@ fn file(size: usize) -> Vec<u8> {
 /// each entry, so key times entries is what is written out.
 #[corlith_db::test]
 async fn a_long_key_with_a_long_list_costs_no_more_than_other_json(db: Db) {
+    let _alone = TURN.write().await;
     let app = site(db).await;
     let mut stranger = TestClient::new(app.router());
     stranger.get("/").await;
@@ -151,10 +156,25 @@ async fn a_long_key_with_a_long_list_costs_no_more_than_other_json(db: Db) {
     assert!(more < 64, "{more} MiB for {size} bytes");
 }
 
-/// BB2: a few strangers who send slowly keep the owner from nothing.
+/// BB2: a few strangers who send slowly keep the owner from nothing: while they hold and wait for
+/// all that strangers may have, the owner is answered as ever. They have to give it up, too, so
+/// that another visitor gets in within the time one is let wait.
 #[corlith_db::test]
 async fn slow_strangers_leave_room_for_the_owner(db: Db) {
+    let _with_others = TURN.read().await;
     let app = site(db).await;
+    let mut root = login(&app, "root").await;
+    let mut visitor = TestClient::new(app.router());
+    // The form as it was drawn for each, with a file of 3 MiB: what a package answers with 200.
+    let mut forms = Vec::new();
+    for (n, client) in [(9, &mut visitor), (10, &mut root)] {
+        let mut form = filled(client, n).await;
+        form.truncate(3 * MIB);
+        form.extend_from_slice(b"\r\n--b--\r\n");
+        forms.push(from(n, Method::POST, APPLY, MULTIPART, form.into()));
+    }
+    let (owners, visitors) = (forms.pop().expect("a form"), forms.pop().expect("a form"));
+
     let (go, wait) = watch::channel(false);
     let mut slow = Vec::new();
     // Twenty addresses, forty connections: each keeps nearly what one client may.
@@ -167,37 +187,33 @@ async fn slow_strangers_leave_room_for_the_owner(db: Db) {
             client.send_without_xsrf(sent).await.status
         }));
     }
-    let mut root = login(&app, "root").await;
-    let mut visitor = TestClient::new(app.router());
-    // The form as it was drawn for each, with a file of 3 MiB: what a package answers with 200.
-    let mut forms = Vec::new();
-    for (who, n, client) in [("a visitor", 9, &mut visitor), ("the owner", 10, &mut root)] {
-        let mut form = filled(client, n).await;
-        form.truncate(3 * MIB);
-        form.extend_from_slice(b"\r\n--b--\r\n");
-        forms.push((who, n, form));
-    }
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let mut said = Vec::new();
-    for ((who, n, form), client) in forms.into_iter().zip([&mut visitor, &mut root]) {
-        let began = std::time::Instant::now();
-        let sent = from(n, Method::POST, APPLY, MULTIPART, form.into());
-        let status = client.send(sent).await.status;
-        println!("{who}: {status} after {:?}", began.elapsed());
-        if status != StatusCode::OK {
-            said.push((who, status));
-        }
-    }
+    let began = std::time::Instant::now();
+    let status = root.send(owners).await.status;
+    let took = began.elapsed();
+    println!("the owner: {status} after {took:?}");
+    // Nobody had left yet: the owner did not get in on what a stranger gave up.
+    let left = slow.iter().filter(|one| one.is_finished()).count();
+    assert_eq!((status, left), (StatusCode::OK, 0));
+
+    // They wait for one another, and give up ten seconds after they began to, all at about the
+    // same time. A visitor waits ten seconds as well: one who comes now would be let in with a
+    // second to spare, and on a busy machine none. This one comes four seconds later.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let began = std::time::Instant::now();
+    let status = visitor.send(visitors).await.status;
+    println!("a visitor: {status} after {:?}", began.elapsed());
     go.send(true).expect("goes on");
     for one in slow {
         println!("a slow one: {}", one.await.expect("answered"));
     }
-    assert!(said.is_empty(), "kept out: {said:?}");
+    assert_eq!(status, StatusCode::OK, "a visitor is kept out");
 }
 
 /// BB3: calls of webhooks count like other bodies, and none may take for ever.
 #[corlith_db::test]
 async fn slow_calls_of_a_webhook_are_bounded_too(db: Db) {
+    let _alone = TURN.write().await;
     let app = site(db).await;
     let (go, wait) = watch::channel(false);
     let mut slow = Vec::new();
@@ -316,6 +332,7 @@ async fn four_at_once(db: Db, announced: bool) -> u64 {
 #[corlith_db::test]
 #[ignore = "a measurement; run it alone"]
 async fn four_files_at_once_take_what_was_calculated(db: Db) {
+    let _alone = TURN.write().await;
     let more = four_at_once(db, true).await;
     assert!(more < 128, "{more} MiB");
 }
@@ -324,6 +341,7 @@ async fn four_files_at_once_take_what_was_calculated(db: Db) {
 #[corlith_db::test]
 #[ignore = "a measurement; run it alone"]
 async fn four_files_without_a_length_take_little_more(db: Db) {
+    let _alone = TURN.write().await;
     let more = four_at_once(db, false).await;
     assert!(more < 160, "{more} MiB");
 }
@@ -352,6 +370,7 @@ async fn on_a_servers_stack(mut client: TestClient, asked: Request<Body>) -> Sta
 /// BB4: what an accepted file goes through fits, with room.
 #[corlith_db::test]
 async fn an_accepted_file_fits_the_stack_of_a_server(db: Db) {
+    let _with_others = TURN.read().await;
     let app = site(db).await;
     let mut client = TestClient::new(app.router());
     let mut form = filled(&mut client, 1).await;
@@ -364,6 +383,7 @@ async fn an_accepted_file_fits_the_stack_of_a_server(db: Db) {
 /// So does the page where people sign in, the first one an owner opens.
 #[corlith_db::test]
 async fn the_sign_in_page_fits_the_stack_of_a_server(db: Db) {
+    let _with_others = TURN.read().await;
     let app = site(db).await;
     let client = TestClient::new(app.router());
     let asked = from(1, Method::GET, "/login", "text/plain", Body::empty());
@@ -373,6 +393,7 @@ async fn the_sign_in_page_fits_the_stack_of_a_server(db: Db) {
 /// Holds: a page that is asked for, however it is asked, reads no body; nor does an unknown one.
 #[corlith_db::test]
 async fn no_other_method_reads_a_body(db: Db) {
+    let _with_others = TURN.read().await;
     let app = site(db).await;
     let mut stranger = visitor(&app).await;
     for method in ["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE", "PATCH"] {
@@ -398,6 +419,7 @@ async fn no_other_method_reads_a_body(db: Db) {
 /// BB6: looking for a ticket costs about the size of what arrived, however small the pieces.
 #[corlith_db::test]
 async fn a_body_in_small_pieces_costs_no_more_than_in_large_ones(db: Db) {
+    let _alone = TURN.write().await;
     let app = site(db).await;
     let mut took = Vec::new();
     for (n, piece) in [(1, 65_536), (2, 8)] {
@@ -420,6 +442,7 @@ async fn a_body_in_small_pieces_costs_no_more_than_in_large_ones(db: Db) {
 /// looked into, or it could not be refused for the ticket it lacks.
 #[corlith_db::test]
 async fn an_administration_route_is_reached_while_strangers_stall(db: Db) {
+    let _with_others = TURN.read().await;
     let app = site(db).await;
     let mut root = login(&app, "root").await;
     let (go, wait) = watch::channel(false);

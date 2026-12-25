@@ -7,7 +7,8 @@
 //! 1. the job type's own [`Job::redact_error`](crate::Job::redact_error);
 //! 2. removal of every string in the payload (of at least [`MIN_SECRET_CHARS`] characters)
 //!    that appears in the text, so a handler that formats a payload field into its error
-//!    does not leak it;
+//!    does not leak it; of a sensitive job also in other letter case, as a mail server may repeat
+//!    an address (of any other job that would blot out ordinary words);
 //! 3. control characters replaced by spaces and the text cut to [`MAX_ERROR_CHARS`].
 
 use serde_json::Value;
@@ -23,8 +24,9 @@ const MAX_SECRET_CHARS: usize = 2048;
 
 pub(crate) const REDACTED: &str = "[redacted]";
 
-/// Redact payload strings from `message`, strip control characters and bound its length.
-pub(crate) fn bound_error(message: &str, payload: Option<&Value>) -> String {
+/// Redact payload strings from `message` (of a `sensitive` job in whatever letter case), strip
+/// control characters and bound its length.
+pub(crate) fn bound_error(message: &str, payload: Option<&Value>, sensitive: bool) -> String {
     let mut text = message.to_owned();
     if let Some(payload) = payload {
         let mut secrets = Vec::new();
@@ -32,12 +34,30 @@ pub(crate) fn bound_error(message: &str, payload: Option<&Value>) -> String {
         // Longest first, so a secret that contains another is removed whole.
         secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         for secret in secrets {
-            if text.contains(secret.as_str()) {
-                text = text.replace(secret.as_str(), REDACTED);
-            }
+            text = if sensitive {
+                without(&text, &secret)
+            } else {
+                text.replace(secret.as_str(), REDACTED)
+            };
         }
     }
     clean(&text, MAX_ERROR_CHARS)
+}
+
+/// `text` with [`REDACTED`] for every `secret` in it, in whatever ASCII letter case it is written
+/// (eighty-first review BV6).
+fn without(text: &str, secret: &str) -> String {
+    // Changing the case of ASCII letters moves no byte: a place in one is the same in the other.
+    let (lower, secret) = (text.to_ascii_lowercase(), secret.to_ascii_lowercase());
+    let mut kept = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, found) in lower.match_indices(secret.as_str()) {
+        kept.push_str(&text[from..at]);
+        kept.push_str(REDACTED);
+        from = at + found.len();
+    }
+    kept.push_str(&text[from..]);
+    kept
 }
 
 /// Control characters (including CR and LF) become spaces; at most `max` characters.
@@ -90,19 +110,41 @@ mod tests {
         let error = bound_error(
             "smtp said: 550 alice@example.com unknown\r\nwhile sending https://example.com/reset?token=abc.def (hunter22)",
             Some(&payload),
+            false,
         );
         assert_eq!(
             error,
             "smtp said: 550 [redacted] unknown  while sending [redacted] ([redacted])"
         );
         assert_eq!(
-            bound_error("pin 123456 and 12", Some(&json!({"pin": 123_456, "n": 12}))),
+            bound_error(
+                "pin 123456 and 12",
+                Some(&json!({"pin": 123_456, "n": 12})),
+                false
+            ),
             "pin [redacted] and 12"
         );
+        assert_eq!(
+            bound_error(
+                "550 é ALICE@EXAMPLE.COM, alice@Example.com: Unknown",
+                Some(&payload),
+                true
+            ),
+            "550 é [redacted], [redacted]: Unknown"
+        );
+        // An ordinary word that is like a value but for its case stays readable.
+        let named = json!({ "action": "Panic" });
+        assert_eq!(
+            bound_error("it panicked", Some(&named), false),
+            "it panicked"
+        );
         // Short strings ("ok") are left alone.
-        assert_eq!(bound_error("ok", Some(&payload)), "ok");
+        assert_eq!(bound_error("ok", Some(&payload), true), "ok");
         let long = "é".repeat(MAX_ERROR_CHARS + 10);
-        assert_eq!(bound_error(&long, None).chars().count(), MAX_ERROR_CHARS);
+        assert_eq!(
+            bound_error(&long, None, false).chars().count(),
+            MAX_ERROR_CHARS
+        );
     }
 
     proptest! {
@@ -113,10 +155,13 @@ mod tests {
             after in "[\\x00-\\x1f\\PC]{0,40}",
         ) {
             // The marker itself is not a leak.
-            prop_assume!(!REDACTED.contains(secret.as_str()));
+            prop_assume!(!REDACTED.contains(&secret.to_ascii_lowercase()));
             let payload = json!({ "field": secret.clone() });
-            let error = bound_error(&format!("{before}{secret}{after}"), Some(&payload));
-            prop_assert!(!error.contains(&secret));
+            let shouted = secret.to_ascii_uppercase();
+            let error = bound_error(&format!("{before}{secret}{shouted}{after}"), Some(&payload), true);
+            let plain = bound_error(&format!("{before}{secret}{after}"), Some(&payload), false);
+            prop_assert!(!plain.contains(&secret));
+            prop_assert!(!error.to_ascii_lowercase().contains(&secret.to_ascii_lowercase()));
             prop_assert!(!error.chars().any(char::is_control));
             prop_assert!(error.chars().count() <= MAX_ERROR_CHARS);
         }

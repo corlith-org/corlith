@@ -9,6 +9,7 @@ use corlith_auth::{NewUser, UserStatus};
 use corlith_core::settings::{MailSection, Registration};
 use corlith_core::{Environment, Error, Settings};
 use corlith_db::Db;
+use corlith_db::sqlx::types::Json;
 use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::jobs::{JobFilter, JobState};
@@ -448,4 +449,81 @@ async fn account_mail_follows_the_language_of_the_request_that_caused_it(db: Db)
             .unwrap_or_default()
             .contains("New recovery codes were made for your account")
     );
+}
+
+/// Runs the one mail job that waits, of a notice to alice: its address is in a sensitive job,
+/// and gone from it once the job is final.
+async fn sent_and_erased(db: &Db, ctx: &corlith_kernel::AppContext, transport: &MemoryTransport) {
+    let stored = async || -> Vec<(bool, Option<Json<Value>>)> {
+        db.fetch_all(
+            &corlith_db::sea_query::Query::select()
+                .columns(["sensitive", "payload"])
+                .from("jobs")
+                .to_owned(),
+        )
+        .await
+        .expect("read")
+    };
+    let text = |payload: &Option<Json<Value>>| {
+        payload
+            .as_ref()
+            .map_or_else(String::new, |json| json.0.to_string())
+    };
+    let waiting = stored().await;
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0].0, "the job is sensitive");
+    let payload = text(&waiting[0].1);
+    assert!(payload.contains("alice@example.com"), "{payload}");
+    InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("runs");
+    assert_eq!(transport.sent().len(), 1);
+    let done = stored().await;
+    let payload = text(&done[0].1);
+    assert!(!payload.contains("alice@example.com"), "{payload}");
+}
+
+/// A site that sends mail, and alice, whose address counts as confirmed.
+async fn with_alice(db: &Db) -> (corlith_kernel::App, MemoryTransport, corlith_auth::User) {
+    let transport = MemoryTransport::new();
+    let app = AppBuilder::testing(db.clone())
+        .mail_transport(Arc::new(transport.clone()))
+        .build()
+        .await
+        .expect("builds");
+    let user = alice(app.context()).await;
+    (app, transport, user)
+}
+
+#[corlith_db::test]
+async fn the_password_changed_notice_leaves_no_address_in_the_queue(db: Db) {
+    let (app, transport, user) = with_alice(&db).await;
+    let ctx = app.context();
+    governance::set_password(
+        ctx,
+        &Actor::testing_system(),
+        user.id,
+        "another good passphrase 1",
+    )
+    .await
+    .expect("changed");
+    sent_and_erased(&db, ctx, &transport).await;
+}
+
+#[corlith_db::test]
+async fn the_changed_address_notice_leaves_no_address_in_the_queue(db: Db) {
+    let (app, transport, user) = with_alice(&db).await;
+    let ctx = app.context();
+    ctx.mail.address_changed(&user).await;
+    sent_and_erased(&db, ctx, &transport).await;
+}
+
+#[corlith_db::test]
+async fn the_two_step_notice_leaves_no_address_in_the_queue(db: Db) {
+    let (app, transport, user) = with_alice(&db).await;
+    let ctx = app.context();
+    let change = corlith_core::msg!("kernel-two-step-change-new-codes");
+    ctx.mail.two_step_changed(&user, change, None).await;
+    sent_and_erased(&db, ctx, &transport).await;
 }

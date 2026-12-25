@@ -121,6 +121,11 @@ of data it may have is set with `ai.data`, or with its own list for a provider y
   media library.
 - Of the library the model is told your own files only, even if you manage everybody's, and never what
   visitors sent. The names of private files are left out unless you allow `personal_data` as well.
+- The same goes for what an item says of a private file it holds, such as its description: without
+  `personal_data` the model is told which file it is and nothing about it.
+- Text inside a formatted field, such as an item's body, is content and is sent as it is written. That
+  includes the alternative text of a private file shown in it: `personal_data` does not keep it back.
+  Do not describe there what the model must not learn.
 - For a file that the model is not told of, give it the id yourself (it is in the address of the file's
   page under **Media**).
 - Whether a step fits your site can give away what is there. A model that may not have both your
@@ -136,7 +141,8 @@ did not ask for. Read every step, above all links to other sites and texts you d
 
 ## What is kept
 
-Each person has one conversation, which nobody else sees. It holds what was said and the plan, is deleted
+Each person has one conversation, which nobody else sees. It stays with the model it was held with:
+after the provider or its address was changed, your next message begins a new one, and says so. It holds what was said and the plan, is deleted
 24 hours after its last change, and is in no backup. **Start again** deletes it at once. It is part of
 what the [personal data](command-line.md) page exports and erases.
 

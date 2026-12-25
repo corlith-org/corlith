@@ -29,7 +29,7 @@ requests may do that; only an administrator turns them on.
 
 ## What may be asked for
 
-- taking down an item (`content.unpublish`)
+- taking down an item (`content.unpublish`; for a type with review stages, by the move it names)
 - deleting an item or a term (`content.delete`, `term.delete`)
 - changing the stable key of an item or a term (`content.rekey`, `term.rekey`)
 - removing a menu link (`menu.remove`)
@@ -128,8 +128,12 @@ account, and publishing or taking down an item without review stages.
 
 You need the permission for the change itself, and you confirm your password. If something was
 changed since, the page says so and nothing is overwritten. What was deleted, and passwords and
-tokens, cannot be brought back; the page says why. A menu or a listing that you deleted comes back
-without its translations.
+tokens, cannot be brought back; the page says why.
+
+A menu, a listing, a presentation, a form or a stage set that you deleted comes back with its
+translations. Each needs the permission to translate configuration into its language, and a language
+the site still has. The page and the command name the ones that do not come back, and why. What was
+deleted with an earlier version of Corlith comes back without its translations.
 
 ```sh
 corlith log list --log audit

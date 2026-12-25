@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use corlith_i18n::{Additions, Scope, client_catalogue};
+use corlith_i18n::{Additions, DESIGNER_PREFIX, Scope, client_catalogue};
 
 fn written(scope: Scope) -> (PathBuf, String) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,5 +34,29 @@ fn the_frontends_test_catalogues_are_current() {
             "{} is stale: run `cargo xtask catalogues`",
             path.display()
         );
+    }
+}
+
+/// The administration's pages but the designer's get their wording without the designer's, a good
+/// quarter of the whole; nothing that is left refers to what is gone.
+#[test]
+fn the_designers_wording_can_be_left_out() {
+    for language in ["en", "fr"] {
+        let whole = client_catalogue(language, false, &Additions::default(), Scope::Admin);
+        let rest = whole.without(DESIGNER_PREFIX);
+        assert!(whole.json.contains(DESIGNER_PREFIX));
+        assert!(!rest.json.contains(DESIGNER_PREFIX), "{language}");
+        assert_ne!(whole.hash, rest.hash);
+        assert_eq!(whole.without("no-message-is-called-so"), whole);
+        let of = |json: &str| -> serde_json::Value { serde_json::from_str(json).expect("json") };
+        let (whole, rest) = (of(&whole.json), of(&rest.json));
+        assert_eq!(
+            (&whole["lang"], &whole["rtl"]),
+            (&rest["lang"], &rest["rtl"])
+        );
+        for (id, message) in whole["m"].as_object().expect("messages") {
+            let kept = (!id.starts_with(DESIGNER_PREFIX)).then_some(message);
+            assert_eq!(rest["m"].get(id), kept, "{id}");
+        }
     }
 }

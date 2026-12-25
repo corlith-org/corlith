@@ -238,6 +238,11 @@ impl SiteAssistant {
         self.limits
     }
 
+    /// Where the model is reached ([`crate::gateway::Destination::address`]).
+    pub fn address(&self) -> &str {
+        self.gateway.address()
+    }
+
     /// Whether the data policy lets the model receive `class`.
     pub fn may_receive(&self, class: DataClass) -> bool {
         self.gateway.may_receive(class)

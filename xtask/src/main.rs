@@ -57,8 +57,10 @@ enum Task {
         #[arg(long, value_enum, default_value_t = E2eDb::Postgres)]
         db: E2eDb,
     },
-    /// Run everything CI runs, in CI order.
+    /// Run everything CI runs, in CI order: `checks`, then the browser tests.
     Ci,
+    /// Everything of `ci` but the browser tests, which CI runs in jobs of their own.
+    Checks,
     /// Say what a test run's log reports as failed, as `cargo xtask` steps do (on GitHub
     /// Actions, as an error annotation), for a step that runs cargo itself.
     AnnotateLog {
@@ -913,7 +915,7 @@ impl Task {
                 E2E_SQLITE_UP,
                 E2E_ON_SQLITE,
             ],
-            Self::Ci => vec![
+            Self::Checks => vec![
                 UP,
                 NPM_CI,
                 FMT,
@@ -931,20 +933,26 @@ impl Task {
                 FRONTEND_TEST,
                 FRONTEND_BUILD,
                 BUILT_FRONTEND,
-                KEYGEN,
-                PACK_HELLO,
-                VERIFY_HELLO,
-                PACK_GUARD,
-                PACK_FAIRS,
-                PACK_THEME,
-                KEYGEN_LIST,
-                PACK_LISTED,
-                BUILD_LIST,
-                PLAYWRIGHT_BROWSERS,
-                E2E_DOWN,
-                E2E_UP,
-                E2E,
             ],
+            Self::Ci => {
+                let mut steps = Self::Checks.steps();
+                steps.extend([
+                    KEYGEN,
+                    PACK_HELLO,
+                    VERIFY_HELLO,
+                    PACK_GUARD,
+                    PACK_FAIRS,
+                    PACK_THEME,
+                    KEYGEN_LIST,
+                    PACK_LISTED,
+                    BUILD_LIST,
+                    PLAYWRIGHT_BROWSERS,
+                    E2E_DOWN,
+                    E2E_UP,
+                    E2E,
+                ]);
+                steps
+            }
             Self::Dist => vec![NPM_CI, FRONTEND_BUILD, RELEASE_FEATURES, DIST_BUILD],
             Self::Coverage => vec![UP, PLUGINS, SANDBOX_IMAGE, OTHER_IMAGE, COVERAGE],
         }
@@ -1981,7 +1989,47 @@ mod tests {
         assert!(compose.contains("data:/app/storage"));
         let workflow = std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml"))
             .unwrap_or_default();
-        assert!(workflow.contains("cargo xtask e2e --db sqlite"));
+        assert!(workflow.contains("cargo xtask e2e --db ${{ matrix.db }}"));
+    }
+
+    /// The nightly run does all that `cargo xtask ci` does, in several jobs: one holds the checks,
+    /// and the browser suite is shared out by `E2E_PART` (`frontend/playwright.config.ts`), on both
+    /// databases where the site is needed, and in every engine.
+    #[test]
+    fn the_jobs_of_the_nightly_run_leave_no_part_of_ci_out() {
+        let whole = Task::Ci.steps();
+        let checks = Task::Checks.steps();
+        assert_eq!(whole[..checks.len()], checks);
+        let rest = &whole[checks.len()..];
+        let browsers = Task::E2e {
+            db: E2eDb::Postgres,
+        }
+        .steps();
+        assert!(rest.contains(&E2E) && rest.iter().all(|step| browsers.contains(step)));
+
+        let jobs = jobs("ci.yml");
+        let job = |name: &str| {
+            let found = jobs.iter().find(|(job, _)| job == name);
+            found.map(|(_, text)| text.as_str()).expect(name)
+        };
+        assert!(job("ci").contains("- run: cargo xtask checks\n"));
+        assert!(job("coverage").contains("- run: cargo xtask coverage\n"));
+        assert!(job("page-weight").contains("- run: cargo xtask perf\n"));
+        let site = job("e2e");
+        assert!(site.contains("          - postgres\n") && site.contains("          - sqlite\n"));
+        assert!(site.contains("E2E_PART: site\n"));
+        let designer = job("e2e-designer");
+        assert!(designer.contains("E2E_PART: designer-${{ matrix.engine }}\n"));
+        let config = std::fs::read_to_string(repo_root().join("frontend/playwright.config.ts"))
+            .expect("playwright.config.ts");
+        for engine in ["chromium", "webkit", "firefox"] {
+            assert!(designer.contains(&format!("          - {engine}\n")));
+            assert!(config.contains(&format!("{{ name: \"{engine}\", ")));
+        }
+        assert_eq!(config.matches("{ name: \"").count(), 3, "another engine");
+        for name in ["e2e", "e2e-designer"] {
+            assert!(job(name).contains("fail-fast: false"), "{name}");
+        }
     }
 
     #[test]
@@ -2352,7 +2400,7 @@ mod tests {
             std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("ci.yml");
         let step = workflow
             .split_once("name: Hostile images under a memory cgroup")
-            .and_then(|(_, rest)| rest.split_once("  e2e-sqlite:"))
+            .and_then(|(_, rest)| rest.split_once("  e2e:"))
             .map(|(step, _)| step)
             .expect("the step");
         assert!(step.contains("set -o pipefail"));
@@ -2387,7 +2435,7 @@ mod tests {
             std::fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("ci.yml");
         let step = workflow
             .split_once("name: Hostile images under a memory cgroup")
-            .and_then(|(_, rest)| rest.split_once("  e2e-sqlite:"))
+            .and_then(|(_, rest)| rest.split_once("  e2e:"))
             .map(|(step, _)| step)
             .expect("the step");
         let (before, run) = step.split_once("sudo systemd-run").expect("the run");
@@ -2459,7 +2507,7 @@ mod tests {
                 "github.event_name != 'push' && github.event.pull_request.user.login != \
                  'dependabot[bot]'"
             )),
-            ["ci", "db", "e2e-sqlite"]
+            ["ci", "coverage", "db", "e2e", "e2e-designer", "page-weight"]
         );
         assert_eq!(when(None), ["hostile-images", "audit"]);
         let quick: String = jobs

@@ -2,8 +2,8 @@
 //! export names an item by its stable key (`key:<type>/<key>`) where the item has one, not by the
 //! id this site made for it.
 //!
-//! * What names content: the links of `menu.*`, the content pieces of `theme.placements` and the
-//!   home page of `system.site`. An import accepts an id and a key alike, and stores what it is
+//! * What names content: the links of `menu.*`, the content pieces of `theme.placements`, the
+//!   home page of `system.site` and the terms the criteria of `listing.*` compare with. An import accepts an id and a key alike, and stores what it is
 //!   given; the key is resolved when a page is made (`crate::keys`).
 //! * **An export does not tell that an item it may not show has a key**: only an item the person
 //!   exporting may view is named by it. Any other stays the id the document holds.
@@ -25,10 +25,45 @@ use crate::themes::placements::BLOCK;
 /// How the home page setting names an item by its id.
 const HOME_ITEM: &str = "item:";
 
+/// The fields of listing documents that hold terms, by document.
+type TermFields = BTreeMap<String, BTreeSet<String>>;
+
+/// Which fields the criteria of the listings among `documents` compare with terms, as the types they
+/// list are stored: a text that looks like an id is one only there.
+async fn term_fields(ctx: &AppContext, documents: &BTreeMap<String, Value>) -> Result<TermFields> {
+    let mut found = TermFields::new();
+    for (name, data) in documents {
+        if !name.starts_with(corlith_listing::DOCUMENT_PREFIX) {
+            continue;
+        }
+        // One that does not read is refused, or shown as it is, by whoever takes it.
+        let Ok(listing) = serde_json::from_value::<corlith_listing::Listing>(data.clone()) else {
+            continue;
+        };
+        let mut fields = BTreeSet::new();
+        for subtype in &listing.subtypes {
+            match ctx.subtypes.get(&listing.entity_type, subtype).await {
+                Ok(subtype) => fields.extend(
+                    subtype
+                        .fields
+                        .iter()
+                        .filter(|field| corlith_listing::compile::references_terms(field))
+                        .map(|field| field.name.to_string()),
+                ),
+                Err(corlith_core::Error::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        found.insert(name.clone(), fields);
+    }
+    Ok(found)
+}
+
 /// Hand every place of `documents` that names an item to `visit`: the text, the entity type it
 /// names, and what stands before an id there.
 fn each_reference(
     documents: &mut BTreeMap<String, Value>,
+    terms: &TermFields,
     visit: &mut impl FnMut(&mut String, &'static str, &'static str),
 ) {
     fn links(
@@ -54,6 +89,12 @@ fn each_reference(
     for (name, document) in documents {
         if name.starts_with(MENU_PREFIX) {
             links(document.get_mut("links"), visit);
+        } else if let Some(fields) = terms.get(name) {
+            corlith_listing::definition::each_compared(document, &mut |field, text| {
+                if fields.contains(field) {
+                    visit(text, crate::terms::TERM, "");
+                }
+            });
         } else if name == PLACEMENTS_DOCUMENT {
             let placements = document.get_mut("placements").and_then(Value::as_array_mut);
             for placement in placements.into_iter().flatten() {
@@ -86,13 +127,14 @@ pub(crate) async fn by_key(
     viewer: Viewer<'_>,
     documents: &mut BTreeMap<String, Value>,
 ) -> Result<()> {
+    let terms = term_fields(ctx, documents).await?;
     let mut ids = BTreeSet::new();
-    each_reference(documents, &mut |text, _, before| {
+    each_reference(documents, &terms, &mut |text, _, before| {
         ids.extend(id_in(text, before));
     });
     let mut keyed: BTreeMap<&'static str, BTreeSet<Uuid>> = BTreeMap::new();
     let names = crate::keys::names_of(&ctx.db, &ids).await?;
-    each_reference(documents, &mut |text, entity_type, before| {
+    each_reference(documents, &terms, &mut |text, entity_type, before| {
         if let Some(id) = id_in(text, before)
             && names.get(&id).is_some_and(|(of, _)| of == entity_type)
         {
@@ -107,7 +149,7 @@ pub(crate) async fn by_key(
             }
         }
     }
-    each_reference(documents, &mut |text, entity_type, before| {
+    each_reference(documents, &terms, &mut |text, entity_type, before| {
         let name = id_in(text, before).and_then(|id| written.get(&(entity_type, id)));
         if let Some(name) = name {
             text.clone_from(name);
@@ -123,10 +165,11 @@ pub(crate) async fn unresolved(
     viewer: Viewer<'_>,
     documents: &BTreeMap<String, Value>,
 ) -> Result<BTreeSet<(String, String)>> {
+    let terms = term_fields(ctx, documents).await?;
     let mut named = BTreeSet::new();
     for (document, value) in documents {
         let mut one = BTreeMap::from([(document.clone(), value.clone())]);
-        each_reference(&mut one, &mut |text, entity_type, _| {
+        each_reference(&mut one, &terms, &mut |text, entity_type, _| {
             if let Some(name) = KeyName::parse(text.trim()) {
                 named.insert((document.clone(), (entity_type, name)));
             }

@@ -772,7 +772,7 @@ Write every content item and term that has a stable key, and every menu's links,
 
 ## `corlith content import`
 
-Create or update the items, terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty; a value the file does not give stays, and is named); nothing is deleted or taken down and no key is changed. Run it with --dry-run first; --expect with the digest it prints holds the run to it. The operator's only; recorded when it starts and when it ends, naming every revision written.
+Create or update the items (with their translations, typed addresses and review stages), terms and menu links a directory of content files names by key, through the content form's checks: every file is checked before anything is written, then each item is saved in turn (a save refused part way leaves the earlier ones made); a second run changes nothing; a field is changed only as a file gives it (emptied only when given empty; a value the file does not give stays, and is named); nothing is deleted or taken down and no key is changed. Run it with --dry-run first; --expect with the digest it prints holds the run to it. The operator's only; recorded when it starts and when it ends, naming every revision written.
 
 | | |
 |---|---|
@@ -819,6 +819,30 @@ A page of the items of a content type the caller may view, oldest change first (
 | `--status` | Only `published` or `unpublished` items. |
 | `--updated-since` | Only items changed at or after this time (RFC 3339). |
 
+## `corlith content move-stage`
+
+Move the newest version of an item to another review stage by one of its stage set's moves, with the checks of the content form: the move's own permission, the note it needs, and the rule that somebody else approves. A move into a published stage publishes that version. Never takes a published item down (`content.unpublish` does).
+
+| | |
+|---|---|
+| Tool | `content.move_stage` |
+| Needs | `admin.access` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `content.stage.move` |
+| Recorded as a revision | yes |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type. |
+| `ID` (required) | The item's id, or `key:<its key>`. |
+| `MOVE` (required) | The move's name, as the stage set defines it (e.g. `submit`). |
+| `--note` | A note for the item's history (some moves need one). |
+
 ## `corlith content prune`
 
 Delete the items and terms that have a key but no file in a directory of content files (with what deleting each removes too; an item that only refers to one loses the reference, and is listed), and the menu links a menu's file does not have, among the types and menus its manifest lists; each deletion recorded in the audit log. Run it with --dry-run first: a real run needs --expect, the digest of the set the dry run listed. A type with no file at all is refused, and a menu without its file is left as it is. The operator's only. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
@@ -846,7 +870,7 @@ they were (so a changed or wrong directory deletes nothing unseen). |
 
 ## `corlith content publish`
 
-Publish an item of a type without review stages (one with stages is published by a stage move).
+Publish an item of a type without review stages (one with stages is published by a stage move, `content.move_stage`).
 
 | | |
 |---|---|
@@ -1024,7 +1048,7 @@ The content types the caller may see, with the fields it may see on a new item o
 
 ## `corlith content unpublish`
 
-Take an item of a type without review stages down (unpublish it). Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
+Take a published item down (unpublish it). One of a type with review stages is taken down by a move of its published version: name it with `move`; a newer version in review stays as it is. Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
 
 | | |
 |---|---|
@@ -1041,8 +1065,10 @@ Take an item of a type without review stages down (unpublish it). Destructive: c
 
 | Argument | |
 |---|---|
-| `TYPE` (required) | The content type (for a term: its term set). |
+| `TYPE` (required) | The content type. |
 | `ID` (required) | The item's id, or `key:<its key>`. |
+| `--move` | For a type with review stages: the name of the move that takes the published version down. |
+| `--note` | A note for the item's history, with `move` (some moves need one). |
 
 ## `corlith content update`
 
@@ -1635,11 +1661,12 @@ Add one link to a menu: to an item or a term (by id), a path of this site or ano
 | `--disable` | Hide it. |
 | `--enable` | Show it again (`menu.update`). |
 | `--item` | Point at this content item: its id, or `key:<type>/<key>`. |
-| `--parent` | Put it below the link with this key (`menu.add` only; none: the top level). |
+| `--parent` | Put it below the link with this key (`menu.add`, `menu.update`). |
 | `--path` | Point at this path of the site, e.g. `/about`. |
 | `--position` | Its position among its siblings (lower first). |
 | `--term` | Point at this term: its id, or `key:<term set>/<key>`. |
 | `--title` | The text shown (an item's or a term's title when empty). |
+| `--top` | Move it to the top level (`menu.update`). |
 | `--url` | Point at this URL of another site (`https:`, `mailto:`, `tel:`). |
 
 ## `corlith menu create`
@@ -1706,11 +1733,12 @@ Remove one link (without links below it) from a menu. Destructive: confirmed, ne
 | `--disable` | Hide it. |
 | `--enable` | Show it again (`menu.update`). |
 | `--item` | Point at this content item: its id, or `key:<type>/<key>`. |
-| `--parent` | Put it below the link with this key (`menu.add` only; none: the top level). |
+| `--parent` | Put it below the link with this key (`menu.add`, `menu.update`). |
 | `--path` | Point at this path of the site, e.g. `/about`. |
 | `--position` | Its position among its siblings (lower first). |
 | `--term` | Point at this term: its id, or `key:<term set>/<key>`. |
 | `--title` | The text shown (an item's or a term's title when empty). |
+| `--top` | Move it to the top level (`menu.update`). |
 | `--url` | Point at this URL of another site (`https:`, `mailto:`, `tel:`). |
 
 ## `corlith menu rename`
@@ -1738,7 +1766,7 @@ letter. It cannot be changed later. |
 
 ## `corlith menu update`
 
-Change one link of a menu: its title, where it points, its position, whether it is shown.
+Change one link of a menu: its title, where it points, its position, whether it is shown, and the link it is below (`parent`, or `top` for none; the links below it move with it).
 
 | | |
 |---|---|
@@ -1760,11 +1788,12 @@ Change one link of a menu: its title, where it points, its position, whether it 
 | `--disable` | Hide it. |
 | `--enable` | Show it again (`menu.update`). |
 | `--item` | Point at this content item: its id, or `key:<type>/<key>`. |
-| `--parent` | Put it below the link with this key (`menu.add` only; none: the top level). |
+| `--parent` | Put it below the link with this key (`menu.add`, `menu.update`). |
 | `--path` | Point at this path of the site, e.g. `/about`. |
 | `--position` | Its position among its siblings (lower first). |
 | `--term` | Point at this term: its id, or `key:<term set>/<key>`. |
 | `--title` | The text shown (an item's or a term's title when empty). |
+| `--top` | Move it to the top level (`menu.update`). |
 | `--url` | Point at this URL of another site (`https:`, `mailto:`, `tel:`). |
 
 ## `corlith preview changes`

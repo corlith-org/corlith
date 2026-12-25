@@ -1465,3 +1465,110 @@ async fn imports_check_listings_against_subtypes_and_paths(db: Db) {
         ["About"]
     );
 }
+
+/// A listing names a term by its key as by its id. Exploit: a key whose term the visitor may not
+/// view is answered as one that no term has — nothing for "is", "is one of" and "is not" alike, on
+/// the page and in its count —, and the page follows the term as it is published.
+#[corlith_db::test]
+async fn a_term_named_by_its_key_is_found_only_for_who_may_view_it(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    stories(ctx).await;
+    let mut made = Vec::new();
+    for (key, live) in [("rust", true), ("secret", false)] {
+        let term = create(ctx, "term", "topics", key, live, None, json!({})).await;
+        corlith_kernel::tools::run(
+            ctx,
+            &corlith_kernel::tools::Invoker::operator(
+                &corlith_kernel::tools::OperatorKey::testing(),
+            ),
+            "term.rekey",
+            json!({ "type": "topics", "id": term.id, "key": key }),
+            corlith_kernel::tools::Flags {
+                confirmed: true,
+                dry_run: false,
+            },
+        )
+        .await
+        .expect("keyed");
+        story(
+            ctx,
+            &format!("About {key}"),
+            true,
+            json!({ "topic": [term.id] }),
+        )
+        .await;
+        made.push(term);
+    }
+    let about = |op: &str, value: Value| {
+        news(json!({ "criteria": { "items": [
+            { "kind": "condition", "on": "field", "field": "topic", "op": op, "value": value }
+        ] } }))
+    };
+    let is = |key: &str| about("eq", json!(format!("key:topics/{key}")));
+    define(ctx, is("rust")).await;
+    let mut anyone = visitor(&app).await;
+    assert_eq!(
+        titles(&listing_page(&mut anyone, "/news").await),
+        ["About rust"]
+    );
+    let either = json!(["key:topics/rust", "key:topics/secret"]);
+    redefine(ctx, about("in", either)).await;
+    assert_eq!(
+        titles(&listing_page(&mut anyone, "/news").await),
+        ["About rust"],
+        "only the term they may view counts"
+    );
+    for (op, list) in [("eq", false), ("ne", false), ("in", true)] {
+        let mut answers = Vec::new();
+        for key in ["secret", "absent"] {
+            let value = json!(format!("key:topics/{key}"));
+            let value = if list { json!([value]) } else { value };
+            redefine(ctx, about(op, value)).await;
+            let shown = listing_page(&mut anyone, "/news").await;
+            answers.push(shown.props["results"].to_string());
+            assert_eq!(titles(&shown), Vec::<String>::new(), "{op} {key}");
+        }
+        assert_eq!(answers[0], answers[1], "{op}");
+    }
+    // Who may view it finds it; and so does everybody once it is published.
+    redefine(ctx, is("secret")).await;
+    let mut root = login(&app, "root").await;
+    assert_eq!(
+        titles(&listing_page(&mut root, "/news").await),
+        ["About secret"]
+    );
+    assert!(titles(&listing_page(&mut anyone, "/news").await).is_empty());
+    let secret = &made[1];
+    ctx.entity_access
+        .update(
+            corlith_kernel::tools::Invoker::operator(
+                &corlith_kernel::tools::OperatorKey::testing(),
+            )
+            .principal(),
+            secret.id,
+            ctx.entities
+                .get_raw(secret.id)
+                .await
+                .expect("stored")
+                .revision_id,
+            corlith_kernel::EntityEdit {
+                title: "secret".to_owned(),
+                published: true,
+                fields: serde_json::Map::new(),
+            },
+        )
+        .await
+        .expect("published");
+    assert_eq!(
+        titles(&listing_page(&mut anyone, "/news").await),
+        ["About secret"]
+    );
+    // Only a term is named so.
+    let wrong = news(json!({ "criteria": { "items": [
+        { "kind": "condition", "on": "field", "field": "code", "op": "eq", "value": "key:topics/rust" }
+    ] } }));
+    redefine(ctx, wrong).await;
+    assert!(titles(&listing_page(&mut anyone, "/news").await).is_empty());
+}

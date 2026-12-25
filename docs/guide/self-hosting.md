@@ -1349,6 +1349,11 @@ keep = 14
   dashboard, `corlith status` and `corlith doctor` say when the last good one was made, what went wrong,
   and when none was made although it was due. They also say when backups are **not encrypted**, all or some
   of those kept: set `backup.key`, and the unencrypted ones go as new ones take their place.
+- **An administrator can turn the mail off** for their own account, on the dashboard. If every
+  administrator that mail reaches turned it off, all of them are mailed again, and the dashboard says so.
+- **Every run is on record.** The dashboard, for whoever may see the site's status (while a schedule is
+  set up), and `corlith backup list` show the newest 100: when, what became of each, how large, whether encrypted, asked for or
+  scheduled, where, and why one is not kept. A run that made no backup is forgotten after 90 days.
 - **Do not start a second server on a raw copy of the database** with the same `dir` or bucket: the copy
   has the records too, and would delete the first one's backups by its own count. `corlith restore` and
   `corlith preview` leave the records out.

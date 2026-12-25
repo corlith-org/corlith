@@ -138,10 +138,6 @@ pub async fn start_backup(ctx: &AppContext, actor: &Actor) -> Result<Enqueued> {
         if schedule::at_work(ctx).await? {
             return Err(Error::conflict("a backup is being written already"));
         }
-        // Looked at before it is recorded: what is refused is no record.
-        if ctx.jobs.backup_asked_for().await? {
-            return Err(waits());
-        }
         lock.record(
             actor,
             actions::BACKUP_START,
@@ -151,15 +147,20 @@ pub async fn start_backup(ctx: &AppContext, actor: &Actor) -> Result<Enqueued> {
                 "encrypted": plan.encrypted,
             }),
         )
-        .await
+        .await?;
+        // The job in the record's own transaction: what is refused here, by the queue or because
+        // one waits, takes the record with it (eightieth review BU11).
+        let mut tx = lock.begin_write().await?;
+        let queued = ctx.jobs.ask_for_backup_in(&mut tx).await?;
+        if queued.deduplicated {
+            return Err(waits());
+        }
+        tx.commit().await?;
+        Ok(queued)
     }
     .await;
-    settle(lock, asked).await?;
-    let queued = ctx.jobs.ask_for_backup().await?;
-    if queued.deduplicated {
-        // Another asked between the look and this.
-        return Err(waits());
-    }
+    let queued = settle(lock, asked).await?;
+    ctx.jobs.jobs().wake();
     Ok(queued)
 }
 

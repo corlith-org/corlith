@@ -30,6 +30,16 @@ If your site has password reset turned on (it is on by default, and works when t
 send mail), the login page has a **Forgot your password?** link. If sign-up is open, it has a
 **Create an account** link. See [Sign-up and password reset](#sign-up-and-password-reset).
 
+### Find your way
+
+The menu of the administration is in groups: **Content**, **From your plugins**, **Structure**,
+**Appearance**, **People**, **Languages** and **System**. You see the groups in which there is a page
+you may open. In a small window, or on a telephone, one group is open at a time: the one of the page
+you are on, or the one you opened last. Your browser remembers it; the site is not told.
+
+What is your own is behind your name, at the top: **Your card**, **API tokens** and **Sign-in
+security**.
+
 ## Confirm with your password
 
 For some changes, Corlith asks you to enter your current password again before it acts. This is
@@ -89,7 +99,7 @@ lists them.
 Two-step sign-in asks for a code from an authenticator app (any app for time-based one-time
 codes, RFC 6238) after the password. Without the code the password alone signs nobody in.
 
-- **Set it up** on **Sign-in security** (`/admin/account/security`): enter your password, scan
+- **Set it up** on **Sign-in security** (behind your name at the top; `/admin/account/security`): enter your password, scan
   the QR code with the app (or type the key shown beside it), and enter the code the app shows
   with your password again. The QR code and key are shown **once**, on the page that answers
   your password: if you reload, the page asks only for the code (if the app already has the
@@ -818,7 +828,10 @@ translation. A translation changes text only, never anything a text controls (ad
 permissions, field types, criteria). Grant **"Translate configuration into Language"**
 (restricted, one per language) to the people who translate it; every change is audited, and the
 translations travel with configuration export and import (a translator's export holds only
-their languages' translations). A text left untranslated shows the original.
+their languages' translations). A text left untranslated shows the original. The administration
+shows translated stage labels in the content list, the review queue and an item's form, and offers
+a listing under its translated label with its key in brackets; the pages **Listings** and **Review
+stages** themselves show the originals, which is what you change there.
 
 ## Themes: how the public pages look
 
@@ -940,6 +953,10 @@ from some visitors, a listing of that type cannot select, sort or count on its f
 items match would tell the hidden values): a listing whose own criteria, sort or parameter use
 such a field shows nothing (the preview says why), and visitor filters and sorts on one are not
 offered.
+
+**Terms by key.** A criterion may name a term by its stable key (`key:<term set>/<key>`) in place of its
+id, so that the listing means the same on another site; an export writes it so. A key that names
+nothing, or a term the visitor may not view, makes the criterion select nothing, *is not* included.
 
 **Feeds** list what a visitor who is not signed in may view — whoever asks — with each item's
 title, address and dates, and its author's public name while the site shows bylines.
@@ -1143,21 +1160,39 @@ corlith content prune ./content --yes --expect <digest>
   (`content/page/about.md`, `term/tags/rust.md`), and one per menu (`menu/main.yml`), plus
   `corlith-content.yml`, which names the format and the types and menus the files cover. An item
   file is YAML front matter — `type`, `key`, `title`, `published`, `created`, `body_format` for
-  formatted text, `values` for the other fields, and `kept` — then the body field's text. A reference is
+  formatted text, `address`, `stage`, `values` for the other fields, `kept` and `translations` — then the body field's text. A reference is
   written `key:<type>/<key>`, a menu link names its item `item: page/about`. No id, no owner, no
   account, no secret and no date but `created` is written, and the files come out in the same order with the
   same bytes every time, so a diff shows only what changed. An item without a key is not written
-  (export says how many), nor a link to one, nor a translation. A value export cannot write — a
+  (export says how many), nor a link to one. A value export cannot write — a
   reference to an item without a key (one element of a list is enough), a file or image, a
   composition — is named under `kept`: an import leaves it as it is (export lists each).
 - **It is your full copy.** Export writes every keyed item whatever its state: unpublished
   items, an item's draft in review (the version an edit builds on) and values that access rules
   hide from visitors are all in the files. The file of an item with a draft in review holds the
-  draft, beside the `published` of the item itself: loaded into a site where its type has no
-  review stages, `published: true` with that text would publish the unreviewed draft. Finish or
-  drop the reviews first, or give the other site the same stages. Keep the directory as private as the database, and
+  draft and its `stage`, beside the `published` of the item itself. A site where the type has no
+  review stages refuses such a file, so that nobody publishes the unreviewed draft by loading it:
+  finish or drop the reviews first, or give the other site the same stages. Keep the directory as private as the database, and
   know that whoever can read the repository can read all of it. Each export is recorded in the
   audit log.
+- **Translations** are in their item's file, under `translations` by language: `title`,
+  `published`, `address`, `stage`, `body_format`, the `values` each language has of its own, `kept`,
+  and the body as `body`. The other site must have the language. A value every language shares is
+  the item's, and refused in a translation.
+- **Addresses.** `address` is the one somebody typed for the item or the translation; one made
+  from a pattern is not written, because the other site makes its own. An import gives exactly the
+  address the file says, and the old one redirects. It is refused when another item, a redirect
+  or a page of the site has it. An item's own address answers in every language, a translation's
+  only in its own: translations of two items into different languages may have the same address, and
+  so may an item and its own translation. The dry run says the same as the import.
+- **Review stages.** `stage` is the stage the written version is in. An import gets it there by the
+  moves of the stage set, each recorded as a move of the operator with the note that content files
+  made it. It never makes a move that needs somebody else than the author, and never passes
+  through a published stage on the way to another: such a file is refused, and you import it
+  without `stage` and have it moved by whoever may. A published item needs `stage` in its file,
+  since only a move publishes it.
+- A file without these, such as one an older version wrote, leaves what the item has of them, and
+  names it under `left`.
 - **Creation dates.** `created` (RFC 3339, `2024-03-01T09:30:00Z`, not in the future) is when
   the item was made. An import gives it to an item it **creates**, which needs the permission
   `content.set_dates` (the plan names `created` among the changes, and the item's first revision
@@ -1195,7 +1230,7 @@ corlith content prune ./content --yes --expect <digest>
   nothing and writes no revision. An import never deletes, never changes a key (a key that was
   retired is refused) and never takes an item down: a file saying `published: false` for a
   published item is refused (`corlith content unpublish` does that). An item of a type with review
-  stages is not published by a file; publish it by a stage move. A menu must exist (it is
+  stages is published only by the moves to the `stage` its file names. A menu must exist (it is
   configuration); its links are added or changed by key, and links the file does not name are
   kept. Files outside `content/`, `term/` and `menu/` — a README, a licence, documentation — are
   not read; inside those directories, a file not shaped like a content file is refused.

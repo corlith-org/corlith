@@ -310,6 +310,137 @@ fn offered(set: &StageSet, mv: &StageMove, from: &Stage, principal: &Principal) 
         && principal.can(&move_permission(set.name.as_str(), mv.name.as_str()))
 }
 
+/// A move found possible ([`EntityAccess::check_move`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Step {
+    /// The revision it acts on.
+    pub expected: Uuid,
+    pub from: String,
+    pub to: String,
+}
+
+/// How the latest version of an item reaches the stage a file of it says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Route {
+    /// The stage it starts from, once the import's own save is made.
+    pub from: String,
+    /// The moves to make, in order (empty: it is there).
+    pub moves: Vec<String>,
+    /// What the file says and an import does not do here (`stage`, `published`).
+    pub left: Vec<&'static str>,
+}
+
+/// The shortest way from stage `from` to stage `to` by moves `principal` may make itself: never a
+/// move that somebody else than the version's author must make, and never through a live stage, so
+/// that nothing is published on the way to a stage that is not.
+fn way(
+    set: &StageSet,
+    principal: &Principal,
+    from: &Identifier,
+    to: &Identifier,
+) -> Option<Vec<String>> {
+    let mut seen = BTreeSet::from([from.clone()]);
+    let mut ways = std::collections::VecDeque::from([(from.clone(), Vec::new())]);
+    while let Some((at, way)) = ways.pop_front() {
+        if at == *to {
+            return Some(way);
+        }
+        for mv in &set.moves {
+            let open = mv.from.contains(&at)
+                && !mv.not_by_author
+                && principal.can(&move_permission(set.name.as_str(), mv.name.as_str()))
+                && (mv.to == *to || set.stage(mv.to.as_str()).is_some_and(|stage| !stage.live));
+            if open && seen.insert(mv.to.clone()) {
+                let mut longer = way.clone();
+                longer.push(mv.name.to_string());
+                ways.push_back((mv.to.clone(), longer));
+            }
+        }
+    }
+    None
+}
+
+/// How the latest version of an item of `set` reaches stage `wanted`, published or not as its file
+/// says, by the moves `principal` may make: `stored` is the item (`None`: one still to be made) and
+/// `changes` says whether the import saves content first. Refused when no such way leads there.
+pub(crate) fn route(
+    set: &StageSet,
+    principal: &Principal,
+    stored: Option<&Entity>,
+    changes: bool,
+    (wanted, published): (&str, bool),
+) -> Result<Route> {
+    let refused = |field: &str, why: String| Err(Error::invalid(field, Text::plain(why)));
+    let Some(to) = set.stage(wanted) else {
+        return refused(
+            "stage",
+            format!(
+                "`{wanted}` is no stage of `{}`, which this type uses",
+                set.name
+            ),
+        );
+    };
+    if to.live && !published {
+        return refused(
+            "stage",
+            format!("`{wanted}` is a published stage, and the file says `published: false`"),
+        );
+    }
+    let live = stored.is_some_and(|stored| stored.status);
+    let mut left = Vec::new();
+    // A published item with no version in review, and nothing to save: it is where it is.
+    if let Some(stored) = stored
+        && stored.status
+        && stored.pending.is_none()
+        && !changes
+    {
+        let at = set.effective(stored.stage.as_deref(), true);
+        if !to.live || at.is_some_and(|at| at.name == to.name) {
+            if !to.live {
+                left.push("stage");
+            }
+            return Ok(Route {
+                from: at.map(|at| at.name.to_string()).unwrap_or_default(),
+                moves: Vec::new(),
+                left,
+            });
+        }
+    }
+    let from = match stored {
+        Some(stored) => from_stage(set, stored, Version::Latest)?,
+        None => set
+            .effective(None, false)
+            .ok_or_else(|| Error::internal("a stored stage set has no starting stage"))?,
+    };
+    if published && !live && !to.live {
+        // Its version in review is what the file holds; the published one is not in it.
+        left.push("published");
+    }
+    match way(set, principal, &from.name, &to.name) {
+        Some(moves) => Ok(Route {
+            from: from.name.to_string(),
+            moves,
+            left,
+        }),
+        None => refused(
+            "stage",
+            format!(
+                "no moves you may make yourself lead from stage `{}` to `{wanted}`: import the item without `stage`, or have it moved there",
+                from.name
+            ),
+        ),
+    }
+}
+
+/// The stage the latest version of `stored` is in.
+pub(crate) fn latest_stage(set: &StageSet, stored: &Entity) -> Option<String> {
+    match &stored.pending {
+        Some(pending) => set.pending_stage(&pending.stage),
+        None => set.effective(stored.stage.as_deref(), stored.status),
+    }
+    .map(|stage| stage.name.to_string())
+}
+
 impl EntityAccess {
     /// Whether `principal` may view `entity` (as stored) as if it were not published: what
     /// seeing its pending version needs (see the module documentation).
@@ -538,6 +669,14 @@ impl EntityAccess {
             .collect())
     }
 
+    /// `set` as a refusal names its stages and moves: in the request's language.
+    async fn named(&self, set: &StageSet) -> StageSet {
+        match self.stages() {
+            Some(stages) => stages.shown(set.clone()).await,
+            None => set.clone(),
+        }
+    }
+
     /// Check that `principal` may make `request` on `stored`'s `version` (from stage `from`):
     /// the move exists from there, its permission is held, its note is given, and under the
     /// own-work rule the principal did not change the version (`changes`: this save changes
@@ -559,12 +698,18 @@ impl EntityAccess {
         let to = set
             .stage(mv.to.as_str())
             .ok_or_else(|| Error::internal("a stored move leads to no stage"))?;
+        let step = |named: &StageSet| {
+            let shown = named.move_named(mv.name.as_str()).unwrap_or(mv);
+            shown.label.trim().to_owned()
+        };
         if !mv.from.contains(&from.name) {
+            let named = self.named(set).await;
+            let from = named.stage(from.name.as_str()).unwrap_or(from);
             return Err(Error::invalid(
                 "move",
                 msg!(
                     "kernel-stages-cannot-from",
-                    step = mv.label.trim(),
+                    step = step(&named),
                     from = from.label.trim()
                 ),
             ));
@@ -577,7 +722,7 @@ impl EntityAccess {
                 Error::access_denied(
                     Text::from(msg!(
                         "kernel-stages-may-not-make-move",
-                        step = mv.label.trim()
+                        step = step(&self.named(set).await)
                     ))
                     .current(),
                 )
@@ -600,7 +745,7 @@ impl EntityAccess {
                 return Err(Error::access_denied(
                     Text::from(msg!(
                         "kernel-stages-someone-else-moves",
-                        step = mv.label.trim()
+                        step = step(&self.named(set).await)
                     ))
                     .current(),
                 ));
@@ -882,6 +1027,51 @@ impl EntityAccess {
         }
     }
 
+    /// Check that `principal` may make `request` on `version` of item `id`, as
+    /// [`make_move`](Self::make_move) will: the revision it would act on, the stage it starts from
+    /// and the one it leads to. Nothing is written.
+    pub(crate) async fn check_move(
+        &self,
+        principal: &Principal,
+        id: Uuid,
+        version: Version,
+        request: &MoveRequest,
+    ) -> Result<Step> {
+        let stored = self.load(principal, id, Operation::Update).await?;
+        let set = self
+            .stage_set_of(&stored)
+            .await?
+            .ok_or_else(|| Error::invalid("move", msg!("kernel-stages-no-stages")))?;
+        let expected = match version {
+            Version::Latest => {
+                if stored.pending.is_some()
+                    && !self.may_view_unpublished(principal, &stored).await?
+                {
+                    return Err(newer_version_hidden());
+                }
+                stored.latest_revision_id()
+            }
+            Version::Live if stored.status => stored.revision_id,
+            Version::Live => {
+                return Err(Error::invalid(
+                    "move",
+                    Text::plain("the item is not published"),
+                ));
+            }
+        };
+        let from = from_stage(&set, &stored, version)?;
+        let (_, to) = self
+            .authorize_move(principal, &set, &stored, version, from, request, false)
+            .await?;
+        self.check_version_publish(principal, &stored, to.live)
+            .await?;
+        Ok(Step {
+            expected,
+            from: from.name.to_string(),
+            to: to.name.to_string(),
+        })
+    }
+
     /// Audit a move (after its write: a failure to record is logged, the move stands, as the
     /// history in the revisions records it anyway). The record names the item, its stage set and
     /// the revision, never the move or the stages: an item's stage is shown only to whoever may
@@ -1054,7 +1244,7 @@ impl MoveInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Map;
+    use serde_json::{Map, Value};
 
     fn revision(
         id: Uuid,
@@ -1111,6 +1301,190 @@ mod tests {
         assert!(!hidden.contains(&current));
         // The first pending revision, the furthest from the newest, is hidden too.
         assert!(hidden.contains(&revisions[1].id));
+    }
+
+    /// Exploit: an import moves an item only by moves its principal holds, never by one somebody
+    /// else must make, and never through a published stage on the way to another.
+    #[test]
+    fn a_route_takes_only_the_moves_one_may_make() {
+        let set: StageSet = serde_json::from_value(json!({
+            "name": "editorial", "label": "Editorial", "start": "draft", "subtypes": ["report"],
+            "stages": [
+                { "name": "draft", "label": "Draft" },
+                { "name": "review", "label": "Review" },
+                { "name": "approved", "label": "Approved" },
+                { "name": "published", "label": "Published", "live": true },
+                { "name": "archived", "label": "Archived" }
+            ],
+            "moves": [
+                { "name": "submit", "label": "Submit", "from": ["draft"], "to": "review" },
+                { "name": "approve", "label": "Approve", "from": ["review"], "to": "approved", "not_by_author": true },
+                { "name": "direct", "label": "Publish", "from": ["review"], "to": "published" },
+                { "name": "archive", "label": "Archive", "from": ["published"], "to": "archived" }
+            ]
+        }))
+        .expect("a stage set");
+        let holding = |moves: &[&str]| {
+            Principal::anonymous(moves.iter().map(|name| move_permission("editorial", name)))
+        };
+        let all = holding(&["submit", "approve", "direct", "archive"]);
+        let to = |principal: &Principal, stage: &str, published: bool| {
+            route(&set, principal, None, true, (stage, published)).map(|route| route.moves)
+        };
+        assert_eq!(to(&all, "review", false).expect("a way"), ["submit"]);
+        assert_eq!(
+            to(&all, "published", true).expect("a way"),
+            ["submit", "direct"]
+        );
+        assert!(to(&holding(&["submit"]), "published", true).is_err());
+        assert!(to(&holding(&["direct"]), "published", true).is_err());
+        assert!(to(&all, "approved", false).is_err(), "somebody else's");
+        assert!(to(&all, "archived", false).is_err(), "through a live stage");
+        assert!(to(&all, "published", false).is_err(), "said not published");
+    }
+
+    /// Exploit: the plan of a move refuses all that the move itself refuses, so that no dry run
+    /// and no request in the approval inbox promises more. Each rule alone, against a principal who
+    /// has everything else; nothing is written.
+    #[corlith_db::test]
+    async fn a_planned_move_is_refused_as_the_move_would_be(db: corlith_db::Db) {
+        let app = crate::AppBuilder::testing(db).build().await.expect("built");
+        let ctx = app.context();
+        let ident = |name: &str| corlith_core::Identifier::new(name).expect("a name");
+        let by = crate::governance::Actor::system();
+        let french =
+            json!({ "code": "fr", "name": "Français", "direction": "ltr", "enabled": true });
+        let mut settings = ctx.languages.settings().await.expect("languages");
+        settings
+            .languages
+            .push(serde_json::from_value(french).expect("a language"));
+        crate::language::save_settings(ctx, &by, settings)
+            .await
+            .expect("saved");
+        for name in ["report", "plain"] {
+            let subtype = corlith_entity::Subtype::new(ident("content"), ident(name), name);
+            ctx.entity_access
+                .create_subtype(&by, subtype)
+                .await
+                .expect("a type");
+        }
+        let set = json!({
+            "name": "desk", "label": "Desk", "start": "draft", "subtypes": ["report"],
+            "stages": [
+                { "name": "draft", "label": "Draft" },
+                { "name": "published", "label": "Published", "live": true },
+                { "name": "featured", "label": "Featured", "live": true }
+            ],
+            "moves": [
+                { "name": "publish", "label": "Publish", "from": ["draft"], "to": "published" },
+                { "name": "feature", "label": "Feature", "from": ["published"], "to": "featured" },
+                { "name": "withdraw", "label": "Withdraw", "from": ["published"], "to": "draft" }
+            ]
+        });
+        let set = serde_json::from_value(set).expect("a stage set");
+        crate::stages::config::save(ctx, &by, set, true)
+            .await
+            .expect("saved");
+        let admin = Principal {
+            is_admin: true,
+            ..Principal::default()
+        };
+        let access = &ctx.entity_access;
+        let edit = |title: &str| EntityEdit {
+            title: title.to_owned(),
+            published: false,
+            fields: Map::new(),
+        };
+        let make = async |subtype: &str| {
+            access
+                .create(&admin, ident("content"), ident(subtype), edit("One"))
+                .await
+                .expect("made")
+        };
+        let holding = |permissions: &[&str]| {
+            let moves =
+                ["publish", "feature", "withdraw"].map(|name| move_permission("desk", name));
+            let given = permissions.iter().map(|one| (*one).to_owned());
+            Principal::anonymous(given.chain(moves))
+        };
+        let views = ["content.view_published", "content.view_unpublished"];
+        let editor = holding(&[&views[..], &["content.report.edit_any"]].concat());
+        let plan = async |principal: &Principal, id, version, name: &str| {
+            let request = MoveRequest::new(name, "");
+            access.check_move(principal, id, version, &request).await
+        };
+        let says = |refused: Result<Step>, what: &str| {
+            let said = format!("{:?}", refused.map(|step| step.to).expect_err(what));
+            assert!(said.contains(what), "{what}: {said}");
+        };
+
+        let item = make("report").await;
+        let step = plan(&editor, item.id, Version::Latest, "publish").await;
+        assert_eq!(step.expect("one may").to, "published");
+        // Who may not change the item; who may not make the move.
+        plan(&holding(&views), item.id, Version::Latest, "publish")
+            .await
+            .map(|step| step.to)
+            .expect_err("no right to change the item");
+        let no_move = [&views[..], &["content.report.edit_any"]].concat();
+        plan(
+            &Principal::anonymous(no_move),
+            item.id,
+            Version::Latest,
+            "publish",
+        )
+        .await
+        .map(|step| step.to)
+        .expect_err("no right to make the move");
+        // A type without stages, and an item that is not up.
+        let plain = make("plain").await;
+        let refused = plan(&admin, plain.id, Version::Latest, "publish").await;
+        says(refused, "kernel-stages-no-stages");
+        let refused = plan(&editor, item.id, Version::Live, "publish").await;
+        says(refused, "not published");
+
+        // A translation is not published before its item by somebody who may not change the item.
+        let translation = access
+            .create_translation(&admin, item.id, "fr", edit("Un"))
+            .await
+            .expect("translated");
+        let translate = ["content.report.translate_any", "language.fr.translate"];
+        let translator = holding(&[&views[..], &translate].concat());
+        let refused = plan(&translator, translation.id, Version::Latest, "publish").await;
+        let why = msg!("kernel-access-publish-translation");
+        says(refused, &Text::from(why).current());
+        plan(&editor, translation.id, Version::Latest, "publish")
+            .await
+            .expect("who may change the item");
+
+        // Up, with a newer version.
+        let publish = MoveRequest::new("publish", "");
+        let up = access
+            .make_move(&admin, item.id, item.revision_id, Version::Latest, &publish)
+            .await
+            .expect("published");
+        let refused = plan(&editor, item.id, Version::Live, "feature").await;
+        says(refused, "kernel-stages-live-on-latest");
+        access
+            .update_moving_logged(&admin, item.id, up.revision_id, edit("Two"), None, "")
+            .await
+            .expect("a newer version");
+        for (version, name) in [(Version::Latest, "publish"), (Version::Live, "withdraw")] {
+            plan(&editor, item.id, version, name).await.expect(name);
+        }
+        // Who may change an item sees its versions, unless a handler hides unpublished ones.
+        ctx.hooks.register(
+            "entity.content.report.access",
+            "test",
+            corlith_core::HookBus::DEFAULT_PRIORITY,
+            corlith_core::handler_fn(|payload: Value| async move {
+                let hides = payload["operation"] == "view" && payload["entity"]["status"] == false;
+                Ok(json!({ "allowed": !hides }))
+            }),
+        );
+        let refused = plan(&editor, item.id, Version::Latest, "publish").await;
+        let why = msg!("kernel-stages-newer-hidden");
+        says(refused, &Text::from(why).current());
     }
 
     #[test]

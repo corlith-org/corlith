@@ -92,6 +92,16 @@ export async function logout(page: Page): Promise<void> {
   await expect(page.getByRole("link", { name: "Log in" })).toBeVisible();
 }
 
+/** Follow `link` in the administration's menu, whose `group` may be folded (a window that is not tall). */
+export async function openInMenu(page: Page, group: string, link: string): Promise<void> {
+  const nav = page.getByRole("navigation", { name: "Administration" });
+  const heading = nav.getByRole("button", { name: group, exact: true });
+  if ((await heading.getAttribute("aria-expanded")) === "false") {
+    await heading.click();
+  }
+  await nav.getByRole("link", { name: link, exact: true }).click();
+}
+
 /**
  * Perform `action` (a click that submits through the Inertia client) and wait until the
  * server has answered the mutating request. Navigating away earlier (e.g. `page.goto`)

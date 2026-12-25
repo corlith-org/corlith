@@ -1999,3 +1999,450 @@ async fn creation_dates_travel_with_new_items_only(db: Db) {
         "{exported}"
     );
 }
+
+/// A site that also reads French, with a type `story` (each language its own `summary`, one `code`
+/// for all) and a type `report` that is reviewed: `submit` by anybody who may, `approve` only by
+/// somebody else than the author, `direct` straight to the published stage and `archive` from it.
+async fn languages_and_stages(ctx: &AppContext) {
+    let mut settings = corlith_kernel::language::LanguageSettings::default();
+    settings.languages.push(corlith_kernel::language::Language {
+        code: "fr".into(),
+        name: "Français".into(),
+        direction: corlith_kernel::language::Direction::Ltr,
+        enabled: true,
+        prefix: None,
+        domain: None,
+    });
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), settings)
+        .await
+        .expect("languages");
+    let text = |field: &str| {
+        corlith_entity::FieldDefinition::new(name(field), field.to_uppercase(), name("text"))
+    };
+    for (subtype, label) in [("story", "Story"), ("report", "Report")] {
+        ctx.entity_access
+            .create_subtype(
+                &Actor::testing_operator(),
+                corlith_entity::Subtype::new(name("content"), name(subtype), label)
+                    .with_field(text("summary").per_language(true))
+                    .with_field(text("code")),
+            )
+            .await
+            .expect("a type");
+    }
+    corlith_kernel::stages::config::save(
+        ctx,
+        &Actor::testing_operator(),
+        serde_json::from_value(json!({
+            "name": "editorial",
+            "label": "Editorial",
+            "stages": [
+                { "name": "draft", "label": "Draft" },
+                { "name": "review", "label": "Review" },
+                { "name": "approved", "label": "Approved" },
+                { "name": "published", "label": "Published", "live": true },
+                { "name": "archived", "label": "Archived" }
+            ],
+            "start": "draft",
+            "moves": [
+                { "name": "submit", "label": "Submit", "from": ["draft"], "to": "review" },
+                { "name": "approve", "label": "Approve", "from": ["review"], "to": "approved", "not_by_author": true },
+                { "name": "direct", "label": "Publish", "from": ["review"], "to": "published" },
+                { "name": "archive", "label": "Archive", "from": ["published"], "to": "archived" }
+            ],
+            "subtypes": ["report"]
+        }))
+        .expect("a stage set"),
+        true,
+    )
+    .await
+    .expect("saved");
+}
+
+/// `files` with the manifest of the types the tests of translations use.
+fn with_manifest(files: &[(&str, &str)]) -> Value {
+    let mut out = json!({
+        "corlith-content.yml": "format: 1\ncontent:\n- report\n- story\nterm: []\nmenu: []\n",
+    });
+    for (path, text) in files {
+        out[*path] = json!(text);
+    }
+    out
+}
+
+const STORY: &str = "---\ntype: story\nkey: hello\ntitle: Hello\npublished: true\naddress: /greetings/hello\nvalues:\n  code: A1\n  summary: Words\ntranslations:\n  fr:\n    title: Bonjour\n    published: true\n    address: /salutations/bonjour\n    values:\n      summary: Mots\n---\n";
+const REPORT: &str = "---\ntype: report\nkey: figures\ntitle: Figures\npublished: false\nstage: review\nvalues:\n  code: R1\n  summary: Sums\ntranslations:\n  fr:\n    title: Chiffres\n    published: true\n    stage: published\n    values:\n      summary: Sommes\n---\n";
+
+async fn keyed(ctx: &AppContext, subtype: &str, key: &str) -> Option<corlith_entity::Entity> {
+    let found = run(ctx, "content.list", json!({ "type": subtype })).await;
+    let id = found["items"]
+        .as_array()?
+        .iter()
+        .find(|item| item["key"] == key)?["id"]
+        .as_str()?
+        .to_owned();
+    let id = Uuid::try_parse(&id).expect("a uuid");
+    Some(ctx.entities.get_raw(id).await.expect("stored"))
+}
+
+async fn translations(
+    ctx: &AppContext,
+    item: &corlith_entity::Entity,
+) -> Vec<corlith_entity::Entity> {
+    corlith_kernel::language::translation::translations_of(ctx, item)
+        .await
+        .expect("translations")
+}
+
+fn refusal(result: Result<Value>) -> String {
+    match result.expect_err("refused") {
+        Error::Validation(errors) => serde_json::to_string(&errors).expect("errors"),
+        other => other.to_string(),
+    }
+}
+
+/// Translations, typed addresses and review stages travel: the dry run names each and writes
+/// nothing, the import makes them, an export says the same and importing that changes nothing.
+/// The review stage is reached by the moves of the stage set, each recorded as one.
+#[corlith_db::test]
+async fn translations_addresses_and_stages_travel(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    let files = with_manifest(&[
+        ("content/story/hello.md", STORY),
+        ("content/report/figures.md", REPORT),
+    ]);
+    let before = revision_ids(ctx).await;
+    let dry = dry_import(ctx, files.clone()).await.expect("a dry run");
+    let told = changes_at(&dry, "content/story/hello.md").to_string();
+    for change in [
+        "address (/greetings/hello)",
+        "translations.fr (new)",
+        "translations.fr.fields.summary",
+        "translations.fr.address (/salutations/bonjour)",
+        "translations.fr.published",
+    ] {
+        assert!(told.contains(change), "{change} in {told}");
+    }
+    let told = changes_at(&dry, "content/report/figures.md").to_string();
+    for change in [
+        "stage (draft → review by submit)",
+        "translations.fr.stage (draft → published by submit, direct)",
+    ] {
+        assert!(told.contains(change), "{change} in {told}");
+    }
+    assert_eq!(revision_ids(ctx).await, before, "a dry run writes nothing");
+    let alias = ctx.paths.store().alias_at("und", "/greetings/hello").await;
+    assert!(alias.expect("read").is_none(), "nor an address");
+
+    run(ctx, "content.import", json!({ "files": files })).await;
+    let story = keyed(ctx, "story", "hello").await.expect("made");
+    let made = translations(ctx, &story).await;
+    assert_eq!(made.len(), 1);
+    let french = &made[0];
+    assert_eq!(
+        (
+            french.title.as_str(),
+            french.status,
+            french.language.as_str()
+        ),
+        ("Bonjour", true, "fr")
+    );
+    assert_eq!(french.fields["summary"], "Mots");
+    let address = async |slot: &str| {
+        ctx.paths
+            .store()
+            .alias_of("content", story.id, slot)
+            .await
+            .expect("read")
+            .map(|alias| (alias.path, alias.manual))
+    };
+    assert_eq!(
+        address("und").await,
+        Some(("/greetings/hello".to_owned(), true))
+    );
+    assert_eq!(
+        address("fr").await,
+        Some(("/salutations/bonjour".to_owned(), true))
+    );
+    let report = keyed(ctx, "report", "figures").await.expect("made");
+    assert_eq!(
+        (report.status, report.stage.as_deref()),
+        (false, Some("review"))
+    );
+    let french = translations(ctx, &report).await;
+    assert_eq!(
+        (french[0].status, french[0].stage.as_deref()),
+        (true, Some("published"))
+    );
+    assert_eq!(audit(ctx, "content.stage.move").await.len(), 3);
+    assert_eq!(audit(ctx, "paths.alias.update").await.len(), 2);
+
+    // Out again, and in again: nothing is left to do.
+    let exported = run(ctx, "content.export", json!({})).await["files"].clone();
+    for (path, holds) in [
+        ("content/story/hello.md", "address: /salutations/bonjour"),
+        ("content/story/hello.md", "address: /greetings/hello"),
+        ("content/report/figures.md", "stage: review"),
+        ("content/report/figures.md", "stage: published"),
+    ] {
+        let text = exported[path].as_str().expect("a file");
+        assert!(text.contains(holds), "{holds} in {text}");
+    }
+    let before = revision_ids(ctx).await;
+    for files in [exported.clone(), files] {
+        let again = run(ctx, "content.import", json!({ "files": files })).await;
+        assert_eq!(
+            (again["created"].clone(), again["updated"].clone()),
+            (json!(0), json!(0)),
+            "{again}"
+        );
+    }
+    assert_eq!(revision_ids(ctx).await, before, "no revision");
+
+    // Onto another site, and out of it: the same files.
+    let database = fresh_database().await;
+    let other = site(database.db()).await;
+    languages_and_stages(other.context()).await;
+    run(
+        other.context(),
+        "content.import",
+        json!({ "files": exported }),
+    )
+    .await;
+    assert_eq!(
+        run(other.context(), "content.export", json!({})).await["files"],
+        exported
+    );
+    drop(other);
+    database.drop_database().await.expect("dropped");
+}
+
+/// Files share an address as the store lets items share one, and the dry run says the same as the
+/// import: an item with its own translation, and translations into two languages. What the store
+/// refuses is in `what_an_import_may_not_give_refuses_it_whole`.
+#[corlith_db::test]
+async fn an_address_is_shared_where_the_store_allows_it(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    let mut settings = ctx.languages.settings().await.expect("languages");
+    let mut german = settings.languages.last().expect("French").clone();
+    german.code = "de".into();
+    german.name = "Deutsch".into();
+    settings.languages.push(german);
+    corlith_kernel::language::save_settings(ctx, &Actor::testing_operator(), settings)
+        .await
+        .expect("saved");
+    let story = |key: &str, language: &str, translated: &str| {
+        STORY
+            .replace("key: hello", &format!("key: {key}"))
+            .replace("/greetings/hello", &format!("/{key}"))
+            .replace("  fr:\n", &format!("  {language}:\n"))
+            .replace("/salutations/bonjour", translated)
+    };
+    let files = with_manifest(&[
+        ("content/story/one.md", &story("one", "fr", "/one")),
+        ("content/story/two.md", &story("two", "fr", "/shared")),
+        ("content/story/three.md", &story("three", "de", "/shared")),
+    ]);
+    dry_import(ctx, files.clone()).await.expect("a dry run");
+    let made = run(ctx, "content.import", json!({ "files": files })).await;
+    assert_eq!(made["created"], 3, "{made}");
+    for (slot, path, key) in [
+        ("und", "/one", "one"),
+        ("fr", "/one", "one"),
+        ("fr", "/shared", "two"),
+        ("de", "/shared", "three"),
+    ] {
+        let alias = ctx.paths.store().alias_at(slot, path).await.expect("read");
+        let item = keyed(ctx, "story", key).await.expect("made");
+        assert_eq!(
+            alias.map(|alias| alias.entity_id),
+            Some(item.id),
+            "{slot} {path}"
+        );
+    }
+}
+
+/// A file written before translations, addresses and stages were carried still imports, and takes
+/// none of them away: each it does not give is named as left. A change of one is named by itself.
+#[corlith_db::test]
+async fn an_older_file_imports_and_leaves_what_it_does_not_say(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    let story = |text: &str| with_manifest(&[("content/story/hello.md", text)]);
+    run(ctx, "content.import", json!({ "files": story(STORY) })).await;
+    let old = "---\ntype: story\nkey: hello\ntitle: Hello again\npublished: true\nvalues:\n  code: A1\n  summary: Words\n---\n";
+    let dry = dry_import(ctx, story(old)).await.expect("a dry run");
+    let file = file_at(&dry, "content/story/hello.md");
+    assert_eq!(file["changes"], json!(["title"]), "{file}");
+    assert_eq!(
+        file["left"],
+        json!(["address", "translations.fr"]),
+        "{file}"
+    );
+    run(ctx, "content.import", json!({ "files": story(old) })).await;
+    let stored = keyed(ctx, "story", "hello").await.expect("there");
+    assert_eq!(stored.title, "Hello again");
+    assert_eq!(translations(ctx, &stored).await.len(), 1);
+
+    // A translation alone, and an address: the old one redirects.
+    let changed = STORY
+        .replace("title: Hello\n", "title: Hello again\n")
+        .replace("summary: Mots", "summary: Paroles")
+        .replace("/greetings/hello", "/greetings/again");
+    let dry = dry_import(ctx, story(&changed)).await.expect("a dry run");
+    assert_eq!(
+        changes_at(&dry, "content/story/hello.md"),
+        json!([
+            "address (/greetings/hello → /greetings/again)",
+            "translations.fr.fields.summary"
+        ])
+    );
+    run(ctx, "content.import", json!({ "files": story(&changed) })).await;
+    let french = translations(ctx, &stored).await;
+    assert_eq!(french[0].fields["summary"], "Paroles");
+}
+
+/// Exploit: what a file asks for besides its values and the importer may not give refuses the
+/// import, in the dry run too, and nothing of it is written: an address another item has or two
+/// files claim, a language the site has not, a value every language shares, an unknown stage, a
+/// stage only somebody else's approval leads to, one behind a published stage, a published stage
+/// for a file that is not published, and a stage of a type without any.
+#[corlith_db::test]
+async fn what_an_import_may_not_give_refuses_it_whole(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    run(
+        ctx,
+        "content.import",
+        json!({ "files": with_manifest(&[("content/story/hello.md", STORY)]) }),
+    )
+    .await;
+    let story = "content/story/other.md";
+    let report = "content/report/figures.md";
+    let other = STORY.replace("key: hello", "key: other");
+    let free = other
+        .replace("/greetings/hello", "/greetings/other")
+        .replace("/salutations/bonjour", "/salutations/autre");
+    let plain =
+        "---\ntype: report\nkey: figures\ntitle: Figures\npublished: false\nstage: review\n---\n";
+    let staged = |stage: &str| plain.replace("stage: review", &format!("stage: {stage}"));
+    // What is asked for, the files that do, and what the refusal says.
+    type Case<'a> = (&'a str, Vec<(&'a str, String)>, &'a str);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "a taken address",
+            vec![(story, other.clone())],
+            "/greetings/hello",
+        ),
+        (
+            "an address claimed twice",
+            vec![
+                (story, free.clone()),
+                (
+                    "content/story/third.md",
+                    free.replace("key: other", "key: third"),
+                ),
+            ],
+            "is the address",
+        ),
+        (
+            "an address of another item's translation",
+            vec![
+                (story, free.clone()),
+                (
+                    "content/story/third.md",
+                    free.replace("key: other", "key: third")
+                        .replace("/greetings/other", "/salutations/autre")
+                        .replace("    address: /salutations/autre\n", ""),
+                ),
+            ],
+            "is the address",
+        ),
+        (
+            "an address claimed twice in one language",
+            vec![
+                (story, free.clone()),
+                (
+                    "content/story/third.md",
+                    free.replace("key: other", "key: third")
+                        .replace("/greetings/other", "/greetings/third"),
+                ),
+            ],
+            "is the address",
+        ),
+        (
+            "no language of the site",
+            vec![(story, free.replace("  fr:\n", "  de:\n"))],
+            "translations.de.language",
+        ),
+        (
+            "a shared value",
+            vec![(story, free.replace("      summary: Mots", "      code: B2"))],
+            "translations.fr.fields.code",
+        ),
+        (
+            "an unknown stage",
+            vec![(report, staged("nowhere"))],
+            "is no stage of",
+        ),
+        (
+            "somebody else's approval",
+            vec![(report, staged("approved"))],
+            "no moves you may make",
+        ),
+        (
+            "behind a published stage",
+            vec![(report, staged("archived"))],
+            "no moves you may make",
+        ),
+        (
+            "published, and not",
+            vec![(report, staged("published"))],
+            "is a published stage",
+        ),
+        (
+            "a type without stages",
+            vec![(
+                story,
+                free.replace("key: other\n", "key: other\nstage: review\n"),
+            )],
+            "no review stages",
+        ),
+    ];
+    let before = revision_ids(ctx).await;
+    for (what, files, says) in cases {
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        let files = with_manifest(&files);
+        let dry = refusal(dry_import(ctx, files.clone()).await);
+        assert!(dry.contains(says), "{what}: {dry}");
+        let ran = tools::run(
+            ctx,
+            &operator(),
+            "content.import",
+            json!({ "files": files }),
+            CONFIRMED,
+        )
+        .await
+        .map(|ran| ran.output);
+        let ran = refusal(ran);
+        assert!(ran.contains(says), "{what}: {ran}");
+        assert_eq!(
+            revision_ids(ctx).await,
+            before,
+            "{what}: nothing is written"
+        );
+    }
+    // The same files without what is refused do import.
+    let files = with_manifest(&[(story, &free), (report, plain)]);
+    let made = run(ctx, "content.import", json!({ "files": files })).await;
+    assert_eq!(made["created"], 2, "{made}");
+}

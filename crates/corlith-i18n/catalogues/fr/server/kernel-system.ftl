@@ -356,6 +356,8 @@ kernel-told-menus = Liens dans les menus
 kernel-told-menus-value = { $menus } : ils restent dans le menu et ne sont plus affichés
 kernel-told-then = Conséquences
 kernel-told-unpublished = Les visiteurs ne voient plus ni l’élément ni ses traductions. Ce qui y renvoie reste tel quel et ne l’affiche plus.
+kernel-told-move = Passage d’étape
+kernel-told-note = Note
 kernel-told-deleted = Il est supprimé définitivement, avec ses révisions et ses traductions. Son adresse et les redirections vers lui sont abandonnées. Les contenus qui l’affichent dans leur texte restent tels quels et n’affichent plus rien à sa place.
 kernel-told-key = Clé
 kernel-told-key-none = aucune pour l’instant
@@ -415,6 +417,8 @@ kernel-undo-event = Ceci consigne un événement : il n’y a aucun changement �
 kernel-undo-structure = Rétablir un type de contenu pourrait effacer ce que contiennent ses éléments. Modifiez-le à la main.
 kernel-undo-history = C’est dans l’historique de l’élément qu’un état antérieur est rétabli.
 kernel-undo-unknown = Cette version ne connaît pas ce genre d’enregistrement.
+kernel-undo-translation-left = La traduction en { $language } n’est pas rétablie : { $why }
+kernel-undo-translation-unrecorded = l’enregistrement de la suppression ne la contient pas, car ceux qui peuvent lire cet enregistrement ne peuvent pas tous lire la traduction.
 
 # --- L’assistant du site ------------------------------------------------------------------
 
@@ -443,6 +447,7 @@ kernel-site-assistant-limit-calls = Le modèle a été arrêté : il a fait plus
 kernel-site-assistant-limit-tokens = Le modèle a été arrêté : la réponse a utilisé tout ce qu’elle peut dépenser. Le plan est peut-être incomplet.
 kernel-site-assistant-limit-time = Le modèle a été arrêté : la réponse a pris trop de temps. Le plan est peut-être incomplet.
 kernel-site-assistant-model-failed = Le modèle de langage n’a pas pu être joint ou n’a pas donné de réponse utilisable. Le plan est resté tel quel. Réessayez plus tard.
+kernel-site-assistant-model-changed = Le site utilise désormais un autre modèle de langage que celui de cette conversation : une nouvelle conversation a donc commencé. Ce qui a été dit et prévu auparavant ne lui est pas envoyé.
 kernel-site-assistant-step-type-create = Créer le type de contenu « { $label } » ({ $name })
 kernel-site-assistant-step-type-add-field = Ajouter le champ « { $label } » ({ $name }) au type de contenu { $type }
 kernel-site-assistant-step-type-change-field = Modifier la présentation du champ { $field } du type de contenu { $type }

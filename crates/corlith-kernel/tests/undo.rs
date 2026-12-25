@@ -322,6 +322,144 @@ async fn a_menu_is_put_back_unless_it_changed_since(db: Db) {
     assert!(ctx.paths.menu("extra").await.is_err());
 }
 
+/// What was deleted comes back with its translations, each as far as the person undoing it may
+/// write it; what stays out is told, before and after, and goes into no record as restored.
+#[corlith_db::test]
+async fn translations_come_back_with_what_they_translate(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let by = operator();
+    let mut languages = LanguageSettings::default();
+    for (code, name) in [("fr", "Français"), ("de", "Deutsch")] {
+        languages.languages.push(Language {
+            code: code.into(),
+            name: name.into(),
+            direction: Direction::Ltr,
+            enabled: true,
+            prefix: None,
+            domain: None,
+        });
+    }
+    language::save_settings(ctx, by.actor(), languages.clone())
+        .await
+        .expect("languages");
+    paths::create_menu(ctx, by.actor(), "extra", "Extra")
+        .await
+        .expect("made");
+    for (code, label) in [("fr", "Plus"), ("de", "Mehr")] {
+        let texts = BTreeMap::from([("label".to_owned(), label.to_owned())]);
+        configuration::save(ctx, by.actor(), code, "menu.extra", texts)
+            .await
+            .expect("translated");
+    }
+    let overlay = async |code: &str| {
+        let name = format!("config_translation.{code}.menu.extra");
+        ctx.config.get(&name).await.expect("read")
+    };
+    let (french, german) = (overlay("fr").await, overlay("de").await);
+    assert!(french.is_some() && german.is_some());
+
+    // Somebody who administers menus and may translate into French alone.
+    let french_permission = configuration::permission("fr");
+    role(
+        ctx,
+        "keeper",
+        &["audit.view", "menus.administer", &french_permission],
+    )
+    .await;
+    let ada = user(ctx, "ada", &["keeper"]).await;
+    let ada = session(ctx, &ada, true).await;
+    paths::delete_menu(ctx, by.actor(), "extra")
+        .await
+        .expect("deleted");
+    assert!(overlay("fr").await.is_none() && overlay("de").await.is_none());
+    let record = last(ctx, "menu.delete").await;
+    let looked = undo::look(ctx, &ada, record.id).await.expect("read");
+    assert_eq!(looked.translations, ["fr"]);
+    assert_eq!(looked.left.len(), 1, "{:?}", looked.left);
+    assert!(looked.left[0].contains("de"), "{:?}", looked.left);
+    let done = undone(ctx, &ada, "menu.delete").await.expect("undone");
+    assert_eq!(
+        (done.translations, done.left),
+        (looked.translations, looked.left)
+    );
+    assert_eq!(overlay("fr").await, french);
+    assert_eq!(overlay("de").await, None);
+    let made = last(ctx, "menu.create").await;
+    assert_eq!(
+        made.summary["translations"],
+        json!({ "config_translation.fr.menu.extra": french })
+    );
+    assert_eq!(
+        made.summary["translations_left"],
+        json!(["config_translation.de.menu.extra"])
+    );
+
+    // A language the site no longer has stays out for everybody, and nothing else is held up.
+    let german_texts = BTreeMap::from([("label".to_owned(), "Mehr".to_owned())]);
+    configuration::save(ctx, by.actor(), "de", "menu.extra", german_texts)
+        .await
+        .expect("translated");
+    paths::delete_menu(ctx, by.actor(), "extra")
+        .await
+        .expect("deleted");
+    languages.languages.retain(|language| language.code != "de");
+    language::save_settings(ctx, by.actor(), languages)
+        .await
+        .expect("languages");
+    let done = undone(ctx, &by, "menu.delete").await.expect("undone");
+    assert_eq!(done.translations, ["fr"]);
+    assert_eq!(done.left.len(), 1, "{:?}", done.left);
+    assert_eq!(overlay("fr").await, french);
+    assert_eq!(overlay("de").await, None);
+}
+
+/// Exploit: the record of a deletion is read by the readers of the document's records. Where the
+/// translations' own records have others, it names their languages and holds none of their text,
+/// and undoing it says that they stay out (eighty-first review BV1).
+#[corlith_db::test]
+async fn a_record_holds_no_translation_its_readers_may_not_read(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let by = operator();
+    let ident = |value: &str| Identifier::new(value).expect("identifier");
+    let note = Subtype::new(ident("content"), ident("note"), "Note");
+    ctx.entity_access
+        .create_subtype(by.actor(), note)
+        .await
+        .expect("subtype");
+    let pattern = |alias: &'static str| {
+        paths::save_pattern(ctx, by.actor(), "content", "note", alias, "", "")
+    };
+    pattern("/notes/[title]").await.expect("saved");
+    let query = AuditQuery {
+        action: Some("paths.pattern.update".to_owned()),
+        ..AuditQuery::default()
+    };
+    let log = governance::audit_log(ctx, &query).await.expect("log");
+    let document = log.entries[0].target.clone();
+    let overlay = format!("config_translation.pt_br.{document}");
+    let text = json!({ "texts": { "title": "Segredo" }, "of": {} });
+    ctx.config.set(&overlay, &text).await.expect("stored");
+    pattern("").await.expect("deleted");
+    assert_eq!(ctx.config.get(&overlay).await.expect("read"), None);
+    let record = last(ctx, "paths.pattern.update").await;
+    let summary = record.summary.to_string();
+    assert!(!summary.contains("Segredo"), "{summary}");
+    assert_eq!(record.summary["translations_unrecorded"], json!(["pt_br"]));
+    let looked = undo::look(ctx, &by, record.id).await.expect("read");
+    let done = undone(ctx, &by, "paths.pattern.update")
+        .await
+        .expect("undone");
+    for told in [&looked, &done] {
+        assert!(told.translations.is_empty(), "{:?}", told.translations);
+        assert_eq!(told.left.len(), 1, "{:?}", told.left);
+        assert!(told.left[0].contains("pt-br"), "{:?}", told.left);
+    }
+    assert!(ctx.config.get(&document).await.expect("read").is_some());
+    assert_eq!(ctx.config.get(&overlay).await.expect("read"), None);
+}
+
 /// A publication, through the item's own checks, while the item is as it was published.
 #[corlith_db::test]
 async fn a_publication_is_undone_until_the_item_is_saved_again(db: Db) {
@@ -693,16 +831,6 @@ async fn every_kind_of_document_is_put_back_exactly(db: Db) {
             Box::pin(translate("listing.news", "label", "Actualités")),
         ),
         (
-            "config.translation.update",
-            Box::pin(configuration::save(
-                ctx,
-                by,
-                "fr",
-                "listing.news",
-                BTreeMap::new(),
-            )),
-        ),
-        (
             "listing.delete",
             Box::pin(listings::delete(ctx, by, "news")),
         ),
@@ -833,18 +961,6 @@ async fn every_kind_of_document_is_put_back_exactly(db: Db) {
         (
             "menu.translation.update",
             Box::pin(translate("menu.extra", "label", "Encore")),
-        ),
-        // Its translations go with a menu and do not come back with it (ARCHITECTURE "Undo"), so
-        // they are taken away first, as the listing's were above.
-        (
-            "menu.translation.update",
-            Box::pin(configuration::save(
-                ctx,
-                by,
-                "fr",
-                "menu.extra",
-                BTreeMap::new(),
-            )),
         ),
         (
             "menu.delete",

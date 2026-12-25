@@ -648,6 +648,10 @@ pub enum EditChange {
     Restore {
         expected: Option<Value>,
         value: Option<Value>,
+        /// The translations that went with the document, by the name of their own: put back with
+        /// it, each only as far as the actor may write it
+        /// ([`crate::language::configuration::restorable`]).
+        translations: BTreeMap<String, Value>,
         /// The action and the summary it is recorded under.
         record: (crate::governance::AuditAction, Value),
     },
@@ -659,6 +663,24 @@ impl Edit {
             self.change,
             EditChange::Delete | EditChange::Restore { value: None, .. }
         )
+    }
+
+    /// Whether the document's translations go with it, as they do when it is deleted by hand: a
+    /// restore that undoes its making, or its return.
+    pub(crate) fn takes_translations(&self) -> bool {
+        matches!(self.change, EditChange::Restore { value: None, .. })
+    }
+
+    /// The translations to put back with the document.
+    pub(crate) fn translations(&self) -> Option<&BTreeMap<String, Value>> {
+        match &self.change {
+            EditChange::Restore {
+                value: Some(_),
+                translations,
+                ..
+            } => Some(translations),
+            _ => None,
+        }
     }
 
     /// The document's name alone, for [`check_namespaces`].

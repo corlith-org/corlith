@@ -27,6 +27,7 @@ use crate::governance::{agents, approvals, undo};
 use crate::items::{self, Save};
 use crate::jobs::{DueReport, JobCount, JobFilter, JobInfo};
 use crate::language::exchange;
+use crate::stages::items::{MoveRequest, Version};
 
 /// Who may read the audit log (declared by the administration module).
 const AUDIT_VIEW: &str = "audit.view";
@@ -516,13 +517,15 @@ impl Reads<'_> {
         crate::told::deleted(self.ctx, self.invoker.principal(), effects).await
     }
 
-    /// What taking item `id` down is, told as the invoker may see it.
+    /// What taking item `id` down is — `by` a stage move, its name and its note, or not —, told as
+    /// the invoker may see it.
     pub(crate) async fn describe_unpublishing(
         &self,
         id: Uuid,
+        by: Option<(&str, &str)>,
     ) -> Result<corlith_tools::Description> {
         let stored = self.told_item(id).await?;
-        crate::told::unpublished(self.ctx, self.invoker.principal(), &stored).await
+        crate::told::unpublished(self.ctx, self.invoker.principal(), &stored, by).await
     }
 
     /// What giving item `id` the key `new` instead of `old` is, told as the invoker may see it.
@@ -697,6 +700,182 @@ impl Reads<'_> {
             .is_some())
     }
 
+    /// The stage the latest version of `stored` is in, when its type has stages.
+    pub(crate) async fn latest_stage(&self, stored: &Entity) -> Result<Option<String>> {
+        let stages = self.ctx.entity_access.staged_item(stored).await?;
+        Ok(stages.and_then(|stages| crate::stages::items::latest_stage(&stages, stored)))
+    }
+
+    /// Move `request` on `version` of item `id` of `subtype`, refused as making it would be
+    /// ([`crate::EntityAccess::check_move`]; nothing written).
+    pub(crate) async fn stage_step(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+        version: Version,
+        request: &MoveRequest,
+    ) -> Result<crate::stages::items::Step> {
+        let principal = self.invoker.principal();
+        items::changeable(self.ctx, principal, subtype, id, crate::Operation::Update).await?;
+        self.ctx
+            .entity_access
+            .check_move(principal, id, version, request)
+            .await
+    }
+
+    /// How an item of `subtype` (`stored`; `None`: one still to be made) gets to the stage its file
+    /// says ([`crate::stages::items::route`]); refused when the type has no stages here.
+    pub(crate) async fn stage_route(
+        &self,
+        subtype: &Subtype,
+        stored: Option<&Entity>,
+        changes: bool,
+        wanted: (&str, bool),
+    ) -> Result<crate::stages::items::Route> {
+        let stages = self
+            .ctx
+            .entity_access
+            .staged_type(&subtype.entity_type, &subtype.name)
+            .await?
+            .ok_or_else(|| {
+                corlith_core::Error::invalid(
+                    "stage",
+                    corlith_core::Text::plain("this type has no review stages on this site"),
+                )
+            })?;
+        crate::stages::items::route(&stages, self.invoker.principal(), stored, changes, wanted)
+    }
+
+    /// The address somebody typed for the item `item` (its entity type, its id, and the language
+    /// of its translation or `und`), if one did. The operator's only.
+    pub(crate) async fn typed_address(&self, item: (&str, Uuid, &str)) -> Result<Option<String>> {
+        self.operator_only()?;
+        let (entity_type, id, slot) = item;
+        if !self.ctx.paths.routed().contains(entity_type) {
+            return Ok(None);
+        }
+        let alias = self
+            .ctx
+            .paths
+            .store()
+            .alias_of(entity_type, id, slot)
+            .await?;
+        Ok(alias.filter(|alias| alias.manual).map(|alias| alias.path))
+    }
+
+    /// `wanted` as the address the invoker would give `item` (`None`: one still to be made) in
+    /// `slot`: its type has addresses, the invoker administers them (`paths.administer`), and the
+    /// path is one an item may have and nothing else has.
+    pub(crate) async fn address_for(
+        &self,
+        (entity_type, item, slot): (&str, Option<Uuid>, &str),
+        wanted: &str,
+    ) -> Result<String> {
+        if !self.ctx.paths.routed().contains(entity_type) {
+            return Err(corlith_core::Error::invalid(
+                "address",
+                corlith_core::Text::plain("items of this type have no address"),
+            ));
+        }
+        self.invoker
+            .principal()
+            .require(crate::paths::PATHS_ADMINISTER)?;
+        let path = crate::paths::check_address(self.ctx, wanted, "address").await?;
+        let item = item.unwrap_or_else(Uuid::now_v7);
+        crate::paths::address_fits(self.ctx, (entity_type, item, slot), &path).await?;
+        Ok(path)
+    }
+
+    /// Every translation of `original` as stored, by language. The operator's only.
+    pub(crate) async fn translations(&self, original: &Entity) -> Result<BTreeMap<String, Entity>> {
+        self.operator_only()?;
+        Ok(
+            crate::language::translation::translations_of(self.ctx, original)
+                .await?
+                .into_iter()
+                .map(|translation| (translation.language.clone(), translation))
+                .collect(),
+        )
+    }
+
+    /// A translation into `language`, not yet made, of item `original` of `subtype` (`None`: one
+    /// still to be made): refused as adding it would be, for the language and for who adds it.
+    pub(crate) async fn unsaved_translation(
+        &self,
+        subtype: &Subtype,
+        original: Option<&Entity>,
+        language: &str,
+    ) -> Result<Entity> {
+        use crate::language::translation::original_language;
+        let settings = self.ctx.languages.settings().await?;
+        let refused = |why| Err(corlith_core::Error::invalid("language", why));
+        if settings.language(language).is_none() {
+            return refused(corlith_core::msg!("kernel-language-not-a-site-language"));
+        }
+        let written_in = original.map_or_else(
+            || settings.default.clone(),
+            |original| original_language(original, &settings),
+        );
+        if written_in == language {
+            return refused(corlith_core::msg!("kernel-language-is-original"));
+        }
+        let principal = self.invoker.principal();
+        let mut unsaved = crate::display::unsaved_item(subtype, principal);
+        language.clone_into(&mut unsaved.language);
+        if let Some(original) = original {
+            self.ctx
+                .entity_access
+                .authorize_translation(principal, original, language)
+                .await?;
+            unsaved.translation_of = Some(original.id);
+            unsaved.owner_id = original.owner_id;
+        }
+        Ok(unsaved)
+    }
+
+    /// The new translation `unsaved` as the invoker would save it
+    /// (`crate::items::new_translation`; nothing written).
+    pub(crate) async fn new_translation(
+        &self,
+        subtype: &Subtype,
+        unsaved: &Entity,
+        title: String,
+        fields: serde_json::Map<String, Value>,
+        published: bool,
+    ) -> Result<Save> {
+        items::new_translation(
+            self.ctx,
+            self.invoker.principal(),
+            subtype,
+            unsaved,
+            title,
+            fields,
+            published,
+        )
+        .await
+    }
+
+    /// A change of translation `id` as the invoker would save it, publishing it when `publish`:
+    /// decided as its editor's is (nothing written).
+    pub(crate) async fn changed_translation(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+        expected: Uuid,
+        title: String,
+        fields: serde_json::Map<String, Value>,
+        publish: bool,
+    ) -> Result<Save> {
+        changed_translation(
+            self.ctx,
+            self.invoker.principal(),
+            subtype,
+            (id, expected),
+            (title, fields, publish),
+        )
+        .await
+    }
+
     /// Menu `name`, as stored (not found if there is none).
     pub async fn menu(&self, name: &str) -> Result<Menu> {
         self.ctx.paths.menu(name).await
@@ -706,6 +885,47 @@ impl Reads<'_> {
     pub async fn new_menu(&self, name: &str, label: &str) -> Result<Menu> {
         crate::paths::new_menu(&self.ctx.paths.menus().await?, name, label)
     }
+}
+
+/// A change of translation `id` over its latest version `expected`: its title, its fields, and
+/// whether it is published too. Its own id is no item's: the access to it is decided as its
+/// editor's is.
+async fn changed_translation(
+    ctx: &AppContext,
+    principal: &corlith_auth::Principal,
+    subtype: &Subtype,
+    (id, expected): (Uuid, Uuid),
+    (title, fields, publish): (String, serde_json::Map<String, Value>, bool),
+) -> Result<Save> {
+    let stored = ctx
+        .entity_access
+        .load(principal, id, crate::Operation::Update)
+        .await?;
+    if !stored.is_translation() {
+        return Err(corlith_core::Error::not_found("translation"));
+    }
+    let staged = ctx.entity_access.staged_item(&stored).await?.is_some();
+    let mut save = Box::pin(items::changed_version(
+        ctx,
+        principal,
+        subtype,
+        stored,
+        Some(expected),
+        Some(title),
+        fields,
+    ))
+    .await?;
+    if publish && !save.edit.published {
+        if staged {
+            return Err(corlith_core::Error::invalid(
+                "published",
+                crate::stages::needs_a_move(),
+            ));
+        }
+        save.edit.published = true;
+        save.changes.push("published".to_owned());
+    }
+    Ok(save)
 }
 
 /// Content types and listings, for the tools that make them.
@@ -1873,6 +2093,81 @@ impl Writes<'_> {
         let log = self.plan_log("Updated");
         let saved = self.save_change(save.clone(), None, log.as_deref()).await?;
         Ok((save, saved))
+    }
+
+    /// Make move `request` on `version` of item or translation `id`, which must still be at
+    /// revision `expected`, as the invoker ([`crate::EntityAccess::make_move`]: every check of the
+    /// item's form).
+    pub(crate) async fn move_item(
+        &self,
+        (id, expected): (Uuid, Uuid),
+        version: Version,
+        request: &MoveRequest,
+    ) -> Result<Entity> {
+        let actor = author(self.invoker)?;
+        let principal = self.invoker.principal();
+        let made = self
+            .ctx
+            .entity_access
+            .make_move(principal, id, expected, version, request);
+        governance::authoring(actor, principal, made).await
+    }
+
+    /// Give item `item` (its entity type, its id, and the language of its translation or `und`)
+    /// the address `path` through the gate (`paths.administer`), recorded as `paths.alias.update`.
+    pub(crate) async fn give_address(&self, item: (&str, Uuid, &str), path: &str) -> Result<()> {
+        author(self.invoker)?;
+        crate::paths::give_address(self.ctx, self.invoker.actor(), item, path).await
+    }
+
+    /// Add the translation `edit` of item `original` into `language` as the invoker, held to what
+    /// adding one by hand is.
+    pub(crate) async fn add_translation(
+        &self,
+        subtype: &Subtype,
+        (original, language): (Uuid, &str),
+        edit: crate::EntityEdit,
+    ) -> Result<Entity> {
+        let actor = author(self.invoker)?;
+        let principal = self.invoker.principal();
+        let reads = self.reading();
+        let stored = self.ctx.entities.get_raw(original).await?;
+        let unsaved = reads
+            .unsaved_translation(subtype, Some(&stored), language)
+            .await?;
+        let save = reads
+            .new_translation(subtype, &unsaved, edit.title, edit.fields, edit.published)
+            .await?;
+        let add = crate::language::translation::add(
+            self.ctx, principal, original, language, None, save.edit,
+        );
+        governance::authoring(actor, principal, add).await
+    }
+
+    /// Change translation `id` of item `original` as the invoker, publishing it when `publish`,
+    /// and record it as of the item as it stands: `None` when it changes nothing.
+    pub(crate) async fn change_translation(
+        &self,
+        subtype: &Subtype,
+        (id, expected, original): (Uuid, Uuid, Uuid),
+        title: String,
+        fields: serde_json::Map<String, Value>,
+        publish: bool,
+    ) -> Result<Option<Entity>> {
+        author(self.invoker)?;
+        let save = changed_translation(
+            self.ctx,
+            self.invoker.principal(),
+            subtype,
+            (id, expected),
+            (title, fields, publish),
+        )
+        .await?;
+        let saved = self.save_change(save, None, None).await?;
+        if saved.is_some() {
+            self.import_translation_current(id, original).await?;
+        }
+        Ok(saved)
     }
 
     /// Restore revision `revision` of item `id` (`crate::items::revertible`, decided again now)

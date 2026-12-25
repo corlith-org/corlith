@@ -59,7 +59,7 @@ async fn menu(client: &mut TestClient) -> Vec<Value> {
 }
 
 fn plugins_in(menu: &[Value]) -> Vec<(&str, &str)> {
-    let group = menu.iter().find(|item| item.get("href").is_none());
+    let group = menu.iter().find(|item| item["group"] == "plugins");
     let children = group.and_then(|group| group["children"].as_array());
     children
         .into_iter()
@@ -105,7 +105,7 @@ async fn the_menu_leads_to_the_plugins_one_may_open_and_changes_at_once(db: Db) 
         .iter()
         .position(|label| *label == "From your plugins");
     let at = at.expect("the heading");
-    assert_eq!((labels[at - 1], labels[at + 1]), ("Media", "Structure"));
+    assert_eq!((labels[at - 1], labels[at + 1]), ("Content", "Structure"));
 
     // Whoever may open none sees no heading; a role that changes counts at once.
     assert!(plugins_in(&menu(&mut carla).await).is_empty());

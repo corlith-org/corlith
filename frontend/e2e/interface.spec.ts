@@ -46,6 +46,8 @@ test.describe.serial("interface translation", () => {
 
   test("the admin is shown in the account's language", async ({ page }) => {
     await page.goto("/admin");
+    // Its group is folded in a window of this height, and stays open once it is opened.
+    await page.getByRole("button", { name: "Languages", exact: true }).click();
     await page.getByRole("combobox", { name: "Admin language", exact: true }).selectOption("fr");
     await expect(page.locator("html")).toHaveAttribute("lang", "fr");
     await expect(page.getByRole("link", { name: "Textes de l’interface" })).toBeVisible();

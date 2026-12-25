@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use corlith_core::{Identifier, Text, msg};
+use corlith_core::{Identifier, KeyName, Text, msg};
 use corlith_entity::{
     Comparable, Condition, Direction, FieldDefinition, FieldKind, FieldRestriction, Quantifier,
     Restriction, SortKey, Subtype, TimeBound, TimeOp,
@@ -120,6 +120,11 @@ fn boolean(value: &Value) -> Result<bool, Text> {
     value
         .as_bool()
         .ok_or_else(|| msg!("listing-must-be-boolean").into())
+}
+
+/// The stable key `value` names a term by (`key:<term set>/<key>`), if it does.
+pub fn named_term(value: &Value) -> Option<KeyName> {
+    KeyName::parse(value.as_str()?)
 }
 
 fn id(value: &Value) -> Result<Uuid, Text> {
@@ -274,7 +279,12 @@ fn scalar(kind: FieldKind, value: &Value) -> Result<Value, Text> {
         },
         FieldKind::Boolean => boolean(value).map(Value::Bool),
         // Ids are compared as stored: lower case, hyphenated.
-        FieldKind::Reference => id(value).map(|id| Value::String(id.hyphenated().to_string())),
+        // A term named by its key is looked up before a listing runs; as it is, the text is no id,
+        // so it equals nothing.
+        FieldKind::Reference => match named_term(value) {
+            Some(name) => Ok(Value::String(name.to_string())),
+            None => id(value).map(|id| Value::String(id.hyphenated().to_string())),
+        },
         FieldKind::DateTime | FieldKind::Opaque => Err(msg!("listing-cannot-compare").into()),
     }
 }

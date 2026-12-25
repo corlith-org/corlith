@@ -38,8 +38,8 @@ use corlith_core::settings::{Registration, Settings};
 use corlith_core::{Error, Message, Result, Text};
 use corlith_jobs::{Grants, Jobs, Producer};
 use corlith_mail::{
-    AccountFlows, AccountLinks, AccountRequests, Admitted, ClientKey, MailNotifier, MailSettings,
-    Mailbox, Mailer, Templates, Transport, TransportKind, template,
+    AccountFlows, AccountLinks, AccountRequests, Admitted, ClientKey, Email, MailNotifier,
+    MailSettings, Mailbox, Mailer, Templates, Transport, TransportKind, template,
 };
 use serde_json::{Value, json};
 
@@ -238,7 +238,8 @@ fn notice_account(notice: &AccountNotice) -> Option<uuid::Uuid> {
     match notice {
         AccountNotice::VerifyEmail { user_id, .. }
         | AccountNotice::AlreadyRegistered { user_id, .. }
-        | AccountNotice::PasswordReset { user_id, .. } => Some(*user_id),
+        | AccountNotice::PasswordReset { user_id, .. }
+        | AccountNotice::PasswordChanged { user_id, .. } => Some(*user_id),
         _ => None,
     }
 }
@@ -433,8 +434,25 @@ impl MailService {
     /// never returned: the change has happened. With `client` the mail is charged to that
     /// client's admission (the request caused it), without it the site sends it itself.
     pub async fn password_changed(&self, user: &User, client: Option<&ClientKey>) {
-        self.notice(user, template::PASSWORD_CHANGED, || json!({}), client)
-            .await;
+        if !self.configured {
+            return;
+        }
+        let notice = AccountNotice::PasswordChanged {
+            user_id: user.id,
+            email: user.email.clone(),
+        };
+        let sent = corlith_i18n::within(self.messages_for(user).await, async {
+            if !self.may_notify(user).await? {
+                return Ok(());
+            }
+            // A sensitive message: the address leaves the queue with its job.
+            let email = self.requests.compose(&notice)?;
+            self.queue(email, template::PASSWORD_CHANGED, client).await
+        })
+        .await;
+        if let Err(error) = sent {
+            tracing::warn!(%error, template = template::PASSWORD_CHANGED, "could not queue an account notice");
+        }
     }
 
     /// Tell the owner of `before`, an account as it was, that its address changed: at the address
@@ -563,8 +581,9 @@ impl MailService {
         }
         let to = Mailbox::parse(&user.email)?;
         let messages = self.languages.messages(Some(user.id), None).await;
+        // Sensitive too: it goes to somebody's address.
         let mut email = corlith_i18n::within(messages, async {
-            self.mailer.compose(name, to, &context, false)
+            self.mailer.compose(name, to, &context, true)
         })
         .await?;
         let unique = crate::tools::digest(&format!("corlith.notice.1\n{name}\n{}\n{key}", user.id));
@@ -631,7 +650,13 @@ impl MailService {
         if let (Value::Object(context), Value::Object(extra)) = (&mut context, extra) {
             context.extend(extra);
         }
-        let email = self.mailer.compose(name, to, &context, false)?;
+        // Sensitive, as every mail about an account: the address leaves the queue with its job.
+        let email = self.mailer.compose(name, to, &context, true)?;
+        self.queue(email, name, client).await
+    }
+
+    /// Queue the notice `email` (of template `name`), charged to `client` if a request caused it.
+    async fn queue(&self, email: Email, name: &str, client: Option<&ClientKey>) -> Result<()> {
         match client {
             Some(client) => match self.mailer.send_for(client, email).await? {
                 Admitted::Queued(_) => {}

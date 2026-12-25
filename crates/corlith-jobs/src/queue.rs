@@ -1236,7 +1236,7 @@ impl Jobs {
             Some(handler) => handler.redact_error(&job.payload, &error.to_string()),
             None => error.to_string(),
         };
-        let message = bound_error(&message, Some(&job.payload));
+        let message = bound_error(&message, Some(&job.payload), job.sensitive);
         let retry_after = match &error {
             JobError::Retry(_) if job.attempt < job.max_attempts => {
                 Some(self.inner.config.backoff.delay(job.attempt))

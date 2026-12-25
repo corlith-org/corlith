@@ -5,10 +5,11 @@
 
 mod common;
 
+use axum::body::Body;
 use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_db::Db;
-use corlith_http::testing::TestClient;
+use corlith_http::testing::{TestClient, inertia_get};
 use corlith_kernel::governance::Actor;
 use corlith_kernel::language::interface::{self, INTERFACE_OVERRIDE, Overrides};
 use corlith_kernel::language::{self, Direction, Language, LanguageSettings};
@@ -46,16 +47,19 @@ async fn catalogue_href(client: &mut TestClient, path: &str) -> (String, String)
     let response = client.get(path).await;
     assert_eq!(response.status, StatusCode::OK, "{path}");
     let html = response.text();
+    (catalogue_link(&html), html)
+}
+
+/// The catalogue address the document `html` names.
+fn catalogue_link(html: &str) -> String {
     let start = html.find("data-messages").expect("a catalogue link");
     let tag_start = html[..start].rfind("<link").expect("a link tag");
     let tag = &html[tag_start..start];
-    let href = tag
-        .split("href=\"")
+    tag.split("href=\"")
         .nth(1)
         .and_then(|rest| rest.split('"').next())
         .expect("an href")
-        .to_owned();
-    (href, html)
+        .to_owned()
 }
 
 async fn catalogue(client: &mut TestClient, href: &str) -> (Value, String) {
@@ -261,6 +265,52 @@ async fn pages_name_their_languages_catalogue(db: Db) {
     assert!(href.starts_with("/interface/en/admin."), "{href}");
     let (english, _) = catalogue(&mut admin_client, &href).await;
     assert_eq!(english["m"]["admin-interface-title"], "Interface text");
+}
+
+/// The Page Designer's wording is a quarter of the administration's: only addresses that may be
+/// the designer's are sent it. Going from one to the other loads the page in full. Whoever asks
+/// for a catalogue that is no longer current, or for the present one, gets the whole.
+#[corlith_db::test]
+async fn only_the_designers_pages_are_sent_its_wording(db: Db) {
+    const WORD: &str = "admin-design-add";
+    let app = site(db).await;
+    let user = admin(app.context()).await;
+    let mut client = login(&app, &user.username).await;
+    let design = "/admin/content/content/0190a000-0000-7000-8000-000000000000/design";
+    let (plain, _) = catalogue_href(&mut client, "/admin").await;
+    // No such item: the page that says so is sent what the designer's address is.
+    let whole = catalogue_link(&client.get(design).await.text());
+    assert_ne!(plain, whole);
+    for (href, has) in [(plain.as_str(), false), (whole.as_str(), true)] {
+        let (english, cache) = catalogue(&mut client, href).await;
+        assert_eq!(english["m"].get(WORD).is_some(), has, "{href}");
+        assert_eq!(english["m"]["admin-interface-title"], "Interface text");
+        assert!(cache.contains("immutable"), "{href}: {cache}");
+    }
+    let (present, cache) = catalogue(&mut client, "/interface/en/admin.present.json").await;
+    assert!(present["m"].get(WORD).is_some());
+    assert_eq!(cache, "no-store");
+    let version = client.inertia_get("/admin").await.page().version;
+    for (path, status) in [
+        (design, StatusCode::CONFLICT),
+        ("/admin/interface", StatusCode::OK),
+    ] {
+        let request = inertia_get(path, Some(&version)).body(Body::empty());
+        let answer = client.send(request.expect("request")).await;
+        assert_eq!(answer.status, status, "{path}");
+    }
+    // The designer reads the media library and other pages from its own, which holds the whole.
+    let held = version
+        .rsplit_once('~')
+        .expect("a catalogue's hash")
+        .0
+        .to_owned()
+        + "~"
+        + whole.rsplit('.').nth(1).expect("the hash in the address");
+    let request = inertia_get("/admin/media", Some(&held)).body(Body::empty());
+    let answer = client.send(request.expect("request")).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.page().version, held);
 }
 
 /// An override replaces a message's wording in its language (server messages included) and

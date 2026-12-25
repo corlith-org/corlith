@@ -172,7 +172,7 @@ test.describe("account cards", () => {
 
     // The people list leads whoever reads it to the card.
     await page.goto(`/admin/people?q=${username}`);
-    await expect(page.getByRole("link", { name: `View the account card of ${username}` })).toHaveAttribute("href", href ?? "");
+    await expect(page.getByRole("link", { name: `View card of ${username}` })).toHaveAttribute("href", href ?? "");
 
     // Turned off again: gone for visitors, the picture with it.
     await page.goto("/admin/account/card");

@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from "@playwright/test";
-import { ADMIN_PASSWORD, ADMIN_USER, expect, login, logout, submit, test, unique, watchCsp } from "./support";
+import { ADMIN_PASSWORD, ADMIN_USER, expect, login, logout, openInMenu, submit, test, unique, watchCsp } from "./support";
 
 test.describe("authentication", () => {
   test("an admin logs in and out", async ({ page }) => {
@@ -25,7 +25,7 @@ test.describe("authentication", () => {
       other.on("pageerror", (error) => errors.push(error.message));
       const holdsKey = () => other.evaluate((key) => window.sessionStorage.getItem(key) !== null, HISTORY_KEY);
       await other.goto("/admin");
-      await other.getByRole("navigation", { name: "Administration" }).getByRole("link", { name: "People", exact: true }).click();
+      await openInMenu(other, "People", "People");
       await expect(other).toHaveURL(/\/admin\/people$/);
       const search = other.getByLabel("Username or email");
       const asked: string[] = [];
@@ -65,7 +65,7 @@ test.describe("authentication", () => {
     });
     await login(page);
     const { other, asked } = await otherTab(context);
-    await other.getByRole("navigation", { name: "Administration" }).getByRole("link", { name: "People", exact: true }).click();
+    await openInMenu(other, "People", "People");
     await expect(other).toHaveURL(/\/admin\/people$/);
     await logout(page);
     asked.length = 0;

@@ -153,7 +153,7 @@ pub use crate::context::{
 };
 pub use crate::extract::Input;
 pub use crate::host::KernelHost;
-pub use crate::menu::{MenuItem, MenuLink, MenuRegistry};
+pub use crate::menu::{MenuGroup, MenuItem, MenuLink, MenuRegistry};
 pub use crate::module::{
     KERNEL_PROVIDER, Module, RESERVED_NAMES, Registrar, TRUSTED_READ_PROVIDERS, is_reserved,
     order_modules,

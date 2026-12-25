@@ -73,6 +73,13 @@ admin-cards-settings-saved = Réglages des cartes enregistrés.
 admin-menu-permissions = Permissions
 admin-menu-browse-plugins = Parcourir les extensions
 admin-menu-plugins = Extensions
+admin-menu-group-content = Contenu
+admin-menu-group-structure = Structure
+admin-menu-group-appearance = Apparence
+admin-menu-group-people = Personnes
+admin-menu-group-languages = Langues
+admin-menu-group-system = Système
+admin-menu-group-own = Votre compte
 admin-menu-plugin-pages = De vos extensions
 admin-menu-assistant = Assistant
 admin-menu-config = Configuration
@@ -269,6 +276,7 @@ admin-approvals-refused = Demande refusée.
 admin-approvals-enabled = Les jetons d’API peuvent maintenant demander une approbation.
 admin-approvals-disabled = Les jetons d’API ne peuvent plus demander, et toutes les demandes en attente ont pris fin.
 admin-audit-undone = Le changement est annulé.
+admin-audit-undone-partly = Le changement est annulé. { $left }
 
 ## Imports.
 admin-imports-rolling-back = L’importation est en cours d’annulation.

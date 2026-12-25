@@ -51,8 +51,8 @@ use corlith_core::{Error, Identifier, Permission, Result, Text, ValidationErrors
 use corlith_display::{Component, LabelPlacement, Presentation};
 use corlith_entity::{ConfigSchema, Entity, EntityQuery, Subtype};
 use corlith_listing::{
-    AddressParameter, Context, DOCUMENT_PREFIX, Feed, FieldMap, Layout, Listing, MAX_LISTINGS,
-    MAX_PAGE_SIZE, MAX_PAGES, Show, VisitorInput,
+    AddressParameter, Context, Criterion, DOCUMENT_PREFIX, Feed, FieldMap, Layout, Listing,
+    MAX_LISTINGS, MAX_PAGE_SIZE, MAX_PAGES, On, Op, Show, VisitorInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -231,19 +231,32 @@ impl ConfigSchema for ListingSchema {
         DOCUMENT_PREFIX
     }
 
-    /// The subtypes a listing covers.
+    /// The subtypes a listing covers, and the term set of a term its criteria name by key.
     fn rename_subtype(
         &self,
         name: &str,
         data: &Value,
         rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
-        if data.get("entity_type").and_then(Value::as_str) != Some(rename.entity_type.as_str()) {
-            return None;
+        let mut data = data.clone();
+        let mut changed = false;
+        if rename.entity_type.as_str() == crate::terms::TERM {
+            corlith_listing::definition::each_compared(&mut data, &mut |_, text| {
+                let renamed = corlith_core::KeyName::parse(text)
+                    .and_then(|name| name.renamed(&rename.from, &rename.to));
+                if let Some(renamed) = renamed {
+                    *text = renamed.to_string();
+                    changed = true;
+                }
+            });
         }
-        rename
-            .in_list_at(data, "subtypes")
-            .map(|data| (name.to_owned(), data))
+        if data.get("entity_type").and_then(Value::as_str) == Some(rename.entity_type.as_str())
+            && let Some(renamed) = rename.in_list_at(&data, "subtypes")
+        {
+            data = renamed;
+            changed = true;
+        }
+        changed.then(|| (name.to_owned(), data))
     }
 
     fn translatable(&self, _name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
@@ -583,6 +596,9 @@ async fn delete_in(
     if let Some(base) = base {
         unchanged(base, &before)?;
     }
+    let summary = json!({ "before": before });
+    let summary =
+        crate::language::configuration::recorded_with(&config, &document, summary).await?;
     config.delete(&document).await?;
     drop(config);
     let mut tx = lock.db().begin_write().await?;
@@ -592,7 +608,7 @@ async fn delete_in(
         actor,
         LISTING_DELETE,
         AuditTarget::config(&document),
-        json!({ "before": before }),
+        summary,
     )
     .await?;
     lock.release().await?;
@@ -1104,6 +1120,107 @@ fn counted_from(ctx: &AppContext, listing: &Listing) -> DateTime<Utc> {
     minute
 }
 
+/// The terms the criteria of `items` name by their key, added to `names`.
+fn terms_named(items: &[Criterion], names: &mut BTreeSet<crate::keys::Reference>) {
+    for item in items {
+        match item {
+            Criterion::Condition {
+                on: On::Field,
+                value,
+                ..
+            } => names.extend(
+                corlith_listing::definition::each_value(value)
+                    .filter_map(corlith_listing::compile::named_term)
+                    .map(|name| (crate::terms::TERM, name)),
+            ),
+            Criterion::Condition { .. } => {}
+            Criterion::Group { items, .. } => terms_named(items, names),
+        }
+    }
+}
+
+/// `items` with every term named by its key as the id `ids` has for it. A condition left without
+/// the term it compares with selects nothing, whatever it asks of it: "not this term" would
+/// otherwise select everything, and the items of a hidden term with it.
+fn with_terms(
+    items: Vec<Criterion>,
+    fields: &FieldMap,
+    ids: &BTreeMap<crate::keys::Reference, Uuid>,
+) -> Vec<Criterion> {
+    let id_of = |value: Value| match corlith_listing::compile::named_term(&value) {
+        Some(name) => ids
+            .get(&(crate::terms::TERM, name))
+            .map(|id| Value::String(id.hyphenated().to_string())),
+        None => Some(value),
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            Criterion::Condition {
+                on: On::Field,
+                field: Some(field),
+                op,
+                value,
+                quantifier,
+            } if fields.kind(&field) == Some(corlith_entity::FieldKind::Reference) => {
+                let found = match value {
+                    Value::Array(values) => {
+                        let had = values.len();
+                        let left: Vec<Value> = values.into_iter().filter_map(id_of).collect();
+                        (had == 0 || !left.is_empty()).then_some(Value::Array(left))
+                    }
+                    one => id_of(one),
+                };
+                match found {
+                    Some(value) => Criterion::Condition {
+                        on: On::Field,
+                        field: Some(field),
+                        op,
+                        value,
+                        quantifier,
+                    },
+                    None => Criterion::Condition {
+                        // Nobody's items: there is no such account.
+                        on: On::Author,
+                        field: None,
+                        op: Op::Eq,
+                        value: Value::String(Uuid::nil().hyphenated().to_string()),
+                        quantifier,
+                    },
+                }
+            }
+            Criterion::Group { matching, items } => Criterion::Group {
+                matching,
+                items: with_terms(items, fields, ids),
+            },
+            other => other,
+        })
+        .collect()
+}
+
+/// `prepared` with the terms its criteria name by key looked up as `principal` may view them: one
+/// that is not there and one the viewer may not see are one answer.
+async fn terms_by_id<'a>(
+    ctx: &AppContext,
+    principal: &Principal,
+    prepared: &'a Prepared,
+) -> Result<std::borrow::Cow<'a, Prepared>> {
+    let mut names = BTreeSet::new();
+    terms_named(&prepared.listing.criteria.items, &mut names);
+    if names.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(prepared));
+    }
+    let ids = crate::keys::seen(ctx, crate::keys::Viewer::Of(principal), &names)
+        .await?
+        .into_iter()
+        .map(|(name, term)| (name, term.id))
+        .collect();
+    let mut found = prepared.clone();
+    let items = std::mem::take(&mut found.listing.criteria.items);
+    found.listing.criteria.items = with_terms(items, &prepared.fields, &ids);
+    Ok(std::borrow::Cow::Owned(found))
+}
+
 /// The query of `prepared` for `principal` (before access restrictions, which
 /// `EntityAccess::query` adds), unpaged.
 fn query(
@@ -1177,7 +1294,8 @@ pub async fn count(
         input: &input,
         ..*request
     };
-    let query = query(ctx, prepared, principal, &request, &code, &settings.default)?.limit(1);
+    let named = Box::pin(terms_by_id(ctx, principal, prepared)).await?;
+    let query = query(ctx, &named, principal, &request, &code, &settings.default)?.limit(1);
     Ok(Some(ctx.entity_access.query(principal, query).await?.total))
 }
 
@@ -1227,9 +1345,10 @@ pub async fn run(
     }
     let (code, settings) = language(ctx, request.language).await?;
     let input = visible_references(ctx, principal, prepared, request.input).await?;
+    let named = Box::pin(terms_by_id(ctx, principal, prepared)).await?;
     let query = query(
         ctx,
-        prepared,
+        &named,
         principal,
         &Request {
             input: &input,
@@ -1673,6 +1792,27 @@ pub fn tags(listing: &Listing, items: &[Entity]) -> Result<Vec<Tag>> {
         tags.push(Tag::entity(&listing.entity_type, item.id));
     }
     Ok(tags)
+}
+
+/// `listings` as a form offers them to choose from, `{ name, label }`: the label in the request's
+/// language (configuration translation). A translated one has the listing's name in brackets,
+/// since a translator may write anything there.
+pub async fn offered(ctx: &AppContext, listings: Vec<Listing>) -> Vec<Value> {
+    let mut choices = Vec::with_capacity(listings.len());
+    for listing in listings {
+        let (name, original) = (listing.name.clone(), listing.label.clone());
+        let shown = ctx
+            .config_translations
+            .shown(&listing.document_name(), listing)
+            .await;
+        let label = if shown.label == original {
+            original
+        } else {
+            format!("{} ({name})", shown.label)
+        };
+        choices.push(json!({ "name": name, "label": label }));
+    }
+    choices
 }
 
 /// How the frontend shows a listing's results and what a visitor may choose (the

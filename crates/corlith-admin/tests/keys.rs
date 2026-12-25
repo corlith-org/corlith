@@ -717,3 +717,134 @@ async fn the_form_keeps_its_link_by_key(db: Db) {
         assert_eq!(link["target"]["id"], json!("key:article/about"));
     }
 }
+
+/// An export names the terms a listing's criteria compare with by their key — one the exporter may
+/// not view stays the id the listing holds —, an import takes both, and a renamed term set takes
+/// the keys that name its terms with it.
+#[corlith_db::test]
+async fn a_listing_names_its_terms_by_key_in_an_export(db: Db) {
+    let (app, _root) = site(db).await;
+    let ctx = app.context();
+    let operator = Actor::testing_operator();
+    corlith_kernel::terms::create_set(ctx, &operator, name("topics"), "Topics", "")
+        .await
+        .expect("a set");
+    ctx.entity_access
+        .create_subtype(
+            &operator,
+            Subtype::new(name("content"), name("story"), "Story")
+                .with_field(
+                    corlith_entity::FieldDefinition::new(
+                        name("topic"),
+                        "Topic",
+                        name("entity_reference"),
+                    )
+                    .settings(json!({ "target_type": "term", "target_subtypes": ["topics"] })),
+                )
+                .with_field(corlith_entity::FieldDefinition::new(
+                    name("code"),
+                    "Code",
+                    name("text"),
+                )),
+        )
+        .await
+        .expect("a type");
+    let mut ids = Vec::new();
+    for (key, live) in [("rust", true), ("secret", false)] {
+        let input = json!({ "type": "topics", "title": key, "key": key });
+        let made = tool(ctx, "term.create", input).await;
+        let id = Uuid::try_parse(made["id"].as_str().expect("an id")).expect("a uuid");
+        let stored = ctx.entities.get_raw(id).await.expect("stored");
+        ctx.entity_access
+            .update(
+                Invoker::operator(&OperatorKey::testing()).principal(),
+                id,
+                stored.revision_id,
+                corlith_kernel::EntityEdit {
+                    title: key.to_owned(),
+                    published: live,
+                    fields: serde_json::Map::new(),
+                },
+            )
+            .await
+            .expect("saved");
+        ids.push(id.to_string());
+    }
+    let listing = json!({
+        "name": "news", "label": "News", "entity_type": "content", "subtypes": ["story"],
+        "criteria": { "items": [
+            { "kind": "condition", "on": "field", "field": "topic", "op": "in", "value": ids },
+            { "kind": "group", "match": "any", "items": [
+                { "kind": "condition", "on": "field", "field": "topic", "op": "ne", "value": ids[0] },
+                { "kind": "condition", "on": "field", "field": "code", "op": "eq", "value": ids[0] }
+            ] }
+        ] }
+    });
+    let listing = serde_json::from_value(listing).expect("a listing");
+    corlith_kernel::listings::save(ctx, &operator, listing, true)
+        .await
+        .expect("saved");
+    let compared = |data: &Value| {
+        let items = &data["criteria"]["items"];
+        json!([
+            items[0]["value"],
+            items[1]["items"][0]["value"],
+            items[1]["items"][1]["value"]
+        ])
+    };
+    let all = export_documents(ctx, &operator).await.expect("exported");
+    assert_eq!(
+        compared(&all["listing.news"]),
+        json!([
+            ["key:topics/rust", "key:topics/secret"],
+            "key:topics/rust",
+            ids[0]
+        ]),
+        "a text that only looks like an id is left"
+    );
+    let builder = [
+        "admin.access",
+        "listings.administer",
+        "config.administer",
+        "content.view_published",
+        "term.view_published",
+    ];
+    role(ctx, "builder", &builder).await;
+    let ben = user(ctx, "ben", &["builder"]).await;
+    let his = export_documents(ctx, &Actor::user(ben.id))
+        .await
+        .expect("exported");
+    assert_eq!(
+        compared(&his["listing.news"])[0],
+        json!(["key:topics/rust", ids[1]]),
+        "that the hidden term has a key is not said"
+    );
+    // Taken in as it went out, and stored as it was given.
+    import_config(
+        ctx,
+        &operator,
+        Documents::from_values(all.clone()).expect("documents"),
+        false,
+    )
+    .await
+    .expect("imported");
+    let stored = async || {
+        let document = ctx.config.get("listing.news").await.expect("read");
+        compared(&document.expect("there"))
+    };
+    assert_eq!(stored().await, compared(&all["listing.news"]));
+    let (terms, topics) = (name("term"), name("topics"));
+    corlith_kernel::subtype_rename::rename_subtype(
+        ctx,
+        &operator,
+        &terms,
+        &topics,
+        name("subjects"),
+    )
+    .await
+    .expect("renamed");
+    assert_eq!(
+        stored().await[0],
+        json!(["key:subjects/rust", "key:subjects/secret"])
+    );
+}

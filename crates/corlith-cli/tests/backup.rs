@@ -1117,3 +1117,73 @@ async fn names_in_a_backup_cannot_steer_the_terminal(db: Db) {
     let error = fails(&env, &missing).await.to_string();
     assert!(clean(&error) && error.contains("[2J"), "{error:?}");
 }
+
+/// The records of scheduled backups, as text and as JSON; nothing a record holds reaches the
+/// terminal as a control character.
+#[corlith_db::test]
+async fn the_scheduled_backups_are_listed(db: Db) {
+    let dir = tempfile::tempdir().expect("dir");
+    let env = environment(&db, dir.path());
+    let out = ok(&env, &["backup", "list"]).await;
+    assert!(out.contains("No scheduled backup is on record."), "{out}");
+    assert_eq!(ok(&env, &["backup", "list", "--json"]).await.trim(), "[]");
+    let at = corlith_db::Timestamp::now();
+    db.execute(
+        &corlith_db::sea_query::Query::insert()
+            .into_table("scheduled_backups")
+            .columns([
+                "id",
+                "job_id",
+                "place",
+                "name",
+                "state",
+                "contents",
+                "encrypted",
+                "bytes",
+                "started_at",
+                "seen_at",
+                "ended_at",
+                "cleared",
+                "error",
+                "asked",
+            ])
+            .values([
+                Uuid::now_v7().into(),
+                Uuid::now_v7().into(),
+                "dir:/srv/\u{1b}]0;backups".into(),
+                "one".into(),
+                "failed".into(),
+                "whole".into(),
+                false.into(),
+                1234_i64.into(),
+                at.into(),
+                at.into(),
+                at.into(),
+                true.into(),
+                "the disk is \u{1b}[2J full\u{9b}".into(),
+                true.into(),
+            ])
+            .expect("a row")
+            .to_owned(),
+    )
+    .await
+    .expect("written");
+    let out = ok(&env, &["backup", "list"]).await;
+    for told in [
+        "failed",
+        "1234 bytes",
+        "not encrypted",
+        "asked for",
+        "dir:/srv/",
+        "the disk is",
+    ] {
+        assert!(out.contains(told), "{told}: {out}");
+    }
+    let steers = |out: &str| out.chars().any(|c| c.is_control() && c != '\n');
+    assert!(!steers(&out), "{out:?}");
+    let json = ok(&env, &["backup", "list", "--json"]).await;
+    assert!(!steers(&json), "{json:?}");
+    let listed: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+    assert_eq!(listed[0]["state"], "failed");
+    assert_eq!(listed[0]["bytes"], 1234);
+}

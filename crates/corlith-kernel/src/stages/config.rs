@@ -309,14 +309,14 @@ pub async fn delete(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
         .await?
         .into_result()?;
     let document = before.document_name();
-    ctx.config.on(lock.db()).delete(&document).await?;
-    lock.record(
-        actor,
-        SET_DELETE,
-        AuditTarget::config(&document),
-        json!({ "before": before }),
-    )
-    .await?;
+    let config = ctx.config.on(lock.db());
+    let summary = json!({ "before": before });
+    let summary =
+        crate::language::configuration::recorded_with(&config, &document, summary).await?;
+    config.delete(&document).await?;
+    drop(config);
+    lock.record(actor, SET_DELETE, AuditTarget::config(&document), summary)
+        .await?;
     let retired = retired_moves(Some(&before), None);
     if !retired.is_empty() {
         lock.revoke_retired(

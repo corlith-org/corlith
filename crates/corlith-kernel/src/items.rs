@@ -504,6 +504,38 @@ pub async fn new_item(
     })
 }
 
+/// A new translation held to what a save of it asks, as [`new_item`] holds an item: `unsaved` says
+/// into which language and of which item. Who may add it is the caller's to decide.
+pub(crate) async fn new_translation(
+    ctx: &AppContext,
+    principal: &Principal,
+    subtype: &Subtype,
+    unsaved: &Entity,
+    title: String,
+    fields: serde_json::Map<String, Value>,
+    published: bool,
+) -> Result<Save> {
+    corlith_api::input::known_fields(subtype, &fields)?;
+    capped(&fields)?;
+    let named: Vec<String> = fields.keys().cloned().collect();
+    let fields =
+        offered_fields(ctx, principal, subtype, Some(unsaved), named.iter(), fields).await?;
+    let edit = crate::EntityEdit {
+        title,
+        published,
+        fields,
+    };
+    checked(ctx, principal, subtype, Some(unsaved), &edit).await?;
+    let changes = changes_of("", &serde_json::Map::new(), &named, &edit);
+    Ok(Save {
+        subtype: subtype.clone(),
+        stored: None,
+        expected: None,
+        edit,
+        changes,
+    })
+}
+
 /// A change of item `id` of `subtype` by the principal: it may view the item (else not found)
 /// and change it (else refused); for a staged item, its latest version (the pending one, which
 /// the caller must be allowed to see); `expected` — when given — must be that version's

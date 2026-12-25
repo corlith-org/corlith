@@ -258,6 +258,8 @@ describe("Admin/Content/Scheduled", () => {
     });
     expect(screen.getByRole("link", { name: "Hello world" })).toHaveAttribute("href", `/admin/content/content/${ENTITY_ID}/edit`);
     expect(screen.getByText("2027-01-01 10:00")).toBeInTheDocument();
+    // On a telephone it folds, as every table of the administration.
+    expect(screen.getByRole("table", { name: "Scheduled changes" })).toHaveClass("table--folds");
     expect(screen.getByText("Publish")).toBeInTheDocument();
     const zone = screen.getByRole("combobox", { name: /Site time zone/ });
     await userEvent.clear(zone);

@@ -12,6 +12,7 @@ use corlith_cache::ManualClock;
 use corlith_core::{Identifier, Settings};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Order, Query};
+use corlith_db::sqlx::types::Json;
 use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_jobs::testing::InlineRunner;
@@ -443,4 +444,42 @@ async fn an_account_turns_them_off_for_itself(db: Db) {
     choose(ctx, ada.id, true).await.expect("chosen");
     site.later(61).await;
     assert_eq!(to(&site.told().await), ["ada@example.com"]);
+}
+
+/// The mail to somebody who may decide is a sensitive job, as every mail the site sends to an
+/// account: the address is gone from it once it is sent.
+#[corlith_db::test]
+async fn the_notice_leaves_no_address_in_the_queue(db: Db) {
+    let site = Site::new(db, |_| {}).await;
+    site.asked("First").await;
+    site.later(2).await;
+    tell(site.ctx()).await.expect("told");
+    let stored = async || -> Vec<(bool, Option<Json<serde_json::Value>>)> {
+        site.ctx()
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["sensitive", "payload"])
+                    .from("jobs")
+                    .and_where(Expr::col("sensitive").eq(true))
+                    .to_owned(),
+            )
+            .await
+            .expect("read")
+    };
+    let holds = |rows: &[(bool, Option<Json<serde_json::Value>>)]| {
+        rows.iter()
+            .filter_map(|(_, payload)| payload.as_ref())
+            .any(|json| json.0.to_string().contains("ada@example.com"))
+    };
+    assert!(
+        holds(&stored().await),
+        "a sensitive job carries the address"
+    );
+    InlineRunner::new(site.ctx().jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("runs");
+    assert_eq!(to(&site.mail.take()), ["ada@example.com"]);
+    assert!(!holds(&stored().await), "and no longer once it is sent");
 }

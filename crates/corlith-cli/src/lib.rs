@@ -401,6 +401,13 @@ pub enum BackupCommand {
     /// Start the scheduled backup now, as `[backup.schedule]` says (audited). A worker makes it
     /// (`corlith serve`, or `corlith jobs work`); `corlith status` says how it went.
     Now,
+    /// The records of the scheduled backups, newest first: when, what became of each, how large,
+    /// whether encrypted, asked for or scheduled, where, and why one is not kept.
+    List {
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Read a whole backup and check that nothing in it is damaged or missing. Needs no database.
     Verify {
         file: PathBuf,
@@ -1505,13 +1512,13 @@ mod tests {
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
         // corlith, serve, setup, healthcheck, migrate, completion, status, routes, doctor, deploy(2: status, mark), maintenance(3: on, off, status), user(14: with list,
-        // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(5: create, now, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
+        // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(6: create, now, list, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(6: work, list, run-due,
         // retry, cancel, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status), design(check), state(4: list, get, set, delete), log(4: list, show, follow, undo),
         // media(renditions: flush, build), translations(3: status, export, import),
-        // content(17: types, describe, sample, list,
-        // show, create, update, publish, unpublish, delete, revisions, revert, rekey,
+        // content(18: types, describe, sample, list,
+        // show, create, update, publish, move-stage, unpublish, delete, revisions, revert, rekey,
         // release-key, export, import, prune), import(5: inspect, run, status, messages, rollback), term(5: list, create, update, delete, rekey),
         // menu(4: list, add, update,
         // remove), agent(12: create, list, show, set-budgets, pause, resume, delete, pause-all,
@@ -1529,7 +1536,7 @@ mod tests {
                 + (1 + 14)
                 + (1 + 4)
                 + (1 + 2)
-                + (1 + 5)
+                + (1 + 6)
                 + 1
                 + (1 + 6)
                 + (1 + 23 + 1 + 4)
@@ -1548,7 +1555,7 @@ mod tests {
                 + (1 + 5)
                 + (1 + 2)
                 + (1 + 1)
-                + (1 + 17)
+                + (1 + 18)
                 + (1 + 12)
                 + (1 + 5)
                 + (1 + 4)

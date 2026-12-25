@@ -210,6 +210,7 @@ export const APPROVALS_ENABLE_URL = "/admin/approvals/enable";
 export const APPROVALS_DISABLE_URL = "/admin/approvals/disable";
 export const APPROVALS_NOTICES_URL = "/admin/approvals/notices";
 export const BACKUP_NOW_URL = "/admin/backups/now";
+export const BACKUP_NOTICES_URL = "/admin/backups/notices";
 
 export function approvalUrl(id: string, action?: "approve" | "refuse"): string {
   return action === undefined ? `${APPROVALS_URL}/${seg(id)}` : `${APPROVALS_URL}/${seg(id)}/${action}`;

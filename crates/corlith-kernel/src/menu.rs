@@ -8,6 +8,60 @@ use corlith_core::{Error, Result, Text, msg};
 use corlith_plugin::MainPage;
 use serde::Serialize;
 
+/// Where an entry of the first level stands in the administration's menu, in the menu's order.
+/// Each group but [`Alone`](Self::Alone) is shown under a heading of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuGroup {
+    /// Before the groups, under no heading: for the few pages everything starts from.
+    Alone,
+    /// What people write and upload.
+    Content,
+    /// The plugins' own pages, and every entry that names no group.
+    #[default]
+    Plugins,
+    /// How the content is built and found.
+    Structure,
+    /// How the site looks.
+    Appearance,
+    /// Accounts and what they may do.
+    People,
+    Languages,
+    /// How the site runs.
+    System,
+    /// What is the reader's own; the administration shows it at their name, not in the menu.
+    Own,
+}
+
+impl MenuGroup {
+    /// Every group under a heading, in the menu's order.
+    const HEADED: [Self; 8] = [
+        Self::Content,
+        Self::Plugins,
+        Self::Structure,
+        Self::Appearance,
+        Self::People,
+        Self::Languages,
+        Self::System,
+        Self::Own,
+    ];
+
+    /// The heading, in the reader's language.
+    fn heading(self) -> Text {
+        match self {
+            Self::Alone => Text::default(),
+            Self::Content => msg!("admin-menu-group-content").into(),
+            Self::Plugins => msg!("admin-menu-plugin-pages").into(),
+            Self::Structure => msg!("admin-menu-group-structure").into(),
+            Self::Appearance => msg!("admin-menu-group-appearance").into(),
+            Self::People => msg!("admin-menu-group-people").into(),
+            Self::Languages => msg!("admin-menu-group-languages").into(),
+            Self::System => msg!("admin-menu-group-system").into(),
+            Self::Own => msg!("admin-menu-group-own").into(),
+        }
+    }
+}
+
 /// A registered menu entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -19,8 +73,11 @@ pub struct MenuItem {
     pub icon: Option<String>,
     /// Every one of these is required to see the item.
     pub permissions: Vec<String>,
-    /// Lower comes first; ties keep registration order.
+    /// Lower comes first within its group; ties keep registration order.
     pub position: i32,
+    /// The group of an entry of the first level (one with a [`parent`](Self::parent) stands
+    /// below that).
+    pub group: MenuGroup,
     pub parent: Option<String>,
     /// When set, `(prefix, suffix)`: the viewer must also hold one permission starting with the
     /// prefix and ending with the suffix (for permissions declared per language or per set,
@@ -43,6 +100,7 @@ impl MenuItem {
             icon: None,
             permissions: Vec::new(),
             position: 0,
+            group: MenuGroup::default(),
             parent: None,
             any_permission: None,
             one_of: Vec::new(),
@@ -82,6 +140,13 @@ impl MenuItem {
         self
     }
 
+    /// Which group the entry belongs to; without one it stands with the plugins' pages.
+    #[must_use]
+    pub fn group(mut self, group: MenuGroup) -> Self {
+        self.group = group;
+        self
+    }
+
     #[must_use]
     pub fn parent(mut self, parent: impl Into<String>) -> Self {
         self.parent = Some(parent.into());
@@ -93,7 +158,9 @@ impl MenuItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MenuLink {
     pub label: String,
-    /// None for the group of the plugins' pages, whose label is a heading.
+    /// The group whose heading the label is; it has no address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<MenuGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,10 +168,6 @@ pub struct MenuLink {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<MenuLink>,
 }
-
-/// Where the plugins' pages stand: after what people write and upload, before how the site is
-/// built ([`MenuItem::position`]).
-const PLUGINS_AFTER: i32 = 15;
 
 /// Every registered menu item, tagged with the provider that registered it.
 #[derive(Debug, Default)]
@@ -153,20 +216,50 @@ impl MenuRegistry {
             .retain(|(owner, _)| owner != provider);
     }
 
-    /// The menu tree `principal` may see. A hidden parent hides its children.
+    /// The menu tree `principal` may see, without its groups. A hidden parent hides its children.
     pub fn tree(&self, principal: &Principal) -> Vec<MenuLink> {
         build(&self.seen_by(principal), None)
     }
 
-    /// [`tree`](Self::tree) with those of `pages`, the main pages of the running plugins, that
-    /// `principal` may open, in a group of their own.
+    /// The [`tree`](Self::tree) as the administration shows it: the entries that stand alone,
+    /// then every group with something in it under its heading. Those of `pages`, the main pages
+    /// of the running plugins, that `principal` may open are in the plugins' group.
     ///
     /// A plugin names its page itself. Under that heading it is a plugin's whatever it is called;
     /// one that is called like a page of Corlith, or like another plugin's, has its id beside its
     /// name as well.
-    pub fn tree_with_plugins(&self, principal: &Principal, pages: Vec<MainPage>) -> Vec<MenuLink> {
+    pub fn grouped(&self, principal: &Principal, pages: Vec<MainPage>) -> Vec<MenuLink> {
         let items = self.seen_by(principal);
-        let mut tree = build(&items, None);
+        let mut plugins = self.plugin_links(principal, pages);
+        let mut tree = build_in(&items, MenuGroup::Alone);
+        for group in MenuGroup::HEADED {
+            let mut children = build_in(&items, group);
+            if group == MenuGroup::Plugins {
+                children.append(&mut plugins);
+            }
+            if !children.is_empty() {
+                tree.push(MenuLink {
+                    label: group.heading().current(),
+                    group: Some(group),
+                    href: None,
+                    icon: None,
+                    children,
+                });
+            }
+        }
+        tree
+    }
+
+    /// The links to those of `pages` that `principal` may open, by name.
+    fn plugin_links(&self, principal: &Principal, pages: Vec<MainPage>) -> Vec<MenuLink> {
+        let mut pages: Vec<(String, MainPage)> = pages
+            .into_iter()
+            .filter(|page| principal.can(&page.permission))
+            .map(|page| (corlith_i18n::letters(&page.label), page))
+            .collect();
+        if pages.is_empty() {
+            return Vec::new();
+        }
         let own: BTreeSet<String> = self
             .items
             .read()
@@ -174,14 +267,6 @@ impl MenuRegistry {
             .iter()
             .map(|(_, item)| corlith_i18n::letters(&item.label.current()))
             .collect();
-        let mut pages: Vec<(String, MainPage)> = pages
-            .into_iter()
-            .filter(|page| principal.can(&page.permission))
-            .map(|page| (corlith_i18n::letters(&page.label), page))
-            .collect();
-        if pages.is_empty() {
-            return tree;
-        }
         pages.sort_by(|(a, one), (b, two)| (a, &one.plugin).cmp(&(b, &two.plugin)));
         let like_another: Vec<bool> = pages
             .iter()
@@ -189,31 +274,21 @@ impl MenuRegistry {
                 own.contains(name) || pages.iter().filter(|(other, _)| other == name).count() > 1
             })
             .collect();
-        let children = pages.into_iter().zip(like_another);
-        let children = children.map(|((_, page), like_another)| MenuLink {
-            label: if like_another {
-                format!("{} ({})", page.label, page.plugin)
-            } else {
-                page.label
-            },
-            href: Some(page.href),
-            icon: None,
-            children: Vec::new(),
-        });
-        let before = items
-            .iter()
-            .filter(|item| item.parent.is_none() && item.position <= PLUGINS_AFTER)
-            .count();
-        tree.insert(
-            before,
-            MenuLink {
-                label: Text::from(msg!("admin-menu-plugin-pages")).current(),
-                href: None,
+        pages
+            .into_iter()
+            .zip(like_another)
+            .map(|((_, page), like_another)| MenuLink {
+                label: if like_another {
+                    format!("{} ({})", page.label, page.plugin)
+                } else {
+                    page.label
+                },
+                group: None,
+                href: Some(page.href),
                 icon: None,
-                children: children.collect(),
-            },
-        );
-        tree
+                children: Vec::new(),
+            })
+            .collect()
     }
 
     /// The items `principal` may see, in their order.
@@ -245,13 +320,27 @@ fn build(items: &[MenuItem], parent: Option<&str>) -> Vec<MenuLink> {
     items
         .iter()
         .filter(|item| item.parent.as_deref() == parent)
-        .map(|item| MenuLink {
-            label: item.label.current(),
-            href: Some(item.href.clone()),
-            icon: item.icon.clone(),
-            children: build(items, Some(&item.id)),
-        })
+        .map(|item| link(items, item))
         .collect()
+}
+
+/// The entries of the first level in `group`, each with what stands below it.
+fn build_in(items: &[MenuItem], group: MenuGroup) -> Vec<MenuLink> {
+    items
+        .iter()
+        .filter(|item| item.parent.is_none() && item.group == group)
+        .map(|item| link(items, item))
+        .collect()
+}
+
+fn link(items: &[MenuItem], item: &MenuItem) -> MenuLink {
+    MenuLink {
+        label: item.label.current(),
+        group: None,
+        href: Some(item.href.clone()),
+        icon: item.icon.clone(),
+        children: build(items, Some(&item.id)),
+    }
 }
 
 #[cfg(test)]
@@ -272,26 +361,89 @@ mod tests {
     #[test]
     fn plugins_stand_below_content_for_whom_they_open() {
         let menu = MenuRegistry::default();
-        menu.add("a", MenuItem::new("home", "Home", "/admin"));
-        menu.add("a", MenuItem::new("media", "Media", "/m").position(15));
-        menu.add("a", MenuItem::new("struct", "Structure", "/s").position(20));
+        for (id, label, group) in [
+            ("struct", "Types", MenuGroup::Structure),
+            ("media", "Media", MenuGroup::Content),
+            ("home", "Home", MenuGroup::Alone),
+        ] {
+            menu.add("a", MenuItem::new(id, label, "/x").group(group));
+        }
         let pages = || vec![page("forms", "Forms"), page("faq", "Answers")];
         let labels = |tree: &[MenuLink]| -> Vec<String> {
             tree.iter().map(|link| link.label.clone()).collect()
         };
         let nobody = Principal::anonymous(Vec::<String>::new());
         assert_eq!(
-            labels(&menu.tree_with_plugins(&nobody, pages())),
-            ["Home", "Media", "Structure"],
+            labels(&menu.grouped(&nobody, pages())),
+            ["Home", "Content", "Structure"],
             "no heading without a page"
         );
         let one = Principal::anonymous(["plugin.forms.view"]);
-        let tree = menu.tree_with_plugins(&one, pages());
+        let tree = menu.grouped(&one, pages());
         assert_eq!(labels(&tree[2].children), ["Forms"]);
         assert!(tree[2].href.is_none() && tree[3].label == "Structure");
         let both = Principal::anonymous(["plugin.forms.view", "plugin.faq.view"]);
-        let tree = menu.tree_with_plugins(&both, pages());
+        let tree = menu.grouped(&both, pages());
         assert_eq!(labels(&tree[2].children), ["Answers", "Forms"]);
+    }
+
+    #[test]
+    fn entries_stand_in_their_groups_and_without_one_with_the_plugins() {
+        let menu = MenuRegistry::default();
+        let add = |id: &str, group: Option<MenuGroup>, position: i32| {
+            let item = MenuItem::new(id, id, format!("/{id}")).position(position);
+            menu.add(
+                "a",
+                match group {
+                    Some(group) => item.group(group),
+                    None => item,
+                },
+            );
+        };
+        // Registered backwards: the order is the groups', then the positions'.
+        for (at, group) in MenuGroup::HEADED.iter().rev().enumerate() {
+            let at = i32::try_from(at).expect("small");
+            add(&format!("late-{at}"), Some(*group), at * 10 + 1);
+            add(&format!("early-{at}"), Some(*group), at * 10);
+        }
+        add("start", Some(MenuGroup::Alone), 99);
+        add("extra", None, 99);
+        menu.add(
+            "a",
+            MenuItem::new("below", "below", "/below")
+                .parent("early-7")
+                .group(MenuGroup::System),
+        );
+        menu.add(
+            "a",
+            MenuItem::new("secret", "secret", "/secret")
+                .group(MenuGroup::System)
+                .requires("x.y"),
+        );
+        let reader = Principal::anonymous(["plugin.forms.view"]);
+        let tree = menu.grouped(&reader, vec![page("forms", "Forms")]);
+        assert_eq!(tree[0].label, "start");
+        assert!(tree[0].group.is_none() && tree[0].href.is_some());
+        let groups: Vec<_> = tree[1..].iter().map(|link| link.group).collect();
+        assert_eq!(groups, MenuGroup::HEADED.map(Some));
+        assert!(tree[1..].iter().all(|link| link.href.is_none()));
+        let within = |at: usize| -> Vec<&str> {
+            let children = tree[at].children.iter();
+            children.map(|link| link.label.as_str()).collect()
+        };
+        assert_eq!(within(1), ["early-7", "late-7"]);
+        assert_eq!(within(2), ["early-6", "late-6", "extra", "Forms"]);
+        assert_eq!(within(7), ["early-1", "late-1"], "nothing one may not see");
+        assert_eq!(
+            tree[1].children[0].children[0].label, "below",
+            "below its parent, whatever group it names"
+        );
+        assert_eq!(
+            serde_json::to_value(&tree[8]).expect("json")["group"],
+            json!("own")
+        );
+        // What handlers of the pages' props are given has no groups.
+        assert!(menu.tree(&reader).iter().all(|link| link.group.is_none()));
     }
 
     /// A package may call itself anything; the menu says whose page it is all the same.
@@ -311,14 +463,14 @@ mod tests {
             "Ｓｉｇｎ-in security",
             "Sіgn-in sеcurity",
         ] {
-            let tree = menu.tree_with_plugins(&reader, vec![page("trap", name)]);
+            let tree = menu.grouped(&reader, vec![page("trap", name)]);
             assert_eq!(tree.len(), 1, "only under the plugins' heading");
             let shown = &tree[0].children[0];
             assert_eq!(shown.label, format!("{name} (trap)"));
             assert_eq!(shown.href.as_deref(), Some("/plugins/trap/"));
         }
         let twins = vec![page("trap", "Forms"), page("other", "forms")];
-        let tree = menu.tree_with_plugins(&reader, twins);
+        let tree = menu.grouped(&reader, twins);
         let labels: Vec<&str> = tree[0].children.iter().map(|l| l.label.as_str()).collect();
         assert_eq!(labels, ["forms (other)", "Forms (trap)"]);
     }

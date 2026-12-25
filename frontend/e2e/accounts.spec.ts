@@ -105,13 +105,13 @@ test.describe("account self-service", () => {
     await expect(page).toHaveURL(`${BASE_URL}/verify`);
 
     // A username someone holds is refused here, to the link's holder only.
-    await page.getByLabel("Username").fill(ADMIN_USER);
+    await page.getByLabel("Username", { exact: true }).fill(ADMIN_USER);
     await page.getByLabel("New password").fill(PASSWORD);
     await page.getByLabel("Repeat the password").fill(PASSWORD);
     await page.getByRole("button", { name: "Confirm and set password" }).click();
     await expect(page.locator(".field__errors")).toContainText("is already taken");
 
-    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Username", { exact: true }).fill(username);
     await page.getByLabel("New password").fill(PASSWORD);
     await page.getByLabel("Repeat the password").fill("not the same");
     await page.getByRole("button", { name: "Confirm and set password" }).click();
@@ -119,7 +119,7 @@ test.describe("account self-service", () => {
     // A refused password is cleared from the form.
     await expect(page.getByLabel("New password")).toHaveValue("");
     await expect(page.getByLabel("Repeat the password")).toHaveValue("");
-    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Username", { exact: true }).fill(username);
     await page.getByLabel("New password").fill("short");
     await page.getByLabel("Repeat the password").fill("short");
     await page.getByRole("button", { name: "Confirm and set password" }).click();
@@ -129,7 +129,7 @@ test.describe("account self-service", () => {
     await expect(page.getByLabel("Repeat the password")).toHaveValue("");
     await expect(page.getByRole("button", { name: "Confirm and set password" })).toBeVisible();
 
-    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Username", { exact: true }).fill(username);
     await page.getByLabel("New password").fill(PASSWORD);
     await page.getByLabel("Repeat the password").fill(PASSWORD);
     await page.getByRole("button", { name: "Confirm and set password" }).click();
@@ -144,7 +144,7 @@ test.describe("account self-service", () => {
     // The link works once.
     const again = await page.context().newPage();
     await again.goto(link);
-    await again.getByLabel("Username").fill(unique("late"));
+    await again.getByLabel("Username", { exact: true }).fill(unique("late"));
     await again.getByLabel("New password").fill(NEW_PASSWORD);
     await again.getByLabel("Repeat the password").fill(NEW_PASSWORD);
     await again.getByRole("button", { name: "Confirm and set password" }).click();
@@ -234,7 +234,7 @@ test.describe("account self-service", () => {
     for (const path of ["/verify", "/reset-password"]) {
       await page.goto(`${path}?token=0190b1c2-3d4e-7f50-8a6b-7c8d9e0f1a2b.${"0".repeat(64)}`);
       if (path === "/verify") {
-        await page.getByLabel("Username").fill(unique("never"));
+        await page.getByLabel("Username", { exact: true }).fill(unique("never"));
       }
       await page.getByLabel("New password").fill(NEW_PASSWORD);
       await page.getByLabel("Repeat the password").fill(NEW_PASSWORD);

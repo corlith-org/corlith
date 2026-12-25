@@ -49,7 +49,7 @@ curl -H "Authorization: Bearer $CORLITH_TOKEN" https://site.example/api/v1/me
 
 Make one:
 
-- in the admin: **API tokens** (`/admin/account/tokens`), for your own account. You need the
+- in the admin: **API tokens** behind your name (`/admin/account/tokens`), for your own account. You need the
   permission *Use API tokens* (`api.tokens.own`) and must enter your password again. The token
   is shown **once**, in the answer to the request that made it;
 - on the command line, for any account (as the operator):

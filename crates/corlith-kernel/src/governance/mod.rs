@@ -2969,6 +2969,12 @@ impl RecordLock {
         kv.on(self.0.db())
     }
 
+    /// A part of the lock's transaction, for what is to be written with the records or not at
+    /// all: a job, queued in it.
+    pub(crate) async fn begin_write(&self) -> Result<corlith_db::Tx> {
+        self.0.db().begin_write().await
+    }
+
     /// Remove the follow-ups `ids` of address writes, carried out, in the lock's transaction.
     pub(crate) async fn remove_follow_ups(&self, ids: Vec<Uuid>) -> Result<()> {
         self.0
@@ -4829,6 +4835,8 @@ struct CheckedImport {
     stored: BTreeMap<String, Value>,
     after: BTreeMap<String, Value>,
     target: BTreeMap<String, Value>,
+    /// The translations an undo does not put back, by name, and why.
+    left: BTreeMap<String, String>,
 }
 
 /// Which stored documents a configuration import changes.
@@ -4938,6 +4946,12 @@ impl ImportScope {
                 if edit.deletes() {
                     after.remove(&edit.name);
                 }
+                if edit.takes_translations() {
+                    after.retain(|name, _| {
+                        corlith_entity::config_translation::overlay_target(name)
+                            .is_none_or(|(_, original)| original != edit.name)
+                    });
+                }
                 after
             }
             Self::Exactly(held) => {
@@ -4980,6 +4994,16 @@ async fn check_import(
     // change of another part of it is undone.
     if let ImportScope::Edit(edit) = scope {
         *documents = edit.of(ctx, &stored)?;
+    }
+    let mut left = BTreeMap::new();
+    if let ImportScope::Edit(edit) = scope
+        && let Some(translations) = edit.translations()
+    {
+        let after = scope.after(authority, documents, &stored);
+        let (kept, not_kept) =
+            crate::language::configuration::restorable(ctx, authority, translations, &after)?;
+        documents.0.extend(kept);
+        left = not_kept;
     }
     // As the administration's forms would store them; what an undo puts back is what was stored.
     if scope.restores().is_none() {
@@ -5028,6 +5052,7 @@ async fn check_import(
             .iter()
             .filter(|(name, _)| {
                 !documents.0.contains_key(*name)
+                    && after.contains_key(*name)
                     && corlith_entity::config_translation::overlay_target(name)
                         .is_some_and(|(_, original)| names.contains(original))
             })
@@ -5041,6 +5066,7 @@ async fn check_import(
         stored,
         after,
         target,
+        left,
     })
 }
 
@@ -5088,6 +5114,7 @@ pub async fn preview_import_in(
     )
     .await?
     .0;
+    summary.left = checked.left;
     summary
         .warnings
         .extend(crate::text::deleted_in_use(&ctx.db, &checked.stored, &summary.deleted).await?);
@@ -5145,6 +5172,7 @@ pub async fn import_config_in(
         stored,
         after,
         target,
+        left,
     } = check_import(ctx, &lock.db(), &authority, &mut documents, scope).await?;
     let config = ctx.config.on(lock.db());
     let (mut summary, events) = config
@@ -5164,6 +5192,7 @@ pub async fn import_config_in(
     )
     .await?;
     summary.warnings = warnings;
+    summary.left.clone_from(&left);
     let noted = ctx.plugins.note_while_dormant(lock.db(), &changes).await?;
     // The paths the listings now stored claim, checked under the paths' write lock (fifteenth
     // review F7): a refusal rolls the import back with the lock.
@@ -5232,15 +5261,22 @@ pub async fn import_config_in(
     let kept = scope.kept(&documents, &stored);
     if let Some((action, summary)) = scope.restores() {
         // One document put back: recorded as its change by hand is, so that it reads, is read by
-        // and is undone like one.
+        // and is undone like one; with the translations that came back, stayed out or went.
         let name = scope.only().and_then(|names| names.into_iter().next());
-        lock.record(
-            actor,
-            *action,
-            Target::config(name.as_deref().unwrap_or_default()),
-            summary.clone(),
-        )
-        .await?;
+        let name = name.as_deref().unwrap_or_default();
+        let held = if documents.0.contains_key(name) {
+            &documents.0
+        } else {
+            &stored
+        };
+        let translations = crate::language::configuration::of_document(held, name);
+        let mut summary =
+            crate::language::configuration::with(summary.clone(), name, &translations);
+        if !left.is_empty() {
+            summary["translations_left"] = json!(left.keys().collect::<Vec<_>>());
+        }
+        lock.record(actor, *action, Target::config(name), summary)
+            .await?;
     } else if !summary.is_empty() || kept.is_some() {
         lock.record(
             actor,

@@ -27,6 +27,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Site {
     app: App,
+    mail: MemoryTransport,
     clock: Arc<ManualClock>,
     dir: tempfile::TempDir,
 }
@@ -42,9 +43,10 @@ impl Site {
         std::fs::create_dir(dir.path().join("backups")).expect("made");
         let clock = ManualClock::fixed();
         let root = dir.path().to_path_buf();
+        let mail = MemoryTransport::new();
         let mut builder = AppBuilder::testing(db)
             .clock(clock.clone())
-            .mail_transport(Arc::new(MemoryTransport::new()))
+            .mail_transport(Arc::new(mail.clone()))
             .settings(|settings| {
                 settings.app.base_url = "https://example.org".to_owned();
                 settings.storage.files_dir = root.join("files");
@@ -64,7 +66,12 @@ impl Site {
             .build()
             .await
             .expect("builds");
-        Self { app, clock, dir }
+        Self {
+            app,
+            mail,
+            clock,
+            dir,
+        }
     }
 
     fn ctx(&self) -> &AppContext {
@@ -979,4 +986,117 @@ async fn none_is_asked_for_without_a_schedule_or_in_a_preview(db: Db) {
     .await;
     let refused = start_backup(preview.ctx(), &operator).await;
     assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+}
+
+/// A request the queue refuses leaves no record of a backup that was started (eightieth review
+/// BU11).
+#[corlith_db::test]
+async fn a_backup_the_queue_refuses_is_not_recorded(db: Db) {
+    let site = Site::with(db, |settings| settings.jobs.max_payload_bytes = 1).await;
+    let refused = start_backup(site.ctx(), &Actor::testing_operator()).await;
+    assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    let asked = governance::AuditQuery {
+        action: Some("backup.start".to_owned()),
+        ..governance::AuditQuery::default()
+    };
+    let audit = governance::audit_log(site.ctx(), &asked).await;
+    assert_eq!(audit.expect("read").total, 0);
+}
+
+/// Every run is listed, whatever came of it, newest first; one whose server stopped is a failure
+/// before the next run says so.
+#[corlith_db::test]
+async fn every_run_is_listed_with_what_became_of_it(db: Db) {
+    let site = Site::with(db, |settings| settings.backup.schedule.keep = Some(1)).await;
+    let ctx = site.ctx();
+    assert_eq!(records::records(ctx).await.expect("read"), []);
+    site.run().await.expect("made");
+    start_backup(ctx, &Actor::testing_operator())
+        .await
+        .expect("asked");
+    site.clock.advance(Duration::from_secs(60));
+    InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("jobs run");
+    site.next().await.expect("made");
+    site.clock.advance(DAY);
+    site.killed(Uuid::now_v7(), None).await;
+    let listed = records::records(ctx).await.expect("read");
+    assert_eq!(listed[0].state, "running");
+    site.clock
+        .advance((STALE + TimeDelta::minutes(1)).to_std().expect("positive"));
+    let listed = records::records(ctx).await.expect("read");
+    let told: Vec<(&str, bool)> = listed
+        .iter()
+        .map(|record| (record.state.as_str(), record.asked))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("failed", false),
+            ("kept", false),
+            ("kept", true),
+            ("deleted", false)
+        ]
+    );
+    assert!(listed[0].error.as_deref().expect("why").contains("stopped"));
+    assert_eq!(listed[0].bytes, None);
+    let kept = &listed[1];
+    assert!(kept.bytes.expect("size") > 0 && kept.encrypted);
+    assert!(kept.ended_at.is_some() && kept.place.starts_with("dir:"));
+    assert_eq!(kept.error, None);
+}
+
+/// An administrator who turned the mail about failures off is left out while another is told; when
+/// all turned it off, all are told.
+#[corlith_db::test]
+async fn a_failed_backup_is_told_to_somebody_whatever_was_turned_off(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let mut admins = Vec::new();
+    for name in ["ada", "bea"] {
+        let change = UserChange {
+            username: name.to_owned(),
+            email: format!("{name}@example.org"),
+            password: Some("correct horse battery staple".to_owned()),
+            status: UserStatus::Active,
+            roles: vec!["administrator".to_owned()],
+        };
+        let user = governance::create_user(ctx, &Actor::testing_operator(), change).await;
+        admins.push(user.expect("user").id);
+    }
+    let away = site.dir.path().join("away");
+    std::fs::rename(site.backups(), &away).expect("renamed");
+    let told = async || {
+        site.clock.advance(DAY * 2);
+        failed(site.run().await);
+        InlineRunner::new(ctx.jobs.jobs().clone())
+            .run_due()
+            .await
+            .expect("jobs run");
+        let mut sent: Vec<String> = site
+            .mail
+            .take()
+            .iter()
+            .flat_map(|email| email.to.iter().map(|to| to.canonical()))
+            .collect();
+        sent.sort();
+        sent
+    };
+    assert_eq!(told().await, ["ada@example.org", "bea@example.org"]);
+    records::choose_mail(ctx, admins[0], false)
+        .await
+        .expect("chosen");
+    assert!(!records::mail_to_all(ctx).await.expect("read"));
+    assert_eq!(told().await, ["bea@example.org"]);
+    records::choose_mail(ctx, admins[1], false)
+        .await
+        .expect("chosen");
+    assert!(records::mail_to_all(ctx).await.expect("read"));
+    assert_eq!(told().await, ["ada@example.org", "bea@example.org"]);
+    records::choose_mail(ctx, admins[0], true)
+        .await
+        .expect("chosen");
+    assert_eq!(told().await, ["ada@example.org"]);
 }

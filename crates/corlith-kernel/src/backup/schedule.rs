@@ -13,13 +13,15 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use corlith_auth::User;
 use corlith_core::settings::{BACKUPS_KEPT, BackupContents, Settings};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_db::Timestamp;
 use corlith_db::schema::{Column, Index, Table, Type};
 use corlith_db::sea_query::{Condition, Expr, ExprTrait, Order, Query, UpdateStatement};
+use corlith_entity::KvNamespace;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::context::AppContext;
@@ -60,6 +62,8 @@ const MIN_GAP: TimeDelta = TimeDelta::hours(1);
 const REMEMBERED: TimeDelta = TimeDelta::days(90);
 /// How often administrators are told that backups go on failing.
 const TOLD_AGAIN: TimeDelta = TimeDelta::hours(24);
+/// What is said of a run whose server stopped.
+const KILLED: &str = "the server stopped while it was written";
 const MAX_PLACE: usize = 700;
 const MAX_ERROR_CHARS: usize = 500;
 
@@ -460,7 +464,7 @@ pub async fn begin(
                 .value("state", State::Failed.as_str())
                 .value("slot", Option::<String>::None)
                 .value("ended_at", Timestamp::saturating(now))
-                .value("error", "the server stopped while it was written")
+                .value("error", KILLED)
                 .and_where(Expr::col("state").eq(State::Running.as_str()))
                 .cond_where(
                     Condition::any()
@@ -722,6 +726,146 @@ pub async fn forget_old(ctx: &AppContext) -> Result<u64> {
         .await
 }
 
+/// The most records that are listed.
+pub const LISTED: u64 = 100;
+
+/// One run as it is listed, whatever came of it. Times are RFC 3339 in UTC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Record {
+    /// `running`, `kept`, `failed`, `stopped`, `deleted`, `missing` or `changed`.
+    pub state: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    /// The size of its file, once that was whole.
+    pub bytes: Option<u64>,
+    pub encrypted: bool,
+    /// A person asked for it; else the schedule made it.
+    pub asked: bool,
+    pub place: String,
+    /// Why it failed; of a kept one, what could not be done after it.
+    pub error: Option<String>,
+}
+
+/// The newest [`LISTED`] runs, newest first. For whoever may see the site's status, which the
+/// caller has established.
+pub async fn records(ctx: &AppContext) -> Result<Vec<Record>> {
+    type Listed = (
+        String,
+        Timestamp,
+        Option<Timestamp>,
+        Option<i64>,
+        bool,
+        Option<bool>,
+        String,
+        Option<String>,
+        Timestamp,
+    );
+    let rows: Vec<Listed> = ctx
+        .db
+        .fetch_all(
+            &Query::select()
+                .columns([
+                    "state",
+                    "started_at",
+                    "ended_at",
+                    "bytes",
+                    "encrypted",
+                    "asked",
+                    "place",
+                    "error",
+                    "seen_at",
+                ])
+                .from(RUNS_TABLE)
+                .order_by("started_at", Order::Desc)
+                .order_by("id", Order::Desc)
+                .limit(LISTED)
+                .to_owned(),
+        )
+        .await?;
+    let silent_since = ctx.clock.now() - STALE;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(state, started, ended, bytes, encrypted, asked, place, error, seen)| {
+                // One that was killed is recorded as failed by the next run only.
+                let killed = state == State::Running.as_str() && seen.as_datetime() < silent_since;
+                Record {
+                    state: if killed {
+                        State::Failed.as_str().to_owned()
+                    } else {
+                        state
+                    },
+                    started_at: time(started.as_datetime()),
+                    ended_at: ended.map(|at| time(at.as_datetime())),
+                    bytes: bytes.and_then(|bytes| u64::try_from(bytes).ok()),
+                    encrypted,
+                    asked: asked.unwrap_or(false),
+                    place,
+                    error: if killed {
+                        Some(KILLED.to_owned())
+                    } else {
+                        error
+                    },
+                }
+            },
+        )
+        .collect())
+}
+
+/// The store of who wants no mail about a failed backup.
+fn choices(ctx: &AppContext) -> Result<KvNamespace> {
+    Ok(ctx.kv.namespace(Identifier::new("backup_notices")?))
+}
+
+/// Where it is kept that an account wants no such mail.
+fn off(account: Uuid) -> String {
+    format!("off:{}", account.hyphenated())
+}
+
+/// Whether `account` wants mail about a failed backup: every one does until it says otherwise.
+pub async fn mail_wanted(ctx: &AppContext, account: Uuid) -> Result<bool> {
+    Ok(choices(ctx)?.get(&off(account)).await?.is_none())
+}
+
+/// Keep what `account` chose for itself. Whoever calls this has established that it is the
+/// account that asks.
+pub async fn choose_mail(ctx: &AppContext, account: Uuid, wanted: bool) -> Result<()> {
+    let choices = choices(ctx)?;
+    if wanted {
+        choices.delete(&off(account)).await.map(drop)
+    } else {
+        choices.set(&off(account), &json!(true)).await
+    }
+}
+
+/// The administrators mail reaches, and whether each wants to be told.
+async fn reached(ctx: &AppContext) -> Result<Vec<(User, bool)>> {
+    let mut reached = Vec::new();
+    for admin in ctx.users.active_admin_ids().await? {
+        let found = async {
+            let user = ctx.users.get(admin).await?;
+            let may = ctx.mail.may_notify(&user).await?;
+            Ok::<_, Error>(may.then_some((user, mail_wanted(ctx, admin).await?)))
+        }
+        .await;
+        match found {
+            Ok(found) => reached.extend(found),
+            // One person's trouble keeps nobody else from being told.
+            Err(error) => {
+                tracing::warn!(%error, "an administrator could not be told that a backup failed");
+            }
+        }
+    }
+    Ok(reached)
+}
+
+/// Whether a failure is told to every administrator although each turned it off: somebody has to
+/// hear of it.
+pub async fn mail_to_all(ctx: &AppContext) -> Result<bool> {
+    let reached = reached(ctx).await?;
+    Ok(!reached.is_empty() && reached.iter().all(|(_, wanted)| !wanted))
+}
+
 /// Record in the audit log a backup the schedule made, and what it deleted after it: as the site
 /// itself, which nobody asked. `detail` never holds a name, an address or a key.
 pub async fn record(ctx: &AppContext, detail: Value) -> Result<()> {
@@ -917,8 +1061,9 @@ async fn late(ctx: &AppContext, good: Option<&Run>, now: DateTime<Utc>) -> Resul
     Ok(unfired || unmade)
 }
 
-/// Tell every administrator by mail that run `id` failed for good; at most once in
-/// [`TOLD_AGAIN`], unless a backup succeeded in between. Never why: that is on the site.
+/// Tell the administrators by mail that run `id` failed for good; at most once in
+/// [`TOLD_AGAIN`], unless a backup succeeded in between. Never why: that is on the site. One who
+/// turned the mail off ([`choose_mail`]) is left out, unless that would leave nobody.
 pub async fn tell_failed(ctx: &AppContext, id: Uuid) -> Result<()> {
     let now = ctx.clock.now();
     let last = |column: &'static str, which: Condition| {
@@ -956,13 +1101,10 @@ pub async fn tell_failed(ctx: &AppContext, id: Uuid) -> Result<()> {
                 .to_owned(),
         )
         .await?;
-    for admin in ctx.users.active_admin_ids().await? {
-        let told = async {
-            let user = ctx.users.get(admin).await?;
-            ctx.mail.backup_failed(&user, id, good).await
-        }
-        .await;
-        if let Err(error) = told {
+    let reached = reached(ctx).await?;
+    let to_all = reached.iter().all(|(_, wanted)| !wanted);
+    for (user, _) in reached.iter().filter(|(_, wanted)| to_all || *wanted) {
+        if let Err(error) = ctx.mail.backup_failed(user, id, good).await {
             tracing::warn!(%error, "an administrator could not be told that a backup failed");
         }
     }

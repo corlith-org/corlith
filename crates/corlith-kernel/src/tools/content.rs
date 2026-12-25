@@ -8,7 +8,8 @@
 //!   `content.unpublish` takes it down (destructive: a takedown is a change a person must
 //!   approve), `content.revert` refuses a revision whose restoring would publish or take down,
 //!   `content.delete` and `term.delete` are destructive. An item of a type with review stages is
-//!   published or taken down by a stage move, which no tool makes yet.
+//!   published by a stage move, `content.move_stage`, which never takes anything down;
+//!   `content.unpublish` takes such an item down by the move it is given.
 //! * **Plan and commit.** The plan decides as the caller with nothing written — the item it may
 //!   view and change, the fields the entry form offers it, every value through the save's own
 //!   checks — and the commit decides again the same way, against the revision the plan read
@@ -44,6 +45,7 @@ use super::{Invoker, ItemChangeRequest, NewItemRequest, Reads, Tools, Writes};
 use crate::context::AppContext;
 use crate::governance::actions;
 use crate::items::Save;
+use crate::stages::items::{MoveRequest, Step, Version};
 
 /// The entity type of content items.
 const CONTENT: &str = crate::CONTENT;
@@ -85,8 +87,9 @@ pub(super) fn register(registry: Tools) -> Result<Tools> {
         .with_preview(ItemCreate(&TERM_CREATE_TOOL))?
         .with_preview(ItemUpdate(&CONTENT_UPDATE_TOOL))?
         .with_preview(ItemUpdate(&TERM_UPDATE_TOOL))?
-        .with_preview(ContentPublish(true))?
-        .with_preview(ContentPublish(false))?
+        .with_preview(ContentPublish)?
+        .with_preview(ContentUnpublish)?
+        .with_preview(ContentMoveStage)?
         .with_preview(ItemDelete(&CONTENT_DELETE_TOOL))?
         .with_preview(ItemDelete(&TERM_DELETE_TOOL))?
         .with(ContentRevisions)?
@@ -792,6 +795,17 @@ async fn finished(
     outcome: &str,
     (save, saved): (Save, Option<corlith_entity::Entity>),
 ) -> Result<ItemChange> {
+    let item = (entity_type, type_name, id);
+    answered(site, item, outcome, (save.changes, saved)).await
+}
+
+/// An item's change as it was made: `changes`, and the version it wrote.
+async fn answered(
+    site: &Writes<'_>,
+    (entity_type, type_name, id): (&str, &str, Uuid),
+    outcome: &str,
+    (changes, saved): (Vec<String>, Option<corlith_entity::Entity>),
+) -> Result<ItemChange> {
     let subtype = site.item_type(entity_type, type_name).await?;
     let revision = saved
         .as_ref()
@@ -801,13 +815,13 @@ async fn finished(
         None => None,
     };
     Ok(ItemChange {
-        outcome: if save.changes.is_empty() {
+        outcome: if changes.is_empty() {
             "unchanged".to_owned()
         } else {
             outcome.to_owned()
         },
         dry_run: false,
-        changes: save.changes,
+        changes,
         item,
         id: Some(id.to_string()),
         revision,
@@ -922,7 +936,7 @@ impl Preview<AppContext, Invoker> for ItemUpdate {
 
 const CONTENT_PUBLISH_TOOL: Definition = Definition {
     name: "content.publish",
-    summary: "Publish an item of a type without review stages (one with stages is published by a stage move).",
+    summary: "Publish an item of a type without review stages (one with stages is published by a stage move, `content.move_stage`).",
     permissions: &[ADMIN_ACCESS],
     authority: false,
     effect: Effect::Write,
@@ -940,7 +954,7 @@ const CONTENT_PUBLISH_TOOL: Definition = Definition {
 const CONTENT_UNPUBLISH_TOOL: Definition = Definition {
     name: "content.unpublish",
     summary: concat!(
-        "Take an item of a type without review stages down (unpublish it).",
+        "Take a published item down (unpublish it). One of a type with review stages is taken down by a move of its published version: name it with `move`; a newer version in review stays as it is.",
         needs_a_person!()
     ),
     effect: Effect::Destructive,
@@ -971,14 +985,7 @@ pub(super) struct PublishPlan {
     expected: Uuid,
 }
 
-/// `content.publish` (`true`) or `content.unpublish`.
-struct ContentPublish(bool);
-
-impl ContentPublish {
-    fn outcome(&self) -> &'static str {
-        if self.0 { "published" } else { "unpublished" }
-    }
-}
+struct ContentPublish;
 
 #[async_trait]
 impl Tool<AppContext, Invoker> for ContentPublish {
@@ -987,17 +994,13 @@ impl Tool<AppContext, Invoker> for ContentPublish {
     type Plan = PublishPlan;
 
     fn definition(&self) -> &'static Definition {
-        if self.0 {
-            &CONTENT_PUBLISH_TOOL
-        } else {
-            &CONTENT_UNPUBLISH_TOOL
-        }
+        &CONTENT_PUBLISH_TOOL
     }
 
     async fn plan(&self, site: &Reads<'_>, input: ItemInput) -> Result<PublishPlan> {
         let subtype = site.item_type(CONTENT, &input.item_type).await?;
         let id = site.item_id(&subtype, &input.id).await?;
-        let save = site.published_item(&subtype, id, self.0).await?;
+        let save = site.published_item(&subtype, id, true).await?;
         Ok(PublishPlan {
             item_type: subtype.name.to_string(),
             id,
@@ -1011,17 +1014,12 @@ impl Tool<AppContext, Invoker> for ContentPublish {
             .publish_item(
                 (CONTENT, &plan.item_type),
                 plan.id,
-                self.0,
+                true,
                 Some(plan.expected),
             )
             .await?;
-        finished(
-            site,
-            (CONTENT, &plan.item_type, plan.id),
-            self.outcome(),
-            made,
-        )
-        .await
+        let item = (CONTENT, plan.item_type.as_str(), plan.id);
+        finished(site, item, "published", made).await
     }
 
     fn text(&self, output: &ItemChange) -> Vec<String> {
@@ -1032,15 +1030,214 @@ impl Tool<AppContext, Invoker> for ContentPublish {
 #[async_trait]
 impl Preview<AppContext, Invoker> for ContentPublish {
     fn preview(&self, plan: &PublishPlan) -> ItemChange {
-        preview_change(&plan.changes, self.outcome(), plan.id)
+        preview_change(&plan.changes, "published", plan.id)
     }
 
     fn basis(&self, plan: &PublishPlan) -> Option<String> {
         Some(format!("revision {}", plan.expected))
     }
+}
 
-    async fn describe(&self, site: &Reads<'_>, plan: &PublishPlan) -> Result<Description> {
-        site.describe_unpublishing(plan.id).await
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UnpublishInput {
+    /// The content type.
+    #[serde(rename = "type")]
+    item_type: String,
+    /// The item's id, or `key:<its key>`.
+    id: String,
+    /// For a type with review stages: the name of the move that takes the published version down.
+    #[serde(default, rename = "move")]
+    move_name: Option<String>,
+    /// A note for the item's history, with `move` (some moves need one).
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// A takedown planned: the item, and the move that makes it, if one does.
+pub(super) struct UnpublishPlan {
+    item_type: String,
+    id: Uuid,
+    changes: Vec<String>,
+    expected: Uuid,
+    request: Option<MoveRequest>,
+}
+
+struct ContentUnpublish;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for ContentUnpublish {
+    type Input = UnpublishInput;
+    type Output = ItemChange;
+    type Plan = UnpublishPlan;
+
+    fn definition(&self) -> &'static Definition {
+        &CONTENT_UNPUBLISH_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: UnpublishInput) -> Result<UnpublishPlan> {
+        let subtype = site.item_type(CONTENT, &input.item_type).await?;
+        let id = site.item_id(&subtype, &input.id).await?;
+        let item_type = subtype.name.to_string();
+        let Some(name) = input.move_name else {
+            if input.note.is_some() {
+                return Err(Error::invalid("note", "a note goes with `move`"));
+            }
+            let save = site.published_item(&subtype, id, false).await?;
+            return Ok(UnpublishPlan {
+                item_type,
+                id,
+                expected: revision_of(&save)?,
+                changes: save.changes,
+                request: None,
+            });
+        };
+        let request = MoveRequest::new(name, input.note.unwrap_or_default());
+        let step = site
+            .stage_step(&subtype, id, Version::Live, &request)
+            .await?;
+        Ok(UnpublishPlan {
+            item_type,
+            id,
+            expected: step.expected,
+            changes: vec!["published".to_owned(), moved(&step)],
+            request: Some(request),
+        })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: UnpublishPlan) -> Result<ItemChange> {
+        let item = (CONTENT, plan.item_type.as_str(), plan.id);
+        let Some(request) = &plan.request else {
+            let place = (CONTENT, plan.item_type.as_str());
+            let made = site
+                .publish_item(place, plan.id, false, Some(plan.expected))
+                .await?;
+            return finished(site, item, "unpublished", made).await;
+        };
+        let at = (plan.id, plan.expected);
+        let saved = site.move_item(at, Version::Live, request).await?;
+        answered(site, item, "unpublished", (plan.changes, Some(saved))).await
+    }
+
+    fn text(&self, output: &ItemChange) -> Vec<String> {
+        change_text(output)
+    }
+}
+
+#[async_trait]
+impl Preview<AppContext, Invoker> for ContentUnpublish {
+    fn preview(&self, plan: &UnpublishPlan) -> ItemChange {
+        preview_change(&plan.changes, "unpublished", plan.id)
+    }
+
+    fn basis(&self, plan: &UnpublishPlan) -> Option<String> {
+        Some(match &plan.request {
+            None => format!("revision {}", plan.expected),
+            Some(_) => format!("revision {}, {}", plan.expected, plan.changes.join(", ")),
+        })
+    }
+
+    async fn describe(&self, site: &Reads<'_>, plan: &UnpublishPlan) -> Result<Description> {
+        let by = plan
+            .request
+            .as_ref()
+            .map(|request| (request.name.as_str(), request.note.as_str()));
+        site.describe_unpublishing(plan.id, by).await
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// content.move_stage
+// ---------------------------------------------------------------------------------------
+
+const CONTENT_MOVE_STAGE_TOOL: Definition = Definition {
+    name: "content.move_stage",
+    summary: "Move the newest version of an item to another review stage by one of its stage set's moves, with the checks of the content form: the move's own permission, the note it needs, and the rule that somebody else approves. A move into a published stage publishes that version. Never takes a published item down (`content.unpublish` does).",
+    idempotent: false,
+    audit: Some(crate::stages::ITEM_MOVE.name()),
+    cli: CliShape {
+        positional: &["type", "id", "move"],
+        ..CliShape::words(&["content", "move-stage"])
+    },
+    ..CONTENT_PUBLISH_TOOL
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MoveInput {
+    /// The content type.
+    #[serde(rename = "type")]
+    item_type: String,
+    /// The item's id, or `key:<its key>`.
+    id: String,
+    /// The move's name, as the stage set defines it (e.g. `submit`).
+    #[serde(rename = "move")]
+    move_name: String,
+    /// A note for the item's history (some moves need one).
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// A stage move planned.
+pub(super) struct MovePlan {
+    item_type: String,
+    id: Uuid,
+    step: Step,
+    request: MoveRequest,
+}
+
+/// How a move is named among the changes of its item.
+fn moved(step: &Step) -> String {
+    format!("stage ({} → {})", step.from, step.to)
+}
+
+struct ContentMoveStage;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for ContentMoveStage {
+    type Input = MoveInput;
+    type Output = ItemChange;
+    type Plan = MovePlan;
+
+    fn definition(&self) -> &'static Definition {
+        &CONTENT_MOVE_STAGE_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: MoveInput) -> Result<MovePlan> {
+        let subtype = site.item_type(CONTENT, &input.item_type).await?;
+        let id = site.item_id(&subtype, &input.id).await?;
+        let request = MoveRequest::new(input.move_name, input.note.unwrap_or_default());
+        let step = site
+            .stage_step(&subtype, id, Version::Latest, &request)
+            .await?;
+        Ok(MovePlan {
+            item_type: subtype.name.to_string(),
+            id,
+            step,
+            request,
+        })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: MovePlan) -> Result<ItemChange> {
+        let at = (plan.id, plan.step.expected);
+        let saved = site.move_item(at, Version::Latest, &plan.request).await?;
+        let item = (CONTENT, plan.item_type.as_str(), plan.id);
+        answered(site, item, "moved", (vec![moved(&plan.step)], Some(saved))).await
+    }
+
+    fn text(&self, output: &ItemChange) -> Vec<String> {
+        change_text(output)
+    }
+}
+
+#[async_trait]
+impl Preview<AppContext, Invoker> for ContentMoveStage {
+    fn preview(&self, plan: &MovePlan) -> ItemChange {
+        preview_change(&[moved(&plan.step)], "moved", plan.id)
+    }
+
+    fn basis(&self, plan: &MovePlan) -> Option<String> {
+        Some(format!("revision {}", plan.step.expected))
     }
 }
 

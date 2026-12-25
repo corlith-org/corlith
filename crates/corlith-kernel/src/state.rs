@@ -118,6 +118,14 @@ pub const ENTRIES: &[Entry] = &[
         "notifications_lost",
         "what a plugin could not be told, by its id, which administrators are warned of",
     ),
+    // Each administrator's own choice, as the one about requests.
+    Entry {
+        keys: Keys::OfAccount("off:"),
+        ..refused(
+            "backup_notices",
+            "that an administrator wants no mail about a failed backup, by their id",
+        )
+    },
     open(
         "language",
         Keys::OfAccount("admin:"),
@@ -128,11 +136,14 @@ pub const ENTRIES: &[Entry] = &[
         Keys::OfAccount("told:"),
         "which of the requests that wait for a person an account was told of, by its id",
     ),
-    open(
-        "approval_notices",
-        Keys::OfAccount("off:"),
-        "that an account wants no mail about requests that wait, by its id",
-    ),
+    // The account's own choice: refused to a hand, and gone with the account all the same.
+    Entry {
+        keys: Keys::OfAccount("off:"),
+        ..refused(
+            "approval_notices",
+            "that an account wants no mail about requests that wait, by its id",
+        )
+    },
     open(
         "link_check",
         Keys::Named("after"),
@@ -337,6 +348,11 @@ mod tests {
     const USERS: &[(&str, usize, &[&str])] = &[
         ("corlith-admin/src/plugins.rs", 1, &["plugin_acme"]),
         ("corlith-kernel/src/app.rs", 1, &["kernel"]),
+        (
+            "corlith-kernel/src/backup/schedule.rs",
+            1,
+            &["backup_notices"],
+        ),
         ("corlith-kernel/src/deploy.rs", 1, &["kernel"]),
         ("corlith-kernel/src/design/prefs.rs", 2, &["design_prefs"]),
         (
@@ -530,7 +546,12 @@ mod tests {
         }
         assert_eq!(
             of_accounts,
-            ["design_prefs", "approval_notices", "language"]
+            [
+                "backup_notices",
+                "design_prefs",
+                "approval_notices",
+                "language"
+            ]
         );
     }
 
@@ -546,6 +567,11 @@ mod tests {
             ("media", "file_uses_recorded"),
             ("plugin_acme", "anything"),
             ("design_prefs", "019b0000-0000-7000-8000-000000000000"),
+            (
+                "approval_notices",
+                "off:019b0000-0000-7000-8000-000000000000",
+            ),
+            ("backup_notices", "off:019b0000-0000-7000-8000-000000000000"),
             ("nowhere", "anything"),
             ("kernel", "maintenance"),
             ("kernel", "deploy"),

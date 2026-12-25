@@ -10,7 +10,7 @@ use corlith_admin::login_failed;
 use corlith_auth::{ThrottleConfig, UserStatus, UserUpdate};
 use corlith_db::Db;
 use corlith_http::testing::assert_inertia_component;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[corlith_db::test]
 async fn login_page_renders_with_shared_props(db: Db) {
@@ -68,56 +68,85 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
         json!([]),
         "empty for admins"
     );
-    let labels: Vec<&str> = page.props["menu"]
-        .as_array()
-        .expect("menu")
+    // Few entries at the first level: whatever else there is stands in a group, whose heading
+    // is no link.
+    let menu = page.props["menu"].as_array().expect("menu");
+    let labels = |items: &[Value]| -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item["label"].as_str().expect("label").to_owned())
+            .collect()
+    };
+    let shown: Vec<(String, Option<&str>, Vec<String>)> = menu
         .iter()
-        .map(|item| item["label"].as_str().expect("label"))
+        .map(|item| {
+            assert_ne!(item.get("group").is_some(), item.get("href").is_some());
+            let below = item["children"].as_array().map_or(&[][..], Vec::as_slice);
+            let label = item["label"].as_str().expect("label").to_owned();
+            (label, item["group"].as_str(), labels(below))
+        })
         .collect();
-    assert_eq!(
-        labels,
-        [
-            "Dashboard",
-            "Content",
-            "Terms",
-            "Media",
+    let expected: [(&str, Option<&str>, &[&str]); 9] = [
+        ("Dashboard", None, &[]),
+        ("Assistant", None, &[]),
+        ("Content", Some("content"), &["Content", "Terms", "Media"]),
+        (
             "Structure",
-            "URL aliases",
-            "Redirects",
-            "Menus",
-            "Themes",
-            "Pieces",
-            "People",
-            "Listings",
-            "Review stages",
-            "Search",
-            "Plugins",
-            "Assistant",
-            "Configuration",
-            "Audit log",
-            "Events",
-            "Imports",
-            "Jobs",
-            "Mail",
-            "Caches",
-            "Agents",
-            "Approvals",
-            "Text formats",
-            "Your card",
+            Some("structure"),
+            &[
+                "Structure",
+                "URL aliases",
+                "Redirects",
+                "Menus",
+                "Listings",
+                "Review stages",
+                "Text formats",
+            ],
+        ),
+        ("Appearance", Some("appearance"), &["Themes", "Pieces"]),
+        ("People", Some("people"), &["People", "Agents"]),
+        (
             "Languages",
-            "Configuration translation",
-            "Interface text",
-            "API tokens",
-            "Sign-in security",
-            "Previews",
-        ]
-    );
+            Some("languages"),
+            &["Languages", "Configuration translation", "Interface text"],
+        ),
+        (
+            "System",
+            Some("system"),
+            &[
+                "Search",
+                "Plugins",
+                "Configuration",
+                "Audit log",
+                "Events",
+                "Imports",
+                "Jobs",
+                "Mail",
+                "Caches",
+                "Approvals",
+                "Previews",
+            ],
+        ),
+        (
+            "Your account",
+            Some("own"),
+            &["Your card", "API tokens", "Sign-in security"],
+        ),
+    ];
+    let expected: Vec<(String, Option<&str>, Vec<String>)> = expected
+        .iter()
+        .map(|(label, group, below)| {
+            let below = below.iter().map(|label| (*label).to_owned()).collect();
+            ((*label).to_owned(), *group, below)
+        })
+        .collect();
+    assert_eq!(shown, expected);
+    let within = |group: &str| {
+        let group = menu.iter().find(|item| item["group"] == json!(group));
+        group.expect("the group")["children"].clone()
+    };
     assert_eq!(
-        page.props["menu"]
-            .as_array()
-            .and_then(|items| items.iter().find(|item| item["label"] == json!("People")))
-            .map(|people| people["children"].clone())
-            .unwrap_or_default(),
+        within("people")[0]["children"],
         json!([
             { "label": "Roles", "href": "/admin/people/roles" },
             { "label": "Permissions", "href": "/admin/people/permissions" },

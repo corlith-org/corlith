@@ -41,8 +41,12 @@ export interface MenuItem {
   children?: MenuItem[];
 }
 
-/** The plugins' own pages in the administration's menu: `label` is a heading, not a link. */
-export interface PluginPagesMenu {
+/**
+ * A group of the administration's menu: `label` is a heading, not a link. `plugins` has the plugins'
+ * own pages, and `own` what is the reader's own, which is shown at their name in the top bar.
+ */
+export interface MenuGroup {
+  group: "content" | "plugins" | "structure" | "appearance" | "people" | "languages" | "system" | "own";
   label: string;
   href?: undefined;
   children: MenuItem[];
@@ -87,8 +91,8 @@ export type SharedProps = {
   errors: ValidationErrors;
   /** Previous form input; only present after a validation failure. */
   old?: Record<string, unknown>;
-  /** Admin navigation, already filtered by access. */
-  menu: (MenuItem | PluginPagesMenu)[];
+  /** Admin navigation, already filtered by access; in groups on the pages of the administration. */
+  menu: (MenuItem | MenuGroup)[];
   /** The theme of every page but the admin's (absent there): the site's, or this session's preview. */
   theme?: ThemeProp;
 };
@@ -563,10 +567,28 @@ export interface DashboardProps {
   backups?: ScheduledBackups | null;
   /** The viewer may start one of them now. */
   can_back_up?: boolean;
+  /** What became of the newest runs, for whoever may see the site's status. */
+  backup_records?: BackupRecord[];
+  /** For an administrator, while the site makes backups: their own choice about mail on a failure, and whether it goes to every administrator because all turned it off. */
+  backup_mail?: { wanted: boolean; to_all: boolean } | null;
   /** Where to choose the site's time zone, for whoever may, until one is chosen. */
   time_zone_settings?: string | null;
   /** What is left to do on a site set up a short while ago, for its administrators. */
   first_steps?: FirstStep[];
+}
+
+/** One run of a scheduled backup. */
+export interface BackupRecord {
+  state: "running" | "kept" | "failed" | "stopped" | "deleted" | "missing" | "changed";
+  started_at: string;
+  ended_at: string | null;
+  bytes: number | null;
+  encrypted: boolean;
+  /** A person asked for it; else the schedule made it. */
+  asked: boolean;
+  place: string;
+  /** Why it failed, or what could not be done after it, in the server's words. */
+  error: string | null;
 }
 
 /** How the backups the site makes by itself stand. */
@@ -1200,6 +1222,10 @@ export interface AuditShowProps {
     problem: string | null;
     now: unknown;
     then: unknown;
+    /** The languages whose translations come back with what was deleted, by code. */
+    translations: string[];
+    /** What does not come back with it, and why (localised). */
+    left: string[];
   };
 }
 

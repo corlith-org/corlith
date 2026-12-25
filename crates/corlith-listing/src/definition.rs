@@ -724,6 +724,46 @@ fn criteria_walk(
     }
 }
 
+/// The values of a condition: those of a list, or the one.
+pub fn each_value(value: &Value) -> impl Iterator<Item = &Value> {
+    match value {
+        Value::Array(values) => values.iter(),
+        one => std::slice::from_ref(one).iter(),
+    }
+}
+
+/// Hand every text a condition of listing document `data` compares a field with to `visit`, with the
+/// field's name.
+pub fn each_compared(data: &mut Value, visit: &mut dyn FnMut(&str, &mut String)) {
+    fn walk(items: Option<&mut Value>, visit: &mut dyn FnMut(&str, &mut String)) {
+        for item in items.and_then(Value::as_array_mut).into_iter().flatten() {
+            if item.get("items").is_some() {
+                walk(item.get_mut("items"), visit);
+                continue;
+            }
+            let Some(field) = item.get("field").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            match item.get_mut("value") {
+                Some(Value::String(text)) => visit(&field, text),
+                Some(Value::Array(values)) => {
+                    for value in values {
+                        if let Value::String(text) = value {
+                            visit(&field, text);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(
+        data.get_mut("criteria")
+            .and_then(|criteria| criteria.get_mut("items")),
+        visit,
+    );
+}
+
 /// Field problems of criteria (against the subtypes).
 fn fields_walk(
     errors: &mut ValidationErrors,
@@ -749,7 +789,15 @@ fn fields_walk(
                     );
                 }
                 Some(kind) => {
-                    if let Err(problem) = compile::field_condition(kind, *op, value, probe) {
+                    // Only a term is named by its key.
+                    if fields
+                        .definition(field)
+                        .is_some_and(|field| !compile::references_terms(field))
+                        && kind == corlith_entity::FieldKind::Reference
+                        && each_value(value).any(|value| compile::named_term(value).is_some())
+                    {
+                        errors.add(format!("{here}.value"), msg!("listing-must-be-id"));
+                    } else if let Err(problem) = compile::field_condition(kind, *op, value, probe) {
                         errors.add(format!("{here}.value"), problem);
                     }
                 }

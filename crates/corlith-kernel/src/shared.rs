@@ -271,10 +271,11 @@ impl KernelSharedProps {
             }
         } else {
             props.remove("theme");
-            // The administration's: its menu leads to the plugins' pages too. Read from what runs
-            // at this moment, for this person; no plugin is asked, and handlers do not see it.
+            // The administration's: its menu is in groups, and leads to the plugins' pages too. Read
+            // from what runs at this moment, for this person; no plugin is asked, and handlers do
+            // not see it.
             let pages = self.ctx.plugins.manager().main_pages();
-            let menu = self.ctx.menu.tree_with_plugins(&principal, pages);
+            let menu = self.ctx.menu.grouped(&principal, pages);
             props.insert("menu".to_owned(), json!(menu));
         }
         Ok(props)

@@ -90,7 +90,7 @@ jobs:
   ci:
     if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    # Every suite, a release build and the browser tests, then every suite again for coverage.
+    # Every suite and a release build. The tests alone took 85 minutes on 2026-12-25.
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,7 +98,7 @@ jobs:
       # Stable: at least the workspace's rust-version (1.97, Cargo.toml).
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          components: clippy, rustfmt, llvm-tools-preview
+          components: clippy, rustfmt
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -114,13 +114,27 @@ jobs:
           echo "::remove-matcher owner=tsc::"
           echo "::remove-matcher owner=eslint-stylish::"
           echo "::remove-matcher owner=eslint-compact::"
-      - name: Install Playwright browsers
-        working-directory: frontend
-        run: npm ci && npx playwright install --with-deps chromium webkit firefox
       # What building the tasks prints is not theirs to fence, so that is done first.
       - run: bash .github/fenced.sh cargo build --package xtask
-      # One entry point: this job runs exactly what `cargo xtask ci` runs locally.
-      - run: cargo xtask ci
+      # What `cargo xtask ci` runs locally but the browser tests: those are `e2e` and `e2e-designer`.
+      - run: cargo xtask checks
+
+  # Every suite again, for the share of the code the tests run.
+  coverage:
+    if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: bash .github/make-room.sh
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: coverage
+      - run: bash .github/fenced.sh cargo build --package xtask
       - uses: taiki-e/install-action@1e54ed763deecfeabc863155de20b1193a18721b # cargo-llvm-cov
       - run: cargo xtask coverage
 
@@ -203,13 +217,20 @@ jobs:
             exit 1
           fi
 
-  # The browser end-to-end suite against the single-container SQLite install
-  # (compose.e2e.sqlite.yaml: no database service, the data on a volume). The `ci` job runs
-  # it against Postgres.
-  e2e-sqlite:
+  # The browser tests that need a running site, in its containers: with a Postgres service, and the
+  # single-container SQLite install (compose.e2e.sqlite.yaml: the data on a volume). Building the
+  # image takes some 15 to 22 minutes of it. Locally `cargo xtask e2e` runs every browser test.
+  e2e:
     if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        db:
+          - postgres
+          - sqlite
+    name: e2e (${{ matrix.db }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash .github/make-room.sh
@@ -218,7 +239,7 @@ jobs:
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: e2e-sqlite
+          key: e2e
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -233,8 +254,68 @@ jobs:
         working-directory: frontend
         run: npm ci && npx playwright install --with-deps chromium webkit firefox
       - run: bash .github/fenced.sh cargo build --package xtask
-      - run: cargo xtask e2e --db sqlite
-      # What a first visit downloads, against xtask/perf/budget.toml.
+      - run: cargo xtask e2e --db ${{ matrix.db }}
+        env:
+          E2E_PART: site
+
+  # The Page Designer's specs bring their own server, so they need no site, only npm: three
+  # quarters of the browser tests, in every engine.
+  e2e-designer:
+    if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - chromium
+          - webkit
+          - firefox
+    name: e2e-designer (${{ matrix.engine }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Remove setup-node's problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+      - working-directory: frontend
+        run: npm ci && npx playwright install --with-deps ${{ matrix.engine }}
+      - working-directory: frontend
+        run: npm run build && npm run e2e
+        env:
+          E2E_PART: designer-${{ matrix.engine }}
+
+  # What a first visit downloads, against xtask/perf/budget.toml. A job of its own: behind the
+  # browser tests it was not measured on a night when those failed.
+  page-weight:
+    if: github.event_name != 'push' && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: page-weight
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Remove setup-node's problem matchers
+        run: |
+          echo "::remove-matcher owner=tsc::"
+          echo "::remove-matcher owner=eslint-stylish::"
+          echo "::remove-matcher owner=eslint-compact::"
+      - working-directory: frontend
+        run: npm ci
+      - run: bash .github/fenced.sh cargo build --package xtask
       - run: cargo xtask perf
 
   # Dependency audits (`cargo xtask audit`): cargo-deny (advisories, licences, bans,

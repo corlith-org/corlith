@@ -725,6 +725,7 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     ("kernel/paths/changes.rs", "place_item", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "set_alias", Exempt(CONTENT)),
+    ("kernel/paths/changes.rs", "give_address", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "delete_alias", Exempt(CONTENT)),
     ("kernel/paths/changes.rs", "save_redirect", Exempt(CONTENT)),
     // An import's redirect from an old address to the item it brought, and the write both share

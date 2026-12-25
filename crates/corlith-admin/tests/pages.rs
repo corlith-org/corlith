@@ -29,6 +29,8 @@ async fn dashboard(db: Db) {
             "recent",
             "warnings",
             "backups",
+            "backup_records",
+            "backup_mail",
             "can_back_up",
             "time_zone_settings",
             "first_steps",
@@ -73,6 +75,7 @@ async fn the_dashboard_says_how_scheduled_backups_stand(db: Db) {
     let mut wanda = login(&app, "wanda").await;
     let shown = page(&mut wanda, "/admin", "Admin/Dashboard").await;
     assert_eq!(shown.props["backups"], json!(null));
+    assert_eq!(shown.props["backup_records"], json!([]));
 }
 
 /// A backup is started by an administrator who confirmed that it is them, and by nobody else: not by
@@ -83,6 +86,7 @@ async fn only_an_administrator_who_confirmed_it_starts_a_backup(db: Db) {
     let backups = dir.path().join("backups");
     let mut settings = corlith_core::Settings::default();
     settings.backup.schedule.when = Some("0 3 * * *".to_owned());
+    std::fs::create_dir(&backups).expect("made");
     settings.backup.schedule.dir = Some(backups);
     settings.backup.schedule.unencrypted = true;
     let schedule = settings.backup.schedule.clone();
@@ -99,6 +103,8 @@ async fn only_an_administrator_who_confirmed_it_starts_a_backup(db: Db) {
     user(ctx, "wanda", &["watcher"]).await;
     role(ctx, "outsider", &["site.status"]).await;
     user(ctx, "otto", &["outsider"]).await;
+    role(ctx, "writer", &["admin.access"]).await;
+    user(ctx, "will", &["writer"]).await;
     let now = async |client: &mut TestClient| {
         send(
             client,
@@ -130,6 +136,46 @@ async fn only_an_administrator_who_confirmed_it_starts_a_backup(db: Db) {
     let done = now(&mut root).await;
     assert!(done.status.is_redirection(), "{}", done.text());
     assert_eq!(asked().await, 1);
+
+    // What became of it is listed for whoever may see the site's status, and the choice about mail
+    // is an administrator's own.
+    corlith_jobs::testing::InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("jobs run");
+    let shown = page(&mut root, "/admin", "Admin/Dashboard").await;
+    assert_eq!(shown.props["backup_records"][0]["state"], "kept");
+    assert_eq!(shown.props["backup_records"][0]["asked"], true);
+    assert_eq!(
+        shown.props["backup_mail"],
+        json!({ "wanted": true, "to_all": false })
+    );
+    let mut wanda = login(&app, "wanda").await;
+    let shown = page(&mut wanda, "/admin", "Admin/Dashboard").await;
+    assert_eq!(shown.props["backup_records"][0]["state"], "kept");
+    assert_eq!(shown.props["backup_mail"], json!(null));
+    // Without that right nothing is sent of the runs there are.
+    let mut will = login(&app, "will").await;
+    let shown = page(&mut will, "/admin", "Admin/Dashboard").await;
+    assert_eq!(shown.props["backups"], json!(null));
+    assert_eq!(shown.props["backup_records"], json!([]));
+    let turn_off = async |client: &mut TestClient| {
+        send(
+            client,
+            Method::PUT,
+            "/admin/backups/notices",
+            json!({ "wanted": false }),
+            "/admin",
+        )
+        .await
+    };
+    assert_eq!(turn_off(&mut wanda).await.status, StatusCode::FORBIDDEN);
+    assert!(turn_off(&mut root).await.status.is_redirection());
+    let shown = page(&mut root, "/admin", "Admin/Dashboard").await;
+    assert_eq!(
+        shown.props["backup_mail"],
+        json!({ "wanted": false, "to_all": true })
+    );
 }
 
 #[corlith_db::test]

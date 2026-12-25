@@ -84,11 +84,11 @@ async fn render(
                 .value("home_item", corlith_kernel::home::chosen_item(ctx).await?)
                 .value(
                     "home_listings",
-                    corlith_kernel::home::choices(ctx)
-                        .await?
-                        .into_iter()
-                        .map(|listing| json!({ "name": listing.name, "label": listing.label }))
-                        .collect::<Vec<_>>(),
+                    corlith_kernel::listings::offered(
+                        ctx,
+                        corlith_kernel::home::choices(ctx).await?,
+                    )
+                    .await,
                 )
                 .value("time_zone", time_zone)
                 .value("export_available", true)

@@ -291,6 +291,7 @@ async fn remember(ctx: &AppContext, id: Uuid) {
         ("language", format!("admin:{id}"), json!("en")),
         ("approval_notices", format!("told:{id}"), json!({})),
         ("approval_notices", format!("off:{id}"), json!(true)),
+        ("backup_notices", format!("off:{id}"), json!(true)),
     ] {
         let store = ctx
             .kv

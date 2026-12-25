@@ -354,6 +354,8 @@ kernel-told-menus = Links in menus
 kernel-told-menus-value = { $menus }: they stay in the menu and are shown no more
 kernel-told-then = What follows
 kernel-told-unpublished = Visitors see neither it nor its translations any more. What refers to it stays as it is and shows it no more.
+kernel-told-move = Stage move
+kernel-told-note = Note
 kernel-told-deleted = It is deleted for good with its revisions and its translations. Its address and the redirects to it are given up. Content that shows it inside its text stays as it is and shows nothing in its place.
 kernel-told-key = Key
 kernel-told-key-none = none so far
@@ -413,6 +415,8 @@ kernel-undo-event = This records that something happened: there is no change to 
 kernel-undo-structure = Changing a content type back could drop what its items hold. Change it by hand.
 kernel-undo-history = The item’s own history is where an earlier state is put back.
 kernel-undo-unknown = This version does not know this kind of record.
+kernel-undo-translation-left = The translation into { $language } does not come back: { $why }
+kernel-undo-translation-unrecorded = the record of the deletion does not hold it, because not everybody who may read that record may read the translation.
 
 # --- The site assistant -------------------------------------------------------------------
 
@@ -441,6 +445,7 @@ kernel-site-assistant-limit-calls = The model was stopped: it took more turns th
 kernel-site-assistant-limit-tokens = The model was stopped: the answer used all it may spend. The plan may be incomplete.
 kernel-site-assistant-limit-time = The model was stopped: the answer took too long. The plan may be incomplete.
 kernel-site-assistant-model-failed = The language model could not be reached or gave no usable answer. The plan is as it was. Try again later.
+kernel-site-assistant-model-changed = The site now uses another language model than the one this conversation was with, so a new conversation was begun. What was said and planned before is not sent to it.
 kernel-site-assistant-step-type-create = Create the content type “{ $label }” ({ $name })
 kernel-site-assistant-step-type-add-field = Add the field “{ $label }” ({ $name }) to the content type { $type }
 kernel-site-assistant-step-type-change-field = Change how the field { $field } of the content type { $type } is presented

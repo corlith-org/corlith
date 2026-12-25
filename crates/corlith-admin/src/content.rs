@@ -252,14 +252,15 @@ pub async fn index(
     // anyone else).
     let sets = ctx.stages.sets().await?;
     let mut stage_filters: Vec<Value> = Vec::new();
-    for set in sets.iter().filter(|set| {
+    for set in sets.into_iter().filter(|set| {
         entity_type.as_str() == corlith_kernel::stages::STAGED_TYPE
             && set
                 .subtypes
                 .iter()
                 .any(|b| subtypes.iter().any(|subtype| &subtype.name == b))
     }) {
-        for stage in &set.stages {
+        // Its labels in the request's language (configuration translation).
+        for stage in &ctx.stages.shown(set).await.stages {
             if !stage_filters
                 .iter()
                 .any(|known| known["name"] == json!(stage.name))

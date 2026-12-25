@@ -3,14 +3,16 @@
 use axum::extract::State;
 use axum::response::Response;
 use corlith_auth::UserQuery;
-use corlith_core::{Identifier, Result, msg};
+use corlith_core::{Error, Identifier, Result, msg};
 use corlith_entity::{Direction, EntityQuery, SortKey};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
+use corlith_kernel::backup::schedule;
 use corlith_kernel::editorial::{self, PUBLISHING_ADMINISTER};
 use corlith_kernel::governance::{self, first_run};
 use corlith_kernel::tools::SITE_STATUS;
-use corlith_kernel::{AppContext, CONTENT, Principal};
+use corlith_kernel::{AppContext, CONTENT, Input, Principal};
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::permissions::{ADMIN_ACCESS, CONFIG_ADMINISTER};
@@ -36,6 +38,39 @@ pub async fn backup_now(
         "/admin",
     )
     .await
+}
+
+/// Where an administrator says whether they want mail about a failed backup.
+pub const BACKUP_NOTICES: &str = "/admin/backups/notices";
+
+/// `{ wanted }`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoticesInput {
+    wanted: bool,
+}
+
+/// `PUT /admin/backups/notices`: one's own choice, for administrators, whom the mail goes to.
+pub async fn backup_notices(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> std::result::Result<Response, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    if !principal.is_admin {
+        return Err(Error::access_denied("only administrators are mailed about backups").into());
+    }
+    let account = principal.user_id().ok_or(Error::Unauthenticated)?;
+    let chosen: NoticesInput = input.parse()?;
+    schedule::choose_mail(&ctx, account, chosen.wanted).await?;
+    let said = if chosen.wanted {
+        msg!("admin-dashboard-backups-mail-on")
+    } else {
+        msg!("admin-dashboard-backups-mail-off")
+    };
+    done(&inertia, &session, said, "/admin").await
 }
 
 /// How long a new site is told what is left to do.
@@ -111,9 +146,24 @@ pub async fn index(
         crate::editor::SCHEDULED_URL
     });
     let backups = if principal.can(SITE_STATUS) {
-        corlith_kernel::backup::schedule::report(&ctx).await?
+        schedule::report(&ctx).await?
     } else {
         None
+    };
+    // What became of each run, for those who are told how the schedule stands. `corlith backup
+    // list` shows them also once no schedule is set up.
+    let records = if backups.is_some() {
+        schedule::records(&ctx).await?
+    } else {
+        Vec::new()
+    };
+    // Asked of whoever is mailed about failures, while the site makes backups.
+    let mail = match principal.user_id().filter(|_| principal.is_admin) {
+        Some(account) if backups.is_some() => Some(json!({
+            "wanted": schedule::mail_wanted(&ctx, account).await?,
+            "to_all": schedule::mail_to_all(&ctx).await?,
+        })),
+        _ => None,
     };
     inertia
         .render(
@@ -133,6 +183,8 @@ pub async fn index(
                 // collection of unused files.
                 .value("warnings", corlith_kernel::warnings::standing(&ctx).await)
                 .value("backups", backups)
+                .value("backup_records", records)
+                .value("backup_mail", mail)
                 .value("can_back_up", principal.is_admin)
                 .value("time_zone_settings", time_zone_settings)
                 .value("first_steps", first_steps(&ctx, &principal).await?),

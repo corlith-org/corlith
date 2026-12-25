@@ -37,6 +37,9 @@ pub enum AccountNotice {
         token: SecretToken,
         expires_at: DateTime<Utc>,
     },
+    /// The password of an account was changed: tell its owner where to go if it was not them.
+    /// No token is issued. The application raises it after the change, not a flow.
+    PasswordChanged { user_id: Uuid, email: String },
 }
 
 impl AccountNotice {
@@ -45,7 +48,8 @@ impl AccountNotice {
         match self {
             Self::VerifyEmail { email, .. }
             | Self::AlreadyRegistered { email, .. }
-            | Self::PasswordReset { email, .. } => email,
+            | Self::PasswordReset { email, .. }
+            | Self::PasswordChanged { email, .. } => email,
         }
     }
 
@@ -54,7 +58,7 @@ impl AccountNotice {
         match self {
             Self::VerifyEmail { token, .. } => Some((TokenPurpose::VerifyEmail, token)),
             Self::PasswordReset { token, .. } => Some((TokenPurpose::PasswordReset, token)),
-            Self::AlreadyRegistered { .. } => None,
+            Self::AlreadyRegistered { .. } | Self::PasswordChanged { .. } => None,
         }
     }
 }

@@ -478,6 +478,7 @@ fn weigh(command: &Command) -> Option<&'static str> {
             | BackupCommand::Verify { .. }
             | BackupCommand::Show { .. }
             | BackupCommand::Sanitise { .. }
+            | BackupCommand::List { .. }
             | BackupCommand::Now => None,
         },
         // It asks before it runs a plan, and once more for each step that destroys something; but it

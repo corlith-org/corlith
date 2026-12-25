@@ -18,6 +18,9 @@
 //!   (`crate::keys`); an item without a key is not written. A reference to another item is
 //!   `key:<type>/<key>`; a menu link names its item the same way. No id, no owner, no account,
 //!   no secret is written.
+//! * **What an item has besides its values** is written when it has it: its translations, an address
+//!   somebody typed, and the review stage of the version written. A file without them reads as one of
+//!   before they were written: an import leaves each as it is, and names it.
 //! * **Safe names.** A path is exactly one of the four shapes above: every segment an identifier
 //!   (lower-case letters, digits, `_`), so no `..`, no separator, no absolute path; a stem a
 //!   platform reserves (`con`, `nul`, `com1`, …) is written with a trailing `-`, which no key has.
@@ -341,6 +344,14 @@ pub struct ItemFile {
     /// (with `content.set_dates`) and never changes the date of one the site has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// The address somebody typed for it (never one made from a pattern). Import gives it with the
+    /// right to administer addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The review stage of the version written, for a type with stages. Import reaches it by the
+    /// moves the importer may make.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     /// The text format of the body, when the body field holds formatted text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_format: Option<String>,
@@ -353,10 +364,78 @@ pub struct ItemFile {
     /// neither here nor in `values` is left as it is too.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub kept: BTreeSet<String>,
+    /// Its translations, by language.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, TranslationFile>,
     /// The body field's value: the text after the front matter (`None`: the file gives none, and
     /// import leaves the body as it is).
     #[serde(skip)]
     pub body: Option<String>,
+}
+
+/// One translation in its item's file: what [`ItemFile`] says of the item, for the fields each
+/// language has its own value of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranslationFile {
+    pub title: String,
+    pub published: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_format: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub kept: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+impl TranslationFile {
+    /// The translation as a file of its own would say it, of the item `item` writes: read and
+    /// decided by what reads and decides an item's.
+    pub fn as_item(&self, item: &ItemFile) -> ItemFile {
+        ItemFile {
+            type_name: item.type_name.clone(),
+            key: item.key.clone(),
+            title: self.title.clone(),
+            published: self.published,
+            created: None,
+            address: self.address.clone(),
+            stage: self.stage.clone(),
+            body_format: self.body_format.clone(),
+            values: self.values.clone(),
+            kept: self.kept.clone(),
+            translations: BTreeMap::new(),
+            body: self.body.as_deref().map(normalised),
+        }
+    }
+}
+
+impl From<ItemFile> for TranslationFile {
+    fn from(file: ItemFile) -> Self {
+        Self {
+            title: file.title,
+            published: file.published,
+            address: file.address,
+            stage: file.stage,
+            body_format: file.body_format,
+            values: sorted_values(file.values),
+            kept: file.kept,
+            body: file.body,
+        }
+    }
+}
+
+/// `values` with each value [`sorted`].
+fn sorted_values(values: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    values
+        .into_iter()
+        .map(|(name, value)| (name, sorted(value)))
+        .collect()
 }
 
 /// Why export refuses a file an import would read as something else.
@@ -398,10 +477,7 @@ impl ItemFile {
     /// The file's text: `---`, the front matter as YAML, `---`, then the body and a line end.
     pub fn render(&self) -> Result<String> {
         let mut front = self.clone();
-        front.values = std::mem::take(&mut front.values)
-            .into_iter()
-            .map(|(name, value)| (name, sorted(value)))
-            .collect();
+        front.values = sorted_values(std::mem::take(&mut front.values));
         let yaml = serde_yaml_ng::to_string(&front).map_err(Error::internal)?;
         let mut text = format!("{FENCE}\n{yaml}{FENCE}\n");
         if let Some(body) = self.body.as_deref().filter(|body| !body.is_empty()) {
@@ -913,6 +989,8 @@ mod tests {
                 title: "true".to_owned(),
                 published: true,
                 created: None,
+                address: None,
+                stage: None,
                 body_format: Some("markdown".to_owned()),
                 values: BTreeMap::from([
                     ("count".to_owned(), json!(3)),
@@ -924,6 +1002,7 @@ mod tests {
                     ),
                     ("tags".to_owned(), json!(["key:tags/news", "key:tags/con"])),
                 ]),
+                translations: BTreeMap::new(),
                 kept: BTreeSet::new(),
                 body: body.map(str::to_owned),
             };
@@ -941,8 +1020,11 @@ mod tests {
             title: "About".to_owned(),
             published: false,
             created: None,
+            address: None,
+            stage: None,
             body_format: None,
             values: BTreeMap::from([("data".to_owned(), json!({ "b": 1, "a": 2 }))]),
+            translations: BTreeMap::new(),
             kept: BTreeSet::new(),
             body: Some("Hello".to_owned()),
         };
@@ -1040,6 +1122,8 @@ mod tests {
             title: "*Starred* & co".to_owned(),
             published: false,
             created: None,
+            address: None,
+            stage: None,
             body_format: None,
             values: BTreeMap::from([
                 ("a".to_owned(), json!("*x")),
@@ -1047,6 +1131,7 @@ mod tests {
                 ("c".to_owned(), json!(["*", "&", "a\n*b"])),
                 ("d".to_owned(), json!({ "*k": "&v" })),
             ]),
+            translations: BTreeMap::new(),
             kept: BTreeSet::from(["image".to_owned()]),
             body: Some("*body*".to_owned()),
         };
@@ -1123,8 +1208,11 @@ mod tests {
             title: "t".to_owned(),
             published: false,
             created: None,
+            address: None,
+            stage: None,
             body_format: None,
             values,
+            translations: BTreeMap::new(),
             kept: BTreeSet::new(),
             body: Some(body.to_owned()),
         };

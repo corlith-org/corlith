@@ -23,7 +23,7 @@ function props(undo: Partial<AuditShowProps["undo"]> = {}): AuditShowProps {
       ip: null,
       session: null,
     },
-    undo: { possible: true, ready: true, problem: null, now: ["a.b"], then: [], ...undo },
+    undo: { possible: true, ready: true, problem: null, now: ["a.b"], then: [], translations: [], left: [], ...undo },
   };
 }
 
@@ -35,6 +35,12 @@ describe("Admin/Audit/Show", () => {
     await userEvent.click(screen.getByRole("button", { name: "Undo" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/audit/a1/undo", method: "post" });
+  });
+
+  it("says which translations come back and which do not", () => {
+    renderPage(AuditShow, props({ translations: ["fr", "pt-BR"], left: ["The translation into de does not come back: no."] }));
+    expect(screen.getByText("The translations come back with it: fr, pt-BR")).toBeInTheDocument();
+    expect(screen.getByText("The translation into de does not come back: no.")).toBeInTheDocument();
   });
 
   it("says what is in the way, or why it cannot be undone, and offers nothing", () => {

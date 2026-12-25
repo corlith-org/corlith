@@ -85,6 +85,18 @@ describe("message ids", () => {
     expect(missing).toEqual([]);
   });
 
+  // Only the designer's pages are sent these (`DESIGNER_PREFIX` in `corlith-i18n`).
+  it("of the page designer are named by the page designer alone", () => {
+    const designers = (path: string) => /^(?:design|pages\/Admin\/Design)\//.test(path);
+    const path = (file: string) => relative(SRC, file).replaceAll("\\", "/");
+    const reached = (file: string) =>
+      [...(TEXT.get(file) ?? "").matchAll(/(?:\bfrom|\bimport|\bimport\()\s*["'](\.[^"']+)["']/g)].map((match) => path(resolve(dirname(file), match[1] ?? "")));
+    expect(FILES.some((file) => designers(path(file)) && (TEXT.get(file) ?? "").includes("admin-design-"))).toBe(true);
+    const others = FILES.filter((file) => !designers(path(file)));
+    expect(others.filter((file) => (TEXT.get(file) ?? "").includes("admin-design-")).map(path)).toEqual([]);
+    expect(others.filter((file) => reached(file).some(designers)).map(path)).toEqual([]);
+  });
+
   it("are never built at run time", () => {
     expect(FILES.filter((file) => DYNAMIC.test(TEXT.get(file) ?? "")).map((file) => relative(SRC, file))).toEqual([]);
   });

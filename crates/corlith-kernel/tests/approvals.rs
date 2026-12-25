@@ -2118,3 +2118,57 @@ async fn a_request_that_grew_beyond_the_bound_is_read_by_administrators_alone(db
     assert!(shown.readable && shown.request.input != Value::Null);
     assert!(shown.site_refuses.is_some(), "why it cannot be approved");
 }
+
+/// An item with review stages is taken down by a move, which is asked for as any takedown is. The
+/// approver reads the move and its note, and the item leaves the published stage by it.
+#[corlith_db::test]
+async fn a_takedown_by_a_stage_move_is_asked_for(db: Db) {
+    let mut site = Site::new(db).await;
+    let ctx = &site.ctx().clone();
+    let note = site.note("Old").await;
+    publish(ctx, &note).await;
+    let set = json!({
+        "name": "desk", "label": "Desk", "start": "draft", "subtypes": ["note"],
+        "stages": [
+            { "name": "draft", "label": "Draft" },
+            { "name": "published", "label": "Published", "live": true }
+        ],
+        "moves": [
+            { "name": "publish", "label": "Publish", "from": ["draft"], "to": "published" },
+            { "name": "withdraw", "label": "Withdraw", "from": ["published"], "to": "draft" }
+        ]
+    });
+    let set = serde_json::from_value(set).expect("a stage set");
+    corlith_kernel::stages::config::save(ctx, &Actor::testing_operator(), set, true)
+        .await
+        .expect("saved");
+    let ask = json!({ "tool": "content.unpublish", "input": {
+        "type": "note", "id": note.id, "move": "withdraw", "note": "Out of date",
+    } });
+    // Not without the move's own permission.
+    let refused = site.call("approval.ask", &ask).await;
+    assert_eq!(refused.status.as_u16(), 403, "{}", refused.text());
+    ctx.roles
+        .grant(
+            &corlith_auth::testing::authorized(),
+            "keeper",
+            "stage_move.desk.withdraw",
+        )
+        .await
+        .expect("granted");
+    let scope = [&NOTES[..], &["stage_move.desk.withdraw"]].concat();
+    site.token = token(ctx, &site.helper, &scope).await;
+    let asked = site.call("approval.ask", &ask).await;
+    assert_eq!(asked.status.as_u16(), 200, "{}", asked.text());
+    let id = Uuid::try_parse(find(&asked.json(), "request").as_str().expect("id")).expect("uuid");
+    let told = site.told(&operator(), id).await.lines().join("\n");
+    assert!(
+        told.contains("withdraw") && told.contains("Out of date"),
+        "{told}"
+    );
+    site.approve(&operator(), id).await.expect("approved");
+    let now = ctx.entities.get_raw(note.id).await.expect("note");
+    assert_eq!((now.status, now.stage.as_deref()), (false, Some("draft")));
+    let moves = site.records("content.stage.move").await;
+    assert_eq!(moves[0].summary["approval"], json!(id), "{moves:?}");
+}

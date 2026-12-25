@@ -13,9 +13,11 @@ You need Rust 1.97 or later (the workspace's `rust-version`, set by its dependen
 51 needs 1.97); CI and the container image build with a stable release at least that new.
 
 All developer tasks go through one entry point; run `cargo xtask --help` for the list.
-`cargo xtask ci` runs CI's main job (formatting, lints, every test suite, the frontend build
-and the browser tests); CI also runs `cargo xtask coverage`, `cargo xtask test-db <backend>`
-for Postgres, MySQL, MariaDB and SQLite, and `cargo xtask audit` as separate jobs. All of it runs
+`cargo xtask ci` runs formatting, lints, every test suite, the frontend build and the browser tests.
+CI does the same in several jobs: `cargo xtask checks` is all of it but the browser tests, which have
+jobs of their own ([Quality](quality.md#running-it)). It also runs `cargo xtask coverage`,
+`cargo xtask test-db <backend>` for Postgres, MySQL, MariaDB and SQLite, `cargo xtask perf`,
+`cargo xtask bench` and `cargo xtask audit` as separate jobs. All of it runs
 once a night and for every pull request; a push to `main` runs the lints, the frontend's tests, the
 database tests on SQLite, the image checks and the audit.
 

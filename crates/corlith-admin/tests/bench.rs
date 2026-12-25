@@ -6,8 +6,10 @@
 //! Every request is measured twice, with [`FEW`] items on the site and with [`MANY`]: a page that
 //! asks the database once for each row it shows sends more statements the second time.
 //!
-//! The caches look for other instances' changes once an hour here, not once a second, so the count
-//! does not depend on when a request comes; on a site one statement more is sent in some requests.
+//! No interval ever ends here ([`NoInterval`]), so the count does not depend on when a request comes.
+//! On a site that runs, a process asks the database once a second whether another instance changed
+//! something in the caches or turned maintenance on: the request that comes then sends a statement
+//! or two more than is counted here.
 //!
 //! `CORLITH_BENCH_TRACE="<request>, <visit>"` with `--nocapture` prints the statements of that request
 //! on the large site.
@@ -54,12 +56,31 @@ fn text(seed: usize, words: usize) -> String {
     words.join(" ")
 }
 
+/// The system's time, by which nothing asked once is ever asked again: the reading for intervals
+/// stands still.
+#[derive(Debug)]
+struct NoInterval;
+
+impl corlith_cache::Clock for NoInterval {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
 async fn site(db: Db) -> App {
     app_with(db, |builder| {
-        builder.database_sessions().settings(|settings| {
-            settings.api.enabled = true;
-            settings.cache.sync_interval_ms = 3_600_000;
-        })
+        builder
+            .database_sessions()
+            .clock(std::sync::Arc::new(NoInterval))
+            .settings(|settings| {
+                settings.api.enabled = true;
+                // Not zero, as other tests have it: that asks on every read.
+                settings.cache.sync_interval_ms = 1_000;
+            })
     })
     .await
 }

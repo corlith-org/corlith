@@ -163,7 +163,7 @@ checks: the `corlith` command, the web API and the agent interface. Today's tool
 `config.set`, `config.delete`, `cache.invalidate`, `cache.bins`, `cache.warm`, `maintenance.on`,
 `maintenance.off`, `maintenance.status`, `deploy.run` (command line only), `deploy.status`,
 `deploy.mark`, the content tools (`content.types`, `content.list`,
-`content.show`, `content.create`, `content.update`, `content.publish`, `content.unpublish`,
+`content.show`, `content.create`, `content.update`, `content.publish`, `content.move_stage`, `content.unpublish`,
 `content.delete`, `content.revisions`, `content.revert`), the term tools (`term.list`,
 `term.create_set`, `term.create`, `term.update`, `term.delete`), the menu tools (`menu.list`,
 `menu.create`, `menu.rename`, `menu.add`, `menu.update`, `menu.remove`), the tools for content types and
@@ -187,8 +187,11 @@ the front and the tool. An item or a term may be named by its stable key instead
 changing one (`content.rekey`, `term.rekey`) retires the old key for ever, so it is refused to a
 token and not offered to an agent. A menu link naming an item it may not view answers as one
 naming nothing. A change made meanwhile is a conflict for `content.revert`, `content.delete` and
-the menu tools too. Items of a type with review stages are published or taken down by a
-stage move, which no tool makes yet; loading content from files is the command line's operator's
+the menu tools too. Items of a type with review stages are published by a stage
+move: `content.move_stage` makes one with the checks of the content form (the move's own permission,
+its note, and the rule that somebody else approves), and never takes an item down. To take one down,
+ask for `content.unpublish` with the name of the move. `menu.update` moves a link below another
+(`parent`) or to the top level (`top`), with the links below it. Loading content from files is the command line's operator's
 only (`corlith content import`, `export`, `prune`: not offered on the web API or to agents). `role.permissions` reads a role's grants with a
 token scoped to `role.administer`; `role.grant` and `role.revoke` change authority, so a token
 is refused them and an agent is not offered them.

@@ -1179,20 +1179,18 @@ async fn write(
     lock.require(actor, STRUCTURE_ADMINISTER).await?;
     let config = ctx.config.on(lock.db());
     let before = config.get(&name).await?;
+    let mut summary = json!({ "before": before, "after": value });
     match &value {
         Some(value) => config.set(&name, value).await?,
         None => {
+            summary =
+                crate::language::configuration::recorded_with(&config, &name, summary).await?;
             config.delete(&name).await?;
         }
     }
     drop(config);
-    lock.record(
-        actor,
-        action,
-        AuditTarget::config(&name),
-        json!({ "before": before, "after": value }),
-    )
-    .await?;
+    lock.record(actor, action, AuditTarget::config(&name), summary)
+        .await?;
     lock.release().await?;
     let tag = Tag::config(&name)?;
     if let Err(error) = ctx.cache.invalidate_tags(&[tag]).await {

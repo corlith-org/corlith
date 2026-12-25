@@ -79,6 +79,10 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
     ("personal export", PERSONAL_DATA),
     ("personal erase", PERSONAL_DATA),
     ("backup create", WHOLE_SITE),
+    (
+        "backup list",
+        "reads the records of scheduled backups; not yet a tool (Phase 3)",
+    ),
     ("backup now", WHOLE_SITE),
     ("backup verify", ARCHIVE_FILE),
     ("backup show", ARCHIVE_FILE),
@@ -456,6 +460,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("PUT /admin/account/card", OWN_ACCOUNT),
     ("PUT /admin/account/language", OWN_ACCOUNT),
     ("PUT /admin/approvals/notices", OWN_ACCOUNT),
+    ("PUT /admin/backups/notices", OWN_ACCOUNT),
     ("PUT /admin/config", ADMIN_FORMS),
     ("PUT /admin/config-translation", ADMIN_FORMS),
     ("PUT /admin/content/{type}/{id}", ADMIN_FORMS),
@@ -1261,6 +1266,10 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
             json!({ "type": "article", "id": content.article }),
         ),
         (
+            "content.move_stage",
+            json!({ "type": "reviewed", "id": content.staged, "move": "submit" }),
+        ),
+        (
             "content.unpublish",
             json!({ "type": "article", "id": content.article }),
         ),
@@ -1498,6 +1507,8 @@ struct Samples {
     article: Uuid,
     first_revision: Uuid,
     doomed: Uuid,
+    /// An item of the type `reviewed`, whose stages are draft, review and published.
+    staged: Uuid,
     term: Uuid,
     doomed_term: Uuid,
     /// A record of the audit log.
@@ -1522,6 +1533,39 @@ fn import_input(site: &str, entry_type: &str) -> Value {
     )
     .expect("a file");
     json!({ "export_file": file.display().to_string(), "map": map.display().to_string() })
+}
+
+/// The content type `reviewed`: made as a draft, submitted, published by somebody else than who
+/// wrote it, and withdrawn.
+async fn reviewed(ctx: &AppContext) {
+    ctx.entity_access
+        .create_subtype(
+            &Actor::testing_operator(),
+            corlith_entity::Subtype::new(
+                corlith_core::Identifier::new("content").expect("a type"),
+                corlith_core::Identifier::new("reviewed").expect("a subtype"),
+                "Reviewed",
+            ),
+        )
+        .await
+        .expect("a type");
+    let set = json!({
+        "name": "desk", "label": "Desk", "start": "draft", "subtypes": ["reviewed"],
+        "stages": [
+            { "name": "draft", "label": "Draft" },
+            { "name": "review", "label": "Review" },
+            { "name": "published", "label": "Published", "live": true }
+        ],
+        "moves": [
+            { "name": "submit", "label": "Submit", "from": ["draft"], "to": "review" },
+            { "name": "approve", "label": "Approve", "from": ["review"], "to": "published", "not_by_author": true },
+            { "name": "withdraw", "label": "Withdraw", "from": ["published"], "to": "draft" }
+        ]
+    });
+    let set = serde_json::from_value(set).expect("a stage set");
+    corlith_kernel::stages::config::save(ctx, &Actor::testing_operator(), set, true)
+        .await
+        .expect("saved");
 }
 
 impl Samples {
@@ -1564,6 +1608,7 @@ impl Samples {
             .await
             .expect("saved again");
         let doomed = item("content", "article", "Doomed", false).await;
+        reviewed(ctx).await;
         corlith_kernel::terms::create_set(
             ctx,
             &Actor::testing_operator(),
@@ -1673,6 +1718,7 @@ impl Samples {
             article: article.id,
             first_revision: first.revision_id,
             doomed: doomed.id,
+            staged: item("content", "reviewed", "Staged", false).await.id,
             term: term.id,
             doomed_term: doomed_term.id,
         }
@@ -1955,6 +2001,7 @@ async fn a_principal_without_the_permission_is_refused_identically_everywhere(db
             "content.delete",
             "content.describe",
             "content.list",
+            "content.move_stage",
             "content.publish",
             "content.revert",
             "content.revisions",
@@ -4885,6 +4932,276 @@ async fn a_menus_links_are_changed_one_by_one(db: Db) {
             .all(|link| link.id != "about")
     );
     assert_eq!(site.audit("menu.update").await.len(), before + 3);
+}
+
+/// A link moves below another with the links below it, and back to the top; never below itself or
+/// what is below it, nor below a link the menu has not, and a dry run moves nothing.
+#[corlith_db::test]
+async fn a_link_moves_to_another_parent(db: Db) {
+    let site = Site::new(db).await;
+    Samples::new(&site).await;
+    let call = async |tool: &str, input: Value, flags| {
+        tools::run(site.ctx(), &operator(), tool, input, flags).await
+    };
+    for (id, parent) in [("about", None), ("team", Some("about")), ("news", None)] {
+        let mut input = json!({ "menu": "main", "id": id, "title": id, "path": format!("/{id}") });
+        if let Some(parent) = parent {
+            input["parent"] = json!(parent);
+        }
+        call("menu.add", input, CONFIRMED).await.expect("added");
+    }
+    // Each link with the one it is below.
+    let tree = async || {
+        let menu = site.ctx().paths.menu("main").await.expect("menu");
+        menu.flatten()
+            .into_iter()
+            .map(|(_, parent, link)| (link.id.clone(), parent.map(str::to_owned)))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let to = |id: &str, parent: &str| json!({ "menu": "main", "id": id, "parent": parent });
+    let before = tree().await;
+    call("menu.update", to("about", "news"), DRY)
+        .await
+        .expect("a dry run");
+    assert_eq!(tree().await, before);
+    call("menu.update", to("about", "news"), CONFIRMED)
+        .await
+        .expect("moved");
+    let moved = tree().await;
+    assert_eq!(moved["about"].as_deref(), Some("news"));
+    assert_eq!(moved["team"].as_deref(), Some("about"), "it went along");
+    assert_eq!(moved.len(), before.len());
+    for (parent, refused) in [
+        ("about", "itself"),
+        ("team", "itself"),
+        ("nowhere", "nowhere"),
+    ] {
+        let error = call("menu.update", to("about", parent), CONFIRMED)
+            .await
+            .expect_err("refused");
+        let said = format!("{error:?}");
+        assert!(said.contains(refused), "{said}");
+        assert_eq!(tree().await, moved);
+    }
+    let both = json!({ "menu": "main", "id": "about", "parent": "news", "top": true });
+    call("menu.update", both, CONFIRMED)
+        .await
+        .expect_err("one or the other");
+    let top = json!({ "menu": "main", "id": "about", "top": true });
+    call("menu.update", top, CONFIRMED).await.expect("moved");
+    assert_eq!(tree().await, before);
+}
+
+/// Exploits: moving the newest version of a published item never takes the item down — its next
+/// version begins in the starting stage, so a move out of the published stage is none of its moves
+/// — and `content.unpublish` never answers "unpublished" for a move that leaves the item up
+/// (eighty-first review BV4).
+#[corlith_db::test]
+async fn a_published_item_stays_up_while_its_next_version_moves(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    reviewed(ctx).await;
+    let set = json!({
+        "name": "desk", "label": "Desk", "start": "draft", "subtypes": ["reviewed"],
+        "stages": [
+            { "name": "draft", "label": "Draft" },
+            { "name": "review", "label": "Review" },
+            { "name": "published", "label": "Published", "live": true },
+            { "name": "featured", "label": "Featured", "live": true }
+        ],
+        "moves": [
+            { "name": "submit", "label": "Submit", "from": ["draft"], "to": "review" },
+            { "name": "publish", "label": "Publish", "from": ["draft"], "to": "published" },
+            { "name": "feature", "label": "Feature", "from": ["published"], "to": "featured" },
+            { "name": "withdraw", "label": "Withdraw", "from": ["published"], "to": "draft" }
+        ]
+    });
+    let set = serde_json::from_value(set).expect("a stage set");
+    corlith_kernel::stages::config::save(ctx, &Actor::testing_operator(), set, false)
+        .await
+        .expect("saved");
+    let call = async |tool: &str, input: Value, flags| {
+        tools::run(ctx, &operator(), tool, input, flags)
+            .await
+            .map(|ran| ran.output)
+    };
+    let made = json!({ "type": "reviewed", "title": "Report" });
+    let made = call("content.create", made, CONFIRMED).await.expect("made");
+    let id = Uuid::try_parse(made["id"].as_str().expect("an id")).expect("a uuid");
+    let step = |name: &str| json!({ "type": "reviewed", "id": id, "move": name });
+    // Whether it is up, its stage, and the stage of its next version.
+    let state = async || {
+        let item = ctx.entities.get_raw(id).await.expect("stored");
+        let next = item.pending.map(|pending| pending.stage);
+        (item.status, item.stage.unwrap_or_default(), next)
+    };
+    let refused = async |tool: &str, name: &str, says: &str| {
+        let before = state().await;
+        for flags in [DRY, CONFIRMED] {
+            let error = call(tool, step(name), flags).await.expect_err(name);
+            let said = format!("{error:?}");
+            assert!(said.contains(says), "{tool} {name}: {said}");
+        }
+        assert_eq!(state().await, before, "{tool} {name}");
+    };
+    refused("content.unpublish", "withdraw", "not published").await;
+    call("content.move_stage", step("publish"), CONFIRMED)
+        .await
+        .expect("published");
+    let up = (true, "published".to_owned(), None);
+    assert_eq!(state().await, up);
+    refused(
+        "content.unpublish",
+        "feature",
+        "kernel-stages-live-on-latest",
+    )
+    .await;
+    refused(
+        "content.move_stage",
+        "withdraw",
+        "kernel-stages-cannot-from",
+    )
+    .await;
+    refused("content.move_stage", "feature", "kernel-stages-cannot-from").await;
+    refused(
+        "content.move_stage",
+        "nothing",
+        "kernel-stages-not-this-items-move",
+    )
+    .await;
+    call("content.move_stage", step("submit"), DRY)
+        .await
+        .expect("a dry run");
+    assert_eq!(state().await, up, "a dry run writes nothing");
+    call("content.move_stage", step("submit"), CONFIRMED)
+        .await
+        .expect("submitted");
+    let (status, stage, next) = state().await;
+    assert_eq!((status, stage.as_str()), (true, "published"));
+    assert_eq!(next.map(|stage| stage.to_string()), Some("review".into()));
+}
+
+/// `content.move_stage` moves an item as its form does. Exploit: not without the move's own
+/// permission, not by the author where somebody else must, not to take a published item down, and
+/// the dry run says each and writes nothing.
+#[corlith_db::test]
+async fn an_item_is_moved_to_another_stage_as_its_form_would(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    reviewed(ctx).await;
+    let writer = [
+        "admin.access",
+        "api.tokens.own",
+        "content.view_published",
+        "content.view_unpublished",
+        "content.reviewed.create",
+        "content.reviewed.edit_any",
+    ];
+    let with = |moves: &[&str]| {
+        let moves = moves.iter().map(|name| format!("stage_move.desk.{name}"));
+        writer
+            .iter()
+            .map(|permission| (*permission).to_owned())
+            .chain(moves)
+            .collect::<Vec<_>>()
+    };
+    for (role, permissions) in [
+        ("reader_only", with(&[])),
+        ("author", with(&["submit", "approve"])),
+        ("chief", with(&["approve", "withdraw"])),
+    ] {
+        for (tool, input) in [
+            ("role.create", json!({ "name": role, "label": role })),
+            (
+                "role.grant",
+                json!({ "role": role, "permissions": permissions }),
+            ),
+        ] {
+            tools::run(ctx, &operator(), tool, input, CONFIRMED)
+                .await
+                .expect(tool);
+        }
+    }
+    let mut tokens = Vec::new();
+    for role in ["reader_only", "author", "chief"] {
+        let user = account(ctx, &format!("the_{role}"), &[role]).await;
+        tokens.push(site.token(&user, None).await);
+    }
+    let [without, author, chief] = [&tokens[0], &tokens[1], &tokens[2]];
+    let made = site
+        .api(
+            author,
+            "content.create",
+            &json!({ "type": "reviewed", "title": "Report" }),
+            "",
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.text());
+    let made = made.json()["id"].clone();
+    let id = Uuid::try_parse(made.as_str().expect("an id")).expect("a uuid");
+    let state = async || {
+        let item = ctx.entities.get_raw(id).await.expect("stored");
+        (item.status, item.stage.unwrap_or_default())
+    };
+    let step = |name: &str| json!({ "type": "reviewed", "id": id, "move": name });
+    let refused = async |token: &str, name: &str| {
+        let before = state().await;
+        for flags in ["?dry_run=true", ""] {
+            let answer = site
+                .api(token, "content.move_stage", &step(name), flags)
+                .await;
+            assert!(
+                answer.status.is_client_error(),
+                "{name}{flags}: {}",
+                answer.text()
+            );
+        }
+        assert_eq!(state().await, before, "{name}");
+    };
+    let moved = async |token: &str, name: &str| {
+        let before = state().await;
+        for flags in ["?dry_run=true", ""] {
+            assert_eq!(state().await, before, "{name}: a dry run writes nothing");
+            let answer = site
+                .api(token, "content.move_stage", &step(name), flags)
+                .await;
+            assert_eq!(answer.status, StatusCode::OK, "{name}: {}", answer.text());
+        }
+    };
+    refused(without, "submit").await;
+    refused(chief, "approve").await;
+    moved(author, "submit").await;
+    assert_eq!(state().await, (false, "review".to_owned()));
+    refused(author, "approve").await;
+    moved(chief, "approve").await;
+    assert_eq!(state().await, (true, "published".to_owned()));
+    // Taking down is the other tool's, which no token runs.
+    refused(chief, "withdraw").await;
+    let down = site
+        .api(
+            chief,
+            "content.unpublish",
+            &step("withdraw"),
+            "?confirm=true",
+        )
+        .await;
+    assert_eq!(down.status, StatusCode::FORBIDDEN, "{}", down.text());
+    assert_eq!(state().await, (true, "published".to_owned()));
+    assert_eq!(site.audit("content.stage.move").await.len(), 2);
+    let plain = json!({ "type": "reviewed", "id": id });
+    tools::run(ctx, &operator(), "content.unpublish", plain, CONFIRMED)
+        .await
+        .expect_err("a move takes it down");
+    tools::run(
+        ctx,
+        &operator(),
+        "content.unpublish",
+        step("withdraw"),
+        CONFIRMED,
+    )
+    .await
+    .expect("taken down");
+    assert_eq!(state().await, (false, "draft".to_owned()));
 }
 
 struct ContentSneak;

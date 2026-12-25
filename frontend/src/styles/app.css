@@ -48,7 +48,9 @@ pre {
   font-size: 0.9em;
 }
 
-:focus-visible {
+/* A date field's own button takes the focus inside the field, which then has it no more. */
+:focus-visible,
+input:focus-within:not(:focus) {
   outline: 3px solid var(--color-focus);
   outline-offset: 2px;
 }
@@ -139,6 +141,42 @@ main:focus {
   display: none;
 }
 
+/* What is one's own, below one's name. */
+.topbar__own {
+  position: relative;
+}
+
+.topbar__name {
+  text-align: start;
+}
+
+.topbar__name span {
+  overflow-wrap: anywhere;
+}
+
+.topbar__name::after {
+  content: "";
+  flex: none;
+  width: 0.45em;
+  height: 0.45em;
+  margin: 0 var(--space-1);
+  border: solid;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+
+.topbar__own-menu {
+  position: absolute;
+  z-index: 60;
+  top: 100%;
+  inset-inline-end: 0;
+  min-width: 12rem;
+  padding: var(--space-2);
+  background: var(--color-surface);
+  border: 1px solid var(--color-control);
+  border-radius: var(--radius);
+}
+
 /* Admin shell */
 .admin__body {
   display: grid;
@@ -192,11 +230,13 @@ main:focus {
   background: var(--color-bg);
 }
 
-/* The plugins' own pages: names of any length, apart from Corlith's. */
+/* A group of the menu under its heading, which is a button where there is little room. */
 .menu__group {
-  margin: var(--space-3) 0;
-  padding: var(--space-3) 0;
-  border-block: 1px solid var(--color-border);
+  margin-top: var(--space-3);
+}
+
+.menu__group:has(> .menu__heading > .menu__fold) {
+  margin-top: 0;
 }
 
 .menu__heading {
@@ -207,10 +247,61 @@ main:focus {
   font-weight: 600;
 }
 
-.menu__group .menu {
+.menu__fold {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: calc(100% + 2 * var(--space-3));
+  margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-3));
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: start;
+  cursor: pointer;
+}
+
+.menu__fold:hover {
+  background: var(--color-bg);
+}
+
+/* Points on in the direction of the text, and down when it is open. */
+.menu__fold::before {
+  content: "";
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  border: solid;
+  border-width: 0 2px 2px 0;
+  rotate: -45deg;
+}
+
+[dir="rtl"] .menu__fold::before {
+  rotate: 135deg;
+}
+
+.menu .menu__fold[aria-expanded="true"]::before {
+  rotate: 45deg;
+}
+
+/* The page on the screen is in it, folded away. */
+.menu__fold[aria-current] {
+  box-shadow: inset 3px 0 0 var(--color-primary);
+}
+
+.menu__group > div > .menu {
   padding-left: 0;
 }
 
+/* Below a heading that folds: in line with its words, past what points. */
+.menu__heading:has(> .menu__fold) + div {
+  padding-inline-start: var(--space-4);
+}
+
+/* Plugins' names are of any length. */
 .menu__group .menu__link {
   overflow-wrap: anywhere;
 }
@@ -234,6 +325,20 @@ main:focus {
 @media (max-width: 48rem) {
   .topbar .topbar__menu-toggle {
     display: inline-flex;
+  }
+
+  /* Below the whole bar, whatever line one's name is on: there it always fits. */
+  .admin > .topbar {
+    position: relative;
+  }
+
+  .topbar__own {
+    position: static;
+  }
+
+  .topbar__own-menu {
+    inset-inline-end: var(--space-4);
+    max-width: calc(100% - 2 * var(--space-4));
   }
 
   .admin__body {

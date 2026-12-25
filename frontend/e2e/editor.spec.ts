@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import { expectAccessible } from "./accessible";
 import { expect, login, submit, test, unique } from "./support";
 
 /**
@@ -135,5 +136,7 @@ test.describe.serial("the content editor", () => {
     const row = page.getByRole("row", { name: new RegExp(title) });
     await expect(row).toContainText("2030-01-15 09:30");
     await expect(row).toContainText("Unpublish");
+    // `a11y.spec.ts` sees the page before anything is scheduled.
+    await expectAccessible(page, "a list of scheduled changes");
   });
 });

@@ -122,6 +122,8 @@ pub async fn show(
                     "problem": found.problem.as_ref().map(corlith_core::Text::current),
                     "now": found.now,
                     "then": found.then,
+                    "translations": found.translations,
+                    "left": found.left,
                 }),
             ),
         )
@@ -140,6 +142,11 @@ pub async fn undo(
     let id = parse_id(&id)?;
     let page = format!("/admin/audit/{id}");
     match undo::undo(&ctx, &Invoker::signed_in(&principal), id).await {
+        Ok(undone) if !undone.left.is_empty() => {
+            let left = undone.left.join(" ");
+            let said = msg!("admin-audit-undone-partly", left = left);
+            done(&inertia, &session, said, &page).await
+        }
         Ok(_) => done(&inertia, &session, msg!("admin-audit-undone"), &page).await,
         // Something is in the way since the page was shown: it says what.
         Err(Error::Conflict(message)) => {

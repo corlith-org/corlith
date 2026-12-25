@@ -875,6 +875,12 @@ fn reaching(language: &str) -> Option<[&str; 2]> {
     (language != NO_LANGUAGE).then_some([language, NO_LANGUAGE])
 }
 
+/// Whether one path given to two items, in the slots `one` and `other`, would name both in some
+/// request: then only one of them can have it.
+pub fn slots_meet(one: &str, other: &str) -> bool {
+    reaching(one).is_none_or(|slots| slots.contains(&other))
+}
+
 /// `language IN (<slots reaching language>)`, or nothing (every slot).
 fn in_reaching(select: &mut SelectStatement, language: &str) {
     if let Some(slots) = reaching(language) {
@@ -898,6 +904,34 @@ pub async fn lock_writes(tx: &mut Tx) -> Result<()> {
         return Err(Error::internal("the path write lock row is missing"));
     }
     Ok(())
+}
+
+/// Whether [`assign_alias`] would give `request` its very path, with no number behind it.
+/// Read-only: nothing is locked, so only the assignment itself decides.
+pub async fn is_free(tx: &mut Tx, request: &AliasRequest) -> Result<bool> {
+    if let Some(prefix) = under_language(tx, &request.path).await? {
+        return Err(language_problem("path.alias", &prefix));
+    }
+    let held: Option<AliasRow> = tx
+        .fetch_optional(&alias_of_query(
+            &request.entity_type,
+            request.entity_id,
+            &request.language,
+        ))
+        .await?;
+    if held.is_some_and(|row| Alias::from(row).path == request.path) {
+        return Ok(true);
+    }
+    let taken = taken(
+        tx,
+        &request.language,
+        &request.entity_type,
+        request.entity_id,
+        request.displace,
+        std::slice::from_ref(&request.path),
+    )
+    .await?;
+    Ok(taken.is_empty())
 }
 
 /// The candidates among `candidates` that another item's alias, a manually managed redirect

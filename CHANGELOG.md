@@ -27,27 +27,64 @@ things work; read its entry before you upgrade. Releases are made as
 - An administrator can start the scheduled backup now: *Back up now* on the dashboard, or
   `corlith backup now`. It is the same job with the same settings, one at a time, and audited.
 - Each account that decides approval requests can turn off its own mail about new ones.
+- The records of scheduled backups are listed on the dashboard and by `corlith backup list`.
+- Each administrator can turn off their own mail about a failed backup. If all did, all are mailed.
+- Undoing the deletion of a menu, a listing, a presentation, a form or a stage set brings its
+  translations back, each if you may translate configuration into its language. The page and
+  `corlith log undo` name those that stay out.
+- Content files carry an item's translations, the address somebody typed and its review stage. The dry
+  run names each. An import refuses what you may not give, such as another item's address or a move
+  somebody else must make. Translations into different languages may share an address. Files of an
+  older version still import.
+- The tool `content.move_stage` moves an item to another review stage with the checks of the form.
+  `content.unpublish` takes the name of a move, so that taking down such an item can be asked for too.
+- `menu.update` moves a link below another one or to the top level (`parent`, `top`).
+- The criteria of a listing may name a term by its key (`key:<term set>/<key>`), and exports do.
 - A notice to everybody whose authenticator is removed because the site's two-step key was replaced.
+- The filter of the content list by review stage, the refusal of a move, and the choice of a listing for
+  the home page or a zone show translated labels where configuration translation has them.
 
 ### Changed
 
+- The administration's menu is in groups: Content, From your plugins, Structure, Appearance, People,
+  Languages and System. Where there is little room (a telephone, a window that is not tall) they are
+  folded but for one, and the browser remembers which. *Your card*, *API tokens* and *Sign-in
+  security* are now behind your name in the top bar. No address changed.
+- For modules in Rust: a `MenuItem` names its group with `group(MenuGroup::…)`. Without one it stands
+  with the plugins' pages.
+- A conversation with the site assistant does not follow the model to another address: after the
+  provider was changed, the next message begins a new conversation, and the page and
+  `corlith assist` say so.
+- Where an item holds a private file, what it says of that file (description, alternative text,
+  title) is told to the assistant's model only if the list of its provider has `personal_data`.
+- The state tools no longer turn another account's mail about approval requests on or off.
+- The jobs that mail about an account (a changed password, address or two-step sign-in) and the mails
+  to administrators no longer keep the address once they are sent.
 - The assistant for the site tells its model of your own files only, even if you manage the whole media
   library, and of private files only if the list of its provider has `personal_data`.
 - An import of configuration stores menus, path settings and address patterns as their forms do:
   titles cleaned, links in order, no space around a pattern. An import that would leave a site with
   more menus than the form makes (20) is refused.
 - Placing a block in a zone needs the right to view that block.
+- Pages of the administration load about 25 kB less (compressed): the wording of the Page Designer is
+  sent to its own pages alone.
 - A key that is not free is refused without saying that a hidden item has it.
 - A search whose words the database cannot read finds nothing, and is logged, instead of failing.
   A database that does not answer is still an error.
 
 ### Fixed
 
+- The error kept of a failed mail about an account no longer shows an address that the mail server
+  repeated in other letter case.
+- A request for a backup that the job queue refused, or that another came before, is no longer
+  recorded as a backup that was started.
 - Deleting an account, or erasing a person's data, also deletes how they set up the Page Designer.
 - The key of a model provider is not shown when the settings are printed for debugging, when a key is
   written like a number, or when a model server repeats it as its reason for ending an answer.
 - Renaming a content type, a term set or a type of block kept its items' keys under the old name, so
   nothing found them any more. The keys now move with it.
+- The list of scheduled changes fits a telephone.
+- The button that opens the calendar of a date field shows that it has the keyboard's focus.
 
 ## [0.2.0] - 2026-12-24
 

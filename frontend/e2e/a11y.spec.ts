@@ -1,5 +1,5 @@
 import type { Browser, BrowserContext, Page } from "@playwright/test";
-import { FORMATTED, NARROW, VIEWS_IN_FRENCH, component, expectAccessible } from "./accessible";
+import { FORMATTED, NARROW, VIEWS, VIEWS_IN_FRENCH, component, expectAccessible } from "./accessible";
 import { PAGES, type Arranged, type Opened } from "./accessible-pages";
 import { arrange, draft } from "./accessible-site";
 import { expect, login, submit, test, unique, watchCsp } from "./support";
@@ -75,7 +75,8 @@ test.describe("every page is accessible", () => {
           expect(await component(page), address).toBe(name);
           await expectAccessible(page, address, { exclude: FORMATTED });
         });
-        const there = check.as === "visitor" ? `/fr${address}` : address;
+        // The site's own pages have their language in the address, the administration's from the account.
+        const there = check.as === "visitor" || name.startsWith("Site/") ? `/fr${address}` : address;
         await opened(check.as === "visitor" ? visitor : french, there, async (page) => {
           expect(await component(page), there).toBe(name);
           await expect(page.locator("html")).toHaveAttribute("lang", "fr");
@@ -141,6 +142,32 @@ test.describe("states of a page", () => {
         await page.locator(".topbar__menu-toggle").click();
         await expect(page.locator("#admin-nav")).toBeVisible();
         await expectAccessible(page, "the menu of a telephone", { views: VIEWS_IN_FRENCH.filter(({ size }) => size === NARROW) });
+        // The longest group open, and the page's own closed.
+        await page.locator("#menu-system > button").click();
+        await expect(page.locator("#menu-system-body")).toBeVisible();
+        await expectAccessible(page, "a group of the menu of a telephone", { views: VIEWS.filter(({ size }) => size === NARROW) });
+      });
+    }
+  });
+
+  test("the menu where every group fits", async () => {
+    for (const context of [english, french]) {
+      await opened(context, "/admin/people", async (page) => {
+        const views = (["light", "dark"] as const).map((colorScheme) => ({ size: { width: 1280, height: 1200 }, colorScheme }));
+        await expectAccessible(page, "the menu with its groups open", { views });
+        await page.setViewportSize({ width: 1280, height: 1200 });
+        await expect(page.locator("#admin-nav").getByRole("button")).toHaveCount(0);
+        await expect(page.locator("#menu-system-body")).toBeVisible();
+      });
+    }
+  });
+
+  test("the menu at one's name", async () => {
+    for (const context of [english, french]) {
+      await opened(context, "/admin", async (page) => {
+        await page.locator(".topbar__name").click();
+        await expect(page.locator(".topbar__own-menu")).toBeVisible();
+        await expectAccessible(page, "the menu at one's name", { views: [...VIEWS, ...VIEWS_IN_FRENCH] });
       });
     }
   });
@@ -157,8 +184,14 @@ test.describe("with the keyboard alone", () => {
       await page.keyboard.press("Enter");
       await expect(page.locator("#main")).toBeFocused();
 
-      const structure = page.locator("#admin-nav").getByRole("link", { name: "Structure", exact: true });
-      await structure.focus();
+      const nav = page.locator("#admin-nav");
+      const group = nav.getByRole("button", { name: "Structure", exact: true });
+      await group.focus();
+      await page.keyboard.press("Enter");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+      // What was opened comes next.
+      await page.keyboard.press("Tab");
+      await expect(nav.getByRole("link", { name: "Structure", exact: true })).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(page.getByRole("heading", { level: 1, name: "Structure" })).toBeVisible();
       // The page is read out from its start, and Tab goes on in it, not in the menu.
@@ -176,12 +209,62 @@ test.describe("with the keyboard alone", () => {
       await toggle.focus();
       await page.keyboard.press("Enter");
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await page.locator("#admin-nav").getByRole("button", { name: "People", exact: true }).focus();
+      await page.keyboard.press("Enter");
       await page.locator("#admin-nav").getByRole("link", { name: "People", exact: true }).focus();
       await page.keyboard.press("Enter");
       await expect(page.getByRole("heading", { level: 1, name: "People" })).toBeInViewport();
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       await expect(page.locator("#admin-nav")).toBeHidden();
       await expect(page.locator("#main")).toBeFocused();
+    });
+  });
+
+  test("the menu at one's name opens, closes and leads on", async () => {
+    await opened(english, "/admin", async (page) => {
+      const name = page.getByRole("button", { name: /^Signed in as / });
+      const own = page.getByRole("navigation", { name: "Your account" });
+      await name.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      await expect(own.getByRole("link").first()).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(own).toBeHidden();
+      await expect(name).toBeFocused();
+      await page.keyboard.press("Enter");
+      await own.getByRole("link", { name: "Sign-in security" }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { level: 1, name: "Sign-in security" })).toBeVisible();
+      await expect(own).toBeHidden();
+      await expect(page.locator("#main")).toBeFocused();
+    });
+  });
+
+  test("the open group is remembered, and nothing moves as a page is drawn", async () => {
+    await opened(english, "/admin/media", async (page) => {
+      const system = page.locator("#admin-nav").getByRole("button", { name: "System", exact: true });
+      const asked: string[] = [];
+      page.on("request", (request) => asked.push(request.url()));
+      await system.click();
+      await expect(system).toHaveAttribute("aria-expanded", "true");
+      expect(asked).toEqual([]);
+      const cookies = (await page.context().cookies()).map((cookie) => cookie.name).join(" ");
+      expect(cookies).not.toContain("menu");
+      await page.addInitScript(() => {
+        const moved: number[] = [];
+        Object.assign(window, { moved });
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as (PerformanceEntry & { sources?: { node: Node | null }[] })[]) {
+            if (entry.sources?.some(({ node }) => node instanceof Element && node.closest("#admin-nav, .topbar") !== null)) {
+              moved.push(entry.startTime);
+            }
+          }
+        }).observe({ type: "layout-shift", buffered: true });
+      });
+      await page.reload();
+      await expect(system).toHaveAttribute("aria-expanded", "true");
+      await page.waitForLoadState("networkidle");
+      expect(await page.evaluate(() => (window as unknown as { moved: number[] }).moved)).toEqual([]);
     });
   });
 

@@ -63,7 +63,7 @@ pub mod view;
 use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
 use corlith_core::{Permission, Result, msg};
-use corlith_kernel::{AppContext, MenuItem, Module, Registrar, Routes};
+use corlith_kernel::{AppContext, MenuGroup, MenuItem, Module, Registrar, Routes};
 
 pub use crate::auth::{failed as login_failed, throttled as login_throttled};
 pub use crate::config::wrong_password as config_wrong_password;
@@ -107,6 +107,7 @@ impl Module for AdminModule {
         let items = [
             MenuItem::new("dashboard", msg!("admin-menu-dashboard"), "/admin")
                 .icon("gauge")
+                .group(MenuGroup::Alone)
                 .position(0),
             MenuItem::new(
                 "content",
@@ -114,6 +115,7 @@ impl Module for AdminModule {
                 "/admin/content/content",
             )
             .icon("file-text")
+            .group(MenuGroup::Content)
             .position(10),
             MenuItem::new(
                 "structure",
@@ -122,10 +124,12 @@ impl Module for AdminModule {
             )
             .icon("blocks")
             .requires(STRUCTURE_ADMINISTER)
+            .group(MenuGroup::Structure)
             .position(20),
             MenuItem::new("people", msg!("admin-menu-people"), "/admin/people")
                 .icon("users")
                 .requires(USER_VIEW)
+                .group(MenuGroup::People)
                 .position(30),
             MenuItem::new("cards", msg!("admin-menu-cards"), cards::SETTINGS)
                 .requires(corlith_kernel::cards::CARDS_ADMINISTER)
@@ -134,6 +138,7 @@ impl Module for AdminModule {
             MenuItem::new("own_card", msg!("admin-menu-own-card"), cards::OWN)
                 .icon("id-card")
                 .requires(corlith_kernel::cards::CARDS_EDIT_OWN)
+                .group(MenuGroup::Own)
                 .position(96),
             MenuItem::new("roles", msg!("admin-menu-roles"), "/admin/people/roles")
                 .requires(ROLE_ADMINISTER)
@@ -155,6 +160,7 @@ impl Module for AdminModule {
             MenuItem::new("plugins", msg!("admin-menu-plugins"), "/admin/plugins")
                 .icon("puzzle")
                 .requires(PLUGIN_ADMINISTER)
+                .group(MenuGroup::System)
                 .position(40),
             MenuItem::new(
                 "browse_plugins",
@@ -170,34 +176,42 @@ impl Module for AdminModule {
             )
             .icon("sparkles")
             .requires(ASSISTANT_USE)
+            .group(MenuGroup::Alone)
             .position(50),
             MenuItem::new("config", msg!("admin-menu-config"), "/admin/config")
                 .icon("settings")
                 .requires(CONFIG_ADMINISTER)
+                .group(MenuGroup::System)
                 .position(60),
             MenuItem::new("audit", msg!("admin-menu-audit"), "/admin/audit")
                 .icon("scroll-text")
                 .requires(AUDIT_VIEW)
+                .group(MenuGroup::System)
                 .position(70),
             MenuItem::new("events", msg!("admin-menu-events"), events::INDEX)
                 .icon("activity")
                 .requires(corlith_kernel::events::EVENTS_VIEW)
+                .group(MenuGroup::System)
                 .position(75),
             MenuItem::new("imports", msg!("admin-menu-imports"), imports::INDEX)
                 .icon("import")
                 .requires(corlith_kernel::imports::IMPORT_ADMINISTER)
+                .group(MenuGroup::System)
                 .position(77),
             MenuItem::new("jobs", msg!("admin-menu-jobs"), "/admin/jobs")
                 .icon("list-checks")
                 .requires(JOBS_ADMINISTER)
+                .group(MenuGroup::System)
                 .position(80),
             MenuItem::new("mail", msg!("admin-menu-mail"), "/admin/mail")
                 .icon("mail")
                 .requires(MAIL_ADMINISTER)
+                .group(MenuGroup::System)
                 .position(85),
             MenuItem::new("caches", msg!("admin-menu-caches"), "/admin/caches")
                 .icon("database-zap")
                 .requires(CACHE_ADMINISTER)
+                .group(MenuGroup::System)
                 .position(90),
             MenuItem::new(
                 "text_formats",
@@ -206,6 +220,7 @@ impl Module for AdminModule {
             )
             .icon("type")
             .requires(corlith_kernel::text::TEXT_ADMINISTER)
+            .group(MenuGroup::Structure)
             .position(95),
             MenuItem::new("media", msg!("admin-menu-media"), "/admin/media")
                 .icon("image")
@@ -213,10 +228,12 @@ impl Module for AdminModule {
                     corlith_kernel::media::MEDIA_UPLOAD,
                     corlith_kernel::media::MEDIA_ADMINISTER,
                 ])
+                .group(MenuGroup::Content)
                 .position(15),
             MenuItem::new("paths", msg!("admin-menu-paths"), "/admin/paths")
                 .icon("link")
                 .requires(corlith_kernel::paths::PATHS_ADMINISTER)
+                .group(MenuGroup::Structure)
                 .position(25),
             MenuItem::new(
                 "redirects",
@@ -225,10 +242,12 @@ impl Module for AdminModule {
             )
             .icon("corner-up-right")
             .requires(corlith_kernel::paths::REDIRECTS_ADMINISTER)
+            .group(MenuGroup::Structure)
             .position(26),
             MenuItem::new("menus", msg!("admin-menu-menus"), "/admin/menus")
                 .icon("menu")
                 .requires(corlith_kernel::paths::MENUS_ADMINISTER)
+                .group(MenuGroup::Structure)
                 .position(27),
             MenuItem::new(
                 "scheduled",
@@ -240,13 +259,16 @@ impl Module for AdminModule {
             MenuItem::new("stages", msg!("admin-menu-stages"), stages::INDEX)
                 .icon("git-pull-request")
                 .requires(corlith_kernel::stages::STAGES_ADMINISTER)
+                .group(MenuGroup::Structure)
                 .position(31),
             MenuItem::new("terms", msg!("admin-menu-terms"), "/admin/terms")
                 .icon("tags")
+                .group(MenuGroup::Content)
                 .position(12),
             MenuItem::new("themes", msg!("admin-menu-themes"), themes::INDEX)
                 .icon("palette")
                 .requires(corlith_kernel::themes::THEMES_ADMINISTER)
+                .group(MenuGroup::Appearance)
                 .position(28),
             MenuItem::new(
                 "placements",
@@ -255,18 +277,22 @@ impl Module for AdminModule {
             )
             .icon("layout-grid")
             .requires(corlith_kernel::themes::placements::PLACEMENTS_ADMINISTER)
+            .group(MenuGroup::Appearance)
             .position(29),
             MenuItem::new("listings", msg!("admin-menu-listings"), listings::INDEX)
                 .icon("list")
                 .requires(corlith_kernel::listings::LISTINGS_ADMINISTER)
+                .group(MenuGroup::Structure)
                 .position(30),
             MenuItem::new("search", msg!("admin-menu-search"), search::INDEX)
                 .icon("search")
                 .requires(corlith_kernel::search::SEARCH_ADMINISTER)
+                .group(MenuGroup::System)
                 .position(32),
             MenuItem::new("languages", msg!("admin-menu-languages"), languages::INDEX)
                 .icon("languages")
                 .requires(corlith_kernel::language::LANGUAGES_ADMINISTER)
+                .group(MenuGroup::Languages)
                 .position(96),
             MenuItem::new(
                 "config_translation",
@@ -279,13 +305,16 @@ impl Module for AdminModule {
                 corlith_kernel::language::configuration::PERMISSION_START,
                 corlith_kernel::language::configuration::PERMISSION_END,
             )
+            .group(MenuGroup::Languages)
             .position(97),
             MenuItem::new("interface", msg!("admin-menu-interface"), interface::INDEX)
                 .icon("languages")
                 .requires(corlith_kernel::language::interface::INTERFACE_OVERRIDE)
+                .group(MenuGroup::Languages)
                 .position(97),
             MenuItem::new("security", msg!("admin-menu-security"), two_step::SECURITY)
                 .icon("shield")
+                .group(MenuGroup::Own)
                 .position(98),
             MenuItem::new(
                 "api_tokens",
@@ -294,18 +323,22 @@ impl Module for AdminModule {
             )
             .icon("key")
             .requires(corlith_kernel::governance::api_tokens::API_TOKENS_OWN)
+            .group(MenuGroup::Own)
             .position(97),
             MenuItem::new("agents", msg!("admin-menu-agents"), agents::INDEX)
                 .icon("key")
                 .requires(corlith_kernel::governance::agents::AGENTS_ADMINISTER)
+                .group(MenuGroup::People)
                 .position(94),
             MenuItem::new("approvals", msg!("admin-menu-approvals"), approvals::INDEX)
                 .icon("shield")
                 .requires(corlith_kernel::governance::approvals::APPROVALS_DECIDE)
+                .group(MenuGroup::System)
                 .position(94),
             MenuItem::new("previews", msg!("admin-menu-previews"), previews::INDEX)
                 .icon("copy")
                 .requires(corlith_kernel::preview::kept::PREVIEWS_VIEW)
+                .group(MenuGroup::System)
                 .position(98),
             MenuItem::new(
                 "site_assistant",
@@ -314,6 +347,7 @@ impl Module for AdminModule {
             )
             .icon("sparkles")
             .requires(corlith_kernel::site_assistant::SITE_ASSISTANT_USE)
+            .group(MenuGroup::Alone)
             .position(89),
         ];
         for item in items {
@@ -672,6 +706,7 @@ impl Module for AdminModule {
             .post(approvals::DISABLE, approvals::disable)
             .put(approvals::NOTICES, approvals::notices)
             .post(dashboard::BACKUP_NOW, dashboard::backup_now)
+            .put(dashboard::BACKUP_NOTICES, dashboard::backup_notices)
             .get(approvals::REQUEST, approvals::show)
             .post(approvals::APPROVE, approvals::approve)
             .post(approvals::REFUSE, approvals::refuse)

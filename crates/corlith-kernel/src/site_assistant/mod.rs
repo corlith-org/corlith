@@ -351,6 +351,13 @@ async fn turn(
 ) -> Result<Body> {
     let account = conversation.account;
     let mut body = conversation.body.clone();
+    // What was said and drafted goes on where it was said, or not at all (eightieth review BU7).
+    let to = crate::tools::digest(service.model(u64::MAX).address());
+    let moved = (!body.said.is_empty() || !body.steps.is_empty()) && body.to.as_ref() != Some(&to);
+    if moved {
+        body = Body::default();
+    }
+    body.to = Some(to);
     if messages(&body) >= MAX_MESSAGES {
         return Err(Error::invalid(
             "message",
@@ -466,6 +473,13 @@ async fn turn(
             false
         }
     };
+    if moved {
+        let begun = said(msg!("kernel-site-assistant-model-changed"));
+        body.note = Some(match body.note.take() {
+            Some(note) => format!("{begun} {note}"),
+            None => begun,
+        });
+    }
     if whole && !steps.is_empty() {
         // The model's inputs may repeat what it read, and they are told to it again.
         body.holds.extend(outcome.holds);

@@ -170,6 +170,10 @@ pub struct ImportSummary {
     /// installed but disabled plugins bound to a subtype the import deletes).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Documents that do not come back with the one an undo puts back, by name, and why (set by
+    /// the kernel).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, String>,
 }
 
 impl ImportSummary {

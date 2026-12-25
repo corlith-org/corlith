@@ -1607,7 +1607,9 @@ SQLite or several instances against one server behave the same.
   `Referrer-Policy: no-referrer` (the response of the security layer keeps a stricter policy a handler set), and
   a reset ends every session through the credential epoch. A password changed by a reset or by an
   administrator mails the owner (`MailService::password_changed`, only for an active account with a confirmed
-  address). A changed address is told to the address the account had, if that was confirmed, whether the
+  address; it is an `AccountNotice`, composed as the flows' mails are). The job of every mail about an
+  account, and of the mails to administrators about backups and waiting requests, is sensitive: its
+  address is erased once the job is final. A changed address is told to the address the account had, if that was confirmed, whether the
   account is active or blocked: it may be unblocked with the new one (`MailService::address_changed`). The
   mail names neither the new address nor who changed it. What a change of address is, is one function's to
   say for the notice, the confirmation and the sessions (`corlith_auth::same_address`, seventy-seventh review
@@ -2455,7 +2457,12 @@ translated per language without copying the configuration.
   to it ("Translate").
 - **Text formats**: a form shows a translated label with the format's own name in brackets,
   since a translator may write anything; labels that would read alike are told apart the same way.
-- **Not covered** (open items): presenter and input settings text, admin lists of content type
+- **Listings and stages in the administration**: the choice of a listing (home page, pieces), the
+  filter of the content list by stage and the refusal of a move are in the request's language; the
+  pages where listings and stage sets are changed or deleted show the original, so a translation
+  cannot pass one off as another.
+- **Not covered** (open items): presenter and input settings text, the names of the permissions of
+  moves, admin lists of content type
   labels, mail texts (not configuration).
 
 ### Interface translation (`corlith-i18n`, `corlith_kernel::language::interface`)
@@ -2505,8 +2512,12 @@ message of a [Project Fluent](https://projectfluent.org) catalogue.
   (`catalogue`, `catalogueHash`), so the server's markup and the browser's agree. **The page's
   Inertia version is `<assets>~<catalogue hash>`**: a visit to a page with another catalogue
   (another language, admin and public, a changed override) is a full page load, so a page is
-  never shown with the wrong catalogue. Dates in components follow the page's language
-  (`<Time>`, `formatDate(…, lang)`).
+  never shown with the wrong catalogue. The messages only the Page Designer shows
+  (`admin-design-…`, more than a quarter of the admin's wording) are sent to addresses with the
+  part `design` alone; the admin's other pages name none of them (`frontend/src/i18n.test.ts`). A page that holds the
+  whole wording, the designer's, is answered with it at every address of the admin, so it may read
+  other pages (the media library) and be left without a full load. Dates in components follow the
+  page's language (`<Time>`, `formatDate(…, lang)`).
 - **Packages** declare catalogues per language; they are checked on install and their messages
   (`pkg-<id>-…`) join the server's and the admin's catalogues (`InterfaceService::set_packages`).
 - **Overrides** are configuration, `interface.overrides.<language key>` (`{ messages: { id: text } }`),
@@ -2923,8 +2934,7 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   sorts or shown fields of the items a reference names, across entity types: a condition compares
   a reference's ids only), map and calendar outputs, "available in
   this language" criteria, listings of entity types other than content and terms, keyset paging,
-  batched access decisions, subtype renames carried into listings, configuration translation of a
-  listing's labels.
+  batched access decisions, subtype renames carried into listings.
 
 ## Search (`corlith-search`)
 
@@ -3469,8 +3479,11 @@ reading before anything, as the gate does, and hands the save pipeline the bound
 operator is named as the operator. **One tool, one effect:** `content.create` makes an
 unpublished item (a term is created published: `term.create` declares the publication record);
 `content.update` never changes whether an item is published; `content.publish` and
-`content.unpublish` refuse an item of a staged type (a stage move publishes it, and no tool makes
-one yet); `content.revert` refuses a revision whose restoring would publish or take down the item, and is
+`content.unpublish` refuse an item of a staged type without a move: `content.move_stage` makes one on
+the latest version (`EntityAccess::check_move` in the plan, `make_move` at the commit: the same
+decision, and never a takedown, which `authorize_move` refuses for that version), and
+`content.unpublish` takes the name of a `move` of the published version, destructive and askable as
+before, the approver told the move and its note; `content.revert` refuses a revision whose restoring would publish or take down the item, and is
 made against the revision its plan read, keeping the item's published state in the same save;
 `content.delete` too is held to the revision read (forty-third review AJ8), compared inside the
 deletion's own transaction with the rows locked (forty-fourth review AK9); a deletion refused for
@@ -3480,8 +3493,7 @@ destructive) instead of `menu.set_links`, which replaced the whole tree and so r
 write; each change is saved against the menu it was computed from, refused as a conflict when the
 stored menu changed meanwhile (`paths::save_menu_over`, AJ10), and a link's item or term — by key
 or by id — is checked in the plan against what the caller may view, one answer for hidden and
-absent (AJ6). **Not built:** stage moves as a
-tool, and keys in configuration — ROADMAP Open items. **Built (2026-12-28; written, awaiting
+absent (AJ6). `menu.update` moves a link with those below it to another parent. **Built (2026-12-28; written, awaiting
 independent verification):** the file tools `content.export`, `content.import`, `content.prune`,
 the command line's operator's only (*Content files* below).
 
@@ -3687,7 +3699,7 @@ from the invoker; none for a tool that does not declare it): `crates/corlith-cli
 *Keys in configuration* (`corlith_core::KeyName`, `corlith_kernel::keys`, `config_keys`; built
 2026-12-25, written, awaiting independent verification). A menu link's `id`, a content piece's `item`
 and `system.site`'s `home_page` name an item by its id or as `key:<type>/<key>` (a term set for a
-term, a type of `block` for a piece). The key is resolved when the page is made, not when the
+term, a type of `block` for a piece), and a listing's criteria name a term as `key:<term set>/<key>`. The key is resolved when the page is made, not when the
 document is imported, so configuration can be imported before the content it names. **Resolving is
 not showing**: a key becomes the id that has it now (`named_ids`: one statement for all the menus,
 one for the pieces of a page, none where no key is named), and the id is then decided about exactly
@@ -3695,6 +3707,12 @@ as if the document had said it, by the viewer's restricted query or view check. 
 nothing of their own: a key is written or retired in the transaction of an entity's save or
 deletion, which moves the change counter they are kept by. Renaming a type moves its items' keys
 (`keys::rename_subtype`) and the documents that name them.
+
+A listing's keys are resolved before its query is built (`listings::terms_by_id`), as the viewer may
+view the terms. A condition left without its term selects nothing, `ne` too: otherwise "not this
+term" would list the items of a term the viewer may not know of. The caches need nothing
+for it here either. An export looks at the values of fields that hold terms only (`config_keys::term_fields`),
+since a text may look like an id.
 
 No answer tells that an item one may not view has a key. A key of no item and one of a hidden item
 are the same absence on a page, the same refusal on save (`check_new_targets` for menus,
@@ -3735,13 +3753,21 @@ path again (`Place::of`). A plain relative path outside `content/`, `term/` and 
 README, a licence, documentation) is passed over and listed, never read as content; the command
 line does not read it at all; inside those directories a path not of the layout is refused. An
 item file is YAML front matter (`type`, `key`, `title`, `published`, `body_format` for formatted
-text, `values` for the other carried fields, `kept`, in a fixed order, every object's members
+text, `address`, `stage`, `values` for the other carried fields, `kept`, `translations`, in a fixed order, every object's members
 sorted) then the body field's text; a reference is `key:<type>/<key>`, a menu link names its item
 or term as `<type>/<key>`. No id, owner, account or secret is written, and no date but `created`. **A file says
 everything an import acts on** (forty-fifth review AL1): a value export cannot write — a
 reference any element of which names an item without a key, a file, an image, a composition — is
-named under `kept`, which import leaves as it is; an item without a key, a link to one and a
-translation are not written, and export lists each. **Export** reads every keyed item as its
+named under `kept`, which import leaves as it is; an item without a key and a link to one are not
+written, and export lists each. **What an item has besides its values** is given through what gives
+it by hand, decided in the plan and again at the commit, and one refusal refuses the import: a
+translation through `EntityAccess::create_translation` or its editor's save, with its language's
+rights; a typed address through `paths::give_address` (`paths.administer`, the gate, audited
+`paths.alias.update`), the very path or a refusal (the plan asks `store::is_free`, which only reads,
+and compares the files' addresses by the store's own rule, `store::slots_meet`); a stage by `make_move` along the shortest way of
+moves the importer holds (`stages::items::route`), never a `not_by_author` one and never through a
+live stage on the way to another. The members are optional, so the format is still 1 and a file
+without them leaves what the item has, named under `left`. **Export** reads every keyed item as its
 latest version (for a staged type with a version in review, that version: AL5) whatever its
 publication or what access hides — it is the operator's full copy, and is recorded as a
 `content.export` audit record (AL4) — and refuses, naming it, an item or a menu whose file an import would not read back as the
@@ -4232,8 +4258,14 @@ Everything else says why not: what was deleted is kept nowhere; a password, a to
 never brought back; a configuration import records the names of documents and not their content; a
 change of a content type may have dropped values; an ordinary save of an item is a revision, restored
 from the item's own history. Undoing brings back the document, not what followed from its change:
-grants retired with a stage set stay retired, and the translations deleted with a menu or a listing stay
-deleted. The site's own wording of the interface is changed back on its own page: no import takes it.
+grants retired with a stage set stay retired. The translations deleted with a document are in the record
+of its deletion (`translations`, by the name of their own document) and come back with it
+(`language::configuration::restorable`): each is held alone, under the lock, to every check of an import
+of it, its language's permission first. What fails one stays out, is told to the person, and is named in
+the undo's record (`translations_left`). A deletion's record holds a translation only where the
+translation's own records have the same readers (`translation_update`), so it shows nobody new anything.
+Where no action has those readers (`paths.*`, a document nobody classified) it names the languages alone
+(`translations_unrecorded`), and the undo says that they stay out. An older record has no translations to bring back. The site's own wording of the interface is changed back on its own page: no import takes it.
 
 *Rules.* An undo is a change like any other: made by a person present, as themselves, through the
 service that makes the change by hand, or the import of that one document, with its permission, its
@@ -4786,6 +4818,11 @@ since the kernel cannot depend on the crate that writes archives.
 - **Now**: `governance::operations::start_backup` (an administrator with the step-up, or the operator;
   audited `backup.start`) queues the schedule's own job, marked as asked for, which ignores only the
   thirty minutes. Its unique key lets one wait at a time, and the slot lets one run.
+- **Listed**: `schedule::records`, the newest 100 runs, on the dashboard for holders of `site.status` (while
+  a schedule is set up) and by `corlith backup list`; read only. A silent running one is shown as failed.
+- **Who is mailed**: the administrators mail reaches, without those who turned it off for themselves
+  (`choose_mail`, `off:<account>` in `backup_notices`, refused to the state tools); all of them when that
+  would leave nobody (`PUT /admin/backups/notices`).
 - **Said**: `doctor` (`backups`), `site.status`, the dashboard for holders of `site.status`, and mail to
   administrators after the last attempt, once a day at most, without the reason. `/healthz` says nothing:
   it is public. The bucket's credentials are taken out of every error before it is kept.
@@ -5009,6 +5046,14 @@ is stated to hold it. They are the person's own files, whatever they administer
 library, and one that the package takes into it belongs to no account. Somebody who calls the tool
 themselves, or by a token, sees what the library page shows them. That a file may be used in an item is decided where every save decides it.
 
+**A conversation stays where it was held.** It keeps a digest of the provider's name, interface and
+address (`Destination::address`). A message to another one begins a new conversation, which says why;
+nothing said or drafted before goes there (BU7).
+
+**What items say of files.** Where an item read for the model holds a private file, the words written
+about it (`alt`, `title`, `description`) are told only to a model that may have `personal_data`, and the
+answer is stated to hold it; any other gets the file's id alone (`Bench::private_files`; BU8).
+
 **What the model reads.** The gateway's data policy decides, per class. Tools that answer with the
 site's configuration are offered only to a model that may have `configuration`. Content is read as an
 anonymous visitor, not as the person, unless the policy allows `unpublished_content`; items that are not
@@ -5024,7 +5069,8 @@ the model is told in the next turn: a person decided to try it. Each answer says
 holds; the classes add up over the conversation and are stated with every request, so the gateway judges
 what is really in it.
 
-`personal_data` is stated for the names of private files and nothing else of the site. No type of the tree stores what
+`personal_data` is stated for the names of private files, and for what items say of them, and nothing
+else of the site. No type of the tree stores what
 visitors sent as content items; a package that did would have it read as content, so its authors are told
 not to (`docs/plugins/authoring.md`, "A person's data"; BT12).
 

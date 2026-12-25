@@ -921,6 +921,42 @@ const READS: &[(&str, &str)] = &[
         "one item, file, redirect or menu as stored, and what a deletion of the item would touch (the operator's only)",
     ),
     (
+        "translations",
+        "every stored translation of one item, past every view check (the operator's only)",
+    ),
+    (
+        "typed_address",
+        "the stored alias of one item, if somebody typed it (the operator's only)",
+    ),
+    (
+        "address_for",
+        "`paths.administer`, the rules of an address, and whether a path is free: tried in a transaction that is rolled back (nothing written)",
+    ),
+    (
+        "unsaved_translation",
+        "the language settings, and entity access to translate one item (nothing written)",
+    ),
+    (
+        "new_translation",
+        "entity access, the translation form's offer and a draft check of the save (nothing written)",
+    ),
+    (
+        "changed_translation",
+        "the stored translation and its latest version, entity access, its form's offer and a draft check of the save (nothing written)",
+    ),
+    (
+        "latest_stage",
+        "the stage sets' configuration and the stage of one item as stored",
+    ),
+    (
+        "stage_route",
+        "the stage sets' configuration and the moves the invoker may make (nothing written)",
+    ),
+    (
+        "stage_step",
+        "one item, entity access and the checks of one stage move (nothing written)",
+    ),
+    (
         "address_clash",
         "the stored alias and redirect of one path, and the languages' prefixes (the operator's only)",
     ),

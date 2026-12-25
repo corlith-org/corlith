@@ -76,8 +76,8 @@ pub use changes::{
     save_pattern, save_redirect, save_settings, set_alias,
 };
 pub(crate) use changes::{
-    KeptAddress, LeadsTo, address_clash, delete_menu_over, keep_address, new_menu, page_path,
-    relabel_menu_over, stored_redirect,
+    KeptAddress, LeadsTo, address_clash, address_fits, delete_menu_over, give_address,
+    keep_address, new_menu, page_path, relabel_menu_over, stored_redirect,
 };
 pub use follow_ups::{
     CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,

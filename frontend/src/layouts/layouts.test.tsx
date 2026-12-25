@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ANONYMOUS, renderWithPage, spyVisits, userAuth, visit } from "../test/harness";
 import type { MenuItem } from "../types/contract";
-import { activeHref, AdminLayout } from "./AdminLayout";
+import { AdminLayout } from "./AdminLayout";
+import { activeHref } from "./AdminMenu";
 import { AuthLayout } from "./AuthLayout";
 import { layoutFor } from "./index";
 import { SiteLayout } from "./SiteLayout";
@@ -70,6 +71,7 @@ describe("AdminLayout", () => {
   });
 
   const plugins = (count: number) => ({
+    group: "plugins" as const,
     label: "From your plugins",
     children: Array.from({ length: count }, (_, at) => ({ label: `Plugin ${String(at + 1)}`, href: `/plugins/p${String(at + 1)}/` })),
   });

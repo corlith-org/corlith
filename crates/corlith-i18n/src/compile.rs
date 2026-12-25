@@ -35,6 +35,32 @@ pub struct ClientCatalogue {
     pub hash: String,
 }
 
+/// What every message is called that only the Page Designer shows. The administration's other
+/// pages are sent their catalogue without them, so none of those may name one
+/// (`frontend/src/i18n.test.ts`).
+pub const DESIGNER_PREFIX: &str = "admin-design-";
+
+impl ClientCatalogue {
+    fn new(language: &Value, rtl: &Value, messages: &impl serde::Serialize) -> Self {
+        let json = json!({ "lang": language, "rtl": rtl, "m": messages }).to_string();
+        let hash = hex::encode(Sha256::digest(json.as_bytes()))[..16].to_owned();
+        Self { json, hash }
+    }
+
+    /// This catalogue without the messages whose ids begin with `prefix`.
+    #[must_use]
+    pub fn without(&self, prefix: &str) -> Self {
+        let whole: Value = serde_json::from_str(&self.json).unwrap_or_default();
+        let kept: BTreeMap<&String, &Value> = whole["m"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| !id.starts_with(prefix))
+            .collect();
+        Self::new(&whole["lang"], &whole["rtl"], &kept)
+    }
+}
+
 fn literal(value: &str) -> String {
     fluent_syntax::unicode::unescape_unicode_to_string(value).into_owned()
 }
@@ -193,10 +219,7 @@ pub fn compile(
             entries(resource, &mut messages);
         }
     }
-    let catalogue = json!({ "lang": language, "rtl": rtl, "m": messages });
-    let json = catalogue.to_string();
-    let hash = hex::encode(Sha256::digest(json.as_bytes()))[..16].to_owned();
-    ClientCatalogue { json, hash }
+    ClientCatalogue::new(&json!(language), &json!(rtl), &messages)
 }
 
 #[cfg(test)]

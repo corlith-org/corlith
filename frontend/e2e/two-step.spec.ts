@@ -78,6 +78,7 @@ test.describe("two-step sign-in", () => {
     await logout(page);
 
     await login(page, username, PASSWORD);
+    await page.getByRole("button", { name: `Signed in as ${username}` }).click();
     await page.getByRole("link", { name: "Sign-in security" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Sign-in security" })).toBeVisible();
     await expect(page.locator(".badge", { hasText: /^Off$/ })).toBeVisible();

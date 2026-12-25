@@ -2,13 +2,16 @@ import { Link, router } from "@inertiajs/react";
 import { Button } from "../../components/Button";
 import { DataTable } from "../../components/DataTable";
 import { Notice, PublishedBadge, Time } from "../../components/display";
+import { CheckboxField } from "../../components/Field";
 import { PluginCards } from "../../components/PluginParts";
 import { PageHeader } from "../../components/PageHeader";
 import { PluginNews } from "../../components/PluginNews";
 import { useBrowserZone } from "../../components/TimeZoneForm";
 import { useT } from "../../hooks/useMessages";
-import { ACCOUNT_SECURITY_URL, BACKUP_NOW_URL, contentUrl, MAIL_URL, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
-import type { DashboardProps, EntitySummary, FirstStep, ScheduledBackups } from "../../types/contract";
+import { formatBytes } from "../../lib/format";
+import { messageId } from "../../lib/messages";
+import { ACCOUNT_SECURITY_URL, BACKUP_NOTICES_URL, BACKUP_NOW_URL, contentUrl, MAIL_URL, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
+import type { BackupRecord, DashboardProps, EntitySummary, FirstStep, ScheduledBackups } from "../../types/contract";
 
 /** Asks whoever may choose the site's time zone for it: this browser's with one press, or another. */
 function NoTimeZone({ settings }: { settings: string }) {
@@ -51,6 +54,64 @@ function FirstSteps({ steps }: { steps: readonly FirstStep[] }) {
         ))}
       </ul>
     </Notice>
+  );
+}
+
+const BACKUP_STATE = {
+  running: messageId("admin-dashboard-backups-state-running"),
+  kept: messageId("admin-dashboard-backups-state-kept"),
+  failed: messageId("admin-dashboard-backups-state-failed"),
+  stopped: messageId("admin-dashboard-backups-state-stopped"),
+  deleted: messageId("admin-dashboard-backups-state-deleted"),
+  missing: messageId("admin-dashboard-backups-state-missing"),
+  changed: messageId("admin-dashboard-backups-state-changed"),
+} as const;
+
+/** What became of the newest runs. */
+function BackupRecords({ records }: { records: readonly BackupRecord[] }) {
+  const t = useT();
+  return (
+    <section aria-labelledby="backup-records-heading">
+      <h2 id="backup-records-heading">{t("admin-dashboard-backups-records")}</h2>
+      <DataTable<BackupRecord>
+        caption={t("admin-dashboard-backups-records-caption")}
+        rows={[...records]}
+        rowKey={(row) => `${row.started_at} ${row.place} ${row.state}`}
+        empty={t("admin-dashboard-backups-none")}
+        columns={[
+          { key: "started", header: t("admin-dashboard-backups-started"), rowHeader: true, render: (row) => <Time value={row.started_at} /> },
+          { key: "state", header: t("admin-dashboard-backups-state"), render: (row) => t(BACKUP_STATE[row.state]) },
+          { key: "size", header: t("admin-dashboard-backups-size"), render: (row) => (row.bytes === null ? "" : formatBytes(row.bytes, t)) },
+          { key: "encryption", header: t("admin-dashboard-backups-encryption"), render: (row) => t(row.encrypted ? "admin-dashboard-backups-encrypted" : "admin-dashboard-backups-not-encrypted") },
+          { key: "origin", header: t("admin-dashboard-backups-origin"), render: (row) => t(row.asked ? "admin-dashboard-backups-origin-asked" : "admin-dashboard-backups-origin-scheduled") },
+          { key: "place", header: t("admin-dashboard-backups-place"), render: (row) => <code>{row.place}</code> },
+          { key: "problem", header: t("admin-dashboard-backups-problem"), render: (row) => row.error !== null && <code>{row.error}</code> },
+        ]}
+      />
+    </section>
+  );
+}
+
+/** Whether to be mailed when one fails: one's own choice. */
+function BackupMail({ mail }: { mail: { wanted: boolean; to_all: boolean } }) {
+  const t = useT();
+  return (
+    <>
+      {mail.to_all && (
+        <Notice level="info">
+          <p>{t("admin-dashboard-backups-to-all")}</p>
+        </Notice>
+      )}
+      <CheckboxField
+        id="backup-mail"
+        label={t("admin-dashboard-backups-mail")}
+        description={t("admin-dashboard-backups-mail-description")}
+        checked={mail.wanted}
+        onCheckedChange={(wanted) => {
+          router.put(BACKUP_NOTICES_URL, { wanted }, { preserveScroll: true });
+        }}
+      />
+    </>
   );
 }
 
@@ -108,7 +169,7 @@ function Backups({ backups, canStart }: { backups: ScheduledBackups; canStart: b
   );
 }
 
-export default function Dashboard({ stats, recent, warnings, backups, can_back_up, cards = [], plugin_news, time_zone_settings, first_steps = [] }: DashboardProps) {
+export default function Dashboard({ stats, recent, warnings, backups, can_back_up, backup_records = [], backup_mail, cards = [], plugin_news, time_zone_settings, first_steps = [] }: DashboardProps) {
   const t = useT();
   return (
     <>
@@ -123,6 +184,7 @@ export default function Dashboard({ stats, recent, warnings, backups, can_back_u
         </Notice>
       )}
       {backups && <Backups backups={backups} canStart={can_back_up === true} />}
+      {backup_mail && <BackupMail mail={backup_mail} />}
       {first_steps.length > 0 && <FirstSteps steps={first_steps} />}
       <PluginNews news={plugin_news} />
       {time_zone_settings && <NoTimeZone settings={time_zone_settings} />}
@@ -145,6 +207,7 @@ export default function Dashboard({ stats, recent, warnings, backups, can_back_u
           </div>
         </dl>
       </section>
+      {backup_records.length > 0 && <BackupRecords records={backup_records} />}
       <PluginCards cards={cards} />
       <section aria-labelledby="recent-heading">
         <h2 id="recent-heading">{t("admin-dashboard-recent")}</h2>

@@ -17,7 +17,7 @@ desktop's page to 400%.
 | Names, roles, labels, headings, contrast of text, size of targets | axe-core in a browser, by its rules for WCAG 2.0 to 2.2 A and AA, on every page there is: `frontend/e2e/a11y.spec.ts` |
 | Nothing to scroll sideways for at 320 pixels | the same run; a table may scroll in its own box |
 | Contrast of the edge of a field and of the focus, 3 to 1 | the colours themselves: `frontend/src/styles/contrast.test.ts` |
-| States no address opens: a question before a deletion, the question who you are, a form with errors, the open menu of a telephone, an empty list | the same run, with each of them opened |
+| States no address opens: a question before a deletion, the question who you are, a form with errors, the open menu of a telephone, the menu at one's name, an empty list | the same run, with each of them opened |
 | The keyboard alone: past the menu, along it, into and out of a question, from page to page, the block editor | `a11y.spec.ts`, and `editor.spec.ts` for the editor |
 | The focus is always to be seen, and a new page is read out from its start | `a11y.spec.ts` |
 | No page is forgotten | `frontend/src/accessible-pages.test.ts` fails for a page that `frontend/e2e/accessible-pages.ts` does not list |
@@ -33,6 +33,11 @@ Its pages can be checked as Harbour's are, by `themes.spec.ts` with `E2E_THEME_P
 ### Running it
 
 `cargo xtask e2e --db sqlite` builds everything in Docker, runs every browser test and tears it down.
+With `E2E_PART=site` it leaves out the Page Designer's own tests, three quarters of all, which need no
+site and run in three browsers. `E2E_PART=designer-chromium npx playwright test` in `frontend` runs
+those in one browser (`-webkit` and `-firefox` in the others). The nightly run does each part in a job
+of its own.
+
 Against a site you run yourself, which the tests fill with their own content (so never a real one):
 
 ```console
@@ -48,7 +53,9 @@ site's own settings.
 ## Speed
 
 Two budgets, in one file, `xtask/perf/budget.toml`. A number over its budget fails the nightly run and
-says which one grew and by how much. Whoever has a reason to let one grow raises it in the same change.
+says which one grew and by how much. Whoever has a reason to let one grow raises it in the same change
+and writes the reason there. The first counts the wording a page of the administration loads, too. The
+Page Designer's own wording is sent to its pages alone, so it does not weigh on the others.
 
 | Command | What it measures |
 |---|---|
