@@ -31,6 +31,7 @@ kernel-listings-write-it-as = write it as `{ $path }`
 kernel-listings-reserved-prefix = starts with `{ $prefix }`, which the site's own pages use
 kernel-listings-no-presentation = `{ $subtype }` has no presentation `{ $presentation }`
 kernel-listings-name-used = is used by another listing
+kernel-listings-changed = The listing was changed since it was read: read it again and make your change on the listing as it is now.
 kernel-listings-too-many = a site has at most { $max } listings
 kernel-listings-types-gone = its content types no longer exist
 kernel-listings-fields-hidden = it selects or sorts on fields some visitors may not see (field access handlers are subscribed for its content types)

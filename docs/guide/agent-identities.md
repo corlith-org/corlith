@@ -139,6 +139,19 @@ Every provider counts as an outside one until you set `self_hosted`. An address 
 machine does not prove that the data stays there. A list you write replaces the default one, and an
 empty list allows nothing. A refusal names the setting, the kind of data and the provider.
 
+A provider that you name in `[ai.providers]` has a list of its own instead, and is sent nothing of the
+site without one:
+
+```toml
+[ai.providers.local]
+provider = "openai_compatible"
+base_url = "http://127.0.0.1:8000/v1"
+model = "local-model"
+data = ["published_content", "configuration"]
+```
+
+See [more than one provider](agents.md#more-than-one-provider).
+
 The policy is only in the settings file, so nobody can widen it in the browser, and no agent can.
 The page **Agents** and `corlith agent policy` show what holds.
 
@@ -150,6 +163,5 @@ types: whatever you write into the assistant's instructions is sent.
 - The list of data does not reach what plugins send out on their own.
 - No agent can use a language model through the site yet. The budget for it is counted from the day
   one can.
-- A site has one model provider at a time, so the policy applies to that one.
 - An agent's owner cannot be changed: make a new agent.
 - An agent asks a person only for the few tools listed in [Approvals and undo](approvals.md).

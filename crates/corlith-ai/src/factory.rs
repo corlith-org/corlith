@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use corlith_core::settings::{AiProvider, AiSettings};
+use corlith_core::settings::{AiProvider, AiSettings, ModelSource};
 use corlith_core::{Error, Result};
 
 use crate::anthropic::AnthropicProvider;
@@ -21,19 +21,29 @@ pub fn is_configured(settings: &AiSettings) -> bool {
 /// The provider the settings select. Fails with [`Error::Config`] naming the missing or
 /// invalid setting; check [`is_configured`] first to treat "not configured" as "disabled".
 pub fn provider_from_settings(settings: &AiSettings) -> Result<Arc<dyn ModelProvider>> {
+    provider_at("ai", settings)
+}
+
+/// The provider of `source`, of `[ai]` itself or a named one.
+pub(crate) fn provider_of(source: &ModelSource) -> Result<Arc<dyn ModelProvider>> {
+    provider_at(&source.section(), source.connection())
+}
+
+fn provider_at(section: &str, settings: &AiSettings) -> Result<Arc<dyn ModelProvider>> {
     if !is_configured(settings) {
         return Err(Error::config(match settings.provider {
-            AiProvider::Anthropic => {
-                "the AI assistant is not configured: set ai.api_key (provider \"anthropic\")"
-            }
-            AiProvider::OpenaiCompatible => {
-                "the AI assistant is not configured: set ai.base_url and ai.model (provider \"openai_compatible\")"
-            }
+            AiProvider::Anthropic => format!(
+                "the AI assistant is not configured: set {section}.api_key (provider \"anthropic\")"
+            ),
+            AiProvider::OpenaiCompatible => format!(
+                "the AI assistant is not configured: set {section}.base_url and {section}.model \
+                 (provider \"openai_compatible\")"
+            ),
         }));
     }
     Ok(match settings.provider {
-        AiProvider::Anthropic => Arc::new(AnthropicProvider::new(settings)?),
-        AiProvider::OpenaiCompatible => Arc::new(OpenAiCompatibleProvider::new(settings)?),
+        AiProvider::Anthropic => Arc::new(AnthropicProvider::at(section, settings)?),
+        AiProvider::OpenaiCompatible => Arc::new(OpenAiCompatibleProvider::at(section, settings)?),
     })
 }
 

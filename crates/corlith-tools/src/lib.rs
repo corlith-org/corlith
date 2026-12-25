@@ -452,6 +452,14 @@ pub trait Preview<C: Site<I>, I: Invoker>: Tool<C, I> {
         let _ = (site, plan);
         Err(cannot_be_asked_for(self.definition().name))
     }
+
+    /// Whether a call of this tool, which destroys something, may be a step of a drafted plan
+    /// ([`Registry::draft`]), where the person confirms that very step on its own. Its preview then
+    /// says how much is destroyed, and its [`footing`](Self::footing) stands on what is. Default:
+    /// no. Of no meaning for a tool that destroys nothing.
+    fn destroys_as_a_step(&self) -> bool {
+        false
+    }
 }
 
 /// One thing the site says of a call: what it is, and how it stands.
@@ -541,6 +549,9 @@ pub struct Described {
     /// It can report what it would do, through the same checks, without doing it: it was
     /// registered with a [`Preview`] of its plan.
     pub dry_run: bool,
+    /// It destroys something and says that it may be a step of a drafted plan all the same
+    /// ([`Preview::destroys_as_a_step`]).
+    pub destroys_as_a_step: bool,
     /// The JSON Schema (2020-12, subschemas inlined) of its input.
     pub input: Value,
     /// The JSON Schema of its output.
@@ -678,6 +689,7 @@ struct DryRun<C: Site<I>, I: Invoker, T: Tool<C, I>> {
     rehearse: RehearseFn<C, I, T>,
     preview: PreviewFn<C, I, T>,
     basis: BasisFn<C, I, T>,
+    destroys_as_a_step: bool,
 }
 
 impl<C: Site<I>, I: Invoker, T: Tool<C, I>> Clone for DryRun<C, I, T> {
@@ -745,6 +757,9 @@ where
         Described {
             definition: self.tool.definition(),
             dry_run: self.preview.is_some(),
+            destroys_as_a_step: self
+                .preview
+                .is_some_and(|dry_run| dry_run.destroys_as_a_step),
             input: schema_of::<T::Input>(),
             output: schema_of::<T::Output>(),
         }
@@ -1038,10 +1053,13 @@ fn admit_asking<I: Invoker>(described: &Described, invoker: &I) -> Result<()> {
     check_permissions(definition, invoker)
 }
 
-/// Whether a call of `definition` may be a step of a drafted plan ([`Registry::draft`]): not one
-/// that destroys something, changes authority or takes a secret.
-fn admit_draft(definition: &Definition) -> Result<()> {
-    if needs_approval(definition) || definition.cli.secret.is_some() {
+/// Whether a call of `described` may be a step of a drafted plan ([`Registry::draft`]): not one
+/// that changes authority or takes a secret, and one that destroys something only when its tool says
+/// so ([`Preview::destroys_as_a_step`]).
+fn admit_draft(described: &Described) -> Result<()> {
+    let definition = described.definition;
+    let destroys = definition.effect == Effect::Destructive && !described.destroys_as_a_step;
+    if destroys || definition.authority || definition.cli.secret.is_some() {
         return Err(Error::access_denied(format!(
             "the tool `{}` cannot be a step of a plan",
             definition.name
@@ -1079,6 +1097,7 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
 
     /// Add `tool`, whose dry run is its plan, previewed.
     pub fn with_preview<T: Preview<C, I>>(self, tool: T) -> Result<Self> {
+        let destroys_as_a_step = tool.destroys_as_a_step();
         self.add(Holder {
             tool,
             preview: Some(DryRun {
@@ -1086,6 +1105,7 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
                 rehearse: rehearse::<C, I, T>,
                 preview: <T as Preview<C, I>>::preview,
                 basis: basis::<C, I, T>,
+                destroys_as_a_step,
             }),
             types: PhantomData,
         })
@@ -1231,8 +1251,9 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
 
     /// What tool `name` would do with `input` for `invoker`, as a step of a plan that `invoker`
     /// reads and carries out themselves later ([`run_drafted`](Self::run_drafted)): its dry run,
-    /// with every check of one, and what the plan stands on. Never for a tool that destroys
-    /// something, changes authority or takes a secret.
+    /// with every check of one, and what the plan stands on. Never for a tool that changes
+    /// authority or takes a secret, nor for one that destroys something and does not say that it
+    /// may be a step.
     pub async fn draft(&self, site: &C, invoker: &I, name: &str, input: Value) -> Result<Proposal> {
         let tool = self.tool(name)?;
         let described = tool.described();
@@ -1241,7 +1262,7 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
             dry_run: true,
         };
         admit(&described, invoker, flags)?;
-        admit_draft(described.definition)?;
+        admit_draft(&described)?;
         let prepared = site.prepare(invoker, described.definition, true).await?;
         let planner = prepared
             .as_ref()
@@ -1252,8 +1273,9 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
     }
 
     /// Run a drafted step: tool `name` for `invoker` with `input`, through every check of
-    /// [`run`](Self::run), unconfirmed, and the commit only if the plan made now is still the
-    /// one that was `shown`.
+    /// [`run`](Self::run), and the commit only if the plan made now is still the one that was
+    /// `shown`. `confirmed`: the person confirmed this very step; one that destroys something is
+    /// refused without it.
     pub async fn run_drafted(
         &self,
         site: &C,
@@ -1261,11 +1283,16 @@ impl<C: Site<I>, I: Invoker> Registry<C, I> {
         name: &str,
         input: Value,
         shown: &Proposal,
+        confirmed: bool,
     ) -> Result<Approved> {
         let tool = self.tool(name)?;
         let described = tool.described();
-        admit(&described, invoker, Flags::default())?;
-        admit_draft(described.definition)?;
+        let flags = Flags {
+            confirmed,
+            dry_run: false,
+        };
+        admit(&described, invoker, flags)?;
+        admit_draft(&described)?;
         let prepared = site.prepare(invoker, described.definition, false).await?;
         let call = prepared.as_ref().unwrap_or(invoker);
         let planner = call.planning(described.definition);
@@ -1520,6 +1547,11 @@ mod tests {
             Ok(())
         }
 
+        /// The one that changes authority says so too: it is no step for that.
+        fn destroys_as_a_step(&self) -> bool {
+            [WIPE.name, CLEAR.name].contains(&self.0.name)
+        }
+
         fn basis(&self, plan: &String) -> Option<String> {
             // What the tests change between the asking and the approval.
             (plan != "baseless").then(|| format!("basis of {plan}"))
@@ -1556,6 +1588,13 @@ mod tests {
         ..PRUNE
     };
 
+    /// Destructive, and says that it may be a step of a plan.
+    const CLEAR: Definition = Definition {
+        name: "thing.clear",
+        cli: CliShape::words(&["thing", "clear"]),
+        ..PRUNE
+    };
+
     /// A write that the command line does not offer.
     const NOTE: Definition = Definition {
         name: "thing.note",
@@ -1573,6 +1612,7 @@ mod tests {
             .and_then(|r| r.with(Fake(&PRUNE)))
             .and_then(|r| r.with_preview(Fake(&TRIM)))
             .and_then(|r| r.with_preview(Fake(&NOTE)))
+            .and_then(|r| r.with_preview(Fake(&CLEAR)))
             .expect("valid")
     }
 
@@ -1676,6 +1716,7 @@ mod tests {
             let described = Described {
                 definition,
                 dry_run,
+                destroys_as_a_step: false,
                 input: Value::Null,
                 output: Value::Null,
             };
@@ -1741,7 +1782,7 @@ mod tests {
                 basis: String::new(),
             };
             let ran = registry()
-                .run_drafted(&site, &person, name, input(), &any)
+                .run_drafted(&site, &person, name, input(), &any, true)
                 .await;
             assert!(ran.is_err(), "{name}: {ran:?}");
         }
@@ -1767,18 +1808,18 @@ mod tests {
             ..shown.clone()
         };
         let changed = registry()
-            .run_drafted(&site, &person, "thing.note", input(), &other)
+            .run_drafted(&site, &person, "thing.note", input(), &other, false)
             .await
             .expect("compared");
         assert!(matches!(changed, Approved::Changed(_)), "{changed:?}");
         let log = site.log.lock().expect("lock").clone();
         assert!(!log.iter().any(|line| line.contains("commit")), "{log:?}");
         let refused = registry()
-            .run_drafted(&site, &api(&[], true), "thing.note", input(), &shown)
+            .run_drafted(&site, &api(&[], true), "thing.note", input(), &shown, false)
             .await;
         assert!(matches!(refused, Err(Error::AccessDenied(_))));
         let ran = registry()
-            .run_drafted(&site, &person, "thing.note", input(), &shown)
+            .run_drafted(&site, &person, "thing.note", input(), &shown, false)
             .await
             .expect("ran");
         assert!(matches!(ran, Approved::Ran(_)), "{ran:?}");
@@ -1786,6 +1827,29 @@ mod tests {
         assert!(registry().check_input("thing.note", input()).is_ok());
         assert!(registry().check_input("thing.note", Value::Null).is_err());
         assert!(registry().check_input("thing.gone", input()).is_err());
+    }
+
+    /// A step that destroys something runs only when the person confirmed that very step.
+    #[tokio::test]
+    async fn a_step_that_destroys_something_runs_only_confirmed() {
+        let person = api(&["thing.administer"], false);
+        let site = Log::default();
+        let drafted = registry()
+            .draft(&site, &person, CLEAR.name, input())
+            .await
+            .expect("it says that it may be a step");
+        let refused = registry()
+            .run_drafted(&site, &person, CLEAR.name, input(), &drafted, false)
+            .await
+            .expect_err("unconfirmed");
+        assert_eq!(field(&refused), [CONFIRM_FIELD]);
+        let log = site.log.lock().expect("lock").clone();
+        assert!(!log.iter().any(|line| line.contains("commit")), "{log:?}");
+        let ran = registry()
+            .run_drafted(&site, &person, CLEAR.name, input(), &drafted, true)
+            .await
+            .expect("ran");
+        assert!(matches!(ran, Approved::Ran(_)), "{ran:?}");
     }
 
     #[tokio::test]
@@ -1902,6 +1966,7 @@ mod tests {
         assert_eq!(
             dry,
             [
+                ("thing.clear", true),
                 ("thing.note", true),
                 ("thing.prune", false),
                 ("thing.trim", true),

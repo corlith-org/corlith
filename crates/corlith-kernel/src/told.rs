@@ -161,13 +161,18 @@ pub(crate) async fn item(
 /// In which menus a link points at one of `ids`, when one does.
 async fn menus(ctx: &AppContext, ids: &[Uuid]) -> Result<Option<Fact>> {
     let mut named = Vec::new();
-    for menu in ctx.paths.menus().await? {
+    let mut menus = ctx.paths.menus().await?;
+    crate::paths::menus_by_id(ctx, &mut menus).await?;
+    for menu in menus {
         let links = menu
             .flatten()
             .into_iter()
             .filter(|(_, _, link)| match &link.target {
                 LinkTarget::Item { id } | LinkTarget::Term { id } => ids.contains(id),
-                LinkTarget::Path { .. } | LinkTarget::Url { .. } => false,
+                LinkTarget::KeyedItem(_)
+                | LinkTarget::KeyedTerm(_)
+                | LinkTarget::Path { .. }
+                | LinkTarget::Url { .. } => false,
             })
             .count();
         if links > 0 {
@@ -402,6 +407,19 @@ async fn leads_to(ctx: &AppContext, principal: &Principal, target: &LinkTarget) 
         LinkTarget::Path { path } => return Ok(quoted(path)),
         LinkTarget::Url { url } => return Ok(quoted(url)),
         LinkTarget::Item { id } | LinkTarget::Term { id } => *id,
+        // A key no item has and one of an item out of sight are one answer.
+        LinkTarget::KeyedItem(name) | LinkTarget::KeyedTerm(name) => {
+            let reference = crate::paths::reference(target).into_iter().collect();
+            let seen = crate::keys::seen_by(ctx, principal, &reference).await?;
+            return Ok(match seen.into_values().next() {
+                Some(item) => say(msg!(
+                    "kernel-told-link-item",
+                    title = quoted(&item.title),
+                    kind = kind(ctx, principal, &item).await?
+                )),
+                None => say(msg!("kernel-told-link-key", key = name.to_string())),
+            });
+        }
     };
     match ctx.entities.get_raw(id).await {
         Ok(item) if may(ctx, principal, Operation::View, &item).await? => Ok(say(msg!(

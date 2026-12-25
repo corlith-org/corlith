@@ -12,7 +12,7 @@ use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::access::Target;
 use corlith_kernel::display::{Kind, apply_offer};
-use corlith_kernel::{AppContext, EntityEdit, Input, Operation, Principal};
+use corlith_kernel::{AppContext, EntityEdit, Input, Operation, Principal, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -33,7 +33,7 @@ pub fn stale() -> Text {
     msg!("admin-content-stale").into()
 }
 
-/// `{ title, published, fields, revision_id?, entry_form?, saved_at? }`.
+/// `{ title, published, fields, key?, revision_id?, entry_form?, saved_at? }`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct EntityInput {
     #[serde(default)]
@@ -42,6 +42,9 @@ pub(crate) struct EntityInput {
     published: bool,
     #[serde(default)]
     fields: Map<String, Value>,
+    /// The item's stable key, for one that has none (`corlith_kernel::keys::asked_in_form`).
+    #[serde(default)]
+    pub(crate) key: Option<String>,
     #[serde(default)]
     revision_id: Option<String>,
     /// The entry form the values were entered in (`default` when absent).
@@ -464,6 +467,13 @@ pub(crate) async fn form(
     if adding_translation && let Value::Object(stages) = &mut stages {
         stages.insert("moves".to_owned(), json!([]));
     }
+    // Keys are the originals': a translation has none, and is offered none.
+    let key = if translation.is_null() {
+        let id = entity.as_ref().map(|entity| entity.summary.id);
+        Some(corlith_kernel::keys::form_key(ctx, principal, id).await?)
+    } else {
+        None
+    };
     let panels = if adding_translation {
         Vec::new()
     } else {
@@ -480,7 +490,8 @@ pub(crate) async fn form(
         .value("text_formats", formats)
         .value("media", media)
         .value("upload", crate::media::upload_rules(ctx, principal))
-        .value("translation", translation);
+        .value("translation", translation)
+        .value("item_key", key);
     for (key, value) in paths.into_iter().chain(editor) {
         props = props.value(key, value);
     }
@@ -511,6 +522,14 @@ pub async fn create(
     let request = input.move_request();
     let design = input.design.clone();
     let seen = input.saved_at;
+    let key = keys::asked_in_form(
+        &ctx,
+        &principal,
+        (&entity_type, &subtype.name),
+        None,
+        input.key.as_deref(),
+    )
+    .await?;
     let (mut edit, _) = input.edit();
     edit.fields = offered_fields(
         &ctx,
@@ -523,12 +542,13 @@ pub async fn create(
     .await
     .map_err(entity_errors)?;
     // The form sets the alias itself, after the save (`content_paths`).
-    let entity = corlith_kernel::paths::by_form(ctx.entity_access.create_moving(
+    let entity = corlith_kernel::paths::by_form(keys::create_in_form(
+        &ctx,
         &principal,
-        entity_type.clone(),
-        subtype.name,
+        (entity_type.clone(), subtype.name),
         edit,
         request.as_ref(),
+        key,
     ))
     .await
     .map_err(entity_errors)?;
@@ -634,6 +654,14 @@ pub async fn update(
     // A published item in review keeps its address, metadata and menu place until a version is
     // published (sixteenth review G2).
     corlith_kernel::paths::check_held(&ctx, entity.id, &paths, request.as_ref()).await?;
+    let key = keys::asked_in_form(
+        &ctx,
+        &principal,
+        (&entity.entity_type, &entity.subtype),
+        Some(&entity),
+        input.key.as_deref(),
+    )
+    .await?;
     let (mut edit, revision) = input.edit();
     // Held to the form: what it does not offer keeps the stored value (`entity` is the latest
     // version as stored: the pending one of an item in review stages).
@@ -673,9 +701,15 @@ pub async fn update(
             )
             .await
         } else {
-            ctx.entity_access
-                .update_moving(&principal, entity.id, revision, edit, request.as_ref())
-                .await
+            keys::update_in_form(
+                &ctx,
+                &principal,
+                (&entity, revision),
+                edit,
+                request.as_ref(),
+                key,
+            )
+            .await
         }
     })
     .await

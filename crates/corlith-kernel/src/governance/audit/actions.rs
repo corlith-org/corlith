@@ -303,6 +303,8 @@ audit_actions! {
     /// The whole site copied into a backup, copied without personal data, or put back from one:
     /// what the operator took out of the site or brought into it.
     BACKUP_CREATE = "backup.create", Readers::Administrators;
+    /// An administrator, or the operator, asked for the scheduled backup to be made now.
+    BACKUP_START = "backup.start", Readers::Administrators;
     BACKUP_SANITISE = "backup.sanitise", Readers::Administrators;
     BACKUP_RESTORE = "backup.restore", Readers::Administrators;
     /// An administrator's erasure of a file whatever names it (thirty-second review Y1).

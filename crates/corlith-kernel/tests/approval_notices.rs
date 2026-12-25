@@ -16,7 +16,7 @@ use corlith_entity::{Entity, FieldDefinition, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::governance::agents::{self, Budgets, NewAgent, NewAgentToken};
-use corlith_kernel::governance::approval_notices::tell;
+use corlith_kernel::governance::approval_notices::{choose, tell, wanted};
 use corlith_kernel::governance::approvals::{self, APPROVALS_DECIDE};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::tools::{Invoker, OperatorKey};
@@ -417,4 +417,30 @@ async fn a_preview_tells_nobody(db: Db) {
     assert_eq!(tell(preview.context()).await.expect("nothing sent"), 0);
     assert_eq!(kept(site.ctx()).await, "", "nobody was looked at");
     assert_eq!(site.told().await.len(), 1, "the site itself does");
+}
+
+/// An account turns the notices off for itself: others are told as before, and what waited is
+/// told when it turns them on again.
+#[corlith_db::test]
+async fn an_account_turns_them_off_for_itself(db: Db) {
+    let site = Site::new(db, |_| {}).await;
+    let ctx = site.ctx();
+    let ada = account(ctx, "ada").await;
+    assert!(wanted(ctx, ada.id).await.expect("read"), "on by default");
+    choose(ctx, ada.id, false).await.expect("chosen");
+    assert!(!wanted(ctx, ada.id).await.expect("read"));
+    let dan = account(ctx, "dan").await;
+    let decider = [&DELETES[..], &[APPROVALS_DECIDE]].concat();
+    ctx.roles
+        .set_permissions(&corlith_auth::testing::authorized(), "decider", decider)
+        .await
+        .expect("grants");
+    site.asked("First").await;
+    site.later(2).await;
+    assert_eq!(to(&site.told().await), ["dan@example.com"]);
+    assert!(wanted(ctx, dan.id).await.expect("read"));
+
+    choose(ctx, ada.id, true).await.expect("chosen");
+    site.later(61).await;
+    assert_eq!(to(&site.told().await), ["ada@example.com"]);
 }

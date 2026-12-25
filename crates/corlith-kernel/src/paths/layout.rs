@@ -4,7 +4,9 @@
 //!
 //! Built for every response, after the page cache (it never becomes part of a cached page).
 //! Menus link items by id: an item the visitor may not view is left out with the links below
-//! it, decided by the same restricted listing every list uses. For visitors who are not signed
+//! it, decided by the same restricted listing every list uses. A link that names its item by key
+//! is resolved to the id first, and left out when no item has the key: a page cannot tell that
+//! from an item the visitor may not view. For visitors who are not signed
 //! in (and only while the page cache would cache their pages) the resolved menus are cached,
 //! keyed by the shared change counter (moved by every entity write and authority change) and
 //! tagged with the menus, the aliases and the authority tag; everyone else's are resolved per
@@ -137,6 +139,8 @@ fn resolve_links(links: &[MenuLink], visible: &Visible) -> Vec<ResolvedLink> {
         let entity = match &link.target {
             LinkTarget::Item { id } => Some((visible.items.get(id), Some(*id), None)),
             LinkTarget::Term { id } => Some((visible.terms.get(id), None, Some(*id))),
+            // Named by a key no item has (every other was resolved: `super::menus_by_id`).
+            LinkTarget::KeyedItem(_) | LinkTarget::KeyedTerm(_) => continue,
             LinkTarget::Path { .. } | LinkTarget::Url { .. } => None,
         };
         let (title, href, item, term, external) = match (entity, &link.target) {
@@ -303,6 +307,8 @@ pub async fn resolved_menus(
             let document = corlith_paths::menu::document(menu.name.as_str());
             menus.push(ctx.config_translations.shown(&document, menu).await);
         }
+        // What is named by key is decided about by the id that has it now, as any other link.
+        super::menus_by_id(ctx, &mut menus).await?;
         let linked = |pick: fn(&Menu) -> Vec<Uuid>| {
             let mut ids: Vec<Uuid> = menus.iter().flat_map(pick).collect();
             ids.sort_unstable();

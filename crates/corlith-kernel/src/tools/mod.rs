@@ -27,6 +27,7 @@ mod defs;
 mod describe;
 mod files;
 mod imports;
+mod library;
 mod menus;
 mod operate;
 mod operations;
@@ -97,6 +98,15 @@ pub struct Invoker {
     /// ([`roll_back_import`], a plan of the site assistant): it ends with that session's
     /// credentials, and when somebody ends it.
     begun_on: Option<BegunOn>,
+    /// Set when the answer goes to a language model and not to the person.
+    model: Option<ToldModel>,
+}
+
+/// What a model may be told that reads on a person's behalf (the site assistant).
+#[derive(Debug, Clone, Copy)]
+struct ToldModel {
+    /// The names of private files: they may say something of a person.
+    private_files: bool,
 }
 
 impl Invoker {
@@ -111,6 +121,7 @@ impl Invoker {
             actor: Actor::operator(key),
             front: Front::Cli,
             begun_on: None,
+            model: None,
         }
     }
 
@@ -153,6 +164,7 @@ impl Invoker {
             actor,
             front,
             begun_on: None,
+            model: None,
         }
     }
 
@@ -169,6 +181,15 @@ impl Invoker {
     /// read on behalf of someone who may read more (the site assistant).
     pub(crate) fn visiting(visitor: &Principal) -> Self {
         Self::looking_as(visitor.clone())
+    }
+
+    /// The same invoker, reading for a language model: of the library's files it is told the
+    /// person's own only, and private ones only if `private_files`.
+    pub(crate) fn telling_a_model(&self, private_files: bool) -> Self {
+        Self {
+            model: Some(ToldModel { private_files }),
+            ..self.clone()
+        }
     }
 
     /// The same invoker, carrying out a step of the site assistant's plan run `id`.

@@ -131,10 +131,12 @@ impl Workbench for Bench<'_> {
             return refused("The site's settings keep this from you.");
         };
         let unpublished = classes.contains(&DataClass::UnpublishedContent);
-        let reader = if holds == Holds::Content && !unpublished {
-            Invoker::visiting(&self.visitor)
-        } else {
-            self.invoker.clone()
+        let reader = match holds {
+            Holds::Content if !unpublished => Invoker::visiting(&self.visitor),
+            Holds::Library => self
+                .invoker
+                .telling_a_model(classes.contains(&DataClass::PersonalData)),
+            Holds::Content | Holds::Configuration => self.invoker.clone(),
         };
         let run: Boxed<'_, _> = Box::pin(crate::tools::run(
             self.ctx,
@@ -172,7 +174,7 @@ impl Workbench for Bench<'_> {
     }
 
     async fn propose(&mut self, tool: &str, input: Value) -> Answer {
-        if offer(tool) != Some(Offer::Change) {
+        if !offer(tool).is_some_and(Offer::is_step) {
             return refused("There is no such tool.");
         }
         if self.steps.len() >= MAX_STEPS {
@@ -221,6 +223,7 @@ impl Workbench for Bench<'_> {
             input,
             check,
             progress: Progress::Waiting,
+            confirmed: false,
         });
         answer
     }

@@ -513,6 +513,11 @@ tool_group!(
     "log"
 );
 tool_group!(
+    /// `media …` tool commands.
+    MediaTools,
+    "media"
+);
+tool_group!(
     /// `media renditions …` tool commands.
     RenditionTools,
     "media renditions"

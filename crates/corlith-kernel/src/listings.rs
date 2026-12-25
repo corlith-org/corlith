@@ -452,6 +452,39 @@ pub async fn save(
     listing: Listing,
     create: bool,
 ) -> Result<Listing> {
+    save_in(ctx, actor, listing, create, None).await
+}
+
+/// [`save`] of a listing changed from `base`, the stored listing as the caller read it: refused as a
+/// conflict when it is no longer that under the gate's lock, so a change of one member cannot undo
+/// another's.
+pub(crate) async fn save_over(
+    ctx: &AppContext,
+    actor: &Actor,
+    base: &Listing,
+    listing: Listing,
+) -> Result<Listing> {
+    save_in(ctx, actor, listing, false, Some(base)).await
+}
+
+/// Refused unless the document `stored` of listing `base` still reads as `base`: compared as
+/// listings, not as text, since a document may leave out what its reading defaults.
+fn unchanged(base: &Listing, stored: &Value) -> Result<()> {
+    match parse(&base.document_name(), stored) {
+        Ok(now) if now == *base => Ok(()),
+        _ => Err(Error::conflict(
+            Text::from(msg!("kernel-listings-changed")).current(),
+        )),
+    }
+}
+
+async fn save_in(
+    ctx: &AppContext,
+    actor: &Actor,
+    listing: Listing,
+    create: bool,
+    base: Option<&Listing>,
+) -> Result<Listing> {
     let name = listing.document_name();
     // Everything that reads the site is checked before the lock (a check holding the gate's
     // connection must not wait for another).
@@ -466,6 +499,9 @@ pub async fn save(
         (Some(_), true) => return Err(Error::invalid("name", msg!("kernel-listings-name-used"))),
         (None, false) => return Err(Error::not_found("listing")),
         _ => {}
+    }
+    if let (Some(base), Some(before)) = (base, &before) {
+        unchanged(base, before)?;
     }
     // The other listings as stored now, under the lock: no two can take one path.
     let others: Vec<Listing> = config
@@ -522,6 +558,21 @@ pub async fn save(
 /// its piece out from then on.
 pub async fn delete(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
     let name = Identifier::new(name).map_err(|_| Error::not_found("listing"))?;
+    delete_in(ctx, actor, &name, None).await
+}
+
+/// [`delete`] of `base`, a stored listing as the caller read it: a conflict when it is no longer
+/// that under the gate's lock.
+pub(crate) async fn delete_over(ctx: &AppContext, actor: &Actor, base: &Listing) -> Result<()> {
+    delete_in(ctx, actor, &base.name, Some(base)).await
+}
+
+async fn delete_in(
+    ctx: &AppContext,
+    actor: &Actor,
+    name: &Identifier,
+    base: Option<&Listing>,
+) -> Result<()> {
     let document = Listing::document(name.as_str());
     let lock = ctx.governance.lock().await?;
     lock.require(actor, LISTINGS_ADMINISTER).await?;
@@ -529,6 +580,9 @@ pub async fn delete(ctx: &AppContext, actor: &Actor, name: &str) -> Result<()> {
     let Some(before) = config.get(&document).await? else {
         return Err(Error::not_found("listing"));
     };
+    if let Some(base) = base {
+        unchanged(base, &before)?;
+    }
     config.delete(&document).await?;
     drop(config);
     let mut tx = lock.db().begin_write().await?;
@@ -1905,6 +1959,34 @@ pub async fn may_view(ctx: &AppContext, principal: &Principal, entity: &Entity) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listing that changed since it was read is neither written over nor deleted.
+    #[corlith_db::test]
+    async fn a_listing_is_changed_and_deleted_only_as_it_was_read(db: corlith_db::Db) {
+        let app = crate::AppBuilder::testing(db).build().await.expect("built");
+        let (ctx, by) = (app.context(), Actor::system());
+        let made: Listing = serde_json::from_value(serde_json::json!({
+            "name": "notes", "label": "Notes", "entity_type": "content",
+            "subtypes": ["article"],
+        }))
+        .expect("a listing");
+        let read = save(ctx, &by, made, true).await.expect("made");
+        let labelled = |label: &str| Listing {
+            label: label.to_owned(),
+            ..read.clone()
+        };
+        let now = save_over(ctx, &by, &read, labelled("Theirs")).await;
+        let now = now.expect("changed");
+        let over = save_over(ctx, &by, &read, labelled("Mine")).await;
+        assert!(matches!(over, Err(Error::Conflict(_))), "{over:?}");
+        let gone = delete_over(ctx, &by, &read).await;
+        assert!(matches!(gone, Err(Error::Conflict(_))), "{gone:?}");
+        let stored = ctx.config.get(&now.document_name()).await.expect("read");
+        assert_eq!(stored.expect("there")["label"], "Theirs");
+        delete_over(ctx, &by, &now).await.expect("deleted");
+        let stored = ctx.config.get(&now.document_name()).await.expect("read");
+        assert_eq!(stored, None);
+    }
 
     #[test]
     fn pages_are_bounded() {

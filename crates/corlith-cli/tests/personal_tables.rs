@@ -11,12 +11,15 @@ use std::path::Path;
 use corlith_auth::NewUser;
 use corlith_backup::tables::{TABLES, Table, Treat};
 use corlith_cli::Environment;
-use corlith_core::Settings;
+use corlith_core::{Identifier, Settings};
 use corlith_db::schema::{Migration, Type};
 use corlith_db::transfer::{self, Cell, TableShape};
 use corlith_db::{Db, Timestamp};
+use corlith_kernel::AppContext;
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::site_assistant::personal;
+use corlith_kernel::state::{ENTRIES, Keys};
+use corlith_mail::{Email, Mailbox};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -85,7 +88,13 @@ const STANCES: &[(&str, Stance)] = &[
     ("content_records", Outside(AUDIT)),
     ("entity_keys", Nobody),
     ("import_runs", Nobody),
-    ("import_records", Nobody),
+    (
+        "import_records",
+        Outside(
+            "which page or file of the other site became which here, by its number or its address \
+             there: the site's content, whoever it was by",
+        ),
+    ),
     (
         "import_messages",
         Outside("what an import said of the other site's pages and accounts; goes with the run"),
@@ -218,23 +227,94 @@ fn every_table_is_exported_and_erased_or_says_why_not() {
                     "{name}: {proof} is gone"
                 );
             }
-            // A copy of the site without personal data leaves nothing out of such a table.
-            Nobody => {
-                let class = TABLES.iter().find(|(table, _)| table == name);
-                if let Some((_, Table::Copied(columns))) = class {
+            // A copy of the site without personal data leaves nothing out of such a table, and
+            // does not leave the table out because of what it says of people. (Why a table is
+            // begun anew after a restore says nothing of that.)
+            Nobody => match class(name) {
+                Some(Table::Copied(columns)) => {
                     let personal: Vec<_> = columns
                         .iter()
                         .filter(|(_, treat)| !matches!(treat, Treat::Keep | Treat::Blank))
                         .collect();
                     assert!(personal.is_empty(), "{name} names people: {personal:?}");
                 }
-            }
+                Some(Table::Emptied(why)) => panic!("{name} names people: {why}"),
+                Some(Table::Unneeded(_) | Table::Anew(_)) | None => {}
+            },
             Reached(None) | Account => {}
+        }
+        if let Some(Table::Unneeded(why)) = class(name) {
+            assert_eq!(*stance, Nobody, "{name} is said to name nobody: {why}");
         }
     }
 }
 
+/// What the table `name` is to a backup.
+fn class(name: &str) -> Option<Table> {
+    let found = TABLES.iter().find(|(table, _)| *table == name);
+    found.map(|(_, class)| *class)
+}
+
 const ANN: &str = "ann@example.com";
+const BOB: &str = "bob@example.com";
+
+/// A job of the site's own, `kind` in `state`, that carries `payload`.
+fn job(kind: &str, state: &str, payload: serde_json::Value) -> Vec<(&'static str, Cell)> {
+    vec![
+        ("job_type", text(kind)),
+        ("state", text(state)),
+        ("payload", Cell::Json(payload)),
+    ]
+}
+
+/// Mail the site itself queued to `to`, as the mailer writes it down.
+fn mail(to: &str) -> serde_json::Value {
+    let from = Mailbox::parse("site@example.com").expect("an address");
+    let email = Email::builder(from)
+        .to(Mailbox::parse(to).expect("an address"))
+        .subject("Sign in")
+        .text("https://example.com/sign-in/secret")
+        .build()
+        .expect("a message");
+    json!({ "email": email, "class": "notice" })
+}
+
+/// What the site remembers beside account `id`: its language, what it was told of, and how it likes
+/// the Page Designer. Every entry that is kept so by the store's own list is among them.
+async fn remember(ctx: &AppContext, id: Uuid) {
+    let principal = ctx.access.principal_for(Some(id)).await.expect("Ann");
+    let likes = [("grid".to_owned(), json!(true))].into_iter().collect();
+    corlith_kernel::design::prefs::set(ctx, &principal, likes)
+        .await
+        .expect("kept");
+    for (namespace, key, value) in [
+        ("language", format!("admin:{id}"), json!("en")),
+        ("approval_notices", format!("told:{id}"), json!({})),
+        ("approval_notices", format!("off:{id}"), json!(true)),
+    ] {
+        let store = ctx
+            .kv
+            .namespace(Identifier::new(namespace).expect("a name"));
+        store.set(&key, &value).await.expect("stored");
+    }
+    for (namespace, there) in remembered(ctx, id).await {
+        assert!(there, "{namespace}: remember something in it here");
+    }
+}
+
+/// The entries of the store that are kept for each account, and whether there is one for `id`.
+async fn remembered(ctx: &AppContext, id: Uuid) -> Vec<(&'static str, bool)> {
+    let mut found = Vec::new();
+    for entry in ENTRIES {
+        if let Keys::OfAccount(prefix) = entry.keys {
+            let namespace = Identifier::new(entry.namespace).expect("a name");
+            let store = ctx.kv.namespace(namespace);
+            let kept = store.get(&format!("{prefix}{id}")).await.expect("read");
+            found.push((entry.namespace, kept.is_some()));
+        }
+    }
+    found
+}
 
 fn text(value: &str) -> Cell {
     Cell::Text(value.to_owned())
@@ -356,6 +436,28 @@ async fn nothing_names_a_person_but_what_the_list_says(db: Db) {
         ("api_token_use", vec![("token_id", id(token))]),
         ("working_copies", vec![("account_id", id(ann))]),
         ("account_cards", vec![("account_id", id(ann))]),
+        // Mail and jobs of the site itself, whatever became of them.
+        ("jobs", job("mail.send", "pending", mail(ANN))),
+        ("jobs", job("mail.send", "dead", mail(ANN))),
+        ("jobs", job("mail.send", "succeeded", mail(ANN))),
+        (
+            "jobs",
+            job(
+                "mail.account_request",
+                "pending",
+                json!({ "kind": { "kind": "password_reset", "email": "Ann@Example.com" } }),
+            ),
+        ),
+        // Work to be done whose last failure says the address.
+        (
+            "jobs",
+            [
+                job("search.rebuild", "pending", json!({})),
+                vec![("last_error", text(&format!("no answer for {ANN}")))],
+            ]
+            .concat(),
+        ),
+        ("jobs", job("mail.send", "pending", mail(BOB))),
     ];
     for (name, stance) in STANCES {
         assert!(
@@ -377,6 +479,8 @@ async fn nothing_names_a_person_but_what_the_list_says(db: Db) {
             .expect(table);
     }
     tx.commit().await.expect("commits");
+    remember(ctx, ann).await;
+    assert!(naming(&db, &ann.to_string()).await.contains("kv"));
 
     let export = personal::export(ctx, &operator, ANN)
         .await
@@ -391,6 +495,13 @@ async fn nothing_names_a_person_but_what_the_list_says(db: Db) {
 
     let (erased, conversation) = personal::erase(ctx, &operator, ANN).await.expect("erases");
     assert!(erased.is_complete() && conversation, "{erased:?}");
+    assert_eq!((erased.messages, erased.jobs), (3, 1), "{erased:?}");
+    for others in [BOB, "search.rebuild"] {
+        assert!(naming(&db, others).await.contains("jobs"), "{others}");
+    }
+    for (namespace, there) in remembered(ctx, ann).await {
+        assert!(!there, "{namespace}: left after an erasure");
+    }
     let named = |found: BTreeSet<&'static str>| found.into_iter().map(|name| (name, stance(name)));
     let link = naming(&db, "\"l\"").await;
     assert!(
@@ -406,9 +517,14 @@ async fn nothing_names_a_person_but_what_the_list_says(db: Db) {
         }
     }
 
+    // Deleting the account is enough for what is kept beside it.
+    remember(ctx, ann).await;
     governance::delete_user(ctx, &operator, ann)
         .await
         .expect("deletes the account");
+    for (namespace, there) in remembered(ctx, ann).await {
+        assert!(!there, "{namespace}: left after the account");
+    }
     for needle in [ANN.to_owned(), ann.to_string(), token.to_string()] {
         for (table, stance) in named(naming(&db, &needle).await) {
             assert!(

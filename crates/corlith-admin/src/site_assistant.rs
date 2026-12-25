@@ -7,6 +7,7 @@
 //! stopped with the request, as the package assistant's stream is. A plan that is carried out is
 //! not: [`run`] answers at once, and the page asks how far it is.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
 use axum::body::{Body, Bytes};
@@ -34,6 +35,8 @@ use crate::support::admin;
 pub const INDEX: &str = "/admin/site-assistant";
 pub const ASK: &str = "/admin/site-assistant/ask";
 pub const REMOVE: &str = "/admin/site-assistant/remove";
+pub const MOVE: &str = "/admin/site-assistant/move";
+pub const EDIT: &str = "/admin/site-assistant/edit";
 pub const RUN: &str = "/admin/site-assistant/run";
 pub const CLEAR: &str = "/admin/site-assistant/clear";
 
@@ -150,13 +153,21 @@ pub async fn ask(
         .map_err(|error| Error::internal(format!("stream response: {error}")).into())
 }
 
-/// `{ plan, step? }`: the digest of the plan the page showed, and the step's number from 1.
+/// `{ plan, step?, to?, values?, confirmed? }`: the digest of the plan the page showed, the step's
+/// number from 1, where it goes, its new values by their places, and the numbers of the steps that
+/// destroy something and that the person confirmed one by one.
 #[derive(Debug, Deserialize)]
 struct PlanInput {
     #[serde(default)]
     plan: String,
     #[serde(default)]
     step: usize,
+    #[serde(default)]
+    to: usize,
+    #[serde(default)]
+    values: BTreeMap<String, Value>,
+    #[serde(default)]
+    confirmed: BTreeSet<usize>,
 }
 
 /// Back to the page; a plan that is another now is said there, beside the plan as it is.
@@ -189,6 +200,36 @@ pub async fn remove(
     back(&inertia, &session, removed).await
 }
 
+/// Put a step in another place.
+pub async fn shift(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    admin(&principal, SITE_ASSISTANT_USE)?;
+    let PlanInput { plan, step, to, .. } = input.parse()?;
+    let invoker = Invoker::signed_in(&principal);
+    let moved = assistant::move_step(&ctx, &invoker, &plan, step, to).await;
+    back(&inertia, &session, moved).await
+}
+
+/// Give a step other values.
+pub async fn edit(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    admin(&principal, SITE_ASSISTANT_USE)?;
+    let input: PlanInput = input.parse()?;
+    let invoker = Invoker::signed_in(&principal);
+    let edited = assistant::edit_step(&ctx, &invoker, &input.plan, input.step, &input.values).await;
+    back(&inertia, &session, edited).await
+}
+
 pub async fn run(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -199,7 +240,7 @@ pub async fn run(
     admin(&principal, SITE_ASSISTANT_USE)?;
     let input: PlanInput = input.parse()?;
     let invoker = Invoker::signed_in(&principal);
-    let begun = assistant::carry_out(&ctx, &invoker, &input.plan).await;
+    let begun = assistant::carry_out(&ctx, &invoker, &input.plan, &input.confirmed).await;
     back(&inertia, &session, begun).await
 }
 

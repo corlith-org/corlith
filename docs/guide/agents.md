@@ -165,8 +165,10 @@ checks: the `corlith` command, the web API and the agent interface. Today's tool
 `deploy.mark`, the content tools (`content.types`, `content.list`,
 `content.show`, `content.create`, `content.update`, `content.publish`, `content.unpublish`,
 `content.delete`, `content.revisions`, `content.revert`), the term tools (`term.list`,
-`term.create`, `term.update`, `term.delete`) and the menu tools (`menu.list`, `menu.add`,
-`menu.update`, `menu.remove`). Each is described, with its command, in
+`term.create_set`, `term.create`, `term.update`, `term.delete`), the menu tools (`menu.list`,
+`menu.create`, `menu.rename`, `menu.add`, `menu.update`, `menu.remove`), the tools for content types and
+listings (`type.create`, `type.add_field`, `type.change_field`, `type.remove_field`, `listing.list`,
+`listing.create`, `listing.update`, `listing.delete`) and `media.list`. Each is described, with its command, in
 [tool-commands.md](tool-commands.md).
 
 **Content through tools.** An agent reads and writes content with the same checks as the
@@ -357,6 +359,44 @@ Rules:
 - The provider absorbs known differences between servers, such as tool-call arguments given as
   a string or as an object, missing call ids and missing token counts.
 
+### More than one provider
+
+A site can name more providers and say which assistant asks which. This one lets a model on its own
+server work with the site's configuration, and asks an outside one for plugins only:
+
+```toml
+[ai]
+site_assistant = true
+site_assistant_provider = "local"
+plugin_assistant_provider = "vendor"
+
+[ai.providers.local]
+provider = "openai_compatible"
+base_url = "http://127.0.0.1:11434/v1"
+model = "your-model-name"
+data = ["published_content", "configuration"]
+
+[ai.providers.vendor]
+provider = "anthropic"
+data = ["package_source"]
+```
+
+Give the keys in the environment, here `CORLITH_AI__PROVIDERS__VENDOR__API_KEY`.
+
+- **Each provider has its own policy**, the list `data`. A provider without it is sent nothing of the
+  site, only what a person types and the program's own words. `[ai.data]` and `ai.self_hosted` do not
+  count for a named provider. The kinds of data are listed under
+  [which data a model may be sent](agent-identities.md#which-data-a-model-may-be-sent).
+- **An assistant without a name asks the provider of `[ai]` itself**, so a site with one provider needs
+  no change.
+- **No provider takes the place of another.** If the chosen one fails, refuses or lacks its key, the
+  assistant does not answer; nothing is sent anywhere else. A name that no section describes stops the
+  start.
+- After you choose another provider, a conversation with the site assistant that holds data the new one
+  may not have is refused. Begin again with **Start again**.
+- `corlith agent policy` and the page **Agents** show every provider, its list and who asks it. `corlith
+  doctor` says when the chosen one lacks its key.
+
 ### Limits on replies
 
 A model server is not trusted to end its reply. Every reply, streamed or whole, is bounded:
@@ -374,6 +414,9 @@ counts and time. It checks that drafts can be built in the sandbox container fir
 ```sh
 corlith ai qualify
 ```
+
+To check a provider before an assistant uses it, name it: `corlith ai qualify --provider local`. One of
+the tasks starts from the source of a plugin, so the provider's list must hold `package_source`.
 
 ## How plugin generation is sandboxed
 

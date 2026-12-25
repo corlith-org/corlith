@@ -20,6 +20,8 @@ function step(overrides: Partial<SiteAssistantStep> = {}): SiteAssistantStep {
     tool: "menu.add",
     sentence: "Add the link “Events” to the menu main",
     input: [{ name: "url", value: "https://evil.example" }],
+    edits: [],
+    destroys: null,
     about: [],
     check: "ready",
     lines: ["Link events would be added"],
@@ -115,6 +117,56 @@ describe("Admin/SiteAssistant", () => {
     expect(visit(visits)).toMatchObject({ url: "/admin/site-assistant/run", data: { plan: "abc" } });
   });
 
+  it("moves a step up and down, not past the ends", async () => {
+    const visits = spyVisits();
+    show();
+    expect(screen.getByRole("button", { name: /^Move step 1 up/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Move step 2 down/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: /^Move step 2 up/ }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/site-assistant/move", data: { plan: "abc", step: 2, to: 1 } });
+  });
+
+  it("sends the values that were changed, and only those, each of its own kind", async () => {
+    const visits = spyVisits();
+    const edits = [
+      { place: "/label", name: "label", value: "Event" },
+      { place: "/name", name: "name", value: "event" },
+      { place: "/page_size", name: "page_size", value: 10 },
+      { place: "/required", name: "required", value: true },
+    ];
+    show({ steps: [step({ edits })] });
+    const open = screen.getByRole("button", { name: /^Change the values of step 1/ });
+    expect(open).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(open);
+    const form = screen.getByRole("form", { name: "Values of step 1" });
+    await userEvent.clear(within(form).getByRole("textbox", { name: "label" }));
+    await userEvent.type(within(form).getByRole("textbox", { name: "label" }), "Happening");
+    await userEvent.clear(within(form).getByRole("spinbutton", { name: "page_size" }));
+    await userEvent.type(within(form).getByRole("spinbutton", { name: "page_size" }), "5");
+    await userEvent.click(within(form).getByRole("checkbox", { name: "required" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Check and keep" }));
+    expect(visit(visits)).toMatchObject({
+      url: "/admin/site-assistant/edit",
+      data: { plan: "abc", step: 1, values: { "/label": "Happening", "/page_size": 5, "/required": false } },
+    });
+    expect(visit(visits).data).not.toHaveProperty(["values", "/name"]);
+  });
+
+  it("asks for a step that destroys something by itself before the plan can be carried out", async () => {
+    const visits = spyVisits();
+    const destroys = "This destroys content: 7 items lose what is written in this field.";
+    show({ steps: [step({ destroys }), step()] });
+    expect(screen.getByText(destroys)).toBeInTheDocument();
+    const run = screen.getByRole("button", { name: "Carry out the plan" });
+    expect(run).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: /what step 1 destroys/ }));
+    expect(run).toBeEnabled();
+    await userEvent.click(run);
+    const dialog = screen.getByRole("dialog", { name: "Carry out 2 steps?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Carry out the plan" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/site-assistant/run", data: { plan: "abc", confirmed: [1] } });
+  });
+
   it("does not offer to carry out a plan with a refused step, but to remove it", () => {
     show({ digest: null, steps: [step({ check: "refused", lines: ["no such menu"] })] });
     expect(screen.queryByRole("button", { name: "Carry out the plan" })).toBeNull();
@@ -186,8 +238,9 @@ describe("Admin/SiteAssistant", () => {
   });
 
   it("says what the model is not told", () => {
-    show({ withheld: ["configuration", "unpublished_content"] });
+    show({ withheld: ["configuration", "unpublished_content", "personal_data"] });
     expect(screen.getByText(/How your site is built/)).toBeInTheDocument();
     expect(screen.getByText(/Drafts and other/)).toBeInTheDocument();
+    expect(screen.getByText(/names of private files/)).toBeInTheDocument();
   });
 });

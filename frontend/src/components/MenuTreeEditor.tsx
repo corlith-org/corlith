@@ -22,12 +22,26 @@ export interface MenuTreeEditorProps {
 
 const EMPTY_DRAFT: LinkDraft = { title: "", target: { kind: "item", id: "" }, enabled: true };
 
+/** The item or term a target names, when the editor may see it. */
+function linkedItem(target: MenuLinkTarget, items: MenuTreeEditorProps["items"]) {
+  if (target.kind !== "item" && target.kind !== "term") {
+    return undefined;
+  }
+  const name = target.id.startsWith("key:") ? `${target.kind === "item" ? "content" : "term"}/${target.id}` : target.id;
+  return Object.hasOwn(items, name) ? items[name] : undefined;
+}
+
+/** What to say of an item or a term the editor cannot see: the key, where the link names one. */
+function unseen(id: string, t: Translate): string {
+  return id.startsWith("key:") ? t("admin-menus-key-missing", { key: id }) : t("admin-menus-item-missing");
+}
+
 function describeTarget(target: MenuLinkTarget, items: MenuTreeEditorProps["items"], t: Translate): string {
   switch (target.kind) {
     case "item":
-      return target.id === "" ? t("admin-menus-no-item") : t("admin-menus-item", { title: items[target.id]?.title ?? t("admin-menus-item-missing") });
+      return target.id === "" ? t("admin-menus-no-item") : t("admin-menus-item", { title: linkedItem(target, items)?.title ?? unseen(target.id, t) });
     case "term":
-      return target.id === "" ? t("admin-menus-no-term") : t("admin-menus-term-link", { title: items[target.id]?.title ?? t("admin-menus-item-missing") });
+      return target.id === "" ? t("admin-menus-no-term") : t("admin-menus-term-link", { title: linkedItem(target, items)?.title ?? unseen(target.id, t) });
     case "path":
       return t("admin-menus-page", { path: target.path });
     case "url":
@@ -39,7 +53,7 @@ function linkName(link: MenuLinkInput, items: MenuTreeEditorProps["items"], t: T
   if (link.title !== "") {
     return link.title;
   }
-  return link.target.kind === "item" || link.target.kind === "term" ? (items[link.target.id]?.title ?? t("admin-menus-untitled")) : t("admin-menus-untitled");
+  return linkedItem(link.target, items)?.title ?? t("admin-menus-untitled");
 }
 
 /**
@@ -139,6 +153,7 @@ export function MenuTreeEditor({ links, onChange, maxDepth, maxLinks, items, err
                 <MenuLinkFields
                   idPrefix={`edit-${link.id}`}
                   value={{ title: link.title, target: link.target, enabled: link.enabled }}
+                  keyTitle={"id" in link.target ? (linkedItem(link.target, items)?.title ?? unseen(link.target.id, t)) : undefined}
                   onChange={(value) => {
                     onChange(updateLink(links, link.id, (current) => ({ ...current, ...value })));
                   }}

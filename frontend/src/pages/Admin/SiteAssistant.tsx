@@ -1,17 +1,27 @@
+import type { FormDataConvertible } from "@inertiajs/core";
 import { router, usePoll } from "@inertiajs/react";
-import { useEffect, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import { Button } from "../../components/Button";
 import { ConfirmAction } from "../../components/Dialog";
 import { Badge, Notice, Time } from "../../components/display";
-import { Field } from "../../components/Field";
-import { TextArea } from "../../components/inputs";
+import { CheckboxField, Field, FieldErrors } from "../../components/Field";
+import { NumberInput, TextArea } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
 import { useT, type Translate } from "../../hooks/useMessages";
+import { useShared } from "../../hooks/useShared";
+import { errorList } from "../../lib/errors";
 import { messageId } from "../../lib/messages";
-import { SITE_ASSISTANT_ASK_URL, SITE_ASSISTANT_CLEAR_URL, SITE_ASSISTANT_REMOVE_URL, SITE_ASSISTANT_RUN_URL } from "../../lib/routes";
+import {
+  SITE_ASSISTANT_ASK_URL,
+  SITE_ASSISTANT_CLEAR_URL,
+  SITE_ASSISTANT_EDIT_URL,
+  SITE_ASSISTANT_MOVE_URL,
+  SITE_ASSISTANT_REMOVE_URL,
+  SITE_ASSISTANT_RUN_URL,
+} from "../../lib/routes";
 import { StreamError, postStream } from "../../lib/stream";
-import type { SiteAssistantEvent, SiteAssistantFact, SiteAssistantProps, SiteAssistantStep, SiteConversation } from "../../types/contract";
+import type { SiteAssistantEdit, SiteAssistantEvent, SiteAssistantFact, SiteAssistantProps, SiteAssistantStep, SiteConversation } from "../../types/contract";
 
 /** How often the page asks how far a plan is that runs. */
 export const RUN_POLL_MS = 2000;
@@ -44,6 +54,7 @@ const WITHHELD = {
   configuration: "admin-site-assistant-withheld-configuration",
   published_content: "admin-site-assistant-withheld-published",
   unpublished_content: "admin-site-assistant-withheld-unpublished",
+  personal_data: "admin-site-assistant-withheld-personal",
 } as const;
 
 function isEvent(value: unknown): value is SiteAssistantEvent {
@@ -62,6 +73,12 @@ export function activity(event: SiteAssistantEvent, t: Translate): string | null
     default:
       return null;
   }
+}
+
+/** What the person did to the plan last. */
+interface Change {
+  what: "moved" | "edited";
+  number: number;
 }
 
 /** The number of steps that are done. */
@@ -125,7 +142,149 @@ function Lines({ title, lines }: { title: string; lines: string[] }) {
   );
 }
 
-function Step({ step, number, onRemove }: { step: SiteAssistantStep; number: number; onRemove: (() => void) | null }) {
+type Value = SiteAssistantEdit["value"];
+
+/** What the person can do with a step while the plan waits. */
+interface StepActions {
+  count: number;
+  remove: () => void;
+  move: (to: number, control: string) => void;
+  edit: (values: Record<string, Value>) => void;
+  /** The person confirmed this step by itself. */
+  confirmed: boolean;
+  confirm: (confirmed: boolean) => void;
+}
+
+/** The control for one value, of the kind that the value has. */
+function ValueField({ id, edit, value, onChange }: { id: string; edit: SiteAssistantEdit; value: Value | null; onChange: (value: Value | null) => void }) {
+  if (typeof edit.value === "boolean") {
+    return <CheckboxField id={id} label={edit.name} checked={value === true} onCheckedChange={onChange} />;
+  }
+  const long = typeof edit.value === "string" && (edit.value.length > 80 || edit.value.includes("\n"));
+  return (
+    <Field id={id} label={edit.name}>
+      {(control) =>
+        typeof edit.value === "number" ? (
+          <NumberInput {...control} required integer={Number.isInteger(edit.value)} value={typeof value === "number" ? value : null} onValueChange={onChange} />
+        ) : (
+          <TextArea {...control} rows={long ? 6 : 1} value={typeof value === "string" ? value : ""} onValueChange={onChange} />
+        )
+      }
+    </Field>
+  );
+}
+
+/** The values of a step to change: only what is another one now is sent. */
+function EditStep({ step, number, onSave, onCancel }: { step: SiteAssistantStep; number: number; onSave: (values: Record<string, Value>) => void; onCancel: () => void }) {
+  const t = useT();
+  const id = useId();
+  const { errors } = useShared();
+  const refused = errorList(errors, "values");
+  const [values, setValues] = useState<(Value | null)[]>(() => step.edits.map((edit) => edit.value));
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const changed: [string, Value][] = [];
+    step.edits.forEach((edit, at) => {
+      const value = values[at] ?? null;
+      if (value !== null && value !== edit.value) {
+        changed.push([edit.place, value]);
+      }
+    });
+    if (changed.length === 0) {
+      onCancel();
+    } else {
+      onSave(Object.fromEntries(changed));
+    }
+  };
+  return (
+    <form className="form" aria-label={t("admin-site-assistant-edit-form", { number })} aria-describedby={`${id}-help`} onSubmit={submit}>
+      <p id={`${id}-help`}>{t("admin-site-assistant-edit-help")}</p>
+      {refused.length > 0 && (
+        <div role="alert">
+          <FieldErrors id={`${id}-errors`} errors={refused} />
+        </div>
+      )}
+      {step.edits.map((edit, at) => (
+        <ValueField
+          key={edit.place}
+          id={`${id}-${String(at)}`}
+          edit={edit}
+          value={values[at] ?? null}
+          onChange={(value) => {
+            setValues((all) => all.map((one, index) => (index === at ? value : one)));
+          }}
+        />
+      ))}
+      <div className="form__actions">
+        <Button type="submit" variant="primary">
+          {t("admin-site-assistant-edit-save")}
+        </Button>
+        <Button onClick={onCancel}>{t("common-cancel")}</Button>
+      </div>
+    </form>
+  );
+}
+
+/** Move, change and remove one step. */
+function StepControls({ step, number, actions }: { step: SiteAssistantStep; number: number; actions: StepActions }) {
+  const t = useT();
+  const [editing, setEditing] = useState(false);
+  const named = { number, step: step.sentence };
+  return (
+    <>
+      <div className="form__actions">
+        <Button
+          id={`step-${String(number)}-up`}
+          aria-label={t("admin-site-assistant-up-label", named)}
+          disabled={number === 1}
+          onClick={() => {
+            actions.move(number - 1, "up");
+          }}
+        >
+          {t("admin-site-assistant-up")}
+        </Button>
+        <Button
+          id={`step-${String(number)}-down`}
+          aria-label={t("admin-site-assistant-down-label", named)}
+          disabled={number === actions.count}
+          onClick={() => {
+            actions.move(number + 1, "down");
+          }}
+        >
+          {t("admin-site-assistant-down")}
+        </Button>
+        {step.edits.length > 0 && (
+          <Button
+            id={`step-${String(number)}-edit`}
+            aria-label={t("admin-site-assistant-edit-label", named)}
+            aria-expanded={editing}
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            {t("admin-site-assistant-edit")}
+          </Button>
+        )}
+        <Button aria-label={t("admin-site-assistant-remove-label", named)} onClick={actions.remove}>
+          {t("admin-site-assistant-remove")}
+        </Button>
+      </div>
+      {editing && (
+        <EditStep
+          step={step}
+          number={number}
+          onSave={actions.edit}
+          onCancel={() => {
+            setEditing(false);
+            document.getElementById(`step-${String(number)}-edit`)?.focus();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function Step({ step, number, actions }: { step: SiteAssistantStep; number: number; actions: StepActions | null }) {
   const t = useT();
   const badge = step.progress === "waiting" ? CHECK[step.check] : PROGRESS[step.progress];
   const begun = step.progress !== "waiting";
@@ -134,6 +293,19 @@ function Step({ step, number, onRemove }: { step: SiteAssistantStep; number: num
       <h3>
         {step.sentence} <Badge tone={badge.tone}>{t(badge.label)}</Badge>
       </h3>
+      {step.destroys !== null && (
+        <Notice level="warning" title={t("admin-site-assistant-destroys-title")}>
+          <p>{step.destroys}</p>
+          {actions !== null && step.check !== "refused" && (
+            <CheckboxField
+              id={`step-${String(number)}-confirm`}
+              label={t("admin-site-assistant-destroys-confirm", { number })}
+              checked={actions.confirmed}
+              onCheckedChange={actions.confirm}
+            />
+          )}
+        </Notice>
+      )}
       <Facts title={t("admin-site-assistant-step-values")} facts={step.input} />
       <Facts title={t("admin-site-assistant-step-about")} facts={step.about} />
       {!begun && step.check === "again" && <p>{t("admin-site-assistant-check-again-body")}</p>}
@@ -143,17 +315,27 @@ function Step({ step, number, onRemove }: { step: SiteAssistantStep; number: num
       <p>
         <code>{step.tool}</code>
       </p>
-      {onRemove !== null && (
-        <Button aria-label={t("admin-site-assistant-remove-label", { number, step: step.sentence })} onClick={onRemove}>
-          {t("admin-site-assistant-remove")}
-        </Button>
-      )}
+      {actions !== null && <StepControls step={step} number={number} actions={actions} />}
     </li>
   );
 }
 
+/**
+ * Keys that stay with a step when it is moved, and change when it is changed: a form that is open
+ * for a step never becomes that of another.
+ */
+export function stepKeys(steps: SiteAssistantStep[]): string[] {
+  const seen = new Map<string, number>();
+  return steps.map((step) => {
+    const own = JSON.stringify([step.tool, step.input]);
+    const before = seen.get(own) ?? 0;
+    seen.set(own, before + 1);
+    return `${own}-${String(before)}`;
+  });
+}
+
 /** The plan as the site describes it: a region of its own, so that it is never taken for the model's words. */
-function Plan({ conversation, busy }: { conversation: SiteConversation; busy: boolean }) {
+function Plan({ conversation, busy, onChanged }: { conversation: SiteConversation; busy: boolean; onChanged: (told: Change | null) => void }) {
   const t = useT();
   const { steps, digest, ended, state } = conversation;
   const refused = steps.some((step) => step.check === "refused");
@@ -161,6 +343,55 @@ function Plan({ conversation, busy }: { conversation: SiteConversation; busy: bo
   // A plan with a refused step cannot be carried out, so it has no digest to send; what is left
   // of it is reached by removing steps, which names the plan by the one that was stored.
   const plan = digest ?? conversation.plan;
+  // Confirmed is a step of the plan that is shown: of another plan it says nothing.
+  const [agreed, setAgreed] = useState<{ plan: string | null; steps: number[] }>({ plan: null, steps: [] });
+  const confirmed = agreed.plan === digest ? agreed.steps : [];
+  const destroying = steps.flatMap((step, at) => (step.destroys === null ? [] : [at + 1]));
+  const unconfirmed = destroying.some((number) => !confirmed.includes(number));
+  // The control that was used, in its new place, once the plan is there again.
+  const { errors } = useShared();
+  const focusNext = useRef<string[]>([]);
+  useEffect(() => {
+    const wanted = focusNext.current;
+    focusNext.current = [];
+    if (errorList(errors, "values").length > 0) {
+      return;
+    }
+    const controls = wanted.map((id) => document.getElementById(id));
+    controls.find((control) => control !== null && !control.hasAttribute("disabled"))?.focus();
+  }, [conversation, errors]);
+  const change = (url: string, data: Record<string, FormDataConvertible>, told: Change | null) => {
+    router.post(
+      url,
+      { plan, ...data },
+      {
+        preserveScroll: true,
+        onSuccess: () => {
+          onChanged(told);
+        },
+      },
+    );
+  };
+  const actionsOf = (number: number): StepActions => ({
+    count: steps.length,
+    remove: () => {
+      change(SITE_ASSISTANT_REMOVE_URL, { step: number }, null);
+    },
+    move: (to, control) => {
+      focusNext.current = [control, "up", "down"].map((name) => `step-${String(to)}-${name}`);
+      change(SITE_ASSISTANT_MOVE_URL, { step: number, to }, { what: "moved", number: to });
+    },
+    edit: (values) => {
+      focusNext.current = [`step-${String(number)}-edit`];
+      change(SITE_ASSISTANT_EDIT_URL, { step: number, values }, { what: "edited", number });
+    },
+    confirmed: confirmed.includes(number),
+    confirm: (yes) => {
+      setAgreed({ plan: digest, steps: yes ? [...confirmed, number] : confirmed.filter((one) => one !== number) });
+    },
+  });
+  const keys = stepKeys(steps);
+  const refusedRun = errorList(errors, "confirm");
   return (
     <section aria-labelledby="plan-heading">
       <h2 id="plan-heading">{t("admin-site-assistant-plan")}</h2>
@@ -173,28 +404,29 @@ function Plan({ conversation, busy }: { conversation: SiteConversation; busy: bo
       <ol>
         {steps.map((step, at) => (
           <Step
-            key={`${String(at)}-${step.sentence}`}
+            key={keys[at]}
             step={step}
             number={at + 1}
-            onRemove={
-              changeable && plan !== null
-                ? () => {
-                    router.post(SITE_ASSISTANT_REMOVE_URL, { plan, step: at + 1 }, { preserveScroll: true });
-                  }
-                : null
-            }
+            actions={changeable && plan !== null ? actionsOf(at + 1) : null}
           />
         ))}
       </ol>
+      {refusedRun.length > 0 && (
+        <Notice level="error" title={t("admin-site-assistant-failed-title")}>
+          <p>{refusedRun.join(" ")}</p>
+        </Notice>
+      )}
+      {changeable && digest !== null && unconfirmed && <p>{t("admin-site-assistant-destroys-first")}</p>}
       {changeable && digest !== null && (
         <p>
           <ConfirmAction
             variant="primary"
             label={t("admin-site-assistant-run")}
+            disabled={unconfirmed}
             title={t("admin-site-assistant-run-title", { count: steps.length })}
             message={t("admin-site-assistant-run-message")}
             onConfirm={() => {
-              router.post(SITE_ASSISTANT_RUN_URL, { plan: digest }, { preserveScroll: true });
+              router.post(SITE_ASSISTANT_RUN_URL, { plan: digest, confirmed }, { preserveScroll: true });
             }}
           />
         </p>
@@ -251,6 +483,7 @@ function Assistant({ conversation, max }: { conversation: SiteConversation; max:
   const [failure, setFailure] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const controller = useRef<AbortController | null>(null);
+  const [changed, setChanged] = useState<Change | null>(null);
   const asking = working !== null;
   const { state, steps, ended } = conversation;
   const running = state === "running" || state === "stopping";
@@ -270,6 +503,7 @@ function Assistant({ conversation, max }: { conversation: SiteConversation; max:
     controller.current = abort;
     setFieldErrors({});
     setFailure(null);
+    setChanged(null);
     setWorking(t("admin-site-assistant-thinking"));
     let finished = false;
     const onEvent = (value: unknown) => {
@@ -313,7 +547,14 @@ function Assistant({ conversation, max }: { conversation: SiteConversation; max:
       });
   };
 
+  const changedStep = changed !== null && state === "ready" && ended === null ? steps[changed.number - 1] : undefined;
+  const told =
+    changed !== null && changedStep !== undefined
+      ? t(changed.what === "moved" ? "admin-site-assistant-moved" : "admin-site-assistant-edited", { number: changed.number, step: changedStep.sentence })
+      : standing(conversation, t);
+
   const clear = () => {
+    setChanged(null);
     router.post(SITE_ASSISTANT_CLEAR_URL, {}, { preserveScroll: true });
   };
 
@@ -335,13 +576,13 @@ function Assistant({ conversation, max }: { conversation: SiteConversation; max:
         </Notice>
       )}
       {/* Always there, so that what changes in it is read out. */}
-      <p role="status">{working ?? standing(conversation, t)}</p>
+      <p role="status">{working ?? told}</p>
       {ended !== null && (
         <Notice level={ENDED[ended].level} title={t(ENDED[ended].title)}>
           <p>{t(ENDED[ended].body, { done: done(steps), count: steps.length })}</p>
         </Notice>
       )}
-      {steps.length > 0 && <Plan conversation={conversation} busy={asking} />}
+      {steps.length > 0 && <Plan conversation={conversation} busy={asking} onChanged={setChanged} />}
       {failure !== null && (
         <Notice level="error" title={t("admin-site-assistant-failed-title")}>
           <p>{failure}</p>

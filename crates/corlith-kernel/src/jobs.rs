@@ -407,6 +407,25 @@ impl JobSystem {
         })
     }
 
+    /// Whether a backup that was asked for waits or is at work.
+    pub(crate) async fn backup_asked_for(&self) -> Result<bool> {
+        use crate::backup::schedule::{MODULE, MakeBackup};
+        let producer = self.minted(MODULE)?;
+        self.jobs.holds_key::<MakeBackup>(&producer, "asked").await
+    }
+
+    /// Queue the schedule's backup job for now, as the module that runs it: at most one asked
+    /// for waits or is at work at a time.
+    pub(crate) async fn ask_for_backup(&self) -> Result<Enqueued> {
+        use crate::backup::schedule::{LIMITS, MODULE, MakeBackup};
+        let (attempts, timeout) = LIMITS;
+        let job = NewJob::new(&self.minted(MODULE)?, &MakeBackup { asked: true })?
+            .max_attempts(attempts)
+            .timeout(timeout)
+            .unique_key("asked");
+        self.jobs.enqueue(job).await
+    }
+
     /// Enqueue one of the kernel's own jobs as the kernel (tests of those jobs): compiled only
     /// with the `testing` feature, which no production build enables, so the kernel's producer
     /// is unreachable from running applications.

@@ -201,11 +201,15 @@ export function agentTokenUrl(id: string, token: string): string {
 
 export const SITE_ASSISTANT_ASK_URL = "/admin/site-assistant/ask";
 export const SITE_ASSISTANT_REMOVE_URL = "/admin/site-assistant/remove";
+export const SITE_ASSISTANT_MOVE_URL = "/admin/site-assistant/move";
+export const SITE_ASSISTANT_EDIT_URL = "/admin/site-assistant/edit";
 export const SITE_ASSISTANT_RUN_URL = "/admin/site-assistant/run";
 export const SITE_ASSISTANT_CLEAR_URL = "/admin/site-assistant/clear";
 export const APPROVALS_URL = "/admin/approvals";
 export const APPROVALS_ENABLE_URL = "/admin/approvals/enable";
 export const APPROVALS_DISABLE_URL = "/admin/approvals/disable";
+export const APPROVALS_NOTICES_URL = "/admin/approvals/notices";
+export const BACKUP_NOW_URL = "/admin/backups/now";
 
 export function approvalUrl(id: string, action?: "approve" | "refuse"): string {
   return action === undefined ? `${APPROVALS_URL}/${seg(id)}` : `${APPROVALS_URL}/${seg(id)}/${action}`;

@@ -14,6 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use corlith_core::{Error, Result};
 use reqwest::header::HeaderMap;
 
+use crate::provider::{Completion, StopReason};
+
 /// Longest API error message carried into an [`Error`]; the rest is dropped.
 pub(crate) const MAX_ERROR_MESSAGE_CHARS: usize = 300;
 
@@ -121,16 +123,12 @@ impl Retrier {
 
 /// Shorten an API-supplied message and strip anything that could be the key.
 pub(crate) fn sanitize(message: &str, api_key: &str) -> String {
-    let cleaned = if api_key.is_empty() {
-        message.to_owned()
-    } else {
-        message.replace(api_key, "[redacted]")
-    };
-    let mut short: String = cleaned
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_ERROR_MESSAGE_CHARS)
-        .collect();
+    // Control characters first: taken out afterwards, they could put a key together again.
+    let mut cleaned: String = message.chars().filter(|c| !c.is_control()).collect();
+    if !api_key.is_empty() {
+        cleaned = cleaned.replace(api_key, "[redacted]");
+    }
+    let mut short: String = cleaned.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
     if cleaned.chars().count() > MAX_ERROR_MESSAGE_CHARS {
         short.push('…');
     }
@@ -237,8 +235,9 @@ fn retryable(status: u16, headers: &HeaderMap) -> bool {
 
 /// Map a non-2xx response to a framework error. The only place HTTP statuses are
 /// interpreted. `detail` is an already sanitized `"<kind>[, request id <id>]"` and `message`
-/// the sanitized API message.
+/// the sanitized API message; `section` is where the provider's settings are (`ai`).
 pub(crate) fn status_failure(
+    section: &str,
     status: u16,
     headers: &HeaderMap,
     detail: &str,
@@ -248,15 +247,15 @@ pub(crate) fn status_failure(
         // What the answer says, and where it points, is not repeated: it is a stranger's text and
         // may hold what the request carried.
         return Failure::fatal(Error::config(format!(
-            "the model API answered with a redirect (HTTP {status}), which is never followed; set ai.base_url to the address the model is served at"
+            "the model API answered with a redirect (HTTP {status}), which is never followed; set {section}.base_url to the address the model is served at"
         )));
     }
     let error = match status {
         401..=403 => Error::config(format!(
-            "the model API rejected the configured credentials or account (HTTP {status} {detail}); check ai.api_key: {message}"
+            "the model API rejected the configured credentials or account (HTTP {status} {detail}); check {section}.api_key: {message}"
         )),
         404 => Error::config(format!(
-            "the model is unknown or not available to this account (HTTP {status} {detail}); check ai.model and ai.base_url: {message}"
+            "the model is unknown or not available to this account (HTTP {status} {detail}); check {section}.model and {section}.base_url: {message}"
         )),
         413 => Error::invalid(
             "brief",
@@ -320,10 +319,50 @@ pub(crate) fn finish<T>(result: std::result::Result<T, Failure>) -> Result<T> {
     result.map_err(|failure| failure.error)
 }
 
+/// `completion`, if its turn ended well ([`Completion::into_finished`]). Why it did not is told in
+/// the server's words, without the key.
+pub(crate) fn finished(mut completion: Completion, api_key: &str) -> Result<Completion> {
+    match &mut completion.stop_reason {
+        StopReason::Refusal {
+            category: Some(words),
+        }
+        | StopReason::Other(words) => *words = sanitize(words, api_key),
+        _ => {}
+    }
+    completion.into_finished()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    /// What a server says of a failure is told without the key, also when it hides the key behind
+    /// characters nobody sees, or gives it as the reason for ending the turn.
+    #[test]
+    fn a_server_that_repeats_the_key_does_not_get_it_into_an_error() {
+        assert_eq!(
+            sanitize("a sk-se\u{0}cret b", "sk-secret"),
+            "a [redacted] b"
+        );
+        for stop_reason in [
+            StopReason::Other("sk-secret".into()),
+            StopReason::Refusal {
+                category: Some("refusal: sk-secret".into()),
+            },
+        ] {
+            let completion = Completion {
+                content: vec![],
+                stop_reason,
+                usage: crate::Usage::default(),
+                model: "m".into(),
+            };
+            let error = finished(completion, "sk-secret").expect_err("not finished");
+            let error = error.to_string();
+            assert!(!error.contains("sk-secret"), "{error}");
+            assert!(error.contains("[redacted]"), "{error}");
+        }
+    }
 
     #[test]
     fn retry_delays_are_bounded() {
@@ -474,17 +513,17 @@ mod tests {
             (529, "internal", true),
         ];
         for (status, code, retryable) in cases {
-            let failure = status_failure(status, &headers, "kind", "msg");
+            let failure = status_failure("ai", status, &headers, "kind", "msg");
             assert_eq!(failure.error.code(), code, "{status}");
             assert_eq!(failure.retryable, retryable, "{status}");
         }
         let mut overrides = HeaderMap::new();
         overrides.insert("x-should-retry", HeaderValue::from_static("false"));
-        assert!(!status_failure(529, &overrides, "k", "m").retryable);
+        assert!(!status_failure("ai", 529, &overrides, "k", "m").retryable);
         overrides.insert("x-should-retry", HeaderValue::from_static("true"));
-        assert!(status_failure(400, &overrides, "k", "m").retryable);
+        assert!(status_failure("ai", 400, &overrides, "k", "m").retryable);
         // Never repeated, whatever the server says.
-        let redirect = status_failure(307, &overrides, "k", "the message");
+        let redirect = status_failure("ai", 307, &overrides, "k", "the message");
         assert!(!redirect.retryable && redirect.error.code() == "config");
         assert!(!redirect.error.to_string().contains("the message"));
         assert!(finish::<()>(Err(Failure::fatal(Error::internal("x")))).is_err());

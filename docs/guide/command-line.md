@@ -23,7 +23,7 @@ Other guides: [self-hosting](self-hosting.md), [site builders](site-builders.md)
   `plugin ledger-key generate` and `ai draft`/`ai qualify`/`ai build`, which do not need the
   database for their work, `doctor`, which reports pending migrations and new modules and applies or installs none (it opens
   the application only when neither waits), `targets`, `sync` and `scaffold`, and the
-  `backup` commands, which leave migrations alone.
+  `backup` commands, which leave migrations alone (all but `backup now`).
 - Changes made from the command line run as the **command-line operator**, which has full
   authority. They are audited like any other change. See [agents.md](agents.md#actors-and-authority).
 - Passwords are never taken from arguments. Use `--password-stdin` to read the first line of
@@ -61,7 +61,7 @@ The `RUST_LOG` environment variable sets the log level. `serve` and `jobs work` 
 | `corlith healthcheck` | Exit successfully only if the server on `http.bind` answers `GET /healthz` with 200. A wildcard bind address is tried on this machine. Gives up after 5 seconds. |
 | `corlith migrate` | Apply pending database migrations and install new modules, then say what changed, or that nothing was to do. |
 | `corlith status` | The site's version, database and its migrations (applied, pending), storage, mail, jobs by state, search, cache backend and how [scheduled backups](self-hosting.md#backups-on-a-schedule) stand. |
-| `corlith doctor [--strict]` | Check the site: pending migrations, modules not installed yet and one-time steps, plugins that do not run, warnings, storage, mail, cache, search and jobs. Exits with 1 when it finds a problem, with `--strict` also for a warning. |
+| `corlith doctor [--strict]` | Check the site: pending migrations, modules not installed yet and one-time steps, plugins that do not run, warnings, storage, mail, the model providers chosen by name, cache, search, jobs and the keys the configuration names. Exits with 1 when it finds a problem, with `--strict` also for a warning. |
 | `corlith routes` | Every route with what it needs: the modules' pages (their handlers decide), the web API's operations and the tools (their permissions). |
 
 ```sh
@@ -190,7 +190,7 @@ The built-in roles are `anonymous`, `authenticated` and `administrator`.
 
 | Command | Purpose |
 |---|---|
-| `config export <DIR>` | Write every configuration document to `<DIR>/<name>.yml`. Site-local documents are never exported. |
+| `config export <DIR>` | Write every configuration document to `<DIR>/<name>.yml`. Site-local documents are never exported. Menu links, pieces in zones and the home page name content by its key where it has one ([keys](site-builders.md)), so they mean the same item on another site. |
 | `config import <DIR> [--only <NAME>]... [--dry-run] [--yes]` | Make the stored configuration match the documents in `<DIR>`. Within the namespaces it covers, it creates, updates and deletes. With `--only`, it imports just the documents named (each must be in `<DIR>`) and leaves every other stored document as it is: nothing is deleted, and the stored documents that depend on the ones named (presentations, entry forms, search settings, translations) are checked as a full import would check them. Through the web API, `"only": []` is refused: name at least one document, or leave `only` out for a full import. `--dry-run` only shows what would change. It cannot be undone: it asks for confirmation unless `--yes` is given (with `--no-input`, it is refused instead). |
 
 | `config status <DIR>` | Which documents differ between the files in `<DIR>` and the site: only in the files, only on the site, or changed. |
@@ -331,9 +331,18 @@ Changes are audited as the operator.
 | Command | Purpose |
 |---|---|
 | `personal export <ADDRESS>` | Print as JSON what plugins and the site assistant keep about the person with that e-mail address: records about them, queued messages and jobs, files they sent or that were made for them, links to private files, forms sent within the day, and what plugins tell of their own values. Includes plugins that are turned off. `unreached` lists where there may be more. |
-| `personal erase <ADDRESS> [--yes]` | Delete that for good. Without `--yes` it only says how much there is. Fails, after saying what is left (also in the words of the plugin that had to leave it), unless everything went. |
+| `personal erase <ADDRESS> [--yes]` | Delete that for good, and the site's own queued mail and jobs that carry the address. Without `--yes` it only says how much there is. Fails, after saying what is left (also in the words of the plugin that had to leave it), unless everything went. |
 
-Both are audited as the operator, without the address. They do not touch the person's own account.
+**The export does not hold** the account itself, content the person wrote, their entries in the audit
+log, their API tokens, or mail the site itself has queued to them.
+
+Both are audited as the operator, without the address. An erasure does not touch the person's own account,
+but forgets what is kept beside it, such as the language they chose for the administration. Mail that is
+being sent at that moment is asked to stop and counted apart: erase again in a few minutes.
+
+Queued mail **to other people** goes too when it mentions the address, for example a notice to an
+administrator that names the person. The count says how many messages were deleted, not to whom they were
+going.
 
 One thing is kept: an address in the list of those that get no mail (`mail suppressions`) stays
 there, or the site would write again to somebody who complained. The export shows it; remove it with
@@ -347,6 +356,7 @@ What a backup holds, and what a restore does: [self-hosting](self-hosting.md#bac
 | Command | Purpose |
 |---|---|
 | `backup create <FILE> [--key-file <FILE>]` | Write the database, uploaded files and installed plugins to one new file, while the site runs. Encrypted with `backup.key` or the key in `--key-file`; without either it is not encrypted, and says so. Applies no migrations. |
+| `backup now` | Start the [scheduled backup](self-hosting.md#backups-on-a-schedule) at once (audited). A worker makes it. Refused without a schedule, while one is being written and while one that was asked for waits. |
 | `backup verify <FILE>` | Read a whole backup and check that nothing in it is damaged or missing. Fails otherwise. Needs no database. |
 | `backup show <FILE> [--json]` | Say what a backup holds, from its manifest only. `--json` prints the whole manifest. Needs no database. |
 | `backup sanitise <FILE> --out <FILE> [--out-key-file <FILE>]` | Make a copy for development, with personal data removed or replaced. The copy is encrypted only with `--out-key-file`. |
@@ -547,7 +557,7 @@ are checked.
 | Command | Options | Purpose |
 |---|---|---|
 | `ai draft` | `--instructions <TEXT or @file>`, `--out <DIR>`, `--plugin-id <ID>` | Draft a plugin from instructions and write its source files. `--out` must not exist or must be empty. A leading `@` in `--instructions` reads the instructions from a file. |
-| `ai qualify` | `--sdk <DIR>`, `--image <IMAGE>`, `--image-digest <SHA256>`, `--no-compile` | Run the qualification suite against the configured model. Exits non-zero unless the model qualifies. `--sdk` defaults to `sdk/corlith-plugin-sdk` (or `CORLITH_PLUGIN_SDK`). `--no-compile` skips the sandboxed compile check. |
+| `ai qualify` | `--sdk <DIR>`, `--image <IMAGE>`, `--image-digest <SHA256>`, `--no-compile`, `--provider <NAME>` | Run the qualification suite against the model the plugin assistant asks, or with `--provider` against that provider of `[ai.providers]`. Exits non-zero unless the model qualifies. `--sdk` defaults to `sdk/corlith-plugin-sdk` (or `CORLITH_PLUGIN_SDK`). `--no-compile` skips the sandboxed compile check. |
 | `ai build <DIR>` | `--out <FILE>`, `--image <IMAGE>`, `--image-digest <SHA256>` | Build a draft directory inside the locked-down build container and write the validated component. Nothing is compiled on this machine. `--out` defaults to `<DIR>.wasm` and must not exist. |
 
 `--image-digest` takes `sha256:` and 64 hex digits, as

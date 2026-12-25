@@ -109,6 +109,7 @@ async fn login_redirects_admins_to_the_dashboard_and_others_home(db: Db) {
             "Interface text",
             "API tokens",
             "Sign-in security",
+            "Previews",
         ]
     );
     assert_eq!(

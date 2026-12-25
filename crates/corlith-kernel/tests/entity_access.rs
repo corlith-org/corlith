@@ -875,3 +875,78 @@ async fn query_context_carries_only_this_types_permissions(db: Db) {
     assert!(!permissions.contains("user.view"));
     assert_eq!(context["account"], json!(id));
 }
+
+/// Seventy-ninth review BT18: a list of rows uses and keeps the answers of its request, each for
+/// exactly the row it was given for.
+#[corlith_db::test]
+async fn a_list_shares_the_answers_of_its_request_row_by_row(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    role(ctx, "reviewer", &["content.view_unpublished"]).await;
+    let reviewer = user(ctx, "reviewer", &["reviewer"]).await;
+    let reviewer = principal(ctx, Some(reviewer)).await;
+    let anonymous = principal(ctx, None).await;
+    let mut rows = Vec::new();
+    for title in ["one", "two", "refused", "four"] {
+        rows.push(entity(ctx, "article", title, true, None).await);
+    }
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    ctx.hooks.register(
+        "entity.content.access",
+        "counter",
+        0,
+        handler_fn(move |payload: Value| {
+            let title = payload["entity"]["title"].as_str().unwrap_or_default();
+            seen.lock().expect("lock").push(title.to_owned());
+            let refused = title == "refused";
+            async move { Ok(json!({ "allowed": !refused })) }
+        }),
+    );
+    let access = &ctx.entity_access;
+    let asked = || std::mem::take(&mut *asked.lock().expect("lock"));
+    let list = async |who: &Principal, rows: &[Entity]| {
+        let ids = access.viewable_ids(who, rows).await.expect("decided");
+        rows.iter()
+            .filter(|row| ids.contains(&row.id))
+            .map(|row| row.title.clone())
+            .collect::<Vec<_>>()
+    };
+    let single = async |who: &Principal, row: &Entity| {
+        access
+            .allows(who, Operation::View, &Target::entity(row))
+            .await
+            .expect("decided")
+    };
+    corlith_kernel::EntityAccess::deciding_once_for_tests(async {
+        assert!(single(&anonymous, &rows[0]).await);
+        assert_eq!(asked(), ["one"]);
+        // The list asks for the others only, and what it was told serves the rest of the request.
+        assert_eq!(list(&anonymous, &rows[..3]).await, ["one", "two"]);
+        assert_eq!(asked(), ["two", "refused"]);
+        assert!(single(&anonymous, &rows[1]).await);
+        assert!(!single(&anonymous, &rows[2]).await);
+        assert_eq!(list(&anonymous, &rows[..3]).await, ["one", "two"]);
+        assert!(asked().is_empty());
+
+        // A copy that differs in anything is another row: an unpublished one is not shown because
+        // the published one was, nor the other way round.
+        let mut changed = rows.clone();
+        changed[0].status = false;
+        changed[1].title = "refused".to_owned();
+        assert_eq!(list(&anonymous, &changed).await, ["four"]);
+        assert_eq!(asked(), ["refused", "four"]);
+        assert_eq!(list(&anonymous, &rows).await, ["one", "two", "four"]);
+        assert!(asked().is_empty());
+
+        // And somebody else is asked about anew.
+        assert_eq!(list(&reviewer, &changed).await, ["one", "four"]);
+        assert_eq!(asked(), ["one", "refused", "refused", "four"]);
+        assert_eq!(list(&anonymous, &changed).await, ["four"]);
+    })
+    .await;
+    // Another request has no answers yet.
+    asked();
+    assert_eq!(list(&anonymous, &rows).await, ["one", "two", "four"]);
+    assert_eq!(asked(), ["one", "two", "refused", "four"]);
+}

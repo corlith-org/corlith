@@ -114,6 +114,21 @@ describe("Admin/Placements/Index", () => {
     });
   }, 20_000);
 
+  it("keeps a piece that names its block by key, and says when that is nothing the person can see", () => {
+    const content = (id: string, item: string) => placement(id, "feature", { kind: "content", item });
+    renderPage(
+      PlacementsIndex,
+      props({
+        placements: [content("a", "key:promo/spring"), content("b", "key:promo/secret")],
+        blocks: [{ id: "key:promo/spring", title: "Spring", published: true }],
+      }),
+    );
+    const [known, unknown] = screen.getAllByRole("combobox", { name: /Custom content piece/ });
+    expect(known).toHaveDisplayValue("Spring");
+    expect(unknown).toHaveValue("key:promo/secret");
+    expect(unknown).toHaveDisplayValue("key:promo/secret: nothing you can see");
+  });
+
   it("adds pieces of every other kind and saves them in zone order", async () => {
     const visits = spyVisits();
     renderPage(PlacementsIndex, props());

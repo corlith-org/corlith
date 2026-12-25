@@ -14,7 +14,7 @@ use corlith_entity::{
     Cardinality, ConfigStore, EntityData, EntityService, EntityTypeRegistry, FieldDefinition,
     FieldTypeRegistry, NewEntity, RevisionMeta, Subtype, SubtypeStore,
 };
-use corlith_media::{FileField, FileStatus, Storage, UploadPolicy};
+use corlith_media::{FileField, FileStatus, Storage, UploadPolicy, Visibility};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -546,7 +546,8 @@ async fn settings_build_the_services(db: Db) {
 async fn library_listing_usage_and_deletion_only_when_unreferenced(db: Db) {
     let site = site(db).await;
     let env = &site.env;
-    let owner = Some(Uuid::now_v7());
+    let id = Uuid::now_v7();
+    let owner = Some(id);
     let other = Some(Uuid::now_v7());
     let policy = UploadPolicy {
         duplicates: corlith_media::DuplicatePolicy::Allow,
@@ -581,6 +582,20 @@ async fn library_listing_usage_and_deletion_only_when_unreferenced(db: Db) {
     );
     let mine = env.files.list(owner, 0, 10).await.expect("listed");
     assert_eq!(mine.total, 2);
+    // And by whom they are shown to, counted and paged alike.
+    let (shown, hidden) = match uploaded[0].visibility {
+        Visibility::Public => (Visibility::Public, Visibility::Private),
+        Visibility::Private => (Visibility::Private, Visibility::Public),
+    };
+    for (visibility, total) in [(None, 2), (Some(shown), 2), (Some(hidden), 0)] {
+        let found = env
+            .files
+            .owned(id, visibility, 0, 10)
+            .await
+            .expect("listed");
+        assert_eq!(found.total, total, "{visibility:?}");
+        assert_eq!(found.files.len() as u64, total, "{visibility:?}");
+    }
 
     // A referenced file is not deleted; its usage is counted.
     let entity = site

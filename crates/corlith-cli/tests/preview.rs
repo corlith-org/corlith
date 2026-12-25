@@ -12,6 +12,7 @@ use corlith_core::{Result, Settings};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait as _, Query};
 use corlith_db::testing::{TestDatabase, database_name, test_database_url};
+use corlith_kernel::preview::kept;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -107,6 +108,13 @@ impl World {
             .json(&["content", "show", "article", &key, "--format", "json"])
             .await;
         out.get("item").cloned().unwrap_or(out)
+    }
+
+    /// What the page of previews at the site shows of the one there is.
+    fn on_the_page(&self) -> kept::Preview {
+        let may = corlith_auth::Principal::anonymous([kept::PREVIEWS_VIEW]);
+        let shown = kept::shown(&self.env.settings, &may).expect("shown");
+        shown.expect("no preview itself").remove(0)
     }
 
     async fn diff(&self, name: &str) -> Value {
@@ -224,6 +232,12 @@ async fn changes_tried_in_a_preview_come_to_the_live_site(db: Db) {
     world.article("second", "Second").await;
     let out = world.ok(&["preview", "create", "spring"]).await;
     assert!(out.contains("Made the preview spring"), "{out}");
+    let page = world.on_the_page();
+    assert_eq!(
+        (page.name.as_str(), page.state),
+        ("spring", kept::State::Ready)
+    );
+    assert_eq!(page.comparison, None, "nobody compared them");
     let diff = world.diff("spring").await;
     assert_eq!(diff["changes"], json!([]), "a new one differs in nothing");
 
@@ -325,6 +339,14 @@ async fn changes_tried_in_a_preview_come_to_the_live_site(db: Db) {
     // Names, never what is written.
     let text = diff.to_string() + &world.ok(&["preview", "diff", "spring"]).await;
     assert!(text.contains("fields.body"), "{text}");
+    let page = world.on_the_page().comparison.expect("it was compared");
+    assert_eq!(json!(page.counts), diff["counts"]);
+    let first_there = page
+        .changes
+        .iter()
+        .any(|one| one.name == "content/article/first");
+    assert!(first_there, "{page:?}");
+    let text = text + &json!(page).to_string();
     for written in ["better", "Better", "Spring site", "Third", "News"] {
         assert!(!text.contains(written), "{written}: {text}");
     }
@@ -333,6 +355,7 @@ async fn changes_tried_in_a_preview_come_to_the_live_site(db: Db) {
     let out = world.promote("spring", &[]).await;
     assert!(out.contains("Backed up what is here"), "{out}");
     assert_eq!(world.title("first").await, "First, better");
+    assert_eq!(world.on_the_page().comparison, None, "it is no longer so");
     let first_now = world.shown("first").await.to_string();
     assert!(first_now.contains("Better words"), "{first_now}");
     assert_eq!(world.title("second").await, "Second, live");
@@ -719,7 +742,7 @@ async fn a_preview_has_secrets_of_its_own(db: Db) {
     let mut world = World::new(&db).await;
     world.env.settings.backup.key = Some(SecretText::new(SECRET));
     world.env.settings.plugins.ledger_key = Some(SecretText::new(SECRET));
-    world.env.settings.ai.api_key = Some(format!("ai-{SECRET}"));
+    world.env.settings.ai.api_key = Some(format!("ai-{SECRET}").into());
     world.env.settings.mail = serde_json::from_value(json!({
         "transport": "smtp", "host": "mail.example.org", "from": "a@example.org",
         "username": "site", "password": format!("mail-{SECRET}"),
@@ -770,7 +793,7 @@ async fn the_assistant_works_in_a_preview_only_when_it_is_lent_the_model(db: Db)
     use corlith_ai::testing::{MockProvider, text_reply, tool_call};
     let mut world = World::new(&db).await;
     let model = std::sync::Arc::new(MockProvider::new());
-    world.env.settings.ai.api_key = Some("the-key-of-the-model".to_owned());
+    world.env.settings.ai.api_key = Some("the-key-of-the-model".into());
     world.env.provider = Some(model.clone());
     world.ok(&["preview", "create", "spring"]).await;
     let off = world

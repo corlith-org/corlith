@@ -10,7 +10,10 @@
 //! up to date. A **warning** is worth knowing. A script goes by the tool's `healthy`, which the
 //! command turns into its exit status.
 
+use std::collections::BTreeSet;
+
 use corlith_core::Result;
+use corlith_core::settings::ModelUser;
 use serde::{Deserialize, Serialize};
 
 use crate::context::AppContext;
@@ -37,11 +40,15 @@ impl Outcome {
     }
 }
 
+/// How many keys [`keys_named`] names.
+const MOST_NAMED: usize = 20;
+
 /// One thing looked at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Check {
     /// What was looked at: `database`, `migrations`, `modules`, `deploy`, `maintenance`, `warnings`,
-    /// `plugins`, `storage`, `mail`, `cache`, `search`, `jobs` or `backups`.
+    /// `plugins`, `storage`, `mail`, `models`, `cache`,
+    /// `search`, `jobs`, `backups` or `keys`.
     pub check: String,
     pub outcome: Outcome,
     /// What was found.
@@ -84,11 +91,53 @@ pub async fn examine(ctx: &AppContext) -> Vec<Check> {
     made("plugins", plugins(ctx).await, &mut checks);
     storage(ctx, &mut checks).await;
     mail(ctx, &mut checks);
+    models(ctx, &mut checks);
     made("cache", cache(ctx).await, &mut checks);
     made("search", search(ctx).await, &mut checks);
     made("jobs", jobs(ctx).await, &mut checks);
     made("backups", backups(ctx).await, &mut checks);
     checks
+}
+
+/// The keys configuration names (a document and a key each) that name nothing whoever asked may
+/// view. It says no more than that: an item they may not view may well have the key.
+pub(crate) fn keys_named(found: Result<BTreeSet<(String, String)>>) -> Check {
+    match found {
+        Ok(unresolved) if unresolved.is_empty() => Check::new(
+            "keys",
+            Outcome::Ok,
+            "every key the configuration names is an item's",
+        ),
+        Ok(unresolved) => {
+            let named: Vec<String> = unresolved
+                .iter()
+                .take(MOST_NAMED)
+                .map(|(document, key)| format!("`{key}` in `{document}`"))
+                .collect();
+            let more = unresolved.len().saturating_sub(MOST_NAMED);
+            Check::new(
+                "keys",
+                Outcome::Warning,
+                format!(
+                    "configuration names by key what is not there, or what you may not see: {}{}",
+                    named.join(", "),
+                    if more == 0 {
+                        String::new()
+                    } else {
+                        format!(" and {more} more")
+                    }
+                ),
+            )
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the keys configuration names could not be checked");
+            Check::new(
+                "keys",
+                Outcome::Problem,
+                format!("could not be checked: {error}"),
+            )
+        }
+    }
 }
 
 async fn database(ctx: &AppContext) -> Result<Vec<Check>> {
@@ -295,6 +344,43 @@ fn mail(ctx: &AppContext, checks: &mut Vec<Check>) {
             "not configured: messages (password resets among them) are only written to the log",
         )
     });
+}
+
+/// The provider named for each assistant that is meant to be on: one that lacks its key leaves the
+/// assistant off, since no other provider takes its place. Nothing is said of a site that names
+/// none.
+fn models(ctx: &AppContext, checks: &mut Vec<Check>) {
+    let settings = &ctx.settings.ai;
+    for user in ModelUser::ALL {
+        let off = user == ModelUser::SiteAssistant && !settings.site_assistant;
+        if off || settings.chosen(user).is_none() {
+            continue;
+        }
+        checks.push(match settings.source_for(user) {
+            Ok(source) if corlith_ai::is_configured(source.connection()) => {
+                let provider = corlith_ai::gateway::Destination::of(&source);
+                let mut detail = format!("{} asks {}", user.as_str(), provider.name);
+                if provider.allowed.is_empty() {
+                    let list = &provider.setting;
+                    detail.push_str(&format!(
+                        ", which may be sent nothing of the site: {list} is empty or not set"
+                    ));
+                }
+                Check::new("models", Outcome::Ok, detail)
+            }
+            Ok(source) => Check::new(
+                "models",
+                Outcome::Warning,
+                format!(
+                    "{} is off: {}.api_key is not set ({})",
+                    user.as_str(),
+                    source.section(),
+                    source.key_variable()
+                ),
+            ),
+            Err(error) => Check::new("models", Outcome::Problem, error.to_string()),
+        });
+    }
 }
 
 async fn cache(ctx: &AppContext) -> Result<Vec<Check>> {

@@ -1147,3 +1147,70 @@ async fn resets_need_the_restricted_permission_the_takeover_rule_and_the_passwor
     let mut client = visitor(&app).await;
     assert_redirect(&password(&mut client, "bob", PASSWORD).await, 302, "/");
 }
+
+/// The addresses told, of those mailed since the last call, that say `words`.
+async fn told(ctx: &AppContext, sent: &MemoryTransport, words: &str) -> Vec<String> {
+    InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("jobs run");
+    let mut told: Vec<String> = sent
+        .take()
+        .into_iter()
+        .filter(|mail| mail.text.as_deref().unwrap_or_default().contains(words))
+        .map(|mail| mail.to[0].address().to_owned())
+        .collect();
+    told.sort();
+    told
+}
+
+/// Sixteenth review G30: whoever loses an authenticator to somebody else is told, whether their
+/// account alone is reset or the site's two-step key.
+#[corlith_db::test]
+async fn g30_the_reset_of_two_step_sign_in_is_told(db: Db) {
+    let transport = MemoryTransport::new();
+    let sent = transport.clone();
+    let app = app_with(db, |builder| {
+        builder.mail_transport(std::sync::Arc::new(transport))
+    })
+    .await;
+    let ctx = app.context();
+    let root = admin(ctx).await;
+    let bob = user(ctx, "bob", &[]).await;
+    let carol = user(ctx, "carol", &[]).await;
+    let operator = governance::Actor::testing_operator();
+    let account = "An administrator reset the two-step sign-in";
+    let key = "two-step key was replaced";
+
+    enrol(ctx, bob.id).await;
+    for reset in [bob.id, carol.id] {
+        governance::two_step::reset(ctx, &operator, reset, None, None)
+            .await
+            .expect("reset");
+    }
+    assert_eq!(
+        told(ctx, &sent, account).await,
+        ["bob@example.com"],
+        "only who had an authenticator"
+    );
+
+    enrol(ctx, root.id).await;
+    enrol(ctx, bob.id).await;
+    governance::reset_site_key(ctx, &operator, governance::SiteKeyName::TwoStep)
+        .await
+        .expect("replaced");
+    assert_eq!(
+        told(ctx, &sent, key).await,
+        ["bob@example.com", "root@example.com"]
+    );
+
+    // Another key takes nobody's authenticator, and a copy of a site tells nobody.
+    enrol(ctx, bob.id).await;
+    governance::reset_site_key(ctx, &operator, governance::SiteKeyName::ApiToken)
+        .await
+        .expect("replaced");
+    governance::forget_site_keys(ctx, &operator)
+        .await
+        .expect("forgotten");
+    assert!(told(ctx, &sent, key).await.is_empty());
+}

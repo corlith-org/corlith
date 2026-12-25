@@ -50,7 +50,9 @@ pub use crate::db::{
     Db, DbWatch, SQLITE_BUSY_TIMEOUT, SQLITE_LOCK_WAIT, SQLITE_WRITE_WAIT, SqlxPool,
     TRANSIENT_ATTEMPTS, Tx, retry_transient,
 };
-pub use crate::error::{DbResultExt, is_transient, map_error, register_unique, unique_violation};
+pub use crate::error::{
+    DbResultExt, is_refused_text, is_transient, map_error, register_unique, unique_violation,
+};
 pub use crate::exec::{FromAnyRow, Statement};
 pub use crate::migrator::{INTENTS, LEDGER};
 pub use crate::roles::{RuntimeRole, SQLITE_HAS_NO_ROLES};

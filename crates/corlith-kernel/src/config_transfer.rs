@@ -14,7 +14,7 @@
 //! | `plugin.<id>.<key>` | `plugin.administer` | that installed plugin's manifest |
 //! | `text.format.*` | `text.administer` | a text format that compiles; widening one needs full authority (`crate::text::check_import`) |
 //! | `paths.settings`, `paths.pattern.*` | `paths.administer` | path settings (`robots.txt` checked); patterns with known tokens only, an alias pattern not starting with a reserved prefix |
-//! | `menu.*` | `menus.administer` | a menu passing every check of the menu editor (bounded, link targets checked) |
+//! | `menu.*` | `menus.administer` | a menu passing every check of the menu editor (bounded, link targets checked), stored as the editor would (`ConfigSchema::normalised`); no more menus than the editor makes |
 //! | `language.settings` | `languages.administer` | the languages (BCP 47 codes, prefixes that take no route, a site language that is enabled); a language content is written in cannot be removed (`crate::language::check_import`) |
 //! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the subtype (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
 //! | `theme.placements` | `placements.administer` | placements of a fixed shape (kinds, zones, conditions, bounds); what a piece names is checked when saved through the admin and tolerated when missing (the piece is left out) |
@@ -69,6 +69,7 @@ use sha2::{Digest, Sha256};
 
 use crate::context::AppContext;
 use crate::governance::{Actor, Authority, said};
+use crate::keys::Viewer;
 
 /// File name offered for the download.
 pub const ARCHIVE_FILE_NAME: &str = "configuration.tar.gz";
@@ -344,15 +345,19 @@ pub fn read_archive(bytes: &[u8]) -> Result<ConfigArchive> {
 }
 
 /// Every document the actor may export: those of the namespaces it administers, secrets
-/// redacted for everyone but the command-line operator.
+/// redacted for everyone but the command-line operator, content named by its key where it has one
+/// and the actor may view it (`crate::config_keys`).
 pub async fn export_documents(ctx: &AppContext, actor: &Actor) -> Result<BTreeMap<String, Value>> {
     let authority = crate::governance::authority_now(ctx, actor).await?;
-    export_documents_within(ctx, &authority, actor.is_operator()).await
+    let mut documents = export_documents_within(ctx, &authority, actor.is_operator()).await?;
+    let principal = crate::paths::viewer_of(ctx, actor).await?;
+    crate::config_keys::by_key(ctx, Viewer::from(&principal), &mut documents).await?;
+    Ok(documents)
 }
 
 /// [`export_documents`] for `authority` — an actor's, or narrower (a tool's caller narrowed to
 /// its token's scope: ARCHITECTURE "Tools") —, secrets revealed only with `reveal` (the
-/// command-line operator).
+/// command-line operator), and every value as stored: content is named by its id.
 pub async fn export_documents_within(
     ctx: &AppContext,
     authority: &Authority,
@@ -841,13 +846,20 @@ pub struct DocumentDifference {
 }
 
 /// What differs between `files` and the site's configuration as `authority` administers it:
-/// never a secret's value, whoever asks.
-pub async fn compare(
+/// never a secret's value, whoever asks. For a `viewer`, whose files an export wrote, content is
+/// compared by its key where both sides may name it so; without one, every value as stored.
+pub(crate) async fn compare(
     ctx: &AppContext,
     authority: &Authority,
     files: &Documents,
+    viewer: Option<Viewer<'_>>,
 ) -> Result<Vec<DocumentDifference>> {
-    let site = export_documents_within(ctx, authority, false).await?;
+    let mut site = export_documents_within(ctx, authority, false).await?;
+    let mut files = files.clone();
+    if let Some(viewer) = viewer {
+        crate::config_keys::by_key(ctx, viewer, &mut site).await?;
+        crate::config_keys::by_key(ctx, viewer, &mut files.0).await?;
+    }
     let names: BTreeSet<&String> = site.keys().chain(files.0.keys()).collect();
     let mut found = Vec::new();
     for name in names {

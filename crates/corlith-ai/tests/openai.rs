@@ -14,7 +14,7 @@ use corlith_ai::{
     ToolDefinition, provider_from_settings,
 };
 use corlith_core::Error;
-use corlith_core::settings::{AiProvider, AiSettings, AiToolCalling};
+use corlith_core::settings::{AiProvider, AiSettings, AiToolCalling, DataClass, ModelUser};
 use serde_json::{Value, json};
 use support::{MockApi, Reply, fast_retries, reply, sse};
 
@@ -25,7 +25,7 @@ fn settings(api: &MockApi, key: Option<&str>) -> AiSettings {
         provider: AiProvider::OpenaiCompatible,
         base_url: Some(format!("{}/v1", api.base_url)),
         model: Some("qwen3-coder".into()),
-        api_key: key.map(str::to_owned),
+        api_key: key.map(Into::into),
         ..AiSettings::default()
     }
 }
@@ -372,4 +372,70 @@ async fn native_mode_validates_inputs_the_server_did_not() {
         );
         assert_eq!(tool["tool_call_id"], "c1");
     });
+}
+
+/// `ai` with the providers `first` and `second`, both without a list of their own; the site
+/// assistant asks `first`, the plugin assistant `second`.
+fn two(first: &MockApi, second: &MockApi) -> AiSettings {
+    let named = |api: &MockApi| {
+        serde_json::from_value(json!({
+            "provider": "openai_compatible",
+            "base_url": format!("{}/v1", api.base_url),
+            "model": "m",
+            "api_key": KEY,
+            "max_retries": 0,
+        }))
+        .expect("a provider")
+    };
+    AiSettings {
+        providers: [
+            ("first".to_owned(), named(first)),
+            ("second".to_owned(), named(second)),
+        ]
+        .into(),
+        site_assistant_provider: Some("first".into()),
+        plugin_assistant_provider: Some("second".into()),
+        ..AiSettings::default()
+    }
+}
+
+fn way(settings: &AiSettings, user: ModelUser) -> ModelGateway {
+    ModelGateway::open(settings, user, None, Arc::new(corlith_ai::Unmetered))
+        .expect("described")
+        .expect("configured")
+}
+
+/// Each assistant reaches its own provider. When that one fails, or repeats the key it was sent, the
+/// other is not asked, and the error names the section of the one that failed and no key.
+#[tokio::test]
+async fn a_failing_provider_is_not_replaced_by_another() {
+    let echo =
+        json!({ "error": { "type": KEY, "message": format!("not the key {KEY}") } }).to_string();
+    let first = MockApi::start(vec![
+        completion(json!({"role": "assistant", "content": "Hello."}), "stop"),
+        reply(500, echo.clone()),
+        reply(401, echo),
+    ])
+    .await;
+    let second = MockApi::start(vec![]).await;
+    let mut settings = two(&first, &second);
+    // One of `[ai]` itself that could answer, and may be sent everything.
+    settings.api_key = Some("k".into());
+    settings.base_url = Some(second.base_url.clone());
+    settings.data.outside = DataClass::ALL.to_vec();
+    let gateway = way(&settings, ModelUser::SiteAssistant);
+    let ask = || gateway.complete(request().into_inner());
+    assert_eq!(ask().await.expect("answered").text(), "Hello.");
+    ask().await.expect_err("failed");
+    let error = ask().await.expect_err("refused").to_string();
+    assert!(error.contains("ai.providers.first.api_key"), "{error}");
+    assert!(!error.contains(KEY), "{error}");
+    assert!(!format!("{gateway:?}").contains(KEY));
+    assert_eq!((first.requests(), second.requests()), (3, 0));
+
+    way(&settings, ModelUser::PluginAssistant)
+        .complete(request().into_inner())
+        .await
+        .expect_err("nothing scripted");
+    assert_eq!((first.requests(), second.requests()), (3, 1));
 }

@@ -214,7 +214,7 @@ pub const DOCTOR: &str = "site.doctor";
 
 const DOCTOR_TOOL: Definition = Definition {
     name: DOCTOR,
-    summary: "Check the site: pending migrations and one-time steps, plugins that do not run, standing warnings, storage, mail, cache, search and jobs. The command exits with status 1 when it finds a problem.",
+    summary: "Check the site: pending migrations and one-time steps, plugins that do not run, standing warnings, storage, mail, cache, search, jobs and the keys the configuration names. The command exits with status 1 when it finds a problem.",
     permissions: &[SITE_STATUS],
     authority: false,
     effect: Effect::Read,

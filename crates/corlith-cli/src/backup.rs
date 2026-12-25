@@ -8,7 +8,7 @@ use corlith_core::{Error, Result};
 use corlith_db::Db;
 use corlith_db::schema::Migration;
 use corlith_kernel::backup::{self as kernel, Act};
-use corlith_kernel::governance::Actor;
+use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::plugins::{LEDGER_KEY_FILE, kept_ledger_key};
 use corlith_kernel::search;
 use corlith_kernel::tools::OperatorKey;
@@ -200,6 +200,16 @@ async fn run_command(
     operator: &OperatorKey,
 ) -> Result<()> {
     match command {
+        BackupCommand::Now => {
+            let setup = env.setup().await?;
+            governance::operations::start_backup(setup.context(), &Actor::operator(operator))
+                .await?;
+            say(
+                io,
+                "A backup was asked for. A worker makes it (`corlith serve`, or `corlith jobs \
+                 work`); `corlith status` says how it went.",
+            )
+        }
         BackupCommand::Create { file, key_file } => {
             let key = key(env, key_file.as_deref())?;
             create(env, io, operator, (&file, &file), key.as_ref()).await?;

@@ -260,6 +260,7 @@ const WAYS: &[(AuditAction, Way)] = &[
     (actions::PERSONAL_EXPORT, Way::Never(Event)),
     (actions::PERSONAL_ERASE, Way::Never(Deleted)),
     (actions::BACKUP_CREATE, Way::Never(Event)),
+    (actions::BACKUP_START, Way::Never(Event)),
     (actions::BACKUP_SANITISE, Way::Never(Event)),
     (actions::BACKUP_RESTORE, Way::Never(Event)),
     (actions::MEDIA_PURGE, Way::Never(Deleted)),

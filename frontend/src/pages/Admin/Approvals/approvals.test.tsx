@@ -22,7 +22,7 @@ function request(overrides: Partial<ApprovalRow> = {}): ApprovalRow {
 }
 
 function index(overrides: Partial<ApprovalsIndexProps> = {}): ApprovalsIndexProps {
-  return { requests: [request()], all: false, enabled: true, can_enable: true, tools: ["content.delete"], ...overrides };
+  return { requests: [request()], all: false, enabled: true, can_enable: true, tools: ["content.delete"], mail_me: true, ...overrides };
 }
 
 function site(overrides: Partial<ApprovalDescription> = {}): ApprovalDescription {
@@ -72,6 +72,17 @@ describe("Admin/Approvals/Index", () => {
     await userEvent.click(screen.getByRole("button", { name: "Let tokens ask" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Let tokens ask" }));
     expect(visit(visits)).toMatchObject({ url: "/admin/approvals/enable", method: "post" });
+  });
+});
+
+describe("Admin/Approvals/Index, one's own mail", () => {
+  it("turns the mail about new requests off", async () => {
+    const visits = spyVisits();
+    renderPage(ApprovalsIndex, index());
+    const box = screen.getByRole("checkbox", { name: "Mail me about new requests" });
+    expect(box).toBeChecked();
+    await userEvent.click(box);
+    expect(visit(visits)).toMatchObject({ url: "/admin/approvals/notices", method: "put", data: { wanted: false } });
   });
 });
 

@@ -1,4 +1,5 @@
-//! The menu tools (ARCHITECTURE "Tools", "Content tools"): a menu's links read and changed one at
+//! The menu tools (ARCHITECTURE "Tools", "Content tools"): a menu made and given another label, and
+//! its links read and changed one at
 //! a time, each change through the gate's own save of the menu (`menus.administer`; every new
 //! link to an item or a term checked against what the caller may view; recorded `menu.update`).
 //!
@@ -29,6 +30,8 @@ const MENUS_ADMINISTER: &str = crate::paths::MENUS_ADMINISTER;
 pub(super) fn register(registry: Tools) -> Result<Tools> {
     registry
         .with(MenuList)?
+        .with_preview(MenuMade(&MENU_CREATE_TOOL))?
+        .with_preview(MenuMade(&MENU_RENAME_TOOL))?
         .with_preview(MenuChange(&MENU_ADD_TOOL))?
         .with_preview(MenuChange(&MENU_UPDATE_TOOL))?
         .with_preview(MenuChange(&MENU_REMOVE_TOOL))
@@ -83,6 +86,8 @@ fn kind_and_target(target: &LinkTarget) -> (&'static str, String) {
     match target {
         LinkTarget::Item { id } => ("item", id.to_string()),
         LinkTarget::Term { id } => ("term", id.to_string()),
+        LinkTarget::KeyedItem(name) => ("item", name.to_string()),
+        LinkTarget::KeyedTerm(name) => ("term", name.to_string()),
         LinkTarget::Path { path } => ("path", path.clone()),
         LinkTarget::Url { url } => ("url", url.clone()),
     }
@@ -151,6 +156,151 @@ impl Tool<AppContext, Invoker> for MenuList {
             })
             .collect()
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// menu.create, menu.rename
+// ---------------------------------------------------------------------------------------
+
+const MENU_CREATE_TOOL: Definition = Definition {
+    name: "menu.create",
+    summary: "Make an empty menu. It is shown where a placement of the site puts it. Refused when the name is in use.",
+    audit: Some(actions::MENU_CREATE.name()),
+    cli: CliShape {
+        positional: &["menu", "label"],
+        ..CliShape::words(&["menu", "create"])
+    },
+    ..MENU_ADD_TOOL
+};
+
+const MENU_RENAME_TOOL: Definition = Definition {
+    name: "menu.rename",
+    summary: "Change what people call a menu. Its key and its links stay.",
+    idempotent: true,
+    cli: CliShape {
+        positional: &["menu", "label"],
+        ..CliShape::words(&["menu", "rename"])
+    },
+    ..MENU_ADD_TOOL
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MenuInput {
+    /// The menu's key, e.g. `service`: lower-case letters, digits and `_`, beginning with a
+    /// letter. It cannot be changed later.
+    menu: String,
+    /// What people call it, e.g. `Service`.
+    label: String,
+}
+
+/// What was done to a menu, or — in a dry run — would be.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct MenuNamed {
+    menu: String,
+    label: String,
+    /// `created` or `renamed`.
+    outcome: String,
+    /// The label it had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
+    /// Nothing was changed: this is what would be.
+    dry_run: bool,
+}
+
+/// The menu as it would be, and as it is if there is one.
+pub(super) struct MenuNaming {
+    base: Option<Menu>,
+    after: Menu,
+}
+
+/// `menu.create` or `menu.rename`, as its definition says.
+struct MenuMade(&'static Definition);
+
+fn named(after: &Menu, before: Option<String>, dry_run: bool) -> MenuNamed {
+    MenuNamed {
+        menu: after.name.to_string(),
+        label: after.label.clone(),
+        outcome: if before.is_some() {
+            "renamed"
+        } else {
+            "created"
+        }
+        .to_owned(),
+        before,
+        dry_run,
+    }
+}
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for MenuMade {
+    type Input = MenuInput;
+    type Output = MenuNamed;
+    type Plan = MenuNaming;
+
+    fn definition(&self) -> &'static Definition {
+        self.0
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: MenuInput) -> Result<MenuNaming> {
+        if self.0.name == MENU_CREATE_TOOL.name {
+            return Ok(MenuNaming {
+                base: None,
+                after: site.new_menu(&input.menu, &input.label).await?,
+            });
+        }
+        let base = site.menu(input.menu.trim()).await?;
+        let after = Menu {
+            label: input.label,
+            ..base.clone()
+        }
+        .normalised()
+        .map_err(Error::Validation)?;
+        Ok(MenuNaming {
+            base: Some(base),
+            after,
+        })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: MenuNaming) -> Result<MenuNamed> {
+        let MenuNaming { base, after } = plan;
+        let before = base.as_ref().map(|menu| menu.label.clone());
+        let stored = match base {
+            None => site.create_menu(after.name.as_str(), &after.label).await?,
+            Some(base) => site.relabel_menu(base, &after.label).await?,
+        };
+        Ok(named(&stored, before, false))
+    }
+
+    fn text(&self, output: &MenuNamed) -> Vec<String> {
+        let line = match &output.before {
+            None => format!(
+                "Menu {} ({}) made, without links",
+                output.menu, output.label
+            ),
+            Some(before) => format!("Menu {}: {before} is now {}", output.menu, output.label),
+        };
+        super::defs::said(vec![line], output.dry_run)
+    }
+}
+
+impl Preview<AppContext, Invoker> for MenuMade {
+    fn preview(&self, plan: &MenuNaming) -> MenuNamed {
+        let before = plan.base.as_ref().map(|menu| menu.label.clone());
+        named(&plan.after, before, true)
+    }
+
+    fn footing(&self, plan: &MenuNaming) -> String {
+        plan.base.as_ref().map(stands_on).unwrap_or_default()
+    }
+}
+
+/// What a change of `menu` stands on: the whole of it.
+fn stands_on(menu: &Menu) -> String {
+    format!(
+        "menu {}",
+        super::digest(&serde_json::json!(menu).to_string())
+    )
 }
 
 // ---------------------------------------------------------------------------------------
@@ -615,10 +765,7 @@ impl Preview<AppContext, Invoker> for MenuChange {
 
     /// Any change of a link stands on the whole menu.
     fn footing(&self, plan: &MenuPlan) -> String {
-        format!(
-            "menu {}",
-            super::digest(&serde_json::json!(plan.base).to_string())
-        )
+        stands_on(&plan.base)
     }
 
     async fn describe(&self, site: &Reads<'_>, plan: &MenuPlan) -> Result<Description> {

@@ -1108,6 +1108,24 @@ operator releases it: `corlith content release-key page about` (`--term` for a t
 asks for confirmation and is recorded in the audit log (`content.key_release`). A menu link's key
 is its own `id`.
 
+The content form has a **Key** field too, for whoever may give keys: fill it in to give an item its
+first key. Once an item has one, the form shows it and does not change it.
+
+**Keys in configuration.** Every site gives an item another id, so configuration that travels
+between sites names content by its key. In the exported files, a menu link says
+
+```yaml
+target: { kind: item, id: key:page/about }    # a term: { kind: term, id: key:tags/rust }
+```
+
+and a piece in a zone `piece: { kind: content, item: key:promo/spring }`. You need not write this by
+hand: `config export` names an item by its key wherever it has one and you may view it, and by its
+id otherwise. So give the items your menus and zones show a key before you export. An import takes
+both forms. The item need not be there yet: until an item has the key, and for visitors who may not
+view that item, the link or the piece is simply not shown, and it appears by itself once the item
+does. `corlith doctor` lists the keys that name nothing you may see, and so do the menu editor and the
+**Pieces** page.
+
 ### Content files
 
 The operator can keep a site's content in a directory of plain files — in version control,

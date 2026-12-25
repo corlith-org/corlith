@@ -211,6 +211,20 @@ pub trait ConfigSchema: Send + Sync + Debug {
     /// human-readable text answers with none.
     fn translatable(&self, name: &str, data: &Value) -> Vec<crate::TranslatableText>;
 
+    /// `data` as the administration's own form would store it as the document `name` — texts
+    /// cleaned, addresses in one spelling, lists in order —, asked of a document an import brings
+    /// ([`ConfigStore::normalised`]). `None`: as it is (nothing to change, or `data` is refused by
+    /// [`validate`](Self::validate) anyway).
+    fn normalised(&self, _name: &str, _data: &Value) -> Option<Value> {
+        None
+    }
+
+    /// The most documents of this schema a site holds, where its forms bound them
+    /// ([`ConfigStore::too_many`]).
+    fn most(&self) -> Option<usize> {
+        None
+    }
+
     /// Whether the stored document `name` is never deleted (a type's one fixed subtype):
     /// [`ConfigStore::delete`] refuses it, and an import whose documents lack it keeps it
     /// (an export taken before the document existed imports cleanly; eighteenth review J6).
@@ -462,6 +476,42 @@ impl ConfigStore {
         self.schemas_for(name)
             .iter()
             .any(|schema| schema.kept(name))
+    }
+
+    /// `data` as document `name` the way the administration's forms store it
+    /// ([`ConfigSchema::normalised`]): what an import takes in the place of what it was given.
+    pub fn normalised(&self, name: &str, data: Value) -> Value {
+        self.schemas_for(name).iter().fold(data, |data, schema| {
+            match schema.normalised(name, &data) {
+                Some(normalised) => normalised,
+                None => data,
+            }
+        })
+    }
+
+    /// The families of documents of which `after` holds more than a site may have
+    /// ([`ConfigSchema::most`]) and more than `before` did — a site that has too many already can
+    /// still be changed —: the prefix of each, and the most.
+    pub fn too_many(
+        &self,
+        before: &BTreeMap<String, Value>,
+        after: &BTreeMap<String, Value>,
+    ) -> Vec<(String, usize)> {
+        let count = |documents: &BTreeMap<String, Value>, prefix: &str| {
+            let named = documents.keys().filter(|name| name.starts_with(prefix));
+            named.count()
+        };
+        self.shared
+            .schemas
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|schema| {
+                let (prefix, most) = (schema.prefix(), schema.most()?);
+                let now = count(after, prefix);
+                (now > most && now > count(before, prefix)).then(|| (prefix.to_owned(), most))
+            })
+            .collect()
     }
 
     /// Problems with `data` as document `name` under every matching schema.

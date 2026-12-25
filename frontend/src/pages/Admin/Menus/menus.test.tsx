@@ -76,6 +76,28 @@ describe("Admin/Menus/Form", () => {
     expect(screen.getByRole("link", { name: "Back to the menus" })).toHaveAttribute("href", "/admin/menus");
   });
 
+  it("names what a link by key leads to, and says when that is nothing the editor can see", async () => {
+    const visits = spyVisits();
+    const keyed = (id: string, kind: "item" | "term", name: string): MenuLinkInput => ({ ...link(id, ""), target: { kind, id: name } });
+    const links = [keyed("a", "item", "key:page/about"), keyed("b", "term", "key:page/about"), keyed("c", "item", "key:page/secret")];
+    const shown = { entity_type: "content" as const, title: "About us", path: "/about", published: true };
+    renderPage(
+      MenusForm,
+      formProps({
+        menu_definition: { name: "main", label: "Main menu", links },
+        items: { "content/key:page/about": shown, "term/key:page/about": { ...shown, entity_type: "term", title: "About, the term" } },
+      }),
+    );
+    expect(screen.getByText("Item: About us")).toBeInTheDocument();
+    expect(screen.getByText(/About, the term/, { selector: ".menu-tree__target" })).toBeInTheDocument();
+    expect(screen.getByText("Item: key:page/secret, which names nothing you can see")).toBeInTheDocument();
+    await userEvent.click(button("Edit: About us"));
+    expect(screen.getByText("About us", { selector: ".reference-picker__current strong" })).toBeInTheDocument();
+    await userEvent.click(button("Save"));
+    const saved = (visit(visits).data as { links: MenuLinkInput[] }).links;
+    expect(saved.map((item) => item.target)).toEqual(links.map((item) => item.target));
+  });
+
   it("saves the whole tree with each position set to its index among its siblings", async () => {
     const visits = spyVisits();
     renderPage(MenusForm, formProps());

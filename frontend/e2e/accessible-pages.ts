@@ -110,6 +110,7 @@ export const PAGES: Readonly<Record<string, Opened | Elsewhere>> = {
   "Admin/Plugins/Page": ofPlugins("plugins.spec.ts"),
   "Admin/Plugins/Show": ofPlugins("plugins.spec.ts"),
   "Admin/Plugins/Site": admin("/admin/plugins/site"),
+  "Admin/Previews": admin("/admin/previews"),
   "Admin/Redirects/Index": admin("/admin/redirects"),
   "Admin/Search/Index": admin("/admin/search"),
   "Admin/SiteAssistant": admin("/admin/site-assistant"),

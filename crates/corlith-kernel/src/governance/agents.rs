@@ -29,6 +29,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use corlith_core::settings::{ModelSource, ModelUser};
 use corlith_core::{Error, Identifier, Message, Result, msg};
 use corlith_db::schema::{Column, ForeignKey, Index, OnDelete, Table, Type, Unique};
 use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
@@ -980,28 +981,41 @@ pub async fn facts(ctx: &AppContext, id: Uuid) -> Result<Facts> {
     })
 }
 
-/// What the data policy lets the configured model provider receive, for people to see.
+/// What the data policy lets one model provider receive, for people to see.
 #[derive(Debug, Clone)]
 pub struct DataPolicy {
+    /// Its name; none for the provider of `[ai]` itself.
+    pub provider: Option<String>,
     pub destination: corlith_ai::gateway::Destination,
-    /// Whether a provider is configured.
+    /// Whether it is configured.
     pub configured: bool,
+    /// Who asks it: the assistants the settings send there, whether they are on or not.
+    pub used_by: Vec<ModelUser>,
     pub classes: Vec<(corlith_core::settings::DataClass, bool)>,
 }
 
-/// The data policy in force (`[ai]` in the settings file).
-pub fn data_policy(ctx: &AppContext) -> DataPolicy {
+/// The data policies in force (`[ai]` in the settings file): that of the provider of `[ai]`
+/// itself, and those of the named ones.
+pub fn data_policies(ctx: &AppContext) -> (DataPolicy, Vec<DataPolicy>) {
     let settings = &ctx.settings.ai;
-    let destination = corlith_ai::gateway::Destination::of(settings);
-    let allowed = destination.allowed(&settings.data);
-    DataPolicy {
-        configured: corlith_ai::is_configured(settings),
-        classes: corlith_core::settings::DataClass::ALL
-            .into_iter()
-            .map(|class| (class, allowed.contains(&class)))
-            .collect(),
-        destination,
-    }
+    let policy = |source: ModelSource| {
+        let destination = corlith_ai::gateway::Destination::of(&source);
+        DataPolicy {
+            provider: source.name().map(str::to_owned),
+            configured: corlith_ai::is_configured(source.connection()),
+            used_by: ModelUser::ALL
+                .into_iter()
+                .filter(|user| settings.chosen(*user) == source.name())
+                .collect(),
+            classes: corlith_core::settings::DataClass::ALL
+                .into_iter()
+                .map(|class| (class, destination.allowed.contains(&class)))
+                .collect(),
+            destination,
+        }
+    };
+    let named = settings.sources().into_iter().skip(1).map(policy).collect();
+    (policy(settings.own_source()), named)
 }
 
 // ---------------------------------------------------------------------------------------

@@ -23,11 +23,13 @@ function index(overrides: Partial<AgentsIndexProps> = {}): AgentsIndexProps {
       provider: "openai_compatible at 127.0.0.1",
       self_hosted: false,
       setting: "ai.data.outside",
+      used_by: ["site_assistant", "plugin_assistant"],
       classes: [
         { class: "published_content", allowed: true },
         { class: "personal_data", allowed: false },
       ],
     },
+    named_policies: [],
     ...overrides,
   };
 }
@@ -72,6 +74,25 @@ describe("Admin/Agents/Index", () => {
     const policy = screen.getByRole("table", { name: "What a model may be sent" });
     expect(within(policy).getByRole("row", { name: /Personal data no/ })).toBeInTheDocument();
     expect(screen.getByText(/ai\.data\.outside/)).toBeInTheDocument();
+  });
+
+  it("shows each named provider with its own list and who asks it", () => {
+    const named = {
+      provider: "local (openai_compatible at 127.0.0.1)",
+      configured: true,
+      setting: "ai.providers.local.data",
+      used_by: ["site_assistant" as const],
+      classes: [{ class: "configuration" as const, allowed: true }],
+    };
+    const spare = { ...named, provider: "spare (anthropic)", configured: false, setting: "ai.providers.spare.data", used_by: [], classes: [] };
+    const base = index();
+    renderPage(AgentsIndex, { ...base, policy: { ...base.policy, provider: null }, named_policies: [named, spare] });
+    const table = screen.getByRole("table", { name: /What local .* may be sent/ });
+    expect(within(table).getByRole("row", { name: /yes/ })).toBeInTheDocument();
+    expect(screen.getByText("The site assistant asks this provider.")).toBeInTheDocument();
+    expect(screen.getByText("No assistant asks this provider.")).toBeInTheDocument();
+    expect(screen.getByText(/its key is not set/)).toBeInTheDocument();
+    expect(screen.queryByText(/No model provider is configured/)).not.toBeInTheDocument();
   });
 
   it("makes an agent with its budgets", async () => {

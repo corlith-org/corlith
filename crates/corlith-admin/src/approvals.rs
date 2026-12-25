@@ -10,6 +10,7 @@ use axum::response::Response;
 use corlith_core::{Error, msg};
 use corlith_http::session::{self, Session};
 use corlith_http::{Flash, HttpError, Inertia, Props};
+use corlith_kernel::governance::approval_notices;
 use corlith_kernel::governance::approvals::{self, APPROVALS_DECIDE, ASKABLE, Shown};
 use corlith_kernel::tools::Invoker;
 use corlith_kernel::{AppContext, Input, Principal};
@@ -23,6 +24,8 @@ use crate::support::{Params, done, parse_id, text};
 pub const INDEX: &str = "/admin/approvals";
 pub const ENABLE: &str = "/admin/approvals/enable";
 pub const DISABLE: &str = "/admin/approvals/disable";
+/// Where an account says whether it wants mail about requests.
+pub const NOTICES: &str = "/admin/approvals/notices";
 pub const REQUEST: &str = "/admin/approvals/{id}";
 pub const APPROVE: &str = "/admin/approvals/{id}/approve";
 pub const REFUSE: &str = "/admin/approvals/{id}/refuse";
@@ -55,6 +58,7 @@ pub async fn index(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     allowed(&principal)?;
+    let account = principal.user_id().ok_or(Error::Unauthenticated)?;
     let all = text(&params, "all") == "1";
     let requests = approvals::list(&ctx, &principal.actor(), all).await?;
     inertia
@@ -65,9 +69,36 @@ pub async fn index(
                 .value("all", all)
                 .value("enabled", approvals::enabled(&ctx).await?)
                 .value("can_enable", principal.is_admin)
-                .value("tools", ASKABLE),
+                .value("tools", ASKABLE)
+                .value("mail_me", approval_notices::wanted(&ctx, account).await?),
         )
         .await
+}
+
+/// `{ wanted }`: whether one's own account is mailed about new requests.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoticesInput {
+    wanted: bool,
+}
+
+pub async fn notices(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    allowed(&principal)?;
+    let account = principal.user_id().ok_or(Error::Unauthenticated)?;
+    let chosen: NoticesInput = input.parse()?;
+    approval_notices::choose(&ctx, account, chosen.wanted).await?;
+    let said = if chosen.wanted {
+        msg!("admin-approvals-mail-on")
+    } else {
+        msg!("admin-approvals-mail-off")
+    };
+    done(&inertia, &session, said, INDEX).await
 }
 
 pub async fn show(

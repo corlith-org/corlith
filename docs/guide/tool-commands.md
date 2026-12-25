@@ -157,7 +157,7 @@ Pause every agent, those made later included: their next requests, on any server
 
 ## `corlith agent policy`
 
-Show which classes of the site's data the configured model provider may be sent (set in the settings file).
+Show which classes of the site's data each model provider may be sent, and who asks it (set in the settings file).
 
 | | |
 |---|---|
@@ -1139,7 +1139,7 @@ The last deploy, and the one-time steps with whether each is waiting or done.
 
 ## `corlith doctor`
 
-Check the site: pending migrations and one-time steps, plugins that do not run, standing warnings, storage, mail, cache, search and jobs. The command exits with status 1 when it finds a problem.
+Check the site: pending migrations and one-time steps, plugins that do not run, standing warnings, storage, mail, cache, search, jobs and the keys the configuration names. The command exits with status 1 when it finds a problem.
 
 | | |
 |---|---|
@@ -1351,6 +1351,27 @@ Make a listing of content items: which types, under which conditions, in which o
 | `--title` | The title of its page (the label unless given). |
 | `--type` (required) | The content types it lists, by key. |
 
+## `corlith listing delete`
+
+Delete a listing with its page and its feed; what it lists stays. Where a page of the site shows it, nothing is shown in its place. Destructive: confirmed, never run for an API token and not offered to agents.
+
+| | |
+|---|---|
+| Tool | `listing.delete` |
+| Needs | `listings.administer` |
+| Changes authority (step-up) | no |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `listing.delete` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | The listing, by its key. |
+
 ## `corlith listing list`
 
 Every listing: what it lists and the address of its page, if it has one.
@@ -1367,6 +1388,38 @@ Every listing: what it lists and the address of its page, if it has one.
 | Dry run | no |
 | Stability | experimental |
 | Fronts | cli, api, agent |
+
+## `corlith listing update`
+
+Change a listing: what is given replaces what it has, and everything else stays, the filters it offers visitors and its feed among it. Refused when the address is in use.
+
+| | |
+|---|---|
+| Tool | `listing.update` |
+| Needs | `listings.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `listing.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | The listing, by its key. |
+| `--conditions` | What every listed item fulfils: these conditions in place of the ones it has. |
+| `--description` |  |
+| `--empty-text` | Shown when nothing is listed. |
+| `--label` | What the administration calls it. |
+| `--no-page` | Take its page away. |
+| `--page-size` | Items on one page. |
+| `--path` | The address of its page, which it gets if it has none. |
+| `--show-fields` | Show these fields beside the title in a table; an empty list: each item in its summary. |
+| `--sort` | Earlier ones first, in place of the order it has. |
+| `--title` | The title of its page. |
+| `--types` | The content types it lists, by key: these and no others. |
 
 ## `corlith log list`
 
@@ -1495,6 +1548,27 @@ Whether the site is in maintenance mode, and since when.
 | Stability | experimental |
 | Fronts | cli, api, agent |
 
+## `corlith media list`
+
+The files of the media library, newest first, 50 at a time: your own, or every file with `media.administer`. A value of an image field names one as `{"file_id": id, "alt": text}`, of a file field as `{"file_id": id, "description": text}`.
+
+| | |
+|---|---|
+| Tool | `media.list` |
+| Needs | `media.upload` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `--offset` | Leave out this many of the newest: the `next_offset` of the page before. |
+
 ## `corlith media renditions build`
 
 Queue the making of the renditions images do not have yet, as background jobs (one that waits already is not queued again).
@@ -1568,6 +1642,29 @@ Add one link to a menu: to an item or a term (by id), a path of this site or ano
 | `--title` | The text shown (an item's or a term's title when empty). |
 | `--url` | Point at this URL of another site (`https:`, `mailto:`, `tel:`). |
 
+## `corlith menu create`
+
+Make an empty menu. It is shown where a placement of the site puts it. Refused when the name is in use.
+
+| | |
+|---|---|
+| Tool | `menu.create` |
+| Needs | `menus.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `menu.create` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `MENU` (required) | The menu's key, e.g. `service`: lower-case letters, digits and `_`, beginning with a
+letter. It cannot be changed later. |
+| `LABEL` (required) | What people call it, e.g. `Service`. |
+
 ## `corlith menu list`
 
 Every menu's links as stored, depth first (each with its menu, its key and its parent's).
@@ -1615,6 +1712,29 @@ Remove one link (without links below it) from a menu. Destructive: confirmed, ne
 | `--term` | Point at this term: its id, or `key:<term set>/<key>`. |
 | `--title` | The text shown (an item's or a term's title when empty). |
 | `--url` | Point at this URL of another site (`https:`, `mailto:`, `tel:`). |
+
+## `corlith menu rename`
+
+Change what people call a menu. Its key and its links stay.
+
+| | |
+|---|---|
+| Tool | `menu.rename` |
+| Needs | `menus.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `menu.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `MENU` (required) | The menu's key, e.g. `service`: lower-case letters, digits and `_`, beginning with a
+letter. It cannot be changed later. |
+| `LABEL` (required) | What people call it, e.g. `Service`. |
 
 ## `corlith menu update`
 
@@ -1957,6 +2077,30 @@ another item of the type has or had). |
 | `--values` | Field values by field name, as JSON (each field type's form: text a string, a reference
 an id, formatted text `{"format": …, "value": …}`). |
 
+## `corlith term create-set`
+
+Make a term set, whose terms can be put below one another and in an order. Refused when the name is in use.
+
+| | |
+|---|---|
+| Tool | `term.create_set` |
+| Needs | `structure.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `subtype.create` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | Its key, e.g. `topics`: lower-case letters, digits and `_`, beginning with a letter. It
+cannot be changed here later. |
+| `LABEL` (required) | What people call it, e.g. `Topics`. |
+| `--description` |  |
+
 ## `corlith term delete`
 
 Delete a term and its revisions (the terms below it move to the top); recorded in the audit log. Destructive: confirmed, never run for an API token on any front and not offered to agents; both may ask a person for it through the approval inbox (`approval.ask`), where the site takes requests.
@@ -2147,6 +2291,32 @@ Add one field to a content type, after the ones it has. Items keep their values;
 | `TYPE` (required) | The content type, by its key. |
 | `--field` (required) | The field. |
 
+## `corlith type change-field`
+
+Change how a field of a content type is presented to who fills it in: its label, its help and whether it is required. Its key, its field type and every value stay. An item without a value of a field that becomes required can be saved again only with one.
+
+| | |
+|---|---|
+| Tool | `type.change_field` |
+| Needs | `structure.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `subtype.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type, by its key. |
+| `FIELD` (required) | The field, by its key. |
+| `--help-text` | Help shown beside it in the form (as it is unless given; empty: none). |
+| `--label` | What the form calls it from now on (as it is unless given). |
+| `--optional` | An item can be saved without it from now on. |
+| `--required` | An item cannot be saved without it from now on. |
+
 ## `corlith type create`
 
 Make a content type with its fields, ready for items. Refused when the name is in use.
@@ -2171,6 +2341,28 @@ letter. It cannot be changed here later. |
 | `LABEL` (required) | What people call it, e.g. `Event`. |
 | `--description` |  |
 | `--field` | Its fields, in the order of the form. Every item has a title beside them: give none here. |
+
+## `corlith type remove-field`
+
+Remove a field from a content type, and with it its value from every item: the dry run says from how many. Earlier versions of the items keep theirs. Destructive: confirmed, never run for an API token and not offered to agents.
+
+| | |
+|---|---|
+| Tool | `type.remove_field` |
+| Needs | `structure.administer` |
+| Changes authority (step-up) | no |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `subtype.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type, by its key. |
+| `FIELD` (required) | The field, by its key. |
 
 ## `corlith user assign-role`
 

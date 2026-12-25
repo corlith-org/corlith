@@ -115,6 +115,27 @@ describe("Admin/Content/Form", () => {
     });
   });
 
+  it("offers a first key to whoever may give it and shows the one an item has", async () => {
+    const visits = spyVisits();
+    const props = { subtype: subtype(), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() };
+    const adding = renderPage(ContentForm, { ...props, entity: null, item_key: { value: null, may_set: true } }, { errors: { key: "This key is not free." } });
+    const field = screen.getByRole("textbox", { name: "Key" });
+    expect(field).toHaveAccessibleDescription(/This key is not free\./);
+    await userEvent.type(screen.getByRole("textbox", { name: /^Title/ }), "About");
+    await userEvent.type(field, " about ");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ title: "About", key: "about" });
+    adding.unmount();
+
+    const editing = renderPage(ContentForm, { ...props, entity: entity(), item_key: { value: "about", may_set: false } });
+    expect(screen.getByRole("textbox", { name: "Key" })).toHaveValue("about");
+    expect(screen.getByRole("textbox", { name: "Key" })).toHaveAttribute("readonly");
+    editing.unmount();
+
+    renderPage(ContentForm, { ...props, entity: entity(), item_key: { value: null, may_set: false } });
+    expect(screen.queryByRole("textbox", { name: "Key" })).not.toBeInTheDocument();
+  });
+
   it("edits with the revision id and shows field errors", async () => {
     const visits = spyVisits();
     renderPage(ContentForm, { subtype: subtype(), entity: entity(), entry_form: entryForm(), terms: {}, text_formats: [], media: {}, upload: uploadRules() }, { errors: { "fields.rating": "Must be at most 5." } });

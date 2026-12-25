@@ -1,5 +1,5 @@
 import { Link, router } from "@inertiajs/react";
-import type { SubmitEvent } from "react";
+import { Fragment, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { DataTable } from "../../../components/DataTable";
 import { ConfirmAction } from "../../../components/Dialog";
@@ -11,7 +11,7 @@ import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
 import { AGENTS_PAUSE_ALL_URL, AGENTS_RESUME_ALL_URL, AGENTS_URL, agentUrl } from "../../../lib/routes";
-import type { AgentPayload, AgentRow, AgentsIndexProps, DataClass } from "../../../types/contract";
+import type { AgentPayload, AgentRow, AgentsIndexProps, DataClass, DataClassRow, ModelUser } from "../../../types/contract";
 import { BudgetFields } from "./BudgetFields";
 import { STATE_LABEL, STATE_TONE } from "./states";
 
@@ -21,6 +21,11 @@ const CLASS_LABEL: Record<DataClass, string> = {
   personal_data: messageId("admin-agents-class-personal-data"),
   configuration: messageId("admin-agents-class-configuration"),
   package_source: messageId("admin-agents-class-package-source"),
+};
+
+const ASKED_LABEL: Record<ModelUser, string> = {
+  site_assistant: messageId("admin-agents-policy-asked-site"),
+  plugin_assistant: messageId("admin-agents-policy-asked-plugin"),
 };
 
 function CreateForm({ budgets }: Pick<AgentsIndexProps, "budgets">) {
@@ -77,40 +82,68 @@ function CreateForm({ budgets }: Pick<AgentsIndexProps, "budgets">) {
   );
 }
 
-/** What the settings let the model provider receive: to read, never to change here. */
-function Policy({ policy }: Pick<AgentsIndexProps, "policy">) {
+/** Which classes of data one provider may be sent. */
+function ClassTable({ caption, classes }: { caption: string; classes: DataClassRow[] }) {
+  const t = useT();
+  return (
+    <DataTable
+      caption={caption}
+      rows={classes}
+      rowKey={(row) => row.class}
+      empty=""
+      columns={[
+        { key: "class", header: t("admin-agents-policy-class"), rowHeader: true, render: (row) => t(CLASS_LABEL[row.class]) },
+        {
+          key: "allowed",
+          header: t("admin-agents-policy-allowed"),
+          render: (row) => (
+            <Badge tone={row.allowed ? "success" : "neutral"}>{t(row.allowed ? "admin-agents-policy-yes" : "admin-agents-policy-no")}</Badge>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
+/** Which assistants ask a provider. */
+function AskedBy({ users }: { users: ModelUser[] }) {
+  const t = useT();
+  if (users.length === 0) return <p>{t("admin-agents-policy-asked-nobody")}</p>;
+  return users.map((user) => <p key={user}>{t(ASKED_LABEL[user])}</p>);
+}
+
+/** What the settings let each model provider receive: to read, never to change here. */
+function Policies({ policy, named_policies }: Pick<AgentsIndexProps, "policy" | "named_policies">) {
   const t = useT();
   const { provider, setting } = policy;
   return (
     <>
       <h2>{t("admin-agents-policy")}</h2>
-      <p>
-        {provider === null
-          ? t("admin-agents-policy-none", { setting })
-          : t(policy.self_hosted ? "admin-agents-policy-self-hosted" : "admin-agents-policy-outside", { provider, setting })}
-      </p>
-      <DataTable
-        caption={t("admin-agents-policy")}
-        rows={policy.classes}
-        rowKey={(row) => row.class}
-        empty=""
-        columns={[
-          { key: "class", header: t("admin-agents-policy-class"), rowHeader: true, render: (row) => t(CLASS_LABEL[row.class]) },
-          {
-            key: "allowed",
-            header: t("admin-agents-policy-allowed"),
-            render: (row) => (
-              <Badge tone={row.allowed ? "success" : "neutral"}>{t(row.allowed ? "admin-agents-policy-yes" : "admin-agents-policy-no")}</Badge>
-            ),
-          },
-        ]}
-      />
+      {(provider !== null || named_policies.length === 0) && (
+        <>
+          <p>
+            {provider === null
+              ? t("admin-agents-policy-none", { setting })
+              : t(policy.self_hosted ? "admin-agents-policy-self-hosted" : "admin-agents-policy-outside", { provider, setting })}
+          </p>
+          {named_policies.length > 0 && <AskedBy users={policy.used_by} />}
+          <ClassTable caption={t("admin-agents-policy")} classes={policy.classes} />
+        </>
+      )}
+      {named_policies.map((named) => (
+        <Fragment key={named.setting}>
+          <p>{t("admin-agents-policy-named", { provider: named.provider, setting: named.setting })}</p>
+          {!named.configured && <p>{t("admin-agents-policy-no-key")}</p>}
+          <AskedBy users={named.used_by} />
+          <ClassTable caption={t("admin-agents-policy-named-caption", { provider: named.provider })} classes={named.classes} />
+        </Fragment>
+      ))}
     </>
   );
 }
 
 /** The site's agents: list them, make one, pause or resume all, and read the data policy. */
-export default function AgentsIndex({ agents, all_paused, api_enabled, budgets, policy }: AgentsIndexProps) {
+export default function AgentsIndex({ agents, all_paused, api_enabled, budgets, policy, named_policies }: AgentsIndexProps) {
   const t = useT();
   return (
     <>
@@ -168,7 +201,7 @@ export default function AgentsIndex({ agents, all_paused, api_enabled, budgets, 
       />
       <h2>{t("admin-agents-make")}</h2>
       <CreateForm budgets={budgets} />
-      <Policy policy={policy} />
+      <Policies policy={policy} named_policies={named_policies} />
     </>
   );
 }

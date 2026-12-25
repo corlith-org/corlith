@@ -4,6 +4,7 @@
 //! before the person says so, what runs is what was shown, with that person's rights, and it stops
 //! at the first step that fails.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -236,6 +237,13 @@ impl Site {
             .entries
     }
 
+    /// Run a tool as the operator does.
+    async fn run(&self, tool: &str, input: Value) -> Value {
+        let flags = corlith_tools::Flags::default();
+        let done = corlith_kernel::tools::run(self.ctx(), &operator(), tool, input, flags).await;
+        done.expect(tool).output
+    }
+
     async fn has_type(&self, type_name: &str) -> bool {
         self.ctx()
             .subtypes
@@ -272,6 +280,26 @@ impl Site {
             .await
             .expect("the row");
         serde_json::from_str(&body).expect("json")
+    }
+
+    /// Whether a conversation, whoever's, is said to hold personal data.
+    async fn personal(&self) -> bool {
+        let bodies: Vec<(String,)> = self
+            .ctx()
+            .db
+            .fetch_all(
+                &Query::select()
+                    .column("body")
+                    .from(CONVERSATIONS_TABLE)
+                    .to_owned(),
+            )
+            .await
+            .expect("the rows");
+        assert!(!bodies.is_empty(), "there is a conversation");
+        bodies.iter().any(|(body,)| {
+            let body: Value = serde_json::from_str(body).expect("json");
+            body["holds"].to_string().contains("personal")
+        })
     }
 
     async fn rows(&self) -> i64 {
@@ -398,8 +426,19 @@ async fn ask(ctx: &AppContext, by: &Invoker, message: &str) -> Result<Shown> {
 
 /// Carry out the plan of `shown` to its end.
 async fn carry_out(ctx: &AppContext, by: &Invoker, shown: &Shown) -> Result<Ended> {
+    confirming(ctx, by, shown, &[]).await
+}
+
+/// The same with the steps `confirmed` confirmed by themselves.
+async fn confirming(
+    ctx: &AppContext,
+    by: &Invoker,
+    shown: &Shown,
+    confirmed: &[usize],
+) -> Result<Ended> {
     let digest = shown.digest.as_deref().expect("a plan to carry out");
-    let run = site_assistant::carry_out(ctx, by, digest).await?;
+    let confirmed = confirmed.iter().copied().collect();
+    let run = site_assistant::carry_out(ctx, by, digest, &confirmed).await?;
     Ok(run.await.expect("the run"))
 }
 
@@ -447,6 +486,12 @@ fn events() -> [(&'static str, Value); 3] {
     ]
 }
 
+/// A listing of the notes that shows their text.
+fn notes_listing() -> Value {
+    json!({ "name": "notes", "label": "Notes", "types": ["note"], "show_fields": ["body"],
+        "path": "/notes" })
+}
+
 /// The way it is meant: described, drafted, shown, carried out; the log names the person and the
 /// plan, and what can be undone is undone where everything is.
 #[corlith_db::test]
@@ -479,7 +524,13 @@ async fn a_wish_becomes_a_plan_and_the_plan_is_carried_out_as_the_person(db: Db)
     assert_eq!(progress(&after), ["done"; 3]);
     assert_eq!(after.digest, None, "it is carried out once");
     assert!(site.has_type("event").await);
-    let again = site_assistant::carry_out(ctx, &ada, shown.digest.as_deref().expect("one")).await;
+    let again = site_assistant::carry_out(
+        ctx,
+        &ada,
+        shown.digest.as_deref().expect("one"),
+        &BTreeSet::new(),
+    )
+    .await;
     assert!(conflict(&again), "once");
 
     let run = site.records("site_assistant.run").await;
@@ -634,7 +685,11 @@ async fn the_model_reads_no_draft_and_no_account_name(db: Db) {
     let shown = site.ask(&ada, "What is there?").await.expect("answered");
     assert_eq!(
         shown.withheld,
-        [DataClass::Configuration, DataClass::UnpublishedContent]
+        [
+            DataClass::Configuration,
+            DataClass::UnpublishedContent,
+            DataClass::PersonalData
+        ]
     );
     let sent = format!("{:?}", site.model.requests());
     assert!(sent.contains("Open day"), "{sent}");
@@ -737,6 +792,21 @@ async fn a_step_tells_the_model_nothing_that_is_kept_from_it(db: Db) {
         )
     };
     let make = |name: &str| ("type_create", json!({ "name": name, "label": "N" }));
+    let remove = |field: &str| {
+        (
+            "type_remove_field",
+            json!({ "type": "note", "field": field }),
+        )
+    };
+    let set = |name: &str| {
+        (
+            "term_create_set",
+            json!({ "name": name, "label": "N", "description": "" }),
+        )
+    };
+    site.run("listing.create", notes_listing()).await;
+    let topics = json!({ "name": "topics", "label": "Topics", "description": "" });
+    site.run("term.create_set", topics).await;
     let pairs = [
         (update("key:layoffs"), update("key:nothing")),
         (
@@ -746,6 +816,38 @@ async fn a_step_tells_the_model_nothing_that_is_kept_from_it(db: Db) {
         (make("note"), make("nope")),
         (field("body"), field("nope")),
         (link("key:note/layoffs"), link("key:note/nothing")),
+        // How many items hold a value, and which fields, listings, sets and menus there are.
+        (remove("body"), remove("nope")),
+        (
+            (
+                "type_change_field",
+                json!({ "type": "note", "field": "body", "label": "New" }),
+            ),
+            (
+                "type_change_field",
+                json!({ "type": "note", "field": "nope", "label": "New" }),
+            ),
+        ),
+        (
+            ("listing_delete", json!({ "name": "notes" })),
+            ("listing_delete", json!({ "name": "nothing" })),
+        ),
+        (
+            ("listing_update", json!({ "name": "notes", "label": "New" })),
+            (
+                "listing_update",
+                json!({ "name": "nothing", "label": "New" }),
+            ),
+        ),
+        (set("topics"), set("nope")),
+        (
+            ("menu_create", json!({ "menu": "main", "label": "New" })),
+            ("menu_create", json!({ "menu": "nope", "label": "New" })),
+        ),
+        (
+            ("menu_rename", json!({ "menu": "main", "label": "New" })),
+            ("menu_rename", json!({ "menu": "nope", "label": "New" })),
+        ),
     ];
     for (there, not_there) in pairs {
         let mut answers = Vec::new();
@@ -860,9 +962,14 @@ async fn a_step_on_an_item_the_plan_changes_is_held_to_what_the_plan_wrote(db: D
 
     // Somebody else saves the item between the two steps.
     site.gate.shut.store(true, Ordering::SeqCst);
-    let run = site_assistant::carry_out(ctx, &ada, shown.digest.as_deref().expect("one"))
-        .await
-        .expect("begun");
+    let run = site_assistant::carry_out(
+        ctx,
+        &ada,
+        shown.digest.as_deref().expect("one"),
+        &BTreeSet::new(),
+    )
+    .await
+    .expect("begun");
     site.gate
         .waiting
         .acquire()
@@ -946,7 +1053,7 @@ async fn a_plan_that_is_no_longer_what_was_shown_does_not_run(db: Db) {
         "the item is named by what it is now: {:?}",
         shown.steps[1]
     );
-    let made_up = site_assistant::carry_out(ctx, &ada, &"0".repeat(64)).await;
+    let made_up = site_assistant::carry_out(ctx, &ada, &"0".repeat(64), &BTreeSet::new()).await;
     assert!(conflict(&made_up), "{made_up:?}");
 
     // Somebody else edits the item.
@@ -1098,9 +1205,14 @@ async fn it_runs_with_the_rights_the_person_has_at_each_step(db: Db) {
     let ada = session(ctx, &site.ada).await;
     let shown = site.ask(&ada, "Again").await.expect("a plan");
     site.gate.shut.store(true, Ordering::SeqCst);
-    let run = site_assistant::carry_out(ctx, &ada, shown.digest.as_deref().expect("one"))
-        .await
-        .expect("begun");
+    let run = site_assistant::carry_out(
+        ctx,
+        &ada,
+        shown.digest.as_deref().expect("one"),
+        &BTreeSet::new(),
+    )
+    .await
+    .expect("begun");
     site.gate
         .waiting
         .acquire()
@@ -1129,9 +1241,14 @@ async fn it_runs_with_the_rights_the_person_has_at_each_step(db: Db) {
     site.script(&[create("Three"), create("Four")], "Two notes.");
     let shown = site.ask(&ada, "Two more").await.expect("a plan");
     site.gate.shut.store(true, Ordering::SeqCst);
-    let run = site_assistant::carry_out(ctx, &ada, shown.digest.as_deref().expect("one"))
-        .await
-        .expect("begun");
+    let run = site_assistant::carry_out(
+        ctx,
+        &ada,
+        shown.digest.as_deref().expect("one"),
+        &BTreeSet::new(),
+    )
+    .await
+    .expect("begun");
     site.gate
         .waiting
         .acquire()
@@ -1167,6 +1284,27 @@ async fn a_stored_plan_is_held_to_the_list_and_to_the_log(db: Db) {
     let waits = site_assistant::show(ctx, &operator()).await.expect("shown");
     assert_eq!(waits.digest, shown.digest, "the plan waits as before");
     assert_eq!(progress(&waits), ["waiting"]);
+
+    // The same of a step that destroys: it is not left marked as confirmed.
+    site.run("listing.create", notes_listing()).await;
+    site_assistant::clear(ctx, &operator())
+        .await
+        .expect("cleared");
+    site.script(
+        &[("listing_delete", json!({ "name": "notes" }))],
+        "It deletes the listing.",
+    );
+    let shown = site.ask(&operator(), "No listing").await.expect("a plan");
+    corlith_db::testing::execute_raw(&raw, "ALTER TABLE authority_audit RENAME TO audit_gone")
+        .await
+        .expect("away");
+    assert!(confirming(ctx, &operator(), &shown, &[1]).await.is_err());
+    corlith_db::testing::execute_raw(&raw, "ALTER TABLE audit_gone RENAME TO authority_audit")
+        .await
+        .expect("back");
+    assert_eq!(site.body().await["steps"][0]["confirmed"], json!(false));
+    let waits = site_assistant::show(ctx, &operator()).await.expect("shown");
+    assert_eq!(waits.digest, shown.digest, "the plan waits as before");
 
     let (body,): (String,) = ctx
         .db
@@ -1234,9 +1372,14 @@ async fn one_conversation_at_a_time_and_it_can_be_stopped(db: Db) {
     site.script(&[create("One"), create("Two")], "Two notes.");
     let shown = site.ask(&ada, "Two notes").await.expect("a plan");
     site.gate.shut.store(true, Ordering::SeqCst);
-    let run = site_assistant::carry_out(ctx, &ada, shown.digest.as_deref().expect("one"))
-        .await
-        .expect("begun");
+    let run = site_assistant::carry_out(
+        ctx,
+        &ada,
+        shown.digest.as_deref().expect("one"),
+        &BTreeSet::new(),
+    )
+    .await
+    .expect("begun");
     site.gate
         .waiting
         .acquire()
@@ -1445,9 +1588,14 @@ async fn a_run_whose_server_stopped_is_not_known_and_not_repeated(db: Db) {
     site.script(&[create("One"), create("Two")], "Two notes.");
     let shown = site.ask(&ada, "Two notes").await.expect("a plan");
     site.gate.shut.store(true, Ordering::SeqCst);
-    let run = site_assistant::carry_out(ctx, &ada, shown.digest.as_deref().expect("one"))
-        .await
-        .expect("begun");
+    let run = site_assistant::carry_out(
+        ctx,
+        &ada,
+        shown.digest.as_deref().expect("one"),
+        &BTreeSet::new(),
+    )
+    .await
+    .expect("begun");
     site.gate
         .waiting
         .acquire()
@@ -1488,4 +1636,425 @@ async fn the_operator_has_one_too(db: Db) {
         .await
         .expect("count");
     assert_eq!(nil, 1);
+}
+
+/// A step that destroys something is marked with how much is lost — drafts and translations
+/// counted — and is run only when its person confirmed that very step.
+#[corlith_db::test]
+async fn a_step_that_destroys_is_marked_and_confirmed_by_itself(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let note = site.note("One", "kept", true).await;
+    site.note("Two", "draft", false).await;
+    site.run("listing.create", notes_listing()).await;
+    let ada = session(ctx, &site.ada).await;
+    let plan = [
+        (
+            "content_create",
+            json!({ "type": "note", "title": "Three" }),
+        ),
+        ("listing_delete", json!({ "name": "notes" })),
+    ];
+    site.script(&plan, "It deletes the listing.");
+    let shown = site.ask(&ada, "No listing").await.expect("a plan");
+    assert_eq!(checks(&shown), ["ready", "ready"], "{shown:#?}");
+    assert_eq!(shown.steps[0].destroys, None);
+    assert!(shown.steps[1].destroys.is_some());
+    // Not confirmed, or another step confirmed: nothing at all is run.
+    for confirmed in [&[][..], &[1], &[3]] {
+        let refused = confirming(ctx, &ada, &shown, confirmed).await;
+        let Err(Error::Validation(errors)) = refused else {
+            panic!("{confirmed:?}: {refused:?}")
+        };
+        assert!(format!("{errors:?}").contains("confirm"), "{errors:?}");
+    }
+    assert!(site.records("site_assistant.run").await.is_empty());
+    let waits = site_assistant::show(ctx, &ada).await.expect("shown");
+    assert_eq!(waits.digest, shown.digest, "the plan waits as before");
+    let ended = confirming(ctx, &ada, &shown, &[2]).await.expect("run");
+    assert_eq!(ended, Ended::Done);
+    let run = site.records("site_assistant.run").await.remove(0);
+    assert_eq!(run.summary["confirmed"], json!([2]));
+
+    site.script(
+        &[(
+            "type_remove_field",
+            json!({ "type": "note", "field": "body" }),
+        )],
+        "It removes the text.",
+    );
+    let shown = site.ask(&ada, "No text").await.expect("a plan");
+    assert_eq!(checks(&shown), ["ready"], "{shown:#?}");
+    let destroys = shown.steps[0].destroys.clone().expect("it destroys");
+    assert!(destroys.contains("2 items"), "{destroys}");
+    // One more item with a value since: what was confirmed is not what would be destroyed.
+    site.note("Four", "new", false).await;
+    let stale = confirming(ctx, &ada, &shown, &[1]).await;
+    assert!(conflict(&stale), "{stale:?}");
+    let raw = ctx.entities.get_raw(note.id).await.expect("there");
+    assert_eq!(raw.fields.get("body"), Some(&json!("kept")));
+    let now = site_assistant::show(ctx, &ada).await.expect("shown");
+    let destroys = now.steps[0].destroys.clone().expect("it destroys");
+    assert!(destroys.contains("3 items"), "{destroys}");
+    let ended = confirming(ctx, &ada, &now, &[1]).await.expect("run");
+    assert_eq!(ended, Ended::Done);
+    let raw = ctx.entities.get_raw(note.id).await.expect("there");
+    assert_eq!(raw.fields.get("body"), None);
+}
+
+/// What a person confirms is what they were shown, so a step that destroys cannot stand after one
+/// that changes what it destroys — and can be moved before it.
+#[corlith_db::test]
+async fn a_step_that_destroys_stands_before_what_changes_it(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    site.note("One", "text", true).await;
+    let ada = session(ctx, &site.ada).await;
+    let plan = [
+        ("content_create", json!({ "type": "note", "title": "Two" })),
+        (
+            "type_remove_field",
+            json!({ "type": "note", "field": "body" }),
+        ),
+    ];
+    site.script(&plan, "Two steps.");
+    let shown = site.ask(&ada, "Remove it").await.expect("answered");
+    let digest = if shown.steps.len() == 2 {
+        assert_eq!(checks(&shown), ["ready", "refused"], "{shown:#?}");
+        shown.plan.clone().expect("a plan")
+    } else {
+        // The model was told that the step does not fit; the person's own plan has it the other
+        // way round.
+        site_assistant::clear(ctx, &ada).await.expect("cleared");
+        site.script(&[plan[1].clone(), plan[0].clone()], "Two steps.");
+        let shown = site.ask(&ada, "Remove it").await.expect("a plan");
+        assert_eq!(checks(&shown), ["ready", "again"], "{shown:#?}");
+        let plan = shown.plan.expect("a plan");
+        let moved = site_assistant::move_step(ctx, &ada, &plan, 1, 2).await;
+        let moved = moved.expect("moved");
+        assert_eq!(checks(&moved), ["ready", "refused"], "{moved:#?}");
+        assert_eq!(moved.digest, None, "nothing to carry out");
+        moved.plan.expect("a plan")
+    };
+    let back = site_assistant::move_step(ctx, &ada, &digest, 2, 1).await;
+    let back = back.expect("moved back");
+    assert_eq!(back.steps[0].tool, "type.remove_field");
+    let ended = confirming(ctx, &ada, &back, &[1]).await.expect("run");
+    assert_eq!(ended, Ended::Done);
+    let sets = ctx.subtypes.get(&name("content"), &name("note")).await;
+    assert!(sets.expect("the type").fields.is_empty());
+}
+
+/// The person moves a step and gives it other values: each makes a new plan, checked anew, and the
+/// one that was shown before is not carried out.
+#[corlith_db::test]
+async fn a_step_can_be_moved_and_edited_and_the_plan_is_checked_again(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let ada = session(ctx, &site.ada).await;
+    site.script(&events(), "Three steps.");
+    let shown = site.ask(&ada, "Events").await.expect("a plan");
+    let first = shown.digest.clone().expect("a plan");
+    // The listing before the type it lists.
+    let moved = site_assistant::move_step(ctx, &ada, &first, 2, 1).await;
+    let moved = moved.expect("moved");
+    let tools: Vec<&str> = moved.steps.iter().map(|step| step.tool.as_str()).collect();
+    assert_eq!(tools, ["listing.create", "type.create", "menu.add"]);
+    assert_eq!(checks(&moved), ["refused", "ready", "ready"]);
+    assert_eq!(moved.digest, None);
+    let stale = site_assistant::move_step(ctx, &ada, &first, 1, 2).await;
+    assert!(conflict(&stale), "of a plan that is not there");
+    let plan = moved.plan.expect("a plan");
+    for (from, to) in [(0, 1), (1, 0), (4, 1), (1, 4)] {
+        let none = site_assistant::move_step(ctx, &ada, &plan, from, to).await;
+        assert!(matches!(none, Err(Error::NotFound(_))), "{from} {to}");
+    }
+    let back = site_assistant::move_step(ctx, &ada, &plan, 1, 2).await;
+    let back = back.expect("moved back");
+    assert_eq!(back.digest, Some(first.clone()), "the same plan as before");
+
+    let edit = |number: usize, place: &str, value: Value| {
+        let changes = BTreeMap::from([(place.to_owned(), value)]);
+        let (ada, plan) = (&ada, &first);
+        async move { site_assistant::edit_step(ctx, ada, plan, number, &changes).await }
+    };
+    for refused in [
+        edit(1, "/not_there", json!("x")).await,
+        edit(1, "/label", json!(["x"])).await,
+        edit(1, "/new_fields/0/field_type", json!({})).await,
+    ] {
+        assert!(matches!(refused, Err(Error::Validation(_))), "{refused:?}");
+    }
+    let same = site_assistant::show(ctx, &ada).await.expect("shown");
+    assert_eq!(
+        same.digest,
+        Some(first.clone()),
+        "a refused edit changes nothing"
+    );
+    let edited = edit(1, "/label", json!("Happening")).await.expect("edited");
+    assert_ne!(edited.digest, Some(first.clone()));
+    assert_eq!(
+        edited.steps[0].sentence,
+        "Create the content type “Happening” (event)"
+    );
+    assert!(
+        conflict(&carry_out(ctx, &ada, &shown).await),
+        "not the old one"
+    );
+    // Another name: what stood on the old one is refused, as after a removal.
+    let changes = BTreeMap::from([("/name".to_owned(), json!("meeting"))]);
+    let plan = edited.plan.clone().expect("a plan");
+    let other = site_assistant::edit_step(ctx, &ada, &plan, 1, &changes).await;
+    let other = other.expect("edited");
+    assert_eq!(checks(&other), ["ready", "refused", "ready"]);
+    let changes = BTreeMap::from([("/name".to_owned(), json!("event"))]);
+    let plan = other.plan.expect("a plan");
+    let again = site_assistant::edit_step(ctx, &ada, &plan, 1, &changes).await;
+    let again = again.expect("edited");
+    assert_eq!(again.digest, edited.digest);
+    assert_eq!(
+        carry_out(ctx, &ada, &again).await.expect("run"),
+        Ended::Done
+    );
+    let made = ctx.subtypes.get(&name("content"), &name("event")).await;
+    assert_eq!(made.expect("made").label, "Happening");
+}
+
+/// Term sets with their terms, a menu with its links, changes of a listing and of a field: one plan.
+#[corlith_db::test]
+async fn a_plan_makes_term_sets_menus_and_changes_listings_and_fields(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    site.run("listing.create", notes_listing()).await;
+    let editor = user(ctx, "root", &["administrator"]).await;
+    let root = as_bearer(ctx, &editor, Bearer::Session, true).await;
+    let plan = [
+        (
+            "term_create_set",
+            json!({ "name": "topics", "label": "Topics", "description": "What it is about" }),
+        ),
+        ("term_create", json!({ "type": "topics", "title": "Sport" })),
+        (
+            "menu_create",
+            json!({ "menu": "service", "label": "Service" }),
+        ),
+        (
+            "menu_add",
+            json!({ "menu": "service", "id": "notes", "title": "Notes", "path": "/notes" }),
+        ),
+        ("menu_rename", json!({ "menu": "main", "label": "Top" })),
+        (
+            "listing_update",
+            json!({ "name": "notes", "label": "All notes", "page_size": 5 }),
+        ),
+        (
+            "type_change_field",
+            json!({ "type": "note", "field": "body", "label": "Text", "required": true }),
+        ),
+    ];
+    site.script(&plan, "Seven steps.");
+    let shown = site.ask(&root, "Order").await.expect("a plan");
+    assert_eq!(
+        checks(&shown),
+        [
+            "ready", "later", "ready", "later", "ready", "ready", "ready"
+        ],
+        "{shown:#?}"
+    );
+    let ended = carry_out(ctx, &root, &shown).await.expect("run");
+    let after = site_assistant::show(ctx, &root).await.expect("shown");
+    assert_eq!(ended, Ended::Done, "{after:#?}");
+    let set = ctx.subtypes.get(&name("term"), &name("topics")).await;
+    assert_eq!(set.expect("a set").label, "Topics");
+    let note = ctx.subtypes.get(&name("content"), &name("note")).await;
+    let note = note.expect("the type");
+    assert_eq!(
+        (note.fields[0].label.as_str(), note.fields[0].required),
+        ("Text", true)
+    );
+    let listings = site.run("listing.list", json!({})).await.to_string();
+    assert!(listings.contains("All notes"), "{listings}");
+}
+
+/// Put a file into the library: `owner`'s, or nobody's, as one that a visitor sent through a
+/// package is.
+async fn file(ctx: &AppContext, owner: Option<&User>, filename: &str, public: bool) -> Uuid {
+    let request = corlith_media::UploadRequest {
+        filename: filename.to_owned(),
+        declared_type: None,
+        owner_id: owner.map(|owner| owner.id),
+        client: corlith_media::ClientKey::Unknown,
+        visibility: if public {
+            corlith_media::Visibility::Public
+        } else {
+            corlith_media::Visibility::Private
+        },
+    };
+    let service = &ctx.media.media().service;
+    let stored = service.upload(&request, filename.as_bytes(), ctx.media.policy());
+    stored.await.expect("stored").file.id
+}
+
+/// The model is told of its person's own files only, though they administer every file: of the
+/// private ones, whose names may name people, only when it may have personal data too, and never
+/// of what a visitor sent. The person who calls the tool is told of all.
+#[corlith_db::test]
+async fn an_administrators_model_is_told_of_their_own_files_only(db: Db) {
+    const DRAFTS: &[DataClass] = &[DataClass::PublishedContent, DataClass::UnpublishedContent];
+    let site = Site::allowing(db.clone(), DRAFTS).await;
+    let ctx = site.ctx();
+    let root = user(ctx, "root", &["administrator"]).await;
+    for (owner, filename, public) in [
+        (Some(&root), "own-logo.txt", true),
+        (Some(&root), "own-contract-jane-doe.txt", false),
+        (Some(&site.ada), "adas-poster.txt", true),
+        (Some(&site.ada), "adas-letter.txt", false),
+        (None, "visitors-photo.txt", true),
+        (None, "visitors-application.txt", false),
+    ] {
+        file(ctx, owner, filename, public).await;
+    }
+    let person = session(ctx, &root).await;
+    let flags = corlith_tools::Flags::default();
+    let all = corlith_kernel::tools::run(ctx, &person, "media.list", json!({}), flags).await;
+    assert_eq!(all.expect("listed").output["total"], 6);
+
+    site.script(&[("media_list", json!({}))], "One.");
+    site.ask(&person, "Which files?").await.expect("answered");
+    let answer = answered(site.model.requests().last().expect("a request"));
+    assert!(answer.contains("own-logo.txt"), "{answer}");
+    for hidden in ["contract", "adas-", "visitors-"] {
+        assert!(!answer.contains(hidden), "{hidden}: {answer}");
+    }
+    assert!(
+        answer.replace('\\', "").contains("\"total\":1"),
+        "how many there are is not told either: {answer}"
+    );
+    assert!(!site.personal().await);
+    // The operator has no account, and so no files.
+    site.script(&[("media_list", json!({}))], "None.");
+    site.ask(&operator(), "Which files?")
+        .await
+        .expect("answered");
+    let answer = answered(site.model.requests().last().expect("a request"));
+    assert!(!answer.contains(".txt"), "{answer}");
+    assert!(!answer.contains("Refused"), "{answer}");
+    site_assistant::clear(ctx, &operator())
+        .await
+        .expect("cleared");
+    drop(site);
+
+    let site = Site::again(db, &DataClass::ALL).await;
+    let person = session(site.ctx(), &root).await;
+    site.script(&[("media_list", json!({}))], "Two.");
+    site.ask(&person, "And now?").await.expect("answered");
+    let answer = answered(site.model.requests().last().expect("a request"));
+    for told in ["own-logo.txt", "own-contract-jane-doe.txt"] {
+        assert!(answer.contains(told), "{told}: {answer}");
+    }
+    for hidden in ["adas-", "visitors-"] {
+        assert!(!answer.contains(hidden), "{hidden}: {answer}");
+    }
+    assert!(site.personal().await);
+}
+
+/// A model without what is not published is not told of the library's files; one that has it is
+/// told of those its person may use, and a step with a file they may not use is refused.
+#[corlith_db::test]
+async fn the_files_of_the_library_are_told_as_far_as_the_person_may_use_them(db: Db) {
+    const ALL: &[DataClass] = &[
+        DataClass::PublishedContent,
+        DataClass::UnpublishedContent,
+        DataClass::Configuration,
+        DataClass::PersonalData,
+    ];
+    let site = Site::allowing(db.clone(), ALL).await;
+    let ctx = site.ctx();
+    let with_media: Vec<&str> = BUILDER.into_iter().chain(["media.upload"]).collect();
+    grants(ctx, "builder", &with_media).await;
+    let root = user(ctx, "root", &["administrator"]).await;
+    let image = FieldDefinition::new(name("picture"), "Picture", name("file"));
+    ctx.entity_access
+        .create_subtype(
+            &Actor::testing_operator(),
+            Subtype::new(name("content"), name("card"), "Card").with_field(image),
+        )
+        .await
+        .expect("type");
+    let mut cards = with_media.clone();
+    cards.push("content.card.create");
+    grants(ctx, "builder", &cards).await;
+    let mut ids = Vec::new();
+    for (owner, filename) in [(&site.ada, "hers.txt"), (&root, "layoffs.txt")] {
+        let principal = ctx.access.principal_for(Some(owner.id)).await.expect("one");
+        let actor = Actor::principal(&principal);
+        let file = ctx.media.upload(
+            ctx,
+            &principal,
+            &actor,
+            None,
+            corlith_kernel::media::NewUpload {
+                filename: filename.to_owned(),
+                declared_type: None,
+                visibility: corlith_media::Visibility::Private,
+            },
+            filename.as_bytes(),
+        );
+        ids.push(file.await.expect("uploaded").id);
+    }
+    let ada = session(ctx, &site.ada).await;
+    let card = |id: &Uuid| {
+        let values = json!({ "picture": { "file_id": id } });
+        (
+            "content_create",
+            json!({ "type": "card", "title": "C", "values": values }),
+        )
+    };
+    site.script(&[("media_list", json!({})), card(&ids[0])], "One card.");
+    let shown = site.ask(&ada, "A card with my file").await.expect("a plan");
+    let sent = site.sent();
+    assert!(sent.contains("hers.txt"), "{sent}");
+    assert!(!sent.contains("layoffs.txt"), "{sent}");
+    assert_eq!(checks(&shown), ["ready"], "{shown:#?}");
+    let before = site.model.requests().len();
+    site.script(&[card(&ids[1])], "Not that one.");
+    site.ask(&ada, "And the other").await.expect("answered");
+    let answer = answered(&site.model.requests()[before + 1]);
+    assert!(answer.contains("Refused"), "{answer}");
+    assert!(!answer.contains("layoffs"), "{answer}");
+    drop(site);
+
+    let site = Site::again(db, BOTH).await;
+    let ada = session(site.ctx(), &site.ada).await;
+    site_assistant::clear(site.ctx(), &ada)
+        .await
+        .expect("cleared");
+    site.script(&[("media_list", json!({}))], "No.");
+    site.ask(&ada, "Which files?").await.expect("answered");
+    assert!(!format!("{:?}", site.model.requests()).contains("hers.txt"));
+}
+
+/// How many items a removal takes a value from counts drafts too: a model that may know how the
+/// site is built and not its drafts is told the same whether there is one or not.
+#[corlith_db::test]
+async fn the_count_of_a_removal_tells_the_model_of_no_draft(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let ada = session(ctx, &site.ada).await;
+    let remove = (
+        "type_remove_field",
+        json!({ "type": "note", "field": "body" }),
+    );
+    let (mut answers, mut destroys) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        site_assistant::clear(ctx, &ada).await.expect("cleared");
+        let before = site.model.requests().len();
+        site.script(std::slice::from_ref(&remove), "Done.");
+        let shown = site.ask(&ada, "Remove the text").await.expect("a plan");
+        destroys.push(shown.steps[0].destroys.clone());
+        answers.push(answered(&site.model.requests()[before + 1]));
+        site.note("Merger", "Secret", false).await;
+    }
+    assert_eq!(answers[0], answers[1]);
+    assert_ne!(destroys[0], destroys[1], "the person reads the count");
 }

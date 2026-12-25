@@ -8,6 +8,11 @@
 //! * **Again.** A step that was dry-run and stands on something an earlier step changes is
 //!   dry-run once more at its turn and held to that; where the earlier one wrote the item it is
 //!   about, it is held to the revision that one wrote ([`Written`]).
+//! * **Destroying.** A step that destroys something is marked so, with how much, and is confirmed by
+//!   its person on its own. It is held to what its dry run said, so it cannot stand after a step
+//!   that changes what it destroys: it is refused there.
+//! * **Edited.** Its person may change a text, a number or a yes or no that a step has
+//!   ([`edited`]), never what else is in it: the site describes and checks the step anew.
 //! * **Told to the model** is whether a step fits only where the model may have everything the
 //!   dry run may have read ([`reads`]); the person always sees it.
 //! * **Described.** What a person reads of a step is a sentence made of the tool and its input,
@@ -79,6 +84,9 @@ pub(super) struct Step {
     pub input: Value,
     pub check: Check,
     pub progress: Progress,
+    /// It destroys something, and its person confirmed that when they carried the plan out.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 pub(super) fn said(message: Message) -> String {
@@ -125,8 +133,16 @@ fn item_name(entity_type: &str, type_name: &str, id: &str) -> String {
 #[derive(Debug, Default)]
 struct Touches {
     changes: BTreeSet<String>,
+    /// What it changes that two such steps may both change without the later one standing on the
+    /// earlier: the items of a type, the listings and their addresses as a whole.
+    adds_to: BTreeSet<String>,
     needs: BTreeSet<String>,
 }
+
+/// All listings, as what the removal of a field tells of.
+const LISTINGS: &str = "listings";
+/// The addresses that listings have.
+const PATHS: &str = "listing paths";
 
 /// The types that the settings of `field` name.
 fn targets(field: &Value) -> impl Iterator<Item = String> + '_ {
@@ -155,16 +171,41 @@ fn touches(tool: &str, input: &Value, check: Option<&Check>) -> Touches {
             out.changes.extend(text(input, "type").map(type_named));
             out.needs.extend(targets(&input["field"]));
         }
-        "listing.create" => {
+        "type.change_field" => {
+            out.changes.extend(text(input, "type").map(type_named));
+        }
+        // It tells how many items hold a value and how many listings use the field.
+        "type.remove_field" => {
+            let type_name = text(input, "type").unwrap_or_default();
+            out.changes.insert(type_named(type_name));
+            out.needs
+                .insert(format!("items:{}.{type_name}", crate::CONTENT));
+            out.needs.insert(LISTINGS.to_owned());
+        }
+        "term.create_set" => {
+            let kind = crate::terms::TERM;
+            out.changes
+                .extend(text(input, "name").map(|name| format!("type:{kind}.{name}")));
+        }
+        "listing.create" | "listing.update" | "listing.delete" => {
             out.changes
                 .extend(text(input, "name").map(|name| format!("listing:{name}")));
             let types = input["types"].as_array().into_iter().flatten();
             out.needs
                 .extend(types.filter_map(Value::as_str).map(type_named));
+            // An address that an earlier step frees can be had after it.
+            if text(input, "path").is_some() {
+                out.needs.insert(PATHS.to_owned());
+            }
+            if tool != "listing.create" {
+                out.adds_to.insert(PATHS.to_owned());
+            }
+            out.adds_to.insert(LISTINGS.to_owned());
         }
         "content.create" | "term.create" | "content.update" | "term.update" | "content.publish" => {
             let type_name = text(input, "type").unwrap_or_default();
             out.needs.insert(format!("type:{kind}.{type_name}"));
+            out.adds_to.insert(format!("items:{kind}.{type_name}"));
             if let Some(id) = text(input, "id") {
                 out.changes.insert(item_name(kind, type_name, id));
             }
@@ -180,7 +221,7 @@ fn touches(tool: &str, input: &Value, check: Option<&Check>) -> Touches {
                 out.changes.insert(format!("id:{id}"));
             }
         }
-        "menu.add" | "menu.update" => {
+        "menu.create" | "menu.rename" | "menu.add" | "menu.update" => {
             out.changes
                 .extend(text(input, "menu").map(|menu| format!("menu:{menu}")));
             for (key, kind) in [("item", crate::CONTENT), ("term", crate::terms::TERM)] {
@@ -209,26 +250,49 @@ fn follows(earlier: &[Step], tool: &str, input: &Value, check: Option<&Check>) -
             .changes
             .iter()
             .any(|name| own.changes.contains(name) || own.needs.contains(name))
+            || before.adds_to.iter().any(|name| own.needs.contains(name))
     })
 }
 
-/// The fields of the content types that `earlier` makes, by type.
-fn drafted_fields(earlier: &[Step]) -> BTreeMap<&str, BTreeSet<&str>> {
-    let mut types: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+/// A content type or a term set, by its entity type and its name.
+type TypeName<'s> = (&'static str, &'s str);
+
+/// The fields of the content types and term sets that `earlier` makes, by type. A step that is
+/// refused makes none: its type may be there already.
+fn drafted_fields(earlier: &[Step]) -> BTreeMap<TypeName<'_>, BTreeSet<&str>> {
+    let mut types: BTreeMap<TypeName<'_>, BTreeSet<&str>> = BTreeMap::new();
     for step in earlier {
+        if matches!(step.check, Check::Refused { .. }) {
+            continue;
+        }
+        let input = &step.input;
+        let of_type = text(input, "type").map(|name| (crate::CONTENT, name));
         match step.tool.as_str() {
             "type.create" => {
-                if let Some(name) = text(&step.input, "name") {
-                    let fields = step.input["new_fields"].as_array().into_iter().flatten();
+                if let Some(name) = text(input, "name") {
+                    let fields = input["new_fields"].as_array().into_iter().flatten();
                     types.insert(
-                        name,
+                        (crate::CONTENT, name),
                         fields.filter_map(|field| field["name"].as_str()).collect(),
                     );
                 }
             }
+            "term.create_set" => {
+                if let Some(name) = text(input, "name") {
+                    let fields = [crate::terms::PARENT_FIELD, crate::terms::POSITION_FIELD];
+                    types.insert((crate::terms::TERM, name), BTreeSet::from(fields));
+                }
+            }
             "type.add_field" => {
-                if let Some(fields) = text(&step.input, "type").and_then(|t| types.get_mut(t)) {
-                    fields.extend(step.input["field"]["name"].as_str());
+                if let Some(fields) = of_type.and_then(|name| types.get_mut(&name)) {
+                    fields.extend(input["field"]["name"].as_str());
+                }
+            }
+            "type.remove_field" => {
+                if let Some(fields) = of_type.and_then(|name| types.get_mut(&name))
+                    && let Some(field) = text(input, "field")
+                {
+                    fields.remove(field);
                 }
             }
             _ => {}
@@ -242,14 +306,18 @@ fn drafted_fields(earlier: &[Step]) -> BTreeMap<&str, BTreeSet<&str>> {
 fn unknown_field(earlier: &[Step], tool: &str, input: &Value) -> Option<String> {
     let drafted = drafted_fields(earlier);
     let (types, named): (Vec<&str>, Vec<&str>) = match tool {
-        "content.create" => (
+        "type.change_field" | "type.remove_field" => (
+            text(input, "type").into_iter().collect(),
+            text(input, "field").into_iter().collect(),
+        ),
+        "content.create" | "term.create" => (
             text(input, "type").into_iter().collect(),
             input["values"]
                 .as_object()
                 .map(|values| values.keys().map(String::as_str).collect())
                 .unwrap_or_default(),
         ),
-        "listing.create" => {
+        "listing.create" | "listing.update" => {
             let of = |list: &'static str| {
                 input[list]
                     .as_array()
@@ -273,9 +341,13 @@ fn unknown_field(earlier: &[Step], tool: &str, input: &Value) -> Option<String> 
         }
         _ => return None,
     };
+    if types.is_empty() {
+        return None;
+    }
+    let kind = entity_type(tool);
     let known: Vec<&BTreeSet<&str>> = types
         .iter()
-        .map(|name| drafted.get(name))
+        .map(|name| drafted.get(&(kind, *name)))
         .collect::<Option<_>>()?;
     named
         .into_iter()
@@ -291,9 +363,11 @@ fn made_without_rights<'i>(
     tool: &str,
     input: &'i Value,
 ) -> Option<&'i str> {
-    let type_name = text(input, "type").filter(|_| tool == "content.create")?;
-    let drafted = drafted_fields(earlier).contains_key(type_name);
-    let right = crate::access::subtype_permission(crate::CONTENT, type_name, "create");
+    let makes = matches!(tool, "content.create" | "term.create");
+    let type_name = text(input, "type").filter(|_| makes)?;
+    let kind = entity_type(tool);
+    let drafted = drafted_fields(earlier).contains_key(&(kind, type_name));
+    let right = crate::access::subtype_permission(kind, type_name, "create");
     (drafted && !invoker.principal().can(&right)).then_some(type_name)
 }
 
@@ -302,14 +376,15 @@ fn made_without_rights<'i>(
 pub(super) fn reads(earlier: &[Step], tool: &str, input: &Value) -> BTreeSet<DataClass> {
     let named = |key: &str| !input[key].is_null();
     let of_items = match tool {
-        "type.create" | "type.add_field" => false,
+        "type.create" | "type.add_field" | "type.change_field" | "term.create_set"
+        | "menu.create" | "menu.rename" | "listing.delete" => false,
         // An address may be an item's.
         "listing.create" => named("path"),
         // Where there is no type yet there is no item: the dry run ends at the type.
-        "content.create" => {
-            !text(input, "type").is_some_and(|name| drafted_fields(earlier).contains_key(name))
-        }
-        // Items and terms by id and key, what a value refers to, whether a key is free.
+        "content.create" | "term.create" => !text(input, "type")
+            .is_some_and(|name| drafted_fields(earlier).contains_key(&(entity_type(tool), name))),
+        // Items and terms by id and key, what a value refers to, whether a key is free, how many
+        // items hold a value.
         _ => true,
     };
     let mut classes = BTreeSet::from([DataClass::Configuration]);
@@ -354,6 +429,11 @@ fn about_items(tool: &str) -> bool {
     tool.starts_with("content.") || tool.starts_with("term.")
 }
 
+/// Whether a step that calls `tool` destroys something.
+pub(super) fn destroys(tool: &str) -> bool {
+    offer(tool) == Some(Offer::Destroy)
+}
+
 /// How the call of `tool` with `input`, after `earlier`, stands now for `invoker`.
 pub(super) async fn checked(
     ctx: &AppContext,
@@ -369,10 +449,16 @@ pub(super) async fn checked(
             why: error.to_string(),
         }),
     };
-    if offer(tool) != Some(Offer::Change) {
+    if !offer(tool).is_some_and(Offer::is_step) {
         return refused(Error::access_denied(said(msg!(
             "kernel-site-assistant-not-offered",
             tool = tool
+        ))));
+    }
+    // What a person confirms is what is destroyed: never what an earlier step makes of it first.
+    if destroys(tool) && follows(earlier, tool, input, None) {
+        return refused(Error::conflict(said(msg!(
+            "kernel-site-assistant-destroys-later"
         ))));
     }
     let registry = crate::tools::registry()?;
@@ -424,6 +510,7 @@ pub(super) async fn rechecked(
         let check = checked(ctx, invoker, &out, &step.tool, &step.input).await?;
         out.push(Step {
             check,
+            confirmed: false,
             ..step.clone()
         });
     }
@@ -447,6 +534,41 @@ impl Step {
             _ => None,
         }
     }
+}
+
+/// `input` of `tool` with `changes` made by its person: each names by its place (a JSON pointer) a
+/// text, a number or a yes or no that is there, and gives another of the same kind. Nothing is added
+/// and nothing left out, so a step stays the call it was drafted as.
+pub(super) fn edited(
+    tool: &str,
+    input: &Value,
+    changes: &BTreeMap<String, Value>,
+) -> Result<Value> {
+    let mut input = input.clone();
+    for (place, value) in changes {
+        let there = input
+            .pointer_mut(place)
+            .filter(|there| {
+                matches!(
+                    (&**there, value),
+                    (Value::String(_), Value::String(_))
+                        | (Value::Number(_), Value::Number(_))
+                        | (Value::Bool(_), Value::Bool(_))
+                )
+            })
+            .ok_or_else(|| Error::invalid("values", msg!("kernel-site-assistant-no-such-value")))?;
+        *there = value.clone();
+    }
+    if input.to_string().len() > MAX_INPUT_BYTES {
+        return Err(Error::invalid(
+            "values",
+            msg!("kernel-site-assistant-step-long", max = MAX_INPUT_BYTES),
+        ));
+    }
+    crate::tools::registry()?
+        .check_input(tool, input.clone())
+        .map_err(|error| Error::invalid("values", error.to_string()))?;
+    Ok(input)
 }
 
 /// What a person sends back to carry out the plan `steps` of conversation `conversation`.
@@ -486,6 +608,10 @@ pub struct StepView {
     pub sentence: String,
     /// Every value of its input.
     pub input: Vec<Fact>,
+    /// The values of its input that can be changed ([`super::edit_step`]).
+    pub edits: Vec<Editable>,
+    /// What it destroys, in the site's words, if it does: the person confirms this step by itself.
+    pub destroys: Option<String>,
     /// What the site knows of the item it is about.
     pub about: Vec<Fact>,
     /// `ready`, `again` (its dry run passed, and is made once more at its turn, since an earlier
@@ -497,6 +623,17 @@ pub struct StepView {
     pub progress: &'static str,
     /// What it did, or why it failed.
     pub result: Vec<String>,
+}
+
+/// A value of a step's input that its person can change.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Editable {
+    /// Its place in the input (a JSON pointer): what [`super::edit_step`] names it by.
+    pub place: String,
+    /// Its name as [`StepView::input`] has it.
+    pub name: String,
+    /// As it is: a text, a number, or a yes or no.
+    pub value: Value,
 }
 
 /// The sentence for a call: of the tool and of the names in its input, cleaned.
@@ -521,6 +658,39 @@ fn sentence(tool: &str, input: &Value) -> String {
                 type = named("type")
             )
         }
+        "type.change_field" => msg!(
+            "kernel-site-assistant-step-type-change-field",
+            field = named("field"),
+            type = named("type")
+        ),
+        "type.remove_field" => msg!(
+            "kernel-site-assistant-step-type-remove-field",
+            field = named("field"),
+            type = named("type")
+        ),
+        "term.create_set" => msg!(
+            "kernel-site-assistant-step-term-create-set",
+            label = named("label"),
+            name = named("name")
+        ),
+        "listing.update" => msg!(
+            "kernel-site-assistant-step-listing-update",
+            name = named("name")
+        ),
+        "listing.delete" => msg!(
+            "kernel-site-assistant-step-listing-delete",
+            name = named("name")
+        ),
+        "menu.create" => msg!(
+            "kernel-site-assistant-step-menu-create",
+            label = named("label"),
+            menu = named("menu")
+        ),
+        "menu.rename" => msg!(
+            "kernel-site-assistant-step-menu-rename",
+            menu = named("menu"),
+            label = named("label")
+        ),
         "listing.create" => match input["path"].as_str() {
             Some(_) => msg!(
                 "kernel-site-assistant-step-listing-create-page",
@@ -575,35 +745,88 @@ fn sentence(tool: &str, input: &Value) -> String {
     })
 }
 
+/// One value of an input: its name for a person, and its place (a JSON pointer).
+struct Leaf<'v> {
+    name: String,
+    place: String,
+    value: &'v Value,
+}
+
 /// Every value of `value`, each with where it stands, nothing left out: an empty list or object is
-/// a value too. Characters that are not seen are written as their codes.
-fn rows(at: &str, value: &Value, out: &mut Vec<Fact>) {
+/// a value too.
+fn leaves<'v>(name: &str, place: &str, value: &'v Value, out: &mut Vec<Leaf<'v>>) {
     let under = |key: &str| {
-        if at.is_empty() {
+        if name.is_empty() {
             printable(key)
         } else {
-            format!("{at}.{}", printable(key))
+            format!("{name}.{}", printable(key))
         }
     };
     match value {
         Value::Object(map) if !map.is_empty() => {
             for (key, value) in map {
-                rows(&under(key), value, out);
+                let step = key.replace('~', "~0").replace('/', "~1");
+                leaves(&under(key), &format!("{place}/{step}"), value, out);
             }
         }
         Value::Array(items) if !items.is_empty() => {
             for (index, value) in items.iter().enumerate() {
-                rows(&under(&(index + 1).to_string()), value, out);
+                let name = under(&(index + 1).to_string());
+                leaves(&name, &format!("{place}/{index}"), value, out);
             }
         }
-        value => out.push(Fact {
-            name: at.to_owned(),
-            value: match value {
+        value => out.push(Leaf {
+            name: name.to_owned(),
+            place: place.to_owned(),
+            value,
+        }),
+    }
+}
+
+/// Every value of `input` as its person reads it: characters that are not seen are written as their
+/// codes.
+fn rows(input: &[Leaf<'_>]) -> Vec<Fact> {
+    input
+        .iter()
+        .map(|leaf| Fact {
+            name: leaf.name.clone(),
+            value: match leaf.value {
                 Value::String(text) => visible(text),
                 other => other.to_string(),
             },
-        }),
+        })
+        .collect()
+}
+
+/// Those of `input` that its person can change.
+fn editable(input: &[Leaf<'_>]) -> Vec<Editable> {
+    input
+        .iter()
+        .filter(|leaf| leaf.value.is_string() || leaf.value.is_number() || leaf.value.is_boolean())
+        .map(|leaf| Editable {
+            place: leaf.place.clone(),
+            name: leaf.name.clone(),
+            value: leaf.value.clone(),
+        })
+        .collect()
+}
+
+/// What `step` destroys, if it does: of the tool and, for how much, of its dry run.
+fn destruction(step: &Step) -> Option<String> {
+    if !destroys(&step.tool) {
+        return None;
     }
+    let items = match &step.check {
+        Check::Ready { output, .. } => output["items"].as_u64(),
+        _ => None,
+    };
+    Some(said(match (step.tool.as_str(), items) {
+        ("type.remove_field", Some(items)) => {
+            msg!("kernel-site-assistant-destroys-values", items = items)
+        }
+        ("listing.delete", _) => msg!("kernel-site-assistant-destroys-listing"),
+        _ => msg!("kernel-site-assistant-destroys"),
+    }))
 }
 
 /// `text` with its lines kept and every other character that is not seen written as its code.
@@ -673,7 +896,7 @@ pub(super) async fn described(
     step: &Step,
 ) -> Result<StepView> {
     let mut input = Vec::new();
-    rows("", &step.input, &mut input);
+    leaves("", "", &step.input, &mut input);
     let mut about = Vec::new();
     if let Some(id) = item_of(ctx, step).await? {
         let principal = invoker.principal();
@@ -708,7 +931,13 @@ pub(super) async fn described(
     Ok(StepView {
         tool: step.tool.clone(),
         sentence: sentence(&step.tool, &step.input),
-        input,
+        input: rows(&input),
+        edits: if step.progress == Progress::Waiting {
+            editable(&input)
+        } else {
+            Vec::new()
+        },
+        destroys: destruction(step),
         about,
         check,
         lines,
@@ -759,6 +988,7 @@ mod tests {
             input,
             check: Check::Later,
             progress: Progress::Waiting,
+            confirmed: false,
         }
     }
 
@@ -838,6 +1068,177 @@ mod tests {
         ];
         for (tool, input) in no {
             assert!(!follows(&earlier, tool, &input, None), "{tool} {input}");
+        }
+    }
+
+    /// What a removal tells of — how many items and listings — is changed by what makes them, and
+    /// two steps that only add to the same type do not stand on each other.
+    #[test]
+    fn a_removal_follows_whatever_changes_what_it_destroys() {
+        let removal = json!({ "type": "page", "field": "body" });
+        let before = [
+            ("content.create", json!({ "type": "page", "title": "A" })),
+            ("content.update", json!({ "type": "page", "id": "0197" })),
+            ("type.add_field", json!({ "type": "page", "field": {} })),
+            (
+                "type.change_field",
+                json!({ "type": "page", "field": "body" }),
+            ),
+            (
+                "type.remove_field",
+                json!({ "type": "page", "field": "lead" }),
+            ),
+            ("listing.create", json!({ "name": "l", "types": ["page"] })),
+        ];
+        for (tool, input) in before {
+            let earlier = [step(tool, input)];
+            assert!(
+                follows(&earlier, "type.remove_field", &removal, None),
+                "{tool}"
+            );
+        }
+        let other = [step(
+            "content.create",
+            json!({ "type": "note", "title": "A" }),
+        )];
+        assert!(!follows(&other, "type.remove_field", &removal, None));
+        let one = [step(
+            "content.create",
+            json!({ "type": "page", "title": "A" }),
+        )];
+        let two = json!({ "type": "page", "title": "B" });
+        assert!(!follows(&one, "content.create", &two, None));
+        // What comes after it stands on the type without the field.
+        let gone = [step("type.remove_field", removal)];
+        assert!(follows(&gone, "content.create", &two, None));
+
+        let changed = [step("listing.update", json!({ "name": "l", "label": "L" }))];
+        assert!(follows(
+            &changed,
+            "listing.delete",
+            &json!({ "name": "l" }),
+            None
+        ));
+        assert!(!follows(
+            &changed,
+            "listing.delete",
+            &json!({ "name": "m" }),
+            None
+        ));
+        // An address that is free only once a listing is gone.
+        let gone = [step("listing.delete", json!({ "name": "l" }))];
+        let new = json!({ "name": "m", "types": ["page"], "path": "/l" });
+        assert!(follows(&gone, "listing.create", &new, None));
+    }
+
+    #[test]
+    fn a_term_set_and_a_menu_come_before_what_is_put_in_them() {
+        let earlier = [
+            step(
+                "term.create_set",
+                json!({ "name": "topics", "label": "Topics" }),
+            ),
+            step(
+                "menu.create",
+                json!({ "menu": "service", "label": "Service" }),
+            ),
+        ];
+        let term = |values: Value| json!({ "type": "topics", "title": "A", "values": values });
+        assert!(follows(&earlier, "term.create", &term(json!({})), None));
+        let link = json!({ "menu": "service", "id": "a", "path": "/a" });
+        assert!(follows(&earlier, "menu.add", &link, None));
+        // A content type of the same name is another thing.
+        let item = json!({ "type": "topics", "title": "A" });
+        assert!(!follows(&earlier, "content.create", &item, None));
+        assert!(reads(&earlier, "content.create", &item).len() > 1);
+        assert_eq!(reads(&earlier, "term.create", &item).len(), 1);
+        let unknown = |values| unknown_field(&earlier, "term.create", &term(values));
+        assert_eq!(unknown(json!({ "position": 1 })), None);
+        assert_eq!(unknown(json!({ "colour": 1 })), Some("colour".to_owned()));
+    }
+
+    /// Only a value that is there can be changed, into one of its kind, and the tool has to take
+    /// the call that comes of it.
+    #[test]
+    fn a_person_changes_the_plain_values_of_a_step_and_nothing_else() {
+        let input = json!({
+            "name": "event", "label": "Event",
+            "new_fields": [{ "name": "a", "label": "A", "field_type": "text", "required": true, "values": 1 }]
+        });
+        let edit = |place: &str, value: Value| {
+            let changes = BTreeMap::from([(place.to_owned(), value)]);
+            edited("type.create", &input, &changes)
+        };
+        let label = edit("/new_fields/0/label", json!("B")).expect("a text");
+        assert_eq!(label["new_fields"][0]["label"], "B");
+        assert_eq!(
+            edit("/new_fields/0/values", json!(3)).expect("a number")["new_fields"][0]["values"],
+            3
+        );
+        edit("/new_fields/0/required", json!(false)).expect("a yes or no");
+        for (place, value) in [
+            ("/description", json!("new")),
+            ("/label", json!(1)),
+            ("/label", json!({ "x": 1 })),
+            ("/label", Value::Null),
+            ("/new_fields", json!([])),
+            ("/new_fields/0/values", json!("3")),
+            ("", json!({})),
+            // The tool does not take it.
+            ("/new_fields/0/values", json!(-1)),
+            ("/label", json!("x".repeat(MAX_INPUT_BYTES))),
+        ] {
+            let refused = edit(place, value.clone());
+            assert!(
+                matches!(refused, Err(Error::Validation(_))),
+                "{place} {value}"
+            );
+        }
+        // The values of an item are free in the tool's schema: only this holds them to their kind.
+        let item = json!({ "type": "page", "title": "A", "values": { "body": "text" } });
+        for value in [
+            json!({ "file_id": "x" }),
+            json!(["x"]),
+            json!(1),
+            Value::Null,
+        ] {
+            let changes = BTreeMap::from([("/values/body".to_owned(), value.clone())]);
+            let refused = edited("content.create", &item, &changes);
+            assert!(matches!(refused, Err(Error::Validation(_))), "{value}");
+        }
+        // Each place that is offered is one that can be changed.
+        let odd = json!({ "values": { "a/b~c": "x", "none": null, "list": [true, {}] } });
+        let mut out = Vec::new();
+        leaves("", "", &odd, &mut out);
+        let offered = editable(&out);
+        let places: Vec<&str> = offered.iter().map(|value| value.place.as_str()).collect();
+        assert_eq!(places, ["/values/a~1b~0c", "/values/list/0"]);
+        for value in &offered {
+            assert_eq!(odd.pointer(&value.place), Some(&value.value));
+        }
+    }
+
+    /// A step that destroys something is marked as that, with how much, whatever else is so.
+    #[test]
+    fn a_destroying_step_says_what_is_lost() {
+        let input = json!({ "type": "page", "field": "body" });
+        let mut removal = step("type.remove_field", input);
+        assert!(
+            destruction(&removal).is_some(),
+            "also where it was not checked"
+        );
+        removal.check = Check::Ready {
+            output: json!({ "items": 7 }),
+            text: vec![],
+            basis: String::new(),
+            moves: false,
+        };
+        let said = destruction(&removal).expect("it destroys");
+        assert!(said.contains('7'), "{said}");
+        assert_eq!(destruction(&step("type.add_field", json!({}))), None);
+        for (tool, offer) in super::super::offer::OFFERED {
+            let marked = destruction(&step(tool, json!({}))).is_some();
+            assert_eq!(marked, *offer == Offer::Destroy, "{tool}");
         }
     }
 
@@ -927,8 +1328,8 @@ mod tests {
             "values": { "n": 3, "none": null, "list": [true, { "deep": "x" }], "empty": [] },
             "o\u{202e}dd": {},
         });
-        rows("", &input, &mut out);
-        let mut lines: Vec<String> = out
+        leaves("", "", &input, &mut out);
+        let mut lines: Vec<String> = rows(&out)
             .iter()
             .map(|fact| format!("{}={}", fact.name, fact.value))
             .collect();
@@ -955,7 +1356,7 @@ mod tests {
             "path": "/p1", "field": { "name": "F1", "label": "FL1" }
         });
         for (tool, offer) in super::super::offer::OFFERED {
-            if *offer != Offer::Change {
+            if !offer.is_step() {
                 continue;
             }
             let sentence = sentence(tool, &input);
@@ -993,6 +1394,8 @@ mod tests {
                 json!({ "type": "page", "id": "key:layoffs" }),
             ),
             refused("listing.create", json!({ "name": "l", "path": "/l" })),
+            step("type.create", json!({ "name": "talk" })),
+            refused("content.create", json!({ "type": "talk", "title": "A" })),
         ];
         let told = |allowed: &[DataClass]| -> Vec<bool> {
             for_the_model(&steps, |classes| {
@@ -1002,14 +1405,36 @@ mod tests {
             .map(|line| line.contains("does not fit"))
             .collect()
         };
-        assert_eq!(told(&DataClass::ALL), [true; 4]);
+        assert_eq!(told(&DataClass::ALL), [true, true, true, true, false, true]);
+        // The type whose making is refused may be there already, and items with it: a step on it is
+        // told as one that read them.
         assert_eq!(
             told(&[DataClass::Configuration, DataClass::PublishedContent]),
-            [true, true, false, false]
+            [true, false, false, false, false, true]
         );
         assert_eq!(
             told(&[DataClass::PublishedContent, DataClass::UnpublishedContent]),
-            [false; 4]
+            [false; 6]
+        );
+    }
+
+    /// The removal of a field counts the items that hold a value, drafts among them, so its dry run
+    /// is one that read them. The other changes of the site's structure read none.
+    #[test]
+    fn the_removal_of_a_field_reads_the_items() {
+        let input = json!({ "type": "page", "field": "body" });
+        let of = |tool: &str| reads(&[], tool, &input);
+        assert_eq!(
+            of("type.remove_field"),
+            BTreeSet::from([
+                DataClass::Configuration,
+                DataClass::PublishedContent,
+                DataClass::UnpublishedContent,
+            ])
+        );
+        assert_eq!(
+            of("type.change_field"),
+            BTreeSet::from([DataClass::Configuration])
         );
     }
 

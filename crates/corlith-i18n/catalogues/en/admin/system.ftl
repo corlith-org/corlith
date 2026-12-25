@@ -35,6 +35,8 @@ admin-dashboard-backups-kept = Backups kept: { $count }
 admin-dashboard-backups-unencrypted = They are not encrypted: whoever has one of the files can read it.
 admin-dashboard-backups-kept-unencrypted = Of those kept, not encrypted: { $count }
 admin-dashboard-backups-running = One is being written now.
+admin-dashboard-backups-now = Back up now
+admin-dashboard-backups-asked = A backup was asked for. A background worker makes it.
 
 ## Configuration.
 admin-config-title = Configuration

@@ -13,9 +13,14 @@
 //!   every step is checked anew first, and a plan that is no longer the one shown is stored and
 //!   shown again, not run.
 //! * **It runs as the person**, through the ordinary executor, with the rights the account has at
-//!   each step; a tool that destroys, changes authority or takes a secret is refused there too
+//!   each step; a tool that changes authority or takes a secret is refused there too
 //!   ([`corlith_tools::Registry::run_drafted`]). The audit log says who ran it and that the
 //!   assistant drew it up.
+//! * **What destroys something is confirmed by itself**: a plan with such a step is not begun until
+//!   its person confirmed that very step beside the plan ([`carry_out`]), the executor refuses it
+//!   without that, and the audit log says which steps were confirmed.
+//! * **The person's changes** — a step taken out, moved, or given other values — make a new plan:
+//!   every step is checked anew, and shown, before it can be carried out.
 //! * **It stops at the first step that fails**, and says how far it came. The run is a task of
 //!   its own, so a window that is closed leaves nothing half known; after a server that stopped,
 //!   the step it was at is `unknown` and nothing is run again.
@@ -33,6 +38,7 @@ pub mod personal;
 mod plan;
 mod store;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,7 +57,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use self::plan::{Check, Progress, Step, Written, digest, said};
-pub use self::plan::{MAX_STEPS, StepView};
+pub use self::plan::{Editable, MAX_STEPS, StepView};
 use self::store::{Body, Conversation, State};
 pub use self::store::{
     CONVERSATIONS, CONVERSATIONS_TABLE, EXPIRY_INDEX, Ended, LIFETIME, Said, Who,
@@ -147,7 +153,7 @@ pub struct Shown {
     pub steps: Vec<StepView>,
     /// What to send back to carry the plan out: `None` when there is nothing to carry out.
     pub digest: Option<String>,
-    /// The same digest, to remove a step: there also when a step is refused.
+    /// The same digest, to change the plan: there also when a step is refused.
     pub plan: Option<String>,
     /// How the plan's run ended.
     pub ended: Option<Ended>,
@@ -168,6 +174,7 @@ async fn view(
         DataClass::Configuration,
         DataClass::PublishedContent,
         DataClass::UnpublishedContent,
+        DataClass::PersonalData,
     ]
     .into_iter()
     .filter(|class| !model.may_receive(*class))
@@ -492,6 +499,14 @@ async fn waiting(ctx: &AppContext, account: Uuid, shown: &str) -> Result<Convers
     Ok(conversation)
 }
 
+/// The index of step `number` (from 1) of `steps`.
+fn index_of(steps: &[Step], number: usize) -> Result<usize> {
+    number
+        .checked_sub(1)
+        .filter(|index| *index < steps.len())
+        .ok_or_else(|| Error::not_found("step"))
+}
+
 /// Take step `number` (from 1) out of the plan that was `shown`: the steps that are left are
 /// checked anew.
 pub async fn remove_step(
@@ -500,13 +515,63 @@ pub async fn remove_step(
     shown: &str,
     number: usize,
 ) -> Result<Shown> {
+    change_plan(ctx, invoker, shown, |steps| {
+        steps.remove(index_of(steps, number)?);
+        Ok(())
+    })
+    .await
+}
+
+/// Put step `from` of the plan that was `shown` where step `to` is (both from 1): every step is
+/// checked anew, in the order they are in then.
+pub async fn move_step(
+    ctx: &AppContext,
+    invoker: &Invoker,
+    shown: &str,
+    from: usize,
+    to: usize,
+) -> Result<Shown> {
+    change_plan(ctx, invoker, shown, |steps| {
+        let (from, to) = (index_of(steps, from)?, index_of(steps, to)?);
+        let step = steps.remove(from);
+        steps.insert(to, step);
+        Ok(())
+    })
+    .await
+}
+
+/// Give step `number` (from 1) of the plan that was `shown` the values `changes`, each by its place
+/// ([`Editable::place`]): a text, a number or a yes or no in place of one that is there. Every step
+/// is checked anew. Refused, keyed `values`, when there is no such value or the tool does not take
+/// it.
+pub async fn edit_step(
+    ctx: &AppContext,
+    invoker: &Invoker,
+    shown: &str,
+    number: usize,
+    changes: &BTreeMap<String, serde_json::Value>,
+) -> Result<Shown> {
+    change_plan(ctx, invoker, shown, |steps| {
+        let index = index_of(steps, number)?;
+        let step = &mut steps[index];
+        step.input = plan::edited(&step.tool, &step.input, changes)?;
+        Ok(())
+    })
+    .await
+}
+
+/// Make `change` to the steps of the plan that was `shown`, check them all anew and keep them as
+/// the plan there is.
+async fn change_plan(
+    ctx: &AppContext,
+    invoker: &Invoker,
+    shown: &str,
+    change: impl FnOnce(&mut Vec<Step>) -> Result<()>,
+) -> Result<Shown> {
     let (service, account) = admitted(ctx, invoker).await?;
     let conversation = waiting(ctx, account, shown).await?;
     let mut body = conversation.body.clone();
-    if number == 0 || number > body.steps.len() {
-        return Err(Error::not_found("step"));
-    }
-    body.steps.remove(number - 1);
+    change(&mut body.steps)?;
     let checking: Boxed<'_, _> = Box::pin(plan::rechecked(ctx, invoker, &body.steps));
     body.steps = checking.await?;
     let digest = (!body.steps.is_empty()).then(|| digest(conversation.id, &body.steps));
@@ -538,10 +603,14 @@ pub async fn clear(ctx: &AppContext, invoker: &Invoker) -> Result<bool> {
 ///
 /// Every step is checked anew first. When the plan is no longer the one shown, or a step would be
 /// refused now, nothing is run: the plan as it is now takes its place, to be looked at.
+///
+/// `confirmed` are the numbers (from 1) of the steps that the person confirmed one by one. Unless
+/// every step that destroys something is among them nothing is run either: refused, keyed `confirm`.
 pub async fn carry_out(
     ctx: &AppContext,
     invoker: &Invoker,
     shown: &str,
+    confirmed: &BTreeSet<usize>,
 ) -> Result<tokio::task::JoinHandle<Ended>> {
     let (_, account) = admitted(ctx, invoker).await?;
     let conversation = waiting(ctx, account, shown).await?;
@@ -560,6 +629,21 @@ pub async fn carry_out(
     {
         return Err(conflict(msg!("kernel-site-assistant-step-refused")));
     }
+    let mut agreed = Vec::new();
+    for (index, step) in body.steps.iter_mut().enumerate() {
+        if !plan::destroys(&step.tool) {
+            continue;
+        }
+        let number = index + 1;
+        if !confirmed.contains(&number) {
+            return Err(Error::invalid(
+                corlith_tools::CONFIRM_FIELD,
+                msg!("kernel-site-assistant-confirm-step", number = number),
+            ));
+        }
+        step.confirmed = true;
+        agreed.push(number);
+    }
     let run = Uuid::now_v7();
     body.run = Some(run);
     let Some(lease) = store::begin_run(&ctx.db, &conversation, shown, &body, STEP_TIME).await?
@@ -575,12 +659,18 @@ pub async fn carry_out(
             "plan": run,
             "digest": shown,
             "tools": body.steps.iter().map(|step| step.tool.as_str()).collect::<Vec<_>>(),
+            // Which of them destroy something, each confirmed by itself.
+            "confirmed": agreed,
         }),
     )
     .await;
     if let Err(error) = began {
-        // Nothing runs that the log does not know of: the plan waits as before.
+        // Nothing runs that the log does not know of: the plan waits as before, with nothing
+        // confirmed.
         body.run = None;
+        for step in &mut body.steps {
+            step.confirmed = false;
+        }
         let held = (account, conversation.id, lease);
         store::give_back(&ctx.db, held, &body, Some(shown)).await?;
         return Err(error);
@@ -654,17 +744,19 @@ async fn run_step(
     let acting = acting.for_assistant_plan(run);
     let registry = crate::tools::registry()?;
     let (tool, input) = (step.tool.as_str(), step.input.clone());
-    // A step that stands on an earlier one is dry-run now, and held to that.
+    let changed = || conflict(msg!("kernel-site-assistant-changed-while-running"));
+    // A step that stands on an earlier one is dry-run now, and held to that; never one that
+    // destroys something, whose person confirmed what they were shown.
     let shown = match step.shown() {
         Some(shown) => shown,
+        None if plan::destroys(tool) => return Err(changed()),
         None => registry.draft(ctx, &acting, tool, input.clone()).await?,
     };
-    let changed = || conflict(msg!("kernel-site-assistant-changed-while-running"));
     if !written.stands(tool, &shown) {
         return Err(changed());
     }
     match registry
-        .run_drafted(ctx, &acting, tool, input, &shown)
+        .run_drafted(ctx, &acting, tool, input, &shown, step.confirmed)
         .await?
     {
         Approved::Ran(ran) => {

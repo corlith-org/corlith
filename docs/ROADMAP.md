@@ -157,7 +157,8 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
       review). **Content tools (2026-12-27) — security-critical, written, awaiting human review
       and independent verification:** eighteen content, term and menu tools on the three fronts
       and stable keys (`corlith_kernel::keys`); not built: stage moves as a
-      tool, keys in configuration (Open items); the content file commands written
+      tool (Open items); keys in configuration written (2026-12-25), awaiting independent
+      verification; the content file commands written
       (2026-12-28), awaiting independent verification
 - [ ] One definition, three fronts: each tool is declared once (name, typed input and output,
       permission, whether it changes authority, whether it is destructive) and the `corlith`
@@ -301,8 +302,19 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
       `ImportScope::Exactly` and `forget_site_keys` in `crates/corlith-kernel/src/governance/mod.rs`,
       `settings` in `crates/corlith-cli/src/preview.rs` (ARCHITECTURE "Preview environments"). Left
       out:
-  - [ ] Pages in the administration to compare and promote, with step-up; a preview made there or by
-        an agent with a person's approval
+  - [ ] Pages in the administration to compare and promote, with step-up. A page that lists the
+        previews and shows what `corlith preview diff` last found is written (`Admin/Previews`,
+        2026-12-24, awaiting independent verification). **For the owner to decide** how a page may
+        compare and promote, for the running site cannot do either without new trust: (1) it would open
+        the preview's database, whose address with its password only the operator's file holds; (2) it
+        would run a second application in the live server's process, over content and plugins that
+        somebody wrote in the preview; (3) both read past every view check and write as the operator,
+        who would then be reached by a session in a browser; (4) a promotion backs the site up first.
+        Ways: (a) stay with the command line; (b) the page writes down a request, with step-up, and a
+        separate process that the operator starts (`corlith preview work`) compares or promotes it by
+        the digest that was shown and writes the answer back, so that the live server opens nothing;
+        (c) the live server does it itself, for SQLite previews only. Recommended: (b)
+  - [ ] A preview made in the administration or by an agent with a person's approval
   - [ ] Bringing files, addresses, translations, page metadata, review stages and changed keys
   - [ ] Merging inside one item or document when both sides changed different parts of it; one value
         of a document (`--only config:system.site:name`)
@@ -329,12 +341,18 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
   - [ ] When the server stops while an approved call runs, the request is marked `unknown` after
         fifteen minutes: whether it ran is for a person to see in the log and the item's history
   - [ ] What an approver may not see refuses the approval; nobody is told who could decide instead
-- [ ] Model providers beyond the first, including self-hosted models
-- [ ] Model qualification suite: a fixed set of package tasks a model must pass before the pipeline uses it
+- [x] Model providers beyond the first, including self-hosted models: **written, awaiting independent
+      verification.** `[ai.providers.NAME]`, chosen for each assistant by name, with no fallback from one
+      to another (ARCHITECTURE "The data policy"; `crates/corlith-kernel/tests/model_providers.rs`)
+- [x] Model qualification suite: a fixed set of package tasks a model must pass before the pipeline uses
+      it: `corlith ai qualify`, for a named provider with `--provider` (`crates/corlith-ai/tests/qualification.rs`)
+  - [ ] Holding the improvement pipeline to it: the pipeline (Phase 4) is not there yet, and must refuse
+        a model that has not passed. Nothing records that a model passed
 - [ ] Data policy for agents: which site data may be sent to a model, and to which provider.
       **First slice written, awaiting independent verification**: `[ai.data]`, held at the one way
       to a model (`corlith_ai::gateway`). Left out:
-  - [ ] A policy per provider, once a site can have more than one
+  - [x] A policy per provider: `ai.providers.NAME.data`, nothing of the site without it. **Written,
+        awaiting independent verification**
   - [ ] What a plugin sends out through a connection of its own (BM2): a class of data on outside
         connections, or a host call to a model that passes the gateway. Until then the plugin's
         capabilities and the consent to them hold it, and the guide says so
@@ -363,9 +381,14 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
       `crates/corlith-ai/src/site_assistant.rs`, `crates/corlith-kernel/src/site_assistant/`,
       `Registry::draft` and `run_drafted` in `crates/corlith-tools/src/lib.rs`,
       `crates/corlith-kernel/src/tools/structure.rs`, `crates/corlith-admin/src/site_assistant.rs`.
+      Second slice written (2026-12-24), awaiting independent verification: steps for menus, term
+      sets, changing and removing a field and a listing, files of the library, and moving and editing
+      steps by hand; read `destroys_as_a_step` and `run_drafted` in `crates/corlith-tools/src/lib.rs`,
+      `carry_out` in `crates/corlith-kernel/src/site_assistant/mod.rs` and `follows` in `plan.rs`.
       Not done: never tried with a real model, so how good its plans are is not known; steps for
-      new menus, term sets, presentations, stages, media, changing or removing a field or a listing,
-      moving a step or editing its values by hand; the limits but a person's tokens a day are constants, not settings; undoing a
+      presentations and stages; adding or taking out a value of a step by hand (only values that are
+      there can be changed); a step that destroys something after one that changes the same type; an
+      approval request (`approval.ask`) for `type.remove_field` and `listing.delete`; the limits but a person's tokens a day are constants, not settings; undoing a
       whole plan at once; granting rights on a type the plan makes, so only an administrator can go on
       to fill it in the same plan; a role's own limit of tokens; asking for a plan from a preview and
       bringing it over in one go
@@ -395,10 +418,6 @@ detail for each item lives in [ARCHITECTURE.md](ARCHITECTURE.md).
         admin's content form); a `content` import and export belongs with the operator
         command line in Phase 3. Designed (ARCHITECTURE "Content tools", the file format
         included), not built
-  - [ ] Configuration refers to content by generated id (pieces in zones, menu links), so
-        configuration cannot be imported before content exists; give content a stable key
-        that configuration can name. Designed (ARCHITECTURE "Content tools", keys); no place
-        accepts a key yet — pieces in zones and menu links still need ids
   - [ ] A field cannot change type even on an empty site, and the `page` type that `migrate`
         creates gets in the way of a site's own
   - [ ] Permissions cannot be granted to a role from configuration (grants are not
@@ -531,16 +550,17 @@ Written code that nobody but its author confirmed, and code whose review by a pe
 - [ ] For the owner to decide: whether signing out in the browser that began a rollback ends it (today it goes on, BR4), and whether a password set by an administrator while the account is blocked is told to its owner (today it is not, BR5)
 - [ ] Seventy-eighth review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-eighth-review.md`), preview environments and the dependency updates: nothing above Low; read from the code, nothing run. BS1 to BS4, BS6, BS7, BS10, BS11, BS13 and what was asked of BS14 are fixed and tested, BS5, BS8 and BS9 in part; the fixes were verified by a second reading (parts 2 and 3 of the review). Left: `KernelHost::outbound` (BS5, under "Plugins and their interface"), the small things of BS9 (under "Preview environments"), and what BS12 says was not established of the new releases. A person reads the list at its end before release
 - [ ] Seventy-ninth review 2026-12-24 (`docs/security/reviews/2026-12-24-seventy-ninth-review.md`), the site-owner assistant, scheduled backups and notices of requests: nothing above Low; read from the code, nothing run. BT1 to BT8 and BT11 are fixed and tested, BT9 and BT10 in part; the fixes were verified by a second reading (part 2 of the review). BT12: nothing in the tree stores what visitors sent as content; the rule for package authors is in `docs/plugins/authoring.md`. A person reads the list at its end before release
-- [ ] Seventy-ninth review BT9 (Info), left: a second server on a raw copy of the database deletes the first one's scheduled backups by its own count (the guide warns); a run that was taken for dead and lives withdraws the file the next run adopted, whose record says so only at the next deletion; the bucket of the media under another host name is not noticed; after the clock was set back, "the last good one" is the one dated latest
+- [ ] Seventy-ninth review BT9 (Info), left: a second server on a raw copy of the database deletes the first one's scheduled backups by its own count (the guide warns); the bucket of the media under another host name is not noticed; after the clock was set back, "the last good one" is the one dated latest
 - [ ] Seventy-ninth review BT10 (Info), left: erasing a person's data also forgets what they used of the site assistant's tokens that day; there is no limit of tokens for the whole site or for a role; everybody with the command line shares the operator's one conversation; `corlith assist` takes a `yes` that is piped in
 - [ ] Seventy-ninth review BT13 (Info): an outside provider can measure how long a dry run takes, which may differ where a draft exists. Checking the step after the turn, for a model that is not told the true answer, would end that
-- [ ] Seventy-ninth review BT14 (Low) and BT16 (Info): fixes written, without a test of their own. An import counts the content in a deleted text format after its lock is released (to test: another change goes through while it counts), and only the stage engine's own save, at its own depth, is left to the move to record (to test: a save a hook handler makes is recorded)
-- [ ] Seventy-ninth review BT15 and BT17 (Info): a scheduled backup whose last record was written and not acknowledged is taken back and counts as good until the next run marks it missing (look at the record first in `take_back`); after a pause a large backup is adopted by the next run, which writes another beside it, and the guide does not say so
-- [ ] Seventy-ninth review BT18 (Info): a page that shows the same items in two lists asks the access hooks twice for each, since `EntityAccess::viewable_ids` neither reads nor fills the request's answers for more than one row
-- [ ] Seventy-ninth review BT19 (Low): erasing a person looks at the jobs of packages only. Mail the site itself queued to them may keep their address in `jobs` until the queue lets it go
-- [ ] Seventy-ninth review BT20 and BT21 (Info): `personal_tables.rs` finds only what it plants (not the admin language an account keeps in `kv`), and `privacy.spec.ts` looks at the default theme's pages on loading only, not at IndexedDB or service workers
+- [ ] Seventy-ninth review BT14 to BT21: fixed and tested; read and closed by the eightieth review, BT20 but for BU1 (BT14 `an_import_that_counts_content_keeps_no_other_change_waiting`; BT15 `a_backup_whose_record_was_written_is_not_taken_back`; BT16 `what_a_hook_publishes_during_a_move_is_recorded`; BT17 `an_attempt_finds_the_backup_of_the_one_before`; BT18 `a_list_shares_the_answers_of_its_request_row_by_row`; BT19 `a_job_of_the_site_that_runs_is_counted_apart_and_goes_later`; BT19 and BT20 `crates/corlith-cli/tests/personal_tables.rs`; BT21 `frontend/e2e/privacy.spec.ts`, run so far against a small stand-in server only: the nightly run is its first on a real site)
 - [ ] Seventy-ninth review BT22 (Info): the budgets of statements hold on SQLite, PostgreSQL and MySQL; MariaDB is first measured by the nightly run
-- [ ] The sitemap sends 161 statements without a cache (153 before 0.2.0) and the dashboard 25 (24 before): find out which the designer and the rules of plugins added, and whether they can be fewer. The budgets were raised to let them through
+- [ ] Eightieth review 2026-12-25 (`docs/security/reviews/2026-12-25-eightieth-review.md`), parts 1 to 3: nothing above Low; read from the code, nothing run. BU1 to BU6 and BU9 are fixed and read again; BU10 is fixed and tested (`those_asked_for_do_not_push_the_scheduled_ones_out`), awaiting an independent reading. A person has to read before a release: the steps that destroy something (`site_assistant/mod.rs`, `corlith-tools`), `ModelSource` in `corlith-core/src/settings.rs` with `corlith-ai/src/gateway.rs`, and `keys.rs`, `config_keys.rs` and `check_new_targets`
+- [ ] Eightieth review BU7 (Info): a conversation with the site assistant goes on at another address when the provider of the same name was changed and the site restarted, if its list still allows what the conversation holds; the page does not say so. Keeping the destination with the conversation would let it begin anew
+- [ ] Eightieth review BU11 (Info): `backup.start` is recorded before the job is queued, so of two people who ask at the same instant one is refused and recorded all the same
+- [ ] Eightieth review BU12 (Info): whoever may use the state tools can turn another account's mail about approval requests on or off (`approval_notices`, `off:`); it is recorded
+- [ ] Eightieth review BU8 (Info): a private file's name inside a draft is told to a model that may have drafts, as part of that draft, and is not stated as personal data
+- [ ] Statements that 0.2.0 brought with plugins, left in plugin code: the dashboard sends two to say which plugins cannot keep up with their notifications (`plugin_kept::standing_warnings`, asked also where no plugin is installed: 25 statements, 24 before), and the sitemap reads the rules that close addresses when it lists the listings' pages (`gate::open_addresses`). A site with plugins also sends about fifteen, cold, to count the sitemap pages plugins name
 - [ ] Seventy-eighth review BS19 (Info): `preview adopt` on a copy of a preview's database forgets the preview and leaves its real database marked and unlisted; the guide does not say that a preview adopted without `--whole` holds stand-ins for the addresses in its texts and settings, the site's own among them
 - [ ] Forty-sixth review AM1, AM3, AM5, AM6, AM7: fixes written; the forty-eighth review confirmed them in part (AM7 by its author's word), and what it found is AO1 to AO13
 - [ ] Work cut off on MySQL and MariaDB (found through a database test that never ended, 2026-12-21 and 2026-12-22): **fix written, awaiting independent verification**. sqlx 0.9.1 loses its place in what the server sends when work (a job out of time, an instance stopping, a visitor going away) is cut off while a statement is prepared or between a packet's header and its content, as in any large row (sixty-first review BB1). Such a connection could wait for good, and its place in the pool was lost until the server closed it (eight hours by default); `Db::close` waited for that place. Beside it, a transaction cut off during its `BEGIN` stayed open on the pooled connection, and what the next user wrote was never committed. Now each statement of `corlith-db` on these two databases runs to its end in a task of its own, which a caller that goes away does not cut off, and keeps its place in the pool until then (sixty-fourth review BE1); every statement in a transaction, and every one on the pool of these two, marks its connection until it has ended (ARCHITECTURE, "Work cut off", names those that do not), and a connection with the mark is closed, never used again (`crates/corlith-db/src/progress.rs`); a transaction in which a statement was cut off is given up on every database; the session store runs through `Db`. For the raw pool, which nothing marks, the pool still closes a connection that does not answer within five seconds and hands each one out after a `ROLLBACK` (`Db::connect_mysql`). `crates/corlith-db/tests/cut_off.rs` fails without any of these. Open beside it:
@@ -644,7 +664,6 @@ Each asks one question and gives a recommendation; what follows it is the state 
 - [ ] Paths: alias, metadata and generated-alias writes from the content form and after saves are not audited (content, like entity saves); only admin-page changes are
 - [ ] Ninth review Z10 (Info), not fixed: under "an unchanged value is kept", an editor may repeat a stored formatted-text item within a multi-valued field (up to its cardinality), and the new revision names the editor as author of text they could not have written; needs a per-field multiset comparison and a "kept" note in the revision
 - [ ] Paths: a cold sitemap page reads its offset in batches (O(n) per page, once per change; the change counter moves with every write), `path.<type>.resolved` is dispatched inline when something subscribes, and a warm hit still reads the change counter (tenth review A11). An upload has a limit of time per request, not per account (A9)
-- [ ] Tenth review A16 (Low), not fixed: configuration imports store menu and path documents without normalising them (link titles not cleaned, `MAX_MENUS` not enforced); needs a normalise step in `ConfigSchema`
 - [ ] Display: presenter and input settings are edited as JSON in the admin (checked by the server's typed settings); a typed editor per presenter and input would be friendlier
 - [ ] Display: field access is a confidentiality boundary for viewing (a field one may not see is neither shown, nor offered by any form, nor overwritten by `EntityAccess::create`/`update`: eleventh review B5), but field-level *edit* access (a field an editor may see but not change) is not implemented, and entry forms are not access control (any editor may choose any entry form of a content type). A revert keeps every field hidden from the reverter at its current value (twelfth review C3)
 - [ ] Display: listing pages (front page, term pages) build each item's tree separately: a raw read, the field access hooks and the reference titles (each checked with the full access decision, at most `display::MAX_REFERENCES` per tree) per item. Batched decisions would make large listings cheaper
@@ -664,6 +683,9 @@ Each asks one question and gives a recommendation; what follows it is the state 
 - [ ] Listings: no aggregation (counts, sums, grouping), no relationships (conditions, sorts or shown fields of the items a reference names, across entity types: a condition compares a reference's ids only), no map or calendar outputs, and no criterion "available in this language" (the language criterion is the language an item was written in; a subquery over translations would have to apply their own visibility first)
 - [ ] Listings: only `content` and `term` items can be listed (the types with public pages); a subtype deletion does not update the listings naming it (one with no subtype left shows nothing); a listing's labels, titles and empty text are the same in every language (configuration translation)
 - [ ] Listings: paging is by offset (at most 50 pages); while access hooks decide on single items, rows are checked one by one, at most `scan_budget` (four pages' worth, at most 200) per request, a later page continuing from a sealed continuation (fifteenth review F1; pages may come up short and no total is given; the database still skips the rows before the continuation's position by `OFFSET`); batched access decisions and a keyset restriction in `EntityQuery` would lift both. No per-client rate limit on public listing pages (each request's cost is bounded instead), and whether a page came up short still says roughly how many hidden rows it skipped (fifteenth review F25)
+- [ ] Content types: removing a field (the Structure page, `type.remove_field`) leaves the field named in the stored presentations of its type. A later `config.set` or import that brings such a presentation is refused ("is not a field of this content type") until the presentation is saved again. To fix: take the field out of the presentations and entry form in the same change, and say so in the dry run
+- [ ] The dry run of `type.remove_field` counts the items just before the change and not under its lock, so an item saved in between loses its value uncounted
+- [ ] An API token names at most 100 permissions (`MAX_SCOPES`, corlith-api `token.rs`), and a site declares more than that by now: a token meant to hold all but one is refused. To decide: a higher limit, or a scope that names what a token may not do
 - [ ] Listings: the admin preview runs as often as the form changes (debounced in the browser, no server-side rate limit beyond `listings.administer`). (Criteria relative to now are counted from the kernel's clock to the minute, and what is cached of them lasts no longer than that minute since the thirtieth review: cache harness `a_listing_relative_to_now_drops_an_item_as_it_ages`.)
 - [ ] Themes: no browser test looks at `/login` with a field error under a theme whose colours fail, in both colour schemes (fourteenth review E4)
 - [ ] Paths: two items at one path from before the rule are reported by `corlith db check-paths` only, not on the Paths page (fourteenth review E8)
@@ -705,7 +727,6 @@ Each asks one question and gives a recommendation; what follows it is the state 
 - [ ] Search: a search looks at the 300 most recently changed rows that the database restriction lets through and whose entry holds the words (`search::MAX_SCANNED`), so on a large site an older match can be left out; rows that an access hook then refuses use the window up (sixteenth review G16), and it could decide in order of relevance
 - [ ] Search: content types with field access or `load` handlers are matched on titles only (their fields' text is not even stored); per-field visibility in the index (an entry per field, matched only for viewers who may see that field) would let them search their visible fields
 - [ ] Search: the database index switches (term table versus the database's own) only with the database's configuration at start; after a switch `corlith search rebuild` must be run by hand (the start logs why the term table is used)
-- [ ] Search: an error of the database from a full-text query answers 500; it should read as no match (sixteenth review G17)
 
 #### Languages
 
@@ -720,12 +741,11 @@ Each asks one question and gives a recommendation; what follows it is the state 
 - [ ] Jobs: a handler that blocks its thread without awaiting (CPU loop, blocking I/O) cannot be stopped by the timeout or lease-loss abort (Tokio cannot preempt it), and a panicking handler's message reaches stderr through the process panic hook; isolate untrusted handlers and install a panic hook that prints no payload-derived text
 - [ ] Jobs: the jobs page lists jobs and their redacted summaries but has no page for one job (attempt history, hook events), and has no per-queue pause
 - [ ] Jobs: all packages share the `packages` queue and claims are by priority and due time, so one package with many due jobs delays every other package's (no per-producer fairness in claiming)
-- [ ] Notices the site sends by itself (new approval requests, a failed backup) have no personal choice: the site turns those of requests off for everybody (`approvals.notices`), and an account cannot do so for itself
+- [ ] The notice of a failed scheduled backup has no personal choice: every administrator gets it
 - [ ] Mail bounces and complaints are not ingested into the suppression list (only the `Mailer::suppress` API exists); no DKIM signing
 - [ ] The password-changed notice is sent by the kernel straight through the mailer (`MailService::password_changed`), because `corlith-auth` has no password-changed `AccountNotice`; it is not part of the `AccountRequests` job, so it carries the address in an ordinary (not sensitive) mail job until sent
 - [ ] Hooks fired outside a request (command line, background jobs) carry no principal class and are admitted in the plugin's "unattributed" share; wrap the CLI and the job worker in `corlith_core::hooks::acting_as("system", …)`
 - [ ] Self-service requests through the gate (seventh review X8): every sign-up and reset request job takes the authority gate's lock in the worker, also for an address that leads nowhere (the job cannot tell before it looks), so a flood of admitted requests is serialized with administrators' authority changes (each holds the lock for a few statements; on SQLite that is the database's single writer). A lock-free first look for addresses without an account would spare the lock for them
-- [ ] Accounts: nobody is told when the site's two-step key is reset, which removes every authenticator (sixteenth review G30, rest). The notice for the reset of one account is sent (`governance::two_step::reset`), but no test holds it
 
 #### Web API
 
@@ -741,7 +761,10 @@ Each asks one question and gives a recommendation; what follows it is the state 
 
 - [ ] Tools: a job or a plugin host call that runs a tool must be given an invoker of its own (none does yet; thirty-ninth review AF5)
 - [ ] Content tools, not built: stage moves (`content.publish`/`content.unpublish` refuse a staged item); `content.show` of a long value by range (over 64 KiB is cut); a `stage` filter on `content.list` (whether it tells of items one may not view); moving a menu link to another parent; setting dates on an import (`content.set_dates`)
-- [ ] Stable keys: `key:` is not resolved in configuration read at run time (pieces, menu links stored by key; with the view check, the invalidation and a check command that is no oracle), and the content form neither shows nor sets a key
+- [ ] Stable keys: a listing's filter still names a term by its id, and so does an export of it
+- [ ] Stable keys: only content items and terms have tools, so the key of a block can be given (content form) but not changed or released
+- [ ] Stable keys: up to 0.2.0, renaming a content type left its items' keys under the old name. Later renames move them; the keys of a type renamed before stay where they are, and such an item answers only to `key:<old type>/<key>`. A migration could move them, with a rule for two items that would then have one key
+- [ ] Stable keys: the menu editor and the pieces page keep a reference by key but offer new ones by id; the export names those by key
 - [ ] Content files (`corlith content export|import|prune`), not carried: translations, an item's address, its stage, its owner and dates, files, images and compositions (marked `kept`); a menu link is never moved to another parent; items are saved one by one, so a save that fails part way leaves the earlier ones
 - [ ] Forty-fifth review AL2 residue: a prune removes the listed menu links first, then deletes item by item, each in its own transaction; a deletion refused part way (a `restrict` reference) leaves the links removed and the earlier deletions made (each recorded)
 - [ ] Forty-fifth review AL4 residue: export writes files with the process's default permissions (no owner-only mode on Unix) and has no `--published-only`
@@ -791,7 +814,7 @@ Each asks one question and gives a recommendation; what follows it is the state 
   - [ ] The bucket was only tried against a stand-in that answers in the test, not against a real object store
   - [ ] Whether a bucket, or a directory something else serves, can be read by the public is not checked: the guide says to see to it
   - [ ] An old backup in a bucket is known by its size, beginning and end, not by all of it, which would have to be downloaded; and an upload a killed server left incomplete needs the bucket's lifecycle rule
-  - [ ] No command makes one now as the schedule would, or lists the records; the free space is not looked at beforehand
+  - [ ] No command lists the records; the free space is not looked at beforehand
   - [ ] No warning when the backups are on the same disk as the site
   - [ ] A store without S3's way to delete several objects at once (`POST ?delete`) keeps the old backups: this is noticed and said on the dashboard, and they are not deleted another way. The media storage does not notice it for its own files
 - [ ] Targets and `corlith sync` (`crates/corlith-cli/src/{targets,remote,sync}.rs`; written, awaiting independent verification), open beside them:
@@ -873,7 +896,7 @@ Each asks one question and gives a recommendation; what follows it is the state 
   - [ ] Films of outside services (`films.rs`), `media:public`, what the site's script counts (`page.measured`) and the anchors of headings: written (2026-12-23), awaiting independent verification
   - [ ] Changes carried out without their client (`corlith_http::finish`), notifications kept for a plugin (`plugin_kept.rs`) and the narrower guard of secret fields: written (2026-12-23), awaiting independent verification. A notification being delivered when a server is killed, not stopped, is lost: at most `max_background_calls_per_plugin` for each plugin
   - [ ] The findings of its first review (kept notifications in a queue of their own, `media:public` without the files of closed items, `page.missing` without their addresses, a share per client of changes without their client): fixes written (2026-12-23), awaiting independent verification. Left: `page.missing` no longer tells of a deleted item's own address (`/content/<id>`), since that would tell it from a closed one
-  - [ ] A notification that ran past `background_timeout` (one second) is not repeated, since half of it may be done, and nobody is told: on an overloaded server a plugin misses it silently. Needed: written down as lost, as those that are not kept are. `a_plugin_hears_of_every_item_of_a_bulk_change` fails for this reason on a machine under heavy load
+  - [ ] A notification that ran past `background_timeout` (one second) is not repeated, since half of it may be done, and nobody is told: on an overloaded server a plugin misses it silently. Needed: written down as lost, as those that are not kept are. `a_plugin_hears_of_every_item_of_a_bulk_change` fails now and then, probably for this reason: on a machine under heavy load, and on 2026-12-25 also in a round with no other build beside it (999 of 1,000)
   - [ ] `map` shows places without map tiles: no provider can be set, and the site serves no tiles
   - [ ] the `connection` input says that signing in is not possible there yet, and `account` asks for an id, without a picker
   - [ ] importing configuration does not claim changed plugin addresses until the next start or plugin change

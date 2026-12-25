@@ -7,7 +7,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { PluginNews } from "../../components/PluginNews";
 import { useBrowserZone } from "../../components/TimeZoneForm";
 import { useT } from "../../hooks/useMessages";
-import { ACCOUNT_SECURITY_URL, contentUrl, MAIL_URL, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
+import { ACCOUNT_SECURITY_URL, BACKUP_NOW_URL, contentUrl, MAIL_URL, SCHEDULED_SETTINGS_URL } from "../../lib/routes";
 import type { DashboardProps, EntitySummary, FirstStep, ScheduledBackups } from "../../types/contract";
 
 /** Asks whoever may choose the site's time zone for it: this browser's with one press, or another. */
@@ -55,7 +55,7 @@ function FirstSteps({ steps }: { steps: readonly FirstStep[] }) {
 }
 
 /** The backups the site makes by itself: loud when there is none to go back to. */
-function Backups({ backups }: { backups: ScheduledBackups }) {
+function Backups({ backups, canStart }: { backups: ScheduledBackups; canStart: boolean }) {
   const t = useT();
   const titles: Record<ScheduledBackups["health"], string> = {
     waiting: t("admin-dashboard-backups-waiting"),
@@ -92,11 +92,23 @@ function Backups({ backups }: { backups: ScheduledBackups }) {
         {backups.encrypted && backups.kept_unencrypted > 0 && <li>{t("admin-dashboard-backups-kept-unencrypted", { count: backups.kept_unencrypted })}</li>}
         {backups.running && <li>{t("admin-dashboard-backups-running")}</li>}
       </ul>
+      {canStart && (
+        <p className="form__actions">
+          <Button
+            disabled={backups.running}
+            onClick={() => {
+              router.post(BACKUP_NOW_URL, {}, { preserveScroll: true });
+            }}
+          >
+            {t("admin-dashboard-backups-now")}
+          </Button>
+        </p>
+      )}
     </Notice>
   );
 }
 
-export default function Dashboard({ stats, recent, warnings, backups, cards = [], plugin_news, time_zone_settings, first_steps = [] }: DashboardProps) {
+export default function Dashboard({ stats, recent, warnings, backups, can_back_up, cards = [], plugin_news, time_zone_settings, first_steps = [] }: DashboardProps) {
   const t = useT();
   return (
     <>
@@ -110,7 +122,7 @@ export default function Dashboard({ stats, recent, warnings, backups, cards = []
           </ul>
         </Notice>
       )}
-      {backups && <Backups backups={backups} />}
+      {backups && <Backups backups={backups} canStart={can_back_up === true} />}
       {first_steps.length > 0 && <FirstSteps steps={first_steps} />}
       <PluginNews news={plugin_news} />
       {time_zone_settings && <NoTimeZone settings={time_zone_settings} />}

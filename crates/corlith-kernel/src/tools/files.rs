@@ -43,7 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use corlith_core::{Error, Identifier, Result, ValidationErrors};
+use corlith_core::{Error, Identifier, KeyName, Result, ValidationErrors};
 use corlith_entity::{Entity, Subtype};
 use corlith_paths::menu::{LinkTarget, Menu, MenuLink};
 use corlith_tools::{CliShape, Definition, Effect, Files, Front, Preview, Stability, Tool};
@@ -263,6 +263,11 @@ fn link_files(
         let written = match &link.target {
             LinkTarget::Item { id } => named(id).map(|named| file.item = Some(named)),
             LinkTarget::Term { id } => named(id).map(|named| file.term = Some(named)),
+            // A key no item has now would be refused by the import of the files.
+            LinkTarget::KeyedItem(name) => has_key(keys, Kind::Content, name)
+                .then(|| file.item = Some(format!("{}/{}", name.subtype, name.key))),
+            LinkTarget::KeyedTerm(name) => has_key(keys, Kind::Term, name)
+                .then(|| file.term = Some(format!("{}/{}", name.subtype, name.key))),
             LinkTarget::Path { path } => {
                 file.path = Some(path.clone());
                 Some(())
@@ -274,7 +279,7 @@ fn link_files(
         };
         if written.is_none() {
             skipped.push(format!(
-                "menu {menu}: link `{}` names an item without a key; it is not written, nor the links below it (an import keeps it)",
+                "menu {menu}: link `{}` names an item without a key, or a key no item has; it is not written, nor the links below it (an import keeps it)",
                 link.id
             ));
             continue;
@@ -1365,20 +1370,41 @@ fn target_of(link: &LinkFile, known: &BTreeMap<Named, Uuid>) -> Result<LinkTarge
     })
 }
 
-/// The links of a file as the menu stores them, depth first with their parents' keys.
+/// The links of a file as the menu stores them, depth first with their parents' keys: an item by
+/// its id, or by its key where the `stored` link names the same one so.
 fn wanted_links(
+    stored: &Menu,
     links: &[(Option<String>, LinkFile)],
     known: &BTreeMap<Named, Uuid>,
 ) -> Result<Vec<(Option<String>, MenuLink)>> {
+    let by_key: BTreeMap<&str, (&LinkTarget, String)> = stored
+        .flatten()
+        .into_iter()
+        .filter_map(|(_, _, link)| {
+            let (_, name) = crate::paths::reference(&link.target)?;
+            let written = format!("{}/{}", name.subtype, name.key);
+            Some((link.id.as_str(), (&link.target, written)))
+        })
+        .collect();
     links
         .iter()
         .map(|(parent, link)| {
+            let mut target = target_of(link, known)?;
+            if let Some((kept, written)) = by_key.get(link.id.as_str()) {
+                let named = match kept {
+                    LinkTarget::KeyedTerm(_) => &link.term,
+                    _ => &link.item,
+                };
+                if named.as_ref() == Some(written) {
+                    target = (*kept).clone();
+                }
+            }
             Ok((
                 parent.clone(),
                 MenuLink {
                     id: link.id.clone(),
                     title: link.title.clone(),
-                    target: target_of(link, known)?,
+                    target,
                     position: link.position,
                     enabled: link.enabled,
                     children: Vec::new(),
@@ -1467,7 +1493,7 @@ async fn plan_menu(
             }
         }
     }
-    let changes = link_changes(&stored, &wanted_links(&links, &known)?)?;
+    let changes = link_changes(&stored, &wanted_links(&stored, &links, &known)?)?;
     Ok(PlannedMenu {
         path: path.to_owned(),
         menu: file.menu,
@@ -1678,9 +1704,8 @@ impl ContentImport {
                 known.insert(named, id);
             }
         }
-        let wanted = wanted_links(&menu.links, &known)?;
         Box::pin(site.change_menu(&menu.menu, &move |stored: &Menu| {
-            merged(&stored.links, &wanted)
+            merged(&stored.links, &wanted_links(stored, &menu.links, &known)?)
         }))
         .await?;
         Ok(())
@@ -2191,11 +2216,22 @@ fn pruned(plan: &PrunePlan, dry_run: bool) -> Pruned {
 
 /// Whether export writes `link` (a link to an item or a term without a key is not written, so
 /// a prune never removes it).
-fn expressible(link: &MenuLink, keyed: &BTreeSet<Uuid>) -> bool {
+fn expressible(link: &MenuLink, keyed: &KeyIndex) -> bool {
     match &link.target {
-        LinkTarget::Item { id } | LinkTarget::Term { id } => keyed.contains(id),
+        LinkTarget::Item { id } | LinkTarget::Term { id } => keyed.contains_key(id),
+        LinkTarget::KeyedItem(name) => has_key(keyed, Kind::Content, name),
+        LinkTarget::KeyedTerm(name) => has_key(keyed, Kind::Term, name),
         LinkTarget::Path { .. } | LinkTarget::Url { .. } => true,
     }
+}
+
+/// Whether an item of `kind` has the key `name` names now.
+fn has_key(keys: &KeyIndex, kind: Kind, name: &KeyName) -> bool {
+    keys.values().any(|(entity_type, subtype, key)| {
+        entity_type == kind.entity_type()
+            && subtype == name.subtype.as_str()
+            && key == name.key.as_str()
+    })
 }
 
 /// The keys of `links` to remove: not in `kept`, written by export, and with nothing below
@@ -2203,7 +2239,7 @@ fn expressible(link: &MenuLink, keyed: &BTreeSet<Uuid>) -> bool {
 fn doomed_links(
     links: &[MenuLink],
     kept: &BTreeSet<String>,
-    keyed: &BTreeSet<Uuid>,
+    keyed: &KeyIndex,
     out: &mut BTreeSet<String>,
 ) -> bool {
     let mut all_go = true;
@@ -2389,7 +2425,11 @@ impl Tool<AppContext, Invoker> for ContentPrune {
             ));
         }
         let keys = site.every_key().await?;
-        let keyed: BTreeSet<Uuid> = keys.iter().map(|(id, _, _, _)| *id).collect();
+        let keyed: KeyIndex = keys
+            .iter()
+            .cloned()
+            .map(|(id, entity_type, type_name, key)| (id, (entity_type, type_name, key)))
+            .collect();
         let items = Box::pin(Self::doomed_items(site, &manifest, &present, &keys)).await?;
         let mut links = BTreeMap::new();
         for name in &manifest.menu {
@@ -2588,18 +2628,62 @@ mod tests {
             link("a", path("/a"), vec![link("kept", path("/k"), Vec::new())]),
             link("b", path("/b"), vec![link("c", path("/c"), Vec::new())]),
             link("hidden", LinkTarget::Item { id: unkeyed }, Vec::new()),
+            link("gone", LinkTarget::KeyedItem(about()), Vec::new()),
         ];
         let kept = BTreeSet::from(["kept".to_owned()]);
         let mut gone = BTreeSet::new();
-        doomed_links(&stored, &kept, &BTreeSet::new(), &mut gone);
+        doomed_links(&stored, &kept, &KeyIndex::new(), &mut gone);
         assert_eq!(
             gone,
             BTreeSet::from(["b".to_owned(), "c".to_owned()]),
-            "`a` holds a link that stays; `hidden` is not written by export"
+            "`a` holds a link that stays; `hidden` and `gone` are not written by export"
         );
         let left = without(&stored, &gone);
         let ids: Vec<&str> = left.iter().map(|l| l.id.as_str()).collect();
-        assert_eq!(ids, ["a", "hidden"]);
+        assert_eq!(ids, ["a", "hidden", "gone"]);
+        // An item has the key: export writes the link, so a file without it means it goes.
+        let of = |kind: Kind| (kind.entity_type().to_owned(), "page".into(), "about".into());
+        for (kind, goes) in [(Kind::Content, true), (Kind::Term, false)] {
+            let keyed = KeyIndex::from([(Uuid::now_v7(), of(kind))]);
+            let mut gone = BTreeSet::new();
+            doomed_links(&stored, &kept, &keyed, &mut gone);
+            assert_eq!(gone.contains("gone"), goes);
+        }
+    }
+
+    fn about() -> KeyName {
+        KeyName::parse("key:page/about").expect("a name")
+    }
+
+    /// A link that names its item by the key the file says goes on doing so; another item's does
+    /// not.
+    #[test]
+    fn a_link_by_key_stays_one_when_the_file_names_the_same_item() {
+        let stored = Menu {
+            links: vec![link("a", LinkTarget::KeyedItem(about()), Vec::new())],
+            ..Menu::new(Identifier::new("main").expect("a name"), "Main")
+        };
+        let id = Uuid::now_v7();
+        for (key, same) in [("about", true), ("other", false)] {
+            let mut skipped = Vec::new();
+            let mut file = link_files(
+                "main",
+                &[link("a", path("/a"), Vec::new())],
+                &KeyIndex::new(),
+                &mut skipped,
+            );
+            file[0].path = None;
+            file[0].item = Some(format!("page/{key}"));
+            let links = vec![(None, file.remove(0))];
+            let known = BTreeMap::from([(("content".into(), "page".into(), key.into()), id)]);
+            let wanted = wanted_links(&stored, &links, &known).expect("wanted");
+            let target = if same {
+                LinkTarget::KeyedItem(about())
+            } else {
+                LinkTarget::Item { id }
+            };
+            assert_eq!(wanted[0].1.target, target);
+        }
     }
 
     fn listed(title: &str, id: Uuid, revision: Uuid) -> Listed {

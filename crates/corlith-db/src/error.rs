@@ -38,6 +38,7 @@ pub fn map_error(error: sqlx::Error) -> Error {
             _ if transient(db.as_ref()) => Error::storage(format!("{TRANSIENT}: {error}")),
             _ if locked(db.as_ref()) => Error::storage(format!("{BUSY}: {error}")),
             _ if timed_out(db.as_ref()) => Error::storage(format!("{TIMED_OUT}: {error}")),
+            _ if refused_text(db.as_ref()) => Error::storage(format!("{REFUSED_TEXT}: {error}")),
             _ => Error::storage(error),
         },
         _ => Error::storage(error),
@@ -102,6 +103,32 @@ pub(crate) fn is_timed_out(error: &Error) -> bool {
 #[cfg(test)]
 pub(crate) fn timed_out_for_tests() -> Error {
     Error::storage(format!("{TIMED_OUT}: the driver's own words"))
+}
+
+/// How [`map_error`] begins what the database answered about the text of a query.
+const REFUSED_TEXT: &str = "the database refused the text of a query";
+
+/// A database that answered that it cannot read a text it was given: PostgreSQL's syntax error
+/// (`42601`, which `to_tsquery` raises), data exceptions (class `22`) and `54000` (a value too
+/// long for the index), MySQL's and MariaDB's parse error (1064), and what SQLite's full-text
+/// module says of a query. A connection that broke, a full disk or a missing table is none.
+fn refused_text(db: &dyn DatabaseError) -> bool {
+    if let Some(mysql) = db.try_downcast_ref::<MySqlDatabaseError>() {
+        return mysql.number() == 1064;
+    }
+    if db.try_downcast_ref::<SqliteError>().is_some() {
+        let message = db.message();
+        return message.starts_with("fts5:") || message == "unterminated string";
+    }
+    db.code().is_some_and(|code| {
+        code == "42601" || code == "54000" || (code.len() == 5 && code.starts_with("22"))
+    })
+}
+
+/// Whether `error` is a database's refusal of a query's text, as [`map_error`] says it: the
+/// database is there and answered, so the same query would be refused again.
+pub fn is_refused_text(error: &Error) -> bool {
+    matches!(error, Error::Storage(message) if message.starts_with(REFUSED_TEXT))
 }
 
 /// The constraint a unique violation names, when `error` is one that [`map_error`] produced
@@ -233,6 +260,20 @@ fn lookup_unique(table: &str, columns: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sixteenth review G17: only the database's answer about a query's text reads as no match,
+    /// never a connection that broke.
+    #[test]
+    fn a_lost_connection_is_no_refused_text() {
+        for lost in [
+            sqlx::Error::Io(std::io::ErrorKind::ConnectionReset.into()),
+            sqlx::Error::PoolClosed,
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::WorkerCrashed,
+        ] {
+            assert!(!is_refused_text(&map_error(lost)));
+        }
+    }
 
     #[test]
     fn parses_mysql_key_names() {

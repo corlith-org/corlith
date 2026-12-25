@@ -8,6 +8,10 @@
 //! * what they sent and hold ([`crate::plugin_visitors::personal`]);
 //! * their address, where the site's mail may be from it ([`crate::plugin_outside::senders`]).
 //!
+//! An erasure also deletes what the queue holds for the site itself: its own mail to the person and
+//! jobs that carry the address ([`site_jobs`]), and what the site remembers of the account beside it
+//! ([`crate::state::forget_account`]). An export does not show those.
+//!
 //! **Messages that wait to go out in the name of an erased sender** go out from the site's own
 //! address. Deleting them would lose mail of others, and holding them would leave the address in
 //! the queue and somebody waiting for a message nobody released.
@@ -25,8 +29,8 @@
 //!
 //! **Kept on purpose**: the person's entry in the list of addresses that get no mail. It exists
 //! because they complained, or mail to them came back; without it the site would write to them
-//! again. The export shows it. And what the site itself keeps — the account, content, the audit
-//! log — is no plugin's.
+//! again. The export shows it. The account, content and the audit log are kept too: they are the
+//! site's.
 //!
 //! Both are audited without the address, behind `user.administer` and the session's step-up.
 
@@ -168,7 +172,9 @@ pub struct PersonalData {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Erased {
     pub records: u64,
+    /// Queued messages, the site's own to the person among them.
     pub messages: u64,
+    /// Jobs of plugins, and the site's own that carried the address.
     pub jobs: u64,
     pub files: u64,
     pub grants: u64,
@@ -469,8 +475,9 @@ pub async fn export(ctx: &AppContext, actor: &Actor, address: &str) -> Result<Pe
     .await
 }
 
-/// Delete everything [`export`] would list but the entry that stops mail, and what is only
-/// remembered of the person: by messages (their keys and unsubscribe routes), by the link check
+/// Delete everything [`export`] would list but the entry that stops mail, the site's own mail and
+/// jobs that carry the address, and what is only remembered of the person: beside their account,
+/// by messages (their keys and unsubscribe routes), by the link check
 /// (addresses copied from content) and by a sign-in at a connection's provider that was not
 /// finished; then look again.
 pub async fn erase(ctx: &AppContext, actor: &Actor, address: &str) -> Result<Erased> {
@@ -494,8 +501,14 @@ pub async fn erase_within(
             let Gathered { data, holders } = gather(ctx, &person).await?;
             // First, while its records may still tell a plugin which of its values to delete.
             let mut answered = ask::<asked::Erased>(ctx, &person, asked::ERASE, answer).await?;
-            let (messages, running) = forget(ctx, data.messages.iter().map(|m| m.id)).await?;
-            let (jobs, more) = forget(ctx, data.jobs.iter().map(|job| job.id)).await?;
+            let mail = mail_about(ctx, &person).await?;
+            let (messages, running) = forget(ctx, mail.iter().map(|found| found.id)).await?;
+            let (site_jobs, unchanged) = site_jobs(ctx, &person).await?;
+            let jobs = data.jobs.iter().map(|job| job.id).chain(site_jobs);
+            let (jobs, more) = forget(ctx, jobs).await?;
+            for account in &person.accounts {
+                crate::state::forget_account(&ctx.kv, *account).await?;
+            }
             forget_mentions(ctx, &person).await?;
             links::forget_mentions(ctx, &person).await?;
             connections::forget_accounts(ctx, &person.accounts).await?;
@@ -558,7 +571,7 @@ pub async fn erase_within(
                     .said
                     .values()
                     .fold(0, |sum: u64, answer| sum.saturating_add(answer.erased)),
-                running: running + more + in_their_name,
+                running: running + more + unchanged + in_their_name,
                 sender,
                 no_mail_kept: data.no_mail.is_some(),
                 left: left.into_iter().collect(),
@@ -587,11 +600,17 @@ pub async fn erase_within(
 
 /// Ask the queue's jobs `ids` to stop, then delete them: how many went, and how many run still.
 async fn forget(ctx: &AppContext, ids: impl Iterator<Item = Uuid>) -> Result<(u64, u64)> {
-    let ids: Vec<Uuid> = ids.collect();
     let jobs = ctx.jobs.jobs();
-    for id in &ids {
-        jobs.cancel(*id).await?;
+    let mut there = Vec::new();
+    for id in ids {
+        match jobs.cancel(id).await {
+            Ok(_) => there.push(id),
+            // It ended and was cleared away since it was found.
+            Err(Error::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
     }
+    let ids = there;
     let gone = jobs.forget_jobs(&ctx.db, &ids).await?;
     let all = u64::try_from(ids.len()).unwrap_or(u64::MAX);
     Ok((gone, all.saturating_sub(gone)))
@@ -832,13 +851,20 @@ struct Found {
     payload: Option<Value>,
     /// Whether its unique key, or what its last failure said, names the person.
     beside: bool,
+    /// Whether its unique key does.
+    by_key: bool,
 }
 
-/// The jobs of type `kind` that are `about` the person, whatever became of them. It is given the
+/// The jobs of type `kind`.
+fn of_type(kind: &str) -> Expr {
+    Expr::col("job_type").eq(kind)
+}
+
+/// The jobs among `which` that are `about` the person, whatever became of them. It is given the
 /// payload, and whether the job's key or last failure names them.
 async fn queued(
     ctx: &AppContext,
-    kind: &str,
+    which: Expr,
     person: &Person,
     about: impl Fn(&Value, bool) -> bool,
 ) -> Result<Vec<Found>> {
@@ -851,7 +877,7 @@ async fn queued(
                 &Query::select()
                     .columns(["id", "state", "payload", "unique_key", "last_error"])
                     .from(JOBS)
-                    .and_where(Expr::col("job_type").eq(kind))
+                    .and_where(which.clone())
                     .and_where(Expr::col("id").gt(last))
                     .order_by("id", Order::Asc)
                     .limit(BATCH)
@@ -864,10 +890,9 @@ async fn queued(
         last = *newest;
         for (id, state, payload, key, error) in rows {
             let payload = payload.map(|Json(payload)| payload);
-            let beside = [key, error]
-                .iter()
-                .flatten()
-                .any(|text| person.is_named_in(text));
+            let named = |text: Option<String>| text.is_some_and(|text| person.is_named_in(&text));
+            let by_key = named(key);
+            let beside = by_key || named(error);
             if about(payload.as_ref().unwrap_or(&Value::Null), beside)
                 && let Some(state) = JobState::parse(&state)
             {
@@ -876,6 +901,7 @@ async fn queued(
                     state,
                     payload,
                     beside,
+                    by_key,
                 });
             }
         }
@@ -888,7 +914,7 @@ async fn jobs(ctx: &AppContext, person: &Person) -> Result<Vec<PersonalJob>> {
     for kind in [PluginJob::TYPE, KeptNotification::TYPE] {
         for Found {
             id, state, payload, ..
-        } in queued(ctx, kind, person, about).await?
+        } in queued(ctx, of_type(kind), person, about).await?
         {
             let Some(payload) = payload else { continue };
             let read = if kind == PluginJob::TYPE {
@@ -945,7 +971,7 @@ async fn send_as_site(ctx: &AppContext, person: &Person) -> Result<u64> {
     let own = serde_json::to_value(own).map_err(Error::internal)?;
     let from = |payload: &Value, _| is_from(person, payload);
     let mut running = 0;
-    for found in queued(ctx, SendMail::TYPE, person, from).await? {
+    for found in queued(ctx, of_type(SendMail::TYPE), person, from).await? {
         let Some(mut payload) = found.payload else {
             continue;
         };
@@ -970,7 +996,7 @@ async fn send_as_site(ctx: &AppContext, person: &Person) -> Result<u64> {
 async fn named_in_mail(ctx: &AppContext, person: &Person) -> Result<BTreeSet<Identifier>> {
     let names =
         |payload: &Value, beside| was_a_senders(payload) && (beside || person.is_named_by(payload));
-    let queued = queued(ctx, SendMail::TYPE, person, names).await?;
+    let queued = queued(ctx, of_type(SendMail::TYPE), person, names).await?;
     let ids: Vec<Uuid> = queued.iter().map(|found| found.id).collect();
     let packages = packages_of(ctx, &ids).await?;
     packages.into_values().map(Identifier::new).collect()
@@ -998,10 +1024,58 @@ async fn packages_of(ctx: &AppContext, ids: &[Uuid]) -> Result<BTreeMap<Uuid, St
     Ok(senders)
 }
 
+/// The queued messages to the person, or that say something of them: those of plugins and the
+/// site's own. Where answers to all the site's mail go to them, that alone makes no message theirs:
+/// everybody's would be.
+async fn mail_about(ctx: &AppContext, person: &Person) -> Result<Vec<Found>> {
+    let answers = ctx.mail.mailer().config().reply_to.as_ref();
+    let answers_go_to_them = answers.is_some_and(|to| to.folded() == person.address);
+    let theirs = |payload: &Value, beside| {
+        if !answers_go_to_them {
+            return is_theirs(person, payload, beside);
+        }
+        let mut payload = payload.clone();
+        if let Some(answers) = payload.pointer_mut("/email/reply_to") {
+            *answers = Value::Null;
+        }
+        is_theirs(person, &payload, beside)
+    };
+    queued(ctx, of_type(SendMail::TYPE), person, theirs).await
+}
+
+/// The site's own jobs, messages apart, that carry the person's address, such as a request for a
+/// new password: those to delete, and how many could not be changed because they run. An id alone
+/// makes no job theirs: work on an account that stays is still to be done. Where only the last
+/// failure says the address, the job stays and the failure is forgotten.
+async fn site_jobs(ctx: &AppContext, person: &Person) -> Result<(Vec<Uuid>, u64)> {
+    let person = Person {
+        accounts: Vec::new(),
+        guests: Vec::new(),
+        ..person.clone()
+    };
+    let others =
+        Expr::col("job_type").is_not_in([PluginJob::TYPE, KeptNotification::TYPE, SendMail::TYPE]);
+    let about = |payload: &Value, beside| beside || person.is_named_by(payload);
+    let (mut theirs, mut running) = (Vec::new(), 0);
+    for found in queued(ctx, others, &person, about).await? {
+        match found.payload {
+            Some(payload)
+                if !found.state.is_final() && !found.by_key && !person.is_named_by(&payload) =>
+            {
+                let jobs = ctx.jobs.jobs();
+                if !jobs.rewrite_job(&ctx.db, found.id, payload, false).await? {
+                    running += 1;
+                }
+            }
+            _ => theirs.push(found.id),
+        }
+    }
+    Ok((theirs, running))
+}
+
 /// The queued messages of plugins to the person, or that say something of them.
 async fn messages(ctx: &AppContext, person: &Person) -> Result<Vec<PersonalMessage>> {
-    let theirs = |payload: &Value, beside| is_theirs(person, payload, beside);
-    let queued = queued(ctx, SendMail::TYPE, person, theirs).await?;
+    let queued = mail_about(ctx, person).await?;
     let ids: Vec<Uuid> = queued.iter().map(|found| found.id).collect();
     let mut senders = packages_of(ctx, &ids).await?;
     let mut found = Vec::new();

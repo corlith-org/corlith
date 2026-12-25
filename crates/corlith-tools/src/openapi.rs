@@ -150,6 +150,7 @@ mod tests {
         let described = Described {
             definition: &IMPORT,
             dry_run: true,
+            destroys_as_a_step: false,
             input: json!({ "type": "object", "properties": { "documents": { "type": "object" } } }),
             output: json!({ "type": "object" }),
         };

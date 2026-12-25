@@ -23,7 +23,7 @@ pub async fn run(command: AiCommand, env: &Environment, io: &mut Io<'_>) -> Resu
             out,
             plugin_id,
         } => {
-            let assistant = env.assistant()?.ok_or_else(not_configured)?;
+            let assistant = env.assistant()?.ok_or_else(|| not_configured(env, None))?;
             let instructions = read_instructions(&instructions)?;
             draft(&assistant, instructions, plugin_id.as_deref(), &out, io).await
         }
@@ -32,8 +32,12 @@ pub async fn run(command: AiCommand, env: &Environment, io: &mut Io<'_>) -> Resu
             image,
             image_digest,
             no_compile,
+            provider,
         } => {
-            let gateway = env.model_gateway()?.ok_or_else(not_configured)?;
+            let name = provider.as_deref();
+            let gateway = env
+                .model_gateway(name)?
+                .ok_or_else(|| not_configured(env, name))?;
             let compile = (!no_compile).then(|| {
                 (
                     sdk,
@@ -49,11 +53,16 @@ pub async fn run(command: AiCommand, env: &Environment, io: &mut Io<'_>) -> Resu
     }
 }
 
-fn not_configured() -> Error {
-    Error::config(
-        "the assistant is not configured: set ai.api_key \
-         (for example the CORLITH_AI__API_KEY environment variable)",
-    )
+fn not_configured(env: &Environment, provider: Option<&str>) -> Error {
+    match env.model_source(provider) {
+        Ok(source) => Error::config(format!(
+            "the assistant is not configured: set {}.api_key \
+             (for example the {} environment variable)",
+            source.section(),
+            source.key_variable()
+        )),
+        Err(error) => error,
+    }
 }
 
 /// Run the built-in qualification suite through `gateway` with the plugin host's manifest

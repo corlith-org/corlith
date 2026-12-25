@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use corlith_core::{Error, HookBus, Identifier, Result, ValidationErrors, msg};
-use corlith_db::sea_query::{Expr, ExprTrait as _, Query};
+use corlith_db::sea_query::{Asterisk, Expr, ExprTrait as _, Func, Query};
 use corlith_db::{Db, Tx, json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,6 +22,17 @@ fn of_subtype(entity_type: &Identifier, name: &Identifier) -> Expr {
     Expr::col("entity_type")
         .eq(entity_type.as_str())
         .and(Expr::col("subtype").eq(name.as_str()))
+}
+
+/// The entities of `entity_type.name` that hold a value of one of `fields`: those that removing the
+/// fields takes a value from.
+fn holding(
+    json: &dyn json::JsonDialect,
+    entity_type: &Identifier,
+    name: &Identifier,
+    fields: &[Identifier],
+) -> Result<Expr> {
+    Ok(of_subtype(entity_type, name).and(json.has_any_key(Expr::col("fields"), fields)?))
 }
 
 /// Store a new subtype document; a conflict if the name is taken. A plain insert: an
@@ -342,6 +353,24 @@ impl SubtypeStore {
             .into_iter()
             .map(|(key, data)| parse_subtype(&key, data))
             .collect()
+    }
+
+    /// How many entities of `subtype`, translations among them, hold a value of `field`: what
+    /// removing the field takes it from. Whoever may see them: a number, and nothing of any.
+    pub async fn holding(&self, subtype: &Subtype, field: &Identifier) -> Result<u64> {
+        let db = self.config.db();
+        let json = json::for_backend(db.backend());
+        let fields = std::slice::from_ref(field);
+        let (count,): (i64,) = db
+            .fetch_one(
+                &Query::select()
+                    .expr(Func::count(Expr::col(Asterisk)))
+                    .from("entities")
+                    .and_where(holding(json, &subtype.entity_type, &subtype.name, fields)?)
+                    .to_owned(),
+            )
+            .await?;
+        Ok(u64::try_from(count).unwrap_or_default())
     }
 
     /// Store a new subtype. Conflict if one with the same name exists.
@@ -950,8 +979,7 @@ async fn strip_removed_fields(
             &Query::select()
                 .columns(["id", "revision_id"])
                 .from("entities")
-                .and_where(of_subtype(entity_type, name))
-                .and_where(json.has_any_key(Expr::col("fields"), &removed)?)
+                .and_where(holding(json, entity_type, name, &removed)?)
                 .to_owned(),
         )
         .await?;
@@ -965,8 +993,7 @@ async fn strip_removed_fields(
                     json.remove_keys(Expr::col("fields_search"), &removed)?,
                 ),
             ])
-            .and_where(of_subtype(entity_type, name))
-            .and_where(json.has_any_key(Expr::col("fields"), &removed)?)
+            .and_where(holding(json, entity_type, name, &removed)?)
             .to_owned(),
     )
     .await?;

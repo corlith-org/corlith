@@ -46,6 +46,9 @@ async fn the_page_of_agents_makes_limits_and_stops_them(db: corlith_db::Db) {
     let props = &shown.json()["props"];
     assert_eq!(props["agents"], json!([]));
     assert_eq!(props["policy"]["setting"], "ai.data.outside");
+    let both = json!(["site_assistant", "plugin_assistant"]);
+    assert_eq!(props["policy"]["used_by"], both);
+    assert_eq!(props["named_policies"], json!([]));
     assert!(
         props["policy"]["classes"]
             .as_array()
@@ -129,4 +132,43 @@ async fn the_page_of_agents_makes_limits_and_stops_them(db: corlith_db::Db) {
     for all in ["/admin/agents/pause-all", "/admin/agents/resume-all"] {
         no_store(&send(&mut client, Method::POST, all, &json!({})).await);
     }
+}
+
+/// Every named provider is shown with its own list and who asks it, and never with its key.
+#[corlith_db::test]
+async fn the_page_shows_each_model_provider_without_its_key(db: corlith_db::Db) {
+    let app = app_with(db, |builder| {
+        builder.settings(|settings| {
+            settings.ai.providers.insert(
+                "local".to_owned(),
+                serde_json::from_value(json!({
+                    "provider": "openai_compatible",
+                    "base_url": "http://127.0.0.1:9/v1",
+                    "model": "m",
+                    "api_key": "key-that-nobody-may-read",
+                    "data": ["configuration"],
+                }))
+                .expect("a provider"),
+            );
+            settings.ai.site_assistant_provider = Some("local".to_owned());
+        })
+    })
+    .await;
+    let ctx = app.context();
+    role(ctx, "keeper", &["admin.access", "agents.administer"]).await;
+    user(ctx, "kim", &["keeper"]).await;
+    let mut client = sign_in(&app, "kim").await;
+    let shown = page(&mut client, "/admin/agents").await;
+    assert!(!shown.text().contains("key-that-nobody-may-read"));
+    let props = &shown.json()["props"];
+    assert_eq!(props["policy"]["used_by"], json!(["plugin_assistant"]));
+    let named = &props["named_policies"][0];
+    assert_eq!(named["provider"], "local (openai_compatible at 127.0.0.1)");
+    assert_eq!(named["setting"], "ai.providers.local.data");
+    assert_eq!(named["configured"], true);
+    assert_eq!(named["used_by"], json!(["site_assistant"]));
+    let classes = named["classes"].as_array().expect("classes");
+    let allowed = classes.iter().filter(|row| row["allowed"] == true);
+    let allowed: Vec<_> = allowed.map(|row| row["class"].clone()).collect();
+    assert_eq!(allowed, ["configuration"]);
 }

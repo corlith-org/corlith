@@ -86,6 +86,9 @@ const RIGHTS: &str = "it changes who may do what: a person makes such a change i
 const OPERATORS: &str = "it is the site operator's own, on the command line";
 const DECIDES: &str = "it decides what tokens may do or have asked for, which no token may ask";
 
+const STRUCTURE: &str = "it destroys part of how the site is built, and what a request shows a person does not \
+                         say yet how much is lost";
+
 /// Every other tool that needs a person, with why it cannot be asked for.
 pub const NOT_ASKABLE: &[(&str, &str)] = &[
     ("agent.create", RIGHTS),
@@ -107,6 +110,7 @@ pub const NOT_ASKABLE: &[(&str, &str)] = &[
     ("deploy.mark", RIGHTS),
     ("deploy.run", OPERATORS),
     ("import.rollback", OPERATORS),
+    ("listing.delete", STRUCTURE),
     (
         "log.undo",
         "undoing a recorded change may change who may do what, as that change did",
@@ -119,6 +123,7 @@ pub const NOT_ASKABLE: &[(&str, &str)] = &[
     ("role.revoke", RIGHTS),
     ("state.delete", OPERATORS),
     ("translations.import", RIGHTS),
+    ("type.remove_field", STRUCTURE),
     ("user.assign_role", RIGHTS),
     ("user.block", RIGHTS),
     (

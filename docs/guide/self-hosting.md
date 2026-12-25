@@ -495,6 +495,22 @@ See [agents.md](agents.md) for what these settings do.
 | `site_assistant_daily_tokens` | `CORLITH_AI__SITE_ASSISTANT_DAILY_TOKENS` | `500000` | How many tokens the site assistant may use in a day (UTC) for one person: at least 30000. |
 | `data.outside` | `CORLITH_AI__DATA__OUTSIDE` (e.g. `'["published_content"]'`) | `["published_content", "package_source"]` | The kinds of the site's data an outside provider may be sent. A list replaces the default. See [which data a model may be sent](agent-identities.md#which-data-a-model-may-be-sent). |
 | `data.self_hosted` | `CORLITH_AI__DATA__SELF_HOSTED` | `["published_content", "configuration", "package_source"]` | The kinds a provider of your own may be sent. |
+| `site_assistant_provider` | `CORLITH_AI__SITE_ASSISTANT_PROVIDER` | unset | The name of the provider the site assistant asks. Unset: the one the settings above describe. |
+| `plugin_assistant_provider` | `CORLITH_AI__PLUGIN_ASSISTANT_PROVIDER` | unset | The same for the assistant that drafts plugins, `corlith ai draft` and `corlith ai qualify`. |
+
+### `[ai.providers.NAME]`
+
+More model providers, each under a name of your choice: small letters, digits and single underscores,
+at most 32 characters, beginning with a letter. A provider is asked only where `site_assistant_provider`
+or `plugin_assistant_provider` names it. See
+[more than one provider](agents.md#more-than-one-provider).
+
+| Key | Environment variable, for the name `local` | Default | Meaning |
+|---|---|---|---|
+| `provider` | `CORLITH_AI__PROVIDERS__LOCAL__PROVIDER` | must be set | `anthropic` or `openai_compatible`. |
+| `api_key` | `CORLITH_AI__PROVIDERS__LOCAL__API_KEY` | unset | As in `[ai]`. |
+| `data` | `CORLITH_AI__PROVIDERS__LOCAL__DATA` | `[]` | The kinds of the site's data this provider may be sent. Without the list it is sent nothing of the site; `ai.data` does not count for it. |
+| `model`, `base_url`, `tool_calling`, `timeout_secs`, `max_retries`, `allow_insecure_http` | `CORLITH_AI__PROVIDERS__LOCAL__MODEL` and so on | as in `[ai]` | As in `[ai]`. `openai_compatible` needs `model` and `base_url`. |
 
 ### `[text]`
 
@@ -630,7 +646,7 @@ operator:
 | `time_zone` | UTC | The time zone of `when`, such as `Europe/Paris`. |
 | `dir` | unset | The directory they are written to, as an absolute path. It must exist. Either this or `bucket`. |
 | `work_dir` | `backup-work` beside `storage.files_dir` | With `bucket`: where a backup is written before it is sent, as an absolute path that exists. The same rules as for `dir`. |
-| `keep` | `7` | How many are kept. |
+| `keep` | `7` | How many are kept: so many of those the schedule made, and as many of those somebody asked for. |
 | `keep_days` | unset | For how many days each is kept, instead of `keep`. The newest always is. |
 | `contents` | `whole` | `whole`, or `sanitised` for [copies without personal data](#a-copy-for-development), which do not bring the site back. Without `backup.key` a sanitised copy is **not encrypted**, whatever `unencrypted` says. |
 | `unencrypted` | `false` | Write whole backups although there is no `backup.key`. Without it the site does not start with such settings. Whoever has the file of a backup that is not encrypted can read it. |
@@ -1264,7 +1280,7 @@ of mail, caches and the search index. The manifest names these tables.
 settings of plugins, and the per-site keys the last two are sealed with (they are in the database).
 Treat it as you would the accounts. It never holds keys and passwords of the server's configuration:
 `backup.key`, `plugins.ledger_key` or the file `.ledger-key`, the database's, mail server's or
-bucket's passwords, `ai.api_key`. Keep those yourself, and with them:
+bucket's passwords, `ai.api_key` and the keys in `[ai.providers]`. Keep those yourself, and with them:
 
 | What | Where | Why |
 |---|---|---|
@@ -1325,7 +1341,10 @@ keep = 14
   is there stay. So do the ones made before you changed `dir` or `bucket`, or restored the site: delete
   those yourself.
 - **None is made** in a preview, in maintenance mode, or while `corlith restore` runs on the same server;
-  one that is due is made afterwards.
+  one that is due is made afterwards. A backup that maintenance or a restart of the server stopped after
+  its file was written takes that file away again if it can within twenty seconds. A large one often
+  cannot: then the next attempt finds the file, counts it as the backup that was due, and writes no
+  second one.
 - **A failure** is tried again twice. Then administrators are told by mail, once a day at most. The
   dashboard, `corlith status` and `corlith doctor` say when the last good one was made, what went wrong,
   and when none was made although it was due. They also say when backups are **not encrypted**, all or some
@@ -1333,6 +1352,11 @@ keep = 14
 - **Do not start a second server on a raw copy of the database** with the same `dir` or bucket: the copy
   has the records too, and would delete the first one's backups by its own count. `corlith restore` and
   `corlith preview` leave the records out.
+
+**To make one now**, an administrator presses *Back up now* on the dashboard and confirms who they are,
+or the operator runs `corlith backup now`. It is the scheduled backup with the same settings and place,
+made however lately the last one was, and it takes the place of no scheduled one: those asked for are counted towards `keep` by themselves. It is refused while
+one is being written or one that was asked for waits, and it is in the audit log (`backup.start`).
 
 Backups are made by the [background workers](#background-workers), in a queue of their own (`backups`):
 one at a time, however many servers there are, and no other job waits for them. With several, each must see the directory at the same path. Try a restore now and

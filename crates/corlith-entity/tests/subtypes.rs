@@ -228,6 +228,15 @@ async fn removing_a_field_strips_its_values_from_entities(db: Db) {
     let other = f
         .create("content", "page", "Page", json!({ "body": "b" }))
         .await;
+    // What it is going to take is counted beforehand: of this type, of who has a value.
+    f.create("content", "article", "Without", json!({ "body": "b" }))
+        .await;
+    let article = f.subtypes.get(&name("content"), &name("article")).await;
+    let article = article.expect("the type");
+    let held = f.subtypes.holding(&article, &name("subtitle")).await;
+    assert_eq!(held.expect("counted"), 1);
+    let held = f.subtypes.holding(&article, &name("body")).await;
+    assert_eq!(held.expect("counted"), 2, "none of another type");
     f.subtypes
         .remove_field(&name("content"), &name("article"), &name("subtitle"))
         .await

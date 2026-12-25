@@ -11,6 +11,8 @@
 //!   whatever comes in meanwhile, and each request is told of once. An agent that files hundreds
 //!   costs each mailbox one message an hour. One that a person could not decide is looked at again
 //!   when what they may do has changed.
+//! * **One's own choice**: an account turns them off for itself ([`choose`]); they are on until
+//!   it does. What was not told meanwhile is told when it turns them on again.
 //! * **Off** with `approvals.notices = false`, while requests are turned off, and in a preview.
 
 use std::collections::BTreeSet;
@@ -94,6 +96,28 @@ fn key(account: Uuid) -> String {
     format!("told:{}", account.hyphenated())
 }
 
+/// Where it is kept that an account wants no notices.
+fn off(account: Uuid) -> String {
+    format!("off:{}", account.hyphenated())
+}
+
+/// Whether `account` wants these notices: every one does until it says otherwise.
+pub async fn wanted(ctx: &AppContext, account: Uuid) -> Result<bool> {
+    Ok(store(ctx)?.get(&off(account)).await?.is_none())
+}
+
+/// Keep what `account` chose for itself. Whoever calls this has established that it is the
+/// account that asks.
+pub async fn choose(ctx: &AppContext, account: Uuid, wanted: bool) -> Result<()> {
+    let store = store(ctx)?;
+    if wanted {
+        store.delete(&off(account)).await?;
+    } else {
+        store.set(&off(account), &json!(true)).await?;
+    }
+    Ok(())
+}
+
 /// Forget what was told to whoever decides no longer, whether or not notices are sent: should they
 /// decide again, they are told from the beginning.
 async fn forget(ctx: &AppContext, store: &KvNamespace) -> Result<()> {
@@ -128,6 +152,9 @@ pub async fn tell(ctx: &AppContext) -> Result<usize> {
     let interval = TimeDelta::minutes(i64::from(settings.notice_interval_minutes));
     let mut sent = 0;
     for account in deciders(ctx).await? {
+        if !wanted(ctx, account).await? {
+            continue;
+        }
         let key = key(account);
         let told: Told = match store.get(&key).await? {
             // One that cannot be read is begun anew: told twice rather than never.

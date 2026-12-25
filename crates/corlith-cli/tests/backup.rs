@@ -217,7 +217,7 @@ fn every_table_and_column_is_classified() {
         }
     }
     for (name, class) in TABLES {
-        if let Table::Anew(why) | Table::Emptied(why) = class {
+        if let Table::Anew(why) | Table::Emptied(why) | Table::Unneeded(why) = class {
             assert!(why.split_whitespace().count() >= 3, "{name}: say why");
         }
     }

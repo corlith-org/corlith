@@ -408,6 +408,7 @@ fn grave(args: &[String]) -> Option<&'static str> {
 }
 
 const LOSES: &str = "cannot be undone";
+const MAY_LOSE: &str = "may carry out a step that cannot be undone";
 const COPIES: &str = "copies everybody's personal data into a preview there";
 const POWER: &str = "changes who may do what, or what may run";
 const STARTS: &str = "applies pending migrations and starts work beside the site's own server";
@@ -476,8 +477,12 @@ fn weigh(command: &Command) -> Option<&'static str> {
             BackupCommand::Create { .. }
             | BackupCommand::Verify { .. }
             | BackupCommand::Show { .. }
-            | BackupCommand::Sanitise { .. } => None,
+            | BackupCommand::Sanitise { .. }
+            | BackupCommand::Now => None,
         },
+        // It asks before it runs a plan, and once more for each step that destroys something; but it
+        // may run one there.
+        Command::Assist(_) => Some(MAY_LOSE),
         Command::Personal(command) => match command {
             PersonalCommand::Export { .. } => None,
             PersonalCommand::Erase { yes, .. } => yes.then_some(LOSES),
@@ -495,7 +500,7 @@ fn weigh(command: &Command) -> Option<&'static str> {
         Command::Design(DesignCommand::Check) => None,
         Command::Search(SearchCommand::Rebuild | SearchCommand::Tool(_))
         | Command::Log(LogCommand::Tool(_) | LogCommand::Follow(_))
-        | Command::Media(MediaCommand::Renditions(_))
+        | Command::Media(MediaCommand::Renditions(_) | MediaCommand::Tool(_))
         | Command::Role(_)
         | Command::Agent(_)
         | Command::Approval(_)
@@ -507,8 +512,6 @@ fn weigh(command: &Command) -> Option<&'static str> {
         | Command::Term(_)
         | Command::Type(_)
         | Command::Listing(_)
-        // Its plans hold nothing that destroys or gives power, and it asks before it runs one.
-        | Command::Assist(_)
         | Command::Menu(_)
         | Command::State(_)
         | Command::Translations(_)

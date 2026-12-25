@@ -20,6 +20,10 @@ what they ask for; you sign in and decide on the site. `approvals.notices` and
 `approvals.notice_interval_minutes` in the [settings](self-hosting.md#approvals) turn this off or change
 how often.
 
+Each account can turn these messages off for itself: untick **Mail me about new requests** under
+**Approvals**. It is on until you do, and changes nothing for the others. Notices about your own
+account's safety have no such choice.
+
 `corlith approval disable` turns them off again and ends every request that waits. Everybody who decides
 requests may do that; only an administrator turns them on.
 

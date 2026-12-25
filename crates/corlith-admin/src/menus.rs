@@ -12,7 +12,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::paths::{self, MENUS_ADMINISTER};
 use corlith_kernel::terms::TERM;
-use corlith_kernel::{AppContext, CONTENT, Input, Principal};
+use corlith_kernel::{AppContext, CONTENT, Input, Principal, keys};
 use corlith_paths::menu::{BUILT_IN, MAX_DEPTH, MAX_LINKS, MenuLink};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -82,10 +82,27 @@ pub async fn form(
 ) -> Result<Response, HttpError> {
     admin(&principal, MENUS_ADMINISTER)?;
     let menu = ctx.paths.menu(parse_name(&name)?.as_str()).await?;
-    // Labels of the items and terms the menu links to, as far as the user may see them (by
-    // id: ids are unique across both).
+    // Labels of the items and terms the menu links to, as far as the user may see them, by what
+    // the link says: an id (unique across both), or a key after its entity type
+    // (`content/key:<type>/<key>`: one type name may be in both).
     let mut items = BTreeMap::new();
+    let named = keys::seen_by(&ctx, &principal, &paths::references(&menu)).await?;
     for (entity_type, ids) in [(CONTENT, menu.items()), (TERM, menu.terms())] {
+        let of_type = named.iter().filter(|((of, _), _)| *of == entity_type);
+        let of_type: Vec<_> = of_type.collect();
+        let found: Vec<Uuid> = of_type.iter().map(|(_, item)| item.id).collect();
+        let addresses = paths::addresses(&ctx, entity_type, &found).await?;
+        for ((_, name), item) in of_type {
+            items.insert(
+                format!("{entity_type}/{name}"),
+                json!({
+                    "entity_type": entity_type,
+                    "title": item.title,
+                    "path": addresses.get(&item.id),
+                    "published": item.status,
+                }),
+            );
+        }
         if ids.is_empty() {
             continue;
         }
@@ -99,7 +116,7 @@ pub async fn form(
             )
             .await?;
         let found: Vec<Uuid> = page.items.iter().map(|item| item.id).collect();
-        let addresses = corlith_kernel::paths::addresses(&ctx, entity_type, &found).await?;
+        let addresses = paths::addresses(&ctx, entity_type, &found).await?;
         for item in page.items {
             items.insert(
                 item.id.hyphenated().to_string(),

@@ -68,6 +68,7 @@ pub mod browse;
 pub mod cards;
 pub mod client;
 pub mod composition;
+mod config_keys;
 pub mod config_transfer;
 pub mod content_files;
 mod context;

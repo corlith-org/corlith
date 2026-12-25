@@ -1687,7 +1687,33 @@ impl MediaService {
         } else {
             Some(principal.user_id().ok_or(Error::Unauthenticated)?)
         };
-        let FilePage { files, total } = self.files().list(owner, offset, LIBRARY_PAGE_SIZE).await?;
+        let page = self.files().list(owner, offset, LIBRARY_PAGE_SIZE).await?;
+        self.shown_in_library(page).await
+    }
+
+    /// What a language model is told of the library on behalf of `principal`: their own files,
+    /// whatever they administer, and private ones only if `private`. A file that a visitor sent
+    /// through a package belongs to no account, so it is never among them.
+    pub(crate) async fn library_for_a_model(
+        &self,
+        principal: &Principal,
+        private: bool,
+        offset: u64,
+    ) -> Result<(Vec<LibraryFile>, u64)> {
+        // The command line's operator has no account, and so no files.
+        let Some(owner) = principal.user_id() else {
+            return Ok((Vec::new(), 0));
+        };
+        let visibility = (!private).then_some(Visibility::Public);
+        let page = self
+            .files()
+            .owned(owner, visibility, offset, LIBRARY_PAGE_SIZE)
+            .await?;
+        self.shown_in_library(page).await
+    }
+
+    async fn shown_in_library(&self, page: FilePage) -> Result<(Vec<LibraryFile>, u64)> {
+        let FilePage { files, total } = page;
         let ids: Vec<Uuid> = files.iter().map(|file| file.id).collect();
         let usage = self.files().reference_counts(&ids).await?;
         let views = self.views(&files).await?;

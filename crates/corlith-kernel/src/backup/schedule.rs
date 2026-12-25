@@ -10,6 +10,7 @@
 //!   of its own, and nothing the replaced site wrote is taken for this site's to delete.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_core::settings::{BACKUPS_KEPT, BackupContents, Settings};
@@ -22,10 +23,29 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::jobs::Every;
+use crate::jobs::{Every, Job};
 
 /// The job that makes one, as its schedule names it.
 pub const JOB: &str = "backup.scheduled";
+/// The module that runs it (`corlith-backup`), whose jobs it is.
+pub const MODULE: &str = "backup";
+/// How often a run is tried, and how long one attempt may take.
+pub const LIMITS: (u32, Duration) = (3, Duration::from_secs(24 * 60 * 60));
+
+/// Make a backup, as `[backup.schedule]` says.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MakeBackup {
+    /// A person asked for this one ([`crate::governance::operations::start_backup`]): it is made however
+    /// lately the last one was.
+    #[serde(default)]
+    pub asked: bool,
+}
+
+impl Job for MakeBackup {
+    const TYPE: &'static str = JOB;
+    /// Its own (`jobs.queues`): one may take hours, which no other job waits for.
+    const QUEUE: &'static str = "backups";
+}
 /// The runs.
 pub const RUNS_TABLE: &str = "scheduled_backups";
 /// What the one run that is at work has in the column `slot`, which is unique.
@@ -73,6 +93,10 @@ pub const RUNS: Table = Table::new(RUNS_TABLE)
     ])
     .primary_key(&["id"]);
 
+/// Whether a person asked for it. Null for those made before that was recorded, all of them the
+/// schedule's.
+pub const ASKED: Column = Column::new("asked", Type::Bool).nullable();
+
 pub const SLOT_INDEX: Index = Index::new("scheduled_backups_slot", RUNS_TABLE, &["slot"]).unique();
 pub const STATE_INDEX: Index = Index::new(
     "scheduled_backups_state",
@@ -80,7 +104,8 @@ pub const STATE_INDEX: Index = Index::new(
     &["state", "started_at"],
 );
 
-/// Which backups stay.
+/// Which backups stay: of those the schedule made, and of those people asked for, each counted by
+/// itself, so that nobody pushes the scheduled ones out by asking (eightieth review BU10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keep {
     /// The newest so many.
@@ -341,6 +366,10 @@ pub struct Proof {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub id: Uuid,
+    /// The background job that made it.
+    pub job: Uuid,
+    /// A person asked for it.
+    pub asked: bool,
     pub name: String,
     pub started_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
@@ -350,25 +379,29 @@ pub struct Run {
 
 type Row = (
     Uuid,
+    Uuid,
     String,
     Timestamp,
     Option<Timestamp>,
     Option<String>,
     Option<String>,
     Option<i64>,
+    Option<bool>,
 );
 
-const COLUMNS: [&str; 7] = [
+const COLUMNS: [&str; 9] = [
     "id",
+    "job_id",
     "name",
     "started_at",
     "ended_at",
     "digest",
     "edges",
     "bytes",
+    "asked",
 ];
 
-fn run((id, name, started_at, ended_at, digest, edges, bytes): Row) -> Run {
+fn run((id, job, name, started_at, ended_at, digest, edges, bytes, asked): Row) -> Run {
     let proof = match (
         digest,
         edges,
@@ -383,6 +416,8 @@ fn run((id, name, started_at, ended_at, digest, edges, bytes): Row) -> Run {
     };
     Run {
         id,
+        job,
+        asked: asked.unwrap_or(false),
         name,
         started_at: started_at.as_datetime(),
         ended_at: ended_at.map(|at| at.as_datetime()),
@@ -407,9 +442,16 @@ fn working(id: Uuid) -> UpdateStatement {
         .to_owned()
 }
 
-/// Begin run `id` of background job `job`, which will be named `name`: `false` when another one is
+/// Begin run `id` of background job `job`, which a person `asked` for or the schedule, and whose
+/// backup will be named `name`: `false` when another one is
 /// at work. A run of the same job, and one silent for [`STALE`], was killed: it has failed.
-pub async fn begin(ctx: &AppContext, plan: &Plan, job: Uuid, id: Uuid, name: &str) -> Result<bool> {
+pub async fn begin(
+    ctx: &AppContext,
+    plan: &Plan,
+    (job, asked): (Uuid, bool),
+    id: Uuid,
+    name: &str,
+) -> Result<bool> {
     let now = ctx.clock.now();
     ctx.db
         .execute(
@@ -446,6 +488,7 @@ pub async fn begin(ctx: &AppContext, plan: &Plan, job: Uuid, id: Uuid, name: &st
                     "started_at",
                     "seen_at",
                     "cleared",
+                    "asked",
                 ])
                 .values([
                     id.into(),
@@ -459,6 +502,7 @@ pub async fn begin(ctx: &AppContext, plan: &Plan, job: Uuid, id: Uuid, name: &st
                     now.into(),
                     now.into(),
                     false.into(),
+                    asked.into(),
                 ])
                 .map_err(Error::internal)?
                 .to_owned(),
@@ -477,6 +521,23 @@ fn contents_name(contents: BackupContents) -> &'static str {
         BackupContents::Whole => "whole",
         BackupContents::Sanitised => "sanitised",
     }
+}
+
+/// Whether a run is at work, at whatever place: one silent for [`STALE`] is not.
+pub async fn at_work(ctx: &AppContext) -> Result<bool> {
+    let since = Timestamp::saturating(ctx.clock.now() - STALE);
+    let found: Option<(Uuid,)> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .column("id")
+                .from(RUNS_TABLE)
+                .and_where(Expr::col("state").eq(State::Running.as_str()))
+                .and_where(Expr::col("seen_at").gte(since))
+                .to_owned(),
+        )
+        .await?;
+    Ok(found.is_some())
 }
 
 /// Say that run `id` is alive: `false` when it is not the running one any more (the site was
@@ -528,6 +589,22 @@ pub async fn keep(ctx: &AppContext, id: Uuid) -> Result<bool> {
         .value("ended_at", stamp(ctx))
         .to_owned();
     Ok(ctx.db.execute(&kept).await? == 1)
+}
+
+/// Whether run `id` is a backup that counts.
+pub async fn counts(ctx: &AppContext, id: Uuid) -> Result<bool> {
+    let kept: Option<(Uuid,)> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .column("id")
+                .from(RUNS_TABLE)
+                .and_where(Expr::col("id").eq(id))
+                .and_where(Expr::col("state").eq(State::Kept.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    Ok(kept.is_some())
 }
 
 /// End run `id`, which made no backup: [`State::Failed`] with why, or [`State::Stopped`].

@@ -13,6 +13,8 @@ use corlith_ai::testing::{MockProvider, text_reply, tool_call};
 use corlith_http::testing::TestClient;
 use corlith_kernel::App;
 use corlith_kernel::site_assistant::SITE_ASSISTANT_USE;
+use corlith_kernel::tools::{self, Invoker, OperatorKey};
+use corlith_tools::Flags;
 use serde_json::{Value, json};
 
 const PAGE: &str = "/admin/site-assistant";
@@ -79,7 +81,7 @@ async fn a_plan_is_drafted_changed_and_carried_out_in_the_admin(db: corlith_db::
     user(ctx, "wanda", &["writer"]).await;
     let mut wanda = sign_in(&app, "wanda").await;
     assert_eq!(wanda.inertia_get(PAGE).await.status, StatusCode::FORBIDDEN);
-    for action in ["ask", "remove", "run", "clear"] {
+    for action in ["ask", "remove", "move", "edit", "run", "clear"] {
         let refused = post(&mut wanda, action, json!({ "message": "x" })).await;
         assert_eq!(refused, StatusCode::FORBIDDEN, "{action}");
     }
@@ -113,7 +115,23 @@ async fn a_plan_is_drafted_changed_and_carried_out_in_the_admin(db: corlith_db::
     post(&mut root, "run", json!({ "plan": digest })).await;
     assert_eq!(conversation(&mut bea).await["digest"], json!(digest));
 
-    post(&mut bea, "remove", json!({ "plan": digest, "step": 1 })).await;
+    // Moved, and given another title; what is refused leaves the plan as it is.
+    let step = json!({ "plan": digest, "step": 2, "to": 1 });
+    post(&mut bea, "move", step).await;
+    let moved = conversation(&mut bea).await;
+    assert!(moved["steps"][0].to_string().contains("/two"), "{moved}");
+    let digest = moved["digest"].as_str().expect("a plan").to_owned();
+    let wrong = json!({ "plan": digest, "step": 1, "values": { "/not_there": "x" } });
+    post(&mut bea, "edit", wrong).await;
+    assert_eq!(conversation(&mut bea).await["digest"], json!(digest));
+    let values = json!({ "plan": digest, "step": 1, "values": { "/title": "Second" } });
+    post(&mut bea, "edit", values).await;
+    let edited = conversation(&mut bea).await;
+    assert_ne!(edited["digest"], json!(digest));
+    assert_eq!(edited["steps"][0]["destroys"], Value::Null);
+    let digest = edited["digest"].as_str().expect("a plan").to_owned();
+
+    post(&mut bea, "remove", json!({ "plan": digest, "step": 2 })).await;
     let shown = conversation(&mut bea).await;
     assert_eq!(shown["steps"].as_array().map(Vec::len), Some(1));
     // The digest of the former plan runs nothing.
@@ -136,6 +154,32 @@ async fn a_plan_is_drafted_changed_and_carried_out_in_the_admin(db: corlith_db::
     let menu = ctx.config.get("menu.main").await.expect("read");
     let menu = json!(menu).to_string();
     assert!(menu.contains("/two") && !menu.contains("/one"), "{menu}");
+    assert!(menu.contains("Second"), "{menu}");
+
+    // A step that destroys something is not run without its own confirmation.
+    let plain = Flags::default();
+    let listing = json!({ "name": "old", "label": "Old", "types": ["article"] });
+    let operator = Invoker::operator(&OperatorKey::testing());
+    tools::run(ctx, &operator, "listing.create", listing, plain)
+        .await
+        .expect("a listing");
+    model.push(Ok(tool_call("listing_delete", json!({ "name": "old" }))));
+    model.push(Ok(text_reply("One listing.")));
+    ask(&mut root, "No listing").await;
+    let shown = conversation(&mut root).await;
+    assert!(shown["steps"][0]["destroys"].is_string(), "{shown}");
+    post(&mut root, "run", json!({ "plan": shown["digest"] })).await;
+    let still = conversation(&mut root).await;
+    assert_eq!(still["digest"], shown["digest"], "nothing was run");
+    let confirmed = json!({ "plan": shown["digest"], "confirmed": [1] });
+    post(&mut root, "run", confirmed).await;
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
+        while conversation(&mut root).await["ended"] == Value::Null {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    ended.await.expect("it ends");
+    assert_eq!(conversation(&mut root).await["ended"], "done");
 
     let refused = ask(&mut bea, "  ").await;
     assert_eq!(refused[0]["type"], "error");

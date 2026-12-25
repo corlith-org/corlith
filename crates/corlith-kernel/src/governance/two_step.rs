@@ -265,6 +265,19 @@ async fn notify(ctx: &AppContext, actor: &Actor, user: Uuid, change: Message) {
         .await;
 }
 
+/// Tell the owners of `accounts`, whose authenticators went with the site's two-step key.
+pub(super) async fn tell_key_reset(ctx: &AppContext, actor: &Actor, accounts: &[Uuid]) {
+    for account in accounts {
+        notify(
+            ctx,
+            actor,
+            *account,
+            msg!("kernel-two-step-change-key-reset"),
+        )
+        .await;
+    }
+}
+
 /// Start setting up a new authenticator for the signed-in `actor` (its step-up: the password
 /// and, when it has an authenticator, a code of it). Audited `user.two_step.begin`.
 pub async fn start(

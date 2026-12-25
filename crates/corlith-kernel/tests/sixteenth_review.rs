@@ -4,18 +4,22 @@
 
 use corlith_auth::{NewRole, NewUser, Principal, User};
 use corlith_core::{Error, Identifier};
-use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
+use corlith_db::{Backend, Db, Dialect, frag};
 use corlith_entity::{Entity, EntityData, FieldDefinition, Subtype};
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::host::KernelHost;
 use corlith_kernel::media::NewUpload;
+use corlith_kernel::search;
 use corlith_kernel::stages::items::{MoveRequest, Version};
 use corlith_kernel::stages::{self, StageSet};
 use corlith_kernel::subtype_rename;
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use corlith_media::{FileRecord, Visibility};
 use corlith_plugin::Host;
+use corlith_search::document::Document;
+use corlith_search::index::{Candidates, NativeIndex, Scope, SearchIndex};
+use corlith_search::text::Terms;
 use serde_json::{Value, json};
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -1089,4 +1093,120 @@ async fn g18_no_generated_secret_survives_a_record_in_another_language(db: Db) {
             assert!(!text.contains(secret.as_str()), "{secret} survived: {text}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// G17: a full-text query the database cannot read
+
+/// The index of the database, with `clause` added to what it asks for.
+#[derive(Debug)]
+struct Asking {
+    native: NativeIndex,
+    clause: &'static str,
+}
+
+#[async_trait::async_trait]
+impl SearchIndex for Asking {
+    fn name(&self) -> &'static str {
+        "asking"
+    }
+
+    async fn store(&self, db: &Db, document: &Document) -> corlith_core::Result<()> {
+        self.native.store(db, document).await
+    }
+
+    async fn remove(&self, db: &Db, ids: &[uuid::Uuid]) -> corlith_core::Result<()> {
+        self.native.remove(db, ids).await
+    }
+
+    async fn candidates(
+        &self,
+        _: &Db,
+        terms: &Terms,
+        scope: &Scope<'_>,
+    ) -> corlith_core::Result<Candidates> {
+        let mut statement = self.native.statement(terms, scope)?;
+        let text = match (self.clause, self.native.backend) {
+            ("unreadable words", Backend::Postgres) => frag(
+                Dialect::Postgres,
+                "to_tsvector('simple'::regconfig, title_terms) @@ \
+                     to_tsquery('simple'::regconfig, ?)",
+                ["&"],
+            )?,
+            ("unreadable words", Backend::MySql | Backend::MariaDb) => frag(
+                Dialect::MySql,
+                "MATCH (title_terms) AGAINST (? IN BOOLEAN MODE)",
+                ["+*"],
+            )?,
+            ("unreadable words", Backend::Sqlite) => frag(
+                Dialect::Sqlite,
+                "seq IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)",
+                ["\""],
+            )?,
+            // Something else that is wrong: it stays an error. Not a quoted name, which SQLite
+            // would read as a word.
+            (_, backend) => frag(
+                match backend {
+                    Backend::Postgres => Dialect::Postgres,
+                    Backend::MySql | Backend::MariaDb => Dialect::MySql,
+                    Backend::Sqlite => Dialect::Sqlite,
+                },
+                "a_column_that_is_not_there = ?",
+                ["1"],
+            )?,
+        };
+        statement.and_where(text);
+        Ok(Candidates::Rows(Box::new(statement)))
+    }
+}
+
+async fn searched(db: Db, clause: &'static str) -> corlith_core::Result<u64> {
+    let native = NativeIndex {
+        backend: db.backend(),
+    };
+    let app = AppBuilder::testing(db)
+        .search_index(std::sync::Arc::new(Asking { native, clause }))
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    // Something is in the index: over an empty one SQLite never reads the words.
+    let site = Site::new(ctx.clone(), "report").await;
+    site.published("Anything").await;
+    corlith_jobs::testing::InlineRunner::new(ctx.jobs.jobs().clone())
+        .run_due()
+        .await
+        .expect("indexed");
+    let root = user(ctx, "root", &["administrator"]).await;
+    let principal = ctx
+        .access
+        .principal_for(Some(root.id))
+        .await
+        .expect("principal");
+    let request = search::Request {
+        text: "anything",
+        page: 0,
+        page_size: None,
+        languages: search::Languages::Every,
+        entity_type: None,
+        subtype: None,
+        status: None,
+        restriction: None,
+    };
+    search::run(ctx, &principal, &request)
+        .await
+        .map(|found| found.total)
+}
+
+/// G17: words the database cannot read find nothing; they were a 500.
+#[corlith_db::test]
+async fn g17_a_query_the_database_cannot_read_finds_nothing(db: Db) {
+    assert_eq!(searched(db, "unreadable words").await.expect("searches"), 0);
+}
+
+/// Only that is forgiven: any other error of the database stays one.
+#[corlith_db::test]
+async fn g17_another_error_of_the_database_stays_an_error(db: Db) {
+    let found = searched(db, "a missing column").await;
+    assert!(matches!(found, Err(Error::Storage(_))), "{found:?}");
 }

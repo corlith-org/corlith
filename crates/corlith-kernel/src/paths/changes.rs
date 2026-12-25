@@ -35,6 +35,7 @@ use super::{
 use crate::context::AppContext;
 use crate::governance::{Actor, GovernanceLock, Target};
 use crate::jobs::{JobContext, NewJob};
+use crate::keys::{Reference, Viewer};
 use crate::principal::Principal;
 
 /// Commit `tx` with the invalidation of `tags` recorded in it, record the audit entry and
@@ -733,21 +734,7 @@ pub(crate) async fn install_menus(ctx: &AppContext) -> Result<()> {
 /// Create an empty menu as `actor` (`menus.administer`). Errors keyed `name` and `label`.
 /// Audited `menu.create`.
 pub async fn create_menu(ctx: &AppContext, actor: &Actor, name: &str, label: &str) -> Result<Menu> {
-    let name = Identifier::new(name.trim())
-        .map_err(|_| Error::invalid("name", msg!("kernel-paths-menu-name-form")))?;
-    let existing = ctx.paths.menus().await?;
-    if existing.iter().any(|menu| menu.name == name) {
-        return Err(Error::invalid("name", msg!("kernel-paths-menu-exists")));
-    }
-    if existing.len() >= MAX_MENUS {
-        return Err(Error::invalid(
-            "name",
-            msg!("kernel-paths-too-many-menus", max = MAX_MENUS),
-        ));
-    }
-    let menu = Menu::new(name, label)
-        .normalised()
-        .map_err(Error::Validation)?;
+    let menu = new_menu(&ctx.paths.menus().await?, name, label)?;
     let document = menus::document(menu.name.as_str());
     write_documents(
         ctx,
@@ -789,6 +776,37 @@ pub async fn save_menu_over(
 ) -> Result<Menu> {
     let label = base.label.clone();
     save_menu_in(ctx, actor, base, &label, links, true).await
+}
+
+/// Give the menu `base`, as the caller read it, the label `label`; its key and its links stay.
+/// Refused as [`save_menu_over`] is.
+pub(crate) async fn relabel_menu_over(
+    ctx: &AppContext,
+    actor: &Actor,
+    base: Menu,
+    label: &str,
+) -> Result<Menu> {
+    let links = base.links.clone();
+    save_menu_in(ctx, actor, base, label, links, true).await
+}
+
+/// Why a menu with `name` and `label` cannot be made beside `existing`, or the menu it would be.
+/// Errors keyed `name` and `label`.
+pub(crate) fn new_menu(existing: &[Menu], name: &str, label: &str) -> Result<Menu> {
+    let name = Identifier::new(name.trim())
+        .map_err(|_| Error::invalid("name", msg!("kernel-paths-menu-name-form")))?;
+    if existing.iter().any(|menu| menu.name == name) {
+        return Err(Error::invalid("name", msg!("kernel-paths-menu-exists")));
+    }
+    if existing.len() >= MAX_MENUS {
+        return Err(Error::invalid(
+            "name",
+            msg!("kernel-paths-too-many-menus", max = MAX_MENUS),
+        ));
+    }
+    Menu::new(name, label)
+        .normalised()
+        .map_err(Error::Validation)
 }
 
 async fn save_menu_in(
@@ -840,43 +858,38 @@ async fn check_new_targets(
     before: &Menu,
     after: &Menu,
 ) -> Result<()> {
-    let Some(account) = actor.user_id() else {
+    if actor.user_id().is_none() {
         return Ok(());
-    };
-    let kept: std::collections::BTreeSet<(&str, Uuid)> = before
+    }
+    let kept: Vec<&LinkTarget> = before
         .flatten()
         .into_iter()
-        .filter_map(|(_, _, link)| linked_item(&link.target))
+        .map(|(_, _, link)| &link.target)
         .collect();
-    let mut principal = None;
+    let links = after.flatten();
+    let added: Vec<&MenuLink> = links
+        .iter()
+        .map(|(_, _, link)| *link)
+        .filter(|link| !kept.contains(&&link.target))
+        .collect();
+    let principal = viewer_of(ctx, actor).await?;
+    let viewer = Viewer::from(&principal);
+    // Named by key: a key of no item and one of an item out of sight are the same refusal.
+    let named = added.iter().filter_map(|link| reference(&link.target));
+    let seen = crate::keys::seen(ctx, viewer, &named.collect()).await?;
+    let mut by_id: std::collections::BTreeSet<(&str, Uuid)> = std::collections::BTreeSet::new();
+    for entity_type in [crate::CONTENT, crate::terms::TERM] {
+        let ids = added.iter().filter_map(|link| linked_item(&link.target));
+        let ids = ids.filter(|(of, _)| *of == entity_type).map(|(_, id)| id);
+        let found = crate::keys::viewable(ctx, viewer, entity_type, &ids.collect()).await?;
+        by_id.extend(found.into_iter().map(|item| (entity_type, item.id)));
+    }
     let mut errors = corlith_core::ValidationErrors::new();
-    for (_, _, link) in after.flatten() {
-        let Some((entity_type, id)) = linked_item(&link.target) else {
-            continue;
-        };
-        if kept.contains(&(entity_type, id)) {
-            continue;
-        }
-        let principal = match &principal {
-            Some(principal) => principal,
-            None => principal
-                .insert(actor.narrowed_principal(ctx.access.principal_for(Some(account)).await?)),
-        };
-        let visible = match ctx.entities.get_raw(id).await {
-            Ok(stored) => {
-                stored.entity_type.as_str() == entity_type
-                    && !stored.is_translation()
-                    && ctx
-                        .entity_access
-                        .allows(
-                            principal,
-                            crate::Operation::View,
-                            &crate::Target::entity(&stored),
-                        )
-                        .await?
-            }
-            Err(Error::NotFound(_)) => false,
-            Err(error) => return Err(error),
+    for link in added {
+        let visible = match (linked_item(&link.target), reference(&link.target)) {
+            (Some(item), _) => by_id.contains(&item),
+            (None, Some(name)) => seen.contains_key(&name),
+            (None, None) => continue,
         };
         if !visible {
             errors.add(
@@ -886,6 +899,62 @@ async fn check_new_targets(
         }
     }
     errors.into_result()
+}
+
+/// Who `actor` is when what it may view is asked: its account as it stands now, held to the
+/// actor's scope (a visitor's for one without an account); `None` for the operator and the system,
+/// who may view everything.
+pub(crate) async fn viewer_of(
+    ctx: &AppContext,
+    actor: &Actor,
+) -> Result<Option<corlith_auth::Principal>> {
+    if actor.is_unlimited() {
+        return Ok(None);
+    }
+    let principal = ctx.access.principal_for(actor.user_id()).await?;
+    Ok(Some(actor.narrowed_principal(principal)))
+}
+
+/// The item or term `target` names by its key, if it does.
+pub fn reference(target: &LinkTarget) -> Option<Reference> {
+    match target {
+        LinkTarget::KeyedItem(name) => Some((crate::CONTENT, name.clone())),
+        LinkTarget::KeyedTerm(name) => Some((crate::terms::TERM, name.clone())),
+        LinkTarget::Item { .. }
+        | LinkTarget::Term { .. }
+        | LinkTarget::Path { .. }
+        | LinkTarget::Url { .. } => None,
+    }
+}
+
+/// What the links of `menu` name by key.
+pub fn references(menu: &Menu) -> std::collections::BTreeSet<Reference> {
+    menu.flatten()
+        .into_iter()
+        .filter_map(|(_, _, link)| reference(&link.target))
+        .collect()
+}
+
+/// `menus` with every item and term they name by a key it has now named by its id, whoever may
+/// view it; a link whose key names nothing stays as it is. One statement for all of them, none
+/// when no link names a key.
+pub(crate) async fn menus_by_id(ctx: &AppContext, menus: &mut [Menu]) -> Result<()> {
+    let names = menus.iter().flat_map(references).collect();
+    let held = crate::keys::named_ids(&ctx.db, &names).await?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    for menu in menus {
+        menu.each_target(&mut |target| {
+            if let Some(id) = reference(target).and_then(|name| held.get(&name)) {
+                *target = match target {
+                    LinkTarget::KeyedTerm(_) => LinkTarget::Term { id: *id },
+                    _ => LinkTarget::Item { id: *id },
+                };
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Delete menu `name` as `actor` (`menus.administer`); the built-in menus are refused (409).
@@ -958,6 +1027,31 @@ fn children_of<'a>(
     None
 }
 
+/// Whether `link` is the one the content form gives the item: by its id, or — in a menu brought
+/// from another site, where the item had another id — by the form of its id and by naming the item
+/// by its key (`own`).
+fn is_form_link(link: &MenuLink, link_id: &str, own: Option<&Reference>) -> bool {
+    link.id == link_id
+        || (own.is_some()
+            && reference(&link.target).as_ref() == own
+            && link.id.len() == link_id.len()
+            && link
+                .id
+                .strip_prefix('i')
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_hexdigit())))
+}
+
+/// How a link names item `id` by its key, when it has one.
+async fn own_reference(ctx: &AppContext, id: Uuid) -> Result<Option<Reference>> {
+    let names = crate::keys::names_of(&ctx.db, &std::collections::BTreeSet::from([id])).await?;
+    Ok(names.into_values().next().and_then(|(entity_type, name)| {
+        [crate::CONTENT, crate::terms::TERM]
+            .into_iter()
+            .find(|known| *known == entity_type)
+            .map(|known| (known, name))
+    }))
+}
+
 /// Where the content form puts an item's link.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct MenuPlacement {
@@ -972,9 +1066,10 @@ pub struct MenuPlacement {
 /// title.
 pub async fn item_link(ctx: &AppContext, id: Uuid) -> Result<Option<Value>> {
     let link_id = item_link_id(id);
+    let own = own_reference(ctx, id).await?;
     for menu in ctx.paths.menus().await? {
         for (_, parent, link) in menu.flatten() {
-            if link.id == link_id {
+            if is_form_link(link, &link_id, own.as_ref()) {
                 return Ok(Some(json!({
                     "menu": menu.name,
                     "id": link.id,
@@ -998,12 +1093,15 @@ fn link_target(entity_type: &str, id: Uuid) -> Result<LinkTarget> {
     }
 }
 
-/// The item a link target points at, with its entity type.
+/// The item a link target points at by its id, with its entity type.
 fn linked_item(target: &LinkTarget) -> Option<(&'static str, Uuid)> {
     match target {
         LinkTarget::Item { id } => Some((crate::CONTENT, *id)),
         LinkTarget::Term { id } => Some((crate::terms::TERM, *id)),
-        LinkTarget::Path { .. } | LinkTarget::Url { .. } => None,
+        LinkTarget::KeyedItem(_)
+        | LinkTarget::KeyedTerm(_)
+        | LinkTarget::Path { .. }
+        | LinkTarget::Url { .. } => None,
     }
 }
 
@@ -1012,17 +1110,29 @@ fn linked_item(target: &LinkTarget) -> Option<(&'static str, Uuid)> {
 async fn place_item(
     ctx: &AppContext,
     actor: &Actor,
-    target: LinkTarget,
+    mut target: LinkTarget,
     placement: Option<&MenuPlacement>,
 ) -> Result<()> {
     let Some((_, id)) = linked_item(&target) else {
         return Err(Error::internal("a menu placement links an item"));
     };
     let link_id = item_link_id(id);
+    let own = own_reference(ctx, id).await?;
     let mut changed: BTreeMap<String, (Menu, Menu)> = BTreeMap::new();
     for menu in ctx.paths.menus().await? {
         let mut after = menu.clone();
-        if take_link(&mut after.links, &link_id).is_some() {
+        let links = menu.flatten();
+        let links = links
+            .iter()
+            .filter(|(_, _, link)| is_form_link(link, &link_id, own.as_ref()));
+        for (_, _, link) in links {
+            take_link(&mut after.links, &link.id);
+            // A link that named the item by its key goes on doing so.
+            if own.is_some() && reference(&link.target) == own {
+                target = link.target.clone();
+            }
+        }
+        if after != menu {
             changed.insert(menu.name.to_string(), (menu, after));
         }
     }
@@ -1626,6 +1736,16 @@ mod tests {
         let refused = delete_menu_over(ctx, &system, read).await;
         assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
         assert!(ctx.paths.menu("extra").await.is_ok());
+        // The same of its name: the links somebody added since are not put back.
+        let stale = Menu {
+            label: "Extra".to_owned(),
+            ..now.clone()
+        };
+        let refused = relabel_menu_over(ctx, &system, stale, "Mine").await;
+        assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+        let now = relabel_menu_over(ctx, &system, now, "Mine")
+            .await
+            .expect("renamed");
         delete_menu_over(ctx, &system, now).await.expect("deleted");
         assert!(ctx.paths.menu("extra").await.is_err());
     }

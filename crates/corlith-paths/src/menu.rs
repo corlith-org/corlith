@@ -1,13 +1,13 @@
 //! Menus: named, hierarchical link trees stored as configuration (`menu.<name>`).
 //!
-//! A link points at a content item or a term (by id: shown with its current alias, and only to
-//! visitors who may view it), a path on this site, or an external `http`/`https`,
+//! A link points at a content item or a term (by id, or by its stable key `key:<type>/<key>`:
+//! shown with its current alias, and only to visitors who may view it), a path on this site, or an external `http`/`https`,
 //! `mailto:` or `tel:` URL. Trees are bounded ([`MAX_DEPTH`], [`MAX_LINKS`]); links are
 //! ordered by position, then title. [`trail`] finds the active trail of the page being shown.
 
 use std::collections::BTreeSet;
 
-use corlith_core::{Identifier, ValidationErrors, msg};
+use corlith_core::{Identifier, KeyName, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -31,16 +31,77 @@ pub const BUILT_IN: [(&str, &str); 2] = [("main", "Main navigation"), ("footer",
 
 /// Where a link points.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(try_from = "Written", into = "Written")]
 pub enum LinkTarget {
     /// A content item, shown with its current alias.
     Item { id: Uuid },
     /// A term, shown with its current alias.
     Term { id: Uuid },
+    /// The content item that has this key when the menu is shown.
+    KeyedItem(KeyName),
+    /// The term that has this key when the menu is shown.
+    KeyedTerm(KeyName),
     /// A path on this site.
     Path { path: String },
     /// An external URL (`http`, `https`, `mailto`, `tel`).
     Url { url: String },
+}
+
+/// A [`LinkTarget`] as a document writes it: the `id` of an item or a term is its id or
+/// `key:<type>/<key>`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Written {
+    Item { id: String },
+    Term { id: String },
+    Path { path: String },
+    Url { url: String },
+}
+
+impl From<LinkTarget> for Written {
+    fn from(target: LinkTarget) -> Self {
+        match target {
+            LinkTarget::Item { id } => Self::Item { id: id.to_string() },
+            LinkTarget::Term { id } => Self::Term { id: id.to_string() },
+            LinkTarget::KeyedItem(name) => Self::Item {
+                id: name.to_string(),
+            },
+            LinkTarget::KeyedTerm(name) => Self::Term {
+                id: name.to_string(),
+            },
+            LinkTarget::Path { path } => Self::Path { path },
+            LinkTarget::Url { url } => Self::Url { url },
+        }
+    }
+}
+
+impl TryFrom<Written> for LinkTarget {
+    type Error = String;
+
+    fn try_from(written: Written) -> Result<Self, String> {
+        let unnamed = |id: &str| format!("`{id}` is neither an id nor `key:<type>/<key>`");
+        Ok(match written {
+            Written::Item { id } => match (Uuid::try_parse(&id), KeyName::parse(&id)) {
+                (Ok(id), _) => Self::Item { id },
+                (_, Some(name)) => Self::KeyedItem(name),
+                _ => return Err(unnamed(&id)),
+            },
+            Written::Term { id } => match (Uuid::try_parse(&id), KeyName::parse(&id)) {
+                (Ok(id), _) => Self::Term { id },
+                (_, Some(name)) => Self::KeyedTerm(name),
+                _ => return Err(unnamed(&id)),
+            },
+            Written::Path { path } => Self::Path { path },
+            Written::Url { url } => Self::Url { url },
+        })
+    }
+}
+
+impl LinkTarget {
+    /// Whether it points at a content item or a term, however it names it.
+    fn is_entity(&self) -> bool {
+        !matches!(self, Self::Path { .. } | Self::Url { .. })
+    }
 }
 
 /// One link and the links below it.
@@ -163,6 +224,17 @@ impl Menu {
         ids
     }
 
+    /// Hand every link's target to `change`, at every depth.
+    pub fn each_target(&mut self, change: &mut impl FnMut(&mut LinkTarget)) {
+        fn walk(links: &mut [MenuLink], change: &mut impl FnMut(&mut LinkTarget)) {
+            for link in links {
+                change(&mut link.target);
+                walk(&mut link.children, change);
+            }
+        }
+        walk(&mut self.links, change);
+    }
+
     /// The menu cleaned and checked: titles and labels cleaned ([`clean_text`]), paths and
     /// URLs in their checked spelling, children sorted by position then title. Errors are
     /// keyed `label`, `links` (the tree as a whole) and `links.<id>` (one link).
@@ -200,7 +272,10 @@ impl Menu {
                     errors.add(key.clone(), msg!("paths-link-position", max = MAX_POSITION));
                 }
                 match &mut link.target {
-                    LinkTarget::Item { .. } | LinkTarget::Term { .. } => {}
+                    LinkTarget::Item { .. }
+                    | LinkTarget::Term { .. }
+                    | LinkTarget::KeyedItem(_)
+                    | LinkTarget::KeyedTerm(_) => {}
                     LinkTarget::Path { path } => match parse_target(path) {
                         Ok(Target::Internal(checked)) => *path = checked,
                         Ok(Target::External(_)) => {
@@ -220,11 +295,7 @@ impl Menu {
                         }
                     },
                 }
-                let needs_title = !matches!(
-                    link.target,
-                    LinkTarget::Item { .. } | LinkTarget::Term { .. }
-                );
-                if needs_title && link.title.is_empty() {
+                if !link.target.is_entity() && link.title.is_empty() {
                     errors.add(key.clone(), msg!("paths-link-needs-title"));
                 }
                 visit(&mut link.children, depth + 1, ids, count, errors);
@@ -377,6 +448,38 @@ mod tests {
         assert_eq!(with_term.terms(), vec![term]);
         assert!(with_term.items().is_empty());
         assert_eq!(checked.flatten().len(), 4);
+    }
+
+    #[test]
+    fn an_item_is_named_by_its_id_or_its_key() {
+        let written = |kind: &str, id: &str| serde_json::json!({ "kind": kind, "id": id });
+        let id = Uuid::now_v7().to_string();
+        for (kind, name) in [
+            ("item", "key:page/about"),
+            ("term", "key:tags/news"),
+            ("item", id.as_str()),
+            ("term", id.as_str()),
+        ] {
+            let value = written(kind, name);
+            let target: LinkTarget = serde_json::from_value(value.clone()).expect("a target");
+            assert_eq!(serde_json::to_value(&target).expect("json"), value);
+            assert_eq!(
+                matches!(target, LinkTarget::KeyedItem(_) | LinkTarget::KeyedTerm(_)),
+                name.starts_with("key:")
+            );
+            let named = menu(vec![link("a", "", target, vec![])])
+                .normalised()
+                .expect("it needs no title");
+            assert!(named.items().len() + named.terms().len() <= 1);
+        }
+        for bad in ["about", "key:about", "page/about", "key:page/a b", ""] {
+            assert!(
+                serde_json::from_value::<LinkTarget>(written("item", bad)).is_err(),
+                "{bad}"
+            );
+        }
+        let extra = serde_json::json!({ "kind": "item", "id": id, "key": "about" });
+        assert!(serde_json::from_value::<LinkTarget>(extra).is_err());
     }
 
     #[test]

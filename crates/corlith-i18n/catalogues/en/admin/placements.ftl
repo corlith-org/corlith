@@ -43,6 +43,7 @@ admin-placements-kind-listing = Listing
 admin-placements-kind-search = Search form
 admin-placements-kind-plugin = Plugin piece
 admin-placements-block-unpublished = { $title } (unpublished)
+admin-placements-block-missing = { $item }: nothing you can see
 admin-placements-added = { $kind } added to { $zone }.
 admin-placements-removed = { $id } removed.
 admin-placements-moved = { $id } moved to { $zone }.

@@ -10,7 +10,9 @@
 //! [`Open`]: Access::Open
 
 use corlith_core::{Error, Identifier, Result, Text};
+use corlith_entity::KvStore;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::context::AppContext;
 use crate::governance::{Actor, Target, actions};
@@ -30,6 +32,8 @@ pub enum Keys {
     Every,
     Named(&'static str),
     StartingWith(&'static str),
+    /// One for each account, this and its id: gone with the account ([`forget_account`]).
+    OfAccount(&'static str),
 }
 
 /// What one part of the store holds.
@@ -102,23 +106,32 @@ pub const ENTRIES: &[Entry] = &[
         "design_starters",
         "what designers kept to put in again, read by the rules for designs (the Page Designer's list)",
     ),
-    refused(
-        "design_prefs",
-        "how an account likes the Page Designer, by the account's id",
-    ),
+    // Refused to a hand, and gone with the account all the same.
+    Entry {
+        keys: Keys::OfAccount(""),
+        ..refused(
+            "design_prefs",
+            "how an account likes the Page Designer, by its id",
+        )
+    },
     refused(
         "notifications_lost",
         "what a plugin could not be told, by its id, which administrators are warned of",
     ),
     open(
         "language",
-        Keys::StartingWith("admin:"),
+        Keys::OfAccount("admin:"),
         "the language an account chose for the administration, by its id",
     ),
     open(
         "approval_notices",
-        Keys::StartingWith("told:"),
+        Keys::OfAccount("told:"),
         "which of the requests that wait for a person an account was told of, by its id",
+    ),
+    open(
+        "approval_notices",
+        Keys::OfAccount("off:"),
+        "that an account wants no mail about requests that wait, by its id",
     ),
     open(
         "link_check",
@@ -194,7 +207,7 @@ impl Entry {
         match self.keys {
             Keys::Every => true,
             Keys::Named(name) => key == name,
-            Keys::StartingWith(prefix) => key.starts_with(prefix),
+            Keys::StartingWith(prefix) | Keys::OfAccount(prefix) => key.starts_with(prefix),
         }
     }
 }
@@ -299,6 +312,19 @@ pub async fn put(
     }
 }
 
+/// Forget what is kept beside `account`, which is deleted or whose person is erased.
+pub(crate) async fn forget_account(kv: &KvStore, account: Uuid) -> Result<()> {
+    for entry in ENTRIES {
+        if let Keys::OfAccount(prefix) = entry.keys {
+            let store = kv.namespace(Identifier::new(entry.namespace)?);
+            store
+                .delete(&format!("{prefix}{}", account.hyphenated()))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -369,7 +395,7 @@ mod tests {
         ("corlith-kernel/src/preview/mod.rs", 1, &["kernel"]),
         ("corlith-kernel/src/search.rs", 2, &["search"]),
         // This module, held to the list.
-        ("corlith-kernel/src/state.rs", 3, &[]),
+        ("corlith-kernel/src/state.rs", 4, &[]),
     ];
 
     fn sources(dir: &Path, into: &mut Vec<std::path::PathBuf>) {
@@ -381,6 +407,13 @@ mod tests {
                 into.push(path);
             }
         }
+    }
+
+    /// The code before a file's own tests.
+    fn code_of(text: &str) -> &str {
+        text.split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or_default()
     }
 
     #[test]
@@ -403,11 +436,8 @@ mod tests {
                 .to_string_lossy()
                 .replace('\\', "/");
             let text = std::fs::read_to_string(&file).expect("a source file");
-            // The code before the file's own tests; the store itself is not a user of it.
-            let code = text
-                .split("\n#[cfg(test)]\nmod tests {")
-                .next()
-                .unwrap_or_default();
+            // The store itself is not a user of it.
+            let code = code_of(&text);
             if name == "corlith-entity/src/kv.rs"
                 || !["KvStore", "kv.", ".kv\n", "kv)"]
                     .iter()
@@ -452,6 +482,58 @@ mod tests {
         }
     }
 
+    /// Whether `code` writes the id of an account into a text, as a key of one account is made.
+    fn makes_a_key_of_an_account(code: &str) -> bool {
+        let part_of_a_name = |c: char| c.is_alphanumeric() || c == '_';
+        ["account", "account_id", "user", "user_id", "user_id()"]
+            .iter()
+            .any(|id| {
+                ["hyphenated()", "simple()", "to_string()"]
+                    .iter()
+                    .any(|form| {
+                        let made = format!("{id}.{form}");
+                        code.match_indices(&made)
+                            .any(|(at, _)| !code[..at].ends_with(part_of_a_name))
+                    })
+                    || code.contains(&format!("{{{id}}}"))
+            })
+    }
+
+    /// What is kept for one account is told apart, so that it goes with the account
+    /// ([`super::forget_account`]): by how the code makes the key, whatever the entry's words are
+    /// and whether it is read by hand or not.
+    #[test]
+    fn an_entry_whose_key_is_made_of_an_account_goes_with_it() {
+        // Names an account in the audit log; the keys it keeps are the site's own.
+        const NO_KEY: &str = "corlith-kernel/src/governance/mod.rs";
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the crates' directory");
+        let mut of_accounts = Vec::new();
+        for (file, _, namespaces) in USERS {
+            if namespaces.is_empty() || *file == NO_KEY {
+                continue;
+            }
+            let text = std::fs::read_to_string(crates.join(file)).expect("a source file");
+            let marked = ENTRIES.iter().any(|entry| {
+                matches!(entry.keys, Keys::OfAccount(_))
+                    && namespaces.iter().any(|namespace| entry.names(namespace))
+            });
+            assert_eq!(
+                makes_a_key_of_an_account(code_of(&text)),
+                marked,
+                "{file}: what is kept by the id of an account is `Keys::OfAccount` in ENTRIES"
+            );
+            if marked {
+                of_accounts.extend_from_slice(namespaces);
+            }
+        }
+        assert_eq!(
+            of_accounts,
+            ["design_prefs", "approval_notices", "language"]
+        );
+    }
+
     #[test]
     fn what_carries_authority_or_a_secret_is_refused() {
         for (namespace, key) in [
@@ -463,6 +545,7 @@ mod tests {
             ("media", "url_signing_key"),
             ("media", "file_uses_recorded"),
             ("plugin_acme", "anything"),
+            ("design_prefs", "019b0000-0000-7000-8000-000000000000"),
             ("nowhere", "anything"),
             ("kernel", "maintenance"),
             ("kernel", "deploy"),

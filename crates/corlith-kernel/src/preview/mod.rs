@@ -10,8 +10,10 @@
 //! * [`compare`]: what changed in the preview, on the live site, or on both since the preview was
 //!   made.
 //! * [`promote`]: bringing changes to the live site, through the services that make them by hand.
+//! * [`kept`]: the previews as they are kept, and what the running site tells of them.
 
 pub mod compare;
+pub mod kept;
 pub mod promote;
 pub mod state;
 
@@ -156,14 +158,19 @@ impl Begun {
 
     /// Write it to `file`, whole or not at all, for its owner alone to read.
     pub fn write(&self, file: &Path) -> Result<()> {
-        let dir = file.parent().unwrap_or(Path::new("."));
-        let mut to = tempfile::NamedTempFile::new_in(dir).map_err(Error::storage)?;
-        serde_json::to_writer(&mut to, self).map_err(Error::internal)?;
-        to.as_file().sync_all().map_err(Error::storage)?;
-        to.persist(file)
-            .map(drop)
-            .map_err(|error| Error::storage(error.error))
+        write_whole(file, self)
     }
+}
+
+/// Write `value` to `file` as JSON, whole or not at all, for its owner alone to read.
+fn write_whole(file: &Path, value: &impl Serialize) -> Result<()> {
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let mut to = tempfile::NamedTempFile::new_in(dir).map_err(Error::storage)?;
+    serde_json::to_writer(&mut to, value).map_err(Error::internal)?;
+    to.as_file().sync_all().map_err(Error::storage)?;
+    to.persist(file)
+        .map(drop)
+        .map_err(|error| Error::storage(error.error))
 }
 
 /// How a preview and the live site differ.
@@ -187,7 +194,7 @@ pub async fn compared(
     let documents = state::documents(preview, actor).await?;
     let authority = crate::governance::authority_now(live, actor).await?;
     let documents = crate::config_transfer::Documents::from_values(documents)?;
-    let differences = crate::config_transfer::compare(live, &authority, &documents).await?;
+    let differences = crate::config_transfer::compare(live, &authority, &documents, None).await?;
     for change in &mut changes {
         let compare::What::Document(name) = &change.what else {
             continue;

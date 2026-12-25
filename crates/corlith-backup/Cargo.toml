@@ -37,5 +37,6 @@ zstd.workspace = true
 [dev-dependencies]
 axum.workspace = true
 corlith-cache.workspace = true
+corlith-jobs = { workspace = true, features = ["testing"] }
 corlith-mail = { workspace = true, features = ["testing"] }
 corlith-kernel = { workspace = true, features = ["testing"] }

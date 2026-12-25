@@ -4,7 +4,7 @@
 //! context, its database pool, the gate's transaction or a service that can write, and
 //! neither takes an actor from the body: each acts as the invoker the executor bound.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use corlith_auth::{NewRole, Role, User, UserQuery, UserStatus};
@@ -143,12 +143,28 @@ impl Reads<'_> {
     }
 
     /// Every configuration document the invoker administers, as the gate reads its authority
-    /// now (never past its scope): secrets redacted but for the command-line operator.
+    /// now (never past its scope): secrets redacted but for the command-line operator, content the
+    /// invoker may view named by its key where it has one.
     pub async fn exported_configuration(&self) -> Result<BTreeMap<String, Value>> {
         let actor = self.invoker.actor();
         let authority = governance::authority_now(self.ctx, actor).await?;
-        crate::config_transfer::export_documents_within(self.ctx, &authority, actor.is_operator())
-            .await
+        let mut documents = crate::config_transfer::export_documents_within(
+            self.ctx,
+            &authority,
+            actor.is_operator(),
+        )
+        .await?;
+        crate::config_keys::by_key(self.ctx, self.viewer(), &mut documents).await?;
+        Ok(documents)
+    }
+
+    /// Whose view decides what configuration may say of the content it names.
+    fn viewer(&self) -> crate::keys::Viewer<'_> {
+        if self.by_operator() {
+            crate::keys::Viewer::Everyone
+        } else {
+            crate::keys::Viewer::Of(self.invoker.principal())
+        }
     }
 
     /// What importing `documents` would change, as an import by the invoker: the gate's
@@ -225,9 +241,19 @@ impl Reads<'_> {
         crate::backup::schedule::report(self.ctx).await
     }
 
-    /// Every check of the site's health ([`crate::doctor`]).
+    /// Every check of the site's health ([`crate::doctor`]), and which keys the configuration the
+    /// invoker administers names that name nothing the invoker may view.
     pub async fn examined(&self) -> Vec<crate::doctor::Check> {
-        crate::doctor::examine(self.ctx).await
+        let mut checks = crate::doctor::examine(self.ctx).await;
+        checks.push(crate::doctor::keys_named(self.unresolved_keys().await));
+        checks
+    }
+
+    async fn unresolved_keys(&self) -> Result<BTreeSet<(String, String)>> {
+        let authority = governance::authority_now(self.ctx, self.invoker.actor()).await?;
+        let documents =
+            crate::config_transfer::export_documents_within(self.ctx, &authority, false).await?;
+        crate::config_keys::unresolved(self.ctx, self.viewer(), &documents).await
     }
 
     /// What differs between `files` and the configuration the invoker administers: never a
@@ -237,7 +263,7 @@ impl Reads<'_> {
         files: &Documents,
     ) -> Result<Vec<crate::config_transfer::DocumentDifference>> {
         let authority = governance::authority_now(self.ctx, self.invoker.actor()).await?;
-        crate::config_transfer::compare(self.ctx, &authority, files).await
+        crate::config_transfer::compare(self.ctx, &authority, files, Some(self.viewer())).await
     }
 
     /// The name of this preview and what was changed in it since it was made, as far as the invoker
@@ -675,6 +701,11 @@ impl Reads<'_> {
     pub async fn menu(&self, name: &str) -> Result<Menu> {
         self.ctx.paths.menu(name).await
     }
+
+    /// The menu that `name` and `label` would make, refused as making it would be.
+    pub async fn new_menu(&self, name: &str, label: &str) -> Result<Menu> {
+        crate::paths::new_menu(&self.ctx.paths.menus().await?, name, label)
+    }
 }
 
 /// Content types and listings, for the tools that make them.
@@ -708,6 +739,67 @@ impl Reads<'_> {
     /// Refused unless the stored type `before` could become `after`.
     pub fn changed_type_fits(&self, before: &Subtype, after: &Subtype) -> Result<()> {
         self.ctx.subtypes.check(after, Some(before))
+    }
+
+    /// How many items of the stored type `subtype`, translations among them and whoever may view
+    /// them, hold a value of `field`: a number, for whoever administers the structure.
+    pub async fn values_held(
+        &self,
+        subtype: &Subtype,
+        field: &corlith_core::Identifier,
+    ) -> Result<u64> {
+        self.require(STRUCTURE_ADMINISTER).await?;
+        self.ctx.subtypes.holding(subtype, field).await
+    }
+
+    /// Refused as the gate refuses to remove `field` while a plugin that restricts `subtype` runs;
+    /// otherwise what it warns of.
+    pub async fn field_can_go(
+        &self,
+        subtype: &Subtype,
+        field: &corlith_core::Identifier,
+    ) -> Result<Vec<String>> {
+        self.require(STRUCTURE_ADMINISTER).await?;
+        self.ctx
+            .plugins
+            .refuse_while_bound(
+                &subtype.entity_type,
+                &subtype.name,
+                &format!("deleting the field `{field}` of"),
+            )
+            .await
+    }
+
+    /// How many listings would no longer be sound were the stored type `before` to become `after`.
+    pub async fn listings_broken_by(&self, before: &Subtype, after: &Subtype) -> Result<usize> {
+        let types = self.ctx.subtypes.list(&before.entity_type).await?;
+        let changed: Vec<Subtype> = types
+            .iter()
+            .map(|one| if one.name == after.name { after } else { one })
+            .cloned()
+            .collect();
+        Ok(self
+            .listings()
+            .await?
+            .iter()
+            .filter(|listing| listing.subtypes.contains(&before.name))
+            .filter(|listing| {
+                listing.problems_against(&types).is_empty()
+                    && !listing.problems_against(&changed).is_empty()
+            })
+            .count())
+    }
+
+    /// Listing `name`, as stored.
+    pub async fn listing(&self, name: &str) -> Result<corlith_listing::Listing> {
+        crate::listings::get(self.ctx, name.trim()).await
+    }
+
+    /// Refused unless `listing`, which is stored, could be stored as it is here.
+    pub async fn changed_listing_fits(&self, listing: &corlith_listing::Listing) -> Result<()> {
+        crate::listings::check_site(self.ctx, listing, &self.listings().await?)
+            .await?
+            .into_result()
     }
 
     /// Every listing, as stored.
@@ -758,6 +850,40 @@ impl Writes<'_> {
     ) -> Result<corlith_listing::Listing> {
         crate::listings::save(self.ctx, self.invoker.actor(), listing, true).await
     }
+
+    /// Replace the listing `base` by `after` through the gate, recorded as `listing.update`: a
+    /// conflict when the stored listing is no longer `base`.
+    pub async fn change_listing(
+        &self,
+        base: &corlith_listing::Listing,
+        after: corlith_listing::Listing,
+    ) -> Result<corlith_listing::Listing> {
+        crate::listings::save_over(self.ctx, self.invoker.actor(), base, after).await
+    }
+
+    /// Delete the listing `base` through the gate, recorded as `listing.delete`: a conflict when
+    /// the stored listing is no longer `base`.
+    pub async fn delete_listing(&self, base: &corlith_listing::Listing) -> Result<()> {
+        crate::listings::delete_over(self.ctx, self.invoker.actor(), base).await
+    }
+}
+
+/// The library's files, for the tool that lists them.
+impl Reads<'_> {
+    /// A page of the library as the invoker sees it there: every file for whoever administers
+    /// media, otherwise their own; and how many there are. Less when a model is told
+    /// ([`Invoker::telling_a_model`]).
+    pub async fn library(&self, offset: u64) -> Result<(Vec<crate::media::LibraryFile>, u64)> {
+        let (media, principal) = (&self.ctx.media, self.invoker.principal());
+        match self.invoker.model {
+            None => media.library(principal, offset).await,
+            Some(super::ToldModel { private_files }) => {
+                media
+                    .library_for_a_model(principal, private_files, offset)
+                    .await
+            }
+        }
+    }
 }
 
 /// The accounts, what the site keeps for itself, its records and its wording.
@@ -797,10 +923,11 @@ impl Reads<'_> {
         agents::facts(self.ctx, id).await
     }
 
-    /// What the settings let the model provider receive. Not for an agent.
-    pub fn data_policy(&self) -> Result<agents::DataPolicy> {
+    /// What the settings let each model provider receive: that of `[ai]` itself, and the named
+    /// ones. Not for an agent.
+    pub fn data_policies(&self) -> Result<(agents::DataPolicy, Vec<agents::DataPolicy>)> {
         agents::may_read(self.invoker.actor(), None)?;
-        Ok(agents::data_policy(self.ctx))
+        Ok(agents::data_policies(self.ctx))
     }
 
     /// Whose e-mail addresses the invoker may see: the rule the web API has too.
@@ -1164,7 +1291,8 @@ async fn key_for(
     }
     let key = crate::keys::parse(key, "key")?;
     crate::keys::check_free(
-        &ctx.db,
+        ctx,
+        principal,
         subtype.entity_type.as_str(),
         subtype.name.as_str(),
         key.as_str(),
@@ -1928,6 +2056,17 @@ impl Writes<'_> {
         let menu = self.ctx.paths.menu(name).await?;
         let links = change(&menu)?;
         crate::paths::save_menu_over(self.ctx, self.invoker.actor(), menu, links).await
+    }
+
+    /// Make an empty menu through the gate (`menus.administer`), recorded as `menu.create`.
+    pub async fn create_menu(&self, name: &str, label: &str) -> Result<Menu> {
+        crate::paths::create_menu(self.ctx, self.invoker.actor(), name, label).await
+    }
+
+    /// Give the menu `base` another label through the gate, recorded as `menu.update`: a conflict
+    /// when the stored menu is no longer `base`.
+    pub async fn relabel_menu(&self, base: Menu, label: &str) -> Result<Menu> {
+        crate::paths::relabel_menu_over(self.ctx, self.invoker.actor(), base, label).await
     }
 }
 

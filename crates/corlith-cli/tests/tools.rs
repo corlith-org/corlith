@@ -29,6 +29,7 @@ use corlith_db::Db;
 use corlith_db::sea_query::{Expr, Query};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::api_tokens::{self, NewToken};
+use corlith_kernel::governance::approvals::NOT_ASKABLE;
 use corlith_kernel::governance::{
     self, Actor, AuditEntry, AuditQuery, Bearer, Origin, Source, actions, two_step,
 };
@@ -78,6 +79,7 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
     ("personal export", PERSONAL_DATA),
     ("personal erase", PERSONAL_DATA),
     ("backup create", WHOLE_SITE),
+    ("backup now", WHOLE_SITE),
     ("backup verify", ARCHIVE_FILE),
     ("backup show", ARCHIVE_FILE),
     ("backup sanitise", WHOLE_SITE),
@@ -316,12 +318,15 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/agents/{id}/resume", ADMIN_FORMS),
     ("POST /admin/agents/{id}/tokens", ADMIN_FORMS),
     ("POST /admin/approvals/disable", ADMIN_FORMS),
+    ("POST /admin/backups/now", ADMIN_FORMS),
     ("POST /admin/approvals/enable", ADMIN_FORMS),
     ("POST /admin/approvals/{id}/approve", ADMIN_FORMS),
     ("POST /admin/approvals/{id}/refuse", ADMIN_FORMS),
     ("POST /admin/audit/{id}/undo", ADMIN_FORMS),
     ("POST /admin/site-assistant/ask", SITE_ASSISTANT),
     ("POST /admin/site-assistant/clear", SITE_ASSISTANT),
+    ("POST /admin/site-assistant/edit", SITE_ASSISTANT),
+    ("POST /admin/site-assistant/move", SITE_ASSISTANT),
     ("POST /admin/site-assistant/remove", SITE_ASSISTANT),
     ("POST /admin/site-assistant/run", SITE_ASSISTANT),
     ("PUT /admin/agents/{id}", ADMIN_FORMS),
@@ -450,6 +455,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /verify", SELF_SERVICE),
     ("PUT /admin/account/card", OWN_ACCOUNT),
     ("PUT /admin/account/language", OWN_ACCOUNT),
+    ("PUT /admin/approvals/notices", OWN_ACCOUNT),
     ("PUT /admin/config", ADMIN_FORMS),
     ("PUT /admin/config-translation", ADMIN_FORMS),
     ("PUT /admin/content/{type}/{id}", ADMIN_FORMS),
@@ -1145,7 +1151,8 @@ fn refusal(result: &Value) -> Value {
 }
 
 /// Every tool whose input is empty and that changes nothing.
-const READS: [&str; 20] = [
+const READS: [&str; 21] = [
+    "media.list",
     "listing.list",
     "preview.changes",
     "agent.list",
@@ -1271,6 +1278,10 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         ),
         ("term.list", json!({ "type": "tags" })),
         (
+            "term.create_set",
+            json!({ "name": "sampled", "label": "Sampled", "description": "Of the tests" }),
+        ),
+        (
             "term.create",
             json!({ "type": "tags", "title": "New term" }),
         ),
@@ -1294,6 +1305,14 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
                 "name": "place", "label": "Place", "field_type": "text"
             } }),
         ),
+        (
+            "type.change_field",
+            json!({ "type": "doomed", "field": "extra", "label": "More", "help_text": "Yours" }),
+        ),
+        (
+            "type.remove_field",
+            json!({ "type": "doomed", "field": "extra" }),
+        ),
         ("listing.list", json!({})),
         (
             "listing.create",
@@ -1301,7 +1320,20 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
                 "conditions": [{ "on": "published", "op": "eq", "value": true }],
                 "sort": [{ "by": "created", "descending": true }] }),
         ),
+        (
+            "listing.update",
+            json!({ "name": "doomed", "label": "Doomed soon", "page_size": 5 }),
+        ),
+        ("listing.delete", json!({ "name": "doomed" })),
         ("menu.list", json!({})),
+        (
+            "menu.create",
+            json!({ "menu": "sampled", "label": "Sampled" }),
+        ),
+        (
+            "menu.rename",
+            json!({ "menu": "main", "label": "Main links" }),
+        ),
         (
             "menu.add",
             json!({ "menu": "main", "id": "sample", "title": "Sample", "path": "/sample" }),
@@ -1410,6 +1442,7 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         ),
         ("log.list", json!({ "log": "audit" })),
         ("log.show", json!({ "log": "audit", "id": content.record })),
+        ("media.list", json!({})),
         ("media.flush_renditions", json!({})),
         ("media.build_renditions", json!({})),
         ("translations.status", json!({})),
@@ -1540,6 +1573,28 @@ impl Samples {
         )
         .await
         .expect("a term set");
+        for (tool, input) in [
+            (
+                "listing.create",
+                json!({ "name": "doomed", "label": "Doomed", "types": ["article"] }),
+            ),
+            (
+                "type.create",
+                json!({ "name": "doomed", "label": "Doomed", "new_fields": [
+                    { "name": "extra", "label": "Extra", "field_type": "text" }
+                ] }),
+            ),
+        ] {
+            tools::run(
+                ctx,
+                &operator(),
+                tool,
+                input,
+                corlith_tools::Flags::default(),
+            )
+            .await
+            .expect(tool);
+        }
         let term = item("term", "tags", "A term", true).await;
         let doomed_term = item("term", "tags", "Doomed term", true).await;
         corlith_kernel::paths::save_menu(
@@ -4369,6 +4424,11 @@ fn destructive_samples(content: &Samples) -> Vec<(&'static str, Value)> {
             json!({ "type": "tags", "id": content.doomed_term }),
         ),
         ("menu.remove", json!({ "menu": "main", "id": "existing" })),
+        ("listing.delete", json!({ "name": "doomed" })),
+        (
+            "type.remove_field",
+            json!({ "type": "doomed", "field": "extra" }),
+        ),
         (
             "content.rekey",
             json!({ "type": "page", "id": "key:home", "key": "start" }),
@@ -4419,10 +4479,13 @@ async fn a_token_is_refused_every_destructive_content_tool_on_every_front(db: Db
         .collect();
     for (name, input) in destructive_samples(&content) {
         assert!(
-            described(name)
-                .definition
-                .summary
-                .contains("approval inbox"),
+            described(name).definition.summary.contains(
+                if NOT_ASKABLE.iter().any(|(tool, _)| *tool == name) {
+                    "never run for an API token"
+                } else {
+                    "approval inbox"
+                }
+            ),
             "{name}: its definition says so"
         );
         assert!(!offered.contains(&name), "{name} is not offered to agents");
@@ -4972,44 +5035,56 @@ async fn an_item_is_named_by_its_key_on_every_front(db: Db) {
 }
 
 /// Forty-first review, keys (a): whoever may create an item does not thereby decide what a key
-/// names. Giving a key needs `content.set_keys` (a token scoped to everything else is refused,
-/// and nothing is created); a key is unique within its type (another type may use it); a key an
+/// names. Giving a key needs `content.set_keys` (tokens that together hold everything else are
+/// refused, and nothing is created); a key is unique within its type (another type may use it); a key an
 /// item had — changed, or the item deleted — is never given to another item; the change is said
 /// in the revision's log, which its hash covers.
 #[corlith_db::test]
 async fn a_key_needs_its_permission_is_unique_and_is_never_reused(db: Db) {
     let site = Site::new(db).await;
     Samples::new(&site).await;
-    let all_but_keys: Vec<String> = site
+    // Every permission but the one for keys. The site declares more than a token may name, so they
+    // go in groups: those on content together, then the others beside what the save needs.
+    let (on_content, others): (Vec<String>, Vec<String>) = site
         .ctx()
         .permissions
         .all()
         .into_iter()
         .map(|permission| permission.id)
-        .filter(|id| id != corlith_kernel::keys::SET_KEYS)
-        .collect();
-    let scopes: Vec<&str> = all_but_keys.iter().map(String::as_str).collect();
-    let limited = site.token(&site.root, Some(&scopes)).await;
-    let before = site.revision_ids().await;
-    let refused = site
-        .api(
-            &limited,
-            "content.create",
-            &json!({ "type": "article", "title": "Squatter", "key": "hero" }),
-            "",
-        )
-        .await;
-    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text());
-    assert_eq!(site.revision_ids().await, before, "nothing was created");
-    let unkeyed = site
-        .api(
-            &limited,
-            "content.create",
-            &json!({ "type": "article", "title": "Fine" }),
-            "",
-        )
-        .await;
-    assert_eq!(unkeyed.status, StatusCode::OK, "{}", unkeyed.text());
+        .filter(|id| id != corlith_kernel::keys::SET_KEYS && id != "admin.access")
+        .partition(|id| id.starts_with("content."));
+    let mut groups = vec![[vec!["admin.access".to_owned()], on_content].concat()];
+    let needed = ["admin.access", "content.article.create"].map(str::to_owned);
+    for some in others.chunks(corlith_api::token::MAX_SCOPES - needed.len()) {
+        groups.push([needed.to_vec(), some.to_vec()].concat());
+    }
+    let tried: BTreeSet<&String> = groups.iter().flatten().collect();
+    assert_eq!(tried.len() + 1, site.ctx().permissions.all().len());
+    for group in &groups {
+        let scopes: Vec<&str> = group.iter().map(String::as_str).collect();
+        let limited = site.token(&site.root, Some(&scopes)).await;
+        let before = site.revision_ids().await;
+        let refused = site
+            .api(
+                &limited,
+                "content.create",
+                &json!({ "type": "article", "title": "Squatter", "key": "hero" }),
+                "",
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text());
+        assert_eq!(site.revision_ids().await, before, "nothing was created");
+        // The key alone was in the way.
+        let unkeyed = site
+            .api(
+                &limited,
+                "content.create",
+                &json!({ "type": "article", "title": "Fine" }),
+                "",
+            )
+            .await;
+        assert_eq!(unkeyed.status, StatusCode::OK, "{}", unkeyed.text());
+    }
     let the_operator = operator();
     let create = |item_type: &str, key: &str| {
         let input = json!({ "type": item_type, "title": key, "key": key });

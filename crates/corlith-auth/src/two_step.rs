@@ -541,6 +541,21 @@ impl UserService {
         })
     }
 
+    /// The accounts that have an authenticator in force.
+    pub async fn two_step_accounts(&self) -> Result<Vec<Uuid>> {
+        let rows: Vec<(Uuid,)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .column("user_id")
+                    .from(METHODS_TABLE)
+                    .and_where(Expr::col("enrolled_at").is_not_null())
+                    .to_owned(),
+            )
+            .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
     /// Whether the account must sign in with two steps: one of its roles (or the implicit
     /// `authenticated` role) is marked ([`RoleService::set_two_step_required`]).
     pub async fn two_step_required(&self, id: Uuid) -> Result<bool> {

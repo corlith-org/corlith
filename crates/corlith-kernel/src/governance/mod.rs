@@ -412,6 +412,7 @@ pub const WRITERS: &[&str] = &[
     "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, issue_enrolment_code, offer_enrolment_code, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
     "governance::reset_site_key (the operator: a site key that cannot be read)",
     "governance::operations::{maintenance_on, maintenance_off, begin_deploy, end_deploy, step_done, step_undone} (maintenance mode and deploys: audit records)",
+    "governance::operations::start_backup (a backup asked for: audit record)",
     "governance::update_role_with (two-step requirement of a role)",
     "corlith_backup::restore (the operator, on the schema owner's connection while no server runs: every table at once)",
     "editorial::save_settings (configuration: audit records)",
@@ -568,9 +569,20 @@ pub const FILE_USES_MARK: crate::governance::AuditAction = actions::FILE_USES_MA
 
 /// Replace site key `which` with a new random one, as the operator (the command line), and
 /// remove what the old key protected (it can no longer be read): every authenticator for the
-/// two-step key, every API token for the token key. Audited [`SITE_KEY_RESET`]. Returns how
-/// many accounts or tokens were affected.
+/// two-step key, every API token for the token key. Audited [`SITE_KEY_RESET`]. Those whose
+/// authenticator went are told by mail. Returns how many accounts or tokens were affected.
 pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName) -> Result<u64> {
+    let (affected, enrolled) = replace_site_key(ctx, actor, which).await?;
+    two_step::tell_key_reset(ctx, actor, &enrolled).await;
+    Ok(affected)
+}
+
+/// [`reset_site_key`] without a word to anybody: also how many, and whose authenticators went.
+async fn replace_site_key(
+    ctx: &AppContext,
+    actor: &Actor,
+    which: SiteKeyName,
+) -> Result<(u64, Vec<Uuid>)> {
     require_step_up(actor)?;
     if !actor.is_operator() {
         return Err(Error::access_denied(said(no_authority())));
@@ -597,6 +609,10 @@ pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName)
             crate::plugin_secrets::KEY_NAME,
             corlith_auth::SealingKey::generate().to_hex(),
         ),
+    };
+    let enrolled = match which {
+        SiteKeyName::TwoStep => lock.users.two_step_accounts().await?,
+        _ => Vec::new(),
     };
     let affected = match which {
         SiteKeyName::TwoStep => lock.users.remove_all_two_step(&lock.witness()).await?,
@@ -627,7 +643,7 @@ pub async fn reset_site_key(ctx: &AppContext, actor: &Actor, which: SiteKeyName)
     )
     .await?;
     lock.release().await?;
-    Ok(affected)
+    Ok((affected, enrolled))
 }
 
 /// Take every key the site keeps for itself out of its database, with all that the old ones
@@ -644,7 +660,8 @@ pub async fn forget_site_keys(ctx: &AppContext, actor: &Actor) -> Result<()> {
         SiteKeyName::ListingContinuation,
         SiteKeyName::PluginSecrets,
     ] {
-        reset_site_key(ctx, actor, which).await?;
+        // The site these accounts are told of is the one this one is a copy of.
+        replace_site_key(ctx, actor, which).await?;
     }
     let lock = ctx.governance.lock().await?;
     let store = ctx.kv.on(lock.db());
@@ -4029,6 +4046,7 @@ pub async fn delete_user(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Us
     }
     plan.keeps_role_administration(g, &before, None).await?;
     g.users.delete(&g.witness(), target.id).await?;
+    crate::state::forget_account(&ctx.kv.on(g.db()), target.id).await?;
     // The account's card is nobody's from this commit (eighteenth review J7); its row is
     // deleted after it.
     let card = crate::cards::unlink(&g.db(), target.id).await?;
@@ -4963,6 +4981,12 @@ async fn check_import(
     if let ImportScope::Edit(edit) = scope {
         *documents = edit.of(ctx, &stored)?;
     }
+    // As the administration's forms would store them; what an undo puts back is what was stored.
+    if scope.restores().is_none() {
+        for (name, data) in &mut documents.0 {
+            *data = ctx.config.normalised(name, data.take());
+        }
+    }
     scope.check_held(documents, &stored)?;
     // Text formats: widening one needs full authority, as in the admin.
     crate::text::check_import(authority, &documents.0, &stored)?;
@@ -4971,6 +4995,14 @@ async fn check_import(
     // given (an entry form, a presentation, the search settings naming a field it drops) is
     // checked as a full import of the same documents would check it, whatever `scope` names.
     let after = scope.after(authority, documents, &stored);
+    let mut errors = corlith_core::ValidationErrors::new();
+    for (prefix, most) in ctx.config.too_many(&stored, &after) {
+        errors.add(
+            crate::config_transfer::FIELD,
+            msg!("kernel-config-too-many", prefix = prefix, max = most),
+        );
+    }
+    errors.into_result()?;
     // Presentations and entry forms against the subtypes they describe.
     crate::display::check_import(&ctx.display, &after, &stored)?;
     // Languages: no prefix taking a route, no language removed that content is written in —
@@ -5264,6 +5296,72 @@ mod tests {
         /// The deadline of the change hooks of the changes this task makes
         /// ([`super::change_hooks_deadline`]).
         pub(super) static HOOKS_DEADLINE: std::time::Duration;
+    }
+
+    /// An import that deletes a text format counts the content written in it once its lock is
+    /// released: another change goes through while it counts (seventy-ninth review BT14).
+    #[corlith_db::test]
+    async fn an_import_that_counts_content_keeps_no_other_change_waiting(db: Db) {
+        use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
+        let app = crate::AppBuilder::testing(db)
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        let operator = Actor::testing_operator();
+        let name = |name: &str| Identifier::new(name).expect("a name");
+        let note = Subtype::new(name("content"), name("note"), "Note").with_field(
+            FieldDefinition::new(name("body"), "Body", name("formatted_text")),
+        );
+        ctx.entity_access
+            .create_subtype(&operator, note)
+            .await
+            .expect("subtype");
+        let mut mine = corlith_text::TextFormat::basic().expect("built in");
+        mine.name = name("mine");
+        mine.label = "Mine".to_owned();
+        let without = crate::config_transfer::export_documents(ctx, &operator)
+            .await
+            .expect("exports");
+        let mut with = without.clone();
+        let mine = serde_json::to_value(&mine).expect("JSON");
+        with.insert("text.format.mine".to_owned(), mine);
+        let documents = crate::config_transfer::Documents;
+        import_config(ctx, &operator, documents(with), false)
+            .await
+            .expect("imported");
+        let mut data = EntityData::new("A note");
+        data.fields.insert(
+            "body".to_owned(),
+            json!({ "value": "one", "format": "mine" }),
+        );
+        let note = NewEntity::new(name("content"), name("note"), data);
+        crate::text::as_site(ctx.entities.create(note, RevisionMeta::default()))
+            .await
+            .expect("a note");
+        let count = Arc::new(tokio::sync::Barrier::new(2));
+        let import = crate::text::COUNT.scope(
+            Arc::clone(&count),
+            import_config(ctx, &operator, documents(without), false),
+        );
+        let meanwhile = async {
+            count.wait().await;
+            let role = NewRole {
+                name: "other".to_owned(),
+                label: "Other".to_owned(),
+                ..NewRole::default()
+            };
+            let change = create_role(ctx, &operator, role);
+            let changed = tokio::time::timeout(std::time::Duration::from_secs(10), change).await;
+            count.wait().await;
+            changed
+        };
+        let (imported, changed) = tokio::join!(import, meanwhile);
+        let changed = changed.expect("BT14: the import held the lock while it counted");
+        changed.expect("a role");
+        let imported = imported.expect("imported");
+        let told = |warning: &String| warning.contains("mine");
+        assert!(imported.warnings.iter().any(told), "{imported:?}");
     }
 
     /// The bound on lock waits of the connection `db` runs on, as the server reports it (`None`

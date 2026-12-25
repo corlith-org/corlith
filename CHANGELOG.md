@@ -8,6 +8,47 @@ things work; read its entry before you upgrade. Releases are made as
 
 ## [Unreleased]
 
+### Added
+
+- More than one model provider. Name them in `[ai.providers]`, a model on your own server among them,
+  and say with `ai.site_assistant_provider` and `ai.plugin_assistant_provider` which assistant asks
+  which. Each has its own list of the site's data it may be sent, and is sent nothing of the site
+  without one. No provider takes the place of another. A site with one provider needs no change.
+- `corlith ai qualify --provider NAME` checks a model before an assistant uses it. `corlith agent policy`
+  and the page **Agents** show every provider with its list, and `corlith doctor` says when a chosen one
+  lacks its key.
+- Menu links and content pieces in zones may name content by its stable key (`key:<type>/<key>`), so
+  they show the right item after configuration was moved to another site. The key is looked up when
+  the page is made, for visitors who may view the item; one that names nothing shows nothing.
+- `corlith config export` and the export page name content by its key where it has one. An import
+  takes keys and ids.
+- The content form shows an item's key and lets whoever holds `content.set_keys` give it a first one.
+- `corlith doctor` says which keys in the configuration name nothing you may see (check `keys`).
+- An administrator can start the scheduled backup now: *Back up now* on the dashboard, or
+  `corlith backup now`. It is the same job with the same settings, one at a time, and audited.
+- Each account that decides approval requests can turn off its own mail about new ones.
+- A notice to everybody whose authenticator is removed because the site's two-step key was replaced.
+
+### Changed
+
+- The assistant for the site tells its model of your own files only, even if you manage the whole media
+  library, and of private files only if the list of its provider has `personal_data`.
+- An import of configuration stores menus, path settings and address patterns as their forms do:
+  titles cleaned, links in order, no space around a pattern. An import that would leave a site with
+  more menus than the form makes (20) is refused.
+- Placing a block in a zone needs the right to view that block.
+- A key that is not free is refused without saying that a hidden item has it.
+- A search whose words the database cannot read finds nothing, and is logged, instead of failing.
+  A database that does not answer is still an error.
+
+### Fixed
+
+- Deleting an account, or erasing a person's data, also deletes how they set up the Page Designer.
+- The key of a model provider is not shown when the settings are printed for debugging, when a key is
+  written like a number, or when a model server repeats it as its reason for ending an answer.
+- Renaming a content type, a term set or a type of block kept its items' keys under the old name, so
+  nothing found them any more. The keys now move with it.
+
 ## [0.2.0] - 2026-12-24
 
 The first published release. If your site runs the unreleased 0.1.0 of December 2026, read "Before you

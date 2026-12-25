@@ -16,23 +16,36 @@
 //! * **Read as an id** ([`resolve`]): `key:<key>` where an item's id is asked for is the item
 //!   with that key, and then exactly the item's id — the same view check, the same "not found"
 //!   for what the caller may not see.
+//! * **Read where configuration is used** ([`named_ids`], [`seen_by`]): a menu link, a piece in a
+//!   zone and the home page may name an item `key:<type>/<key>`. It is resolved when the page is
+//!   made, all names of a page in one statement, to the id, which is then decided about like any
+//!   id. Every key moves in the transaction of an entity's save or deletion, or of a type's
+//!   rename, and each of these moves the change counter the cached pages are kept by.
+//! * **No answer tells that a hidden item has a key**: whoever may not view it hears of it what
+//!   they would hear of a key no item has, and a key that is not free is refused with one sentence
+//!   whether an item they may not view has it or an item had it once ([`not_free`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use corlith_core::{Error, Identifier, Result, msg};
+use corlith_auth::Principal;
+use corlith_core::{Error, Identifier, KeyName, Result, msg};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
 use corlith_db::{Db, Timestamp, Tx};
-use corlith_entity::{BeforeCommit, Deleting, Written};
+use corlith_entity::{BeforeCommit, Deleting, Entity, EntityQuery, Restriction, Written};
 use uuid::Uuid;
+
+use crate::AppContext;
+use crate::access::EntityEdit;
+use crate::stages::items::MoveRequest;
 
 /// The table of keys, current and retired.
 pub const KEYS_TABLE: &str = "entity_keys";
 /// Who may give content items and terms their keys (declared by the system module).
 pub const SET_KEYS: &str = "content.set_keys";
 /// How an id names an item by its key: `key:<key>`.
-pub const KEY_PREFIX: &str = "key:";
+pub use corlith_core::KEY_PREFIX;
 
 /// A key a save sets: of item `item` (`None`: the item the save creates) of `entity_type` /
 /// `subtype`, by the save whose revision's log is `log` (what names the key in the item's
@@ -169,6 +182,237 @@ pub(crate) async fn every_key(db: &Db) -> Result<Vec<(Uuid, String, String, Stri
     .await
 }
 
+/// An item configuration names by its key: its entity type, and the name.
+pub type Reference = (&'static str, KeyName);
+
+/// The items that have the keys `names` name now, whoever may view them: one statement however
+/// many are asked for, and none for none. What is left out names nothing.
+pub(crate) async fn named_ids(
+    db: &Db,
+    names: &BTreeSet<Reference>,
+) -> Result<HashMap<Reference, Uuid>> {
+    if names.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let column = |pick: fn(&Reference) -> &str| -> BTreeSet<String> {
+        names.iter().map(|name| pick(name).to_owned()).collect()
+    };
+    let rows: Vec<(String, String, String, Uuid)> = db
+        .fetch_all(
+            &Query::select()
+                .columns(["entity_type", "subtype", "key", "entity_id"])
+                .from(KEYS_TABLE)
+                .and_where(Expr::col("entity_type").is_in(column(|(entity_type, _)| entity_type)))
+                .and_where(Expr::col("subtype").is_in(column(|(_, name)| name.subtype.as_str())))
+                .and_where(Expr::col("key").is_in(column(|(_, name)| name.key.as_str())))
+                .and_where(Expr::col("retired_at").is_null())
+                .to_owned(),
+        )
+        .await?;
+    let held: HashMap<(&str, &str, &str), Uuid> = rows
+        .iter()
+        .map(|(entity_type, subtype, key, id)| ((&**entity_type, &**subtype, &**key), *id))
+        .collect();
+    Ok(names
+        .iter()
+        .filter_map(|name| {
+            let (entity_type, KeyName { subtype, key }) = name;
+            let id = held.get(&(*entity_type, subtype.as_str(), key.as_str()))?;
+            Some((name.clone(), *id))
+        })
+        .collect())
+}
+
+/// Whose view decides which items a reference leads to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Viewer<'a> {
+    /// The operator and the system: every item.
+    Everyone,
+    Of(&'a Principal),
+}
+
+impl<'a> From<&'a Option<Principal>> for Viewer<'a> {
+    /// As `crate::paths::viewer_of` answers: nobody in particular may view everything.
+    fn from(principal: &'a Option<Principal>) -> Self {
+        principal.as_ref().map_or(Self::Everyone, Self::Of)
+    }
+}
+
+/// Those of `ids` that are originals of `entity_type` and that `viewer` may view: shown by the
+/// restricted query every list uses, **and** allowed one by one, as a page of the item asks. Only
+/// the second hears a handler that hides a single item (`entity.<type>.<subtype>.access`).
+pub(crate) async fn viewable(
+    ctx: &AppContext,
+    viewer: Viewer<'_>,
+    entity_type: &str,
+    ids: &BTreeSet<Uuid>,
+) -> Result<Vec<Entity>> {
+    let ids: Vec<Uuid> = ids.iter().copied().collect();
+    let principal = match viewer {
+        Viewer::Of(principal) => principal,
+        Viewer::Everyone => {
+            let mut items = ctx.entities.get_many_raw(&ids).await?;
+            items.retain(|item| item.entity_type.as_str() == entity_type && !item.is_translation());
+            return Ok(items);
+        }
+    };
+    let mut found = Vec::new();
+    for chunk in ids.chunks(corlith_entity::MAX_LIMIT as usize) {
+        let query = EntityQuery::new(Identifier::new(entity_type)?)
+            .restrict(Restriction::Ids(chunk.to_vec()))
+            .limit(corlith_entity::MAX_LIMIT);
+        found.extend(ctx.entity_access.query(principal, query).await?.items);
+    }
+    // The decision is made on what is stored, not on what a list shows of it.
+    let found_ids: Vec<Uuid> = found.iter().map(|item: &Entity| item.id).collect();
+    let mut allowed = BTreeSet::new();
+    for stored in ctx.entities.get_many_raw(&found_ids).await? {
+        let target = crate::Target::entity(&stored);
+        let view = crate::Operation::View;
+        if !stored.is_translation() && ctx.entity_access.allows(principal, view, &target).await? {
+            allowed.insert(stored.id);
+        }
+    }
+    found.retain(|item| allowed.contains(&item.id));
+    Ok(found)
+}
+
+/// The items `names` lead `viewer` to: a name of no item and one of an item the viewer may not
+/// view are both left out.
+pub(crate) async fn seen(
+    ctx: &AppContext,
+    viewer: Viewer<'_>,
+    names: &BTreeSet<Reference>,
+) -> Result<HashMap<Reference, Entity>> {
+    let held = named_ids(&ctx.db, names).await?;
+    let mut ids: BTreeMap<&'static str, BTreeSet<Uuid>> = BTreeMap::new();
+    for ((entity_type, _), id) in &held {
+        ids.entry(entity_type).or_default().insert(*id);
+    }
+    let mut items: HashMap<Uuid, Entity> = HashMap::new();
+    for (entity_type, ids) in ids {
+        let found = viewable(ctx, viewer, entity_type, &ids).await?;
+        items.extend(found.into_iter().map(|item| (item.id, item)));
+    }
+    Ok(held
+        .into_iter()
+        .filter_map(|(name, id)| Some((name, items.get(&id)?.clone())))
+        .collect())
+}
+
+/// [`seen`] by `principal`, for the administration's pages.
+pub async fn seen_by(
+    ctx: &AppContext,
+    principal: &Principal,
+    names: &BTreeSet<Reference>,
+) -> Result<HashMap<Reference, Entity>> {
+    seen(ctx, Viewer::Of(principal), names).await
+}
+
+/// How `ids` are named by key: the entity type and the name of each that has one.
+pub(crate) async fn names_of(
+    db: &Db,
+    ids: &BTreeSet<Uuid>,
+) -> Result<HashMap<Uuid, (String, KeyName)>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, String, String, String)> = db
+        .fetch_all(
+            &Query::select()
+                .columns(["entity_id", "entity_type", "subtype", "key"])
+                .from(KEYS_TABLE)
+                .and_where(Expr::col("entity_id").is_in(ids.iter().copied()))
+                .and_where(Expr::col("retired_at").is_null())
+                .to_owned(),
+        )
+        .await?;
+    rows.into_iter()
+        .map(|(id, entity_type, subtype, key)| {
+            let name = KeyName::new(Identifier::new(subtype)?, Identifier::new(key)?);
+            Ok((id, (entity_type, name)))
+        })
+        .collect()
+}
+
+/// A retired key that a type's rename gave to one of its items, and the item that had it.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Freed {
+    key: String,
+    former_item: Option<Uuid>,
+}
+
+/// The keys of the items of `entity_type`'s type `from` move with it to its new name `to`, in the
+/// rename's transaction `db`. A key only a former type of the new name had retired gives way: that
+/// type is gone, and the renamed one brings its own. Whatever still names it then names another item,
+/// so those are answered, for the rename's record. One an item still has there refuses the rename.
+pub(crate) async fn rename_subtype(
+    db: &Db,
+    entity_type: &Identifier,
+    from: &Identifier,
+    to: &Identifier,
+) -> Result<Vec<Freed>> {
+    let of = |subtype: &Identifier| {
+        Expr::col("entity_type")
+            .eq(entity_type.as_str())
+            .and(Expr::col("subtype").eq(subtype.as_str()))
+    };
+    let moving: Vec<(String,)> = db
+        .fetch_all(
+            &Query::select()
+                .column("key")
+                .from(KEYS_TABLE)
+                .and_where(of(from))
+                .to_owned(),
+        )
+        .await?;
+    if moving.is_empty() {
+        return Ok(Vec::new());
+    }
+    let moving: BTreeSet<String> = moving.into_iter().map(|(key,)| key).collect();
+    let there: Vec<(String, Option<Uuid>, Option<Timestamp>)> = db
+        .fetch_all(
+            &Query::select()
+                .columns(["key", "entity_id", "retired_at"])
+                .from(KEYS_TABLE)
+                .and_where(of(to))
+                .to_owned(),
+        )
+        .await?;
+    let mut freed = Vec::new();
+    for (key, former_item, retired) in there {
+        if !moving.contains(&key) {
+            continue;
+        }
+        // Left by a rename of a version before the keys moved with their type. The key is not
+        // named: whoever renames may not be able to view the item.
+        if retired.is_none() {
+            return Err(Error::conflict(format!(
+                "items that were once of the type `{to}` have keys there that items of `{from}` have too"
+            )));
+        }
+        db.execute(
+            &Query::delete()
+                .from_table(KEYS_TABLE)
+                .and_where(of(to))
+                .and_where(Expr::col("key").eq(key.as_str()))
+                .and_where(Expr::col("retired_at").is_not_null())
+                .to_owned(),
+        )
+        .await?;
+        freed.push(Freed { key, former_item });
+    }
+    db.execute(
+        &Query::update()
+            .table(KEYS_TABLE)
+            .value("subtype", to.as_str())
+            .and_where(of(from))
+            .to_owned(),
+    )
+    .await?;
+    Ok(freed)
+}
+
 /// The item `text` names among `entity_type`/`subtype`: an id, or `key:<key>` (the item that has
 /// that key now). A key that names nothing is "not found", as an id that names nothing is.
 pub(crate) async fn resolve(db: &Db, entity_type: &str, subtype: &str, text: &str) -> Result<Uuid> {
@@ -188,7 +432,7 @@ pub(crate) async fn resolve(db: &Db, entity_type: &str, subtype: &str, text: &st
 /// its lock — and recorded as `content.key_release` in the same transaction. A key an item has,
 /// or one never used, is not released.
 pub(crate) async fn release(
-    ctx: &crate::AppContext,
+    ctx: &AppContext,
     actor: &crate::governance::Actor,
     entity_type: &str,
     subtype: &str,
@@ -233,20 +477,185 @@ pub(crate) async fn release(
     lock.release().await
 }
 
+/// The refusal of a key an item has that the asker may not view, or that an item had: one
+/// sentence, so it does not say which.
+fn not_free() -> Error {
+    Error::invalid("key", msg!("kernel-keys-not-free"))
+}
+
 /// Refuse key `key` for item `item` (`None`: a new one) unless it is free, or that item's already.
+/// The item that has it is named only to a `principal` who may view it.
 pub(crate) async fn check_free(
-    db: &Db,
+    ctx: &AppContext,
+    principal: &Principal,
     entity_type: &str,
     subtype: &str,
     key: &str,
     item: Option<Uuid>,
 ) -> Result<()> {
-    match held(db, entity_type, subtype, key).await? {
-        Held::Free => Ok(()),
-        Held::By(id) if Some(id) == item => Ok(()),
-        Held::By(_) => Err(Error::invalid("key", msg!("kernel-keys-taken"))),
-        Held::Retired => Err(Error::invalid("key", msg!("kernel-keys-retired"))),
+    let holder = match held(&ctx.db, entity_type, subtype, key).await? {
+        Held::Free => return Ok(()),
+        Held::By(id) if Some(id) == item => return Ok(()),
+        Held::Retired => return Err(not_free()),
+        Held::By(id) => id,
+    };
+    let seen = viewable(
+        ctx,
+        Viewer::Of(principal),
+        entity_type,
+        &BTreeSet::from([holder]),
+    )
+    .await?;
+    Err(match seen.first() {
+        Some(item) => Error::invalid(
+            "key",
+            msg!("kernel-keys-taken-by", title = item.title.as_str()),
+        ),
+        None => not_free(),
+    })
+}
+
+/// What the content form shows of an item's key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FormKey {
+    /// The key the item has.
+    pub value: Option<String>,
+    /// Whether the person may give it one (it has none).
+    pub may_set: bool,
+}
+
+/// The key of `item` (`None`: a new one) as the content form shows it to `principal`, who edits it.
+pub async fn form_key(
+    ctx: &AppContext,
+    principal: &Principal,
+    item: Option<Uuid>,
+) -> Result<FormKey> {
+    let value = match item {
+        Some(id) => keys_of(&ctx.db, &[id]).await?.remove(&id),
+        None => None,
+    };
+    Ok(FormKey {
+        may_set: value.is_none() && principal.can(SET_KEYS),
+        value,
+    })
+}
+
+/// Refuse a key asked for a translation: keys are the originals'.
+pub fn none_for_translation(text: Option<&str>) -> Result<()> {
+    match text.map(str::trim) {
+        None | Some("") => Ok(()),
+        Some(_) => Err(Error::invalid("key", msg!("kernel-keys-of-the-original"))),
     }
+}
+
+/// The key the content form asks for item `item` of `entity_type`/`subtype` (`None`: a new one),
+/// checked before anything is saved: `None` when it asks for none or for the one the item has. The
+/// form gives a first key only: another one would leave whatever names the item by the old one
+/// naming nothing, which `content.rekey` does, with its confirmation.
+pub async fn asked_in_form(
+    ctx: &AppContext,
+    principal: &Principal,
+    (entity_type, subtype): (&Identifier, &Identifier),
+    item: Option<&Entity>,
+    text: Option<&str>,
+) -> Result<Option<Identifier>> {
+    let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some(item) = item {
+        if item.is_translation() {
+            none_for_translation(Some(text))?;
+        }
+        match keys_of(&ctx.db, &[item.id]).await?.get(&item.id) {
+            Some(current) if current == text => return Ok(None),
+            Some(_) => {
+                return Err(Error::invalid(
+                    "key",
+                    msg!("kernel-keys-replace-needs-rekey"),
+                ));
+            }
+            None => {}
+        }
+    }
+    if !principal.can(SET_KEYS) {
+        return Err(Error::access_denied(
+            corlith_core::Text::from(msg!("kernel-keys-permission")).current(),
+        ));
+    }
+    let key = parse(text, "key")?;
+    check_free(
+        ctx,
+        principal,
+        entity_type.as_str(),
+        subtype.as_str(),
+        key.as_str(),
+        item.map(|item| item.id),
+    )
+    .await?;
+    Ok(Some(key))
+}
+
+/// The keying of a content form's save that gives `key` to `item` (`None`: the one it creates).
+fn form_keying(
+    entity_type: &Identifier,
+    subtype: &Identifier,
+    item: Option<Uuid>,
+    key: Identifier,
+) -> Keying {
+    Keying {
+        entity_type: entity_type.to_string(),
+        subtype: subtype.to_string(),
+        log: Keying::log_for(&key, item.is_none()),
+        key,
+        item,
+        replace: false,
+    }
+}
+
+/// The content form's new item, with the key [`asked_in_form`] when it asked for one: written in
+/// the save's own transaction, or the save fails with it.
+pub async fn create_in_form(
+    ctx: &AppContext,
+    principal: &Principal,
+    (entity_type, subtype): (Identifier, Identifier),
+    edit: EntityEdit,
+    request: Option<&MoveRequest>,
+    key: Option<Identifier>,
+) -> Result<Entity> {
+    let access = &ctx.entity_access;
+    let Some(key) = key else {
+        return access
+            .create_moving(principal, entity_type, subtype, edit, request)
+            .await;
+    };
+    let given = form_keying(&entity_type, &subtype, None, key);
+    let create = access.create_logged(principal, entity_type, subtype, edit, request, &given.log);
+    let saved = keying(given.clone(), create).await?;
+    saved_with(&ctx.db, &given, saved.id).await?;
+    Ok(saved)
+}
+
+/// The content form's change of `item`, an original, as [`create_in_form`] makes a new one.
+pub async fn update_in_form(
+    ctx: &AppContext,
+    principal: &Principal,
+    (item, revision): (&Entity, Uuid),
+    edit: EntityEdit,
+    request: Option<&MoveRequest>,
+    key: Option<Identifier>,
+) -> Result<Entity> {
+    let access = &ctx.entity_access;
+    let Some(key) = key else {
+        return access
+            .update_moving(principal, item.id, revision, edit, request)
+            .await;
+    };
+    let given = form_keying(&item.entity_type, &item.subtype, Some(item.id), key);
+    let update =
+        access.update_moving_logged(principal, item.id, revision, edit, request, &given.log);
+    let saved = keying(given.clone(), update).await?;
+    saved_with(&ctx.db, &given, item.id).await?;
+    Ok(saved)
 }
 
 /// The item of `written` that `keying` belongs to: the one whose revision written here carries
@@ -308,8 +717,8 @@ impl BeforeCommit for Keys {
             .await?;
         match held_of(row) {
             Held::By(id) if id == item => return Ok(()),
-            Held::By(_) => return Err(Error::invalid("key", msg!("kernel-keys-taken"))),
-            Held::Retired => return Err(Error::invalid("key", msg!("kernel-keys-retired"))),
+            // Taken since it was checked: whether by an item the author may view is not known here.
+            Held::By(_) | Held::Retired => return Err(not_free()),
             Held::Free => {}
         }
         // A key the item has now is retired only by an explicit re-key, decided here under the

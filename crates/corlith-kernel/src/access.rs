@@ -173,29 +173,38 @@ async fn once<F>(key: impl FnOnce() -> Decided, decide: F) -> Result<bool>
 where
     F: std::future::Future<Output = Result<bool>>,
 {
-    if DECIDED.try_with(|_| ()).is_err() {
-        return decide.await;
-    }
-    let key = key();
-    if key.entity.id.is_nil() {
-        return decide.await;
-    }
-    let recalled = DECIDED
-        .try_with(|decided| {
-            decided
-                .borrow()
-                .iter()
-                .find(|(asked, _)| *asked == key)
-                .map(|(_, answer)| *answer)
-        })
-        .ok()
-        .flatten();
-    if let Some(answer) = recalled {
+    let key = asked(key);
+    if let Some(answer) = key.as_ref().and_then(recalled) {
         return Ok(answer);
     }
     let answer = decide.await?;
-    let _ = DECIDED.try_with(|decided| decided.borrow_mut().push((key, answer)));
+    remember(key, answer);
     Ok(answer)
+}
+
+/// The question `key` makes, where answers are kept for it (see [`once`]).
+fn asked(key: impl FnOnce() -> Decided) -> Option<Decided> {
+    DECIDED.try_with(|_| ()).ok()?;
+    Some(key()).filter(|key| !key.entity.id.is_nil())
+}
+
+/// The answer this request has to exactly the question `key`.
+fn recalled(key: &Decided) -> Option<bool> {
+    DECIDED
+        .try_with(|decided| {
+            let decided = decided.borrow();
+            let found = decided.iter().find(|(asked, _)| asked == key);
+            found.map(|(_, answer)| *answer)
+        })
+        .ok()
+        .flatten()
+}
+
+/// Keep `answer` to the question `key`, if there is one, for the rest of the request.
+fn remember(key: Option<Decided>, answer: bool) {
+    if let Some(key) = key {
+        let _ = DECIDED.try_with(|decided| decided.borrow_mut().push((key, answer)));
+    }
 }
 
 /// What is being done to an entity.
@@ -1459,32 +1468,10 @@ impl EntityAccess {
             }
             return Ok(out);
         }
-        let class = principal_class(principal);
         let (versions, items): (Vec<&Entity>, Vec<&Entity>) =
             rows.iter().partition(|row| row.is_translation());
-        let mut by_type: std::collections::BTreeMap<&Identifier, Vec<&Entity>> =
-            std::collections::BTreeMap::new();
-        for item in items {
-            if self.permitted(principal, Operation::View, &Target::entity(item)) {
-                by_type.entry(&item.entity_type).or_default().push(item);
-            }
-        }
-        for (entity_type, group) in by_type {
-            let ids: Vec<Uuid> = group.iter().map(|item| item.id).collect();
-            // Boxed: lists of pages are deep work already (`crate::boxed`).
-            let restricted: Boxed<'_, Result<BTreeSet<Uuid>>> =
-                Box::pin(self.restricted_visible_ids(principal, entity_type, &ids));
-            let restricted = restricted.await?;
-            for item in group {
-                if restricted.contains(&item.id)
-                    && self
-                        .hooks_allow(Operation::View, &Target::entity(item), None, class)
-                        .await?
-                {
-                    out.insert(item.id);
-                }
-            }
-        }
+        let viewable = self.viewable_items(principal, items).await?;
+        out.extend(viewable.iter().map(|item| item.id));
         if versions.is_empty() {
             return Ok(out);
         }
@@ -1519,6 +1506,53 @@ impl EntityAccess {
             }
         }
         Ok(out)
+    }
+
+    /// Those of `items` (not translations) that `principal` may view: [`Self::allows_item`] for a
+    /// set. An answer this request has is used for exactly the row it was given for, and each new
+    /// one is kept (seventy-ninth review BT18).
+    async fn viewable_items<'a>(
+        &self,
+        principal: &Principal,
+        items: Vec<&'a Entity>,
+    ) -> Result<Vec<&'a Entity>> {
+        type Undecided<'a> = (&'a Entity, Option<Decided>);
+
+        let class = principal_class(principal);
+        let mut viewable = Vec::new();
+        let mut by_type: std::collections::BTreeMap<&Identifier, Vec<Undecided<'a>>> =
+            std::collections::BTreeMap::new();
+        for item in items {
+            let target = Target::entity(item);
+            let key = asked(|| Decided::of(principal, "item", Operation::View, &target, item, ""));
+            match key.as_ref().and_then(recalled) {
+                Some(true) => viewable.push(item),
+                Some(false) => {}
+                None if self.permitted(principal, Operation::View, &target) => {
+                    let group = by_type.entry(&item.entity_type).or_default();
+                    group.push((item, key));
+                }
+                None => remember(key, false),
+            }
+        }
+        for (entity_type, group) in by_type {
+            let ids: Vec<Uuid> = group.iter().map(|(item, _)| item.id).collect();
+            // Boxed: lists of pages are deep work already (`crate::boxed`).
+            let restricted: Boxed<'_, Result<BTreeSet<Uuid>>> =
+                Box::pin(self.restricted_visible_ids(principal, entity_type, &ids));
+            let restricted = restricted.await?;
+            for (item, key) in group {
+                let answer = restricted.contains(&item.id)
+                    && self
+                        .hooks_allow(Operation::View, &Target::entity(item), None, class)
+                        .await?;
+                if answer {
+                    viewable.push(item);
+                }
+                remember(key, answer);
+            }
+        }
+        Ok(viewable)
     }
 
     /// The stored translations of `originals` (stored items that are not translations) that
@@ -1566,24 +1600,20 @@ impl EntityAccess {
                 continue;
             }
             // Each original that has a translation: viewable as an item (`allows_item`).
-            let restricted_originals = self
-                .restricted_visible_ids(principal, entity_type, &ids)
-                .await?;
-            let mut viewable_originals = std::collections::BTreeMap::new();
-            for original in &group {
-                let target = Target::entity(original);
-                if translations
-                    .iter()
-                    .any(|translation| translation.translation_of == Some(original.id))
-                    && self.permitted(principal, Operation::View, &target)
-                    && restricted_originals.contains(&original.id)
-                    && self
-                        .hooks_allow(Operation::View, &target, None, class)
-                        .await?
-                {
-                    viewable_originals.insert(original.id, *original);
-                }
-            }
+            let translated: BTreeSet<Uuid> = translations
+                .iter()
+                .filter_map(|translation| translation.translation_of)
+                .collect();
+            let translated = group
+                .into_iter()
+                .filter(|original| translated.contains(&original.id))
+                .collect();
+            let viewable_originals: std::collections::BTreeMap<Uuid, &Entity> = self
+                .viewable_items(principal, translated)
+                .await?
+                .into_iter()
+                .map(|original| (original.id, original))
+                .collect();
             let candidates: Vec<Uuid> = translations
                 .iter()
                 .filter(|translation| {

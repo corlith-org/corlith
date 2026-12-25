@@ -19,6 +19,7 @@ use corlith_core::{Error, Result, Settings, brand};
 use corlith_db::Db;
 use corlith_kernel::governance::{self, Actor};
 use corlith_kernel::preview::compare::{Change, How, Side, parts_told};
+use corlith_kernel::preview::kept::{self, Counts, RECORD};
 use corlith_kernel::preview::promote::{self, Choice, Done, Origin, Plan, Report};
 use corlith_kernel::preview::{self as kernel, Begun};
 use corlith_kernel::tools::{Invoker, OperatorKey};
@@ -184,9 +185,6 @@ pub(crate) enum Weight {
     Loses,
 }
 
-/// The directory of previews, beside the site's files.
-const PLACE: &str = "previews";
-const RECORD: &str = "preview.json";
 const BEGUN: &str = "begun.json";
 /// The first port tried for a preview.
 const FIRST_PORT: u16 = 8100;
@@ -232,10 +230,7 @@ impl Previews {
                 "this site is a preview: make previews at the site it was made of",
             ));
         }
-        let beside = env.settings.storage.files_dir.parent();
-        std::path::absolute(beside.unwrap_or(Path::new("")).join(PLACE))
-            .map(Self)
-            .map_err(Error::storage)
+        kept::place(&env.settings).map(Self).map_err(Error::storage)
     }
 
     fn failed(&self, error: impl std::fmt::Display) -> Error {
@@ -265,33 +260,10 @@ impl Previews {
         self.0.join(id.to_string())
     }
 
-    /// Every preview: a directory named after an id, with a record of that id in it. A link is
-    /// none, wherever it leads, and whatever else is there is somebody's own.
+    /// Every preview, oldest first.
     fn all(&self) -> Result<Vec<Record>> {
-        let entries = match std::fs::read_dir(&self.0) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(self.failed(error)),
-        };
-        let mut found = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|error| self.failed(error))?;
-            let named = entry.file_name().to_str().and_then(|name| {
-                let id = Uuid::parse_str(name).ok()?;
-                (id.to_string() == name).then_some(id)
-            });
-            let real = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            let Some(id) = named.filter(|_| real) else {
-                continue;
-            };
-            let Ok(text) = std::fs::read(entry.path().join(RECORD)) else {
-                continue;
-            };
-            match serde_json::from_slice::<Record>(&text) {
-                Ok(record) if record.id == id => found.push(record),
-                _ => tracing::warn!("{id} in {} has no record that is its own", self.0.display()),
-            }
-        }
+        let mut found = kept::records(&self.0, |record: &Record| record.id)
+            .map_err(|error| self.failed(error))?;
         found.sort_by_key(|record| record.created);
         Ok(found)
     }
@@ -498,9 +470,18 @@ pub async fn run(
 /// Give `preview` the way to the language model of `live`, for the site assistant alone (the package
 /// assistant stays without one) and only as long as this process runs: nothing of it is written to
 /// the preview. Only where the operator says
-/// so on the command line, since a preview asks no other server by itself.
+/// so on the command line, since a preview asks no other server by itself. Of the live site's
+/// providers only the one that assistant asks is there, and no key of another (eightieth review BU9).
 fn lend_the_model(preview: &mut Environment, live: &Environment) {
-    preview.settings.ai = live.settings.ai.clone();
+    let mut ai = live.settings.ai.clone();
+    ai.plugin_assistant_provider = None;
+    if let Some(chosen) = &ai.site_assistant_provider {
+        ai.providers.retain(|name, _| name == chosen);
+        ai.api_key = None;
+    } else {
+        ai.providers.clear();
+    }
+    preview.settings.ai = ai;
     preview.settings.ai.site_assistant = true;
     preview.site_assistant_only = true;
     preview.provider.clone_from(&live.provider);
@@ -1182,17 +1163,15 @@ async fn diff(
     let actor = Actor::operator(operator);
     let compared = kernel::compared(both.contexts(), &actor, &begun).await?;
     let changes = compared.changes;
+    // For the page of previews at the site.
+    if let Err(error) = kept::keep(&previews.dir(record.id), &changes) {
+        tracing::warn!("the page of previews will not show this comparison: {error}");
+    }
     let of = |side: Side| changes.iter().filter(move |change| change.side == side);
     if as_json {
-        let counts = json!({
-            "preview": of(Side::Preview).count(),
-            "live": of(Side::Live).count(),
-            "both": of(Side::Both).count(),
-            "same": of(Side::Same).count(),
-        });
         let all = json!({
             "preview": told(&record),
-            "counts": counts,
+            "counts": Counts::of(&changes),
             "changes": changes,
             "not_compared": NOT_COMPARED,
         });
@@ -1390,6 +1369,8 @@ async fn promote(
     // Also of a run that stopped: what it brought is no change any more.
     done.settle([&mut begun.preview, &mut begun.live], &now);
     begun.write(&begun_file)?;
+    // What was found before is not how the two stand now.
+    kept::forget(&previews.dir(record.id))?;
     let summary = format!(
         "{} configuration document(s), {} item(s) saved, {} deleted",
         done.documents.len(),
@@ -1449,6 +1430,33 @@ async fn back_up(
 mod tests {
     use super::*;
 
+    /// Eightieth review BU9: a preview that is lent the model has the provider its assistant asks,
+    /// and no key of another.
+    #[test]
+    fn only_the_provider_that_is_asked_is_lent() {
+        let mut live = Environment::default();
+        let ai = &mut live.settings.ai;
+        ai.api_key = Some("key-of-the-own".into());
+        ai.plugin_assistant_provider = Some("other".to_owned());
+        for name in ["asked", "other"] {
+            let described = serde_json::json!({ "provider": "anthropic", "api_key": name });
+            let described = serde_json::from_value(described).expect("a provider");
+            ai.providers.insert(name.to_owned(), described);
+        }
+        let lent = |live: &Environment| {
+            let mut preview = Environment::default();
+            lend_the_model(&mut preview, live);
+            preview.settings.ai
+        };
+        let own = lent(&live);
+        assert_eq!(own.api_key(), Some("key-of-the-own"));
+        assert!(own.providers.is_empty() && own.plugin_assistant_provider.is_none());
+        live.settings.ai.site_assistant_provider = Some("asked".to_owned());
+        let named = lent(&live);
+        assert_eq!(named.api_key(), None);
+        assert_eq!(named.providers.keys().collect::<Vec<_>>(), ["asked"]);
+    }
+
     fn record(web_api: bool) -> Record {
         let now = Utc::now();
         Record {
@@ -1478,7 +1486,13 @@ mod tests {
         live.api.enabled = true;
         live.api.cors_origins = vec!["https://app.example.org".to_owned()];
         live.api.requests_per_minute = 7;
-        live.ai.api_key = Some(SECRET.to_owned());
+        live.ai.api_key = Some(SECRET.into());
+        live.ai.providers.insert(
+            "other".to_owned(),
+            serde_json::from_value(json!({ "provider": "anthropic", "api_key": SECRET }))
+                .expect("a provider"),
+        );
+        live.ai.plugin_assistant_provider = Some("other".to_owned());
         live.mail = serde_json::from_value(json!({ "transport": "smtp", "password": SECRET }))
             .expect("mail settings");
         live.media = serde_json::from_value(json!({
@@ -1498,6 +1512,7 @@ mod tests {
             assert!(own.api.cors_origins.is_empty());
             assert_eq!(own.api.requests_per_minute, 7);
             assert_eq!(own.database.owner_url, None);
+            assert_eq!(own.ai, builtin.ai);
             assert_eq!(own.ai.api_key, None);
             assert_eq!(own.mail.get("transport"), None);
             assert_eq!(own.mail.get("password"), None);

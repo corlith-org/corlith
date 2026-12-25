@@ -107,6 +107,10 @@ async fn rename_locked(
     )
     .await?;
     let renamed = subtypes.rename(entity_type, name, new_name).await?;
+    // Its items' keys are unique within the type: they move with it, as the documents below that
+    // name an item by its type and key do.
+    let freed_keys =
+        crate::keys::rename_subtype(&lock.db(), entity_type, name, &renamed.name).await?;
     // Every configuration document that names it moves with it, through the same store and
     // transaction: whatever decides by the name (review stages above all) keeps deciding the
     // same way (sixteenth review G1). Each registered schema says what its documents name.
@@ -129,7 +133,13 @@ async fn rename_locked(
         actor,
         crate::governance::actions::SUBTYPE_RENAME,
         crate::governance::Target::subtype(entity_type.as_str(), name.as_str()),
-        serde_json::json!({ "to": renamed.name, "warnings": warnings, "documents": documents }),
+        serde_json::json!({
+            "to": renamed.name,
+            "warnings": warnings,
+            "documents": documents,
+            // Retired keys of a former type of the new name, now of other items (eightieth review BU6).
+            "freed_keys": freed_keys,
+        }),
     )
     .await?;
     lock.release().await?;

@@ -36,6 +36,8 @@ admin-dashboard-backups-kept = Sauvegardes conservées : { $count }
 admin-dashboard-backups-unencrypted = Elles ne sont pas chiffrées : quiconque possède un des fichiers peut le lire.
 admin-dashboard-backups-kept-unencrypted = Dont non chiffrées : { $count }
 admin-dashboard-backups-running = Une sauvegarde est en cours d’écriture.
+admin-dashboard-backups-now = Sauvegarder maintenant
+admin-dashboard-backups-asked = Une sauvegarde a été demandée. Une tâche de fond la réalise.
 
 ## Configuration.
 admin-config-title = Configuration

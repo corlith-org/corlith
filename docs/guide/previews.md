@@ -4,7 +4,8 @@ A preview is a copy of your site on the same machine. You, or an agent that work
 things there. Then you compare it with the live site and bring over what you want to keep. The live
 site is not touched until you say so.
 
-You work with previews on the command line of the server your site runs on.
+You work with previews on the command line of the server your site runs on. The administration shows
+them ([below](#in-the-administration)), and changes nothing of them.
 
 > Written, awaiting independent verification.
 
@@ -98,6 +99,19 @@ program.
 Accounts, roles, API tokens, agents, plugins and their settings, what people put on their public cards
 and secrets are not compared. The setting that decides what of a card is public (`card.settings`) is
 configuration, and is.
+
+## In the administration
+
+**Previews** in the administration of your site lists the previews with their age, when each is over and
+whether personal data is in it. Below each it shows what the last `corlith preview diff` found, with the
+time of that: it does not compare by itself. After changes were brought over nothing is shown there until
+somebody compares again.
+
+The page needs the permission **See the previews of the site**. It is restricted, since the names in a
+comparison may be those of drafts and settings that an account cannot see otherwise.
+
+You cannot bring changes over there. That needs both databases open and the reach of whoever runs the
+server; the page gives you the commands.
 
 ## Bringing changes over
 

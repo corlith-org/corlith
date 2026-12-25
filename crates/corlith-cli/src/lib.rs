@@ -45,6 +45,7 @@ use std::sync::Arc;
 use clap::{Args, CommandFactory as _, Parser, Subcommand};
 use corlith_admin::AdminModule;
 use corlith_ai::{ModelProvider, PluginAssistant};
+use corlith_core::settings::{ModelSource, ModelUser};
 use corlith_core::{Error, Result, Settings, brand};
 use corlith_db::Db;
 use corlith_kernel::{App, AppBuilder, Setup};
@@ -233,6 +234,7 @@ impl Command {
             | Self::Log(LogCommand::Tool(tool::LogTools(command)))
             | Self::Preview(preview::PreviewCommand::Tool(tool::PreviewTools(command)))
             | Self::Media(MediaCommand::Renditions(tool::RenditionTools(command)))
+            | Self::Media(MediaCommand::Tool(tool::MediaTools(command)))
             | Self::Translations(tool::TranslationTools(command))
             | Self::User(UserCommand::Tool(tool::UserTools(command)))
             | Self::Search(SearchCommand::Tool(tool::SearchTools(command)))
@@ -352,6 +354,8 @@ pub enum MediaCommand {
     /// the missing ones made.
     #[command(subcommand)]
     Renditions(tool::RenditionTools),
+    #[command(flatten)]
+    Tool(tool::MediaTools),
 }
 
 #[derive(Debug, Subcommand)]
@@ -394,6 +398,9 @@ pub enum BackupCommand {
         #[arg(long, value_name = "FILE")]
         key_file: Option<PathBuf>,
     },
+    /// Start the scheduled backup now, as `[backup.schedule]` says (audited). A worker makes it
+    /// (`corlith serve`, or `corlith jobs work`); `corlith status` says how it went.
+    Now,
     /// Read a whole backup and check that nothing in it is damaged or missing. Needs no database.
     Verify {
         file: PathBuf,
@@ -982,6 +989,10 @@ pub enum AiCommand {
         /// Skip the sandboxed compile check (manifest and behaviour checks still run).
         #[arg(long)]
         no_compile: bool,
+        /// Check this provider of `[ai.providers]`, before anything uses it, instead of the one
+        /// the plugin assistant asks.
+        #[arg(long, value_name = "NAME")]
+        provider: Option<String>,
     },
 }
 
@@ -1093,13 +1104,12 @@ impl Environment {
         if self.site_assistant_only {
             return Ok(None);
         }
-        match &self.provider {
-            Some(provider) => Ok(Some(corlith_kernel::assistant::plugin_assistant(
-                self.gateway(Arc::clone(provider)),
+        Ok(self.model_gateway(None)?.map(|models| {
+            corlith_kernel::assistant::plugin_assistant(
+                models,
                 corlith_kernel::default_assistant_config(),
-            ))),
-            None => corlith_kernel::assistant_from_settings(&self.settings),
-        }
+            )
+        }))
     }
 
     /// The value of environment variable `name` (a tool's secret): [`PASSWORD_ENV`] as this
@@ -1112,25 +1122,25 @@ impl Environment {
         }
     }
 
-    /// The way to `provider` under the settings' data policy; the operator has no token budget.
-    fn gateway(&self, provider: Arc<dyn ModelProvider>) -> corlith_ai::ModelGateway {
-        let meter = Arc::new(corlith_ai::Unmetered);
-        corlith_ai::ModelGateway::new(provider, &self.settings.ai, meter)
+    /// The provider `ai …` commands ask: the one called `name`, else the plugin assistant's.
+    fn model_source(&self, name: Option<&str>) -> Result<ModelSource> {
+        match name {
+            Some(name) => self.settings.ai.named_source(name),
+            None => self.settings.ai.source_for(ModelUser::PluginAssistant),
+        }
     }
 
-    /// The way to the model: to the injected provider, else to the one `ai` settings configure.
-    pub fn model_gateway(&self) -> Result<Option<corlith_ai::ModelGateway>> {
+    /// The way to that provider under its own data policy (to the injected one, if there is one);
+    /// the operator has no token budget.
+    pub fn model_gateway(&self, name: Option<&str>) -> Result<Option<corlith_ai::ModelGateway>> {
         if self.site_assistant_only {
             return Ok(None);
         }
-        if let Some(provider) = &self.provider {
-            return Ok(Some(self.gateway(Arc::clone(provider))));
-        }
-        if !corlith_ai::is_configured(&self.settings.ai) {
-            return Ok(None);
-        }
-        let provider = corlith_ai::provider_from_settings(&self.settings.ai)?;
-        Ok(Some(self.gateway(provider)))
+        corlith_ai::ModelGateway::to(
+            &self.model_source(name)?,
+            self.provider.clone(),
+            Arc::new(corlith_ai::Unmetered),
+        )
     }
 }
 
@@ -1200,6 +1210,7 @@ pub async fn run(
         | Command::Log(LogCommand::Tool(tool::LogTools(command)))
         | Command::Preview(preview::PreviewCommand::Tool(tool::PreviewTools(command)))
         | Command::Media(MediaCommand::Renditions(tool::RenditionTools(command)))
+        | Command::Media(MediaCommand::Tool(tool::MediaTools(command)))
         | Command::Translations(tool::TranslationTools(command))
         | Command::Search(SearchCommand::Tool(tool::SearchTools(command)))
         | Command::Jobs(JobsCommand::Tool(tool::JobsTools(command))) => {
@@ -1494,7 +1505,7 @@ mod tests {
         let mut seen = 0;
         walk(&mut command, &mut Vec::new(), &mut seen);
         // corlith, serve, setup, healthcheck, migrate, completion, status, routes, doctor, deploy(2: status, mark), maintenance(3: on, off, status), user(14: with list,
-        // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(4: create, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
+        // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(5: create, now, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(6: work, list, run-due,
         // retry, cancel, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status), design(check), state(4: list, get, set, delete), log(4: list, show, follow, undo),
@@ -1518,7 +1529,7 @@ mod tests {
                 + (1 + 14)
                 + (1 + 4)
                 + (1 + 2)
-                + (1 + 4)
+                + (1 + 5)
                 + 1
                 + (1 + 6)
                 + (1 + 23 + 1 + 4)
@@ -1546,6 +1557,9 @@ mod tests {
                 + 1
                 // preview: create, list, serve, run, diff, promote, delete, adopt, changes
                 + (1 + 9)
+                // menu: create, rename; term: create-set; type: change-field, remove-field;
+                // listing: update, delete; media: list
+                + 8
         );
     }
 

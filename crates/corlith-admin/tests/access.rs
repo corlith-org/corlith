@@ -88,6 +88,11 @@ async fn every_admin_page_is_gated(db: Db) {
             vec!["config.administer"],
         ),
         (
+            "/admin/previews".into(),
+            "Admin/Previews",
+            vec!["previews.view"],
+        ),
+        (
             "/admin/site-assistant".into(),
             "Admin/SiteAssistant",
             vec!["site_assistant.use"],

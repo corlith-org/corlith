@@ -17,12 +17,11 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use corlith_core::settings::{BackupContents, Settings};
 use corlith_core::{Error, Result};
-use corlith_kernel::backup::schedule::{self as records, Keep, Plan, Proof, Run, State};
+use corlith_kernel::backup::schedule::{self as records, Keep, LIMITS, Plan, Proof, Run, State};
 use corlith_kernel::jobs::{Job, JobContext, JobError};
 use corlith_kernel::{AppContext, Module, Registrar};
 use corlith_media::StorageKey;
 use corlith_media::storage::{ByteRange, S3Settings, S3Storage, Storage};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
@@ -30,8 +29,6 @@ use uuid::Uuid;
 
 use crate::{Archive, Key, Site, lock};
 
-/// How often a run is tried, and how long one attempt may take.
-const LIMITS: (u32, Duration) = (3, Duration::from_secs(24 * 60 * 60));
 /// How often a run says that it is alive, and looks whether it may go on.
 const BEAT: Duration = Duration::from_secs(30);
 /// When to look again whether maintenance, or a restore, is over.
@@ -47,15 +44,7 @@ const WORK: &str = ".corlith-backup-";
 const READY: &str = "ready";
 const WHOLE: &str = "whole";
 
-/// Make a backup, as `[backup.schedule]` says.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MakeBackup {}
-
-impl Job for MakeBackup {
-    const TYPE: &'static str = records::JOB;
-    /// Its own (`jobs.queues`): one may take hours, which no other job waits for.
-    const QUEUE: &'static str = "backups";
-}
+pub use corlith_kernel::backup::schedule::MakeBackup;
 
 /// The module that makes them, `backup`: nothing at all without `backup.schedule.when`.
 #[derive(Debug, Clone)]
@@ -69,7 +58,7 @@ impl ScheduledBackups {
 
 impl Module for ScheduledBackups {
     fn name(&self) -> &'static str {
-        "backup"
+        records::MODULE
     }
 
     fn version(&self) -> &'static str {
@@ -78,9 +67,9 @@ impl Module for ScheduledBackups {
 
     fn register(&self, registrar: &mut Registrar) {
         // Known also while it is off: one may still be queued.
-        registrar.job::<MakeBackup, _, _>(|_, mut job: JobContext, app| async move {
+        registrar.job::<MakeBackup, _, _>(|work, mut job: JobContext, app| async move {
             let (id, last) = (job.id(), job.is_last_attempt());
-            run(&app, id, last, job.cancelled()).await
+            run(&app, work.asked, id, last, job.cancelled()).await
         });
         // What cannot be used is refused when the application is built.
         if let Ok(Some(plan)) = records::plan(&self.0) {
@@ -100,6 +89,8 @@ enum Stop {
     Paused(&'static str),
     /// The run has no record any more: the site was restored, or it was taken for dead.
     Lost,
+    /// An earlier attempt of the same job had made the backup after all, which is known by this.
+    Made(Proof),
 }
 
 impl From<Error> for Stop {
@@ -114,8 +105,10 @@ async fn in_maintenance(app: &AppContext) -> Result<bool> {
 }
 
 /// One attempt of background job `job`, the `last` one or not, given up when `cancelled` is done.
+/// One a person `asked` for is made however lately the last one was.
 async fn run(
     app: &AppContext,
+    asked: bool,
     job: Uuid,
     last: bool,
     cancelled: impl Future<Output = ()>,
@@ -138,12 +131,14 @@ async fn run(
     let now = app.clock.now();
     // One dated later than now, by a clock that was set back since, does for no tick.
     let recent = |run: &Run| (now - run.started_at).abs() < RECENT;
-    if records::kept(app, &plan.place).await?.iter().any(recent) {
+    // The job's own: it was delivered again after it had made one.
+    let done = |run: &Run| run.job == job || (!asked && recent(run));
+    if records::kept(app, &plan.place).await?.iter().any(done) {
         return Ok(());
     }
     let id = Uuid::now_v7();
     let name = name(settings, now, id);
-    if !records::begin(app, &plan, job, id, &name).await? {
+    if !records::begin(app, &plan, (job, asked), id, &name).await? {
         tracing::info!("another scheduled backup is being written: this one is left out");
         return Ok(());
     }
@@ -154,15 +149,20 @@ async fn run(
         (Err(error), _) => Err(Stop::Failed(error)),
         (_, Err(error)) => Err(Stop::Failed(Error::storage(error.to_string()))),
         (Ok(_held), Ok(place)) => {
-            let make = make(app, &plan, place, id, &name, &proof);
+            let make = make(app, &plan, place, (job, id), &name, &proof);
             let made = tokio::select! {
                 made = make => made,
                 stop = watch(app, id, BEAT) => Err(stop),
                 () = cancelled => Err(Stop::Paused("the server was shut down")),
             };
-            let placed = match &made {
-                Ok(_) => false,
-                Err(stop) => take_back(place, &name, &proof, stop).await,
+            let (made, placed) = match made {
+                Ok(proof) => (Ok(proof), false),
+                Err(stop) => match take_back(app, id, place, &name, &proof, &stop).await {
+                    // Whoever took a run for dead and counts its backup goes on from there.
+                    Taken::Counts(proof) if !matches!(stop, Stop::Lost) => (Ok(proof), false),
+                    Taken::Counts(_) | Taken::Nothing => (Err(stop), false),
+                    Taken::Perhaps => (Err(stop), true),
+                },
             };
             let work = place.work_dir(settings, id);
             if let Err(error) = clear(&work) {
@@ -196,6 +196,16 @@ async fn run(
             records::give_up(app, id, State::Stopped, why).await?;
             Err(JobError::Defer(PAUSE))
         }
+        Stop::Made(proof) => {
+            let why = "an earlier attempt had made the backup";
+            records::give_up(app, id, State::Stopped, why).await?;
+            // The newest is the one that stays whatever else goes: this may be an older one.
+            let newest = records::kept(app, &plan.place).await?.into_iter().next();
+            if let (Ok(place), Some(newest)) = (&place, newest) {
+                after(app, &plan, place, newest.id, &proof).await?;
+            }
+            Ok(())
+        }
         Stop::Lost => {
             tracing::warn!("a scheduled backup was given up: the site it was of was replaced");
             Ok(())
@@ -203,22 +213,51 @@ async fn run(
     }
 }
 
-/// Take back what a run that ended by `stop` may have put in its place as `name`: a backup nobody
-/// counts would never be deleted. Whether it may have put anything there. Then its record stays
-/// open, and the next run looks once more ([`tidy`]): a bucket may take in what it was sent after
-/// the run gave up, or not answer now.
-async fn take_back(place: &Place, name: &str, proof: &Mutex<Option<Proof>>, stop: &Stop) -> bool {
+/// What became of the file of a run that ended without saying that it is a backup.
+#[derive(Debug)]
+enum Taken {
+    /// It put nothing in its place.
+    Nothing,
+    /// Its record says that it is one, and the file stays: the database wrote that down and its
+    /// answer was lost, or another run counted it.
+    Counts(Proof),
+    /// It was taken back if it was there. It may still be, or come.
+    Perhaps,
+}
+
+/// Take back what run `id`, ended by `stop`, may have put in its place as `name`: a backup nobody
+/// counts would never be deleted. The record is asked first; when it cannot be read, the file
+/// stays. Unless it counts, the record stays open and the next run looks once more ([`tidy`]): a
+/// bucket may take in what it was sent after the run gave up, or not answer now.
+async fn take_back(
+    app: &AppContext,
+    id: Uuid,
+    place: &Place,
+    name: &str,
+    proof: &Mutex<Option<Proof>>,
+    stop: &Stop,
+) -> Taken {
     // Known before anything is put there.
     let proof = proof.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let Some(proof) = proof else {
-        return false;
+        return Taken::Nothing;
     };
-    let taken = tokio::time::timeout(TAKING_BACK, withdraw(place, name, &proof)).await;
-    let taken = taken.unwrap_or_else(|_| Err(Error::storage("it took too long")));
-    if let Err(error) = taken {
-        tracing::warn!(%error, ?stop, name, "a scheduled backup that does not count may still be in its place");
+    let taking = async {
+        let counts = records::counts(app, id).await?;
+        if !counts {
+            withdraw(place, name, &proof).await?;
+        }
+        Ok(counts)
+    };
+    let counts = tokio::time::timeout(TAKING_BACK, taking).await;
+    match counts.unwrap_or_else(|_| Err(Error::storage("it took too long"))) {
+        Ok(true) => return Taken::Counts(proof),
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, ?stop, name, "a scheduled backup that does not count may still be in its place");
+        }
     }
-    true
+    Taken::Perhaps
 }
 
 /// Take back the file of a run that does not count, if it came to its place.
@@ -254,12 +293,12 @@ async fn may_go_on(app: &AppContext, id: Uuid) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Write, check and place the backup of run `id`, and have it count.
+/// Write, check and place the backup of run `id` of background job `job`, and have it count.
 async fn make(
     app: &AppContext,
     plan: &Plan,
     place: &Place,
-    id: Uuid,
+    (job, id): (Uuid, Uuid),
     name: &str,
     known: &Mutex<Option<Proof>>,
 ) -> Result<Proof, Stop> {
@@ -267,7 +306,9 @@ async fn make(
     // A directory may have become a link since the server was started.
     records::check_place(settings)?;
     place.is_there(settings)?;
-    tidy(app, plan, place).await?;
+    if let Some(proof) = tidy(app, plan, place, job).await? {
+        return Err(Stop::Made(proof));
+    }
     let work = place.work_dir(settings, id);
     begin_work(&work)?;
     let proof = write(app, plan.contents, &work).await?;
@@ -363,13 +404,18 @@ async fn write(app: &AppContext, contents: BackupContents, work: &Path) -> Resul
 }
 
 /// Remove what runs that made no backup left half written; one whose server stopped just after its
-/// file was in its place made one after all.
-async fn tidy(app: &AppContext, plan: &Plan, place: &Place) -> Result<()> {
+/// file was in its place made one after all. If that was an attempt of `job`, which so has its
+/// backup, what its file is known by.
+async fn tidy(app: &AppContext, plan: &Plan, place: &Place, job: Uuid) -> Result<Option<Proof>> {
+    let mut made = None;
     for run in records::uncleared(app, &plan.place).await? {
         if let Some(proof) = &run.proof
             && place.is_ours(&run.name, proof).await?
         {
             records::adopt(app, run.id).await?;
+            if run.job == job {
+                made = Some(proof.clone());
+            }
         }
         let work = place.work_dir(&app.settings, run.id);
         match clear(&work) {
@@ -377,7 +423,7 @@ async fn tidy(app: &AppContext, plan: &Plan, place: &Place) -> Result<()> {
             Err(error) => tracing::warn!(%error, "what a backup left could not be removed yet"),
         }
     }
-    Ok(())
+    Ok(made)
 }
 
 /// Delete the backups that need not be kept any longer, now that `new` is there: how many went,
@@ -429,11 +475,14 @@ async fn delete_old(
 }
 
 /// Those of `there`, newest first, that `keep` does not keep now that `new` was made. Never that
-/// one, whatever its date: after a clock was set back, older ones are dated later.
+/// one, whatever its date: after a clock was set back, older ones are dated later. By number, only
+/// those made as `new` was, by the schedule or because a person asked, make room for it.
 fn too_old(there: &[Run], new: Uuid, keep: Keep, now: DateTime<Utc>) -> Vec<&Run> {
     let others = there.iter().filter(|run| run.id != new);
+    let asked = there.iter().any(|run| run.id == new && run.asked);
     match keep {
         Keep::Newest(count) => others
+            .filter(|run| run.asked == asked)
             .skip(usize::try_from(count.saturating_sub(1)).unwrap_or(usize::MAX))
             .collect(),
         Keep::Days(days) => others

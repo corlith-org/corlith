@@ -864,8 +864,8 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
         DOCUMENT_PREFIX
     }
 
-    /// The placements: the content types of their conditions and the term sets of their
-    /// terms pieces. A theme's own settings name no subtype.
+    /// The placements: the content types of their conditions, the term sets of their terms
+    /// pieces and the types of the items their content pieces name by key. A theme's own settings name no subtype.
     fn rename_subtype(
         &self,
         name: &str,
@@ -896,6 +896,18 @@ impl corlith_entity::ConfigSchema for DocumentSchema {
                 && piece.get("set").and_then(Value::as_str) == Some(rename.from.as_str())
             {
                 piece["set"] = Value::String(rename.to.to_string());
+                changed = true;
+            }
+            if rename.entity_type.as_str() == placements::BLOCK
+                && let Some(piece) = placement.get_mut("piece")
+                && piece.get("kind").and_then(Value::as_str) == Some("content")
+                && let Some(renamed) = piece
+                    .get("item")
+                    .and_then(Value::as_str)
+                    .and_then(corlith_core::KeyName::parse)
+                    .and_then(|name| name.renamed(&rename.from, &rename.to))
+            {
+                piece["item"] = Value::String(renamed.to_string());
                 changed = true;
             }
         }

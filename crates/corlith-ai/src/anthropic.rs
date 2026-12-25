@@ -31,7 +31,8 @@ use crate::provider::{
 };
 pub use crate::retry::RetryPolicy;
 use crate::retry::{
-    Failure, Retrier, finish, http_client, read_capped, sanitize, status_failure, transport_failure,
+    Failure, Retrier, finish, finished, http_client, read_capped, sanitize, status_failure,
+    transport_failure,
 };
 use crate::sse::SseDecoder;
 
@@ -62,7 +63,13 @@ pub fn is_configured(settings: &AiSettings) -> bool {
 
 /// The error returned when the assistant is used without an API key.
 pub fn not_configured() -> Error {
-    Error::config("the AI assistant is not configured: set ai.api_key")
+    not_configured_at("ai")
+}
+
+fn not_configured_at(section: &str) -> Error {
+    Error::config(format!(
+        "the AI assistant is not configured: set {section}.api_key"
+    ))
 }
 
 /// The Anthropic Messages API provider.
@@ -78,6 +85,8 @@ pub struct AnthropicProvider {
     effort: Option<String>,
     refusal_fallback: bool,
     eager_input_streaming: bool,
+    /// Where its settings are, for what is said of them (`ai`, `ai.providers.NAME`).
+    section: String,
 }
 
 impl fmt::Debug for AnthropicProvider {
@@ -101,9 +110,18 @@ impl AnthropicProvider {
     /// `ai.timeout_secs` and `ai.max_retries`. Fails with [`not_configured`] when there is no
     /// API key.
     pub fn new(settings: &AiSettings) -> Result<Self> {
-        let key = settings.api_key().ok_or_else(not_configured)?;
+        Self::at("ai", settings)
+    }
+
+    /// Build from the settings found in `section`.
+    pub(crate) fn at(section: &str, settings: &AiSettings) -> Result<Self> {
+        let key = settings
+            .api_key()
+            .ok_or_else(|| not_configured_at(section))?;
         let mut api_key_header = HeaderValue::from_str(key).map_err(|_| {
-            Error::config("ai.api_key contains characters that are not allowed in an HTTP header")
+            Error::config(format!(
+                "{section}.api_key contains characters that are not allowed in an HTTP header"
+            ))
         })?;
         api_key_header.set_sensitive(true);
         let model = settings
@@ -133,6 +151,7 @@ impl AnthropicProvider {
             effort: Some("high".to_owned()),
             refusal_fallback: true,
             eager_input_streaming: true,
+            section: section.to_owned(),
         })
     }
 
@@ -263,6 +282,7 @@ impl AnthropicProvider {
         let headers = response.headers().clone();
         let body = read_capped(response, MAX_ERROR_BODY, self.timeout).await?;
         Err(api_failure(
+            &self.section,
             status,
             &headers,
             &String::from_utf8_lossy(&body),
@@ -340,7 +360,7 @@ impl AnthropicProvider {
                     &event.data,
                     sink,
                     reported,
-                    &self.api_key,
+                    (&self.section, &self.api_key),
                     &mut budget,
                 )?;
             }
@@ -379,7 +399,7 @@ impl ModelProvider for AnthropicProvider {
                 match self.send(&body).await {
                     Ok(completion) => {
                         log_finished(&completion);
-                        return completion.into_finished();
+                        return finished(completion, &self.api_key);
                     }
                     Err(failure) if retrier.should_retry(&failure).await => {}
                     Err(failure) => return finish(Err(failure)),
@@ -402,7 +422,7 @@ impl ModelProvider for AnthropicProvider {
                 match self.send_streaming(&body, &mut *sink, &mut reported).await {
                     Ok(completion) => {
                         log_finished(&completion);
-                        return completion.into_finished();
+                        return finished(completion, &self.api_key);
                     }
                     Err(failure) if retrier.should_retry(&failure).await => {}
                     Err(failure) => return finish(Err(failure)),
@@ -564,7 +584,14 @@ fn parse_success(text: &str) -> std::result::Result<Completion, Failure> {
 }
 
 /// Map a non-2xx response (or an in-stream `error` event) to a [`Failure`].
-fn api_failure(status: u16, headers: &HeaderMap, body: &str, api_key: &str) -> Failure {
+/// `section` is where the provider's settings are.
+fn api_failure(
+    section: &str,
+    status: u16,
+    headers: &HeaderMap,
+    body: &str,
+    api_key: &str,
+) -> Failure {
     let envelope: Option<WireErrorEnvelope> = serde_json::from_str(body).ok();
     let (kind, message, request_id) = match envelope {
         Some(envelope) => (
@@ -577,7 +604,13 @@ fn api_failure(status: u16, headers: &HeaderMap, body: &str, api_key: &str) -> F
     let request_id = request_id
         .map(|id| format!(", request id {}", sanitize(&id, api_key)))
         .unwrap_or_default();
-    status_failure(status, headers, &format!("{kind}{request_id}"), &message)
+    status_failure(
+        section,
+        status,
+        headers,
+        &format!("{kind}{request_id}"),
+        &message,
+    )
 }
 
 /// Append `piece` to the string field `field` of a raw block, in place (copying the field
@@ -629,7 +662,7 @@ impl StreamState {
         data: &str,
         sink: StreamSink<'_>,
         reported: &mut bool,
-        api_key: &str,
+        (section, api_key): (&str, &str),
         budget: &mut ReplyBudget,
     ) -> std::result::Result<(), Failure> {
         if event == "ping" {
@@ -745,8 +778,13 @@ impl StreamState {
             "message_stop" => self.done = true,
             "error" => {
                 let kind = value["error"]["type"].as_str().unwrap_or("unknown_error");
-                let mut failure =
-                    api_failure(stream_error_status(kind), &HeaderMap::new(), data, api_key);
+                let mut failure = api_failure(
+                    section,
+                    stream_error_status(kind),
+                    &HeaderMap::new(),
+                    data,
+                    api_key,
+                );
                 failure.retryable &= !*reported;
                 return Err(failure);
             }
@@ -789,7 +827,7 @@ mod tests {
 
     fn settings(key: Option<&str>, model: Option<&str>) -> AiSettings {
         AiSettings {
-            api_key: key.map(str::to_owned),
+            api_key: key.map(Into::into),
             model: model.map(str::to_owned),
             ..AiSettings::default()
         }
@@ -994,11 +1032,11 @@ mod tests {
     fn error_status_and_stream_error_mapping() {
         let headers = HeaderMap::new();
         let body = r#"{"type":"error","error":{"type":"x_error","message":"echo sk-test-secret"},"request_id":"req_1"}"#;
-        let failure = api_failure(401, &headers, body, "sk-test-secret");
+        let failure = api_failure("ai", 401, &headers, body, "sk-test-secret");
         let text = failure.error.to_string();
         assert!(!text.contains("sk-test-secret"));
         assert!(text.contains("x_error, request id req_1"), "{text}");
-        let failure = api_failure(500, &headers, "<html>", "k");
+        let failure = api_failure("ai", 500, &headers, "<html>", "k");
         assert!(failure.error.to_string().contains("unknown_error"));
         assert_eq!(stream_error_status("overloaded_error"), 529);
         assert_eq!(stream_error_status("rate_limit_error"), 429);
@@ -1019,7 +1057,7 @@ mod tests {
                 &data.to_string(),
                 &mut |event| seen.push(event),
                 &mut reported,
-                "k",
+                ("ai", "k"),
                 &mut ReplyBudget::default(),
             ) {
                 return (Err(failure), seen);
@@ -1176,7 +1214,7 @@ mod tests {
                     "not json",
                     &mut |_| {},
                     &mut false,
-                    "k",
+                    ("ai", "k"),
                     &mut ReplyBudget::default()
                 )
                 .is_err()

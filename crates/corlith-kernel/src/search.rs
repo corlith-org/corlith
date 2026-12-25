@@ -1220,7 +1220,16 @@ pub async fn run(ctx: &AppContext, principal: &Principal, request: &Request<'_>)
             let rows = ctx
                 .entity_access
                 .query(principal, query.clone().limit(batch).offset(position))
-                .await?;
+                .await;
+            let rows = match rows {
+                // The database could not read what the words were made into (sixteenth review
+                // G17): nothing is found. A database that does not answer stays an error.
+                Err(error) if corlith_db::is_refused_text(&error) => {
+                    tracing::error!(%error, "a search was read as finding nothing");
+                    break;
+                }
+                rows => rows?,
+            };
             if rows.items.is_empty() {
                 break;
             }

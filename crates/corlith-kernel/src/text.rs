@@ -1235,6 +1235,13 @@ fn tell_apart(choices: &mut [FormatChoice], originals: &[String]) {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// Holds [`deleted_in_use`] when it begins to count, for a test that looks at what else goes
+    /// on meanwhile: it waits here twice.
+    pub(crate) static COUNT: std::sync::Arc<tokio::sync::Barrier>;
+}
+
 /// A warning for each text format among `deleted` (names of configuration documents) that
 /// content of the site is still written in: without its format that text is shown as plain text.
 /// `documents`: the stored configuration, which names the fields that hold formatted text. An
@@ -1251,6 +1258,12 @@ pub(crate) async fn deleted_in_use(
     let mut warnings = Vec::new();
     if formats.is_empty() {
         return Ok(warnings);
+    }
+    #[cfg(test)]
+    if let Ok(count) = COUNT.try_with(std::sync::Arc::clone) {
+        // It began, and goes on when the test says so.
+        count.wait().await;
+        count.wait().await;
     }
     let mut used: BTreeMap<&str, BTreeSet<Uuid>> = BTreeMap::new();
     for subtype in documents

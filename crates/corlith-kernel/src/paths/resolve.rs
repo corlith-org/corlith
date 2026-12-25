@@ -689,8 +689,9 @@ async fn listed(
         .await?;
         counts.push((entity_type, total));
     }
-    // Once, in the site's own language: a package's page is one page.
-    if code == default {
+    // Once, in the site's own language: a package's page is one page. A site without packages
+    // is spared the count, and keeping it.
+    if code == default && !ctx.plugins.ids().is_empty() {
         let total = cached_sitemap(
             ctx,
             principal,

@@ -55,7 +55,7 @@ use corlith_jobs::Producer;
 use corlith_paths::config::{
     ItemMeta, PATTERN_PREFIX, PathSettings, SETTINGS_DOCUMENT, SubtypePatterns, pattern_document,
 };
-use corlith_paths::menu::{MENU_PREFIX, Menu};
+use corlith_paths::menu::{LinkTarget, MENU_PREFIX, Menu};
 use corlith_paths::slug::{AliasError, clean_alias};
 use corlith_paths::store::{self, Alias, AliasRequest, PathStore, Redirect};
 use corlith_paths::{NO_LANGUAGE, Reserved};
@@ -76,7 +76,8 @@ pub use changes::{
     save_pattern, save_redirect, save_settings, set_alias,
 };
 pub(crate) use changes::{
-    KeptAddress, LeadsTo, address_clash, delete_menu_over, keep_address, page_path, stored_redirect,
+    KeptAddress, LeadsTo, address_clash, delete_menu_over, keep_address, new_menu, page_path,
+    relabel_menu_over, stored_redirect,
 };
 pub use follow_ups::{
     CarryOutFollowUps, STUCK_AFTER as FOLLOW_UPS_STUCK_AFTER, Stuck as StuckFollowUps,
@@ -109,6 +110,8 @@ pub(crate) async fn start_follow_ups(ctx: &AppContext, runner: bool) {
         ctx.paths.follow_ups().wake();
     }
 }
+pub(crate) use changes::{menus_by_id, viewer_of};
+pub use changes::{reference, references};
 pub use layout::{LayoutPage, home_urls, layout, resolved_menus, visitor_layout};
 pub(crate) use resolve::{AliasFound, alias_for_visit, redirect_location, redirect_status};
 pub(crate) use resolve::{Closed, fallback};
@@ -1358,6 +1361,24 @@ impl ConfigSchema for PathsSchema {
         }
         errors
     }
+
+    /// As the path pages save them: `robots.txt` in its checked form, no space around a pattern.
+    fn normalised(&self, name: &str, data: &Value) -> Option<Value> {
+        if name == SETTINGS_DOCUMENT {
+            let settings = serde_json::from_value::<PathSettings>(data.clone()).ok()?;
+            return serde_json::to_value(settings.checked().ok()?).ok();
+        }
+        if !name.starts_with(PATTERN_PREFIX) {
+            return None;
+        }
+        let mut data = data.clone();
+        for part in ["alias", "title", "description"] {
+            if let Some(Value::String(pattern)) = data.get_mut(part) {
+                *pattern = pattern.trim().to_owned();
+            }
+        }
+        Some(data)
+    }
 }
 
 /// The schema of `menu.*` documents: a menu named like its document that passes every
@@ -1407,14 +1428,38 @@ impl ConfigSchema for MenuSchema {
         MENU_PREFIX
     }
 
-    /// Menus link items by id and paths by address: they name no subtype.
+    /// The type of an item or a term a link names by its key.
     fn rename_subtype(
         &self,
-        _name: &str,
-        _data: &Value,
-        _rename: &corlith_entity::SubtypeRename,
+        name: &str,
+        data: &Value,
+        rename: &corlith_entity::SubtypeRename,
     ) -> Option<(String, Value)> {
-        None
+        let mut menu = serde_json::from_value::<Menu>(data.clone()).ok()?;
+        let mut changed = false;
+        menu.each_target(&mut |target| {
+            let renamed = match target {
+                LinkTarget::KeyedItem(name) if rename.entity_type.as_str() == crate::CONTENT => {
+                    name.renamed(&rename.from, &rename.to)
+                        .map(LinkTarget::KeyedItem)
+                }
+                LinkTarget::KeyedTerm(name)
+                    if rename.entity_type.as_str() == crate::terms::TERM =>
+                {
+                    name.renamed(&rename.from, &rename.to)
+                        .map(LinkTarget::KeyedTerm)
+                }
+                _ => None,
+            };
+            if let Some(renamed) = renamed {
+                *target = renamed;
+                changed = true;
+            }
+        });
+        changed
+            .then(|| serde_json::to_value(menu).ok())
+            .flatten()
+            .map(|menu| (name.to_owned(), menu))
     }
 
     fn translatable(&self, _name: &str, data: &Value) -> Vec<corlith_entity::TranslatableText> {
@@ -1447,6 +1492,17 @@ impl ConfigSchema for MenuSchema {
             }
         }
         errors
+    }
+
+    /// As the menu editor saves it: titles cleaned, paths and addresses in their checked spelling,
+    /// links in order.
+    fn normalised(&self, _name: &str, data: &Value) -> Option<Value> {
+        let menu = serde_json::from_value::<Menu>(data.clone()).ok()?;
+        serde_json::to_value(menu.normalised().ok()?).ok()
+    }
+
+    fn most(&self) -> Option<usize> {
+        Some(corlith_paths::menu::MAX_MENUS)
     }
 }
 

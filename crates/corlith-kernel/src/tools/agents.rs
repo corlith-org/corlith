@@ -11,6 +11,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use corlith_core::settings::{DataClass, ModelUser};
 use corlith_core::{Error, Result};
 use corlith_tools::{CliShape, Definition, Effect, Preview, Stability, Tool};
 use schemars::JsonSchema;
@@ -640,7 +641,7 @@ impl Tool<AppContext, Invoker> for AgentShow {
 
 const AGENT_POLICY_TOOL: Definition = Definition {
     name: "agent.policy",
-    summary: "Show which classes of the site's data the configured model provider may be sent (set in the settings file).",
+    summary: "Show which classes of the site's data each model provider may be sent, and who asks it (set in the settings file).",
     cli: CliShape {
         rows: Some("classes"),
         ..CliShape::words(&["agent", "policy"])
@@ -656,17 +657,64 @@ pub(super) struct ClassRow {
     allowed: bool,
 }
 
+/// What one provider may be sent.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct ProviderPolicy {
+    /// Its name in the settings, its API and its host.
+    provider: String,
+    /// Whether it can be asked: a named one may still lack its key.
+    configured: bool,
+    /// The setting that lists what it may receive.
+    setting: String,
+    /// Who asks it: `site_assistant`, `plugin_assistant`.
+    used_by: Vec<String>,
+    classes: Vec<ClassRow>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub(super) struct Policy {
-    /// The provider and its host.
+    /// The provider of `[ai]` itself and its host.
     provider: String,
-    /// Whether one is configured; without it the policy is what would hold.
+    /// Whether it is configured; without it the policy is what would hold.
     configured: bool,
     /// Whether the settings say that it is the site's own.
     self_hosted: bool,
     /// The setting that lists what it may receive.
     setting: String,
+    /// Who asks it: `site_assistant`, `plugin_assistant`.
+    used_by: Vec<String>,
     classes: Vec<ClassRow>,
+    /// The providers of `[ai.providers]`, each with its own list.
+    named: Vec<ProviderPolicy>,
+}
+
+fn users(users: &[ModelUser]) -> Vec<String> {
+    users.iter().map(|user| user.as_str().to_owned()).collect()
+}
+
+fn class_rows(classes: &[(DataClass, bool)]) -> Vec<ClassRow> {
+    classes
+        .iter()
+        .map(|(class, allowed)| ClassRow {
+            class: class.as_str().to_owned(),
+            allowed: *allowed,
+        })
+        .collect()
+}
+
+fn class_lines(rows: &[ClassRow]) -> impl Iterator<Item = String> {
+    rows.iter().map(|row| {
+        let answer = if row.allowed { "allowed" } else { "denied" };
+        format!("{}: {answer}", row.class)
+    })
+}
+
+fn asked_by(users: &[String]) -> String {
+    if users.is_empty() {
+        "Asked by: nobody".to_owned()
+    } else {
+        format!("Asked by: {}", users.join(", "))
+    }
 }
 
 struct AgentPolicy;
@@ -682,18 +730,22 @@ impl Tool<AppContext, Invoker> for AgentPolicy {
     }
 
     async fn plan(&self, site: &Reads<'_>, _: Nothing) -> Result<Policy> {
-        let policy = site.data_policy()?;
+        let (own, named) = site.data_policies()?;
         Ok(Policy {
-            provider: policy.destination.name.clone(),
-            configured: policy.configured,
-            self_hosted: policy.destination.self_hosted,
-            setting: policy.destination.setting().to_owned(),
-            classes: policy
-                .classes
-                .iter()
-                .map(|(class, allowed)| ClassRow {
-                    class: class.as_str().to_owned(),
-                    allowed: *allowed,
+            used_by: users(&own.used_by),
+            classes: class_rows(&own.classes),
+            provider: own.destination.name,
+            configured: own.configured,
+            self_hosted: own.destination.self_hosted,
+            setting: own.destination.setting,
+            named: named
+                .into_iter()
+                .map(|policy| ProviderPolicy {
+                    used_by: users(&policy.used_by),
+                    classes: class_rows(&policy.classes),
+                    provider: policy.destination.name,
+                    configured: policy.configured,
+                    setting: policy.destination.setting,
                 })
                 .collect(),
         })
@@ -714,13 +766,23 @@ impl Tool<AppContext, Invoker> for AgentPolicy {
         } else {
             "outside"
         };
-        [provider, format!("Kind: {kind} ({})", output.setting)]
-            .into_iter()
-            .chain(output.classes.iter().map(|row| {
-                let answer = if row.allowed { "allowed" } else { "denied" };
-                format!("{}: {answer}", row.class)
-            }))
-            .collect()
+        let mut lines = vec![provider, format!("Kind: {kind} ({})", output.setting)];
+        // With one provider there is nobody to tell apart.
+        if !output.named.is_empty() {
+            lines.push(asked_by(&output.used_by));
+        }
+        lines.extend(class_lines(&output.classes));
+        for policy in &output.named {
+            lines.push(String::new());
+            lines.push(format!("Provider: {}", policy.provider));
+            if !policy.configured {
+                lines.push("Not configured: its key is missing.".to_owned());
+            }
+            lines.push(format!("Its own list: {}", policy.setting));
+            lines.push(asked_by(&policy.used_by));
+            lines.extend(class_lines(&policy.classes));
+        }
+        lines
     }
 }
 

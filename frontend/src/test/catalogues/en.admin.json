@@ -186,8 +186,30 @@
     ],
     "admin-agents-policy": "What a model may be sent",
     "admin-agents-policy-allowed": "Allowed",
+    "admin-agents-policy-asked-nobody": "No assistant asks this provider.",
+    "admin-agents-policy-asked-plugin": "The plugin assistant asks this provider.",
+    "admin-agents-policy-asked-site": "The site assistant asks this provider.",
     "admin-agents-policy-class": "Data",
+    "admin-agents-policy-named": [
+      "The setting ",
+      {
+        "v": "setting"
+      },
+      " says what ",
+      {
+        "v": "provider"
+      },
+      " may receive. The lists of other providers do not count for it."
+    ],
+    "admin-agents-policy-named-caption": [
+      "What ",
+      {
+        "v": "provider"
+      },
+      " may be sent"
+    ],
     "admin-agents-policy-no": "no",
+    "admin-agents-policy-no-key": "This provider cannot be asked yet: its key is not set.",
     "admin-agents-policy-none": [
       "No model provider is configured. This is what the setting ",
       {
@@ -323,6 +345,10 @@
     "admin-approvals-hidden-title": "What is asked is not shown to you",
     "admin-approvals-input": "The call",
     "admin-approvals-list": "Requests",
+    "admin-approvals-mail": "Mail me about new requests",
+    "admin-approvals-mail-description": "You are mailed when a request that you may decide is filed. This is your own choice and changes nothing for others.",
+    "admin-approvals-mail-off": "You will not be mailed about new requests.",
+    "admin-approvals-mail-on": "You will be mailed about new requests.",
     "admin-approvals-no-reason": "None.",
     "admin-approvals-none": "Nothing waits for you.",
     "admin-approvals-none-kept": "No request is kept.",
@@ -1042,6 +1068,9 @@
       " items"
     ],
     "admin-content-keep-outdated": "Keep it marked as outdated",
+    "admin-content-key": "Key",
+    "admin-content-key-fixed": "Menus, zones and files moved to another site name the item by it. It cannot be changed here.",
+    "admin-content-key-help": "Optional. Menus, zones and files moved to another site name the item by it. Lower-case letters, digits and “_”, starting with a letter. It stays with this item for good.",
     "admin-content-language": "Language",
     "admin-content-languages": "Languages",
     "admin-content-languages-empty": "No languages are configured.",
@@ -1253,6 +1282,7 @@
     "admin-content-zone-description": "Every page shows times on this clock, to everybody, and times are entered on it. Choose a name such as Europe/Berlin or America/New_York. Changes already planned keep their moment; what plugins do daily or weekly follows the new clock.",
     "admin-content-zone-none": "None is chosen yet: times are shown in each reader's own.",
     "admin-content-zone-save": "Save time zone",
+    "admin-dashboard-backups-asked": "A backup was asked for. A background worker makes it.",
     "admin-dashboard-backups-failed": "The last scheduled backup failed",
     "admin-dashboard-backups-good": "Scheduled backups work",
     "admin-dashboard-backups-kept": [
@@ -1270,6 +1300,7 @@
     "admin-dashboard-backups-last": "Last good backup:",
     "admin-dashboard-backups-next": "Next one:",
     "admin-dashboard-backups-none": "none yet",
+    "admin-dashboard-backups-now": "Back up now",
     "admin-dashboard-backups-overdue": "No scheduled backup was made when it was due",
     "admin-dashboard-backups-overdue-text": "Background jobs may not be running on the server.",
     "admin-dashboard-backups-running": "One is being written now.",
@@ -7380,6 +7411,12 @@
     "admin-menus-item-missing": "an item you cannot see, or a missing one",
     "admin-menus-key": "Key",
     "admin-menus-key-help": "Lower case letters, digits, underscores and hyphens. It cannot be changed later.",
+    "admin-menus-key-missing": [
+      {
+        "v": "key"
+      },
+      ", which names nothing you can see"
+    ],
     "admin-menus-kind": "Kind",
     "admin-menus-kind-item": "A content item",
     "admin-menus-kind-path": "A page on this site",
@@ -8121,6 +8158,12 @@
       "."
     ],
     "admin-placements-badge-not-in-theme": "Not in the theme",
+    "admin-placements-block-missing": [
+      {
+        "v": "item"
+      },
+      ": nothing you can see"
+    ],
     "admin-placements-block-unpublished": [
       {
         "v": "title"
@@ -9366,6 +9409,83 @@
     "admin-plugins-weight-own": "Its own work",
     "admin-plugins-weight-reach": "Outside the site, and in its name",
     "admin-plugins-why-review": "Why this needs review",
+    "admin-previews-address": "Address",
+    "admin-previews-address-note": "It answers there only while it is served.",
+    "admin-previews-changes": [
+      "Differences between the preview ",
+      {
+        "v": "name"
+      },
+      " and this site"
+    ],
+    "admin-previews-column-how": "What happened",
+    "admin-previews-column-name": "Name",
+    "admin-previews-column-parts": "Parts",
+    "admin-previews-column-side": "Where it changed",
+    "admin-previews-compare-again": "This command on the server compares them again:",
+    "admin-previews-compared": "What differs",
+    "admin-previews-compared-at": "As it was when the two were compared:",
+    "admin-previews-compared-never": "Nobody has compared this preview with the site yet, or changes were brought over since. This command on the server compares them:",
+    "admin-previews-counts": [
+      "Changed in the preview: ",
+      {
+        "v": "preview"
+      },
+      ". On this site: ",
+      {
+        "v": "live"
+      },
+      ". On both, not alike: ",
+      {
+        "v": "both"
+      },
+      ". On both alike: ",
+      {
+        "v": "same"
+      },
+      "."
+    ],
+    "admin-previews-create": "This command on the server makes one:",
+    "admin-previews-created": "Made",
+    "admin-previews-description": "Copies of your site to try changes on. You see here which there are and what differs. Whoever runs the server makes, serves and deletes them, and brings changes over.",
+    "admin-previews-expires": "Over",
+    "admin-previews-first": [
+      "Only the first ",
+      {
+        "v": "shown"
+      },
+      " of ",
+      {
+        "v": "count"
+      },
+      " are listed here. The command line lists all."
+    ],
+    "admin-previews-here-body": "A preview has no previews. Look at the site it was made of.",
+    "admin-previews-here-title": "This site is a preview",
+    "admin-previews-how-changed": "Changed",
+    "admin-previews-how-created": "New",
+    "admin-previews-how-deleted": "Deleted",
+    "admin-previews-none": "There are no previews.",
+    "admin-previews-over-body": "Its time is over: it cannot be used any more, and is deleted when the next preview is made.",
+    "admin-previews-personal": "Personal data",
+    "admin-previews-personal-in": "Is in it: treat it like the site itself",
+    "admin-previews-personal-out": "Was taken out",
+    "admin-previews-promote-body": "This is done on the server, not here: it opens the databases of both. The first command shows what would be brought and changes nothing. The second shows the same, asks, backs this site up and does it. Add --only and a name from the list to bring only that.",
+    "admin-previews-promote-title": "Bringing changes over",
+    "admin-previews-same": "Nothing differed.",
+    "admin-previews-side-both": "On both, not alike",
+    "admin-previews-side-live": "On this site",
+    "admin-previews-side-preview": "In the preview",
+    "admin-previews-side-same": "On both alike",
+    "admin-previews-stand-in": "Holds something in place of personal data, so it is not brought over.",
+    "admin-previews-state-over": "Over",
+    "admin-previews-state-ready": "Ready",
+    "admin-previews-state-unfinished": "Not finished",
+    "admin-previews-title": "Previews",
+    "admin-previews-unfinished-body": "It is being made or deleted at this moment, or that was stopped half way.",
+    "admin-previews-web-api": "Web API",
+    "admin-previews-web-api-off": "Off",
+    "admin-previews-web-api-on": "On",
     "admin-redirects-add": "Add a redirect",
     "admin-redirects-add-button": "Add redirect",
     "admin-redirects-automatic": "Automatic",
@@ -9577,6 +9697,26 @@
     "admin-site-assistant-clear-title": "Delete this conversation?",
     "admin-site-assistant-connection": "The connection ended before the answer was there. Try again.",
     "admin-site-assistant-description": "Say what you want of your site in your own words. You get a plan to read and change. Nothing happens until you carry it out.",
+    "admin-site-assistant-destroys-confirm": [
+      "I have read what step ",
+      {
+        "v": "number"
+      },
+      " destroys, and want it"
+    ],
+    "admin-site-assistant-destroys-first": "Confirm each step that destroys something by itself, then you can carry out the plan.",
+    "admin-site-assistant-destroys-title": "This step destroys something",
+    "admin-site-assistant-down": "Move down",
+    "admin-site-assistant-down-label": [
+      "Move step ",
+      {
+        "v": "number"
+      },
+      " down: ",
+      {
+        "v": "step"
+      }
+    ],
     "admin-site-assistant-drafted": [
       "The model has drafted a step (",
       {
@@ -9590,6 +9730,36 @@
         "v": "tool"
       },
       "). The model may correct it."
+    ],
+    "admin-site-assistant-edit": "Change values",
+    "admin-site-assistant-edit-form": [
+      "Values of step ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-site-assistant-edit-help": "The site checks the whole plan again with what you write here.",
+    "admin-site-assistant-edit-label": [
+      "Change the values of step ",
+      {
+        "v": "number"
+      },
+      ": ",
+      {
+        "v": "step"
+      }
+    ],
+    "admin-site-assistant-edit-save": "Check and keep",
+    "admin-site-assistant-edited": [
+      "Step ",
+      {
+        "v": "number"
+      },
+      " was changed: ",
+      {
+        "v": "step"
+      },
+      ". The site checked the plan again."
     ],
     "admin-site-assistant-ended-done": "The plan was carried out",
     "admin-site-assistant-ended-done-body": [
@@ -9647,6 +9817,17 @@
     "admin-site-assistant-message-more": "What should be different, or what else do you want?",
     "admin-site-assistant-model": "The language model",
     "admin-site-assistant-model-note": "What the language model writes may be wrong. Go by the steps of the plan: the site itself describes them.",
+    "admin-site-assistant-moved": [
+      "This is step ",
+      {
+        "v": "number"
+      },
+      " now: ",
+      {
+        "v": "step"
+      },
+      ". The site checked the plan again."
+    ],
     "admin-site-assistant-no-plan": "There is no plan. Read the answer above.",
     "admin-site-assistant-off-body": "It needs a language model provider and the setting ai.site_assistant. Whoever runs the server can turn it on.",
     "admin-site-assistant-off-title": "The site assistant is off",
@@ -9688,7 +9869,7 @@
       },
       ")."
     ],
-    "admin-site-assistant-refused-body": "Remove the steps that cannot be carried out, or say what should be different.",
+    "admin-site-assistant-refused-body": "Remove, move or change the steps that cannot be carried out, or say what should be different.",
     "admin-site-assistant-refused-title": "The plan cannot be carried out like this",
     "admin-site-assistant-remove": "Remove",
     "admin-site-assistant-remove-label": [
@@ -9761,7 +9942,19 @@
     ],
     "admin-site-assistant-thinking": "The model is thinking.",
     "admin-site-assistant-title": "Site assistant",
+    "admin-site-assistant-up": "Move up",
+    "admin-site-assistant-up-label": [
+      "Move step ",
+      {
+        "v": "number"
+      },
+      " up: ",
+      {
+        "v": "step"
+      }
+    ],
     "admin-site-assistant-withheld-configuration": "How your site is built: its content types, menus and listings. Name them yourself where it matters.",
+    "admin-site-assistant-withheld-personal": "Personal data, such as the names of private files.",
     "admin-site-assistant-withheld-published": "Your published content.",
     "admin-site-assistant-withheld-title": "What the language model is not told",
     "admin-site-assistant-withheld-unpublished": "Drafts and other unpublished content.",

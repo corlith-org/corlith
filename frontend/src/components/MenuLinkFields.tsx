@@ -41,10 +41,12 @@ export interface MenuLinkFieldsProps {
   value: LinkDraft;
   onChange: (value: LinkDraft) => void;
   errors?: readonly string[];
+  /** What to show of an item or a term the link names by its key. */
+  keyTitle?: string;
 }
 
 /** The inputs of one menu link: title, what it points at, and whether it is shown. */
-export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuLinkFieldsProps) {
+export function MenuLinkFields({ idPrefix, value, onChange, errors = [], keyTitle }: MenuLinkFieldsProps) {
   const t = useT();
   const { target } = value;
   return (
@@ -86,6 +88,7 @@ export function MenuLinkFields({ idPrefix, value, onChange, errors = [] }: MenuL
               targetType={target.kind === "item" ? "content" : "term"}
               targetSubtypes={[]}
               value={target.id}
+              keyTitle={target.id.startsWith("key:") ? keyTitle : undefined}
               control={control}
               onChange={(id) => {
                 onChange({ ...value, target: { kind: target.kind, id } });

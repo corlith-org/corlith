@@ -43,8 +43,8 @@ use crate::provider::{
     StreamEvent, StreamSink, ToolDefinition, Usage, report_completion,
 };
 use crate::retry::{
-    Failure, Retrier, RetryPolicy, finish, http_client, read_capped, sanitize, status_failure,
-    transport_failure,
+    Failure, Retrier, RetryPolicy, finish, finished, http_client, read_capped, sanitize,
+    status_failure, transport_failure,
 };
 use crate::sse::SseDecoder;
 
@@ -63,6 +63,8 @@ pub struct OpenAiCompatibleProvider {
     tool_calling: AiToolCalling,
     max_completion_tokens: bool,
     strict_tools: bool,
+    /// Where its settings are, for what is said of them (`ai`, `ai.providers.NAME`).
+    section: String,
 }
 
 impl fmt::Debug for OpenAiCompatibleProvider {
@@ -85,8 +87,13 @@ impl OpenAiCompatibleProvider {
     /// Build from settings: `ai.base_url` and `ai.model` are required; `ai.api_key`,
     /// `ai.tool_calling`, `ai.timeout_secs` and `ai.max_retries` are optional.
     pub fn new(settings: &AiSettings) -> Result<Self> {
+        Self::at("ai", settings)
+    }
+
+    /// Build from the settings found in `section`.
+    pub(crate) fn at(section: &str, settings: &AiSettings) -> Result<Self> {
         let base_url = settings.base_url().ok_or_else(|| {
-            Error::config("the AI assistant is not configured: set ai.base_url for the openai_compatible provider")
+            Error::config(format!("the AI assistant is not configured: set {section}.base_url for the openai_compatible provider"))
         })?;
         let model = settings
             .model
@@ -94,14 +101,14 @@ impl OpenAiCompatibleProvider {
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .ok_or_else(|| {
-                Error::config("ai.model is required for the openai_compatible provider (the name the server knows the model by)")
+                Error::config(format!("{section}.model is required for the openai_compatible provider (the name the server knows the model by)"))
             })?;
         let authorization = match settings.api_key() {
             Some(key) => {
                 let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
-                    Error::config(
-                        "ai.api_key contains characters that are not allowed in an HTTP header",
-                    )
+                    Error::config(format!(
+                        "{section}.api_key contains characters that are not allowed in an HTTP header"
+                    ))
                 })?;
                 value.set_sensitive(true);
                 Some(value)
@@ -125,6 +132,7 @@ impl OpenAiCompatibleProvider {
             tool_calling: settings.tool_calling,
             max_completion_tokens: false,
             strict_tools: false,
+            section: section.to_owned(),
         })
     }
 
@@ -249,10 +257,11 @@ impl OpenAiCompatibleProvider {
             && message.to_ascii_lowercase().contains("tool");
         if rejects_tools {
             return Failure::fatal(Error::config(format!(
-                "the model server rejected tool calling (HTTP {status} {kind}): {message}; enable tool calling on the server, or set ai.tool_calling = \"prompted\""
+                "the model server rejected tool calling (HTTP {status} {kind}): {message}; enable tool calling on the server, or set {}.tool_calling = \"prompted\"",
+                self.section
             )));
         }
-        status_failure(status, headers, &kind, &message)
+        status_failure(&self.section, status, headers, &kind, &message)
     }
 
     async fn send(
@@ -362,7 +371,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
                 match self.send(&request, &body).await {
                     Ok(completion) => {
                         log_finished(&completion);
-                        return completion.into_finished();
+                        return finished(completion, self.api_key.as_deref().unwrap_or_default());
                     }
                     Err(failure) if retrier.should_retry(&failure).await => {}
                     Err(failure) => return finish(Err(failure)),
@@ -388,7 +397,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
                 {
                     Ok(completion) => {
                         log_finished(&completion);
-                        return completion.into_finished();
+                        return finished(completion, self.api_key.as_deref().unwrap_or_default());
                     }
                     Err(failure) if retrier.should_retry(&failure).await => {}
                     Err(failure) => return finish(Err(failure)),

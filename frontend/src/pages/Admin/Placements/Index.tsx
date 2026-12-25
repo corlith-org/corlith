@@ -253,7 +253,13 @@ export default function PlacementsIndex(props: PlacementsIndexProps) {
                 {...control}
                 value={piece.item}
                 placeholder={t(PLACEMENTS_TEXT.choose)}
-                options={blocks.map((block) => ({ value: block.id, label: block.published ? block.title : t("admin-placements-block-unpublished", { title: block.title }) }))}
+                options={[
+                  ...blocks.map((block) => ({ value: block.id, label: block.published ? block.title : t("admin-placements-block-unpublished", { title: block.title }) })),
+                  // What the piece names is not there, or the person may not see it.
+                  ...(piece.item === "" || blocks.some((block) => block.id === piece.item)
+                    ? []
+                    : [{ value: piece.item, label: t("admin-placements-block-missing", { item: piece.item }) }]),
+                ]}
                 onValueChange={(item) => {
                   setPiece(placement.id, { ...piece, item });
                 }}

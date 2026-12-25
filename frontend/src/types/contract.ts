@@ -561,6 +561,8 @@ export interface DashboardProps {
   plugin_news?: PluginNews | null;
   /** For whoever may see the site's status, when the site makes backups by itself. */
   backups?: ScheduledBackups | null;
+  /** The viewer may start one of them now. */
+  can_back_up?: boolean;
   /** Where to choose the site's time zone, for whoever may, until one is chosen. */
   time_zone_settings?: string | null;
   /** What is left to do on a site set up a short while ago, for its administrators. */
@@ -683,6 +685,9 @@ export interface ContentFormProps {
   terms: FormTerms;
   /** Every text format, each marked with whether the user may write in it. */
   text_formats: TextFormatChoice[];
+  /** The item's stable key, and whether the user may give it one (it has none); `null` for a
+   *  translation, which has none of its own. (Not `key`: React keeps that name for itself.) */
+  item_key?: { value: string | null; may_set: boolean } | null;
   /** The files its file and image fields reference, by id. */
   media: Record<string, FileView>;
   upload: UploadRules;
@@ -1637,6 +1642,8 @@ export interface ContentPayload {
   title: string;
   published: boolean;
   fields: Record<string, unknown>;
+  /** The item's first stable key; empty for none. */
+  key?: string;
   revision_id?: string;
   path?: { alias: string; manual: boolean };
   meta?: { title: string; description: string; noindex: boolean };
@@ -1772,12 +1779,25 @@ export interface SiteAssistantFact {
   value: string;
 }
 
+/** A value of a step that its person can change, into another of the same kind. */
+export interface SiteAssistantEdit {
+  /** What the change names it by. */
+  place: string;
+  /** Its name in `input`. */
+  name: string;
+  value: string | number | boolean;
+}
+
 /** A step of a plan as the site describes it, from the tool and its input alone. */
 export interface SiteAssistantStep {
   tool: string;
   sentence: string;
   /** Every value of the call. */
   input: SiteAssistantFact[];
+  /** Those of them that can be changed. */
+  edits: SiteAssistantEdit[];
+  /** What it destroys, if it does: the person confirms such a step by itself. */
+  destroys: string | null;
   /** What the site knows of the item it is about. */
   about: SiteAssistantFact[];
   /**
@@ -1802,13 +1822,13 @@ export interface SiteConversation {
   steps: SiteAssistantStep[];
   /** The digest of the plan shown: sent back to carry out exactly that. `null`: it cannot be. */
   digest: string | null;
-  /** The same digest for removing a step, there also when a step is refused. */
+  /** The same digest for removing, moving or changing a step, there also when a step is refused. */
   plan: string | null;
   ended: "done" | "failed" | "stopped" | "unknown" | null;
   messages_left: number;
   expires_at: string | null;
   /** What of the site the language model may not be sent. */
-  withheld: ("configuration" | "published_content" | "unpublished_content")[];
+  withheld: ("configuration" | "published_content" | "unpublished_content" | "personal_data")[];
 }
 
 /** `Admin/SiteAssistant`. */
@@ -1825,6 +1845,46 @@ export type SiteAssistantEvent =
   | { type: "drafted"; tool: string; accepted: boolean }
   | { type: "done" }
   | { type: "error"; message: string; fields: Record<string, string[]> };
+
+/** A preview of the site, as `corlith preview` keeps it. */
+export interface SitePreview {
+  id: string;
+  name: string;
+  address: string;
+  state: "ready" | "unfinished" | "over";
+  created_at: string;
+  expires_at: string;
+  /** Personal data was left in it. */
+  personal_data: boolean;
+  web_api: boolean;
+  /** What `corlith preview diff` last found; `null`: nothing since it was made or brought over. */
+  comparison: PreviewComparison | null;
+}
+
+export interface PreviewComparison {
+  at: string;
+  counts: Record<PreviewSide, number>;
+  /** The first of them. */
+  changes: PreviewChange[];
+}
+
+export type PreviewSide = "preview" | "live" | "both" | "same";
+
+export interface PreviewChange {
+  /** As `corlith preview promote --only` takes it. */
+  name: string;
+  side: PreviewSide;
+  how: "created" | "changed" | "deleted";
+  parts: string[];
+  /** It holds something in place of personal data, so it is not brought over. */
+  stand_in: boolean;
+}
+
+/** `Admin/Previews`. */
+export interface PreviewsProps {
+  /** `null`: this site is a preview itself. */
+  previews: SitePreview[] | null;
+}
 
 export type JobState = "pending" | "running" | "succeeded" | "dead" | "cancelled";
 
@@ -2253,8 +2313,9 @@ export interface MenusFormProps {
   /** Not `menu`: that is the shared admin navigation. */
   menu_definition: { name: string; label: string; links: MenuLinkInput[] };
   limits: { max_depth: number; max_links: number };
-  /** The content items and terms the menu links to that the editor may view, by id, for
-   *  their labels (ids are unique across both). */
+  /** The content items and terms the menu links to that the editor may view, for their labels:
+   *  by id (unique across both), or by `<entity type>/key:<type>/<key>` where the link names a
+   *  stable key. */
   items: Record<string, { entity_type: RoutedType; title: string; path: string; published: boolean }>;
 }
 
@@ -2899,6 +2960,24 @@ export interface AgentRow {
 /** A class of site data, as the data policy for models tells them apart. */
 export type DataClass = "published_content" | "unpublished_content" | "personal_data" | "configuration" | "package_source";
 
+export interface DataClassRow {
+  class: DataClass;
+  allowed: boolean;
+}
+
+/** An assistant that asks a model provider. */
+export type ModelUser = "site_assistant" | "plugin_assistant";
+
+/** What one named model provider may be sent. */
+export interface NamedPolicy {
+  provider: string;
+  /** Without its key it cannot be asked. */
+  configured: boolean;
+  setting: string;
+  used_by: ModelUser[];
+  classes: DataClassRow[];
+}
+
 /** `Admin/Agents/Index`. */
 export interface AgentsIndexProps {
   agents: AgentRow[];
@@ -2907,13 +2986,16 @@ export interface AgentsIndexProps {
   /** `[api] enabled`: without it no agent can work. */
   api_enabled: boolean;
   budgets: { default: AgentBudgets; max: AgentBudgets };
-  /** What the settings let the model provider receive (to read only); `provider` is `null` without one. */
+  /** What the settings let the provider of `[ai]` itself receive (to read only); `provider` is `null` without one. */
   policy: {
     provider: string | null;
     self_hosted: boolean;
     setting: string;
-    classes: { class: DataClass; allowed: boolean }[];
+    used_by: ModelUser[];
+    classes: DataClassRow[];
   };
+  /** The providers of `[ai.providers]`, each with its own list (to read only). */
+  named_policies: NamedPolicy[];
 }
 
 /** `Admin/Agents/Show`. */
@@ -2961,6 +3043,8 @@ export interface ApprovalsIndexProps {
   can_enable: boolean;
   /** The tools that may be asked for. */
   tools: string[];
+  /** One's own account is mailed about new requests. */
+  mail_me: boolean;
 }
 
 /** What the site itself says a request is about and would do, as the viewer may see it. */
@@ -3230,6 +3314,7 @@ export interface PlacementsIndexProps {
   menus: NamedChoice[];
   term_sets: NamedChoice[];
   content_types: NamedChoice[];
+  /** `id`: what a piece says to name the block, its id or (for one placed so) its stable key. */
   blocks: { id: string; title: string; published: boolean }[];
   roles: NamedChoice[];
   /** The site's languages (`name`: the code), for the language condition. */

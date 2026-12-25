@@ -81,6 +81,7 @@ describe("resolvePage", () => {
       "Admin/Config/Index",
       "Admin/Assistant",
       "Admin/SiteAssistant",
+      "Admin/Previews",
       "Admin/Media/Index",
       "Admin/Media/Show",
       "Site/Home",

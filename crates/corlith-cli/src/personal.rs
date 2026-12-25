@@ -44,6 +44,7 @@ pub async fn run(
             if export.site_assistant.is_some() {
                 io.line("Their conversation with the site assistant would be deleted too.")?;
             }
+            io.line("The site's own queued mail to the address, not counted here, would go too.")?;
             if found.sender.is_some() {
                 io.line("The site's mail may be from the address; that would end.")?;
             }

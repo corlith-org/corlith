@@ -2797,7 +2797,8 @@ depends on the machine (times) is printed and never fails.
 exactly as `allows` decides it for one (held together by a test over every kind of principal, with
 hooks), in a few statements for all of them; search, listings (`translation::shown_all`) and the
 titles of referenced items go through it, and the loops that present a list read the stored rows once
-(`presented::stored`). A new list does the same.
+(`presented::stored`). A new list does the same. In a request that decides each question once
+(`deciding_once`) it uses and keeps those answers, each for exactly the row it was given for.
 
 Measured 2026-12-24 (Windows 11 development machine, SQLite, a build without optimisation). A first
 visit, compressed: home page 155 KB (scripts 141, styles 8, document 3), item 151 KB, dashboard
@@ -3509,6 +3510,12 @@ the media writer rule, revisions, file-use recording, stages — with no second 
 | `content.rekey`, `term.rekey` | destructive | `type`, `id`, `key` | the item, its key changed (the former retired) |
 | `content.release_key` | destructive, command line only | `type`, `key`, `term?` | the key released |
 | `menu.add`, `menu.update`, `menu.remove` | write / write / destructive | `menu`, `id` (the link's key), and for an addition or a change: `title?`, one of `item`, `term`, `path`, `url`, `parent?` (an addition), `position?`, `disable`/`enable` | the menu, the key, what was done, how many links |
+| `menu.create`, `menu.rename` | write | `menu`, `label` | the menu, its label, what was done |
+| `term.create_set` | write | `name`, `label`, `description` | the set made |
+| `type.change_field` | write | `type`, `field`, `label?`, `help_text?`, `required`, `optional` | the field as it is then |
+| `type.remove_field` | destructive | `type`, `field` | how many items lose a value (drafts and translations counted), the listings that use it |
+| `listing.update`, `listing.delete` | write / destructive | `name`; an update also what `listing.create` takes, only what is to change | the listing, what was done |
+| `media.list` | read | `offset?` | the files the caller may use: id, name, type, size, dimensions, visibility; never whose they are |
 | `role.permissions` | read | a role | its grants |
 | `role.grant`, `role.revoke` | write, **authority** | a role and permissions | its grants |
 | `content.export`, `content.import`, `content.prune` | write (an audit record) / write / destructive, the command line's operator only (`content.files`) | a directory of files (see the site-builders guide); `import` also `expect` (optional) and `prune` `expect`, the digest its dry run printed | export: the files, the counts, what was not written and what is marked `kept`; import: per file created, updated or unchanged, what changes (`(emptied)`, each formatted text's format) and what the item holds that its file does not give, the digest, the files passed over (a failing file is reported with its file and field, and nothing is written); prune: what was deleted, what went with each item, what lost a reference, the count and the digest |
@@ -3677,14 +3684,39 @@ A tool that saves content declares that its change is recorded as a revision
 from the invoker; none for a tool that does not declare it): `crates/corlith-cli/tests/tools.rs`
 `every_tool_records_what_its_definition_declares`.
 
-*Keys in configuration* (designed, **not built**: ROADMAP Open items). Wherever configuration
-names an item today — a piece in a zone, a menu link — a document may say `key: <type>/<key>`
-instead of an id. It is resolved when the page is read, not when the document is imported, so
-configuration can be imported before the content it names exists and starts working when the
-content arrives; a key that names nothing renders nothing (never an error page) and is listed by a
-check command. What it needs first (forty-first review, keys (b)–(d)): the reader's view check at
-render, the pages' caches invalidated when a key appears or goes, and a check command that is no
-oracle for items its caller may not see. The admin's content form does not show or set a key yet.
+*Keys in configuration* (`corlith_core::KeyName`, `corlith_kernel::keys`, `config_keys`; built
+2026-12-25, written, awaiting independent verification). A menu link's `id`, a content piece's `item`
+and `system.site`'s `home_page` name an item by its id or as `key:<type>/<key>` (a term set for a
+term, a type of `block` for a piece). The key is resolved when the page is made, not when the
+document is imported, so configuration can be imported before the content it names. **Resolving is
+not showing**: a key becomes the id that has it now (`named_ids`: one statement for all the menus,
+one for the pieces of a page, none where no key is named), and the id is then decided about exactly
+as if the document had said it, by the viewer's restricted query or view check. The caches need
+nothing of their own: a key is written or retired in the transaction of an entity's save or
+deletion, which moves the change counter they are kept by. Renaming a type moves its items' keys
+(`keys::rename_subtype`) and the documents that name them.
+
+No answer tells that an item one may not view has a key. A key of no item and one of a hidden item
+are the same absence on a page, the same refusal on save (`check_new_targets` for menus,
+`placeable_items` for pieces, which take new references only to what the actor may view and keep
+those stored), the same words in the menu editor, on the pieces page, in the confirmation of a
+menu link's removal and in `site.doctor`'s check `keys`, which looks with the invoker's own view. Who
+may view is decided in one place (`keys::viewable`): the restricted query and then the full access
+decision on each item, because only the second hears a package that hides one item. A key that is not free is refused by naming the item only to who may view it (`keys::check_free`);
+"a hidden item has it" and "an item had it" are one sentence. The content form shows an item's key
+(`item_key`) and gives a first one, with `content.set_keys`; another key is `content.rekey`'s.
+
+An export names an item by its key where it has one and the person exporting may view it, else by
+the id as stored (`config_keys::by_key`); `config.status` and `config.diff` compare both sides so
+named. Previews, `config.get` and every comparison with a stored document use the stored values. An
+import stores what the file says.
+
+*Imported documents are normalised* (tenth review A16): `ConfigSchema::normalised` gives a document
+as the administration's form would store it — a menu (`Menu::normalised`), `paths.settings`
+(`PathSettings::checked`) and `paths.pattern.*` (trimmed) —, asked in `governance::check_import` of
+the documents given, so the dry run shows it too; an undo puts back what was stored.
+`ConfigSchema::most` bounds a family (`MAX_MENUS`): an import that leaves more than that, and more
+than there were, is refused.
 
 *Content files* (`corlith_kernel::content_files`, the format; `tools/files.rs`, the tools;
 `corlith_cli::files`, the only code that touches the disk; built 2026-12-28, the forty-fifth
@@ -3970,6 +4002,25 @@ the prompt and the key to a host the policy never judged: a redirect is a provid
 that labels a request falsely, or a person who types a secret into the assistant's instructions, is
 not caught.
 
+**More than one provider.** `[ai]` describes one provider; `[ai.providers.NAME]` names more, and
+`ai.site_assistant_provider` and `ai.plugin_assistant_provider` choose one for each user of a model
+(`ModelUser`); without a choice it is the one of `[ai]`. A named provider has a list of its own,
+`ai.providers.NAME.data`, which is empty unless given: the strictest policy, wherever it runs.
+`[ai.data]` and `self_hosted` do not count for it. Provider and policy come out of the settings as one
+value (`ModelSource`), and a gateway is made from that alone (`ModelGateway::open`), so nothing can ask
+one provider under the list of another. A gateway knows one provider: a failure, a refusal or a missing
+key is never answered by asking the next. A chosen provider without its key leaves its assistant off
+(the doctor says so), and a name nobody describes stops the start. The classes a conversation with the
+site assistant holds stay with it, so after another choice it is refused by a provider that may not
+have them. Keys are `SecretText`: no printed or written form of the settings holds one.
+
+| Threat | Test |
+|---|---|
+| A provider is judged by the list of another, or by none | `each_named_provider_goes_by_its_own_list`, `a_named_provider_without_a_policy_gets_the_strictest` |
+| A provider stands in for the one that was chosen | `a_failing_provider_is_not_replaced_by_another`, `nobody_stands_in_for_the_chosen_provider`, `an_assistant_without_its_provider_is_off_and_the_doctor_says_so` |
+| What one provider was told goes to the next one chosen | `a_conversation_does_not_follow_to_a_provider_with_another_policy` |
+| A key is shown | `the_keys_of_model_providers_are_never_shown`, `a_server_that_repeats_the_key_does_not_get_it_into_an_error` |
+
 **Model tokens.** The same gateway takes them from the acting agent's `tokens` budget, through a
 `TokenMeter` the kernel supplies. It reserves the most the call can cost (the request's bytes and
 its `max_tokens`) before sending, and gives back the difference once the provider reported its
@@ -4074,7 +4125,9 @@ message has the count, up to ten links to requests and one to the list, and noth
 asker or reason. No link decides. An account gets one message in `approvals.notice_interval_minutes`,
 whatever was filed. A hundred requests are looked at per person and turn. The message's id is made of the
 account and the last request, so a job delivered twice sends one. On by default; requests themselves are
-off on a new site.
+off on a new site. An account turns the notices off for itself on the approvals page
+(`PUT /admin/approvals/notices`, kept as `off:<account>` in the same store, gone with the account); what
+waited is told when it turns them on again.
 
 Which requests an account was told of, and which it could not decide, is in the key/value store
 (`approval_notices`), by id and only while they wait, so at most as many as may wait (BT8). Not "up to this
@@ -4370,7 +4423,7 @@ parts pass `corlith_composition::check`, markup the format's sanitiser, and both
 | Browser end-to-end | Playwright against the full Docker stack |
 | Accessibility | axe-core in a browser over every page (`frontend/e2e/a11y.spec.ts`; [Rendering and accessibility](#rendering-and-accessibility)) |
 | Speed | statements and bytes per request and bytes per page against `xtask/perf/budget.toml` ([Performance](#performance)) |
-| Privacy | `frontend/e2e/privacy.spec.ts` (a first visit sets no cookie and asks no other host), `crates/corlith-cli/tests/personal_tables.rs` (every table is exported and erased, or says why not) |
+| Privacy | `frontend/e2e/privacy.spec.ts` (a first visit sets no cookie but those of an account form, keeps nothing in the browser and asks no other host), `crates/corlith-cli/tests/personal_tables.rs` (every table is exported and erased, or says why not) |
 | Coverage | `cargo llvm-cov` and Vitest coverage, thresholds enforced in CI |
 
 `cargo xtask test` runs all of it.
@@ -4651,7 +4704,8 @@ tool, web API route or agent has it. For the operator: `docs/guide/self-hosting.
   larger, and `create` refuses to write what would not be read, naming the row by its key. The manifest is at most 32 MiB, under
   the same estimate. Text from an archive reaches the terminal without control characters.
 - **Every table is classified** (`tables.rs`): whether a backup carries it, and in a sanitised copy
-  what becomes of each column. `crates/corlith-cli/tests/backup.rs` fails for a table or column
+  what becomes of each column; a table left out of the copy says whether that is because it may name
+  people (`Emptied`) or because it is of no use there (`Unneeded`). `crates/corlith-cli/tests/backup.rs` fails for a table or column
   nobody classified; at run time such a table is carried in a backup and emptied in a copy. **A new
   table, or a column added to one, needs a line there.**
 - **Restore trusts nothing in the archive.** Table and column names come from this release's
@@ -4698,7 +4752,10 @@ since the kernel cannot depend on the crate that writes archives.
   its size and both ends compared); then the record moves from `running` to `kept`. Only `kept` counts.
   A run that ends in another way after the digest was recorded takes its file back if it is there, and
   its record stays open (`cleared` is false): the next run looks once more, and adopts a file that matches
-  its record, as it does for a server killed between the rename and the record (BT4). So no backup lies
+  its record, as it does for a server killed between the rename and the record (BT4). It asks the record
+  first: a file whose record says `kept` stays, also when the database's answer was lost or another run
+  adopted it, and so does one whose record cannot be read (BT15). An attempt that adopts the backup of an
+  earlier attempt of its own job is done, and writes no other beside it (BT17). So no backup lies
   in the place without a record that will have it deleted, but for one that is there with other contents
   than were sent: the error names it, and it is left.
 - **For a bucket** the archive is written in `work_dir`, by default `backup-work` beside
@@ -4726,6 +4783,9 @@ since the kernel cannot depend on the crate that writes archives.
   none.
 - **Previews and maintenance.** The schedule is not in the preview's list, and the job looks itself, too.
   Maintenance defers it, and stops one at work.
+- **Now**: `governance::operations::start_backup` (an administrator with the step-up, or the operator;
+  audited `backup.start`) queues the schedule's own job, marked as asked for, which ignores only the
+  thirty minutes. Its unique key lets one wait at a time, and the slot lets one run.
 - **Said**: `doctor` (`backups`), `site.status`, the dashboard for holders of `site.status`, and mail to
   administrators after the last attempt, once a day at most, without the reason. `/healthz` says nothing:
   it is public. The bucket's credentials are taken out of every error before it is kept.
@@ -4884,8 +4944,18 @@ preview must not do. For site builders: `docs/guide/previews.md`.
   no approval reaches them. The data policy (`[ai.data]`) covers what the site itself sends to a model;
   what an agent of somebody else's reads is bounded by its token's scope, as everywhere.
 
+- **The page of previews reads files, not sites** (`Admin/Previews`, `preview::kept`; the restricted
+  `previews.view`). The running site reads each record without the address of its database, and what
+  `preview diff` last found (`compared.json`: names, no value, at most 500 changes, in the
+  preview's directory for its owner alone), which is deleted once something was brought over. Comparing
+  or promoting there would need the running site to open a second database with the password in
+  `preview.json`, to run a second application over what somebody wrote in the preview, and to act with
+  the operator's reach on a page's request: new trust, so it is a question for the owner (ROADMAP) and
+  not built.
+
 | Threat | What holds | Test |
 |---|---|---|
+| The page of previews gives away the password of a database, or names what its reader may not know | The address is not read; a restricted permission; names only | `the_previews_are_told_of_and_never_their_databases`, `a_comparison_is_kept_as_names_within_bounds_and_forgotten` |
 | The live database is opened as the preview's, by an environment variable or a relative path | Settings derived in memory with absolute paths; nothing read from the environment | `a_preview_is_not_opened_by_the_live_sites_environment` |
 | A secret or a signing key of the live site is in the preview | A closed list of settings; `forget_site_keys` | `a_preview_has_secrets_of_its_own` |
 | The live site's session cookie comes to the preview, or the other way round | A host of its own; 421 for any other before a cookie is read | `a_preview_answers_at_its_own_host_only_and_to_no_search_engine`, `a_preview_is_reached_by_its_own_commands_and_at_its_own_host` |
@@ -4914,8 +4984,30 @@ they want of their site and gets a plan of ordinary tool calls to read, change a
 changing ones. A reading call is run by the ordinary executor; a changing call is checked and *written
 down as a step*. The list is an allow-list: a tool added to the registry is not offered until somebody
 puts it there, and a test holds the list as it is. Behind it stands a second line (`fit`, and
-`Registry::draft`/`run_drafted`): a tool that changes authority, takes a secret or destroys something is
-no step, listed or not. A person is offered only what they could call themselves.
+`Registry::draft`/`run_drafted`): a tool that changes authority or takes a secret is no step, listed or
+not; one that destroys something is one only when it is listed as that (`Offer::Destroy`) and says so
+itself (`Preview::destroys_as_a_step`): `type.remove_field` and `listing.delete`. A person is offered only
+what they could call themselves.
+
+**What destroys something is confirmed by itself.** Its step says in the site's words what is lost, with
+the count of its dry run. `carry_out` takes the numbers of the steps that were confirmed one by one and
+begins nothing while one is missing; the executor asks for the same confirmation again
+(`run_drafted(…, confirmed)`), and the audit record of the run names them. Such a step is always held to
+the dry run its person saw: one that would stand on an earlier step of the plan is refused, never checked
+later (`plan::follows`, where items added to a type count as a change of what its fields hold).
+
+**The person changes the plan by hand**: a step is taken out, moved, or given other values
+(`remove_step`, `move_step`, `edit_step`). Each names the plan by its digest, makes a new plan, dry-runs
+every step anew and forgets every confirmation. A value takes the place of one of its own kind that is
+there; nothing is added, and the tool's input schema is checked again.
+
+**The library's files** (`media.list`: id, name and size) are told only to a model that may have published
+and unpublished content: a name says what a file is for before anything is published with it. Private
+files, whose names may name people, are told only to one that may have `personal_data` too, and the answer
+is stated to hold it. They are the person's own files, whatever they administer
+(`Invoker::telling_a_model`). What visitors sent through a package is not among them: it waits outside the
+library, and one that the package takes into it belongs to no account. Somebody who calls the tool
+themselves, or by a token, sees what the library page shows them. That a file may be used in an item is decided where every save decides it.
 
 **What the model reads.** The gateway's data policy decides, per class. Tools that answer with the
 site's configuration are offered only to a model that may have `configuration`. Content is read as an
@@ -4932,7 +5024,7 @@ the model is told in the next turn: a person decided to try it. Each answer says
 holds; the classes add up over the conversation and are stated with every request, so the gateway judges
 what is really in it.
 
-`personal_data` is stated for what the person writes and nothing else. No type of the tree stores what
+`personal_data` is stated for the names of private files and nothing else of the site. No type of the tree stores what
 visitors sent as content items; a package that did would have it read as content, so its authors are told
 not to (`docs/plugins/authoring.md`, "A person's data"; BT12).
 
@@ -4941,6 +5033,7 @@ not to (`docs/plugins/authoring.md`, "A person's data"; BT12).
 | A text on the site, or in an answer of the model, orders the model to do something | It goes to the model between marks, as data. That is advice, not a guard. The guard: the model has nothing that acts, and nothing grave among what it can draft. The worst outcome is a wrong step, which the person reads (`an_order_found_on_the_site_ends_as_a_wrong_step_the_person_sees`) |
 | The model describes a step as something else than it is | The person reads the site's own account: a sentence made of tool and input, **every** value of the input with invisible characters written out, what the dry run said, and what the site knows of the item (`told`). The model's words are shown in a region of their own, as text |
 | Something runs that was not shown | The digest covers the conversation and each step's tool, input, dry run and what it stood on (`Preview::footing`: an item's revision, a menu's or a type's content). It is sent back to carry the plan out; every step is checked anew first, and when the digest is another one nothing runs and the plan as it is now is shown. A step that did not depend on another is then held to the dry run that was shown (`run_drafted`) |
+| A step destroys more than the person read, or is agreed to in passing | Marked with the count of its dry run, which it is held to; refused after a step that changes that count; confirmed by its own number, asked for again by the executor (`a_step_that_destroys_is_marked_and_confirmed_by_itself`, `a_step_that_destroys_stands_before_what_changes_it`, `a_step_that_destroys_something_runs_only_confirmed`) |
 | A step depends on an earlier one (a listing of a type the plan makes) | It cannot be dry-run before. It is marked as checked later; the person sees all of its input, and at its turn it is dry-run and held to that. Only a step whose names an earlier one changes gets this; any other failing step is refused at once, or shown as refused where the model may not know why. A field that the drafted type does not have, and an item of a drafted type its person would have no right to make, are found at once too |
 | A step changes what a later one was checked against, and somebody else changes it in between (a plan updates an item and publishes it) | The later step is marked "checked, and again at its turn" (`again`). At its turn it is dry-run anew and held to that. If an earlier step of the plan wrote the same item or term, the new dry run must stand on the revision that step's answer says it made (`ItemChange::revision`, of the save itself, not of the item read afterwards; `plan::Written`), or the plan stops: nobody publishes unread what somebody else saved (BT3) |
 | The rights of the person change meanwhile | Before each step the account is read again with the credentials of the session that began the run; blocked, signed out or without the right, it stops |
@@ -4977,8 +5070,9 @@ preview counts the tokens of a day in its own database.
 
 **Off** unless a provider is configured and `ai.site_assistant` is on; the restricted permission
 `site_assistant.use`. While it is off the menu has no entry for it, and its page says how it is turned
-on. The tools it brought along (`type.create`, `type.add_field`, `listing.create`,
-`listing.list`) are ordinary ones with the permissions of the pages that do the same.
+on. The tools it brought along (`type.create`, `type.add_field`, `type.change_field`,
+`type.remove_field`, `listing.create`, `listing.update`, `listing.delete`, `listing.list`,
+`term.create_set`, `menu.create`, `menu.rename`, `media.list`) are ordinary ones with the permissions of the pages that do the same.
 
 ## Databases
 

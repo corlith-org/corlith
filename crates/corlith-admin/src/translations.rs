@@ -221,6 +221,7 @@ pub async fn create(
     let original = target(&ctx, &principal, &kind, &id, &code).await?;
     let paths = crate::content_paths::check(&ctx, &principal, &kind, &input).await?;
     let input: EntityInput = input.parse()?;
+    corlith_kernel::keys::none_for_translation(input.key.as_deref())?;
     let source = input.source();
     let form_name = input.form_name();
     let (mut edit, _) = input.edit();

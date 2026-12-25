@@ -58,14 +58,15 @@ style_gzip_bytes = 14_300
 "search, reader" = { queries = 23, bytes = 8_800 }
 "feed, cold" = { queries = 140, bytes = 11_700, per_row = "bylines: three for each author on the page" }
 "feed, cached" = { queries = 6, bytes = 11_700 }
-# The sitemap (from 153) and the dashboard (from 24) grew when the designer and what plugins close
-# came in with 0.2.0; which statements are new was not looked into (docs/ROADMAP.md).
-"sitemap, cold" = { queries = 168, bytes = 300 }
+"sitemap, cold" = { queries = 152, bytes = 300 }
 "sitemap, cached" = { queries = 7, bytes = 300 }
+# The dashboard grew from 24 with 0.2.0: what it says of plugins that cannot keep up with their
+# notifications takes two statements (docs/ROADMAP.md).
 "dashboard, administrator" = { queries = 26, bytes = 6_700 }
 "content list, administrator" = { queries = 13, bytes = 16_500 }
 "content list, searched, administrator" = { queries = 21, bytes = 16_600 }
-"editor, administrator" = { queries = 21, bytes = 9_500 }
+# With the item's key: for the form, and for a menu link that names the item by it.
+"editor, administrator" = { queries = 23, bytes = 9_500 }
 "new item, administrator" = { queries = 11, bytes = 6_500 }
 "revisions, administrator" = { queries = 11, bytes = 5_000 }
 "terms, administrator" = { queries = 12, bytes = 6_500 }

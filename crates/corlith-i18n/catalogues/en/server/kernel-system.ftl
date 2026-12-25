@@ -34,7 +34,9 @@ kernel-items-stale-revision = The item was changed since the revision named: rea
 kernel-paths-menu-changed = The menu was changed since it was read: read it again and make your change on the menu as it is now.
 kernel-items-revert-publishes = restoring this revision would publish the item or take it down: publish or unpublish it first, then restore it
 kernel-keys-form = a key is lower-case letters, digits and `_`, starting with a letter
-kernel-keys-taken = another item of this type has this key
+kernel-keys-taken-by = “{ $title }” has this key already: every item of a type has its own
+kernel-keys-not-free = this key is not free: an item of this type has it or had it, and a key is never given to another item
+kernel-keys-of-the-original = a translation has the key of the item it translates: set it there
 kernel-keys-retired = an item of this type had this key: a key is never given to another item
 kernel-keys-permission = giving an item its key needs the permission `content.set_keys`
 kernel-keys-replace-needs-rekey = this item has a key already: changing it retires the old one for ever, which `content.rekey` (or `term.rekey`) does, with confirmation
@@ -93,6 +95,7 @@ kernel-config-import-needs = importing `{ $name }` needs the permission `{ $perm
 kernel-config-invalid-yaml = { $name }: invalid YAML: { $error }
 kernel-config-not-a-plugin-setting = { $name }: not a plugin setting (`{ $form }`)
 kernel-config-not-imported = { $name }: not configuration this site imports (no registered schema)
+kernel-config-too-many = a site has at most { $max } documents named `{ $prefix }…`: this import would leave it with more
 kernel-config-plugin-not-installed = { $name }: plugin `{ $id }` is not installed here
 kernel-config-plugin-secret = { $name }: a secret is not imported; enter it on the plugin’s settings page (`{ $redacted }` keeps the one stored here)
 kernel-config-secret-redacted = { $name }: the secret was redacted and is not set here
@@ -207,6 +210,7 @@ kernel-two-step-change-code-used = One of the recovery codes of your account was
 kernel-two-step-change-new-codes = New recovery codes were made for your account; the old ones no longer work.
 kernel-two-step-change-replaced = The authenticator app of your account was replaced, and new recovery codes were made.
 kernel-two-step-change-reset = An administrator reset the two-step sign-in of your account: its authenticator app and recovery codes were removed.
+kernel-two-step-change-key-reset = The site's two-step key was replaced: your authenticator app and recovery codes no longer work and were removed. Set up two-step sign-in again.
 kernel-two-step-change-turned-off = Two-step sign-in was turned off for your account: its authenticator app and recovery codes were removed.
 kernel-two-step-change-turned-on = Two-step sign-in was turned on for your account: an authenticator app was set up.
 kernel-two-step-change-wrong-codes = Your password was used to sign in, but { $failures } wrong two-step codes were entered after it today.
@@ -371,6 +375,7 @@ kernel-told-link-target = Leads to
 kernel-told-link-item = { $title } ({ $kind })
 kernel-told-link-unseen = an item you may not see
 kernel-told-link-gone = an item that is gone
+kernel-told-link-key = { $key }, which names nothing you may see
 kernel-told-link-shown = Shown
 kernel-told-link-shown-value = { $shown ->
     [yes] yes
@@ -411,6 +416,8 @@ kernel-undo-unknown = This version does not know this kind of record.
 
 # --- The site assistant -------------------------------------------------------------------
 
+kernel-system-permission-previews = See the previews of the site
+kernel-system-permission-previews-description = See which previews there are, how long they last, and the names of what differs between them and the site, also of items and settings the account cannot see itself, so this is restricted.
 kernel-system-permission-site-assistant = Use the site assistant
 kernel-system-permission-site-assistant-description = Describe in plain language what the site should have, and get a plan to carry out. What is typed, and what the assistant reads of the site, goes to the language model this site is set up with. A plan does only what the person may do themselves.
 kernel-site-assistant-off = The site assistant is not available on this site.
@@ -436,6 +443,24 @@ kernel-site-assistant-limit-time = The model was stopped: the answer took too lo
 kernel-site-assistant-model-failed = The language model could not be reached or gave no usable answer. The plan is as it was. Try again later.
 kernel-site-assistant-step-type-create = Create the content type “{ $label }” ({ $name })
 kernel-site-assistant-step-type-add-field = Add the field “{ $label }” ({ $name }) to the content type { $type }
+kernel-site-assistant-step-type-change-field = Change how the field { $field } of the content type { $type } is presented
+kernel-site-assistant-step-type-remove-field = Remove the field { $field } from the content type { $type }, with everything written in it
+kernel-site-assistant-step-term-create-set = Create the term set “{ $label }” ({ $name })
+kernel-site-assistant-step-listing-update = Change the listing { $name }
+kernel-site-assistant-step-listing-delete = Delete the listing { $name }
+kernel-site-assistant-step-menu-create = Create the menu “{ $label }” ({ $menu })
+kernel-site-assistant-step-menu-rename = Call the menu { $menu } “{ $label }”
+kernel-site-assistant-destroys-values = { $items ->
+    [0] This destroys the field. No item holds a value of it now.
+    [one] This destroys content: one item loses what is written in this field. It cannot be undone here.
+   *[other] This destroys content: { $items } items lose what is written in this field, each translation counted. It cannot be undone here.
+}
+kernel-site-assistant-destroys-listing = This deletes the listing and its page. What it lists stays.
+kernel-site-assistant-destroys = This destroys something.
+kernel-site-assistant-destroys-later = a step that destroys something cannot stand after one that changes the same type, its items or the same listing: put it before that step, or in a plan of its own
+kernel-site-assistant-confirm-step = Step { $number } destroys something: confirm it by itself. Nothing was carried out.
+kernel-site-assistant-no-such-value = Only a text, a number, or a yes or no that the step has can be changed, into another of its kind.
+kernel-site-assistant-step-long = the values of a step have at most { $max } bytes together
 kernel-site-assistant-step-listing-create = Create the listing “{ $label }”
 kernel-site-assistant-step-listing-create-page = Create the listing “{ $label }”, with a page at { $path }
 kernel-site-assistant-step-content-create = Create an item of type { $type }: “{ $title }”
@@ -447,3 +472,4 @@ kernel-site-assistant-step-menu-add = Add the link “{ $title }” to the menu 
 kernel-site-assistant-step-menu-update = Change link { $id } of the menu { $menu }
 kernel-site-assistant-step-other = Run { $tool }
 kernel-site-assistant-no-right-on-new-type = only an administrator can go on to fill the new type { $type }: nobody has a right on its items yet
+kernel-backup-start-admin = Only an administrator may start a backup.

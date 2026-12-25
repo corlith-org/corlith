@@ -222,3 +222,44 @@ async fn a_recorded_change_is_undone_from_its_page(db: corlith_db::Db) {
     assert_eq!(shown.props["undo"]["ready"], json!(false), "once");
     assert_eq!(shown.props["undo"]["possible"], json!(true));
 }
+
+/// One's own mail about requests: on until the account says otherwise, its own alone, and only of
+/// whoever decides.
+#[corlith_db::test]
+async fn an_account_says_whether_it_is_mailed_about_requests(db: corlith_db::Db) {
+    let app = app_with(db, |builder| builder).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    role(ctx, "decider", &["admin.access", APPROVALS_DECIDE]).await;
+    role(ctx, "writer", &["admin.access"]).await;
+    let dan = user(ctx, "dan", &["decider"]).await;
+    user(ctx, "wanda", &["writer"]).await;
+    let notices = "/admin/approvals/notices";
+
+    let mut wanda = sign_in(&app, "wanda").await;
+    let refused = send(
+        &mut wanda,
+        Method::PUT,
+        notices,
+        json!({ "wanted": false }),
+        APPROVALS,
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    let mut client = login(&app, "dan").await;
+    let list = page(&mut client, APPROVALS, "Admin/Approvals/Index").await;
+    assert_eq!(list.props["mail_me"], json!(true));
+    send(
+        &mut client,
+        Method::PUT,
+        notices,
+        json!({ "wanted": false }),
+        APPROVALS,
+    )
+    .await;
+    let list = page(&mut client, APPROVALS, "Admin/Approvals/Index").await;
+    assert_eq!(list.props["mail_me"], json!(false));
+    let wanted = corlith_kernel::governance::approval_notices::wanted(ctx, dan.id).await;
+    assert!(!wanted.expect("read"));
+}

@@ -343,6 +343,13 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/backup.rs", "record", Exempt(AUDIT)),
     ("kernel/governance/mod.rs", "record_backup", Exempt(AUDIT)),
     ("kernel/governance/mod.rs", "forget_site_keys", Held),
+    ("kernel/governance/mod.rs", "replace_site_key", Held),
+    ("kernel/governance/operations.rs", "start_backup", Held),
+    (
+        "kernel/governance/two_step.rs",
+        "tell_key_reset",
+        Exempt(AUDIT),
+    ),
     ("kernel/governance/mod.rs", "adopt_preview", Held),
     (
         "kernel/governance/mod.rs",
@@ -691,6 +698,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     // Listings, media, paths, search, stages, themes.
     ("kernel/listings.rs", "save", Exempt(CONTENT)),
     ("kernel/listings.rs", "delete", Exempt(CONTENT)),
+    // The same held to what a dry run saw, and the write both share.
+    ("kernel/listings.rs", "save_over", Exempt(CONTENT)),
+    ("kernel/listings.rs", "save_in", Exempt(CONTENT)),
+    ("kernel/listings.rs", "delete_over", Exempt(CONTENT)),
+    ("kernel/listings.rs", "delete_in", Exempt(CONTENT)),
     ("kernel/media.rs", "MediaService::upload", Exempt(CONTENT)),
     // A file an import fetched, and what both share: `media.upload` under the gate's lock.
     ("kernel/media.rs", "MediaService::bring_in", Exempt(CONTENT)),
@@ -737,6 +749,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/paths/changes.rs", "save_menu_in", Exempt(CONTENT)),
     (
         "kernel/paths/changes.rs",
+        "relabel_menu_over",
+        Exempt(CONTENT),
+    ),
+    (
+        "kernel/paths/changes.rs",
         "write_documents_over",
         Exempt(CONTENT),
     ),
@@ -753,6 +770,8 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "check_new_targets",
         Exempt(CHECK),
     ),
+    // Whose view decides what an actor may name or export.
+    ("kernel/paths/changes.rs", "viewer_of", Exempt(READ)),
     (
         "kernel/paths/changes.rs",
         "enqueue_regenerate",
@@ -770,6 +789,22 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/themes/changes.rs", "use_theme", Exempt(CONTENT)),
     ("kernel/themes/changes.rs", "save_settings", Exempt(CONTENT)),
     ("kernel/themes/placements.rs", "save", Exempt(CONTENT)),
+    // What `save` checks before it takes the lock and asks for the permission.
+    (
+        "kernel/themes/placements.rs",
+        "check_references",
+        Exempt(CHECK),
+    ),
+    (
+        "kernel/themes/placements.rs",
+        "check_references_now",
+        Exempt(CHECK),
+    ),
+    (
+        "kernel/themes/placements.rs",
+        "placeable_items",
+        Exempt(CHECK),
+    ),
     // Tools: an invoker's actor, narrowed to the request's permissions (thirty-seventh review
     // AD1); the tools' bodies act through the gate functions this table holds.
     (
@@ -1224,6 +1259,11 @@ impl Collector<'_> {
 /// owner alone (seventy-second review BM3). Code that follows somebody's write takes what was
 /// recorded with it instead (`author_of`, `Recorded`).
 const FROM_AN_ACCOUNT: &[(&str, &str, &str)] = &[
+    (
+        "backup/schedule_tests.rs",
+        "only_an_administrator_who_confirmed_it_may_ask",
+        "a test's own people, who ask by name: there is no token or agent to lose",
+    ),
     (
         "kernel/editorial/schedule.rs",
         "perform",

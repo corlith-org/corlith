@@ -36,7 +36,9 @@ kernel-items-stale-revision = L’élément a été modifié depuis la révision
 kernel-paths-menu-changed = Le menu a été modifié depuis sa lecture : relisez-le et faites votre modification sur le menu tel qu’il est maintenant.
 kernel-items-revert-publishes = restaurer cette révision publierait l’élément ou le retirerait : publiez-le ou dépubliez-le d’abord, puis restaurez-la
 kernel-keys-form = une clé est faite de lettres minuscules, de chiffres et de `_`, et commence par une lettre
-kernel-keys-taken = un autre élément de ce type a cette clé
+kernel-keys-taken-by = « { $title } » a déjà cette clé : chaque élément d’un type a la sienne
+kernel-keys-not-free = cette clé n’est pas libre : un élément de ce type l’a ou l’a eue, et une clé n’est jamais donnée à un autre élément
+kernel-keys-of-the-original = une traduction a la clé de l’élément qu’elle traduit : définissez-la sur celui-ci
 kernel-keys-retired = un élément de ce type a eu cette clé : une clé n’est jamais donnée à un autre élément
 kernel-keys-permission = donner sa clé à un élément demande la permission `content.set_keys`
 kernel-keys-replace-needs-rekey = cet élément a déjà une clé : la changer retire l’ancienne pour toujours, ce que fait `content.rekey` (ou `term.rekey`), avec confirmation
@@ -95,6 +97,7 @@ kernel-config-import-needs = importer `{ $name }` exige la permission `{ $permis
 kernel-config-invalid-yaml = { $name } : YAML invalide : { $error }
 kernel-config-not-a-plugin-setting = { $name } : n’est pas un réglage de plugin (`{ $form }`)
 kernel-config-not-imported = { $name } : n’est pas une configuration importée par ce site (aucun schéma enregistré)
+kernel-config-too-many = un site a au plus { $max } documents nommés `{ $prefix }…` : cette importation en laisserait davantage
 kernel-config-plugin-not-installed = { $name } : le plugin `{ $id }` n’est pas installé ici
 kernel-config-plugin-secret = { $name } : un secret ne s’importe pas ; saisissez-le sur la page de réglages du plugin (`{ $redacted }` garde celui enregistré ici)
 kernel-config-secret-redacted = { $name } : le secret a été masqué et n’est pas défini ici
@@ -209,6 +212,7 @@ kernel-two-step-change-code-used = L’un des codes de récupération de votre c
 kernel-two-step-change-new-codes = De nouveaux codes de récupération ont été créés pour votre compte ; les anciens ne fonctionnent plus.
 kernel-two-step-change-replaced = L’application d’authentification de votre compte a été remplacée et de nouveaux codes de récupération ont été créés.
 kernel-two-step-change-reset = Un administrateur a réinitialisé la connexion en deux étapes de votre compte : son application d’authentification et ses codes de récupération ont été supprimés.
+kernel-two-step-change-key-reset = La clé de la connexion en deux étapes du site a été remplacée : votre application d’authentification et vos codes de récupération ne fonctionnent plus et ont été supprimés. Configurez de nouveau la connexion en deux étapes.
 kernel-two-step-change-turned-off = La connexion en deux étapes a été désactivée pour votre compte : son application d’authentification et ses codes de récupération ont été supprimés.
 kernel-two-step-change-turned-on = La connexion en deux étapes a été activée pour votre compte : une application d’authentification a été configurée.
 kernel-two-step-change-wrong-codes = Votre mot de passe a servi à vous connecter, mais { $failures } codes de connexion en deux étapes erronés ont été saisis ensuite aujourd’hui.
@@ -373,6 +377,7 @@ kernel-told-link-target = Mène à
 kernel-told-link-item = { $title } ({ $kind })
 kernel-told-link-unseen = un élément que vous ne pouvez pas voir
 kernel-told-link-gone = un élément qui n’existe plus
+kernel-told-link-key = { $key }, qui ne désigne rien que vous puissiez voir
 kernel-told-link-shown = Affiché
 kernel-told-link-shown-value = { $shown ->
     [yes] oui
@@ -413,6 +418,8 @@ kernel-undo-unknown = Cette version ne connaît pas ce genre d’enregistrement.
 
 # --- L’assistant du site ------------------------------------------------------------------
 
+kernel-system-permission-previews = Voir les aperçus du site
+kernel-system-permission-previews-description = Voir quels aperçus existent, combien de temps ils durent, et les noms de ce qui diffère entre eux et le site, y compris des éléments et des réglages que le compte ne peut pas voir lui-même ; cette permission est donc restreinte.
 kernel-system-permission-site-assistant = Utiliser l’assistant du site
 kernel-system-permission-site-assistant-description = Décrire en langage courant ce que le site doit avoir, et recevoir un plan à exécuter. Ce qui est écrit, et ce que l’assistant lit du site, est envoyé au modèle de langage configuré pour ce site. Un plan ne fait que ce que la personne peut faire elle-même.
 kernel-site-assistant-off = L’assistant du site n’est pas disponible sur ce site.
@@ -438,6 +445,24 @@ kernel-site-assistant-limit-time = Le modèle a été arrêté : la réponse a p
 kernel-site-assistant-model-failed = Le modèle de langage n’a pas pu être joint ou n’a pas donné de réponse utilisable. Le plan est resté tel quel. Réessayez plus tard.
 kernel-site-assistant-step-type-create = Créer le type de contenu « { $label } » ({ $name })
 kernel-site-assistant-step-type-add-field = Ajouter le champ « { $label } » ({ $name }) au type de contenu { $type }
+kernel-site-assistant-step-type-change-field = Modifier la présentation du champ { $field } du type de contenu { $type }
+kernel-site-assistant-step-type-remove-field = Retirer le champ { $field } du type de contenu { $type }, avec tout ce qui y est écrit
+kernel-site-assistant-step-term-create-set = Créer l’ensemble de termes « { $label } » ({ $name })
+kernel-site-assistant-step-listing-update = Modifier la liste { $name }
+kernel-site-assistant-step-listing-delete = Supprimer la liste { $name }
+kernel-site-assistant-step-menu-create = Créer le menu « { $label } » ({ $menu })
+kernel-site-assistant-step-menu-rename = Nommer le menu { $menu } « { $label } »
+kernel-site-assistant-destroys-values = { $items ->
+    [0] Cette étape détruit le champ. Aucun élément n’y a de valeur actuellement.
+    [one] Cette étape détruit du contenu : un élément perd ce qui est écrit dans ce champ. Elle ne peut pas être annulée ici.
+   *[other] Cette étape détruit du contenu : { $items } éléments perdent ce qui est écrit dans ce champ, chaque traduction étant comptée. Elle ne peut pas être annulée ici.
+}
+kernel-site-assistant-destroys-listing = Cette étape supprime la liste et sa page. Ce qu’elle liste reste.
+kernel-site-assistant-destroys = Cette étape détruit quelque chose.
+kernel-site-assistant-destroys-later = une étape qui détruit quelque chose ne peut pas venir après une étape qui modifie le même type, ses éléments ou la même liste : placez-la avant cette étape, ou dans un plan à part
+kernel-site-assistant-confirm-step = L’étape { $number } détruit quelque chose : confirmez-la séparément. Rien n’a été exécuté.
+kernel-site-assistant-no-such-value = Seul un texte, un nombre ou un oui ou non que l’étape contient déjà peut être modifié, en une autre valeur du même genre.
+kernel-site-assistant-step-long = les valeurs d’une étape ont ensemble au plus { $max } octets
 kernel-site-assistant-step-listing-create = Créer la liste « { $label } »
 kernel-site-assistant-step-listing-create-page = Créer la liste « { $label } », avec une page à l’adresse { $path }
 kernel-site-assistant-step-content-create = Créer un élément de type { $type } : « { $title } »
@@ -449,3 +474,4 @@ kernel-site-assistant-step-menu-add = Ajouter le lien « { $title } » au menu {
 kernel-site-assistant-step-menu-update = Modifier le lien { $id } du menu { $menu }
 kernel-site-assistant-step-other = Exécuter { $tool }
 kernel-site-assistant-no-right-on-new-type = seul un administrateur peut ensuite remplir le nouveau type { $type } : personne n’a encore de droit sur ses éléments
+kernel-backup-start-admin = Seul un administrateur peut lancer une sauvegarde.

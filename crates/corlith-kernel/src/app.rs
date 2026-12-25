@@ -9,10 +9,11 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
-use corlith_ai::{AssistantConfig, ModelProvider, PluginAssistant};
+use corlith_ai::{AssistantConfig, ModelGateway, ModelProvider, PluginAssistant};
 use corlith_auth::{
     AccessService, AuthConfig, GateMint, PasswordHashing, RoleService, ThrottleConfig, UserService,
 };
+use corlith_core::settings::ModelUser;
 use corlith_core::{Error, HookBus, PermissionRegistry, Result, Settings};
 use corlith_db::Db;
 use corlith_db::schema::Migration;
@@ -58,24 +59,17 @@ pub fn default_assistant_config() -> AssistantConfig {
     )
 }
 
-/// The model provider configured by the `ai` settings, if any.
-fn model_provider_from_settings(settings: &Settings) -> Result<Option<Arc<dyn ModelProvider>>> {
-    if !corlith_ai::is_configured(&settings.ai) {
-        return Ok(None);
-    }
-    Ok(Some(corlith_ai::provider_from_settings(&settings.ai)?))
-}
-
 /// The plugin assistant as the application configures it from `ai` settings (default
-/// references), or `None` when no model provider is configured. Needs no database, and counts no
-/// tokens: it is the operator's, on the command line.
+/// references), or `None` when the provider it asks is not configured. Needs no database, and
+/// counts no tokens: it is the operator's, on the command line.
 pub fn assistant_from_settings(settings: &Settings) -> Result<Option<PluginAssistant>> {
-    Ok(model_provider_from_settings(settings)?.map(|provider| {
-        crate::assistant::plugin_assistant(
-            corlith_ai::ModelGateway::new(provider, &settings.ai, Arc::new(corlith_ai::Unmetered)),
-            default_assistant_config(),
-        )
-    }))
+    let models = ModelGateway::open(
+        &settings.ai,
+        ModelUser::PluginAssistant,
+        None,
+        Arc::new(corlith_ai::Unmetered),
+    )?;
+    Ok(models.map(|models| crate::assistant::plugin_assistant(models, default_assistant_config())))
 }
 
 /// Path of the health check: 200 when the database answers, 503 otherwise. Served outside
@@ -283,6 +277,7 @@ pub struct AppBuilder {
     plugin_clock: Option<Arc<dyn corlith_plugin::Clock>>,
     clock: Option<Arc<dyn corlith_cache::Clock>>,
     outbound: Option<Arc<dyn crate::plugin_outside::Outbound>>,
+    search_index: Option<Arc<dyn corlith_search::index::SearchIndex>>,
     plugin_host: Option<HostWrapper>,
     jobs_workers: bool,
     /// Start this process's runner of address and gate follow-ups (tests of the runner and of
@@ -340,6 +335,7 @@ impl AppBuilder {
             plugin_clock: None,
             clock: None,
             outbound: None,
+            search_index: None,
             plugin_host: None,
             jobs_workers: true,
             follow_up_runner: true,
@@ -489,6 +485,14 @@ impl AppBuilder {
     ) -> Self {
         self.plugin_limits = Some(limits);
         self.plugin_clock = Some(clock);
+        self
+    }
+
+    /// Search with `index` in place of the one that fits the database.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn search_index(mut self, index: Arc<dyn corlith_search::index::SearchIndex>) -> Self {
+        self.search_index = Some(index);
         self
     }
 
@@ -1240,29 +1244,33 @@ impl AppBuilder {
         )
         .await?;
 
-        let provider = match self.provider {
-            Some(provider) => Some(provider),
-            None => model_provider_from_settings(&settings)?,
-        };
         let assistant_config = self
             .assistant_config
             .unwrap_or_else(default_assistant_config);
-        let models = provider.map(|provider| {
-            let purse = crate::governance::agents::Purse::new(db.clone(), governance.clone());
-            let meter = Arc::new(crate::governance::agents::AgentMeter(purse));
-            corlith_ai::ModelGateway::new(provider, &settings.ai, meter)
-        });
-        let site_assistant = models
-            .clone()
-            .filter(|_| settings.ai.site_assistant)
-            .map(|models| Arc::new(crate::site_assistant::SiteAssistantService::new(models)));
+        // Each assistant has the way to the provider chosen for it, and to no other.
+        let purse = crate::governance::agents::Purse::new(db.clone(), governance.clone());
+        let meter: Arc<dyn corlith_ai::TokenMeter> =
+            Arc::new(crate::governance::agents::AgentMeter(purse));
+        let provider = self.provider;
+        let models = |user: ModelUser| {
+            ModelGateway::open(&settings.ai, user, provider.clone(), Arc::clone(&meter))
+        };
+        let site_assistant = if settings.ai.site_assistant {
+            models(ModelUser::SiteAssistant)?
+        } else {
+            None
+        }
+        .map(|models| Arc::new(crate::site_assistant::SiteAssistantService::new(models)));
         if site_assistant.is_none() {
             // Its page is still there, and says how it is turned on.
             menu.remove_requiring(crate::site_assistant::SITE_ASSISTANT_USE);
         }
-        let assistant = models
-            .filter(|_| !self.site_assistant_only)
-            .map(|models| Arc::new(crate::assistant::plugin_assistant(models, assistant_config)));
+        let assistant = if self.site_assistant_only {
+            None
+        } else {
+            models(ModelUser::PluginAssistant)?
+        }
+        .map(|models| Arc::new(crate::assistant::plugin_assistant(models, assistant_config)));
 
         let plugins = Arc::new(plugins);
         if ledger_adopted && let Err(error) = crate::plugins::export_ledger_head(&plugins).await {
@@ -1444,9 +1452,11 @@ impl AppBuilder {
 
         // Site search: the index that fits the database; every save and delete of a searched
         // item queues its update.
-        let search =
-            crate::search::SearchService::new(guarded.clone(), Arc::clone(&producers.search))
-                .await?;
+        let producer = Arc::clone(&producers.search);
+        let search = match self.search_index {
+            Some(index) => crate::search::SearchService::with_index(producer, index),
+            None => crate::search::SearchService::new(guarded.clone(), producer).await?,
+        };
         search.attach_jobs(job_system.jobs().clone());
         search.register_hooks(&hooks)?;
         // Operational events: failed and dead jobs are recorded as they happen.

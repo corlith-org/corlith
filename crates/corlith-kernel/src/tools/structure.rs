@@ -1,12 +1,13 @@
-//! The structure tools (ARCHITECTURE "Tools", "The site-owner assistant"): a content type made, a
-//! field added to one, and listings read and made — what the administration's Structure and
-//! Listings pages do, through the same functions and the same permissions
-//! (`structure.administer`, `listings.administer`), which ask for no step-up there and ask for
-//! none here.
+//! The structure tools (ARCHITECTURE "Tools", "The site-owner assistant"): a content type or a term
+//! set made; a field of a content type added, changed and removed; listings read, made, changed and
+//! deleted — what the administration's Structure, Terms and Listings pages do, through the same
+//! functions and the same permissions (`structure.administer`, `listings.administer`), which ask
+//! for no step-up there and ask for none here.
 //!
-//! Each only adds: changing or removing a field, a type or a listing stays on those pages. A
-//! field is added to the type as the plan read it — a type changed meanwhile is a conflict, so no
-//! change of anyone is lost.
+//! A change is made to the type or the listing as the plan read it: one changed meanwhile is a
+//! conflict, so no change of anyone is lost. Removing a field takes its value out of every item, and
+//! the dry run says of how many; it and deleting a listing are destructive, so they are confirmed,
+//! and may be a step of a drafted plan only where the person confirms that step.
 
 use std::num::NonZeroU32;
 
@@ -34,12 +35,17 @@ pub(super) fn register(registry: Tools) -> Result<Tools> {
     registry
         .with_preview(TypeCreate)?
         .with_preview(TypeAddField)?
+        .with_preview(TypeChangeField)?
+        .with_preview(TypeRemoveField)?
+        .with_preview(TermSetCreate)?
         .with(ListingList)?
-        .with_preview(ListingCreate)
+        .with_preview(ListingCreate)?
+        .with_preview(ListingUpdate)?
+        .with_preview(ListingDelete)
 }
 
 // ---------------------------------------------------------------------------------------
-// type.create, type.add_field
+// type.create, type.add_field, type.change_field, type.remove_field, term.create_set
 // ---------------------------------------------------------------------------------------
 
 const TYPE_CREATE_TOOL: Definition = Definition {
@@ -67,6 +73,40 @@ const TYPE_ADD_FIELD_TOOL: Definition = Definition {
     cli: CliShape {
         positional: &["type"],
         ..CliShape::words(&["type", "add-field"])
+    },
+    ..TYPE_CREATE_TOOL
+};
+
+const TYPE_CHANGE_FIELD_TOOL: Definition = Definition {
+    name: "type.change_field",
+    summary: "Change how a field of a content type is presented to who fills it in: its label, its help and whether it is required. Its key, its field type and every value stay. An item without a value of a field that becomes required can be saved again only with one.",
+    idempotent: true,
+    audit: Some(actions::SUBTYPE_UPDATE.name()),
+    cli: CliShape {
+        positional: &["type", "field"],
+        ..CliShape::words(&["type", "change-field"])
+    },
+    ..TYPE_CREATE_TOOL
+};
+
+const TYPE_REMOVE_FIELD_TOOL: Definition = Definition {
+    name: "type.remove_field",
+    summary: "Remove a field from a content type, and with it its value from every item: the dry run says from how many. Earlier versions of the items keep theirs. Destructive: confirmed, never run for an API token and not offered to agents.",
+    effect: Effect::Destructive,
+    audit: Some(actions::SUBTYPE_UPDATE.name()),
+    cli: CliShape {
+        positional: &["type", "field"],
+        ..CliShape::words(&["type", "remove-field"])
+    },
+    ..TYPE_CREATE_TOOL
+};
+
+const TERM_CREATE_SET_TOOL: Definition = Definition {
+    name: "term.create_set",
+    summary: "Make a term set, whose terms can be put below one another and in an order. Refused when the name is in use.",
+    cli: CliShape {
+        positional: &["name", "label"],
+        ..CliShape::words(&["term", "create-set"])
     },
     ..TYPE_CREATE_TOOL
 };
@@ -155,10 +195,54 @@ pub(super) struct FieldInput {
     field: NewField,
 }
 
-/// What was done to a content type, or — in a dry run — would be.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FieldChangeInput {
+    /// The content type, by its key.
+    #[serde(rename = "type")]
+    type_name: String,
+    /// The field, by its key.
+    field: String,
+    /// What the form calls it from now on (as it is unless given).
+    #[serde(default)]
+    label: Option<String>,
+    /// Help shown beside it in the form (as it is unless given; empty: none).
+    #[serde(default)]
+    help_text: Option<String>,
+    /// An item cannot be saved without it from now on.
+    #[serde(default)]
+    required: bool,
+    /// An item can be saved without it from now on.
+    #[serde(default)]
+    optional: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FieldRemovalInput {
+    /// The content type, by its key.
+    #[serde(rename = "type")]
+    type_name: String,
+    /// The field, by its key.
+    field: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TermSetInput {
+    /// Its key, e.g. `topics`: lower-case letters, digits and `_`, beginning with a letter. It
+    /// cannot be changed here later.
+    name: String,
+    /// What people call it, e.g. `Topics`.
+    label: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// What was done to a content type or a term set, or — in a dry run — would be.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(super) struct TypeChanged {
-    /// `created` or `field_added`.
+    /// `created`, `field_added` or `field_changed`.
     outcome: String,
     /// Nothing was changed: this is what would be.
     dry_run: bool,
@@ -175,6 +259,9 @@ pub(super) struct FieldLine {
     label: String,
     field_type: String,
     required: bool,
+    /// Help shown beside it in the form.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    help: String,
 }
 
 fn changed(subtype: &Subtype, outcome: &str, dry_run: bool) -> TypeChanged {
@@ -191,28 +278,31 @@ fn changed(subtype: &Subtype, outcome: &str, dry_run: bool) -> TypeChanged {
                 label: field.label.clone(),
                 field_type: field.field_type.to_string(),
                 required: field.required,
+                help: field.description.clone(),
             })
             .collect(),
     }
 }
 
-fn type_text(output: &TypeChanged) -> Vec<String> {
-    let what = if output.outcome == "created" {
-        "made"
-    } else {
-        "given a field"
+fn type_text(kind: &str, output: &TypeChanged) -> Vec<String> {
+    let what = match output.outcome.as_str() {
+        "created" => "made",
+        "field_added" => "given a field",
+        _ => "given a changed field",
     };
-    let mut lines = vec![format!(
-        "Content type {} ({}) {what}",
-        output.name, output.label
-    )];
+    let mut lines = vec![format!("{kind} {} ({}) {what}", output.name, output.label)];
     lines.extend(output.fields.iter().map(|field| {
         format!(
-            "  {} ({}): {}{}",
+            "  {} ({}): {}{}{}",
             field.name,
             field.field_type,
             field.label,
-            if field.required { ", required" } else { "" }
+            if field.required { ", required" } else { "" },
+            if field.help.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", field.help)
+            }
         )
     }));
     said(lines, output.dry_run)
@@ -249,7 +339,7 @@ impl Tool<AppContext, Invoker> for TypeCreate {
     }
 
     fn text(&self, output: &TypeChanged) -> Vec<String> {
-        type_text(output)
+        type_text("Content type", output)
     }
 }
 
@@ -259,10 +349,27 @@ impl Preview<AppContext, Invoker> for TypeCreate {
     }
 }
 
-/// A field to add: the type as the plan read it, and as it would be.
+/// A change of a field: the type as the plan read it, and as it would be.
 pub(super) struct FieldPlan {
     base: Subtype,
     after: Subtype,
+}
+
+impl FieldPlan {
+    /// What the change stands on: the whole type.
+    fn stands_on(&self) -> String {
+        format!("type {}", super::digest(&json!(self.base).to_string()))
+    }
+}
+
+/// The place of field `field` in `subtype`.
+fn place_of(subtype: &Subtype, field: &str) -> Result<usize> {
+    let field = field.trim();
+    subtype
+        .fields
+        .iter()
+        .position(|one| one.name.as_str() == field)
+        .ok_or_else(|| Error::not_found(format!("field `{field}`")))
 }
 
 struct TypeAddField;
@@ -291,7 +398,7 @@ impl Tool<AppContext, Invoker> for TypeAddField {
     }
 
     fn text(&self, output: &TypeChanged) -> Vec<String> {
-        type_text(output)
+        type_text("Content type", output)
     }
 }
 
@@ -301,7 +408,207 @@ impl Preview<AppContext, Invoker> for TypeAddField {
     }
 
     fn footing(&self, plan: &FieldPlan) -> String {
-        format!("type {}", super::digest(&json!(plan.base).to_string()))
+        plan.stands_on()
+    }
+}
+
+struct TypeChangeField;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for TypeChangeField {
+    type Input = FieldChangeInput;
+    type Output = TypeChanged;
+    type Plan = FieldPlan;
+
+    fn definition(&self) -> &'static Definition {
+        &TYPE_CHANGE_FIELD_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: FieldChangeInput) -> Result<FieldPlan> {
+        if input.required && input.optional {
+            return Err(Error::invalid(
+                "optional",
+                "not both `required` and `optional`",
+            ));
+        }
+        if input.label.is_none() && input.help_text.is_none() && !input.required && !input.optional
+        {
+            return Err(Error::invalid(
+                "field",
+                "say what to change: `label`, `help_text`, `required` or `optional`",
+            ));
+        }
+        let base = site.stored_type(crate::CONTENT, &input.type_name).await?;
+        let place = place_of(&base, &input.field)?;
+        let mut after = base.clone();
+        let field = &mut after.fields[place];
+        if let Some(label) = input.label {
+            label.trim().clone_into(&mut field.label);
+        }
+        if let Some(help) = input.help_text {
+            field.description = help;
+        }
+        if input.required || input.optional {
+            field.required = input.required;
+        }
+        site.changed_type_fits(&base, &after)?;
+        Ok(FieldPlan { base, after })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: FieldPlan) -> Result<TypeChanged> {
+        let stored = site.change_type(&plan.base, plan.after).await?;
+        Ok(changed(&stored, "field_changed", false))
+    }
+
+    fn text(&self, output: &TypeChanged) -> Vec<String> {
+        type_text("Content type", output)
+    }
+}
+
+impl Preview<AppContext, Invoker> for TypeChangeField {
+    fn preview(&self, plan: &FieldPlan) -> TypeChanged {
+        changed(&plan.after, "field_changed", true)
+    }
+
+    fn footing(&self, plan: &FieldPlan) -> String {
+        plan.stands_on()
+    }
+}
+
+/// What the removal of a field did, or — in a dry run — would do.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub(super) struct FieldRemoved {
+    /// Nothing was changed: this is what would be.
+    dry_run: bool,
+    #[serde(rename = "type")]
+    type_name: String,
+    field: String,
+    /// What the form called it.
+    label: String,
+    /// How many items lose their value of it: published ones and drafts, each translation counted
+    /// by itself, those that the caller may not see among them.
+    items: u64,
+    /// How many listings use the field and show nothing until they are changed.
+    listings: usize,
+    /// What it means for plugins that are not running.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+}
+
+/// A field to remove, and what goes with it.
+pub(super) struct RemovalPlan {
+    types: FieldPlan,
+    removed: FieldRemoved,
+}
+
+struct TypeRemoveField;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for TypeRemoveField {
+    type Input = FieldRemovalInput;
+    type Output = FieldRemoved;
+    type Plan = RemovalPlan;
+
+    fn definition(&self) -> &'static Definition {
+        &TYPE_REMOVE_FIELD_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: FieldRemovalInput) -> Result<RemovalPlan> {
+        let base = site.stored_type(crate::CONTENT, &input.type_name).await?;
+        let mut after = base.clone();
+        let field = after.fields.remove(place_of(&base, &input.field)?);
+        site.changed_type_fits(&base, &after)?;
+        let removed = FieldRemoved {
+            dry_run: true,
+            type_name: base.name.to_string(),
+            warnings: site.field_can_go(&base, &field.name).await?,
+            items: site.values_held(&base, &field.name).await?,
+            listings: site.listings_broken_by(&base, &after).await?,
+            field: field.name.to_string(),
+            label: field.label,
+        };
+        Ok(RemovalPlan {
+            types: FieldPlan { base, after },
+            removed,
+        })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: RemovalPlan) -> Result<FieldRemoved> {
+        site.change_type(&plan.types.base, plan.types.after).await?;
+        Ok(FieldRemoved {
+            dry_run: false,
+            ..plan.removed
+        })
+    }
+
+    fn text(&self, output: &FieldRemoved) -> Vec<String> {
+        let mut lines = vec![
+            format!(
+                "Field {} ({}) of content type {} removed",
+                output.field, output.label, output.type_name
+            ),
+            format!(
+                "Items that lose their value of it: {} (each translation counted)",
+                output.items
+            ),
+        ];
+        if output.listings > 0 {
+            lines.push(format!(
+                "Listings that use it and show nothing until they are changed: {}",
+                output.listings
+            ));
+        }
+        lines.extend(output.warnings.iter().cloned());
+        said(lines, output.dry_run)
+    }
+}
+
+impl Preview<AppContext, Invoker> for TypeRemoveField {
+    fn preview(&self, plan: &RemovalPlan) -> FieldRemoved {
+        plan.removed.clone()
+    }
+
+    fn footing(&self, plan: &RemovalPlan) -> String {
+        plan.types.stands_on()
+    }
+
+    fn destroys_as_a_step(&self) -> bool {
+        true
+    }
+}
+
+struct TermSetCreate;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for TermSetCreate {
+    type Input = TermSetInput;
+    type Output = TypeChanged;
+    type Plan = Subtype;
+
+    fn definition(&self) -> &'static Definition {
+        &TERM_CREATE_SET_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: TermSetInput) -> Result<Subtype> {
+        let name = key_of("name", &input.name)?;
+        let set = crate::terms::new_set(name, &input.label, &input.description)?;
+        site.new_type_fits(&set).await?;
+        Ok(set)
+    }
+
+    async fn commit(&self, site: &Writes<'_>, set: Subtype) -> Result<TypeChanged> {
+        let stored = site.create_type(set).await?;
+        Ok(changed(&stored, "created", false))
+    }
+
+    fn text(&self, output: &TypeChanged) -> Vec<String> {
+        type_text("Term set", output)
+    }
+}
+
+impl Preview<AppContext, Invoker> for TermSetCreate {
+    fn preview(&self, set: &Subtype) -> TypeChanged {
+        changed(set, "created", true)
     }
 }
 
@@ -394,7 +701,7 @@ impl Tool<AppContext, Invoker> for ListingList {
 }
 
 // ---------------------------------------------------------------------------------------
-// listing.create
+// listing.create, listing.update, listing.delete
 // ---------------------------------------------------------------------------------------
 
 const LISTING_CREATE_TOOL: Definition = Definition {
@@ -412,6 +719,29 @@ const LISTING_CREATE_TOOL: Definition = Definition {
         ..CliShape::words(&["listing", "create"])
     },
     ..TYPE_CREATE_TOOL
+};
+
+const LISTING_UPDATE_TOOL: Definition = Definition {
+    name: "listing.update",
+    summary: "Change a listing: what is given replaces what it has, and everything else stays, the filters it offers visitors and its feed among it. Refused when the address is in use.",
+    idempotent: true,
+    cli: CliShape {
+        positional: &["name"],
+        ..CliShape::words(&["listing", "update"])
+    },
+    ..LISTING_CREATE_TOOL
+};
+
+const LISTING_DELETE_TOOL: Definition = Definition {
+    name: "listing.delete",
+    summary: "Delete a listing with its page and its feed; what it lists stays. Where a page of the site shows it, nothing is shown in its place. Destructive: confirmed, never run for an API token and not offered to agents.",
+    effect: Effect::Destructive,
+    audit: Some(actions::LISTING_DELETE.name()),
+    cli: CliShape {
+        positional: &["name"],
+        ..CliShape::words(&["listing", "delete"])
+    },
+    ..LISTING_CREATE_TOOL
 };
 
 /// A condition every item of the listing fulfils.
@@ -481,35 +811,141 @@ pub(super) struct ListingInput {
     empty_text: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ListingChangeInput {
+    /// The listing, by its key.
+    name: String,
+    /// What the administration calls it.
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    /// The content types it lists, by key: these and no others.
+    #[serde(default)]
+    types: Option<Vec<String>>,
+    /// What every listed item fulfils: these conditions in place of the ones it has.
+    #[serde(default)]
+    conditions: Option<Vec<Condition>>,
+    /// Earlier ones first, in place of the order it has.
+    #[serde(default)]
+    sort: Option<Vec<Order>>,
+    /// Items on one page.
+    #[serde(default)]
+    page_size: Option<u32>,
+    /// Show these fields beside the title in a table; an empty list: each item in its summary.
+    #[serde(default)]
+    show_fields: Option<Vec<String>>,
+    /// The address of its page, which it gets if it has none.
+    #[serde(default)]
+    path: Option<String>,
+    /// The title of its page.
+    #[serde(default)]
+    title: Option<String>,
+    /// Take its page away.
+    #[serde(default)]
+    no_page: bool,
+    /// Shown when nothing is listed.
+    #[serde(default)]
+    empty_text: Option<String>,
+}
+
+/// The stored form of `conditions`, all of which hold.
+fn criteria(conditions: &[Condition]) -> Value {
+    let items: Vec<Value> = conditions
+        .iter()
+        .map(|condition| {
+            let mut stored = json!(condition);
+            stored["kind"] = json!("condition");
+            stored
+        })
+        .collect();
+    json!({ "match": "all", "items": items })
+}
+
+/// How results are shown: `fields` in a table, or without any in the default way.
+fn show(fields: &[String]) -> Value {
+    if fields.is_empty() {
+        json!(corlith_listing::Show::default())
+    } else {
+        json!({ "style": "fields", "fields": fields })
+    }
+}
+
+/// The listing that the stored form `document` is, whose own checks say what is wrong with a
+/// condition or an order.
+fn listing_of(document: Value) -> Result<Listing> {
+    serde_json::from_value(document).map_err(|error| {
+        Error::invalid(
+            "listing",
+            corlith_core::msg!("tools-bad-input", detail = error.to_string()),
+        )
+    })
+}
+
+impl ListingChangeInput {
+    /// `base` with what is given in place of what it has.
+    fn changed(self, base: &Listing) -> Result<Listing> {
+        let mut document = json!(base);
+        if self.no_page && (self.path.is_some() || self.title.is_some()) {
+            return Err(Error::invalid(
+                "no_page",
+                "not together with a `path` or a `title`",
+            ));
+        }
+        for (member, value) in [
+            ("label", self.label.map(|label| json!(label.trim()))),
+            ("description", self.description.map(|text| json!(text))),
+            ("subtypes", self.types.map(|types| json!(types))),
+            ("criteria", self.conditions.as_deref().map(criteria)),
+            ("sort", self.sort.map(|sort| json!(sort))),
+            ("page_size", self.page_size.map(|size| json!(size))),
+            ("show", self.show_fields.as_deref().map(show)),
+            ("empty_text", self.empty_text.map(|text| json!(text))),
+        ] {
+            if let Some(value) = value {
+                document[member] = value;
+            }
+        }
+        if self.no_page {
+            document["page"] = Value::Null;
+        }
+        if let Some(path) = &self.path {
+            if document["page"].is_null() {
+                document["page"] = json!({ "title": document["label"] });
+            }
+            document["page"]["path"] = json!(path.trim());
+        }
+        if let Some(title) = self.title {
+            if document["page"].is_null() {
+                return Err(Error::invalid(
+                    "title",
+                    "only a listing with a `path` has one",
+                ));
+            }
+            document["page"]["title"] = json!(title);
+        }
+        listing_of(document)
+    }
+}
+
 impl ListingInput {
-    /// The listing it describes, by way of the stored form, whose own checks say what is wrong
-    /// with a condition or an order.
+    /// The listing it describes, by way of the stored form.
     fn listing(self) -> Result<Listing> {
-        let conditions: Vec<Value> = self
-            .conditions
-            .iter()
-            .map(|condition| {
-                let mut stored = json!(condition);
-                stored["kind"] = json!("condition");
-                stored
-            })
-            .collect();
         let mut document = json!({
             "name": self.name.trim(),
             "label": self.label.trim(),
             "description": self.description,
             "entity_type": crate::CONTENT,
             "subtypes": self.types,
-            "criteria": { "match": "all", "items": conditions },
+            "criteria": criteria(&self.conditions),
             "sort": self.sort,
             "empty_text": self.empty_text,
         });
         if let Some(size) = self.page_size {
             document["page_size"] = json!(size);
         }
-        if !self.show_fields.is_empty() {
-            document["show"] = json!({ "style": "fields", "fields": self.show_fields });
-        }
+        document["show"] = show(&self.show_fields);
         match (self.path, self.title) {
             (Some(path), title) => {
                 let title = title.unwrap_or_else(|| self.label.trim().to_owned());
@@ -523,18 +959,15 @@ impl ListingInput {
             }
             (None, None) => {}
         }
-        serde_json::from_value(document).map_err(|error| {
-            Error::invalid(
-                "listing",
-                corlith_core::msg!("tools-bad-input", detail = error.to_string()),
-            )
-        })
+        listing_of(document)
     }
 }
 
-/// What was made, or — in a dry run — would be.
+/// What was made, changed or deleted, or — in a dry run — would be.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(super) struct ListingMade {
+    /// `created`, `updated` or `deleted`.
+    outcome: String,
     /// Nothing was changed: this is what would be.
     dry_run: bool,
     name: String,
@@ -544,14 +977,37 @@ pub(super) struct ListingMade {
     path: Option<String>,
 }
 
-fn made(listing: &Listing, dry_run: bool) -> ListingMade {
+fn made(listing: &Listing, outcome: &str, dry_run: bool) -> ListingMade {
     ListingMade {
+        outcome: outcome.to_owned(),
         dry_run,
         name: listing.name.to_string(),
         label: listing.label.clone(),
         types: listing.subtypes.iter().map(ToString::to_string).collect(),
         path: listing.page.as_ref().map(|page| page.path.clone()),
     }
+}
+
+fn listing_text(output: &ListingMade) -> Vec<String> {
+    let (what, shown) = match output.outcome.as_str() {
+        "created" => ("made", "shown at"),
+        "updated" => ("changed", "shown at"),
+        _ => ("deleted", "with its page at"),
+    };
+    said(
+        vec![format!(
+            "Listing {} ({}) of {} {what}{}",
+            output.name,
+            output.label,
+            output.types.join(", "),
+            output
+                .path
+                .as_ref()
+                .map(|path| format!(", {shown} {path}"))
+                .unwrap_or_default()
+        )],
+        output.dry_run,
+    )
 }
 
 struct ListingCreate;
@@ -574,29 +1030,113 @@ impl Tool<AppContext, Invoker> for ListingCreate {
 
     async fn commit(&self, site: &Writes<'_>, listing: Listing) -> Result<ListingMade> {
         let stored = site.create_listing(listing).await?;
-        Ok(made(&stored, false))
+        Ok(made(&stored, "created", false))
     }
 
     fn text(&self, output: &ListingMade) -> Vec<String> {
-        said(
-            vec![format!(
-                "Listing {} ({}) of {} made{}",
-                output.name,
-                output.label,
-                output.types.join(", "),
-                output
-                    .path
-                    .as_ref()
-                    .map(|path| format!(", shown at {path}"))
-                    .unwrap_or_default()
-            )],
-            output.dry_run,
-        )
+        listing_text(output)
     }
 }
 
 impl Preview<AppContext, Invoker> for ListingCreate {
     fn preview(&self, listing: &Listing) -> ListingMade {
-        made(listing, true)
+        made(listing, "created", true)
+    }
+}
+
+/// What a change of `listing` stands on: the whole of it.
+fn listing_stands_on(listing: &Listing) -> String {
+    format!("listing {}", super::digest(&json!(listing).to_string()))
+}
+
+/// A listing to change: as the plan read it, and as it would be.
+pub(super) struct ListingPlan {
+    base: Listing,
+    after: Listing,
+}
+
+struct ListingUpdate;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for ListingUpdate {
+    type Input = ListingChangeInput;
+    type Output = ListingMade;
+    type Plan = ListingPlan;
+
+    fn definition(&self) -> &'static Definition {
+        &LISTING_UPDATE_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: ListingChangeInput) -> Result<ListingPlan> {
+        let base = site.listing(&input.name).await?;
+        let after = input.changed(&base)?;
+        site.changed_listing_fits(&after).await?;
+        Ok(ListingPlan { base, after })
+    }
+
+    async fn commit(&self, site: &Writes<'_>, plan: ListingPlan) -> Result<ListingMade> {
+        let stored = site.change_listing(&plan.base, plan.after).await?;
+        Ok(made(&stored, "updated", false))
+    }
+
+    fn text(&self, output: &ListingMade) -> Vec<String> {
+        listing_text(output)
+    }
+}
+
+impl Preview<AppContext, Invoker> for ListingUpdate {
+    fn preview(&self, plan: &ListingPlan) -> ListingMade {
+        made(&plan.after, "updated", true)
+    }
+
+    fn footing(&self, plan: &ListingPlan) -> String {
+        listing_stands_on(&plan.base)
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ListingName {
+    /// The listing, by its key.
+    name: String,
+}
+
+struct ListingDelete;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for ListingDelete {
+    type Input = ListingName;
+    type Output = ListingMade;
+    type Plan = Listing;
+
+    fn definition(&self) -> &'static Definition {
+        &LISTING_DELETE_TOOL
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: ListingName) -> Result<Listing> {
+        site.listing(&input.name).await
+    }
+
+    async fn commit(&self, site: &Writes<'_>, base: Listing) -> Result<ListingMade> {
+        site.delete_listing(&base).await?;
+        Ok(made(&base, "deleted", false))
+    }
+
+    fn text(&self, output: &ListingMade) -> Vec<String> {
+        listing_text(output)
+    }
+}
+
+impl Preview<AppContext, Invoker> for ListingDelete {
+    fn preview(&self, base: &Listing) -> ListingMade {
+        made(base, "deleted", true)
+    }
+
+    fn footing(&self, base: &Listing) -> String {
+        listing_stands_on(base)
+    }
+
+    fn destroys_as_a_step(&self) -> bool {
+        true
     }
 }

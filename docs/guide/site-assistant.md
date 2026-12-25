@@ -13,7 +13,8 @@ carry it out. Nothing on your site changes before that.
 The assistant is off on a new site. It needs two things in the
 [settings of the server](self-hosting.md):
 
-- a language model: `ai.provider` and what belongs to it
+- a language model: `ai.provider` and what belongs to it, or one of several that
+  `ai.site_assistant_provider` names (see [more than one provider](agents.md#more-than-one-provider))
 - `ai.site_assistant = true` (`CORLITH_AI__SITE_ASSISTANT=true`)
 
 People also need the permission **Use the site assistant**. Administrators have it. It gives no other
@@ -47,11 +48,36 @@ Each step is marked:
   the same item in between, the plan stops there.
 - **Checked later**: the step needs something that an earlier step makes. Your site checks it when its
   turn comes.
-- **Cannot be carried out**: something is in the way, and the step says what. Remove it, or tell the
-  model what to change.
+- **Cannot be carried out**: something is in the way, and the step says what. Remove, move or change
+  it, or tell the model what to change.
 
-You can remove any step. The others are then checked again. To change a step, say what should be
-different: the model draws up a new plan, which takes the place of the old one.
+## Change the plan
+
+While the plan waits, you can change it by hand. After each change your site checks every step again
+and shows you the plan as it is then.
+
+- **Remove** takes a step out.
+- **Move up** and **Move down** put a step in another place. A listing has to come after the content
+  type it lists, a link after its menu.
+- **Change values** lets you write another text or number, or turn a yes into a no. Values that are not
+  there cannot be added, and lists cannot be made longer.
+
+For anything else, say what should be different: the model draws up a new plan, which takes the place
+of the old one.
+
+## Steps that destroy something
+
+Removing a field and deleting a listing destroy something. Such a step says so at its top, and how much
+is lost: "7 items lose what is written in this field", drafts and translations counted. You confirm it
+by itself, with its own box, before the plan can be carried out. If the number changed since you read
+it, nothing runs.
+
+A removed field cannot be brought back with undo. Make a [backup](self-hosting.md#backups) first, or try it in a
+preview.
+
+What you confirm has to be what you read. A step that destroys something can therefore not stand after
+a step that changes the same content type, its items or the same listing. Move it up, or put it in a
+plan of its own.
 
 ## Carry it out
 
@@ -69,9 +95,16 @@ plan of the assistant. Changes that can be undone there can be undone one by one
 
 ## What it can do
 
-It can make content types, fields, listings, items, terms and menu links, change items, terms and menu
-links, and publish items. It never deletes or takes down anything, and it has no access to accounts,
-roles, tokens, plugins or settings.
+| | It can |
+|---|---|
+| Content types | Make one, add a field, change a field's label and help text and whether it is required, remove a field |
+| Listings | Make, change and delete one |
+| Items | Make, change and publish one, with files that are in the media library already |
+| Term sets and terms | Make a set, make and change terms |
+| Menus | Make and rename a menu, add and change links |
+
+It never deletes or takes down items, terms, links, menus or files, uploads nothing, and has no access to
+accounts, roles, tokens, plugins or settings.
 
 Somebody who is not an administrator has no rights on the items of a type that was only just made. The
 assistant then makes the type; an administrator grants the rights before items are added.
@@ -79,12 +112,17 @@ assistant then makes the type; an administrator grants the rights before items a
 ## What the model is told
 
 What you write goes to the language model, and so does what the model looks up on your site. Which kinds
-of data it may have is set with `ai.data` (see
+of data it may have is set with `ai.data`, or with its own list for a provider you named (see
 [which data a model may be sent](agent-identities.md#which-data-a-model-may-be-sent)):
 
 - A model run by somebody else gets published content only. It then does not know your content types,
   menus and listings: name them yourself, or allow `configuration`.
-- Drafts are left out unless you allow `unpublished_content`.
+- Drafts are left out unless you allow `unpublished_content`. So are the names of the files in your
+  media library.
+- Of the library the model is told your own files only, even if you manage everybody's, and never what
+  visitors sent. The names of private files are left out unless you allow `personal_data` as well.
+- For a file that the model is not told of, give it the id yourself (it is in the address of the file's
+  page under **Media**).
 - Whether a step fits your site can give away what is there. A model that may not have both your
   `configuration` and `unpublished_content` is therefore not told: it writes such steps down without
   knowing, and you see which of them cannot be carried out. It can correct less by itself; say what
@@ -112,6 +150,15 @@ limit for each person, not for the whole site, and a preview counts its own.
 corlith assist "Add a listing of coming events at /events"
 ```
 
-prints the plan and asks whether to carry it out. Only the word `yes` does. `corlith assist` shows the
-plan again, `corlith assist --remove 2` takes out the second step, and `corlith assist --new` begins
-again. The plan runs as the operator, who may do everything: read it with that in mind.
+prints the plan and asks whether to carry it out. Only the word `yes` does. For a step that destroys
+something it first asks you to type the number of that step.
+
+| Command | What it does |
+|---|---|
+| `corlith assist` | Shows the plan again |
+| `corlith assist --remove 2` | Takes out the second step |
+| `corlith assist --move 3 --to 1` | Makes the third step the first |
+| `corlith assist --edit 2 --set "title=All events"` | Changes a value of the second step, by the name the plan prints. Repeat `--set` for more |
+| `corlith assist --new` | Begins again |
+
+The plan runs as the operator, who may do everything: read it with that in mind.

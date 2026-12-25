@@ -177,6 +177,7 @@ pub const SCHEMA: &[Migration] = &[
     APPROVALS,
     SITE_ASSISTANT,
     SCHEDULED_BACKUPS,
+    BACKUPS_ASKED_FOR,
 ];
 
 /// The stable keys of content items and terms, current and retired (`crate::keys`): unique
@@ -319,6 +320,16 @@ const SCHEDULED_BACKUPS: Migration = Migration::new(
         Step::CreateIndex(crate::backup::schedule::SLOT_INDEX),
         Step::CreateIndex(crate::backup::schedule::STATE_INDEX),
     ],
+);
+
+/// Which backups a person asked for.
+const BACKUPS_ASKED_FOR: Migration = Migration::new(
+    SYSTEM,
+    "0015_backups_asked_for",
+    &[Step::AddColumn {
+        table: crate::backup::schedule::RUNS_TABLE,
+        column: crate::backup::schedule::ASKED,
+    }],
 );
 
 /// The content audit records written in the change's own transaction, waiting to be carried
@@ -704,6 +715,15 @@ impl Module for SystemModule {
             )
             .description(corlith_core::msg!(
                 "kernel-system-permission-site-assistant-description"
+            ))
+            .restricted(),
+            corlith_core::Permission::new(
+                SYSTEM,
+                crate::preview::kept::PREVIEWS_VIEW,
+                corlith_core::msg!("kernel-system-permission-previews"),
+            )
+            .description(corlith_core::msg!(
+                "kernel-system-permission-previews-description"
             ))
             .restricted(),
         ]

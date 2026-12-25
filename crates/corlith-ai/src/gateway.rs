@@ -5,11 +5,15 @@
 //!
 //! * **The policy.** A request states which classes of site data are in it
 //!   ([`CompletionRequest::data`]), by the constructor its data came through
-//!   ([`crate::SiteData`]); one that states nothing is refused. `ai.self_hosted` says whether the provider is the site's own;
-//!   `ai.data.outside` and `ai.data.self_hosted` say which classes each kind may receive. One
-//!   class that is not allowed refuses the whole request, before anything is sent, naming the
-//!   setting, the class and the provider. The gateway cannot recognise data: a request is judged
-//!   by what its maker says is in it.
+//!   ([`crate::SiteData`]); one that states nothing is refused. What a provider may receive is a
+//!   part of the [`ModelSource`] it is made from: for the provider of `[ai]` itself
+//!   `ai.data.outside` or, when `ai.self_hosted` says that it is the site's own,
+//!   `ai.data.self_hosted`; for a named one its own list `ai.providers.NAME.data`, and nothing
+//!   without one. One class that is not allowed refuses the whole request, before anything is
+//!   sent, naming the setting, the class and the provider. The gateway cannot recognise data: a
+//!   request is judged by what its maker says is in it.
+//! * **One provider.** A gateway leads to the provider chosen for its user ([`ModelGateway::open`])
+//!   and to no other: a refusal, a failure or a missing key is never answered by asking another.
 //! * **The tokens.** Before a request is sent, the most it can cost is reserved with the
 //!   [`TokenMeter`]; what the provider reports as unused is given back. A request that failed, was
 //!   dropped half way or whose provider reported no usage keeps its reservation: what it cost is
@@ -23,10 +27,11 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use corlith_core::settings::{AiDataSettings, AiProvider, AiSettings, DataClass};
+use corlith_core::settings::{AiProvider, AiSettings, DataClass, ModelSource, ModelUser};
 use corlith_core::{Error, Result, Text, msg};
 use uuid::Uuid;
 
+use crate::factory::provider_of;
 use crate::provider::{Completion, CompletionRequest, ContentBlock, ModelProvider, StreamSink};
 
 /// A request the gateway let through. Nothing else makes one, and a [`ModelProvider`] takes
@@ -57,43 +62,36 @@ impl Deref for CheckedRequest {
 /// Where requests go, as the policy sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Destination {
-    /// The provider and its host, for people.
+    /// The provider and its host, for people; a named one's name first.
     pub name: String,
-    /// The operator says that it is the site's own (`ai.self_hosted`).
+    /// The operator says that the provider of `[ai]` is the site's own (`ai.self_hosted`). Never
+    /// said of a named one, whose list alone counts.
     pub self_hosted: bool,
+    /// The setting that lists what it may receive.
+    pub setting: String,
+    /// The classes it may receive.
+    pub allowed: Vec<DataClass>,
 }
 
 impl Destination {
-    pub fn of(settings: &AiSettings) -> Self {
-        let api = match settings.provider {
+    pub fn of(source: &ModelSource) -> Self {
+        let connection = source.connection();
+        let api = match connection.provider {
             AiProvider::Anthropic => "anthropic",
             AiProvider::OpenaiCompatible => "openai_compatible",
         };
-        let name = match settings.base_host() {
+        let reached = match connection.base_host() {
             Some(host) => format!("{api} at {host}"),
             None => api.to_owned(),
         };
         Self {
-            name,
-            self_hosted: settings.self_hosted,
-        }
-    }
-
-    /// The setting that lists what it may receive.
-    pub fn setting(&self) -> &'static str {
-        if self.self_hosted {
-            "ai.data.self_hosted"
-        } else {
-            "ai.data.outside"
-        }
-    }
-
-    /// The classes it may receive.
-    pub fn allowed<'a>(&self, policy: &'a AiDataSettings) -> &'a [DataClass] {
-        if self.self_hosted {
-            &policy.self_hosted
-        } else {
-            &policy.outside
+            name: match source.name() {
+                Some(name) => format!("{name} ({reached})"),
+                None => reached,
+            },
+            self_hosted: connection.self_hosted,
+            setting: source.data_setting(),
+            allowed: source.may_receive().to_vec(),
         }
     }
 }
@@ -158,7 +156,6 @@ impl TokenMeter for Unmetered {
 pub struct ModelGateway {
     provider: Arc<dyn ModelProvider>,
     destination: Destination,
-    policy: AiDataSettings,
     meter: Arc<dyn TokenMeter>,
 }
 
@@ -166,15 +163,45 @@ impl fmt::Debug for ModelGateway {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ModelGateway")
             .field("destination", &self.destination)
-            .field("policy", &self.policy)
             .field("meter", &self.meter)
             .finish_non_exhaustive()
     }
 }
 
 impl ModelGateway {
-    /// The way to `provider` under the policy of `settings`, which say what kind of provider it
-    /// is, its tokens counted by `meter`.
+    /// The way to the provider the settings name for `user`, under that provider's own policy, its
+    /// tokens counted by `meter`; none when that provider is not configured. `given` stands in for
+    /// the provider the settings describe (tests), under the same policy.
+    pub fn open(
+        settings: &AiSettings,
+        user: ModelUser,
+        given: Option<Arc<dyn ModelProvider>>,
+        meter: Arc<dyn TokenMeter>,
+    ) -> Result<Option<Self>> {
+        Self::to(&settings.source_for(user)?, given, meter)
+    }
+
+    /// The way to the provider of `source`, as [`Self::open`] makes it.
+    pub fn to(
+        source: &ModelSource,
+        given: Option<Arc<dyn ModelProvider>>,
+        meter: Arc<dyn TokenMeter>,
+    ) -> Result<Option<Self>> {
+        let provider = match given {
+            Some(provider) => provider,
+            None if !crate::is_configured(source.connection()) => return Ok(None),
+            None => provider_of(source)?,
+        };
+        Ok(Some(Self {
+            provider,
+            destination: Destination::of(source),
+            meter,
+        }))
+    }
+
+    /// The way to `provider` under the policy of `[ai]` itself in `settings` (`testing` feature
+    /// only: outside of tests a provider and its policy come from one [`ModelSource`]).
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(
         provider: Arc<dyn ModelProvider>,
         settings: &AiSettings,
@@ -182,8 +209,7 @@ impl ModelGateway {
     ) -> Self {
         Self {
             provider,
-            destination: Destination::of(settings),
-            policy: settings.data.clone(),
+            destination: Destination::of(&settings.own_source()),
             meter,
         }
     }
@@ -211,7 +237,7 @@ impl ModelGateway {
     /// Whether the policy lets this provider receive `class` (for offering only what can be
     /// sent; every request is judged again).
     pub fn may_receive(&self, class: DataClass) -> bool {
-        self.destination.allowed(&self.policy).contains(&class)
+        self.destination.allowed.contains(&class)
     }
 
     /// Run one model turn ([`ModelProvider::complete`]), if the policy and the budget allow it.
@@ -236,7 +262,7 @@ impl ModelGateway {
     }
 
     async fn admit(&self, request: CompletionRequest) -> Result<(CheckedRequest, Reservation)> {
-        let allowed = self.destination.allowed(&self.policy);
+        let allowed = &self.destination.allowed;
         let Some(classes) = request.data.classes() else {
             tracing::warn!(
                 provider = %self.destination.name,
@@ -250,7 +276,7 @@ impl ModelGateway {
             tracing::warn!(
                 class = refused.as_str(),
                 provider = %self.destination.name,
-                setting = self.destination.setting(),
+                setting = %self.destination.setting,
                 "a model request was refused by the data policy"
             );
             return Err(Error::access_denied(
@@ -258,7 +284,7 @@ impl ModelGateway {
                     "core-model-data-refused",
                     class = refused.as_str(),
                     provider = self.destination.name.as_str(),
-                    setting = self.destination.setting()
+                    setting = self.destination.setting.as_str()
                 ))
                 .current(),
             ));
@@ -323,6 +349,8 @@ pub(crate) fn most(request: &CompletionRequest) -> u64 {
 mod tests {
     use std::sync::Mutex;
 
+    use corlith_core::settings::{AiDataSettings, AiProviderSettings};
+
     use super::*;
     use crate::SiteData;
     use crate::provider::{Message, Usage};
@@ -376,7 +404,7 @@ mod tests {
                 assert_eq!(mock.requests().len(), usize::from(!denied));
                 if let Err(error) = streamed {
                     let text = error.to_string();
-                    let setting = way.destination.setting();
+                    let setting = way.destination.setting.as_str();
                     for named in [class.as_str(), setting, "127.0.0.1"] {
                         assert!(text.contains(named), "{text} names {named}");
                     }
@@ -405,6 +433,88 @@ mod tests {
                 .await;
             assert_eq!(answer.is_ok(), self_hosted);
         }
+    }
+
+    /// Two named providers with policies that differ, and an open one of `[ai]` itself: each user's
+    /// requests are judged by the list of the provider chosen for it alone, and one without a list
+    /// is sent nothing of the site.
+    #[tokio::test]
+    async fn each_named_provider_goes_by_its_own_list() {
+        let named = |data: Vec<DataClass>| AiProviderSettings {
+            provider: AiProvider::Anthropic,
+            api_key: Some("k".into()),
+            model: None,
+            base_url: None,
+            tool_calling: Default::default(),
+            timeout_secs: None,
+            max_retries: None,
+            allow_insecure_http: false,
+            data,
+        };
+        let mut settings = settings(true);
+        settings.data = AiDataSettings {
+            outside: DataClass::ALL.to_vec(),
+            self_hosted: DataClass::ALL.to_vec(),
+        };
+        settings.providers = [
+            ("ours".to_owned(), named(vec![DataClass::Configuration])),
+            ("theirs".to_owned(), named(vec![])),
+        ]
+        .into();
+        settings.site_assistant_provider = Some("ours".into());
+        settings.plugin_assistant_provider = Some("theirs".into());
+        for class in DataClass::ALL {
+            for user in ModelUser::ALL {
+                let mock = Arc::new(MockProvider::new().then(Ok(text_reply("a"))));
+                let way =
+                    ModelGateway::open(&settings, user, Some(mock.clone()), Arc::new(Unmetered))
+                        .expect("named")
+                        .expect("given");
+                let may = user == ModelUser::SiteAssistant && class == DataClass::Configuration;
+                assert_eq!(way.may_receive(class), may);
+                let answer = way.complete(request(vec![class])).await;
+                assert_eq!(answer.is_ok(), may, "{user:?} {class:?}");
+                assert_eq!(mock.requests().len(), usize::from(may));
+                if let Err(error) = answer {
+                    let name = settings.chosen(user).expect("chosen");
+                    let setting = format!("ai.providers.{name}.data");
+                    assert!(error.to_string().contains(&setting), "{error}");
+                }
+            }
+        }
+        // What holds nothing of the site goes to either.
+        let mock = Arc::new(MockProvider::new().then(Ok(text_reply("a"))));
+        let user = ModelUser::PluginAssistant;
+        ModelGateway::open(&settings, user, Some(mock), Arc::new(Unmetered))
+            .expect("named")
+            .expect("given")
+            .complete(request(vec![]))
+            .await
+            .expect("nothing of the site");
+    }
+
+    /// A chosen provider without its key is not configured, and one that is not there is an error;
+    /// the usable provider of `[ai]` itself takes the place of neither.
+    #[test]
+    fn nobody_stands_in_for_the_chosen_provider() {
+        let mut settings = AiSettings {
+            api_key: Some("k".into()),
+            site_assistant_provider: Some("other".into()),
+            ..AiSettings::default()
+        };
+        let open = |settings: &AiSettings, user| {
+            ModelGateway::open(settings, user, None, Arc::new(Unmetered))
+        };
+        assert!(open(&settings, ModelUser::SiteAssistant).is_err());
+        settings.providers.insert(
+            "other".into(),
+            serde_json::from_value(serde_json::json!({ "provider": "anthropic" }))
+                .expect("settings"),
+        );
+        let site = open(&settings, ModelUser::SiteAssistant).expect("there");
+        assert!(site.is_none(), "{site:?}");
+        let own = open(&settings, ModelUser::PluginAssistant).expect("there");
+        assert!(own.is_some());
     }
 
     #[derive(Debug, Default)]

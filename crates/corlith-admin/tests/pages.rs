@@ -9,6 +9,7 @@ use common::*;
 use corlith_ai::testing::{MockProvider, placeholder_config, submission, text_reply};
 use corlith_core::handler_fn;
 use corlith_db::Db;
+use corlith_http::testing::TestClient;
 use corlith_kernel::HOOK_PAGE_PROPS;
 use serde_json::{Value, json};
 
@@ -28,6 +29,7 @@ async fn dashboard(db: Db) {
             "recent",
             "warnings",
             "backups",
+            "can_back_up",
             "time_zone_settings",
             "first_steps",
             "cards",
@@ -71,6 +73,63 @@ async fn the_dashboard_says_how_scheduled_backups_stand(db: Db) {
     let mut wanda = login(&app, "wanda").await;
     let shown = page(&mut wanda, "/admin", "Admin/Dashboard").await;
     assert_eq!(shown.props["backups"], json!(null));
+}
+
+/// A backup is started by an administrator who confirmed that it is them, and by nobody else: not by
+/// whoever may only see the site's status, nor by whoever may not see the administration.
+#[corlith_db::test]
+async fn only_an_administrator_who_confirmed_it_starts_a_backup(db: Db) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let backups = dir.path().join("backups");
+    let mut settings = corlith_core::Settings::default();
+    settings.backup.schedule.when = Some("0 3 * * *".to_owned());
+    settings.backup.schedule.dir = Some(backups);
+    settings.backup.schedule.unencrypted = true;
+    let schedule = settings.backup.schedule.clone();
+    let module = corlith_backup::schedule::ScheduledBackups::new(&settings);
+    let app = app_with(db, |builder| {
+        builder
+            .module(module)
+            .settings(|settings| settings.backup.schedule = schedule)
+    })
+    .await;
+    let ctx = app.context();
+    admin(ctx).await;
+    role(ctx, "watcher", &["admin.access", "site.status"]).await;
+    user(ctx, "wanda", &["watcher"]).await;
+    role(ctx, "outsider", &["site.status"]).await;
+    user(ctx, "otto", &["outsider"]).await;
+    let now = async |client: &mut TestClient| {
+        send(
+            client,
+            Method::POST,
+            "/admin/backups/now",
+            json!({}),
+            "/admin",
+        )
+        .await
+    };
+    let asked = async || {
+        let query = corlith_kernel::governance::AuditQuery {
+            action: Some("backup.start".to_owned()),
+            ..Default::default()
+        };
+        let log = corlith_kernel::governance::audit_log(ctx, &query).await;
+        log.expect("read").total
+    };
+
+    for name in ["wanda", "otto"] {
+        let mut client = login(&app, name).await;
+        let refused = now(&mut client).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{name}");
+    }
+    let mut root = sign_in(&app, "root").await;
+    now(&mut root).await;
+    assert_eq!(asked().await, 0, "it is not confirmed yet");
+    step_up(&mut root).await;
+    let done = now(&mut root).await;
+    assert!(done.status.is_redirection(), "{}", done.text());
+    assert_eq!(asked().await, 1);
 }
 
 #[corlith_db::test]

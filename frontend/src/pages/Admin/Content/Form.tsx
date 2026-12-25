@@ -8,6 +8,7 @@ import type { DesignLink } from "../../../components/DesignedField";
 import { FieldInput } from "../../../components/FieldInput";
 import { Select, TextInput } from "../../../components/inputs";
 import { ContentPathFields } from "../../../components/ContentPathFields";
+import { KeyField } from "../../../components/KeyField";
 import { PluginPanels } from "../../../components/PluginParts";
 import { PageHeader } from "../../../components/PageHeader";
 import { latestMoves, LiveMoves, liveRevisionId, StageHistory, StageMoveFields, StageSummary } from "../../../components/ReviewStages";
@@ -28,6 +29,8 @@ interface ContentFormData {
   published: boolean;
   fields: Record<string, JsonValue>;
   revision_id?: string;
+  /** The item's first stable key ("" for none). */
+  key: string;
   extras: ContentExtras;
   keep_outdated: boolean;
   /** Review stages: the move to make with the save ("" for none) and its note. */
@@ -54,6 +57,7 @@ export default function ContentForm({
   translation = null,
   stages = null,
   panels = [],
+  item_key: itemKey = null,
 }: ContentFormProps) {
   const t = useT();
   // Adding a translation: the form starts from the original's values but is a new item, so
@@ -63,6 +67,7 @@ export default function ContentForm({
     title: entity?.title ?? "",
     published: entity?.published ?? false,
     fields: initialValues(subtype, entity),
+    key: "",
     extras: initialExtras({ path, meta, menus, menu_link }),
     keep_outdated: false,
     move: "",
@@ -71,7 +76,7 @@ export default function ContentForm({
   });
   const offered = entry_form.components;
   /** `design`: the field to go on designing once a new item is saved. */
-  const payload = ({ extras, keep_outdated, move, note, ...data }: ContentFormData, design?: string): ContentPayload => {
+  const payload = ({ extras, keep_outdated, move, note, key, ...data }: ContentFormData, design?: string): ContentPayload => {
     // Only the fields the entry form offers are sent: the others keep their stored values.
     const fields: Record<string, JsonValue> = {};
     for (const component of offered) {
@@ -84,6 +89,7 @@ export default function ContentForm({
       ...data,
       fields,
       entry_form: entry_form.name,
+      ...(key.trim() === "" ? {} : { key: key.trim() }),
       ...(translation?.mode === "edit" && keep_outdated ? { keep_outdated } : {}),
       ...(stages !== null && move !== "" ? { move, note } : {}),
       ...(design === undefined ? {} : { design }),
@@ -342,6 +348,16 @@ export default function ContentForm({
             form.set("extras", extras);
           }}
         />
+        {itemKey !== null && (
+          <KeyField
+            state={itemKey}
+            value={form.data.key}
+            errors={form.error("key")}
+            onChange={(key) => {
+              form.set("key", key);
+            }}
+          />
+        )}
         {translation?.mode === "edit" && translation.outdated && (
           <CheckboxField
             id="keep_outdated"

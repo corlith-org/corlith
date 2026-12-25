@@ -43,6 +43,7 @@ mod plugin_parts;
 mod plugin_site;
 mod plugins;
 mod presented;
+mod previews;
 mod redirects;
 mod roles;
 mod search;
@@ -302,6 +303,10 @@ impl Module for AdminModule {
                 .icon("shield")
                 .requires(corlith_kernel::governance::approvals::APPROVALS_DECIDE)
                 .position(94),
+            MenuItem::new("previews", msg!("admin-menu-previews"), previews::INDEX)
+                .icon("copy")
+                .requires(corlith_kernel::preview::kept::PREVIEWS_VIEW)
+                .position(98),
             MenuItem::new(
                 "site_assistant",
                 msg!("admin-menu-site-assistant"),
@@ -665,16 +670,23 @@ impl Module for AdminModule {
             .get(approvals::INDEX, approvals::index)
             .post(approvals::ENABLE, approvals::enable)
             .post(approvals::DISABLE, approvals::disable)
+            .put(approvals::NOTICES, approvals::notices)
+            .post(dashboard::BACKUP_NOW, dashboard::backup_now)
             .get(approvals::REQUEST, approvals::show)
             .post(approvals::APPROVE, approvals::approve)
             .post(approvals::REFUSE, approvals::refuse)
+            .get(previews::INDEX, previews::index)
+            .no_store(previews::INDEX)
             .get(site_assistant::INDEX, site_assistant::index)
             .post(site_assistant::ASK, site_assistant::ask)
             .post(site_assistant::REMOVE, site_assistant::remove)
+            .post(site_assistant::MOVE, site_assistant::shift)
+            .post(site_assistant::EDIT, site_assistant::edit)
             .post(site_assistant::RUN, site_assistant::run)
             .post(site_assistant::CLEAR, site_assistant::clear)
             .no_store(site_assistant::INDEX)
             .no_store(approvals::INDEX)
+            .no_store(approvals::NOTICES)
             .no_store(approvals::REQUEST)
             // The account's API tokens; a new token's text is in one response only.
             .get(api_tokens::INDEX, api_tokens::index)

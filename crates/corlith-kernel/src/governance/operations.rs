@@ -6,14 +6,18 @@
 //! deploy warmed are still there once it has turned maintenance off.
 
 use corlith_cache::Clock;
-use corlith_core::{Error, Result};
+use corlith_core::settings::BackupContents;
+use corlith_core::{Error, Result, msg};
 use corlith_entity::KvStore;
+use corlith_jobs::Enqueued;
 use serde_json::{Value, json};
 
-use super::{Actor, Governance, RecordLock, Target, actions, require_step_up};
+use super::{Actor, Authority, Governance, RecordLock, Target, actions, require_step_up, said};
+use crate::backup::schedule;
 use crate::context::AppContext;
 use crate::deploy::{self, Begin, Deploy, Phase, SITE_DEPLOY, State};
 use crate::maintenance::{self, MAX_RETRY_AFTER, Maintenance, SITE_MAINTENANCE};
+use crate::tools::SITE_STATUS;
 
 /// The clock's wall time as the stored states carry it.
 fn at(clock: &dyn Clock) -> String {
@@ -108,6 +112,59 @@ async fn settle<T>(lock: RecordLock, result: Result<T>) -> Result<T> {
         }
         Err(error) => Err(lock.abandon(error).await),
     }
+}
+
+/// Ask for a backup now, as the schedule makes one: the same job, settings and place. It is an
+/// administrator's, with the step-up (a backup is the whole site, and where it goes is set in the
+/// server's own file), or the operator's. Refused while one is being written and while one that
+/// was asked for still waits.
+pub async fn start_backup(ctx: &AppContext, actor: &Actor) -> Result<Enqueued> {
+    require_step_up(actor)?;
+    if ctx.settings.preview.is_on() {
+        return Err(Error::conflict("a preview makes no backups"));
+    }
+    let Some(plan) = schedule::plan(&ctx.settings)? else {
+        return Err(Error::conflict(
+            "the site has no backup schedule: set [backup.schedule] in the settings",
+        ));
+    };
+    let lock = ctx.governance.lock_for_records().await?;
+    let asked = async {
+        if lock.0.require(actor, SITE_STATUS).await? != Authority::Full {
+            return Err(Error::access_denied(said(msg!(
+                "kernel-backup-start-admin"
+            ))));
+        }
+        if schedule::at_work(ctx).await? {
+            return Err(Error::conflict("a backup is being written already"));
+        }
+        // Looked at before it is recorded: what is refused is no record.
+        if ctx.jobs.backup_asked_for().await? {
+            return Err(waits());
+        }
+        lock.record(
+            actor,
+            actions::BACKUP_START,
+            Target::of("backup", "site"),
+            json!({
+                "sanitised": plan.contents == BackupContents::Sanitised,
+                "encrypted": plan.encrypted,
+            }),
+        )
+        .await
+    }
+    .await;
+    settle(lock, asked).await?;
+    let queued = ctx.jobs.ask_for_backup().await?;
+    if queued.deduplicated {
+        // Another asked between the look and this.
+        return Err(waits());
+    }
+    Ok(queued)
+}
+
+fn waits() -> Error {
+    Error::conflict("a backup was asked for already, and waits or is being written")
 }
 
 /// Turn maintenance on, or change what `Retry-After` says while it is on. From then on it is

@@ -1665,6 +1665,77 @@ async fn publishing_is_recorded_once_a_type_has_no_stages_any_more(db: Db) {
     );
 }
 
+/// Seventy-ninth review BT16: what a hook handler publishes while the stage engine saves a new item
+/// is not the engine's own write, so no move records it: the record at the sink does. (The item is
+/// of a type without stages, which the guard of staged types lets through.)
+#[corlith_db::test]
+async fn what_a_hook_publishes_during_a_move_is_recorded(db: Db) {
+    let app = app(db).await;
+    let site = Site::new(app.context().clone()).await;
+    let ctx = &site.ctx;
+    ctx.entity_access
+        .create_subtype(
+            &Actor::testing_operator(),
+            Subtype::new(name("content"), name("memo"), "Memo"),
+        )
+        .await
+        .expect("subtype");
+    let made: Arc<Mutex<Option<Uuid>>> = Arc::default();
+    {
+        let (inner, made) = (ctx.clone(), Arc::clone(&made));
+        ctx.hooks.register(
+            "entity.content.report.inserted",
+            "test",
+            0,
+            handler_fn(move |_: Value| {
+                let (ctx, made) = (inner.clone(), Arc::clone(&made));
+                async move {
+                    let memo = corlith_entity::NewEntity::new(
+                        name("content"),
+                        name("memo"),
+                        EntityData::new("Beside it").published(true),
+                    )
+                    .in_stage(Some("published".into()));
+                    let memo = ctx
+                        .entities
+                        .create(memo, corlith_entity::RevisionMeta::default())
+                        .await?;
+                    *made.lock().expect("lock") = Some(memo.id);
+                    Ok(Value::Null)
+                }
+            }),
+        );
+    }
+    let publisher = site.as_user(&site.publisher).await;
+    let outer = ctx
+        .entity_access
+        .create_moving(
+            &publisher,
+            name("content"),
+            name("report"),
+            edit("Outer", false, "x"),
+            Some(&MoveRequest::new("direct", "")),
+        )
+        .await
+        .expect("published");
+    let made = made.lock().expect("lock").expect("the hook ran");
+    corlith_kernel::revisions::carry_out(ctx)
+        .await
+        .expect("carried out");
+    let query = AuditQuery {
+        action: Some("content.publish".into()),
+        limit: 50,
+        ..AuditQuery::default()
+    };
+    let records = audit_log(ctx, &query).await.expect("audit log").entries;
+    let of = |id: Uuid| {
+        let of = |record: &&governance::AuditEntry| record.summary["item"] == id.to_string();
+        records.iter().filter(of).count()
+    };
+    assert_eq!(of(made), 1, "nobody else records it: {records:?}");
+    assert_eq!(of(outer.id), 0, "the move is its record");
+}
+
 #[corlith_db::test]
 async fn the_review_queue_lists_what_one_may_move_and_see(db: Db) {
     let app = app(db).await;

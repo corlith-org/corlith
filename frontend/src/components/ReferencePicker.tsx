@@ -13,8 +13,10 @@ export interface ReferencePickerProps {
   /** Target entity type and allowed subtypes (from the field settings). */
   targetType: string;
   targetSubtypes: readonly string[];
-  /** The referenced entity id, or "" for none. */
+  /** The referenced entity id, or "" for none; a menu link may name `key:<type>/<key>`. */
   value: string;
+  /** The title of a value that names a key: the search knows ids only. */
+  keyTitle?: string;
   onChange: (value: string) => void;
   control: ControlProps & { "aria-label"?: string };
 }
@@ -54,7 +56,7 @@ type Status = "idle" | "searching" | "done" | "failed";
  * Only entities the user may view are offered (the server restricts the search like
  * every list). The current value is shown by title once resolved.
  */
-export function ReferencePicker({ targetType, targetSubtypes, value, onChange, control }: ReferencePickerProps) {
+export function ReferencePicker({ targetType, targetSubtypes, value, keyTitle, onChange, control }: ReferencePickerProps) {
   const t = useT();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ReferenceCandidate[]>([]);
@@ -66,7 +68,7 @@ export function ReferencePicker({ targetType, targetSubtypes, value, onChange, c
 
   // Label the current value.
   useEffect(() => {
-    if (value === "" || selected?.id === value) {
+    if (value === "" || value.startsWith("key:") || selected?.id === value) {
       return;
     }
     const controller = new AbortController();
@@ -132,7 +134,7 @@ export function ReferencePicker({ targetType, targetSubtypes, value, onChange, c
           t("admin-editor-nothing-selected")
         ) : (
           <>
-            {t("admin-editor-selected")} <strong>{selected?.id === value ? selected.title : t("admin-editor-selected-hidden")}</strong>{" "}
+            {t("admin-editor-selected")} <strong>{selected?.id === value ? selected.title : (keyTitle ?? t("admin-editor-selected-hidden"))}</strong>{" "}
             <Button
               variant="secondary"
               onClick={() => {

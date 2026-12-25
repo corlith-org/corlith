@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use corlith_core::{Identifier, ValidationErrors, msg};
+use corlith_core::{Identifier, KeyName, ValidationErrors, msg};
 use serde::{Deserialize, Serialize};
 
 use crate::vocabulary::{PageKind, Zone};
@@ -74,7 +74,8 @@ pub enum PieceSpec {
     /// Plain text (never markup).
     Text { text: String },
     /// A custom content piece: an item of the `block` type in its `full` presentation, shown
-    /// only to viewers who may view it.
+    /// only to viewers who may view it. `item` is its id, or `key:<type>/<key>` for the item that
+    /// has the key when the page is made.
     Content { item: String },
     /// The terms of a term set the viewer may view, linking to their pages.
     Terms {
@@ -320,7 +321,7 @@ impl Placements {
                     );
                 }
                 PieceSpec::Content { item } => {
-                    if !is_uuid(item) {
+                    if !is_uuid(item) && KeyName::parse(item).is_none() {
                         errors.add(format!("{at}.item"), msg!("theme-must-name-item"));
                     }
                 }
@@ -552,6 +553,8 @@ mod tests {
             { "id": "welcome", "zone": "footer", "piece": { "kind": "branding" } },
             { "id": "Bad Id", "zone": "footer", "piece": { "kind": "branding" } },
             { "id": "c", "zone": "sidebar_end", "piece": { "kind": "content", "item": "nope" } },
+            { "id": "k", "zone": "sidebar_end", "piece": { "kind": "content", "item": "key:promo/spring" } },
+            { "id": "k2", "zone": "sidebar_end", "piece": { "kind": "content", "item": "key:spring" } },
             { "id": "t", "zone": "sidebar_end", "piece": { "kind": "terms", "set": "topics", "limit": 0 } },
             { "id": "x", "zone": "feature", "title": "a\u{202e}b", "piece": { "kind": "text", "text": " " },
               "conditions": { "paths": ["nope"], "languages": ["english"], "exclude_paths": false } },
@@ -564,6 +567,7 @@ mod tests {
             "placements.welcome",
             "placements",
             "placements.c.item",
+            "placements.k2.item",
             "placements.t.limit",
             "placements.x.title",
             "placements.x.text",
@@ -574,6 +578,7 @@ mod tests {
         ] {
             assert!(!errors.get(field).is_empty(), "{field}: {errors:?}");
         }
+        assert!(errors.get("placements.k.item").is_empty(), "a key names it");
         assert!(
             errors.get("placements.welcome.text").is_empty(),
             "newlines are allowed in text"

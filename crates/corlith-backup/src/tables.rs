@@ -12,7 +12,7 @@ use corlith_db::{Db, INTENTS, LEDGER, Timestamp};
 use corlith_kernel::governance::AUDIT_TABLE;
 use corlith_media::StorageKey;
 
-use Table::{Anew, Copied, Emptied};
+use Table::{Anew, Copied, Emptied, Unneeded};
 use Treat::{AccountAddress, AccountName, Addresses, AgentName, Blank, Keep, Password};
 
 /// What becomes of a column in a copy without personal data.
@@ -40,8 +40,12 @@ pub enum Treat {
 pub enum Table {
     /// Never in a backup, for the reason given; the restored site begins with an empty one.
     Anew(&'static str),
-    /// In a backup, but empty in a copy without personal data, for the reason given.
+    /// In a backup, but empty in a copy without personal data: its rows may say something of
+    /// people, as the reason tells.
     Emptied(&'static str),
+    /// As [`Emptied`](Self::Emptied), but its rows say nothing of anybody: they are of no use in
+    /// the copy, for the reason given.
+    Unneeded(&'static str),
     /// In both; in the copy each column is treated as it says.
     Copied(&'static [(&'static str, Treat)]),
 }
@@ -176,7 +180,7 @@ pub const TABLES: &[(&str, Table)] = &[
     ),
     (
         "two_step_roles",
-        Emptied("nobody in the copy has a second step to give"),
+        Unneeded("nobody in the copy has a second step to give"),
     ),
     (
         "two_step_enrolment_codes",
@@ -215,7 +219,7 @@ pub const TABLES: &[(&str, Table)] = &[
     ("decision_epoch", Copied(&[("id", Keep), ("epoch", Keep)])),
     (
         "content_heads",
-        Emptied("of the hashes of revisions, which the copy does not have"),
+        Unneeded("of the hashes of revisions, which the copy does not have"),
     ),
     (
         "content_records",
@@ -253,7 +257,8 @@ pub const TABLES: &[(&str, Table)] = &[
             ("source", Keep),
             ("site", Keep),
             ("kind", Keep),
-            ("foreign_id", Keep),
+            // The address a page had, among others.
+            ("foreign_id", Addresses),
             ("target_kind", Keep),
             ("target_type", Keep),
             ("target", Keep),
@@ -281,8 +286,14 @@ pub const TABLES: &[(&str, Table)] = &[
         "job_schedules",
         Anew("entered again by the server when it starts"),
     ),
-    ("job_effects", Emptied("of the jobs")),
-    ("mail_deliveries", Emptied("mail to people")),
+    (
+        "job_effects",
+        Unneeded("of the jobs, which the copy does not have"),
+    ),
+    (
+        "mail_deliveries",
+        Unneeded("which messages went out and when, by their ids: the copy has no messages"),
+    ),
     ("mail_suppressions", Emptied("addresses of people")),
     ("mail_rate_counters", Anew("counts of the last hours")),
     ("cache_entries", Anew("made again when asked for")),
@@ -548,7 +559,10 @@ pub const TABLES: &[(&str, Table)] = &[
         "plugin_content_previews",
         Anew("links to drafts that end by themselves"),
     ),
-    ("plugin_deliveries", Emptied("mail to people")),
+    (
+        "plugin_deliveries",
+        Unneeded("which package's a message is, never whose: the copy has no messages"),
+    ),
     (
         "plugin_connections",
         Emptied("secrets for accounts at other services"),
@@ -585,7 +599,7 @@ pub const TABLES: &[(&str, Table)] = &[
         ]),
     ),
     ("mail_senders", Emptied("addresses of people")),
-    ("plugin_catalogue", Emptied("fetched again when needed")),
+    ("plugin_catalogue", Unneeded("fetched again when needed")),
 ];
 
 fn classified(table: &str) -> Option<Table> {
@@ -605,7 +619,7 @@ pub(crate) fn carried(table: &str) -> bool {
 pub(crate) fn copied(table: &str) -> Option<Option<&'static [(&'static str, Treat)]>> {
     classified(table).map(|class| match class {
         Copied(columns) => Some(columns),
-        Anew(_) | Emptied(_) => None,
+        Anew(_) | Emptied(_) | Unneeded(_) => None,
     })
 }
 

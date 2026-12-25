@@ -44,6 +44,7 @@ admin-placements-kind-listing = Liste
 admin-placements-kind-search = Formulaire de recherche
 admin-placements-kind-plugin = Bloc d'extension
 admin-placements-block-unpublished = { $title } (non publié)
+admin-placements-block-missing = { $item } : rien que vous puissiez voir
 admin-placements-added = { $kind } ajouté à { $zone }.
 admin-placements-removed = { $id } retiré.
 admin-placements-moved = { $id } déplacé vers { $zone }.

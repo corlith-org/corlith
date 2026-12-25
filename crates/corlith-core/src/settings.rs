@@ -398,9 +398,84 @@ pub fn valid_role_name(name: &str) -> bool {
 
 /// A secret kept in the settings file: never shown (`Debug` and `Serialize` print a
 /// placeholder), read only through [`SecretText::expose`].
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SecretText(String);
+
+impl From<&str> for SecretText {
+    fn from(text: &str) -> Self {
+        Self::new(text)
+    }
+}
+
+impl From<String> for SecretText {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretText {
+    /// From text alone. What is written like a number or a truth value (as a key in the environment
+    /// may be) is refused without repeating it, which the usual message would do.
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Text;
+
+        fn refused<E: serde::de::Error>() -> std::result::Result<SecretText, E> {
+            Err(E::custom(
+                "a secret must be text: put it in quotation marks (in the environment, inside the \
+                 value: '\"...\"')",
+            ))
+        }
+
+        impl serde::de::Visitor<'_> for Text {
+            type Value = SecretText;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a secret as text")
+            }
+
+            fn visit_str<E>(self, text: &str) -> std::result::Result<SecretText, E> {
+                Ok(SecretText::new(text))
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<SecretText, E> {
+                refused()
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<SecretText, E> {
+                refused()
+            }
+
+            fn visit_i128<E: serde::de::Error>(
+                self,
+                _: i128,
+            ) -> std::result::Result<SecretText, E> {
+                refused()
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<SecretText, E> {
+                refused()
+            }
+
+            fn visit_u128<E: serde::de::Error>(
+                self,
+                _: u128,
+            ) -> std::result::Result<SecretText, E> {
+                refused()
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<SecretText, E> {
+                refused()
+            }
+        }
+
+        deserializer.deserialize_str(Text)
+    }
+}
 
 impl SecretText {
     pub fn new(text: impl Into<String>) -> Self {
@@ -752,12 +827,18 @@ pub enum AiToolCalling {
 }
 
 /// Settings for the model provider and what uses it.
+///
+/// The settings from `provider` to `data` describe one provider, **the one of `[ai]` itself**.
+/// `providers` names more of them, and `site_assistant_provider` and `plugin_assistant_provider`
+/// say which one each user of a model asks. Whoever asks a model goes by a [`ModelSource`]
+/// ([`AiSettings::source_for`]), which holds a provider together with its own policy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AiSettings {
     /// API key for the model provider. Required for `anthropic` (the assistant is disabled
     /// when absent); optional for `openai_compatible`, where many local servers need none.
-    pub api_key: Option<String>,
+    /// Never logged.
+    pub api_key: Option<SecretText>,
     /// Model identifier; the provider's default is used when absent (`openai_compatible`
     /// has no default and requires it).
     pub model: Option<String>,
@@ -780,14 +861,171 @@ pub struct AiSettings {
     /// the operator, never guessed from `base_url` (what listens on this machine may pass
     /// everything on), and only of a provider whose `base_url` is given.
     pub self_hosted: bool,
-    /// Which classes of the site's data a provider may be sent.
+    /// Which classes of the site's data the provider of `[ai]` itself may be sent.
     pub data: AiDataSettings,
+    /// More providers, by name (`[ai.providers.NAME]`), each with its own policy. One is asked
+    /// only where a setting names it.
+    pub providers: std::collections::BTreeMap<String, AiProviderSettings>,
+    /// The name of the provider the site-owner assistant asks. Unset: the one of `[ai]` itself.
+    pub site_assistant_provider: Option<String>,
+    /// The name of the provider the plugin assistant asks. Unset: the one of `[ai]` itself.
+    pub plugin_assistant_provider: Option<String>,
     /// Offer the site-owner assistant (plain language to a plan of changes) to accounts with its
     /// permission. Off unless a provider is configured too.
     pub site_assistant: bool,
     /// The most tokens one person uses with the site-owner assistant in a day (UTC). Unset:
     /// [`SITE_ASSISTANT_DAILY_TOKENS`].
     pub site_assistant_daily_tokens: Option<u64>,
+}
+
+/// One named model provider (`[ai.providers.NAME]`). The settings it shares with `[ai]` mean what
+/// they mean there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiProviderSettings {
+    /// Which API it speaks.
+    pub provider: AiProvider,
+    /// Give it in the environment (`CORLITH_AI__PROVIDERS__NAME__API_KEY`). Never logged.
+    #[serde(default)]
+    pub api_key: Option<SecretText>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub tool_calling: AiToolCalling,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub max_retries: Option<u32>,
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+    /// **Its policy**: the classes of the site's data it may be sent. What is not listed is
+    /// refused, and without a list nothing of the site is sent, wherever the provider runs:
+    /// `ai.data` does not count here.
+    #[serde(default)]
+    pub data: Vec<DataClass>,
+}
+
+/// Who asks a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelUser {
+    /// The site-owner assistant.
+    SiteAssistant,
+    /// The assistant that drafts plugins, in the admin and as `corlith ai`.
+    PluginAssistant,
+}
+
+impl ModelUser {
+    pub const ALL: [Self; 2] = [Self::SiteAssistant, Self::PluginAssistant];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SiteAssistant => "site_assistant",
+            Self::PluginAssistant => "plugin_assistant",
+        }
+    }
+
+    /// The setting that names its provider.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::SiteAssistant => "ai.site_assistant_provider",
+            Self::PluginAssistant => "ai.plugin_assistant_provider",
+        }
+    }
+}
+
+/// One provider as the settings describe it, and what it may be sent: the two stay together, so
+/// that no provider is asked under the policy of another.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelSource {
+    name: Option<String>,
+    connection: AiSettings,
+    may_receive: Vec<DataClass>,
+}
+
+impl ModelSource {
+    /// Its name; none for the provider of `[ai]` itself.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// How it is reached.
+    pub fn connection(&self) -> &AiSettings {
+        &self.connection
+    }
+
+    /// The classes of the site's data it may be sent.
+    pub fn may_receive(&self) -> &[DataClass] {
+        &self.may_receive
+    }
+
+    /// Where its settings are: `ai`, or `ai.providers.NAME`.
+    pub fn section(&self) -> String {
+        match &self.name {
+            Some(name) => format!("ai.providers.{name}"),
+            None => "ai".to_owned(),
+        }
+    }
+
+    /// The setting that lists what it may be sent.
+    pub fn data_setting(&self) -> String {
+        match (&self.name, self.connection.self_hosted) {
+            (Some(_), _) => format!("{}.data", self.section()),
+            (None, true) => "ai.data.self_hosted".to_owned(),
+            (None, false) => "ai.data.outside".to_owned(),
+        }
+    }
+
+    /// The environment variable that holds its key.
+    pub fn key_variable(&self) -> String {
+        let section = self.section().to_ascii_uppercase().replace('.', "__");
+        format!("{}{section}__API_KEY", brand::ENV_PREFIX)
+    }
+
+    fn validate(&self, production: bool) -> Result<()> {
+        let at = self.section();
+        let settings = &self.connection;
+        if settings.timeout_secs == Some(0) {
+            return Err(Error::config(format!(
+                "{at}.timeout_secs must be greater than zero"
+            )));
+        }
+        if let Some(url) = settings.base_url() {
+            let field = format!("{at}.base_url");
+            check_service_url(&field, url, production, settings.allow_insecure_http)?;
+        }
+        if settings.provider != AiProvider::OpenaiCompatible {
+            return Ok(());
+        }
+        let model = non_blank(settings.model.as_deref());
+        // The provider of `[ai]` is there without being asked for, so there it may be left out.
+        let meant = self.name.is_some() || settings.api_key().is_some() || model.is_some();
+        if settings.base_url().is_none() && meant {
+            return Err(Error::config(format!(
+                "{at}.base_url is required when {at}.provider is \"openai_compatible\""
+            )));
+        }
+        if self.name.is_some() && model.is_none() {
+            return Err(Error::config(format!(
+                "{at}.model is required when {at}.provider is \"openai_compatible\""
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `name` can name a provider: also as a part of an environment variable's name, where two
+/// underscores separate.
+fn is_provider_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name.starts_with(|first: char| first.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !name.contains("__")
+        && !name.ends_with('_')
 }
 
 /// The most tokens one person uses with the site-owner assistant in a day when no setting says so.
@@ -872,7 +1110,80 @@ impl AiSettings {
 
     /// `api_key`, trimmed, when set and not blank.
     pub fn api_key(&self) -> Option<&str> {
-        non_blank(self.api_key.as_deref())
+        non_blank(self.api_key.as_ref().map(SecretText::expose))
+    }
+
+    /// The provider `[ai]` itself describes.
+    pub fn own_source(&self) -> ModelSource {
+        let data = if self.self_hosted {
+            &self.data.self_hosted
+        } else {
+            &self.data.outside
+        };
+        ModelSource {
+            name: None,
+            may_receive: data.clone(),
+            connection: Self {
+                providers: std::collections::BTreeMap::new(),
+                ..self.clone()
+            },
+        }
+    }
+
+    /// The provider `name` of `[ai.providers]`.
+    pub fn named_source(&self, name: &str) -> Result<ModelSource> {
+        let Some(named) = self.providers.get(name) else {
+            return Err(Error::config(format!(
+                "there is no model provider `{name}`: describe it in [ai.providers.{name}]"
+            )));
+        };
+        Ok(ModelSource {
+            name: Some(name.to_owned()),
+            may_receive: named.data.clone(),
+            connection: Self {
+                api_key: named.api_key.clone(),
+                model: named.model.clone(),
+                provider: named.provider,
+                base_url: named.base_url.clone(),
+                tool_calling: named.tool_calling,
+                timeout_secs: named.timeout_secs,
+                max_retries: named.max_retries,
+                allow_insecure_http: named.allow_insecure_http,
+                // The policy is the source's; read by itself, the connection allows nothing.
+                data: AiDataSettings {
+                    outside: Vec::new(),
+                    self_hosted: Vec::new(),
+                },
+                ..Self::default()
+            },
+        })
+    }
+
+    /// Every provider: the one of `[ai]` itself, then the named ones.
+    pub fn sources(&self) -> Vec<ModelSource> {
+        let named = self.providers.keys();
+        std::iter::once(self.own_source())
+            .chain(named.filter_map(|name| self.named_source(name).ok()))
+            .collect()
+    }
+
+    /// The name of the provider chosen for `user`; none: the one of `[ai]` itself.
+    pub fn chosen(&self, user: ModelUser) -> Option<&str> {
+        match user {
+            ModelUser::SiteAssistant => self.site_assistant_provider.as_deref(),
+            ModelUser::PluginAssistant => self.plugin_assistant_provider.as_deref(),
+        }
+    }
+
+    /// The one provider `user` asks. There is no other: when it is not there, not usable or refuses,
+    /// nobody else is asked in its place.
+    pub fn source_for(&self, user: ModelUser) -> Result<ModelSource> {
+        match self.chosen(user) {
+            None => Ok(self.own_source()),
+            Some(name) => self
+                .named_source(name)
+                .map_err(|error| Error::config(format!("{}: {error}", user.setting()))),
+        }
     }
 
     /// The most tokens one person uses with the site-owner assistant in a day.
@@ -882,9 +1193,6 @@ impl AiSettings {
     }
 
     fn validate(&self, production: bool) -> Result<()> {
-        if self.timeout_secs == Some(0) {
-            return Err(Error::config("ai.timeout_secs must be greater than zero"));
-        }
         if self.site_assistant_daily_tokens() < SITE_ASSISTANT_LEAST_TOKENS {
             return Err(Error::config(format!(
                 "ai.site_assistant_daily_tokens must be at least {SITE_ASSISTANT_LEAST_TOKENS}: \
@@ -892,22 +1200,23 @@ impl AiSettings {
                  false"
             )));
         }
-        if let Some(url) = self.base_url() {
-            check_service_url("ai.base_url", url, production, self.allow_insecure_http)?;
-        }
         if self.self_hosted && self.base_url().is_none() {
             return Err(Error::config(
                 "ai.self_hosted needs ai.base_url: without it requests go to the provider's own \
                  servers",
             ));
         }
-        if self.provider == AiProvider::OpenaiCompatible
-            && self.base_url().is_none()
-            && (self.api_key().is_some() || non_blank(self.model.as_deref()).is_some())
-        {
-            return Err(Error::config(
-                "ai.base_url is required when ai.provider is \"openai_compatible\"",
-            ));
+        if let Some(name) = self.providers.keys().find(|name| !is_provider_name(name)) {
+            return Err(Error::config(format!(
+                "ai.providers: `{name}` cannot name a provider: use at most 32 small letters, \
+                 digits and single underscores, beginning with a letter"
+            )));
+        }
+        for source in self.sources() {
+            source.validate(production)?;
+        }
+        for user in ModelUser::ALL {
+            self.source_for(user)?;
         }
         Ok(())
     }
@@ -2343,6 +2652,137 @@ mod tests {
             "[ai.data]\noutsid = []",
         ] {
             assert!(from_toml(bad).is_err(), "{bad}");
+        }
+    }
+
+    const TWO: &str = "[ai]\nprovider = \"anthropic\"\napi_key = \"key-of-the-vendor\"\n\
+        site_assistant_provider = \"local\"\n\
+        [ai.providers.local]\nprovider = \"openai_compatible\"\n\
+        base_url = \"http://127.0.0.1:8000/v1\"\nmodel = \"m\"\napi_key = \"key-of-the-local\"\n\
+        data = [\"configuration\"]\n\
+        [ai.providers.other]\nprovider = \"anthropic\"\n";
+
+    /// Each user of a model has one provider, with that provider's own policy; without a choice it
+    /// is the one of `[ai]`, as it was before there were more.
+    #[test]
+    fn each_user_of_a_model_has_the_provider_named_for_it() {
+        let ai = from_toml(TWO).expect("loads").ai;
+        let site = ai.source_for(ModelUser::SiteAssistant).expect("named");
+        assert_eq!(site.name(), Some("local"));
+        assert_eq!(site.may_receive(), [DataClass::Configuration]);
+        assert_eq!(site.data_setting(), "ai.providers.local.data");
+        assert_eq!(site.key_variable(), "CORLITH_AI__PROVIDERS__LOCAL__API_KEY");
+        assert_eq!(site.connection().api_key(), Some("key-of-the-local"));
+        assert_eq!(site.connection().model.as_deref(), Some("m"));
+        let plugin = ai.source_for(ModelUser::PluginAssistant).expect("own");
+        assert_eq!(plugin.name(), None);
+        assert_eq!(plugin.data_setting(), "ai.data.outside");
+        assert_eq!(plugin.may_receive(), AiDataSettings::default().outside);
+        assert_eq!(plugin.connection().api_key(), Some("key-of-the-vendor"));
+        let names: Vec<_> = ai
+            .sources()
+            .iter()
+            .map(|source| source.name().map(str::to_owned))
+            .collect();
+        assert_eq!(names, [None, Some("local".into()), Some("other".into())]);
+
+        let alone = AiSettings::default();
+        for user in ModelUser::ALL {
+            assert_eq!(alone.source_for(user).expect("own"), alone.own_source());
+        }
+    }
+
+    /// A named provider without a list may be sent nothing of the site, whatever `[ai.data]` allows
+    /// and wherever it runs; it cannot be called the site's own to get more.
+    #[test]
+    fn a_named_provider_without_a_policy_gets_the_strictest() {
+        let open = "[ai.data]\noutside = [\"configuration\", \"unpublished_content\"]\n\
+                    self_hosted = [\"configuration\", \"unpublished_content\"]\n";
+        let settings = from_toml(&format!("{TWO}{open}")).expect("loads");
+        let other = settings.ai.named_source("other").expect("there");
+        assert_eq!(other.may_receive(), []);
+        assert_eq!(other.connection().data.outside, []);
+        assert_eq!(other.connection().data.self_hosted, []);
+        assert!(from_toml(&format!("{TWO}self_hosted = true")).is_err());
+    }
+
+    /// A choice that names no provider, a provider that cannot be reached, a name no environment
+    /// variable can hold and a setting nobody knows stop the start, naming the section.
+    #[test]
+    fn named_providers_are_checked_at_the_start() {
+        let local = "[ai.providers.local]\nprovider = \"openai_compatible\"\nmodel = \"m\"\n";
+        for (bad, needle) in [
+            (
+                "[ai]\nsite_assistant_provider = \"nobody\"".to_owned(),
+                "ai.site_assistant_provider",
+            ),
+            (
+                "[ai]\nplugin_assistant_provider = \"nobody\"".to_owned(),
+                "ai.plugin_assistant_provider",
+            ),
+            (local.to_owned(), "ai.providers.local.base_url"),
+            (
+                local.replace("model = \"m\"", "base_url = \"https://x/v1\""),
+                "ai.providers.local.model",
+            ),
+            (
+                format!("{local}base_url = \"ftp://x\""),
+                "ai.providers.local.base_url",
+            ),
+            (
+                format!("{local}base_url = \"https://x/v1\"\ntimeout_secs = 0"),
+                "ai.providers.local.timeout_secs",
+            ),
+            (
+                format!("{local}base_url = \"https://x/v1\"\ndata = [\"all\"]"),
+                "all",
+            ),
+            (
+                format!("{local}base_url = \"https://x/v1\"\nurl = \"y\""),
+                "url",
+            ),
+            ("[ai.providers.local]\nmodel = \"m\"".to_owned(), "provider"),
+            (
+                "[ai.providers.\"a.b\"]\nprovider = \"anthropic\"".to_owned(),
+                "a.b",
+            ),
+            (
+                "[ai.providers.a__b]\nprovider = \"anthropic\"".to_owned(),
+                "a__b",
+            ),
+            (
+                "[ai.providers.a_]\nprovider = \"anthropic\"".to_owned(),
+                "a_",
+            ),
+        ] {
+            let error = from_toml(&bad).expect_err(&bad).to_string();
+            assert!(error.contains(needle), "{bad}: {error}");
+        }
+        let remote = format!("{PRODUCTION}{local}base_url = \"http://gpu.internal/v1\"\n");
+        let error = from_toml(&remote).expect_err("plain http").to_string();
+        assert!(
+            error.contains("ai.providers.local.base_url uses plain http"),
+            "{error}"
+        );
+        from_toml(&format!("{remote}allow_insecure_http = true")).expect("said so");
+    }
+
+    /// The keys of the providers are in no printed or written form of the settings, nor in what is
+    /// said of a value that cannot be read.
+    #[test]
+    fn the_keys_of_model_providers_are_never_shown() {
+        let settings = from_toml(TWO).expect("loads");
+        let source = settings.ai.named_source("local").expect("there");
+        let shown = format!("{settings:?} {source:?} {}", serde_json::json!(settings));
+        assert!(!shown.contains("key-of-the"), "{shown}");
+        for section in ["ai", "ai.providers.local"] {
+            for key in ["918273645", "-918273645", "918273645.5", "true"] {
+                let error = from_toml(&format!("[{section}]\napi_key = {key}\n"))
+                    .expect_err("no text")
+                    .to_string();
+                assert!(!error.contains(key), "{error}");
+                assert!(error.contains("must be text"), "{error}");
+            }
         }
     }
 

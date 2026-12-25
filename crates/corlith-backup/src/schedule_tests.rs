@@ -13,7 +13,9 @@ use corlith_cache::ManualClock;
 use corlith_core::settings::{BackupBucketSettings, SecretText};
 use corlith_db::Db;
 use corlith_db::sea_query::Query;
+use corlith_jobs::testing::InlineRunner;
 use corlith_kernel::backup::schedule::{Health, RUNS_TABLE, STALE, report};
+use corlith_kernel::governance::operations::start_backup;
 use corlith_kernel::governance::{self, Actor, UserChange};
 use corlith_kernel::{App, AppBuilder};
 use corlith_mail::testing::MemoryTransport;
@@ -74,7 +76,7 @@ impl Site {
     }
 
     async fn attempt(&self, job: Uuid, last: bool) -> Result<(), JobError> {
-        run(self.ctx(), job, last, std::future::pending()).await
+        run(self.ctx(), false, job, last, std::future::pending()).await
     }
 
     /// A day later, another one.
@@ -128,7 +130,7 @@ impl Site {
         let id = Uuid::now_v7();
         let name = name(&self.ctx().settings, self.clock.now(), id);
         assert!(
-            records::begin(self.ctx(), &self.plan().await, job, id, &name)
+            records::begin(self.ctx(), &self.plan().await, (job, false), id, &name)
                 .await
                 .expect("begun")
         );
@@ -461,7 +463,15 @@ async fn a_run_whose_site_was_replaced_leaves_nothing(db: Db) {
     let place = Place::of(&site.ctx().settings).expect("a place");
     let plan = site.plan().await;
     let known = Mutex::new(None);
-    let made = make(site.ctx(), &plan, &place, id, &name, &known).await;
+    let made = make(
+        site.ctx(),
+        &plan,
+        &place,
+        (Uuid::now_v7(), id),
+        &name,
+        &known,
+    )
+    .await;
     assert!(matches!(made, Err(Stop::Lost)), "{made:?}");
     assert!(!site.names().contains(&name), "it never came to its place");
 
@@ -501,6 +511,8 @@ fn the_newest_is_always_kept() {
     let now = DateTime::<Utc>::UNIX_EPOCH + TimeDelta::days(1000);
     let run = |days: i64| Run {
         id: Uuid::now_v7(),
+        job: Uuid::now_v7(),
+        asked: false,
         name: format!("{days}"),
         started_at: now - TimeDelta::days(days),
         ended_at: None,
@@ -730,10 +742,81 @@ async fn a_run_stopped_after_it_sent_its_backup_takes_it_back(db: Db) {
     let unread = Unread::default();
     let site = unread.site(db).await;
     unread.hold.store(true, Ordering::SeqCst);
-    let stopped = run(site.ctx(), Uuid::now_v7(), true, unread.asked.notified()).await;
+    let stopped = run(
+        site.ctx(),
+        false,
+        Uuid::now_v7(),
+        true,
+        unread.asked.notified(),
+    )
+    .await;
     assert!(matches!(stopped, Err(JobError::Defer(_))), "{stopped:?}");
     assert_eq!(site.states().await, ["stopped"]);
     assert_eq!(unread.files(), 0, "nobody would ever delete it");
+}
+
+/// A run that is stopped just after its record says that its backup counts, before it heard so: the
+/// file stays, and the run is good (seventy-ninth review BT15).
+#[corlith_db::test]
+async fn a_backup_whose_record_was_written_is_not_taken_back(db: Db) {
+    use std::sync::atomic::Ordering;
+    let unread = Unread::default();
+    let site = unread.site(db).await;
+    unread.hold.store(true, Ordering::SeqCst);
+    let ctx = site.ctx();
+    // It waits for its file to be read back; meanwhile the record is written.
+    let written = async {
+        unread.asked.notified().await;
+        let running: Vec<(Uuid,)> = ctx
+            .db
+            .fetch_all(&Query::select().column("id").from(RUNS_TABLE).to_owned())
+            .await
+            .expect("read");
+        assert!(records::keep(ctx, running[0].0).await.expect("kept"));
+    };
+    let ended = run(ctx, false, Uuid::now_v7(), true, written).await;
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(site.states().await, ["kept"]);
+    assert_eq!(unread.files(), 1, "the record says that it is there");
+    assert_eq!(site.health().await, Health::Good);
+}
+
+/// One that was taken for dead, and whose backup another run counts, leaves the file.
+#[corlith_db::test]
+async fn a_backup_another_run_counted_is_not_taken_back(db: Db) {
+    let site = Site::new(db).await;
+    site.run().await.expect("made");
+    let place = Place::of(&site.ctx().settings).expect("a place");
+    let run = records::kept(site.ctx(), &site.plan().await.place).await;
+    let run = run.expect("read").remove(0);
+    let proof = Mutex::new(run.proof);
+    let taken = take_back(site.ctx(), run.id, &place, &run.name, &proof, &Stop::Lost).await;
+    assert!(matches!(taken, Taken::Counts(_)), "{taken:?}");
+    assert!(site.names().contains(&run.name));
+}
+
+/// An attempt whose file was in its place when it was stopped made the backup of its job: the next
+/// attempt counts it, deletes what is too old, and writes no other beside it (seventy-ninth review
+/// BT17).
+#[corlith_db::test]
+async fn an_attempt_finds_the_backup_of_the_one_before(db: Db) {
+    let site = Site::with(db, |settings| settings.backup.schedule.keep = Some(1)).await;
+    site.run().await.expect("made");
+    site.clock.advance(DAY);
+    let file = site.dir.path().join("whole");
+    std::fs::write(&file, vec![3; 300_000]).expect("written");
+    let proof = proof_of(&file).expect("read");
+    let job = Uuid::now_v7();
+    let (_, placed) = site.killed(job, Some(&proof)).await;
+    std::fs::rename(&file, site.backups().join(&placed)).expect("placed");
+    // Writing it had taken hours.
+    site.clock.advance(Duration::from_secs(3 * 60 * 60));
+    site.attempt(job, true).await.expect("made before");
+    assert_eq!(site.states().await, ["deleted", "kept", "stopped"]);
+    assert_eq!(site.names(), BTreeSet::from([placed]));
+    assert_eq!(site.health().await, Health::Good);
+    site.next().await.expect("made");
+    assert_eq!(site.names().len(), 1, "the next one takes its place");
 }
 
 /// One whose file could neither be read back nor taken back is looked at again by the next run,
@@ -803,4 +886,97 @@ async fn an_error_of_the_bucket_never_shows_its_credentials(db: Db) {
         words,
         "[redacted] signed with [redacted]: see backup.schedule.bucket.region"
     );
+}
+
+/// However often people ask, the backups the schedule made stay, and those asked for are held to the
+/// same number by themselves (eightieth review BU10).
+#[corlith_db::test]
+async fn those_asked_for_do_not_push_the_scheduled_ones_out(db: Db) {
+    let site = Site::with(db, |settings| settings.backup.schedule.keep = Some(2)).await;
+    let ctx = site.ctx();
+    for _ in 0..2 {
+        site.run().await.expect("made");
+        site.clock.advance(DAY);
+    }
+    let scheduled = site.names();
+    assert_eq!(scheduled.len(), 2);
+    for _ in 0..3 {
+        start_backup(ctx, &Actor::testing_operator())
+            .await
+            .expect("asked");
+        InlineRunner::new(ctx.jobs.jobs().clone())
+            .run_due()
+            .await
+            .expect("jobs run");
+        site.clock
+            .advance(TimeDelta::hours(1).to_std().expect("positive"));
+    }
+    let there = site.names();
+    assert_eq!(there.len(), 4, "two of each: {there:?}");
+    assert!(
+        scheduled.iter().all(|name| there.contains(name)),
+        "{there:?}"
+    );
+
+    // The next scheduled one makes the oldest scheduled one go, and none that was asked for.
+    site.clock.advance(DAY);
+    site.run().await.expect("made");
+    let after = site.names();
+    assert_eq!(after.len(), 4, "{after:?}");
+    assert_eq!(after.intersection(&scheduled).count(), 1);
+}
+
+/// One asked for is the schedule's own job: made however lately the last one was, one at a time,
+/// by an administrator who confirmed it or by the operator, and recorded.
+#[corlith_db::test]
+async fn one_can_be_asked_for_now(db: Db) {
+    let site = Site::new(db).await;
+    let ctx = site.ctx();
+    let operator = Actor::testing_operator();
+    let work = || async {
+        InlineRunner::new(ctx.jobs.jobs().clone())
+            .run_due()
+            .await
+            .expect("jobs run")
+    };
+    site.run().await.expect("made");
+
+    start_backup(ctx, &operator).await.expect("asked");
+    let twice = start_backup(ctx, &operator).await;
+    assert!(matches!(twice, Err(Error::Conflict(_))), "{twice:?}");
+    work().await;
+    assert_eq!(
+        site.states().await,
+        ["kept", "kept"],
+        "beside one of a moment ago"
+    );
+
+    // While one is at work none is asked for; a dead one is in nobody's way.
+    site.clock.advance(DAY);
+    site.killed(Uuid::now_v7(), None).await;
+    let beside = start_backup(ctx, &operator).await;
+    assert!(matches!(beside, Err(Error::Conflict(_))), "{beside:?}");
+    site.clock.advance(STALE.to_std().expect("positive") * 2);
+    start_backup(ctx, &operator).await.expect("asked");
+
+    let asked = governance::AuditQuery {
+        action: Some("backup.start".to_owned()),
+        ..governance::AuditQuery::default()
+    };
+    let audit = governance::audit_log(ctx, &asked).await.expect("read");
+    assert_eq!(audit.total, 2, "what was refused is not recorded");
+}
+
+#[corlith_db::test]
+async fn none_is_asked_for_without_a_schedule_or_in_a_preview(db: Db) {
+    let operator = Actor::testing_operator();
+    let off = Site::with(db.clone(), |settings| settings.backup.schedule.when = None).await;
+    let refused = start_backup(off.ctx(), &operator).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    let preview = Site::with(db, |settings| {
+        settings.preview.name = Some("trial".to_owned());
+    })
+    .await;
+    let refused = start_backup(preview.ctx(), &operator).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
 }

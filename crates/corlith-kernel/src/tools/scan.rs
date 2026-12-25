@@ -577,8 +577,8 @@ const READS: &[(&str, &str)] = &[
         "one agent's counters and the public parts of its tokens; an agent is refused every other's",
     ),
     (
-        "data_policy",
-        "the settings: the model provider's name and which classes of data it may receive; refused an agent",
+        "data_policies",
+        "the settings: the model providers' names, which classes of data each may receive and who asks it; refused an agent",
     ),
     (
         "addresses",
@@ -685,7 +685,12 @@ const READS: &[(&str, &str)] = &[
     ("maintenance", "one stored key/value entry"),
     (
         "examined",
-        "the health checks: the migration ledger, key/value entries, the plugin list, an object asked of each storage that is not there, the cache's, the index's and the job queue's counts",
+        "the health checks: the migration ledger, key/value entries, the plugin list, an object asked of each storage that is not there, the cache's, the index's and the job queue's counts; the keys the configuration names",
+    ),
+    ("viewer", "who the invoker is, in memory"),
+    (
+        "unresolved_keys",
+        "the configuration the invoker administers, the stored keys it names and which of their items it may view",
     ),
     (
         "compared_configuration",
@@ -784,6 +789,29 @@ const READS: &[(&str, &str)] = &[
     (
         "new_listing_fits",
         "the stored listings, types, presentations and page addresses",
+    ),
+    ("listing", "one stored listing"),
+    (
+        "changed_listing_fits",
+        "the stored listings, types, presentations and page addresses",
+    ),
+    (
+        "listings_broken_by",
+        "the stored types and listings: a number of listings",
+    ),
+    (
+        "values_held",
+        "a count of the stored items that hold a value of one field, for whoever administers the \
+         structure",
+    ),
+    (
+        "field_can_go",
+        "the installed packages that restrict a type, for whoever administers the structure",
+    ),
+    ("new_menu", "the stored menus"),
+    (
+        "library",
+        "a page of the library's files, as far as the invoker may use them",
     ),
     ("menu", "one stored menu"),
     (

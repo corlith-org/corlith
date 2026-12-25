@@ -64,12 +64,13 @@ pub async fn index(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     allowed(&principal)?;
-    let policy = agents::data_policy(&ctx);
-    let classes: Vec<Value> = policy
-        .classes
-        .iter()
-        .map(|(class, allowed)| json!({ "class": class, "allowed": allowed }))
-        .collect();
+    let (policy, named) = agents::data_policies(&ctx);
+    let classes = |policy: &agents::DataPolicy| -> Vec<Value> {
+        let classes = policy.classes.iter();
+        classes
+            .map(|(class, allowed)| json!({ "class": class, "allowed": allowed }))
+            .collect()
+    };
     inertia
         .render(
             "Admin/Agents/Index",
@@ -93,9 +94,25 @@ pub async fn index(
                     json!({
                         "provider": policy.configured.then_some(&policy.destination.name),
                         "self_hosted": policy.destination.self_hosted,
-                        "setting": policy.destination.setting(),
-                        "classes": classes,
+                        "setting": policy.destination.setting,
+                        "used_by": policy.used_by,
+                        "classes": classes(&policy),
                     }),
+                )
+                .value(
+                    "named_policies",
+                    named
+                        .iter()
+                        .map(|policy| {
+                            json!({
+                                "provider": policy.destination.name,
+                                "configured": policy.configured,
+                                "setting": policy.destination.setting,
+                                "used_by": policy.used_by,
+                                "classes": classes(policy),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
                 ),
         )
         .await

@@ -3,17 +3,40 @@
 use axum::extract::State;
 use axum::response::Response;
 use corlith_auth::UserQuery;
-use corlith_core::{Identifier, Result};
+use corlith_core::{Identifier, Result, msg};
 use corlith_entity::{Direction, EntityQuery, SortKey};
+use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::editorial::{self, PUBLISHING_ADMINISTER};
-use corlith_kernel::governance::first_run;
+use corlith_kernel::governance::{self, first_run};
 use corlith_kernel::tools::SITE_STATUS;
 use corlith_kernel::{AppContext, CONTENT, Principal};
 use serde_json::json;
 
 use crate::permissions::{ADMIN_ACCESS, CONFIG_ADMINISTER};
+use crate::support::done;
 use crate::view::entity_summaries;
+
+/// Where an administrator starts a scheduled backup now.
+pub const BACKUP_NOW: &str = "/admin/backups/now";
+
+/// `POST /admin/backups/now`: the gate decides who may, and asks for the step-up.
+pub async fn backup_now(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+) -> std::result::Result<Response, HttpError> {
+    principal.require(ADMIN_ACCESS)?;
+    governance::operations::start_backup(&ctx, &principal.actor()).await?;
+    done(
+        &inertia,
+        &session,
+        msg!("admin-dashboard-backups-asked"),
+        "/admin",
+    )
+    .await
+}
 
 /// How long a new site is told what is left to do.
 const FIRST_DAYS: i64 = 30;
@@ -110,6 +133,7 @@ pub async fn index(
                 // collection of unused files.
                 .value("warnings", corlith_kernel::warnings::standing(&ctx).await)
                 .value("backups", backups)
+                .value("can_back_up", principal.is_admin)
                 .value("time_zone_settings", time_zone_settings)
                 .value("first_steps", first_steps(&ctx, &principal).await?),
         )

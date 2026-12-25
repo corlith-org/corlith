@@ -2429,6 +2429,7 @@ mod classification {
         "personal.export",
         "personal.erase",
         "backup.create",
+        "backup.start",
         "backup.sanitise",
         "backup.restore",
         "media.purge",

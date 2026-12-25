@@ -4,7 +4,8 @@
 //! * **Stored** as `theme.placements` (owner `placements.administer`): changed only through the
 //!   authority gate, audited (`theme.placements.update`); what a piece names (a menu, a
 //!   `block` item, a term set, a plugin's piece hook) is checked when saved, and tolerated
-//!   when missing later (the piece is left out).
+//!   when missing later (the piece is left out). An item is placed by its id or by its stable key
+//!   (`key:<type>/<key>`), by an actor who may view it.
 //! * **Resolved per viewer**, server-side, after the page cache: each piece shows only what
 //!   the viewer may see — a menu through the same restricted listing as the page's menus, a
 //!   content piece only when the viewer may view the item (`EntityAccess::load`), with its
@@ -24,12 +25,13 @@
 //!   the cache of the zones and kept (or not) as the plugin declares: see
 //!   `crate::plugin_public::pieces`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use corlith_auth::Principal;
 use corlith_cache::{Computed, Tag};
-use corlith_core::{Error, Identifier, Result, ValidationErrors, msg};
-use corlith_entity::{Direction, EntityQuery, SortKey};
+use corlith_core::{Error, Identifier, KeyName, Result, ValidationErrors, msg};
+use corlith_entity::{Direction, Entity, EntityQuery, SortKey};
 use corlith_theme::placements::{PLACEMENTS_DOCUMENT, PieceSpec, Placement, Placements, Shows};
 use corlith_theme::{PageContext, PageKind};
 use serde_json::{Map, Value, json};
@@ -37,6 +39,7 @@ use serde_json::{Map, Value, json};
 use crate::boxed::Boxed;
 use crate::context::AppContext;
 use crate::governance::{Actor, Target};
+use crate::keys::Viewer;
 use crate::terms::TERM;
 
 /// Place pieces into zones.
@@ -70,16 +73,81 @@ pub async fn stored(ctx: &AppContext) -> Result<Placements> {
 /// Boxed ([`corlith_core::boxed`]).
 fn check_references<'a>(
     ctx: &'a AppContext,
+    actor: &'a Actor,
     placements: &'a Placements,
 ) -> Boxed<'a, Result<ValidationErrors>> {
-    Box::pin(check_references_now(ctx, placements))
+    Box::pin(check_references_now(ctx, actor, placements))
+}
+
+/// The items the content pieces of `placements` name, as written: an id or `key:<type>/<key>`.
+pub fn named_items(placements: &Placements) -> BTreeSet<String> {
+    let items = placements.placements.iter();
+    items
+        .filter_map(|placement| match &placement.piece {
+            PieceSpec::Content { item } => Some(item.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Those of `items` (as [`named_items`] gives them) that name a block `viewer` may view, with it.
+/// One that is not there and one the viewer may not view are both left out.
+pub(crate) async fn blocks_named(
+    ctx: &AppContext,
+    viewer: Viewer<'_>,
+    items: BTreeSet<String>,
+) -> Result<BTreeMap<String, Entity>> {
+    let id = |item: &str| uuid::Uuid::parse_str(item).ok();
+    let name = |item: &str| Some((BLOCK, KeyName::parse(item)?));
+    let ids = items.iter().filter_map(|item| id(item)).collect();
+    let names = items.iter().filter_map(|item| name(item)).collect();
+    let seen = crate::keys::viewable(ctx, viewer, BLOCK, &ids).await?;
+    let keyed = crate::keys::seen(ctx, viewer, &names).await?;
+    Ok(items
+        .into_iter()
+        .filter_map(|item| {
+            let block = match (id(&item), name(&item)) {
+                (Some(id), _) => seen.iter().find(|block| block.id == id),
+                (_, Some(name)) => keyed.get(&name),
+                _ => None,
+            };
+            let block = block.cloned()?;
+            Some((item, block))
+        })
+        .collect())
+}
+
+/// [`blocks_named`] by the pieces of `placements`, as `principal` may view them.
+pub async fn placed_blocks(
+    ctx: &AppContext,
+    principal: &Principal,
+    placements: &Placements,
+) -> Result<BTreeMap<String, Entity>> {
+    blocks_named(ctx, Viewer::Of(principal), named_items(placements)).await
+}
+
+/// Which of the items `placements` name may be placed: those `actor` may view, and those a piece
+/// names already. One that is not there and one the actor may not view are one answer.
+async fn placeable_items(
+    ctx: &AppContext,
+    actor: &Actor,
+    placements: &Placements,
+) -> Result<BTreeSet<String>> {
+    let mut placeable = named_items(&stored(ctx).await?);
+    let added = &named_items(placements) - &placeable;
+    let principal = crate::paths::viewer_of(ctx, actor).await?;
+    let seen = blocks_named(ctx, Viewer::from(&principal), added).await?;
+    placeable.extend(seen.into_keys());
+    Ok(placeable)
 }
 
 async fn check_references_now(
     ctx: &AppContext,
+    actor: &Actor,
     placements: &Placements,
 ) -> Result<ValidationErrors> {
     let mut errors = placements.check();
+    let placeable = placeable_items(ctx, actor, placements).await?;
     let languages = ctx.languages.settings().await?;
     let menus: Vec<String> = ctx
         .paths
@@ -113,15 +181,7 @@ async fn check_references_now(
                 }
             }
             PieceSpec::Content { item } => {
-                let found = match uuid::Uuid::parse_str(item) {
-                    Ok(id) => match ctx.entities.get_raw(id).await {
-                        Ok(entity) => entity.entity_type.as_str() == BLOCK,
-                        Err(Error::NotFound(_)) => false,
-                        Err(error) => return Err(error),
-                    },
-                    Err(_) => false,
-                };
-                if !found {
+                if !placeable.contains(item) {
                     errors.add(format!("{at}.item"), msg!("kernel-themes-not-a-block"));
                 }
             }
@@ -176,7 +236,9 @@ async fn check_references_now(
 /// `placements…` (see `Placements::check` and the reference checks). Audited
 /// `theme.placements.update` with the placements before and after.
 pub async fn save(ctx: &AppContext, actor: &Actor, placements: Placements) -> Result<Placements> {
-    check_references(ctx, &placements).await?.into_result()?;
+    check_references(ctx, actor, &placements)
+        .await?
+        .into_result()?;
     let lock = ctx.governance.lock().await?;
     lock.require(actor, PLACEMENTS_ADMINISTER).await?;
     let config = ctx.config.on(lock.db());
@@ -485,6 +547,27 @@ fn compute<'a>(
     Box::pin(computed(ctx, principal, page))
 }
 
+/// `placements` with every item a piece names by its key named by the id that has it now, whoever
+/// may view it: the piece decides that by the id. One whose key names nothing stays, and is left
+/// out. One statement for all of them, none when no piece names a key.
+async fn blocks_by_id(ctx: &AppContext, mut placements: Placements) -> Result<Placements> {
+    let name = |piece: &PieceSpec| match piece {
+        PieceSpec::Content { item } => KeyName::parse(item).map(|name| (BLOCK, name)),
+        _ => None,
+    };
+    let names = placements.placements.iter();
+    let names = names.filter_map(|placed| name(&placed.piece)).collect();
+    let held = crate::keys::named_ids(&ctx.db, &names).await?;
+    for placed in &mut placements.placements {
+        if let Some(id) = name(&placed.piece).and_then(|name| held.get(&name)) {
+            placed.piece = PieceSpec::Content {
+                item: id.to_string(),
+            };
+        }
+    }
+    Ok(placements)
+}
+
 async fn computed(
     ctx: &AppContext,
     principal: &Principal,
@@ -496,6 +579,7 @@ async fn computed(
         .config_translations
         .localized(Some(page.language), PLACEMENTS_DOCUMENT, stored(ctx).await?)
         .await;
+    let placements = blocks_by_id(ctx, placements).await?;
     let roles: Vec<String> = principal.roles.iter().cloned().collect();
     let mut zones: Map<String, Value> = Map::new();
     let mut shareable = true;

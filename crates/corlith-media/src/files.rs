@@ -1771,6 +1771,26 @@ impl FileStore {
 
     /// Files newest first: all of them, or `owner`'s only.
     pub async fn list(&self, owner: Option<Uuid>, offset: u64, limit: u64) -> Result<FilePage> {
+        self.page((owner, None), offset, limit).await
+    }
+
+    /// `owner`'s files newest first: all of them, or those of `visibility` only.
+    pub async fn owned(
+        &self,
+        owner: Uuid,
+        visibility: Option<Visibility>,
+        offset: u64,
+        limit: u64,
+    ) -> Result<FilePage> {
+        self.page((Some(owner), visibility), offset, limit).await
+    }
+
+    async fn page(
+        &self,
+        (owner, visibility): (Option<Uuid>, Option<Visibility>),
+        offset: u64,
+        limit: u64,
+    ) -> Result<FilePage> {
         let mut select = Query::select();
         select
             .columns(COLUMNS)
@@ -1788,6 +1808,10 @@ impl FileStore {
         if let Some(owner) = owner {
             select.and_where(Expr::col("owner_id").eq(owner));
             count.and_where(Expr::col("owner_id").eq(owner));
+        }
+        if let Some(visibility) = visibility {
+            select.and_where(Expr::col("visibility").eq(visibility.as_str()));
+            count.and_where(Expr::col("visibility").eq(visibility.as_str()));
         }
         let rows: Vec<FileRow> = self.db.fetch_all(&select).await?;
         let (total,): (i64,) = self.db.fetch_one(&count).await?;

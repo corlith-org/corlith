@@ -47,7 +47,7 @@ trait AnthropicMock {
 impl AnthropicMock for MockApi {
     fn provider(&self, model: Option<&str>) -> AnthropicProvider {
         AnthropicProvider::new(&AiSettings {
-            api_key: Some(KEY.to_owned()),
+            api_key: Some(KEY.into()),
             model: model.map(str::to_owned),
             ..AiSettings::default()
         })

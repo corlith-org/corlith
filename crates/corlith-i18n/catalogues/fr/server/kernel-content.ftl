@@ -31,6 +31,7 @@ kernel-listings-write-it-as = écrivez-le `{ $path }`
 kernel-listings-reserved-prefix = commence par `{ $prefix }`, que les pages propres au site utilisent
 kernel-listings-no-presentation = `{ $subtype }` n’a pas de présentation `{ $presentation }`
 kernel-listings-name-used = est utilisé par une autre liste
+kernel-listings-changed = La liste a été modifiée depuis sa lecture : relisez-la et faites votre modification sur la liste telle qu’elle est maintenant.
 kernel-listings-too-many = un site compte au plus { $max } listes
 kernel-listings-types-gone = ses types de contenu n’existent plus
 kernel-listings-fields-hidden = elle sélectionne ou trie sur des champs que certains visiteurs ne peuvent pas voir (des gestionnaires d’accès aux champs sont abonnés pour ses types de contenu)

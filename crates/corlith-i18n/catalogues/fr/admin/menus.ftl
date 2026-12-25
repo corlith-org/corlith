@@ -37,6 +37,7 @@ admin-menus-no-term = Aucun terme choisi
 admin-menus-item = Élément : { $title }
 admin-menus-term-link = Terme : { $title }
 admin-menus-item-missing = un élément que vous ne pouvez pas voir, ou un élément manquant
+admin-menus-key-missing = { $key }, qui ne désigne rien que vous puissiez voir
 admin-menus-page = Page : { $path }
 admin-menus-address = Adresse : { $url }
 admin-menus-untitled = Lien sans titre

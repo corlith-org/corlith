@@ -4,7 +4,7 @@
 use axum::extract::State;
 use axum::response::Response;
 use corlith_core::{Identifier, msg};
-use corlith_entity::{Direction, EntityQuery, SortKey};
+use corlith_entity::{Direction, Entity, EntityQuery, SortKey};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::themes::BUILT_IN_ZONES;
@@ -62,7 +62,7 @@ pub async fn index(
         .into_iter()
         .map(|subtype| json!({ "name": subtype.name, "label": subtype.label }))
         .collect();
-    let blocks: Vec<Value> = ctx
+    let mut offered: Vec<(String, Entity)> = ctx
         .entity_access
         .query(
             &principal,
@@ -73,7 +73,18 @@ pub async fn index(
         .await?
         .items
         .into_iter()
-        .map(|item| json!({ "id": item.id, "title": item.title, "published": item.status }))
+        .map(|item| (item.id.to_string(), item))
+        .collect();
+    // What a piece names already is offered under what it says (its key, or an id past the first
+    // so many); what is left out names nothing the person may view, and the page says so.
+    for (named, item) in placements::placed_blocks(&ctx, &principal, &stored).await? {
+        if offered.iter().all(|(id, _)| *id != named) {
+            offered.push((named, item));
+        }
+    }
+    let blocks: Vec<Value> = offered
+        .into_iter()
+        .map(|(id, item)| json!({ "id": id, "title": item.title, "published": item.status }))
         .collect();
     let roles: Vec<Value> = ctx
         .roles

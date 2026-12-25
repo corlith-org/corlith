@@ -85,6 +85,33 @@ describe("Admin/Dashboard", () => {
     expect(screen.getByText("No content yet.")).toBeInTheDocument();
   });
 
+  it("lets an administrator start a backup, unless one is being written", async () => {
+    const visits = spyVisits();
+    const backups = {
+      health: "good" as const,
+      place: "dir:/srv/backups",
+      kept: 1,
+      encrypted: true,
+      kept_unencrypted: 0,
+      last_good: null,
+      failed_at: null,
+      error: null,
+      note: null,
+      next: null,
+      running: false,
+    };
+    const props = { stats: { content: 0, users: 1, plugins: 0 }, recent: [], warnings: [], backups };
+    const { unmount } = renderPage(Dashboard, props);
+    expect(screen.queryByRole("button", { name: "Back up now" })).not.toBeInTheDocument();
+    unmount();
+    const running = renderPage(Dashboard, { ...props, can_back_up: true, backups: { ...backups, running: true } });
+    expect(screen.getByRole("button", { name: "Back up now" })).toBeDisabled();
+    running.unmount();
+    renderPage(Dashboard, { ...props, can_back_up: true });
+    await userEvent.click(screen.getByRole("button", { name: "Back up now" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/backups/now", method: "post" });
+  });
+
   it("says loudly that the scheduled backup failed, and why", () => {
     const backups = {
       health: "failed" as const,
