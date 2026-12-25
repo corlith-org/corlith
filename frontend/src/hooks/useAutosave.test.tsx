@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DraftLine } from "../lib/drafts";
 import { StreamError } from "../lib/stream";
 import { useAutosave } from "./useAutosave";
 
@@ -10,9 +11,11 @@ vi.mock("../lib/stream", async (original) => {
 });
 
 describe("useAutosave", () => {
+  let line: DraftLine;
   beforeEach(() => {
     vi.useFakeTimers();
     postJson.mockReset();
+    line = new DraftLine(null);
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -20,7 +23,7 @@ describe("useAutosave", () => {
 
   it("saves a changed payload after the delay and reports the server's answer", async () => {
     postJson.mockResolvedValue({ saved_at: "2026-01-01T00:00:00Z", conflict: true });
-    const { result, rerender } = renderHook(({ payload }) => useAutosave("/save", payload, true, 100), {
+    const { result, rerender } = renderHook(({ payload }) => useAutosave("/save", payload, line, true, 100), {
       initialProps: { payload: { a: 1 } },
     });
     expect(result.current.status).toBe("idle");
@@ -29,7 +32,7 @@ describe("useAutosave", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(150);
     });
-    expect(postJson).toHaveBeenCalledWith("/save", { a: 2 });
+    expect(postJson).toHaveBeenCalledWith("/save", { a: 2, saved_at: null });
     expect(result.current).toMatchObject({ status: "saved", savedAt: "2026-01-01T00:00:00Z", conflict: true, problem: null });
     // Flushing an already stored payload stores nothing more.
     let flushed = false;
@@ -41,7 +44,7 @@ describe("useAutosave", () => {
   });
 
   it("saves nothing while disabled or unchanged", async () => {
-    const { rerender } = renderHook(({ enabled }) => useAutosave("/save", { a: 1 }, enabled, 10), { initialProps: { enabled: false } });
+    const { rerender } = renderHook(({ enabled }) => useAutosave("/save", { a: 1 }, line, enabled, 10), { initialProps: { enabled: false } });
     rerender({ enabled: true });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(50);
@@ -52,13 +55,13 @@ describe("useAutosave", () => {
   it("keeps an answer without a timestamp and stays pending when the payload moved on during the save", async () => {
     let finish: (value: unknown) => void = () => undefined;
     postJson.mockReturnValue(new Promise((resolve) => (finish = resolve)));
-    const { result, rerender } = renderHook(({ payload }) => useAutosave("/save", payload, true, 10), { initialProps: { payload: 1 } });
-    rerender({ payload: 2 });
+    const { result, rerender } = renderHook(({ payload }) => useAutosave("/save", payload, line, true, 10), { initialProps: { payload: { n: 1 } } });
+    rerender({ payload: { n: 2 } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20);
     });
     expect(result.current.status).toBe("saving");
-    rerender({ payload: 3 });
+    rerender({ payload: { n: 3 } });
     await act(async () => {
       finish({});
       await Promise.resolve();
@@ -69,8 +72,8 @@ describe("useAutosave", () => {
 
   it("reports the server's message, or a generic one, when a save fails", async () => {
     postJson.mockRejectedValueOnce(new StreamError("refused", 422, { body: ["Too long."] }));
-    const { result, rerender } = renderHook(({ payload }) => useAutosave("/save", payload, true, 10), { initialProps: { payload: 1 } });
-    rerender({ payload: 2 });
+    const { result, rerender } = renderHook(({ payload }) => useAutosave("/save", payload, line, true, 10), { initialProps: { payload: { n: 1 } } });
+    rerender({ payload: { n: 2 } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20);
     });

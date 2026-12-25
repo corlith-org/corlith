@@ -182,10 +182,18 @@ async fn services_that_are_not_there_yet_are_unavailable(db: Db) {
     let codes = [
         services.records.get(&shop, "orders", "1").await.err(),
         services.mail_jobs.cancel(&shop, "k").await.err(),
-        services.data.media_get(&shop, "1").await.err(),
+        services
+            .data
+            .media_get(&shop, "1", corlith_plugin::MediaReach::Seen)
+            .await
+            .err(),
         services.content.site_info(&shop).await.err(),
-        services.visitors.remove_short_link(&shop, "/x").await.err(),
-        services.outside.picture(&shop, "1", 100).await.err(),
+        services.visitors.set_site_file(&shop, "x", "x").await.err(),
+        services
+            .outside
+            .picture(&shop, "1", 100, corlith_plugin::MediaReach::Seen)
+            .await
+            .err(),
     ];
     for error in codes {
         assert_eq!(

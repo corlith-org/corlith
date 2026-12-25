@@ -5,14 +5,15 @@ use corlith_entity::{Embedded, EmbeddedFile, FieldType, ReferenceTarget};
 use serde_json::Value;
 
 use crate::COMPOSITION;
-use crate::check::{InlineRules, check};
+use crate::check::{DesignedRules, check};
 use crate::model::Composition;
 use crate::settings::CompositionSettings;
+use crate::versions;
 
 /// `composition`: a value is a [`Composition`] (`{"parts": […]}`), checked in full on every
 /// save ([`check`]) with every mark and link kind allowed — the kernel narrows marks and links
 /// to the field's text format, and checks the author may use it and may view every newly
-/// embedded item. An empty composition is stored as no value.
+/// embedded item. An empty composition without a design is stored as no value.
 ///
 /// Its values carry authority when shown (images and files are described and signed on the
 /// page, embedded items are shown), so a load handler may only keep or hide one and a save
@@ -53,14 +54,14 @@ impl FieldType for CompositionField {
             Ok(settings) => settings,
             Err(problems) => return problems,
         };
-        check(value, &settings, &InlineRules::all())
+        check(value, &settings, DesignedRules::all())
             .err()
             .unwrap_or_default()
     }
 
     fn normalize(&self, value: Value, _settings: &Value) -> Value {
         match value.get("parts").and_then(Value::as_array) {
-            Some(parts) if parts.is_empty() => Value::Null,
+            Some(parts) if parts.is_empty() && value.get("design").is_none() => Value::Null,
             _ => value,
         }
     }
@@ -68,6 +69,12 @@ impl FieldType for CompositionField {
     fn embedded(&self, value: &Value, _settings: &Value) -> Embedded {
         let Some(composition) = Composition::from_value(value) else {
             return Embedded::default();
+        };
+        // Those of parts only a newer Corlith knows too: they must not be taken for unused.
+        let unknown = if versions::is_newer(value) {
+            versions::named_files(value)
+        } else {
+            Vec::new()
         };
         Embedded {
             references: composition
@@ -86,6 +93,7 @@ impl FieldType for CompositionField {
             files: composition
                 .files()
                 .into_iter()
+                .chain(unknown.into_iter().map(|id| (id, false)))
                 .map(|(id, image)| EmbeddedFile { id, image })
                 .collect(),
         }

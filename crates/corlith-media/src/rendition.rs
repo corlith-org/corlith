@@ -130,6 +130,15 @@ impl ImageRendition {
         errors.into_result()
     }
 
+    /// The size of a `width`×`height` image in this rendition.
+    pub fn size(&self, width: u32, height: u32) -> (u32, u32) {
+        self.operations
+            .iter()
+            .fold((width, height), |(width, height), operation| {
+                crate::image::after(width, height, operation)
+            })
+    }
+
     /// A short hash of what the rendition renders (not its name or label): part of every
     /// derivative's storage key and signature, so changing a rendition never serves an old
     /// rendering and invalidates old URLs.
@@ -163,6 +172,29 @@ mod tests {
             ImageRendition::new(name("console"), scale)
                 .validate()
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_size_of_an_image_in_a_rendition_is_known_beforehand() {
+        let scale = |width| Operation::Scale {
+            width: Some(width),
+            height: None,
+            upscale: false,
+        };
+        let size = |operations| ImageRendition::new(name("x"), operations).size(1200, 800);
+        assert_eq!(size(vec![scale(600)]), (600, 400));
+        assert_eq!(size(vec![scale(2400)]), (1200, 800), "never enlarged");
+        assert_eq!(
+            size(vec![
+                scale(600),
+                Operation::Crop {
+                    width: 500,
+                    height: 500,
+                    anchor: Anchor::Top
+                }
+            ]),
+            (500, 400)
         );
     }
 

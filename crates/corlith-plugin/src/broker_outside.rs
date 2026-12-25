@@ -275,14 +275,15 @@ impl outside::Host for CallState {
         self.broker
             .service(
                 "media-read",
-                Capability::MediaRead,
+                self.broker.library(),
                 move |service| async move {
                     check_item_id(&id)?;
                     if !(16..=2_048).contains(&width) {
                         return Err(ServiceError::invalid("a picture is 16 to 2048 pixels wide"));
                     }
                     let outside = &service.services.outside;
-                    let bytes = outside.picture(&service.plugin, &id, width).await?;
+                    let bytes = outside.picture(&service.plugin, &id, width, service.reach());
+                    let bytes = bytes.await?;
                     if bytes.len() > MAX_PICTURE_BYTES {
                         return Err(ServiceError::too_large("the picture is over 1 MiB"));
                     }

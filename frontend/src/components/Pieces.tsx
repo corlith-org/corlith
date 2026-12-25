@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 import { useT } from "../hooks/useMessages";
 import { useShared } from "../hooks/useShared";
 import { contentLanguageAttributes } from "../lib/language";
+import { Away } from "./Away";
 import { safeExternalUrl } from "../lib/url";
 import type { ContentPiece, ListingPiece, NavLink, Piece, ThemeLogo } from "../types/contract";
 import { useHydrated } from "./display";
 import { ListingResults } from "./ListingResults";
 import { NavTree } from "./NavTree";
-import { PluginDocument } from "./PluginDocument";
+import { countedAs, PluginDocument } from "./PluginDocument";
 import { RenderTreeView } from "./RenderTree";
 import { SearchForm } from "./SearchForm";
 
@@ -56,14 +57,14 @@ function PieceLink({ href, children }: { href: string; children: ReactNode }) {
     return <Link href={href}>{children}</Link>;
   }
   const external = safeExternalUrl(href);
-  return external === null ? <>{children}</> : <a href={external} rel="noopener noreferrer nofollow">{children}</a>;
+  return external === null ? <>{children}</> : <Away href={external}>{children}</Away>;
 }
 
 function Titled({ piece, children, label }: { piece: Piece; children: ReactNode; label?: string }) {
   const headingId = `piece-${piece.id}`;
   const bare = unframed(piece, useHydrated());
   return (
-    <section className={bare === undefined ? "piece" : `piece piece--${bare}`} data-piece={piece.kind} aria-labelledby={piece.title === null ? undefined : headingId} aria-label={piece.title === null ? label : undefined}>
+    <section className={bare === undefined ? "piece" : `piece piece--${bare}`} data-piece={piece.kind} data-counted={piece.kind === "plugin" ? countedAs(piece) : undefined} aria-labelledby={piece.title === null ? undefined : headingId} aria-label={piece.title === null ? label : undefined}>
       {piece.title !== null && (
         <h2 className="piece-title" id={headingId}>
           {piece.title}

@@ -1499,7 +1499,7 @@ pub struct Shown {
 }
 
 /// A table or list of `fields` of `subtype`: each through its type's default presenter.
-fn fields_presentation(
+pub(crate) fn fields_presentation(
     ctx: &AppContext,
     subtype: &Subtype,
     fields: &[Identifier],
@@ -1543,7 +1543,18 @@ fn fields_presentation(
 
 /// `results` shown to `principal` as `prepared` says: through a presentation (its render tree,
 /// with the viewer's field access) or as a table or list of chosen fields.
+///
+/// Entries show no live parts of their own (`crate::design::live`).
 pub async fn show(
+    ctx: &AppContext,
+    principal: &Principal,
+    prepared: &Prepared,
+    results: &Results,
+) -> Result<Shown> {
+    crate::design::live::among_others(shown(ctx, principal, prepared, results)).await
+}
+
+async fn shown(
     ctx: &AppContext,
     principal: &Principal,
     prepared: &Prepared,
@@ -1589,8 +1600,7 @@ pub async fn show(
             item.id.to_string(),
             serde_json::to_value(&presented.tree).map_err(Error::internal)?,
         );
-        shown.media.private |= presented.media.private;
-        shown.media.files.extend(presented.media.files);
+        shown.media.add(presented.media);
         shown.items.push(presented.entity);
     }
     Ok(shown)

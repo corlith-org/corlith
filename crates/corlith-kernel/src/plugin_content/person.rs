@@ -9,7 +9,7 @@ use corlith_auth::Principal;
 use corlith_core::{Error, Identifier};
 use corlith_entity::{Entity, Subtype};
 use corlith_media::Visibility;
-use corlith_plugin::content::{FormattedValue, ItemRef, ItemSave, Translation};
+use corlith_plugin::content::{ItemRef, ItemSave, Translation};
 use corlith_plugin::services::{MediaItem, NewMedia, ServiceError};
 use corlith_plugin::{Acting, ServiceResult};
 use serde_json::{Map, Value};
@@ -253,7 +253,7 @@ impl<'a> Person<'a> {
     async fn formats(
         &self,
         base: Option<&Entity>,
-        texts: &std::collections::BTreeMap<String, FormattedValue>,
+        texts: &super::Texts,
     ) -> ServiceResult<impl Fn(&str, Option<&str>) -> ServiceResult<String> + use<>> {
         let usable: Vec<String> = if texts.is_empty() {
             Vec::new()
@@ -376,8 +376,9 @@ impl<'a> Person<'a> {
                 "a new item is written in the site's language; others are translations",
             ));
         }
-        let format = self.formats(None, &item.texts).await?;
-        let given = written_fields(&subtype, item.fields, item.texts, item.compositions, format)?;
+        let texts = super::texts_of(item.texts, item.text_lists);
+        let format = self.formats(None, &texts).await?;
+        let given = written_fields(&subtype, item.fields, texts, item.compositions, format)?;
         let fields = self.offered(&subtype, None, given, &Map::new()).await?;
         let request = match (
             &item.stage,
@@ -459,7 +460,10 @@ impl<'a> Person<'a> {
         }
         let content = item.title.is_some()
             || item.status.is_some()
-            || !(item.fields.is_empty() && item.texts.is_empty() && item.compositions.is_empty());
+            || !(item.fields.is_empty()
+                && item.texts.is_empty()
+                && item.text_lists.is_empty()
+                && item.compositions.is_empty());
         let request = match (&item.stage, &set) {
             (None, _) => None,
             (Some(stage), Some(set)) => {
@@ -476,8 +480,9 @@ impl<'a> Person<'a> {
             return Ok(raw);
         }
         let subtype = self.subtype_of(&raw).await?;
-        let format = self.formats(Some(&base), &item.texts).await?;
-        let given = written_fields(&subtype, item.fields, item.texts, item.compositions, format)?;
+        let texts = super::texts_of(item.texts, item.text_lists);
+        let format = self.formats(Some(&base), &texts).await?;
+        let given = written_fields(&subtype, item.fields, texts, item.compositions, format)?;
         let fields = self
             .offered(&subtype, Some(&base), given, &base.fields)
             .await?;
@@ -527,11 +532,12 @@ impl<'a> Person<'a> {
         let subtype = self.subtype_of(&original).await?;
         let existing =
             translation::visible_translation_in(ctx, principal, &original, &code).await?;
-        let format = self.formats(existing.as_ref(), &translation.texts).await?;
+        let texts = super::texts_of(translation.texts, translation.text_lists);
+        let format = self.formats(existing.as_ref(), &texts).await?;
         let given = written_fields(
             &subtype,
             translation.fields,
-            translation.texts,
+            texts,
             std::collections::BTreeMap::new(),
             format,
         )?;

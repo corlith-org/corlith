@@ -26,7 +26,7 @@
 //!    refuses at once when full (`busy`, which skips decoration and is never charged);
 //!    notifications have a lane of their own and run off the caller's path in a bounded
 //!    per-plugin background lane (at most [`Limits::max_background_calls_per_plugin`],
-//!    drops counted per plugin);
+//!    more kept by the host, or dropped and counted per plugin);
 //! 6. the call, its wall-clock time charged to the partition's budget, but for what it waits for
 //!    the host in a waiting place (see "Waiting" below; time spent waiting
 //!    in a shared lane is not), and its outcome to the partition's breaker.
@@ -56,7 +56,8 @@
 //! another server ([`Waits`]) needs neither, and how long it waits is mostly not its doing: in a
 //! rush each call waits for those before it. So for that time it gives its running slot back and
 //! is not charged, and stands in a *waiting place* instead. The invariant that keeps every
-//! protection of the budget: **a call that holds a running slot is charged for it**.
+//! protection of the budget: **a call that holds a running slot is charged for it**, to one allowance
+//! or the other.
 //!
 //! * Waiting places are bounded, [`Limits::max_waiting_calls`] in a site: a quarter for each
 //!   partition, half of that for one plugin. Without a free one a call keeps its slot and is
@@ -68,8 +69,13 @@
 //!   up by others after it changed something, and running calls stay bounded by slots and
 //!   waiting places together.
 //! * It keeps its place in the plugin's own gate and its deadline throughout.
+//! * Work at the site's content and library (saving an item, adding or reading a file) takes no
+//!   turn at the database, since hooks of other plugins may run within it and take theirs. So the
+//!   call keeps its running slot, which bounds how many such calls use a connection. But how long
+//!   they take is the machine's doing: all of it is charged to the allowance for the database
+//!   ([`Limits::database_budget`]), and to the budget only what is computed within the polls.
 //! * Everything else is charged as running, whatever it waits for: the guest's own sleep, and
-//!   host calls that may run other plugins' hooks or handlers.
+//!   handlers of other packages.
 //!
 //! **Turns.** A host call that uses the database needs one of [`Limits::max_database_calls`]
 //! turns (`turns.rs` has the rules). They are shared between plugins, so one plugin's slow store
@@ -461,6 +467,20 @@ impl Seat {
         let off = locked(seat).wait();
         let done = charging_polls(off.then(|| Arc::clone(seat)), operation).await;
         locked(seat).go_on();
+        done
+    }
+
+    /// Do `operation`, the host's work at the site's content or library, in the running slot: all it
+    /// takes is charged to the time at the database, and to the running time only what it computes.
+    pub(crate) async fn at_the_site<T>(seat: &SharedSeat, operation: impl Future<Output = T>) -> T {
+        let _held = {
+            let mut seat = locked(seat);
+            seat.ticket.stop();
+            let partition = seat.guard.partition(seat.class.partition());
+            partition.database.charge(&seat.site.clock)
+        };
+        let done = charging_polls(Some(Arc::clone(seat)), operation).await;
+        locked(seat).ticket.start();
         done
     }
 

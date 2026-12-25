@@ -46,6 +46,7 @@ use uuid::Uuid;
 use crate::access::{Operation, Target};
 use crate::context::AppContext;
 use crate::host::Site;
+use crate::paths::{AliasFound, alias_for_visit};
 use crate::plugin_services::PLUGIN_SERVICES_MODULE;
 
 pub(crate) const CHOICES: &str = "plugin_content_choices";
@@ -118,6 +119,17 @@ pub(crate) async fn stored(
     }
 }
 
+pub(crate) type Texts = std::collections::BTreeMap<String, Vec<FormattedValue>>;
+
+/// The texts of a call by field: one, or a list of them.
+pub(crate) fn texts_of(
+    single: std::collections::BTreeMap<String, FormattedValue>,
+    mut lists: Texts,
+) -> Texts {
+    lists.extend(single.into_iter().map(|(name, text)| (name, vec![text])));
+    lists
+}
+
 /// What a call writes into the fields of an item of `subtype`, by the kind of each field: a
 /// formatted text or a composition is refused among the plain values, wherever its format is
 /// hidden, and so is anything else under `texts` and `compositions`. `format` gives the format
@@ -125,7 +137,7 @@ pub(crate) async fn stored(
 pub(crate) fn written_fields(
     subtype: &Subtype,
     fields: std::collections::BTreeMap<String, Value>,
-    texts: std::collections::BTreeMap<String, FormattedValue>,
+    texts: Texts,
     compositions: std::collections::BTreeMap<String, Value>,
     format: impl Fn(&str, Option<&str>) -> ServiceResult<String>,
 ) -> ServiceResult<Map<String, Value>> {
@@ -146,7 +158,7 @@ pub(crate) fn written_fields(
             _ => out.insert(name, value),
         };
     }
-    for (name, text) in texts {
+    for (name, texts) in texts {
         let Some(field) = subtype
             .field(&name)
             .filter(|field| field.field_type.as_str() == FORMATTED_TEXT)
@@ -155,12 +167,20 @@ pub(crate) fn written_fields(
                 "`{name}` is no field of formatted text"
             )));
         };
-        let format = format(&name, text.format.as_deref())?;
-        let value = serde_json::json!({ "value": text.text, "format": format });
+        let mut values = Vec::with_capacity(texts.len());
+        for text in texts {
+            let format = format(&name, text.format.as_deref())?;
+            values.push(serde_json::json!({ "value": text.text, "format": format }));
+        }
         let value = if field.cardinality.is_multiple() {
-            Value::Array(vec![value])
+            Value::Array(values)
         } else {
-            value
+            match (values.pop(), values.is_empty()) {
+                (Some(value), true) => value,
+                _ => {
+                    return Err(ServiceError::invalid(format!("`{name}` holds one text")));
+                }
+            }
         };
         out.insert(name, value);
     }
@@ -308,6 +328,54 @@ impl ContentService for Content {
                 person.get(entity_type, id).await
             }
         }
+    }
+
+    async fn locate(
+        &self,
+        plugin: &Identifier,
+        acting: &Acting,
+        entity_type: &Identifier,
+        path: &str,
+    ) -> ServiceResult<Option<String>> {
+        let ctx = self.site.context()?;
+        open(entity_type)?;
+        let Some(path) = corlith_paths::canonical::canonicalise(path) else {
+            return Ok(None);
+        };
+        // The address inside the site (`/content/<id>`), then an alias: of the site's own
+        // language first.
+        let internal = ctx.paths.routed().iter().find_map(|routed| {
+            let nil = Uuid::nil();
+            let internal = routed.internal_path(nil);
+            let base = internal.strip_suffix(&nil.to_string())?;
+            Uuid::parse_str(path.strip_prefix(base)?).ok()
+        });
+        let id = match internal {
+            Some(id) => id,
+            None => {
+                let own = ctx.languages.settings().await?.default;
+                let hit = match acting {
+                    Acting::Package => match ctx.paths.alias_in_slot(&path, &own).await? {
+                        Some(hit) => Some(hit),
+                        None => ctx.paths.alias_at(&path).await?,
+                    },
+                    // As the site's pages: the address of a version they may not see is unknown.
+                    Acting::Person { .. } | Acting::Visitor { .. } => {
+                        let person = person::Person::of(&ctx, plugin, acting, false).await?;
+                        match alias_for_visit(&ctx, &person.principal, &path, &own).await? {
+                            AliasFound::Item(hit) => Some(hit),
+                            AliasFound::Hidden | AliasFound::Nothing => None,
+                        }
+                    }
+                };
+                match hit {
+                    Some(hit) => hit.entity_id,
+                    None => return Ok(None),
+                }
+            }
+        };
+        let found = stored(&ctx, entity_type, &id.to_string()).await?;
+        Ok(found.map(|item| item.item_id().to_string()))
     }
 
     async fn query(

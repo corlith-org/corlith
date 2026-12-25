@@ -117,6 +117,33 @@ describe("runs in the DOM", () => {
     expect(readRuns(root)).toEqual([{ text: "a\nstyled" }, { text: "bold", marks: ["strong"] }, { text: "click" }]);
   });
 
+  it("are read from a region in a frame, whose elements are another window's", () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const inside = frame.contentDocument;
+    const root = inside?.createElement("div");
+    if (inside === null || root === undefined) {
+      throw new Error("the frame has a document");
+    }
+    inside.body.append(root);
+    const runs: Run[] = [{ text: "Hello " }, { text: "big", marks: ["strong"] }, { text: " world\n", link: "/about" }];
+    renderRuns(root, runs);
+    expect(root.querySelector("strong")).not.toBeInstanceOf(Element);
+    expect(readRuns(root)).toEqual(runs);
+    select(root, 4, 8);
+    expect(selectionIn(root)).toEqual({ start: 4, end: 8 });
+    frame.remove();
+  });
+
+  it("keeps what a designed page's runs carry beside these", () => {
+    const root = document.createElement("div");
+    const runs = [{ text: "a", marks: ["underline", "raised"] }, { text: "b", marks: ["strike"], colour: "token:accent", link: "/x" }, { text: "c", marks: ["lowered"] }] as unknown as Run[];
+    renderRuns(root, runs);
+    expect(readRuns(root)).toEqual(runs);
+    // One colour is not another.
+    expect(normalizeRuns([{ text: "a", colour: "x" }, { text: "b", colour: "y" }] as unknown as Run[])).toHaveLength(2);
+  });
+
   it("map the selection to text offsets and back", () => {
     const root = document.createElement("div");
     document.body.append(root);

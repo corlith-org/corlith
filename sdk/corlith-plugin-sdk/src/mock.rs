@@ -277,6 +277,7 @@ impl TestRequest {
 pub(crate) mod raw {
     use serde::de::DeserializeOwned;
 
+    use super::raw_content::library;
     use super::{Error, ServiceError, State, Value, current};
     use crate::bindings::corlith::plugin::types::{
         HttpRequest, HttpResponse, LogLevel, PluginError,
@@ -536,14 +537,20 @@ pub(crate) mod raw {
     }
 
     pub fn media_get(id: &str) -> Reply<Option<String>> {
-        with("media:read", |state| {
-            state.services.media(id)?.as_ref().map(write).transpose()
+        with("", |state| {
+            let public = library(state)?;
+            let found = state.services.media(id)?;
+            let seen = found.filter(|item| !(public && item.private));
+            seen.as_ref().map(write).transpose()
         })
     }
 
     pub fn media_query(query: &str) -> Reply<String> {
-        with("media:read", |state| {
-            write(&state.services.query_media(&read(query)?)?)
+        with("", |state| {
+            let public = library(state)?;
+            let mut page = state.services.query_media(&read(query)?)?;
+            page.items.retain(|item| !(public && item.private));
+            write(&page)
         })
     }
 
@@ -627,6 +634,16 @@ pub(crate) mod raw_content {
         }
     }
 
+    /// Whether only the public files of the library are seen (`media:public` without
+    /// `media:read`).
+    pub(super) fn library(state: &State) -> Result<bool, ServiceError> {
+        let public = !holds(state, "media:read") && holds(state, "media:public");
+        if !public {
+            granted(state, "media:read")?;
+        }
+        Ok(public)
+    }
+
     pub fn site_info() -> Reply<String> {
         with("", |state| write(&state.services.content.site))
     }
@@ -660,6 +677,15 @@ pub(crate) mod raw_content {
             let item = content.get(options.as_visitor, entity_type, id);
             item.as_ref().map(write).transpose()
         })
+    }
+
+    pub fn content_at(entity_type: &str, path: &str, options: &str) -> Reply<Option<String>> {
+        let id = with("", |state| {
+            visible(state, entity_type, read::<ItemOptions>(options)?.as_visitor)?;
+            crate::content::check_item_path(path)?;
+            Ok(state.services.content.at(entity_type, path))
+        })?;
+        id.map_or(Ok(None), |id| content_get(entity_type, &id, options))
     }
 
     pub fn content_query(entity_type: &str, query: &str) -> Reply<String> {
@@ -784,8 +810,9 @@ pub(crate) mod raw_visitors {
     use super::raw_content::{granted, now, visitor};
     use crate::services::{ServiceError, check_key};
     use crate::visitors::{
-        CardFilter, CardPage, Consent, FileGrant, GateRule, RedirectRule, ShortLink, check_gate,
-        check_redirects, check_remember, check_short_path, check_site_file,
+        CardFilter, CardPage, Consent, FileGrant, GateRule, RedirectRule, ShortLink, SitemapPage,
+        check_gate, check_redirects, check_remember, check_short_path, check_site_file,
+        check_sitemap,
     };
 
     /// What changes the site for everyone is refused to a visitor's `GET`. Whether a route is
@@ -984,6 +1011,16 @@ pub(crate) mod raw_visitors {
         })
     }
 
+    pub fn sitemap_set(pages: &str) -> Reply<()> {
+        with("sitemap:pages", |state| {
+            administering(state)?;
+            let pages: Vec<SitemapPage> = read(pages)?;
+            check_sitemap(&pages)?;
+            state.services.visitors.sitemap = pages;
+            Ok(())
+        })
+    }
+
     pub fn cards_visible(filter: &str) -> Reply<String> {
         with("cards:visible", |state| {
             visitor(state, false)?;
@@ -998,7 +1035,7 @@ pub(crate) mod raw_visitors {
 /// which hosts a connection or a setting has is the manifest's, which a test does not load.
 pub(crate) mod raw_outside {
     use super::raw::{Reply, answer, read, with, write};
-    use super::raw_content::granted;
+    use super::raw_content::{granted, library};
     use crate::bindings::corlith::plugin::types::{HttpRequest, HttpResponse};
     use crate::content::ItemRef;
     use crate::outside::{Attachment, Delivery, LinkQuery, is_picture};
@@ -1082,7 +1119,13 @@ pub(crate) mod raw_outside {
     }
 
     pub fn media_read(id: &str, _width: u32) -> Reply<Vec<u8>> {
-        with("media:read", |state| state.services.outside.picture(id))
+        with("", |state| {
+            let public = library(state)?;
+            if public && state.services.media(id)?.is_some_and(|item| item.private) {
+                return Err(ServiceError::not_found("no such picture"));
+            }
+            state.services.outside.picture(id)
+        })
     }
 
     pub fn links_query(query: &str) -> Reply<String> {

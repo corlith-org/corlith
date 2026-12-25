@@ -16,7 +16,7 @@ import ErrorPage from "./Error";
 import SiteEntity from "./Site/Entity";
 import Home from "./Site/Home";
 
-const NO_LINKS = { accounts: { registration: false, password_reset: false } };
+const NO_LINKS = { accounts: { registration: false, password_reset: false }, to: null };
 
 describe("Auth/Login", () => {
   it("posts credentials and clears the password on error", async () => {
@@ -33,6 +33,17 @@ describe("Auth/Login", () => {
     expect(sent).toMatchObject({ url: "/login", method: "post", data: { identifier: "admin", password: "wrong" } });
     sent.options.onError?.({});
     await vi_waitForEmpty(password);
+  });
+});
+
+describe("Auth/Login on the way to a page", () => {
+  it("sends along the page to go on to", async () => {
+    const visits = spyVisits();
+    renderPage(Login, { ...NO_LINKS, to: "/members/letter?page=2" });
+    await userEvent.type(screen.getByRole("textbox", { name: /Username or email/ }), "ada");
+    await userEvent.type(screen.getByLabelText(/^Password/), "right");
+    await userEvent.click(screen.getByRole("button", { name: "Log in" }));
+    expect(visit(visits).data).toMatchObject({ to: "/members/letter?page=2" });
   });
 });
 
@@ -262,13 +273,13 @@ describe("Auth/Login account links", () => {
   });
 
   it("links to sign-up and to password reset when they are on", () => {
-    renderPage(Login, { accounts: { registration: true, password_reset: true } });
+    renderPage(Login, { accounts: { registration: true, password_reset: true }, to: null });
     expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/register");
     expect(screen.getByRole("link", { name: "Forgot your password?" })).toHaveAttribute("href", "/forgot-password");
   });
 
   it("offers only what is on", () => {
-    renderPage(Login, { accounts: { registration: false, password_reset: true } });
+    renderPage(Login, { accounts: { registration: false, password_reset: true }, to: null });
     expect(screen.queryByRole("link", { name: "Create an account" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Forgot your password?" })).toBeInTheDocument();
   });

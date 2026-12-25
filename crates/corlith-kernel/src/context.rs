@@ -25,11 +25,16 @@ use crate::plugins::Plugins;
 pub const SITE_CONFIG: &str = "system.site";
 /// Longest accepted site name, in characters.
 pub const SITE_NAME_MAX_CHARS: usize = 128;
+/// Longest site slogan.
+pub const SITE_SLOGAN_MAX_CHARS: usize = 200;
 
 /// Site-wide settings editable in the admin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteConfig {
     pub name: String,
+    /// A few words under the name, where a page shows them; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slogan: String,
     /// Content subtype listed on the front page; empty for every subtype.
     #[serde(default)]
     pub front_page_subtype: String,
@@ -37,6 +42,9 @@ pub struct SiteConfig {
     /// in"). It hides links only: `/login` works either way.
     #[serde(default = "shown")]
     pub visitor_account_links: bool,
+    /// The icon shown in the browser tab: a public raster image of the media library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<uuid::Uuid>,
     /// What `/` shows in place of the list of items ([`crate::home`]); empty for the list.
     #[serde(default)]
     pub home_page: String,
@@ -126,6 +134,8 @@ pub struct Services {
     pub themes: crate::themes::ThemeService,
     /// Site search: the index and the search budgets ([`crate::search`]).
     pub search: crate::search::SearchService,
+    /// The other events plugins have not been told of yet ([`crate::plugin_events`]).
+    pub(crate) happenings: crate::plugin_events::Happenings,
     /// The page views plugins have not been told of yet ([`crate::plugin_visits`]).
     pub(crate) visits: crate::plugin_visits::VisitLog,
     /// The catalogue of plugins as it was last read ([`crate::browse`]).
@@ -311,6 +321,11 @@ impl AppContext {
         }
     }
 
+    /// The content item whose one address `/` is now ([`crate::home::item`]).
+    pub async fn home_item(&self) -> Result<Option<uuid::Uuid>> {
+        crate::home::item(self).await
+    }
+
     /// The site settings as shown in the task's language (the site name translated by the
     /// language's overlay: `crate::language::configuration`). For pages; never save it.
     pub async fn site_shown(&self) -> Result<SiteConfig> {
@@ -325,8 +340,10 @@ impl AppContext {
     async fn load_site(&self) -> Result<SiteConfig> {
         let defaults = || SiteConfig {
             name: self.settings.app.name.clone(),
+            slogan: String::new(),
             front_page_subtype: String::new(),
             visitor_account_links: true,
+            icon: None,
             home_page: String::new(),
         };
         Ok(match self.config.get_as::<SiteConfig>(SITE_CONFIG).await {
@@ -339,13 +356,15 @@ impl AppContext {
         })
     }
 
-    /// Validate and store the site settings. Errors are keyed `name` and
-    /// `front_page_subtype`.
+    /// Validate and store the site settings. Errors are keyed `name`, `slogan`,
+    /// `front_page_subtype`, `home_page` and `icon`.
     pub async fn save_site(&self, site: SiteConfig) -> Result<SiteConfig> {
         let site = SiteConfig {
             name: site.name.trim().to_owned(),
+            slogan: site.slogan.trim().to_owned(),
             front_page_subtype: site.front_page_subtype.trim().to_owned(),
             visitor_account_links: site.visitor_account_links,
+            icon: site.icon,
             home_page: site.home_page.trim().to_owned(),
         };
         let mut errors = site_problems(&site);
@@ -375,6 +394,15 @@ impl AppContext {
         {
             errors.add("home_page", problem);
         }
+        if let Some(icon) = site.icon
+            && self
+                .themes
+                .public_picture(&self.media, &icon.to_string())
+                .await?
+                .is_null()
+        {
+            errors.add("icon", msg!("kernel-themes-logo"));
+        }
         errors.into_result()?;
         // Under the authority gate's lock: the write moves the decision epoch and records the
         // invalidation of what was cached from it in its own transaction.
@@ -396,7 +424,7 @@ impl Deref for AppContext {
 }
 
 /// Problems with site settings `site` (shared by the settings form and imports): errors
-/// keyed `name` and `front_page_subtype` (the subtype's existence is checked by the form).
+/// keyed `name`, `slogan` and `front_page_subtype` (the subtype's existence is checked by the form).
 pub fn site_problems(site: &SiteConfig) -> ValidationErrors {
     let mut errors = ValidationErrors::new();
     let length = site.name.trim().chars().count();
@@ -404,6 +432,13 @@ pub fn site_problems(site: &SiteConfig) -> ValidationErrors {
         errors.add(
             "name",
             msg!("kernel-site-name-length", max = SITE_NAME_MAX_CHARS),
+        );
+    }
+    let slogan = site.slogan.trim();
+    if slogan.chars().count() > SITE_SLOGAN_MAX_CHARS || slogan.chars().any(char::is_control) {
+        errors.add(
+            "slogan",
+            msg!("kernel-site-slogan-length", max = SITE_SLOGAN_MAX_CHARS),
         );
     }
     let subtype = site.front_page_subtype.trim();
@@ -470,8 +505,10 @@ impl corlith_entity::ConfigSchema for SiteSchema {
         match serde_json::from_value::<StrictSite>(data.clone()) {
             Ok(site) => site_problems(&SiteConfig {
                 name: site.name,
+                slogan: site.slogan,
                 front_page_subtype: site.front_page_subtype,
                 visitor_account_links: site.visitor_account_links,
+                icon: site.icon,
                 home_page: site.home_page,
             }),
             Err(error) => {
@@ -484,7 +521,7 @@ impl corlith_entity::ConfigSchema for SiteSchema {
         }
     }
 
-    /// The site's name.
+    /// The site's name and slogan.
     fn translatable(
         &self,
         _name: &str,
@@ -496,6 +533,11 @@ impl corlith_entity::ConfigSchema for SiteSchema {
             corlith_entity::config_translation::pointer(&["name"]),
             SITE_NAME_MAX_CHARS,
         );
+        members.line(
+            "slogan",
+            corlith_entity::config_translation::pointer(&["slogan"]),
+            SITE_SLOGAN_MAX_CHARS,
+        );
         members.finish()
     }
 }
@@ -506,9 +548,13 @@ impl corlith_entity::ConfigSchema for SiteSchema {
 struct StrictSite {
     name: String,
     #[serde(default)]
+    slogan: String,
+    #[serde(default)]
     front_page_subtype: String,
     #[serde(default = "shown")]
     visitor_account_links: bool,
+    #[serde(default)]
+    icon: Option<uuid::Uuid>,
     #[serde(default)]
     home_page: String,
 }

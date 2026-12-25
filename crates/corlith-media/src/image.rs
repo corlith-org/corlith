@@ -124,6 +124,8 @@ pub enum RasterFormat {
 }
 
 impl RasterFormat {
+    pub const ALL: [Self; 4] = [Self::Jpeg, Self::Png, Self::Gif, Self::Webp];
+
     pub fn from_mime(mime: &str) -> Option<Self> {
         match mime {
             "image/jpeg" => Some(Self::Jpeg),
@@ -714,7 +716,7 @@ fn check_structure(
 }
 
 /// The size of a `width`×`height` image after `operation` (see `apply`).
-fn after(width: u32, height: u32, operation: &Operation) -> (u32, u32) {
+pub(crate) fn after(width: u32, height: u32, operation: &Operation) -> (u32, u32) {
     match *operation {
         Operation::Scale {
             width: max_w,

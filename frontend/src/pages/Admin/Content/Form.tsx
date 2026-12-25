@@ -4,6 +4,7 @@ import { Button } from "../../../components/Button";
 import { Notice, Time } from "../../../components/display";
 import { ScheduleFields } from "../../../components/ScheduleFields";
 import { CheckboxField, Field } from "../../../components/Field";
+import type { DesignLink } from "../../../components/DesignedField";
 import { FieldInput } from "../../../components/FieldInput";
 import { Select, TextInput } from "../../../components/inputs";
 import { ContentPathFields } from "../../../components/ContentPathFields";
@@ -17,6 +18,7 @@ import { extrasPayload, initialExtras, type ContentExtras } from "../../../lib/c
 import { grouped, initialValues, submitValue } from "../../../lib/fields";
 import { humanize } from "../../../lib/format";
 import { postJson } from "../../../lib/stream";
+import { DraftLine } from "../../../lib/drafts";
 import { contentUrl, newContentUrl, previewUrl, translationsUrl, workingCopyUrl, type EditSubject } from "../../../lib/routes";
 import type { ContentFormProps, ContentPayload, OfferedComponent } from "../../../types/contract";
 import type { JsonValue } from "../../../types/json";
@@ -46,6 +48,7 @@ export default function ContentForm({
   menus,
   menu_link,
   working_copy = null,
+  draft_saved_at = null,
   composition = {},
   schedule = null,
   translation = null,
@@ -67,8 +70,9 @@ export default function ContentForm({
     ...(entity && !adding ? { revision_id: entity.revision_id } : {}),
   });
   const offered = entry_form.components;
-  // Only the fields the entry form offers are sent: the others keep their stored values.
-  form.transform(({ extras, keep_outdated, move, note, ...data }): ContentPayload => {
+  /** `design`: the field to go on designing once a new item is saved. */
+  const payload = ({ extras, keep_outdated, move, note, ...data }: ContentFormData, design?: string): ContentPayload => {
+    // Only the fields the entry form offers are sent: the others keep their stored values.
     const fields: Record<string, JsonValue> = {};
     for (const component of offered) {
       const definition = subtype.fields.find((field) => field.name === component.field);
@@ -82,9 +86,14 @@ export default function ContentForm({
       entry_form: entry_form.name,
       ...(translation?.mode === "edit" && keep_outdated ? { keep_outdated } : {}),
       ...(stages !== null && move !== "" ? { move, note } : {}),
+      ...(design === undefined ? {} : { design }),
       ...extrasPayload(extras, menu_link, data.title),
     };
-  });
+  };
+  const [line] = useState(() => new DraftLine(draft_saved_at));
+  // The draft this window has seen is done with once the item is saved; another window's is not.
+  const whole = (data: ContentFormData, design?: string) => ({ ...payload(data, design), ...(adding ? {} : { saved_at: line.seen }) });
+  form.transform((data) => whole(data));
   const conflict = form.error("revision_id");
   const subject: EditSubject = entity ? { entityType: entity.entity_type, id: entity.id } : { entityType: subtype.entity_type, subtype: subtype.name };
   // A stored working copy waits for the user's decision before autosave may replace it.
@@ -105,7 +114,7 @@ export default function ContentForm({
       ...(form.data.revision_id === undefined ? {} : { revision_id: form.data.revision_id }),
     };
   };
-  const autosave = useAutosave(workingCopyUrl(subject), draftPayload(), !adding && pendingCopy === null && !form.processing);
+  const autosave = useAutosave(workingCopyUrl(subject), draftPayload(), line, !adding && pendingCopy === null && !form.processing);
   const restore = () => {
     if (pendingCopy === null) {
       return;
@@ -120,8 +129,28 @@ export default function ContentForm({
   };
   const discard = () => {
     setPendingCopy(null);
-    void postJson(workingCopyUrl(subject, true), {}).catch(() => undefined);
+    void line.post((sent) => postJson(workingCopyUrl(subject, true), sent), {}, { again: false }).catch(() => undefined);
   };
+  const [designFailed, setDesignFailed] = useState(false);
+  /** To the designer, with what was typed here in the working copy both share. */
+  const openDesigner = (field: string) => {
+    if (entity === null) {
+      form.transform((data) => whole(data, field));
+      line.afterwards(() => {
+        form.submit("post", newContentUrl(subtype.entity_type, subtype.name));
+      });
+      return;
+    }
+    const href = `${contentUrl(entity.entity_type, entity.id, "design")}?${new URLSearchParams({ field }).toString()}`;
+    // A form nothing was typed in leaves no working copy behind.
+    void (form.isDirty ? autosave.flush() : Promise.resolve(true)).then((saved) => {
+      setDesignFailed(!saved);
+      if (saved) {
+        router.visit(href);
+      }
+    });
+  };
+  const designLink: DesignLink = { state: adding ? "new" : entity === null ? "create" : pendingCopy === null ? "ready" : "asked", failed: designFailed, open: openDesigner };
   // A panel proposes text; for formatted text the format stays the person's.
   const take = (name: string, value: JsonValue) => {
     if (name === "title") {
@@ -153,13 +182,15 @@ export default function ContentForm({
   };
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (translation) {
-      form.submit(adding ? "post" : "put", translation.action);
-    } else if (entity) {
-      form.submit("put", contentUrl(entity.entity_type, entity.id));
-    } else {
-      form.submit("post", newContentUrl(subtype.entity_type, subtype.name));
-    }
+    line.afterwards(() => {
+      if (translation) {
+        form.submit(adding ? "post" : "put", translation.action);
+      } else if (entity) {
+        form.submit("put", contentUrl(entity.entity_type, entity.id));
+      } else {
+        form.submit("post", newContentUrl(subtype.entity_type, subtype.name));
+      }
+    });
   };
   const sectionLabel = (name: string) => entry_form.sections.find((section) => section.name === name)?.label ?? humanize(name);
   const input = (component: OfferedComponent) => {
@@ -174,6 +205,7 @@ export default function ContentForm({
         offered={component}
         terms={Object.hasOwn(terms, definition.name) ? terms[definition.name] : undefined}
         composition={Object.hasOwn(composition, definition.name) ? composition[definition.name] : undefined}
+        design={designLink}
         value={form.data.fields[definition.name] ?? null}
         errors={form.errors}
         textFormats={text_formats}

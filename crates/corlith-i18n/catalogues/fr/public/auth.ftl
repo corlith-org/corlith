@@ -69,3 +69,9 @@ auth-enrol-confirm = Confirmer l’application d’authentification
 auth-enrol-code-description = Saisissez le code à six chiffres que l’application affiche maintenant.
 auth-enrol-password = Votre mot de passe actuel
 auth-enrol-password-description = Confirmez que c’est vous avant d’activer la nouvelle application d’authentification.
+
+## The password of a page a plugin closed.
+auth-pass-title = Cette page a un mot de passe
+auth-pass-description = Saisissez le mot de passe reçu pour continuer.
+auth-pass-password = Mot de passe de la page
+auth-pass-continue = Continuer

@@ -513,15 +513,18 @@ impl Jobs {
     /// a package, invalid options, a payload over the size limit, a producer at its quota of
     /// unfinished jobs, or a package job due further ahead than its quota allows.
     ///
-    /// A package's job always goes to [`JobsConfig::package_queue`], its priority is
-    /// lowered to its quota's `max_priority`, and its attempts and timeout to the
+    /// A package's job always goes to [`JobsConfig::package_queue`] (or its [`Quota::queue`]), its
+    /// priority is lowered to its quota's `max_priority`, and its attempts and timeout to the
     /// configured defaults. Every job's attempts are capped at [`MAX_ATTEMPTS_LIMIT`].
     pub async fn enqueue_in(&self, tx: &mut Tx, mut job: NewJob) -> Result<Enqueued> {
         job.validate()?;
         let config = &self.inner.config;
         let quota = self.quota(&job.producer);
         if job.producer.is_package() {
-            job.queue.clone_from(&config.package_queue);
+            quota
+                .queue
+                .unwrap_or(&config.package_queue)
+                .clone_into(&mut job.queue);
             job.priority = Ord::min(job.priority, quota.max_priority);
             job.max_attempts = Some(Ord::min(
                 job.max_attempts.unwrap_or(config.max_attempts),
@@ -567,7 +570,7 @@ impl Jobs {
                 ),
             ));
         }
-        self.check_pending(tx, &producer, quota.max_pending).await?;
+        self.check_pending(tx, &producer, &quota, bytes).await?;
         let stamp = Timestamp::saturating(now);
         let id = Uuid::now_v7();
         let max_attempts = job
@@ -660,9 +663,16 @@ impl Jobs {
         })
     }
 
-    /// Refuse when `producer` already has `max` unfinished jobs. The producer's row is
+    /// Refuse when one more of `bytes` is over what `quota` lets `producer` have unfinished. The producer's row is
     /// locked first, so concurrent enqueues of one producer are counted one after another.
-    async fn check_pending(&self, tx: &mut Tx, producer: &str, max: u64) -> Result<()> {
+    async fn check_pending(
+        &self,
+        tx: &mut Tx,
+        producer: &str,
+        quota: &Quota,
+        bytes: usize,
+    ) -> Result<()> {
+        let max = quota.max_pending;
         tx.execute(
             &Query::insert()
                 .into_table("job_producers")
@@ -700,6 +710,34 @@ impl Jobs {
             return Err(Error::invalid(
                 "producer",
                 format!("{producer} has {count} unfinished jobs; its quota is {max}"),
+            ));
+        }
+        if quota.max_pending_bytes == u64::MAX {
+            return Ok(());
+        }
+        // Read as text: the sum of a big integer has another type on every database.
+        let (held,): (Option<String>,) = tx
+            .fetch_one(
+                &Query::select()
+                    .expr(Expr::expr(Func::sum(Expr::col("payload_bytes"))).cast_as(TEXT_CAST))
+                    .from(TABLE)
+                    .and_where(Expr::col("producer").eq(producer))
+                    .and_where(
+                        Expr::col("state")
+                            .is_in([JobState::Pending.as_str(), JobState::Running.as_str()]),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        let held = bytes_held(held.as_deref())?;
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        if held.saturating_add(bytes) > quota.max_pending_bytes {
+            return Err(Error::invalid(
+                "producer",
+                format!(
+                    "{producer} has unfinished jobs of {held} bytes; its quota is {}",
+                    quota.max_pending_bytes
+                ),
             ));
         }
         Ok(())
@@ -1083,6 +1121,19 @@ async fn stopped(
     }
 }
 
+/// The sum of the payloads, as a database wrote it; `None` of no jobs.
+fn bytes_held(sum: Option<&str>) -> Result<u64> {
+    let Some(sum) = sum else {
+        return Ok(0);
+    };
+    sum.trim()
+        .parse()
+        .map_err(|_| Error::internal(format!("the jobs' payloads add up to {sum:?} bytes")))
+}
+
+/// A type every database can turn a sum into, whatever it adds up in.
+const TEXT_CAST: &str = "char(40)";
+
 /// A handler-chosen delay, kept within [`MIN_RETRY_DELAY`] and [`MAX_RETRY_DELAY`].
 pub(crate) fn bounded_delay(delay: Duration) -> Duration {
     delay.clamp(MIN_RETRY_DELAY, MAX_RETRY_DELAY)
@@ -1341,6 +1392,16 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sum_that_cannot_be_read_is_not_none() {
+        assert_eq!(bytes_held(None).expect("no jobs"), 0);
+        // MySQL and Postgres pad and may write a decimal's zeros differently.
+        assert_eq!(bytes_held(Some("1200  ")).expect("a sum"), 1200);
+        for sum in ["", "1.2e9", "many"] {
+            assert!(bytes_held(Some(sum)).is_err(), "{sum}");
+        }
+    }
 
     #[test]
     fn config_defaults() {

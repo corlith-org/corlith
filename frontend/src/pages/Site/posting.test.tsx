@@ -18,7 +18,9 @@ import type {
   Layout,
   NavLink,
   Piece,
+  SiteAccountProps,
   SiteCardProps,
+  SiteClosedProps,
   SiteEntityProps,
   SiteHomeProps,
   SiteListingProps,
@@ -77,7 +79,14 @@ function layout(zones: ZoneName[]): Layout {
 
 /** Every page with everything it can show. */
 const PAGES = {
+  "Site/Account": { pages: [{ title: "My tickets", href: "/plugins/desk/mine" }] } satisfies SiteAccountProps,
   "Site/Card": { ...context, card: { id: "c", title: "Ada", fields: {} }, display: renderTree() } satisfies SiteCardProps,
+  "Site/Closed": {
+    message: "For members.",
+    summary: { title: "Letter", text: "To members." },
+    pass: "/login/pass/warden/members?to=/letter",
+    sign_in: "/login",
+  } satisfies SiteClosedProps,
   "Site/Entity": item,
   "Site/Home": { ...context, items, displays: { [ENTITY_ID]: renderTree() } } satisfies SiteHomeProps,
   "Site/Listing": {
@@ -160,7 +169,7 @@ function methodsUsed(container: HTMLElement): string[] {
   return [...visits.mock.calls.map((_, index) => visit(visits, index).method), ...other].map((method) => method.toLowerCase());
 }
 
-beforeAll(loadDocumentView);
+beforeAll(() => loadDocumentView());
 
 describe("a public page for a visitor who is not signed in", () => {
   it("is checked, whichever it is", () => {

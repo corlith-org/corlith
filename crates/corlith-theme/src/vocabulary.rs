@@ -182,11 +182,13 @@ impl PageKind {
     pub fn of_component(component: &str) -> Option<PageKind> {
         match component {
             "Site/Home" => Some(PageKind::Home),
-            "Site/Entity" | "Site/Preview" | "Site/Card" | "Site/Plugin" => Some(PageKind::Item),
+            "Site/Entity" | "Site/Preview" | "Site/Card" | "Site/Plugin" | "Site/Account" => {
+                Some(PageKind::Item)
+            }
             "Site/Term" => Some(PageKind::Term),
             "Site/Listing" => Some(PageKind::Listing),
             "Site/Search" => Some(PageKind::Search),
-            "Error" => Some(PageKind::Error),
+            "Error" | "Site/Closed" => Some(PageKind::Error),
             _ if component.starts_with("Auth/") => Some(PageKind::Account),
             _ => None,
         }

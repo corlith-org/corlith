@@ -127,6 +127,8 @@ services:
       context: .
       target: runtime
     image: corlith:latest
+    # Longer than changes and jobs under way get at a stop (docs/guide/self-hosting.md).
+    stop_grace_period: 90s
     depends_on:
       db:
         condition: service_healthy

@@ -148,6 +148,44 @@ renditions = [
 /// modules' own markers, so configuration moved to another site does not carry it.
 const STARTS_WITH_RENDITIONS: &str = "system.module.renditions";
 
+/// Films and sound a new site takes beside [`UploadPolicy::default`]'s types. They go through the
+/// same checks (the type read from the bytes, on the list, agreeing with the name and with what the
+/// browser said), nothing on the server decodes them, and they are served like every other file:
+/// `nosniff`, in a sandbox, in parts. What such a file says beside the film stays in it.
+pub const STARTING_FILMS: [&str; 4] = ["video/mp4", "video/webm", "audio/mpeg", "audio/mp4"];
+
+/// Marks a site made since there are [`STARTING_FILMS`], like [`STARTS_WITH_RENDITIONS`].
+const STARTS_WITH_FILMS: &str = "system.module.films";
+
+/// Whether this is a site made since there is what `marker` stands for. It is marked before any
+/// module is installed: a start that is interrupted leaves the site a new one.
+async fn made_with(config: &corlith_entity::ConfigStore, marker: &str) -> Result<bool> {
+    if config.get(marker).await?.is_some() {
+        return Ok(true);
+    }
+    let is_new = config.get("system.module.system").await?.is_none();
+    if is_new {
+        config.set(marker, &json!({ "version": "1" })).await?;
+    }
+    Ok(is_new)
+}
+
+/// Let a new site take [`STARTING_FILMS`], unless `[media.upload] allowed_types` is set. A site
+/// that existed before keeps the types it had.
+pub(crate) async fn start_films(
+    config: &corlith_entity::ConfigStore,
+    settings: &Settings,
+    media: &mut MediaSettings,
+) -> Result<()> {
+    let upload = settings.media.get("upload");
+    let is_said = upload.is_some_and(|upload| upload.get("allowed_types").is_some());
+    if made_with(config, STARTS_WITH_FILMS).await? && !is_said {
+        let films = STARTING_FILMS.map(str::to_owned);
+        media.upload.allowed_types.extend(films);
+    }
+    Ok(())
+}
+
 /// Give a new site [`STARTING_RENDITIONS`], unless `[media] renditions` is set (`[]` for none).
 /// A site that existed before them keeps what it has.
 pub(crate) async fn start_renditions(
@@ -155,15 +193,9 @@ pub(crate) async fn start_renditions(
     settings: &Settings,
     media: &mut MediaSettings,
 ) -> Result<()> {
-    let mut starts = config.get(STARTS_WITH_RENDITIONS).await?.is_some();
-    // Before any module is installed: a start that is interrupted leaves the site a new one.
-    if !starts && config.get("system.module.system").await?.is_none() {
-        config
-            .set(STARTS_WITH_RENDITIONS, &json!({ "version": "1" }))
-            .await?;
-        starts = true;
-    }
-    if starts && settings.media.get("renditions").is_none() {
+    if made_with(config, STARTS_WITH_RENDITIONS).await?
+        && settings.media.get("renditions").is_none()
+    {
         for (name, width) in [("medium", 800), ("large", 1600)] {
             let scale = rendition::Operation::Scale {
                 width: Some(width),
@@ -336,6 +368,28 @@ impl Job for MediaRemoveObjects {
     }
 }
 
+/// Make the renditions of public pictures that have none yet: those uploaded before a rendition
+/// was configured. Visitors then never wait for them, or get the original instead.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MediaPrepare {}
+
+impl Job for MediaPrepare {
+    const TYPE: &'static str = "media.prepare";
+
+    fn summary(&self) -> Value {
+        json!({ "job": Self::TYPE })
+    }
+}
+
+/// How often [`MediaPrepare`] runs, how many pictures it looks at and how long it goes on.
+const PREPARE_INTERVAL: Duration = Duration::from_secs(300);
+const PREPARE_BATCH: u64 = 50;
+const PREPARE_FOR: Duration = Duration::from_secs(60);
+/// Where it stands: the renditions it prepares for and the last picture it has done.
+const PREPARED_KEY: &str = "prepared";
+/// How long a job waits for its turn to make a rendition.
+const RENDITION_PATIENCE: Duration = Duration::from_secs(30);
+
 /// How often the removal job runs.
 pub const REMOVAL_INTERVAL: Duration = Duration::from_secs(300);
 /// A removal not confirmed this long after it was asked for is reported as stuck
@@ -395,6 +449,12 @@ impl Module for MediaModule {
                 .map(drop)
                 .map_err(JobError::from)
         });
+        registrar.job::<MediaPrepare, _, _>(|_, _, ctx: AppContext| async move {
+            ctx.media.prepare().await.map(drop).map_err(JobError::from)
+        });
+        if let Ok(often) = Every::interval(PREPARE_INTERVAL) {
+            registrar.schedule(MediaPrepare::TYPE, often, MediaPrepare::default());
+        }
         if let Ok(often) = Every::interval(REMOVAL_INTERVAL) {
             registrar.schedule(
                 MediaRemoveObjects::TYPE,
@@ -408,6 +468,7 @@ impl Module for MediaModule {
         Routes::new()
             .get("/files/{id}", serve_file)
             .get("/files/renditions/{rendition}/{id}", serve_rendition)
+            .get("/files/films/{service}/{film}", crate::films::serve)
     }
 
     /// What stored content names, read again whenever a version records more of it
@@ -539,6 +600,10 @@ pub struct FileView {
     /// Derivative URLs by rendition name (raster images only): signed, but plain ones checked on
     /// every request for a private file that an account card shows.
     pub renditions: BTreeMap<String, String>,
+    /// Width and height in each of those renditions, so that a browser can choose the one that
+    /// fits its screen; empty when the file's own size is not known.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub rendition_sizes: BTreeMap<String, (u32, u32)>,
     /// `None` as an account card shows the file ([`MediaService::view_on_card`]).
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -548,15 +613,42 @@ pub struct FileView {
 pub struct PageMedia {
     pub files: Map<String, Value>,
     pub private: bool,
+    /// What else the page then depends on: the listings, menus and settings its live parts were
+    /// filled in from ([`crate::design::live`]).
+    pub tags: Vec<corlith_cache::Tag>,
+    /// A part could not be filled in this time: the page is not kept.
+    pub passing: bool,
 }
 
 impl PageMedia {
     /// The cache metadata the files add to a page: uncacheable when one is private.
     pub fn metadata(&self) -> CacheMetadata {
-        if self.private {
+        if self.private || self.passing {
             CacheMetadata::uncacheable()
         } else {
-            CacheMetadata::new()
+            CacheMetadata::new().with_tags(self.tags.iter().cloned())
+        }
+    }
+
+    /// Whether visitors who are not signed in may share what shows this.
+    pub fn shareable(&self) -> bool {
+        !self.private && !self.passing
+    }
+
+    /// Take in what another item on the same page adds to it.
+    pub fn add(&mut self, other: Self) {
+        self.files.extend(other.files);
+        self.take(&other.tags, other.private, other.passing);
+    }
+
+    /// What a page depends on through `tags`, a private file or a part left out, without files.
+    pub(crate) fn take(&mut self, tags: &[corlith_cache::Tag], private: bool, passing: bool) {
+        self.private |= private;
+        self.passing |= passing;
+        for tag in tags {
+            if !self.tags.contains(tag) {
+                self.tags.push(tag.clone());
+            }
         }
     }
 }
@@ -867,7 +959,7 @@ impl MediaService {
 
     /// Queue the configured renditions of a new raster image (each generated once, by the
     /// `media.derive` job, within the crate's image limits).
-    async fn queue_renditions(&self, ctx: &AppContext, file: &FileRecord) {
+    pub(crate) async fn queue_renditions(&self, ctx: &AppContext, file: &FileRecord) {
         if corlith_media::RasterFormat::from_mime(&file.mime).is_none() {
             return;
         }
@@ -988,7 +1080,7 @@ impl MediaService {
             .inner
             .media
             .derivatives
-            .generate(rendition, &record)
+            .generate_in_turn(rendition, &record, RENDITION_PATIENCE)
             .await
         {
             Ok(_) | Err(Error::NotFound(_)) => Ok(()),
@@ -999,6 +1091,51 @@ impl MediaService {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// The `media.prepare` job: go on where the last run stopped, from the beginning once the
+    /// renditions are others. How many pictures were done. One that cannot be scaled is passed
+    /// over: it would stop all after it.
+    pub async fn prepare(&self) -> Result<usize> {
+        let renditions = &self.inner.settings.renditions;
+        if renditions.is_empty() {
+            return Ok(0);
+        }
+        let derivatives = &self.inner.media.derivatives;
+        let now = derivatives.fingerprint();
+        let store = self
+            .inner
+            .kv
+            .namespace(Identifier::new(crate::file_uses::RECORDED_NAMESPACE)?);
+        let stood = store.get(PREPARED_KEY).await?;
+        let after = stood
+            .as_ref()
+            .filter(|stood| stood["renditions"] == json!(now))
+            .and_then(|stood| stood["after"].as_str())
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let started = tokio::time::Instant::now();
+        let mut done = 0;
+        for file in self.files().public_pictures(after, PREPARE_BATCH).await? {
+            for rendition in renditions {
+                let name = rendition.name.as_str();
+                let made = derivatives.generate_in_turn(name, &file, RENDITION_PATIENCE);
+                match made.await {
+                    // The site is busy: the next run goes on with this picture.
+                    Err(Error::Conflict(_)) => return Ok(done),
+                    Err(error) => {
+                        tracing::warn!(%error, file = %file.id, name, "a rendition was not made");
+                    }
+                    Ok(_) => {}
+                }
+            }
+            let stands = json!({ "renditions": now, "after": file.id });
+            store.set(PREPARED_KEY, &stands).await?;
+            done += 1;
+            if started.elapsed() > PREPARE_FOR {
+                break;
+            }
+        }
+        Ok(done)
     }
 
     /// Collect temporary files nothing names past `media.gc_grace_secs`, batch by batch.
@@ -1094,7 +1231,9 @@ impl MediaService {
     }
 
     /// [`may_view`](Self::may_view), and through what. An account card's field is asked of the
-    /// cards module (the generic access refuses every card), after everything else.
+    /// cards module (the generic access refuses every card), after everything else; nothing is
+    /// shown through a part a design keeps back. Only the first [`ACCESS_REFERENCES`] of the items,
+    /// and of the cards, are looked at.
     pub async fn view_right(
         &self,
         ctx: &AppContext,
@@ -1121,28 +1260,20 @@ impl MediaService {
             // Through a reference only when the viewer may see the item *and* the field that
             // holds the reference (field access, [`crate::display::visible_fields`]; twelfth
             // review C4): a file in a hidden field is as hidden as the field.
-            let raw = match ctx.entities.get_raw(reference.entity_id).await {
-                Ok(raw) => raw,
-                Err(Error::NotFound(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            if !ctx
-                .entity_access
-                .allows(principal, Operation::View, &Target::entity(&raw))
-                .await?
-            {
+            let viewable = self.viewable(ctx, principal, reference.entity_id).await?;
+            let Some((raw, subtype, fields)) = viewable else {
                 continue;
-            }
-            let subtype = match ctx.subtypes.get(&raw.entity_type, &raw.subtype).await {
-                Ok(subtype) => subtype,
-                Err(Error::NotFound(_)) => continue,
-                Err(error) => return Err(error),
             };
-            if ctx
-                .display
-                .visible_fields(principal, &raw, &subtype)
+            if fields.contains(&reference.field_name)
+                // Nor through a part the design keeps back.
+                && crate::design::render::shows_file(
+                    &ctx.entities,
+                    &subtype,
+                    &raw,
+                    &reference.field_name,
+                    file.id,
+                )
                 .await?
-                .contains(&reference.field_name)
             {
                 return Ok(Some(ViewRight::File));
             }
@@ -1153,6 +1284,7 @@ impl MediaService {
                 principal,
                 reference.entity_id,
                 &reference.field_name,
+                file.id,
             );
             // Boxed: deciding about a card is a deep future, and every page awaits this one.
             if Box::pin(shown).await? {
@@ -1160,6 +1292,94 @@ impl MediaService {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the file `file` belongs to what `principal` may not see: an item, an account card, a
+    /// revision or a working copy holds it, by a field or by a name in a text, and no item or card
+    /// they may view shows it as it is now, outside what its design keeps back. A file nothing
+    /// holds, or only the site's configuration, is not closed. At most [`ACCESS_REFERENCES`] of the
+    /// items, and of the cards, are looked at; of a file with more, none open among them, it is.
+    pub(crate) async fn is_closed_to(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        file: Uuid,
+    ) -> Result<bool> {
+        let references = self.files().references(file).await?;
+        let of_an_item = |name: &str| {
+            !name.starts_with('~')
+                || [
+                    corlith_media::NAMED,
+                    corlith_media::CITED,
+                    corlith_media::UNDECIDED,
+                ]
+                .contains(&name)
+        };
+        let (mut cards, mut items) = (BTreeSet::new(), BTreeSet::new());
+        for reference in &references {
+            if of_an_item(&reference.field_name) {
+                let of_a_card = reference.entity_type == crate::cards::CARD;
+                let holders = if of_a_card { &mut cards } else { &mut items };
+                holders.insert(reference.entity_id);
+            }
+        }
+        for item in items.iter().take(ACCESS_REFERENCES) {
+            let Some((raw, subtype, visible)) = self.viewable(ctx, principal, *item).await? else {
+                continue;
+            };
+            // As it is now: what only its pending version names is not shown yet.
+            for field in self.naming(&raw, file) {
+                if visible.contains(&field)
+                    && self.field_shows(ctx, &subtype, &raw, &field, file).await?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        for card in cards.iter().take(ACCESS_REFERENCES) {
+            let raw = match ctx.entities.get_raw(*card).await {
+                Ok(raw) => raw,
+                Err(Error::NotFound(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            for field in self.naming(&raw, file) {
+                let shown = crate::cards::shows_file(ctx, principal, *card, &field, file);
+                if Box::pin(shown).await? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(!(items.is_empty() && cards.is_empty())
+            || references.iter().any(|reference| {
+                corlith_media::KEEPS_ONLY.contains(&reference.field_name.as_str())
+            }))
+    }
+
+    /// The fields of `stored` whose values name `file`.
+    fn naming(&self, stored: &Entity, file: Uuid) -> Vec<String> {
+        let names = |value: &Value| self.inner.namer.named(value).contains(&file);
+        let fields = stored.fields.iter().filter(|(_, value)| names(value));
+        fields.map(|(field, _)| field.clone()).collect()
+    }
+
+    /// Whether `field` of `raw`, which names `file`, does so to those who may see the field: in what
+    /// its design draws, or in a text of the parts the design does not keep back.
+    async fn field_shows(
+        &self,
+        ctx: &AppContext,
+        subtype: &Subtype,
+        raw: &Entity,
+        field: &str,
+        file: Uuid,
+    ) -> Result<bool> {
+        use crate::design::render;
+        if render::shows_file(&ctx.entities, subtype, raw, field, file).await? {
+            return Ok(true);
+        }
+        let mut left = raw.fields.clone();
+        left.retain(|name, _| name == field);
+        render::withhold(&ctx.entities, subtype, raw.item_id(), &mut left).await?;
+        Ok(self.inner.namer.named(&Value::Object(left)).contains(&file))
     }
 
     /// The files of a page's media prop (`files`: file id → view) that may be described to
@@ -1359,6 +1579,7 @@ impl MediaService {
     fn described(&self, file: &FileRecord, signed: bool) -> FileView {
         let image = corlith_media::RasterFormat::from_mime(&file.mime).is_some();
         let mut renditions = BTreeMap::new();
+        let mut rendition_sizes = BTreeMap::new();
         if image {
             let expires = (file.visibility == Visibility::Private).then(|| {
                 self.inner.clock.now()
@@ -1366,6 +1587,10 @@ impl MediaService {
                         .unwrap_or(chrono::TimeDelta::zero())
             });
             for rendition in &self.inner.settings.renditions {
+                if let (Some(width), Some(height)) = (file.width, file.height) {
+                    let size = rendition.size(width, height);
+                    rendition_sizes.insert(rendition.name.to_string(), size);
+                }
                 if !signed {
                     let name = rendition.name.to_string();
                     let url = format!("{RENDITIONS_PATH}/{name}/{}", file.id);
@@ -1382,6 +1607,7 @@ impl MediaService {
                         renditions.insert(rendition.name.to_string(), url);
                     }
                     Err(error) => {
+                        rendition_sizes.remove(rendition.name.as_str());
                         tracing::warn!(%error, file = %file.id, "could not sign a rendition URL");
                     }
                 }
@@ -1398,6 +1624,7 @@ impl MediaService {
             image,
             url: format!("{FILES_PATH}/{}", file.id),
             renditions,
+            rendition_sizes,
             created_at: Some(file.created_at.as_datetime()),
         }
     }
@@ -1412,7 +1639,21 @@ impl MediaService {
         subtype: &Subtype,
         fields: &Map<String, Value>,
     ) -> Result<PageMedia> {
-        let ids = field_files(subtype, fields, &self.inner.field_types);
+        self.page_media_with(subtype, fields, Vec::new()).await
+    }
+
+    /// [`page_media`](Self::page_media), and the files `also` (the pictures behind the parts of
+    /// a design, which the values no longer hold).
+    pub(crate) async fn page_media_with(
+        &self,
+        subtype: &Subtype,
+        fields: &Map<String, Value>,
+        also: Vec<Uuid>,
+    ) -> Result<PageMedia> {
+        let mut ids = field_files(subtype, fields, &self.inner.field_types);
+        ids.extend(also);
+        ids.sort_unstable();
+        ids.dedup();
         if ids.is_empty() {
             return Ok(PageMedia::default());
         }
@@ -1559,7 +1800,7 @@ impl MediaService {
         ctx: &AppContext,
         principal: &Principal,
         id: Uuid,
-    ) -> Result<Option<(Entity, BTreeSet<String>)>> {
+    ) -> Result<Option<(Entity, Subtype, BTreeSet<String>)>> {
         let raw = match ctx.entities.get_raw(id).await {
             Ok(raw) => raw,
             Err(Error::NotFound(_)) => return Ok(None),
@@ -1581,7 +1822,7 @@ impl MediaService {
             .display
             .visible_fields(principal, &raw, &subtype)
             .await?;
-        Ok(Some((raw, visible)))
+        Ok(Some((raw, subtype, visible)))
     }
 
     /// A field row or a name in item `id`'s values.
@@ -1594,7 +1835,7 @@ impl MediaService {
         file: Uuid,
         live: bool,
     ) -> Result<Option<FileUse>> {
-        let Some((raw, visible)) = self.viewable(ctx, principal, id).await? else {
+        let Some((raw, _, visible)) = self.viewable(ctx, principal, id).await? else {
             return Ok(None);
         };
         let mut shown = raw.fields.clone();
@@ -1648,7 +1889,7 @@ impl MediaService {
         principal: &Principal,
         item: Uuid,
     ) -> Result<Option<FileUse>> {
-        let Some((raw, _)) = self.viewable(ctx, principal, item).await? else {
+        let Some((raw, _, _)) = self.viewable(ctx, principal, item).await? else {
             return Ok(None);
         };
         if !ctx
@@ -1691,7 +1932,7 @@ impl MediaService {
         };
         let entity = match item {
             Some(item) => match self.viewable(ctx, principal, item).await? {
-                Some((raw, _)) => Some(UsedBy {
+                Some((raw, _, _)) => Some(UsedBy {
                     id: raw.id,
                     title: raw.title,
                     entity_type: raw.entity_type.to_string(),

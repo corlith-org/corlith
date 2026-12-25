@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { ConfigProps } from "../../../types/contract";
 import ConfigIndex from "./Index";
@@ -9,6 +9,7 @@ const base: ConfigProps = {
   site_settings: { name: "Old", front_page_subtype: "article", visitor_account_links: true, home_page: "" },
   home_item: null,
   home_listings: [{ name: "blog", label: "Blog" }],
+  images: [{ id: "018f0000-0000-7000-8000-000000000001", filename: "icon.png" }],
   export_available: true,
   import_preview: null,
   max_archive_bytes: 4 * 1024 * 1024,
@@ -36,17 +37,41 @@ describe("Admin/Config/Index", () => {
     expect(name).toHaveAccessibleDescription("Required.");
     await userEvent.clear(name);
     await userEvent.type(name, "New");
+    await userEvent.type(screen.getByRole("textbox", { name: "Slogan" }), "Bread daily");
     fireEvent.change(screen.getByRole("textbox", { name: /Front page/ }), { target: { value: "page" } });
     const links = screen.getByRole("checkbox", { name: "Show “Log in” to visitors" });
     expect(links).toBeChecked();
     expect(links).toHaveAccessibleDescription(/\/login still works/);
     await userEvent.click(links);
+    const icon = screen.getByRole("combobox", { name: "Icon in the browser tab" });
+    expect(icon).toHaveDisplayValue("No icon");
+    await userEvent.selectOptions(icon, "icon.png");
     await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
     expect(visit(visits)).toMatchObject({
       url: "/admin/config",
       method: "put",
-      data: { name: "New", front_page_subtype: "page", visitor_account_links: false },
+      data: { name: "New", slogan: "Bread daily", front_page_subtype: "page", home_page: "", visitor_account_links: false, icon: "018f0000-0000-7000-8000-000000000001" },
     });
+  });
+
+  it("lets one item be the home page, and the list again", async () => {
+    const chosen = { id: "018f0000-0000-7000-8000-000000000002", title: "Welcome", subtype: "page", published: true };
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ items: [chosen] }), { headers: { "content-type": "application/json" } })));
+    const visits = spyVisits();
+    const { unmount } = renderPage(ConfigIndex, base, { errors: { home_page: "is not a published content item" } });
+    const home = screen.getByRole("combobox", { name: "Home page" });
+    expect(home).toHaveAccessibleDescription(/While the item is not published, the list is shown.*is not a published content item/);
+    fireEvent.change(home, { target: { value: "item" } });
+    await userEvent.type(screen.getByRole("searchbox", { name: "Item shown on the home page" }), "Wel");
+    await userEvent.click(await screen.findByRole("button", { name: /Welcome/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    expect(visit(visits).data).toMatchObject({ home_page: `item:${chosen.id}` });
+    unmount();
+    renderPage(ConfigIndex, { ...base, site_settings: { ...base.site_settings, home_page: "key:page/welcome" }, home_item: chosen.id });
+    expect(await screen.findByText("Welcome")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Home page" }), { target: { value: "list" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    expect(visits.mock.calls.at(-1)?.[1]).toMatchObject({ data: { home_page: "" } });
   });
 
   it("offers the export as a plain download link", () => {

@@ -370,6 +370,10 @@ pub struct Quota {
     pub max_pending: u64,
     /// Largest serialized payload it may enqueue.
     pub max_payload_bytes: usize,
+    /// Payload bytes its unfinished jobs may hold together.
+    pub max_pending_bytes: u64,
+    /// The queue a package's jobs go to, if not to the one of all packages.
+    pub queue: Option<&'static str>,
     /// Shortest gap between two firings of a schedule it registers.
     pub min_schedule_interval: Duration,
     /// Schedules it may register.
@@ -387,6 +391,8 @@ impl Quota {
     pub const MODULE: Self = Self {
         max_pending: 100_000,
         max_payload_bytes: usize::MAX,
+        max_pending_bytes: u64::MAX,
+        queue: None,
         min_schedule_interval: Duration::ZERO,
         max_schedules: usize::MAX,
         max_priority: i32::MAX,
@@ -401,6 +407,8 @@ impl Default for Quota {
         Self {
             max_pending: 1000,
             max_payload_bytes: 64 * 1024,
+            max_pending_bytes: u64::MAX,
+            queue: None,
             min_schedule_interval: Duration::from_secs(300),
             max_schedules: 10,
             max_priority: 0,

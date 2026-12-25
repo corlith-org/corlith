@@ -157,6 +157,9 @@ pub struct Piece {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<Identifier, ConfigField>,
     pub cache: PieceCache,
+    /// Whether it hears the headings of the item its page shows (`page.outline`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outline: bool,
 }
 
 /// What the broker needs to know of a manifest.

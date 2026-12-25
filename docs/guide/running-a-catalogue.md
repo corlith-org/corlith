@@ -76,6 +76,12 @@ out, and the command says so.
   withdrawn: Lost entries when two people saved at once.
 ```
 
+A package cannot say itself which Corlith it needs, so `corlith` is the place for it: a plugin that uses
+something Corlith gained in 0.2.0 gets `corlith: ">=0.2.0"`, one that runs on older sites as well the oldest version
+it was tried with. Sites with another Corlith are offered the newest version that fits theirs, or are told what the
+plugin needs. Without the line a new version is listed for the Corlith whose command makes the list, and newer;
+one that is listed already keeps what the list says.
+
 What a plugin asks for, its version, interface, publisher, date and the plugins it needs are read from
 the package.
 

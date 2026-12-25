@@ -2,14 +2,16 @@ import type { GlobalEvent, Page } from "@inertiajs/core";
 import { createInertiaApp, router } from "@inertiajs/react";
 import { StrictMode, type ComponentType, type ReactElement } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
+import { partsOf } from "./components/parts/basic/late";
 import { MessagesProvider } from "./hooks/useMessages";
 import { PageFailed } from "./components/PageFailed";
-import { loadDocumentView, showsDocument } from "./components/PluginDocument";
+import { countsPieces, loadDocumentView, showsDocument } from "./components/PluginDocument";
 import { layoutFor } from "./layouts";
 import { HTTP_OPTIONS, SiteHttpClient } from "./lib/csrf";
 import { isHeld } from "./lib/held-page";
 import { drawArrived, pageArrives, watchHistoryKey } from "./lib/history-key";
 import { catalogueHref, fallbackMessages, loadMessages, setFallbackMessages, type Messages } from "./lib/messages";
+import { awaitSheets } from "./lib/theme";
 import { recall } from "./lib/written";
 import type { SharedProps } from "./types/contract";
 
@@ -32,7 +34,7 @@ export async function resolvePage(name: string, pages: PageLoaders = PAGES): Pro
  * plugin's document also waits for the code that draws those, which no other page loads.
  */
 export async function resolveFor(name: string, page?: Page): Promise<ComponentType> {
-  const [component] = await Promise.all([resolvePage(name), page !== undefined && showsDocument(page) ? loadDocumentView() : undefined]);
+  const [component] = await Promise.all([resolvePage(name), page !== undefined && showsDocument(page) ? loadDocumentView(page.props) : undefined]);
   return component;
 }
 
@@ -183,10 +185,24 @@ export async function boot(doc: Document = document): Promise<void> {
   recall(doc);
   router.on("httpException", handleHttpException);
   router.on("networkError", handleNetworkError);
+  let measuring = false;
+  router.on("navigate", ({ detail: { page } }) => {
+    const { measures = [] } = (page.props as unknown as Partial<SharedProps>).theme ?? {};
+    const pieces = countsPieces(page);
+    if (measuring || pieces || measures.length > 0) {
+      measuring = true;
+      void import("./lib/measure").then(({ measurePage }) => {
+        measurePage(new URL(page.url, location.origin).pathname, measures, pieces);
+      });
+    }
+  });
   // Before the client library starts: it reads the history's key at once.
   watchHistoryKey();
   return createInertiaApp({
-    resolve: (name, page) => resolveOrSay(name, page),
+    resolve: (name, page) => resolveOrSay(name, page, async (wanted, shown) => {
+      const [component] = await Promise.all([resolveFor(wanted, shown), partsOf(shown?.props, document), awaitSheets(doc, wanted, shown?.props)]);
+      return component;
+    }),
     layout: layoutFor,
     title: pageTitle,
     http: new SiteHttpClient(HTTP_OPTIONS),

@@ -1,0 +1,57 @@
+[
+  {
+    "about": "in the site's order, by name",
+    "shared": [
+      {
+        "name": "main_button",
+        "title": "Main button",
+        "styles": {
+          "base": {
+            "background": [
+              {
+                "colour": {
+                  "token": "accent"
+                }
+              }
+            ]
+          },
+          "at": {
+            "phone": {
+              "padding": [
+                {
+                  "size": "s"
+                }
+              ]
+            }
+          },
+          "hover": {
+            "opacity": 900
+          }
+        }
+      },
+      {
+        "name": "card",
+        "title": "Card",
+        "styles": {
+          "base": {
+            "padding": [
+              {
+                "size": "l"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "name": "empty",
+        "title": "Empty"
+      }
+    ],
+    "css": [
+      ".s-main-button{background:var(--corlith-accent,var(--color-primary))}",
+      "@media (max-width:767px){.s-main-button{padding:var(--corlith-size-s)}}",
+      ".s-main-button:hover{opacity:0.9}",
+      ".s-card{padding:var(--corlith-size-l)}"
+    ]
+  }
+]

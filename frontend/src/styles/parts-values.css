@@ -1,0 +1,489 @@
+/* The parts of designed pages that count, measure or change their words, linked by the pages that
+ * have one. As `parts-active.css` is, for those that hold parts. */
+
+/* How full something is, so that it can grow. */
+@property --filled {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+
+@layer corlith-look {
+  .part-filled {
+    --filled: calc(var(--filled-a, 0%) + var(--filled-b, 0%) + var(--filled-c, 0%));
+  }
+
+  .part-filled-a1 {
+    --filled-a: 10%;
+  }
+
+  .part-filled-a2 {
+    --filled-a: 20%;
+  }
+
+  .part-filled-a3 {
+    --filled-a: 30%;
+  }
+
+  .part-filled-a4 {
+    --filled-a: 40%;
+  }
+
+  .part-filled-a5 {
+    --filled-a: 50%;
+  }
+
+  .part-filled-a6 {
+    --filled-a: 60%;
+  }
+
+  .part-filled-a7 {
+    --filled-a: 70%;
+  }
+
+  .part-filled-a8 {
+    --filled-a: 80%;
+  }
+
+  .part-filled-a9 {
+    --filled-a: 90%;
+  }
+
+  .part-filled-a10 {
+    --filled-a: 100%;
+  }
+
+  .part-filled-b1 {
+    --filled-b: 1%;
+  }
+
+  .part-filled-b2 {
+    --filled-b: 2%;
+  }
+
+  .part-filled-b3 {
+    --filled-b: 3%;
+  }
+
+  .part-filled-b4 {
+    --filled-b: 4%;
+  }
+
+  .part-filled-b5 {
+    --filled-b: 5%;
+  }
+
+  .part-filled-b6 {
+    --filled-b: 6%;
+  }
+
+  .part-filled-b7 {
+    --filled-b: 7%;
+  }
+
+  .part-filled-b8 {
+    --filled-b: 8%;
+  }
+
+  .part-filled-b9 {
+    --filled-b: 9%;
+  }
+
+  .part-filled-c1 {
+    --filled-c: 0.1%;
+  }
+
+  .part-filled-c2 {
+    --filled-c: 0.2%;
+  }
+
+  .part-filled-c3 {
+    --filled-c: 0.3%;
+  }
+
+  .part-filled-c4 {
+    --filled-c: 0.4%;
+  }
+
+  .part-filled-c5 {
+    --filled-c: 0.5%;
+  }
+
+  .part-filled-c6 {
+    --filled-c: 0.6%;
+  }
+
+  .part-filled-c7 {
+    --filled-c: 0.7%;
+  }
+
+  .part-filled-c8 {
+    --filled-c: 0.8%;
+  }
+
+  .part-filled-c9 {
+    --filled-c: 0.9%;
+  }
+
+  /* Counter */
+  .composition--designed .part-counter {
+    display: grid;
+    gap: 0.25rem;
+    line-height: 1.2;
+  }
+
+  .part-counter__number {
+    display: grid;
+    font-size: 2.5rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .part-counter__number > * {
+    grid-area: 1 / 1;
+  }
+
+  /* It keeps the room, and is what is read. */
+  .part-counter__end {
+    opacity: 0;
+  }
+
+  .part-counter__label {
+    line-height: 1.5;
+  }
+
+  /* Progress */
+  .part-progress {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .part-progress__label {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    justify-content: space-between;
+  }
+
+  .part-progress__value {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .part-progress__drawing {
+    position: relative;
+    display: block;
+    transition: --filled 1.2s cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+
+  .part-progress--waits .part-progress__drawing {
+    --filled: 0%;
+
+    transition: none;
+  }
+
+  .part-progress__track {
+    display: block;
+    height: 0.75rem;
+    background: color-mix(in srgb, currentColor 18%, transparent);
+    border-radius: 999px;
+  }
+
+  .part-progress__bar {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: var(--filled);
+    background: var(--part-accent);
+    border-radius: 999px;
+  }
+
+  :is(.part-progress--ring, .part-progress--half_ring) {
+    width: fit-content;
+    max-width: 100%;
+    justify-items: center;
+  }
+
+  :is(.part-progress--ring, .part-progress--half_ring) .part-progress__label {
+    flex-direction: column;
+    order: 2;
+    align-items: center;
+    gap: 0;
+  }
+
+  .part-progress--ring .part-progress__drawing {
+    --turn: 1;
+
+    width: 9rem;
+    height: 9rem;
+  }
+
+  .part-progress--half_ring .part-progress__drawing {
+    --turn: 0.5;
+
+    width: 10rem;
+    height: 5rem;
+    overflow: hidden;
+  }
+
+  :is(.part-progress--ring, .part-progress--half_ring) :is(.part-progress__track, .part-progress__bar) {
+    position: absolute;
+    inset: 0 0 auto;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    mask-image: radial-gradient(closest-side, transparent 79%, #000 80%);
+  }
+
+  :is(.part-progress--ring, .part-progress--half_ring) .part-progress__bar {
+    mask-image: radial-gradient(closest-side, transparent 79%, #000 80%), conic-gradient(from calc((1 - var(--turn)) * -180deg), #000 calc(var(--filled) * var(--turn)), transparent 0);
+    mask-composite: intersect;
+  }
+
+  /* Rating */
+  .part-rating {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+  }
+
+  .part-rating__marks {
+    position: relative;
+    display: inline-block;
+    font-size: 1.25rem;
+    color: var(--part-accent);
+  }
+
+  .part-rating__row {
+    display: flex;
+    width: max-content;
+  }
+
+  .part-rating__row > .part-rating__mark {
+    margin-inline-end: 0.125em;
+  }
+
+  .part-rating__row--full {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: var(--filled);
+    overflow: hidden;
+  }
+
+  /* Those drawn as a closed line are filled. */
+  .part-rating__row--full path[d$="z"] {
+    fill: currentColor;
+  }
+
+  .part-rating__row:not(.part-rating__row--full) {
+    opacity: 0.45;
+  }
+
+  /* Countdown */
+  /* Chart */
+  .part-chart {
+    display: grid;
+    gap: var(--part-gap);
+    align-items: center;
+  }
+
+  .composition--designed .part-chart__title {
+    font-size: 1rem;
+    font-weight: 700;
+  }
+
+  .part-chart__drawing {
+    width: 100%;
+    max-width: 16rem;
+    transform: rotate(-90deg);
+  }
+
+  .part-chart__drawing circle {
+    fill: none;
+    stroke: currentColor;
+  }
+
+  .part-chart__line {
+    stroke: var(--part-page);
+    stroke-width: 1;
+  }
+
+  .part-chart rect {
+    fill: currentColor;
+  }
+
+  .composition--designed .part-chart__rows {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  .part-chart__rows > li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 0.25rem 0.625rem;
+    align-items: center;
+  }
+
+  .part-chart--bars .part-chart__rows > li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .part-chart__key {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .part-chart__value {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .part-chart__bar {
+    display: block;
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 0.75rem;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  .part-chart__bar:dir(rtl) {
+    transform: scaleX(-1);
+  }
+
+  .part-chart__tone-0,
+  .part-chart--bars [class^="part-chart__tone-"] {
+    color: var(--part-accent);
+  }
+
+  .part-chart__tone-1 {
+    color: color-mix(in oklab, var(--part-accent) 50%, var(--part-page));
+  }
+
+  .part-chart__tone-2 {
+    color: color-mix(in oklab, var(--part-accent) 45%, var(--part-text));
+  }
+
+  .part-chart__tone-3 {
+    color: color-mix(in oklab, var(--part-muted) 60%, var(--part-page));
+  }
+
+  .part-chart__tone-4 {
+    color: color-mix(in oklab, var(--part-accent) 75%, var(--part-page));
+  }
+
+  .part-chart__tone-5 {
+    color: var(--part-muted);
+  }
+
+  /* Words that change */
+  .composition--designed .part-changing_text {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .composition--designed .part-changing_text[data-level="1"] {
+    font-size: clamp(2.25rem, 1.75rem + 2.2vw, 3.25rem);
+    line-height: 1.1;
+  }
+
+  .composition--designed .part-changing_text[data-level="2"] {
+    font-size: clamp(1.625rem, 1.4rem + 1vw, 2.125rem);
+  }
+
+  .composition--designed .part-changing_text[data-level="3"] {
+    font-size: 1.375rem;
+  }
+
+  .composition--designed .part-changing_text__line {
+    min-width: 0;
+    font: inherit;
+    letter-spacing: inherit;
+  }
+
+  .part-changing_text__all {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .part-changing_text__words {
+    display: inline-grid;
+    max-width: 100%;
+    color: var(--part-accent);
+    vertical-align: bottom;
+  }
+
+  .part-changing_text__words > * {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+
+  .part-changing_text__words > .part-changing_text__now {
+    visibility: visible;
+  }
+
+  .part-changing_text__rest {
+    visibility: hidden;
+  }
+
+  .part-changing_text__words--moved.part-changing_text__words--faded > .part-changing_text__now {
+    animation: part-word-in 0.5s ease;
+  }
+
+  .part-changing_text__words--moved.part-changing_text__words--slid > .part-changing_text__now {
+    animation: part-word-up 0.4s ease-out;
+  }
+
+  .part-changing_text__switch {
+    font-size: 1rem;
+  }
+
+  @keyframes part-word-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes part-word-up {
+    from {
+      opacity: 0;
+      transform: translateY(0.5em);
+    }
+  }
+
+  @media (scripting: none) {
+    .part-changing_text .part-changing_text__words,
+    .part-changing_text > .part-changing_text__switch {
+      display: none;
+    }
+
+    .part-changing_text__all {
+      position: static;
+      clip-path: none;
+      white-space: normal;
+    }
+  }
+
+  @media print {
+    .composition--designed .part-changing_text__switch {
+      display: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :is(.part-progress__track, .part-progress__bar, .part-chart) {
+      forced-color-adjust: none;
+    }
+  }
+}

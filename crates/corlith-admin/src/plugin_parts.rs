@@ -14,7 +14,8 @@ use corlith_kernel::governance;
 use corlith_kernel::language::RequestLanguage;
 use corlith_kernel::plugin_admin::{self as parts, Draft};
 use corlith_kernel::plugin_outside::connections;
-use corlith_kernel::plugin_public::secrets::check_document;
+use corlith_kernel::plugin_public::documents::Shown;
+use corlith_kernel::plugin_public::secrets::withhold_forms;
 use corlith_kernel::plugin_public::with_words;
 use corlith_kernel::{AppContext, Input, Principal};
 use serde::Deserialize;
@@ -52,8 +53,8 @@ pub async fn panel(
     let draft: Draft = input.parse()?;
     let id = parse_name(&id)?;
     let answer = parts::draw_panel(&ctx, &principal, &id, &name, draft).await?;
-    let document = serde_json::to_value(&answer.document).map_err(Error::internal)?;
-    check_document(&id, &document)?;
+    let mut document = serde_json::to_value(&answer.document).map_err(Error::internal)?;
+    withhold_forms(&id, &mut document, Shown::InAdministration)?;
     Ok(Json(
         json!({ "document": with_words(document), "proposals": answer.proposals }),
     ))
@@ -67,8 +68,8 @@ pub async fn card(
 ) -> Answer {
     let id = parse_name(&id)?;
     let document = parts::draw_card(&ctx, &principal, &id, &name, &language.code).await?;
-    let document = serde_json::to_value(document).map_err(Error::internal)?;
-    check_document(&id, &document)?;
+    let mut document = serde_json::to_value(document).map_err(Error::internal)?;
+    withhold_forms(&id, &mut document, Shown::InAdministration)?;
     Ok(Json(json!({ "document": with_words(document) })))
 }
 

@@ -12,7 +12,7 @@ const LATE_MS = 2_000;
  */
 interface Line {
   state: "fast" | "slow" | "down";
-  /** What the server was asked for, in order: method and path. */
+  /** What the server was asked for, in order: method and path. Without pictures, which a page asks for when it likes. */
   asked: string[];
   /** Keep the answer to the next such request (method and path) on the line until it is let go. */
   hold: (request: string) => HeldAnswer;
@@ -86,7 +86,9 @@ export const test = base.extend<Fixtures>({
       }
       const { url: path, method } = incoming;
       const asked = `${method ?? ""} ${path ?? ""}`;
-      line.asked.push(asked);
+      if (headers["sec-fetch-dest"] !== "image") {
+        line.asked.push(asked);
+      }
       const at = waiting.findIndex(({ request }) => request === asked);
       const [held] = at < 0 ? [] : waiting.splice(at, 1);
       // As the line is now, not when the answer comes.

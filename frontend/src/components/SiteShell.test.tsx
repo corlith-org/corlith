@@ -5,7 +5,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { BUILT_IN_THEME } from "../lib/theme";
 import { listingDescription } from "../test/fixtures";
-import { ANONYMOUS, renderWithPage, spyVisits, visit } from "../test/harness";
+import { ANONYMOUS, renderWithPage, spyVisits, userAuth, visit } from "../test/harness";
 import type { Layout, NavLink, Piece, ThemeProp } from "../types/contract";
 import { menuLinks, PieceView } from "./Pieces";
 import { loadDocumentView } from "./PluginDocument";
@@ -41,7 +41,7 @@ function styles(): (string | null)[] {
 }
 
 // As the page does before it shows a plugin's piece; else a test can end while it still loads.
-beforeAll(loadDocumentView);
+beforeAll(() => loadDocumentView());
 
 afterEach(() => {
   document.head.querySelectorAll("link").forEach((link) => {
@@ -50,6 +50,30 @@ afterEach(() => {
 });
 
 describe("SiteShell", () => {
+  it("gives a designed page the whole width, or the whole page, and its own look", () => {
+    const piece = { feature: [{ kind: "text", id: "p", title: null, text: "Offer" }] } as unknown as Layout["zones"];
+    const design = (frame: string) => ({ sheets: [], frame, hide_title: false, class: "d-abcdefghij" });
+    const shown = (kind: "item" | "account", frame: string) => renderWithPage(<SiteShell kind={kind}>Body</SiteShell>, { auth: ANONYMOUS, layout: { ...LAYOUT, zones: piece }, theme: theme(), page_styles: design(frame) });
+    const full = shown("item", "full_width");
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(document.querySelector(".site-body")).toHaveClass("site-body--full");
+    // On the page inside, after the messages, which it may not hide.
+    const look = document.querySelector(".d-abcdefghij");
+    expect(look?.parentElement).toBe(screen.getByRole("main"));
+    expect(look).toHaveTextContent("Body");
+    full.unmount();
+    const blank = shown("item", "blank");
+    expect(screen.queryByRole("banner")).toBeNull();
+    expect(screen.queryByRole("contentinfo")).toBeNull();
+    expect(document.querySelector("[data-zone]")).toBeNull();
+    expect(screen.getByRole("link", { name: "Skip to main content" })).toBeInTheDocument();
+    blank.unmount();
+    // No design reaches a page that takes credentials.
+    shown("account", "blank");
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(document.querySelector(".d-abcdefghij")).toBeNull();
+  });
+
   it("draws the built-in look without a theme: branding, main menu, footer", () => {
     renderWithPage(<SiteShell kind="home">Body</SiteShell>, { auth: ANONYMOUS, layout: LAYOUT });
     const root = document.querySelector(".corlith-site");
@@ -63,6 +87,15 @@ describe("SiteShell", () => {
     expect(screen.getByRole("main")).toHaveTextContent("Body");
     expect(screen.getByRole("link", { name: "Skip to main content" })).toHaveAttribute("href", "#main");
     expect(styles()).toEqual([]);
+  });
+
+  it("leads to what plugins have for the person signed in, when there is any", () => {
+    const { unmount } = renderWithPage(<SiteShell kind="home">Body</SiteShell>, { auth: { ...userAuth([]), account: "/fr/account" }, layout: LAYOUT });
+    const account = within(screen.getByRole("navigation", { name: "Account" }));
+    expect(account.getByRole("link", { name: "Your account" })).toHaveAttribute("href", "/fr/account");
+    unmount();
+    renderWithPage(<SiteShell kind="home">Body</SiteShell>, { auth: userAuth([]), layout: LAYOUT });
+    expect(screen.queryByRole("link", { name: "Your account" })).toBeNull();
   });
 
   it("has a place below the content without a theme", () => {
@@ -229,6 +262,16 @@ describe("PieceView", () => {
     expect(screen.getByRole("heading", { name: "<b>Title</b>" })).toBeInTheDocument();
     expect(screen.getByText("<script>alert(1)</script>")).toBeInTheDocument();
     expect(document.querySelector("section script")).toBeNull();
+  });
+
+  it("takes the site's own address in full for the site", () => {
+    const terms = [
+      { id: "1", title: "Here", href: "HTTPS://Example.com:443/x" },
+      { id: "2", title: "Port", href: "https://example.com:444/x" },
+    ];
+    renderWithPage(<PieceView piece={{ kind: "terms", id: "t", title: null, terms }} site="Test Site" logo={null} />, { layout: LAYOUT });
+    expect(screen.getByRole("link", { name: "Here" })).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByRole("link", { name: "Port" })).toHaveAttribute("rel", "noopener noreferrer nofollow");
   });
 
   it("links terms on this site through Inertia, others only when http(s)", () => {

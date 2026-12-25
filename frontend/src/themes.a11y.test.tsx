@@ -91,7 +91,7 @@ describe("the default theme's pages have no automated accessibility violations",
   });
 
   it("the sign-in page", async () => {
-    const props = { accounts: { registration: true, password_reset: true } };
+    const props = { accounts: { registration: true, password_reset: true }, to: null };
     expect(await violations(<AuthLayout><Login {...props} /></AuthLayout>, props)).toEqual([]);
   });
 

@@ -61,6 +61,22 @@ fn size(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
+/// Who fills in a form with a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    Visitors,
+    /// Whoever may use the package's administration route: they may send data as JSON too.
+    Administration,
+}
+
+/// Whether `bytes` are one JSON value and nothing else. It is data: nothing here, and nothing that
+/// serves it, runs it or shows it as a page.
+fn is_json(bytes: &[u8]) -> bool {
+    // Skipped values are not looked at as text, so that is asked first.
+    std::str::from_utf8(bytes)
+        .is_ok_and(|text| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok())
+}
+
 /// `file`, sent for the field `name` of a form, through the content checks of the media library:
 /// what it is, read from its bytes, must fit its name; pages, scripts and programs are refused;
 /// a picture loses all its file says beside it (place, camera, comments) but the colour profile,
@@ -70,10 +86,19 @@ pub async fn examine(
     name: &str,
     file: Sent,
     max_bytes: u64,
+    from: From,
 ) -> Result<(Sent, &'static str)> {
     if size(file.bytes.len()) > max_bytes {
         let message = msg!("kernel-plugin-upload-size", max = max_bytes);
         return Err(Error::invalid(name, message));
+    }
+    let extension = corlith_media::filename::extension(&file.name).unwrap_or_default();
+    if from == From::Administration && extension.eq_ignore_ascii_case("json") {
+        return if is_json(&file.bytes) {
+            Ok((file, "application/json"))
+        } else {
+            Err(Error::invalid(name, msg!("kernel-plugin-upload-json")))
+        };
     }
     let service = &ctx.media.media().service;
     let requester = Requester::anonymous(here().client());
@@ -119,6 +144,7 @@ pub async fn hold(
     name: &str,
     input: &Input,
     files: Vec<Sent>,
+    from: From,
 ) -> Result<Vec<Upload>> {
     let Input::File {
         accept,
@@ -147,7 +173,7 @@ pub async fn hold(
             let types = accept.join(", ");
             return Err(refuse(msg!("kernel-plugin-upload-type", types = types)));
         }
-        checked.push(examine(ctx, name, file, *max_bytes).await?);
+        checked.push(examine(ctx, name, file, *max_bytes, from).await?);
     }
     let visit = here();
     let client = Keys::of(ctx).await?.client(plugin, visit.client());

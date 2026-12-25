@@ -50,6 +50,16 @@ describe("Site/Entity with a layout", () => {
     expect(within(crumbs).getByText("Hello world")).toHaveAttribute("aria-current", "page");
   });
 
+  it("shows no title over a design that hides it, and no name of the field", () => {
+    const styles = { sheets: [], frame: "theme" as const, reading_bar: false, hide_title: true };
+    const display = renderTree({ items: [{ kind: "field", key: "field:page", field: "page", label: "Page", label_position: "top", multiple: false, values: [{ kind: "composition", parts: [{ part: "paragraph", runs: [{ text: "Words" }] }], styles }] }] });
+    renderPage(SiteEntity, { subtype: subtype(), entity: entity(), display, markup: {}, urls: {}, media: {}, layout }, { page_styles: styles } as object);
+    expect(screen.getByText("Words")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Hello world" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
+    expect(screen.queryByText("Page")).toBeNull();
+  });
+
   it("says type and date under the title unless the presentation leaves them out", () => {
     const props = { subtype: subtype(), entity: entity(), display: renderTree(), markup: {}, urls: {}, media: {} };
     const { container, unmount } = renderPage(SiteEntity, props);

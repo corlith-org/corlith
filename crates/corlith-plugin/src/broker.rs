@@ -22,7 +22,7 @@ use crate::bindings::corlith::plugin::{host, types};
 use crate::capability::{Capability, HostName};
 use crate::declared::{Declared, GRANTABLE_ROLES};
 use crate::host::{Host, LogLevel, OutboundRequest};
-use crate::host_services::HostServices;
+use crate::host_services::{HostServices, MediaReach};
 use crate::limits::Limits;
 use crate::manifest::Method;
 use crate::net;
@@ -95,6 +95,7 @@ pub mod codes {
         ("filter-call", SERVICE_0_3),
         ("site-info", SERVICE_0_3),
         ("content-get", SERVICE_0_3),
+        ("content-at", SERVICE_0_3),
         ("content-query", SERVICE_0_3),
         ("content-save", SERVICE_0_3),
         ("content-delete", SERVICE_0_3),
@@ -128,6 +129,7 @@ pub mod codes {
         ("short-link-set", SERVICE_0_3),
         ("short-link-remove", SERVICE_0_3),
         ("site-file-set", SERVICE_0_3),
+        ("sitemap-set", SERVICE_0_3),
         ("cards-visible", SERVICE_0_3),
         ("mail-deliver", SERVICE_0_3),
         ("mail-senders", SERVICE_0_3),
@@ -314,6 +316,7 @@ impl Broker {
             (Some(seat), Waits::Database) => Seat::at_the_database(seat, operation)
                 .await
                 .map_err(wasmtime::Error::new)?,
+            (Some(seat), Waits::Site) => Seat::at_the_site(seat, operation).await,
             (Some(seat), Waits::Network) => Seat::away(seat, operation).await,
             _ => operation.await,
         };
@@ -325,21 +328,32 @@ impl Broker {
 enum Waits {
     /// The host's database, and nothing that runs other plugins' code.
     Database,
+    /// The site's content or library: its database and its files, and hooks of other plugins.
+    Site,
     /// Another server.
     Network,
     /// Anything else: charged like the guest's own time.
     Charged,
 }
 
-/// What the import `import` waits for ([`crate::admission`], "Waiting"). Only what the host does
-/// itself: an import that may run hooks or handlers of other plugins is not in the list, since
-/// those would wait for a turn at the database their caller holds.
+/// What the import `import` waits for ([`crate::admission`], "Waiting"). For the database only what
+/// the host does itself: hooks of other plugins, which `Waits::Site` may run, would wait for a turn
+/// at the database their caller holds. A handler of another package is that package's code and
+/// nothing else: charged to who asked for it, too. So is `media-import`, which asks another server
+/// first: how long that takes is the package's choice.
 fn waits_for(import: &str) -> Waits {
     match import {
         "kv-get" | "kv-set" | "kv-delete" | "kv-list" | "config-get" | "records-put"
         | "records-get" | "records-delete" | "records-query" | "records-batch"
         | "records-aggregate" | "records-increment" | "mail-send" | "job-enqueue"
         | "job-cancel" => Waits::Database,
+        "entity-get" | "entity-query" | "entity-save" | "entity-delete" | "content-get"
+        | "content-at" | "content-query" | "content-save" | "content-delete"
+        | "translation-save" | "order-set" | "meta-get" | "meta-set" | "media-get"
+        | "media-query" | "media-read" | "media-save" | "media-update" | "visitor-media-save"
+        | "upload-info" | "upload-read" | "upload-keep" | "upload-delete" | "upload-promote" => {
+            Waits::Site
+        }
         "http-fetch" | "configured-fetch" => Waits::Network,
         _ => Waits::Charged,
     }
@@ -484,6 +498,15 @@ impl Service {
         }
     }
 
+    /// How much of the media library the plugin sees.
+    fn reach(&self) -> MediaReach {
+        if self.granted.contains(&Capability::MediaRead) {
+            MediaReach::Seen
+        } else {
+            MediaReach::Public
+        }
+    }
+
     /// Whether an administrator listed `role` in the plugin's settings. Asked for each
     /// call, so taking it off the list works at once.
     async fn check_role(&self, role: &str) -> ServiceCheck<()> {
@@ -520,6 +543,18 @@ fn check_item_id(id: &str) -> ServiceCheck<()> {
 }
 
 impl Broker {
+    /// What reading the media library requires here: `media:public` where that alone is granted,
+    /// and then no more of the library is seen ([`Service::reach`]).
+    fn library(&self) -> Capability {
+        if self.granted.contains(&Capability::MediaRead)
+            || !self.granted.contains(&Capability::MediaPublic)
+        {
+            Capability::MediaRead
+        } else {
+            Capability::MediaPublic
+        }
+    }
+
     /// [`call`](Self::call) for the services of interface 0.3.
     async fn service<T, F, Fut>(
         &mut self,
@@ -711,6 +746,13 @@ impl host::Host for CallState {
                 move |host, plugin, limits, _| async move {
                     check_key("key", &key, limits.max_kv_key_bytes)?;
                     check_stored_len("value", &value, limits.max_kv_value_bytes)?;
+                    // PostgreSQL keeps none; refused alike on every database.
+                    if value.contains('\0') {
+                        return Err(guest_error(
+                            codes::INVALID,
+                            "the value must not contain a zero byte",
+                        ));
+                    }
                     host.kv_set(&plugin, &key, &value)
                         .await
                         .map_err(|error| from_host_error(&error))
@@ -1129,13 +1171,13 @@ impl host::Host for CallState {
         self.broker
             .service(
                 "media-get",
-                Capability::MediaRead,
+                self.broker.library(),
                 move |service| async move {
                     check_item_id(&id)?;
                     let item = service
                         .services
                         .data
-                        .media_get(&service.plugin, &id)
+                        .media_get(&service.plugin, &id, service.reach())
                         .await?;
                     item.map(|item| service.write(&item)).transpose()
                 },
@@ -1147,7 +1189,7 @@ impl host::Host for CallState {
         self.broker
             .service(
                 "media-query",
-                Capability::MediaRead,
+                self.broker.library(),
                 move |service| async move {
                     let query: MediaQuery = service.read("the query", &query)?;
                     query.check()?;
@@ -1155,7 +1197,7 @@ impl host::Host for CallState {
                         &service
                             .services
                             .data
-                            .media_query(&service.plugin, query)
+                            .media_query(&service.plugin, query, service.reach())
                             .await?,
                     )
                 },
@@ -1204,7 +1246,7 @@ impl host::Host for CallState {
                         &service
                             .services
                             .data
-                            .media_update(&service.plugin, &id, patch)
+                            .media_update(&service.plugin, &id, patch, service.reach())
                             .await?,
                     )
                 },
@@ -1462,6 +1504,13 @@ mod services_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A package chooses the server `media-import` asks, and how slow it is.
+    #[test]
+    fn waiting_for_another_server_within_an_import_is_charged() {
+        assert!(matches!(waits_for("media-import"), Waits::Charged));
+        assert!(matches!(waits_for("media-save"), Waits::Site));
+    }
 
     #[test]
     fn host_errors_hide_server_detail_from_guests() {

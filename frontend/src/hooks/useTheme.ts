@@ -9,6 +9,12 @@ export function useTheme(): ThemeProp {
   return normaliseTheme(props.theme);
 }
 
+/** The `page_styles` prop of this page (`PageStyles`); nothing where no part of it has a design. */
+export function usePageStyles(): unknown {
+  const props: Record<string, unknown> = usePage().props;
+  return props.page_styles;
+}
+
 /** A layout effect in the browser (before paint); a plain effect, which never runs, on the server. */
 const useBeforePaint = typeof document === "undefined" ? useEffect : useLayoutEffect;
 

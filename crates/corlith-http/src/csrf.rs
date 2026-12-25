@@ -217,7 +217,7 @@ fn session_cookie_lifetime(headers: &HeaderMap) -> Option<Option<Duration>> {
         .map(|cookie| cookie.max_age())
 }
 
-fn is_safe(method: &Method) -> bool {
+pub(crate) fn is_safe(method: &Method) -> bool {
     matches!(
         *method,
         Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE

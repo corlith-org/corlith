@@ -136,6 +136,11 @@ audience = "public"
 
 [[routes]]
 method = "GET"
+path = "picture/{which}"
+audience = "public"
+
+[[routes]]
+method = "GET"
 path = "bad/{how}"
 audience = "public"
 
@@ -209,6 +214,13 @@ name = "here"
 title = "What this page is"
 description = "What a piece hears of its page."
 cache = "page"
+
+[[pieces]]
+name = "contents"
+title = "On this page"
+description = "Links to the headings of the page."
+cache = "page"
+outline = true
 
 [[pieces]]
 name = "again"

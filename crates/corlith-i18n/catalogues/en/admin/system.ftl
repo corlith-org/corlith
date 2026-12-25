@@ -27,10 +27,15 @@ admin-dashboard-updated = Updated
 ## Configuration.
 admin-config-title = Configuration
 admin-config-site-name = Site name
+admin-config-slogan = Slogan
+admin-config-slogan-description = A few words shown where a page or the theme asks for them, such as “Bread since 1904”.
 admin-config-front-page = Front page content type
-admin-config-front-page-description = Key of the subtype whose published items are listed on the home page.
+admin-config-front-page-description = Key of the subtype whose published items the list on the home page shows; empty for all.
+admin-config-icon = Icon in the browser tab
+admin-config-icon-description = A public image of the media library, best square and at least 48 pixels wide.
+admin-config-no-icon = No icon
 admin-config-home = Home page
-admin-config-home-description = What visitors see at the site’s address. An item or listing chosen here has no other address while it is the home page.
+admin-config-home-description = What visitors see at the site’s address. An item or listing chosen here has no other address while it is the home page. While the item is not published, the list is shown.
 admin-config-home-list = The list of published items
 admin-config-home-item = One content item
 admin-config-home-listing = A listing

@@ -162,7 +162,7 @@ async fn heads(
     let meta = layout.get("meta").cloned().unwrap_or_default();
     let (kind, entity) = match page {
         LayoutPage::Home => ("home", None),
-        LayoutPage::Entity { entity } => ("item", Some(entity)),
+        LayoutPage::Entity { entity, .. } => ("item", Some(entity)),
         LayoutPage::Page { .. } => ("page", None),
         LayoutPage::Listing { .. } => ("listing", None),
         LayoutPage::Search { .. } => ("search", None),

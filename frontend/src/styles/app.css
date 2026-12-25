@@ -1,3 +1,10 @@
+/* Corlith's own rules and the theme's share one cascade layer, so they win and lose among
+ * themselves as they always did; the sheet of a design is in none and wins over both without
+ * strong selectors (docs/design/page-designer.md, 4.3). The protections come first: their
+ * important rules win over every other. */
+@layer corlith-protect, corlith-look;
+
+@layer corlith-look {
 /* Base */
 *,
 *::before,
@@ -66,7 +73,8 @@ main:focus {
   position: absolute;
   left: var(--space-2);
   top: -3rem;
-  z-index: 10;
+  /* Above whatever a design may stack (50 at most). */
+  z-index: 100;
   padding: var(--space-2) var(--space-4);
   background: var(--color-bg);
   border: 2px solid var(--color-focus);
@@ -336,11 +344,12 @@ main:focus {
 .corlith-site a {
   color: var(--corlith-link, var(--color-link));
 }
+}
 
 /* Keyboard focus stays visible whatever a theme does. The protective rules are `!important`
- * in a cascade layer: an important declaration in a layer beats every unlayered important
- * one, and theme stylesheets are unlayered (they may not declare `@layer`, nor use `!important`
- * on outlines, motion or `all`), so no specificity or order of a theme rule wins over them
+ * in the first cascade layer: an important declaration there beats every important one of a later
+ * layer or of none, and Corlith puts theme stylesheets in a later one (they may not declare `@layer`,
+ * nor use `!important` on outlines, motion or `all`), so no specificity or order of a theme rule wins over them
  * (thirteenth review D8). The ring is also painted: nothing a theme sets on the focused
  * element clips it, filters or fades it, or holds it back with a transition — transitions
  * outrank even layered important declarations, so the focused element starts none
@@ -361,11 +370,92 @@ main:focus {
     rotate: none !important;
   }
 
+  /* Said again on their own: the build's minifier folds the four lines above into one
+   * "transform", which leaves a theme's "translate", "scale" and "rotate" standing. The other
+   * spelling of the selector keeps it from joining the two rules. */
+  :is(.corlith-site) :focus-visible {
+    translate: none !important;
+    scale: none !important;
+    rotate: none !important;
+  }
+
   /* The themed root is its own stacking context at level 0: whatever a theme paints stays
    * below Corlith's focus indicator, drawn beside it (`.corlith-focus-ring`). */
   .corlith-site {
     isolation: isolate !important;
     z-index: 0 !important;
+  }
+
+  /* What the page itself shows is one level, whatever a design moves, turns or stacks in it, with
+   * or without the permission to lay something over the page: the site's own header and notices, by
+   * which people know where they sign in, lie above it (docs/design/page-designer.md, section 9).
+   * What the browser itself puts on top (an open dialog or popover) stays there. */
+  .corlith-site .site-main {
+    isolation: isolate !important;
+    z-index: 0 !important;
+  }
+
+  /* No theme lifts the whole of it over the header either. */
+  .corlith-site .site-body {
+    z-index: auto !important;
+  }
+
+  .corlith-site > :is(.site-header, .preview-notice, [data-zone="announcement"]) {
+    z-index: 60 !important;
+  }
+
+  /* The site's messages are inside the page: above the 50 a design may stack to. */
+  .corlith-site .site-main > .flash-region,
+  .corlith-site .entity--preview > .notice {
+    position: relative !important;
+    z-index: 60 !important;
+  }
+
+  .corlith-site > .skip-link {
+    z-index: 100 !important;
+  }
+
+  /* A designed block in a zone stays inside its own box: it is in the header itself, or beside the
+   * page, where the levels above do not hold it. What opens out of it opens in the flow
+   * (parts-live.css) or in the browser's top layer. */
+  .corlith-site [data-zone] .composition--designed {
+    contain: paint !important;
+  }
+
+  /* The one part that goes to the browser's top layer by itself: a small film in the corner,
+   * whatever its look is in its place. */
+  .corlith-site .part-video__box:popover-open {
+    position: fixed !important;
+    inset: auto !important;
+    inset-block-end: 1rem !important;
+    inset-inline-start: 1rem !important;
+    width: min(22rem, 100vw - 2rem) !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: min(22rem, 50vh) !important;
+    margin: 0 !important;
+    transform: none !important;
+    contain: paint !important;
+  }
+
+  .corlith-site .part-video__box:popover-open .part-video__player {
+    position: static !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: min(22rem, 50vh) !important;
+    margin: 0 !important;
+    transform: none !important;
+    translate: none !important;
+    scale: none !important;
+    rotate: none !important;
+  }
+
+  /* Drawn inside, where it is not cut off. */
+  .corlith-site .part-video__box:popover-open :focus-visible {
+    outline-offset: -3px !important;
   }
 
   /* The accent ring does not stand out on every bar: each takes its text's colour. */
@@ -383,6 +473,7 @@ main:focus {
   }
 }
 
+@layer corlith-look {
 /* Corlith's keyboard focus indicator on public pages (`FocusRing`): beside the themed root, so
  * no theme rule selects, clips or covers it (fifteenth review F3, F16). White inside black: one
  * of the two contrasts with any colour under it. */
@@ -414,6 +505,11 @@ main:focus {
   .corlith-focus-ring {
     display: none;
   }
+}
+
+/* So that they have a level (see the protected layer); a theme may let them stick or stay instead. */
+.corlith-site > :is(.site-header, .preview-notice, [data-zone="announcement"]) {
+  position: relative;
 }
 
 .site-header {
@@ -475,7 +571,7 @@ main:focus {
 }
 
 /* Beside the page's own text, not indented from it. */
-.site-main > .zone {
+:is(.site-main, .site-page) > .zone {
   padding-inline: 0;
 }
 
@@ -485,15 +581,15 @@ main:focus {
 }
 
 /* Beside the content: the content's own edges, and a section's distance from it. */
-.site-main > .zone {
+:is(.site-main, .site-page) > .zone {
   padding: 0;
 }
 
-.site-main > .zone[data-zone="before_content"] {
+:is(.site-main, .site-page) > .zone[data-zone="before_content"] {
   margin-block-end: var(--space-8);
 }
 
-.site-main > .zone[data-zone="after_content"] {
+:is(.site-main, .site-page) > .zone[data-zone="after_content"] {
   margin-block-start: var(--space-8);
 }
 
@@ -519,6 +615,27 @@ main:focus {
   max-width: var(--content-width);
   margin: 0 auto;
   padding: 0 var(--space-4);
+}
+
+/* A designed page over the whole width: nothing beside it, and no edges but the parts' own. */
+.site-body--full {
+  display: block;
+  /* A theme says how wide its pages are; this page asks for all there is. */
+  max-width: none !important;
+  padding: 0;
+}
+
+.site-body--full :is(.breadcrumbs, .entity__header, .flash-region) {
+  padding-inline: var(--space-4);
+}
+
+/* The page begins at the header and ends at the footer; only its title, where shown, stands clear of them. */
+.site-body--full .site-main {
+  padding-block: 0;
+}
+
+.site-body--full :is(.breadcrumbs:first-child, .entity__header:first-child, .flash-region:not(:empty)) {
+  padding-block-start: var(--space-6);
 }
 
 .site-main {
@@ -598,6 +715,7 @@ main:focus {
   justify-content: center;
   margin-bottom: var(--space-3);
 }
+}
 
 /* Reduced motion: wins over every theme — the page root (which a theme's `html`, `body` and
  * `:root` rules style) as well as everything in it, every pseudo-element a theme may style
@@ -625,6 +743,7 @@ main:focus {
   }
 }
 
+@layer corlith-look {
 /* Page header */
 .page-header {
   display: flex;
@@ -1048,6 +1167,12 @@ input[type="checkbox"] {
   display: block;
   font-weight: 400;
   font-size: var(--text-sm);
+}
+
+.matrix tr:target {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+  scroll-margin-top: 6rem;
 }
 
 .matrix__description {
@@ -1513,6 +1638,8 @@ input[type="checkbox"] {
   list-style: none;
   padding: 0;
   display: grid;
+  /* A picture wider than the window does not make the list as wide. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
 }
 
@@ -1862,6 +1989,7 @@ input[type="checkbox"] {
 /* Render trees (presentations) */
 .rendered {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
 }
 
@@ -1937,6 +2065,34 @@ input[type="checkbox"] {
 .term-children {
   padding-left: var(--space-4);
 }
+/* -- A field that can be designed: the way to the designer ------------------------------- */
+
+.designed-field {
+  display: grid;
+  gap: var(--space-3, 0.75rem);
+}
+
+.designed-field__way {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+}
+
+.designed-field__way > .field__description {
+  flex: 1 1 16rem;
+  margin: 0;
+}
+
+.designed-field__state,
+.designed-field > .field__errors {
+  margin: 0;
+}
+
+.designed-field > .field__errors:empty {
+  display: none;
+}
+
 /* -- The composer (composition editor) and compositions as shown ------------------------- */
 
 .composer {
@@ -2320,4 +2476,5 @@ input[type="checkbox"] {
     grid-column: 1;
     grid-row: auto;
   }
+}
 }

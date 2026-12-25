@@ -80,7 +80,7 @@ Full reference: [manifest.md](manifest.md). The keys are:
   or `time`), `unique`, `retain_days`, and whom a record is about: `personal`, `personal_id`,
   `personal_by_hook` or `not_personal` (see "A person's data").
 - `schedules` (`[[schedules]]`, 0.3): `name`, and `every` or `cron`.
-- `pieces` (`[[pieces]]`, 0.3): `name`, `title`, `description`, `settings`, `cache` (`page` or
+- `pieces` (`[[pieces]]`, 0.3): `name`, `title`, `description`, `settings`, `outline`, `cache` (`page` or
   `none`).
 - `catalogues` (`[catalogues]`): interface catalogues by language, paths of `.ftl` files
   among the package's assets: `catalogues = { en = "locales/en.ftl", fr = "locales/fr.ftl" }`.
@@ -94,7 +94,8 @@ characters.
 A package translates its own texts with [Project Fluent](https://projectfluent.org)
 catalogues, one per language, declared in `[catalogues]` and shipped as assets. Every message
 id starts with `pkg-<id>-` (a package can never change Corlith's wording or another package's).
-Today the catalogues translate the titles and descriptions of the package's permissions:
+Today the catalogues translate the titles of its `account_pages` (`pkg-<id>-account-<route>`) and the
+titles and descriptions of the package's permissions:
 
 ```ftl
 # assets/locales/fr.ftl of the package `digest`
@@ -283,6 +284,7 @@ tested now.
 | `visits:read` | The event `page.viewed`, in batches: path, `item` (type, id and subtype of what the page showed, if anybody may open it), referring host, campaign, kind of device, language, country if known, and a hash that changes daily. | Addresses, full user agents, who the visitor is. |
 | `page:head` | The hook `page.head`: reply a `Head` (title, description, robots, canonical address on this site, Open Graph, verification tokens, JSON-LD). | Any other tag, or changing what another handler replied. |
 | `page:pieces` | The hook `<id>.piece` and `[[pieces]]`. | Placing a piece: an editor does. |
+| `media:public` | `media::get`, `media::query` and `media::read`, for public files only. In a page show the address in `renditions` of the `MediaItem`: the site makes these versions after the upload, so the first visitor gets them too. | Private files, not even one the package saved itself; files that belong only to what visitors may not see, such as a picture in a draft, in its text or in an earlier version (where hundreds of them stand in a row, a page of `media::query` may hold fewer files than asked for, even none, and nothing need follow it: go on while there is a `next`, and hand the cursor back as it is, with the same `search` and `kind`: it is no id, and an id is refused as `invalid`); attaching files to mail and `files::grant`, which need `media:read`. |
 | `media:read` | `media::get` and `media::query`, private files included (a new site has the renditions `medium`, 800 wide, and `large`, 1600 wide: show one, not the original, and do without where a site has none), and answering with a file (`Response::file`). | Changing anything. |
 | `media:write` | `media::save` (at most 8 MiB, its type decided from its bytes) and `media::update`. | Types the library refuses. |
 | `content:meta` | `meta::get` and `meta::set`: address, page title, description, `noindex` and redirects of an item. | The item itself; an address that is another's (`conflict`); account cards. |
@@ -294,7 +296,7 @@ tested now.
 | `content:visible` | `items::get` and `items::query` on `content` and `term`: only what is published, and of that what the visitor of the request may see; in a job, a kept piece or a hook without a visitor what anyone may see. Ask for it instead of `entity:read:<type>` for whatever shows content. | Drafts, versions that wait, hidden fields, filters on fields while something hides fields, or a count. The hooks on entities may not ask: they decide it. |
 | `translations:publish` | `publish` in `items::translate`. | – |
 | `content:preview` | `items::preview` and `items::withdraw_preview`: a signed address that shows one item's latest version, for up to 90 days. | Links another package made. |
-| `page:inspect` | `items::page_snapshot`, from a job: landmarks, headings, links, pictures, field labels and colour pairs of a finished public page. | The page's markup; pages an anonymous visitor may not see. |
+| `page:inspect` | **Not built yet:** this version answers `unavailable`. `items::page_snapshot`, from a job: landmarks, headings, links, pictures, field labels and colour pairs of a finished public page. | The page's markup; pages an anonymous visitor may not see. |
 | `uploads` | `uploads::…`: the files visitors send with a `file` input. The form gives an id; the type is decided from the bytes; the file is deleted after 24 hours unless kept, and `uploads::promote` (with `media:write`) moves it into the library. At most 100 files and 200 MB a day from one address; a kept file is downloaded through an administration route of the package that answers with it. | Files sent to another package. |
 | `client:signals` | `visitor::signals` and `visitor::is_listed(setting)`. | The address, or asking about ranges of the package's own choice: that would give the address away. |
 | `client:address` | `visitor::address`. | Addresses of requests the package does not answer. |
@@ -303,18 +305,19 @@ tested now.
 | `visitor:returning` | `visitor::remember` (not from a `GET`) and `visitor::is_remembered`. | – |
 | `files:grant` | `files::grant` and `files::revoke`, with `media:read`, for a private file the package saved itself; every request for the file counts as a download, also one for a part of it. The event `file.served`. | Files of the library or of another package. |
 | `consent` | `visitor::set_consent`, from the request in which the visitor chose. `visitor::consent` needs no capability. | – |
-| `site:gate` | `site::set_gate`: rules by path, content type, item and time; who passes (roles, a password in a `secret` setting that the host asks for, private links); what others see. The strictest of all packages' rules holds. | Closing sign-in, the administration or health checks; seeing what a visitor typed. |
+| `site:gate` | `site::set_gate`: rules by path, content type, item and time; who passes (roles, a password in a `secret` setting that the host asks for, private links an administrator makes); what others see. Every package's rules hold together: a visitor passes all of them. See ["Closing parts of the site"](#closing-parts-of-the-site). | Closing sign-in, the administration or health checks; seeing what a visitor typed. |
 | `redirects:rules` | `site::set_redirects` and `redirect_rules` in the manifest. | Leading to another site. |
-| `links:short` | `site::set_short_link`, only from an administration route that is not a `GET`; the event `link.followed`. | Making one from a visitor's request. |
+| `links:short` | `site::set_short_link`, only from an administration route that is not a `GET`. The path is one nothing else answers (`conflict` otherwise), and a page made there later wins. The target is `https` or a path of this site; `sponsored` keeps search engines from following it. A package has at most 5,000 (`limit`). Links go with their package. | Keeping a target secret: a short link is public to whoever guesses its path. Making one from a visitor's request. |
 | `site:files` | `site::set_file`. | Other names; hiding the whole site in `robots.txt`. |
-| `cards:visible` | `visitor::cards`. | A total, or a search in what is hidden. |
+| `sitemap:pages` | `site::set_sitemap(&[SitemapPage])`: up to 5,000 of your public pages, each by the path of its route (`items/red-shoes`) and when it `changed`, in place of those named before. Name them again when they change. | Paths of others. Left out without an error: what is no public `GET` route, needs signing in, or is closed by `site:gate`. |
+| `cards:visible` | `visitor::cards`. Cards a gate closes to the visitor belong to what is hidden: whatever implements this service has to ask the gate (`site:gate`) as well as each person's own choices. | A total, or a search in what is hidden. |
 | `accounts:observe` | The events `account.created` and `account.signed_in`. | Names and addresses. |
 | `accounts:ask` | `items::viewable_by` and `items::latest_viewable_by`, only from a job: which of up to 100 items one account may see, before a mail tells it of them. The items are ones the package may read itself (`entity:read:<type>`, or `content:visible` for published ones that anyone may see). `visitor::account_name`, and in a job `account_name_for` a mail's reader: `None` unless that person may see the site's accounts. | A list of accounts. One call is about one account, but a package with `accounts:observe` too learns of every account that signs in and can ask for each: **the two together tell it who may see what**, and administrators are told so. Whether an item is hidden or not there, or an account blocked or gone: all are "no". After a deletion the answer is no for everybody: tell those of it whom the package had told of the item. |
 | `mail:send` | With 0.3 also `mail::deliver`: to an address, an account or everybody with a role; `reply_to`, copies, up to 10 files of 5 MB together (`uploads`, `media:read`), a `sender` from the list `mail::senders` gives (the site's own address, and those an administrator added and their readers confirmed; any other is `invalid`), `tracking` that the message states. The event `mail.result`. | Learning the addresses of an account or a role, or how many there are. |
 | `http:fetch:configured` | `http::fetch_configured(setting, …)`. | Hosts in settings of another type. |
 | `connections` | `connection::state` and `connection::fetch`, to the `hosts` of a connection. | The token, a header `authorization` of its own; an answer that repeats the token is withheld. |
 | `media:write` | With 0.3 also `media::import`: a picture from a host the package may fetch from. | Anything but a picture. |
-| `media:read` | With 0.3 also `media::read`: a picture's bytes, scaled, up to 1 MiB. | Private pictures the package did not save. |
+| `media:read` | With 0.3 also `media::read`: a picture's bytes, scaled, up to 1 MiB. While the site is busy scaling, a narrower version that is ready, or `conflict`: then leave the picture out or point at a rendition, never at the original. | Private pictures the package did not save. |
 | `links:results` | `links::query` and `links::recheck`. | Having an address of its own choice checked: that would send data out in it. |
 | `package:call:<id>` | `package::call`: asking a dependency for the actions it offers this package. See ["Working with other packages"](manifest.md#working-with-other-packages). | The other package's data or rights. Calls more than three packages deep, or in a circle. |
 
@@ -327,6 +330,16 @@ whose request the package answers: with their rights, formats, stages and access
 more than the package's own grant. It works only while answering a request of somebody signed in,
 and writes only when that request was not a `GET`; a hook, a job or a schedule has no visitor. The
 revision names both.
+
+**An item by its address.** `items::at("content", "/about", &options)` gives the item of that type at
+an address of the site (without the prefix of a language), with the rights of `items::get`; `None` also
+stands for one that is there and may not be shown.
+
+**Several formatted texts.** A field that holds several takes them all in `text_lists` of `ItemSave` and
+`Translation` (at most 100, in order, in place of those there are); `texts` stays for one.
+
+**JSON files.** A `file` input of a form in the administration may accept `json`: the host checks that it is
+one JSON value and hands it over as data. On the public site such a file is refused.
 
 **Showing content.** With `content:visible`, `items::get` and `items::query` answer as the visitor
 sees the site, with or without `as_visitor`, also when nobody is signed in. A package that holds
@@ -348,9 +361,24 @@ piece with `cache = "none"`. What sets a cookie works only when that request was
 page view never does. What changes the site for everyone (`site::set_…`) works only from an
 administration route that is not a `GET`, or from a job.
 
-**Events.** With `visits:read`: `piece.interacted`, `page.missing`, `page.measured`,
-`search.performed`, `search.chosen` and `link.followed`. Each brings a batch of the type of its name in
-`events`. What is about a package's own piece, link or file reaches that package only.
+**Events.** Name the event under `[[hooks]]`; `on_hook` gets a batch, at most 200, of the type of its name
+in `events` a few seconds later. With `visits:read`:
+
+| Event | What an entry holds | What is not told |
+|---|---|---|
+| `page.missing` | `at` (to the minute), `path` as asked for (no query, at most 200 characters), `referrer` (the host only), `count` | Paths of the administration, accounts and other reserved places; addresses a package's page answers; those of drafts and other closed items; paths with an `@` or what looks like a secret from a link |
+| `search.performed` | `at`, `words` (at most 100 characters), `results` (how many), `page` (from 1), `language` | Words that look like a mail address, a card or a phone number, and searches that were nothing else; programs; searches through the web API |
+| `page.measured` | `at`, `measure` (the `name` of your `[[measures]]` entry), `path` of the page, `value`: how often since the last message, at most 100; for `scroll_depth` the percent and for `time_on_page` the seconds, once for each page, when it is first left or hidden | Which link it was, what a form held; pages that may not be named, as above; measures of other packages; programs |
+| `piece.interacted` | `at`, `piece` (its name), `placement` (the id of the place it was put in), `interaction`, `count`. `view`: it came into sight, once for each page, and one in a window when that opens; `click`: a link or a button in it; `dismiss`: a bar or window was closed; `submit`: a form in it was sent | On which page, which link, what a form held; pieces of other packages, also inside yours; programs |
+| `link.followed` | `at`, `path` of your short link, `referrer` (the host only), `campaign` (`utm_campaign`), `device` | Links of other packages; programs |
+
+None names a visitor, and those who may open the administration are not counted. Nor is anyone whose
+browser sends `Sec-GPC: 1` or `DNT: 1`: of them none of these events tells you, nor `page.viewed`. A visitor can still type
+a name into a search: delete what you keep after a while. Events wait in memory, so a server that stops
+may lose the last seconds, and a flood is cut off: do not bill by them. `link.followed` is sent when a
+short link (`links:short`) has led a visitor on. `page.measured` and `piece.interacted` are what visitors' browsers say: anybody can make numbers up, so do
+not decide by them who gets something. `search.chosen` may be named, but this
+version does not send it yet. What is about a package's own piece, link or file reaches that package only.
 
 **Updating part of a page.** A `region` node has an `id`; forms and buttons inside an `updates` node put
 what they answer in place of the region it names. A region may ask for itself again (`refresh`) every
@@ -433,6 +461,86 @@ not done. Never answer for something that was not deleted; being asked twice mus
 - **A collection with `personal_by_hook`** is not listed as unreached in an export once the hook has
   answered to the end. After an erasure it is, while any of its records still names the person.
 
+## Closing parts of the site
+
+`site::set_gate` replaces all rules of the package (`site:gate`). A rule names what it closes (a
+path and everything below it, a content type, an item, a time; none of them: the whole site), who
+passes, and what others see: a page of the site they are sent to, a document of the package, a
+short message beside the item's title and summary, or nothing at all (`not_found`). Write rules as
+`GateRule { …, ..GateRule::new(name, answer) }`, so that later choices need no change of yours.
+
+- **Always open:** the administration, signing in, a person's own account, the health check, files
+  and the site's text files. A rule for one of them is refused (`invalid`), one for the whole site
+  does not reach them. Whoever may open the administration passes every rule. So do packages' pages
+  that sign people in, the package's own pages, and the page a rule sends visitors to.
+- **Who passes:** one of the rule's `roles`; whoever knows the password in the `secret` setting that
+  `password_setting` names (the host asks for it on a page of its own; ten tries a minute per
+  client, 60 per network and 600 per rule, on each server; the package never sees what was typed);
+  whoever was given a private link, which an administrator makes and ends under *Plugins, What
+  plugins do to the site*. A new password ends the passes gained with the old one. Signing out ends
+  every pass of that browser. Links end when the package is removed, and when their rule is no
+  longer set or no longer allows them; setting it again does not bring them back.
+- **Who never passes:** an account with one of the roles in `kept_out`, whatever other roles,
+  password or private link it has, and also if it may see unpublished items; not those who may open
+  the administration. A name no role has keeps nobody out: *What plugins do to the site* warns of
+  it. "Everybody but some" is `roles: ["anonymous", "authenticated"]` with `kept_out`: such a person
+  who signs out is a visitor like any other, so it keeps nobody from what every visitor sees.
+- **For how long:** `stay` says how long a password lets somebody in, `{"days": 1}` to
+  `{"days": 90}`, or `"browser"`: until the browser closes, and a day at most, because browsers may
+  bring such cookies back. Without it, 30 days. A shorter time counts at once, also for those who
+  are in. A private link has its own time, 30 days at most.
+- **What stays open:** `except` lists up to 20 exceptions, by `path`, `subtype` and `item`; all that
+  one names must hold. An item is open or closed as a whole, at every address, in lists and in the
+  web API: by a path it is left open only if each of its addresses that the rule closes, one in every
+  language, is below a path left open: name them all. A translation goes with its original. `"/"` is the start
+  page alone, and the item that is the site's home page, if there is one. An address where
+  nothing is stays closed like the rest. What one rule leaves open another may close. While the
+  whole site is closed, what is left open has no menus, and the web API and shared previews stay
+  closed.
+- **After signing in** people come back to the page they were kept from, also after a second step.
+  Only pages of this site are taken. Somebody who registers first, or comes in by a package's own
+  sign-in, is not led back.
+- **Not found:** the answer is the one an unknown address gets, under each address of the item, in
+  the web API and where an old address would have led to it. No way in is shown, so tell people the
+  address yourself (`/login`, `/login/pass/<package>/<rule>`); that address does say that there is
+  such a rule. Times of answers are close, not equal. It holds against every other rule, of any
+  package: none of them names the item, by its title or by a redirect. Where another rule closes the
+  address itself, or the whole site, visitors get that rule's answer, as they do where nothing is.
+  If the item is the site's home page, `/` shows the list of the newest items instead.
+- **The order of rules matters:** the first one not passed that closes an address answers there, in the
+  order of the packages and of each package's rules. A `not_found` rule for a path that stands before
+  a holding page for the whole site makes everything below that path answer 404 in place of the
+  holding page.
+- **Whoever may see unpublished items** of a type still finds a closed item of it in lists and in the
+  web API, also where a rule for its address refuses them the page; not if a role of theirs is in
+  `kept_out`.
+- **Closed for a while:** a document with the status `soon` may say in `retry_after` after how many
+  seconds to ask again, 30 days at most. The host says less where the rule ends sooner.
+- **Ask for a long password.** The limits slow guessing down, they do not end it: a short one of
+  digits alone can still be found from many networks. While a network or a rule has used up its
+  tries, the right password is refused too, for up to a minute at a time.
+- **A private link is a password in an address.** The site's own access log leaves it out; a proxy or
+  another service in front of the site that logs whole addresses records it.
+- **A path is meant in every language:** name it without a language's address (`/search`, not
+  `/fr/search`, which is refused, also for the page a rule sends others to). If a language is added
+  later whose address a path begins with, the rule closes the rest of the path in every language;
+  `/fr` alone then closes the whole site.
+- **What is closed is closed everywhere:** under each address of the page, in lists, search, feeds,
+  the sitemap, menus, the web API, the private files of an item, and in what packages are told
+  visitors may see. The web API takes no passes, only roles; while the whole site is closed it
+  answers nobody else. While there is any rule no page is kept for other visitors. An account's card
+  is closed by its item, its type (`card`) or `/cards`; the name beside an open item stays.
+- **Still reachable:** a *public* file of the media library, by its address, and an item through a
+  signed preview link an editor shared (not while the whole site is closed). Make files private
+  that must not leave a closed part.
+- **When something fails, it stays closed:** rules hold when the package crashed or waits for an
+  update, and end when an administrator switches it off or removes it, or approves a version without
+  `site:gate`: such an update always waits for approval, and when a first version with `site:gate`
+  fails its probation, the one before it does not come back by itself. The administration says so
+  under *What plugins do to the site*. Rules that cannot be read answer with an error.
+- **Several servers:** each learns within about two seconds that a site's *first* plugin was
+  installed. Until then a server that has not may still show what that plugin closed at once.
+
 ## Hooks and capabilities
 
 Hooks are named extension points with a JSON payload, shared by modules and plugins. The
@@ -497,7 +605,8 @@ carries and what a handler's reply can do. The rule (enforced in one place,
   revision payloads carry `stage` and `parent_id` (the revision it was made from). A pending
   version's save runs `before_save`, `normalize_field` and `validate` like any save (the payload is
   the new version, `original` the latest one before it) but sends no `inserted`, `updated`,
-  `saved` or `revision_created` notification: the item as stored did not change. Making it
+  `saved` or `revision_created` notification: the item as stored did not change. The event
+  `entity.<type>.pending_saved` says that there is one, and of which item. Making it
   current is an ordinary update. `validate` refuses (key `status`) any save that would change a
   staged item's stage or published state without a move.
 - The administrator's consent screen lists every hook with what it lets the plugin see and
@@ -505,9 +614,15 @@ carries and what a handler's reply can do. The rule (enforced in one place,
 - Notifications and read-only deliveries (whose reply cannot change anything) run off the
   caller's path, in a bounded background lane *of the plugin's own* with a short deadline
   (`Limits::max_background_calls_per_plugin`, `background_timeout`); when a plugin's lane
-  is full its own deliveries are dropped, logged and counted for that plugin
-  (`PluginManager::admission_stats`). One plugin's slow subscribers never drop another
-  plugin's notifications.
+  is full its own deliveries wait or are dropped, never another plugin's.
+- A notification your plugin had no place for, or that came while it was suspended, is kept in the
+  database and delivered later, by any server and after a restart too: expect it late, out of
+  order and now and then twice, so read the item again rather than trust the order. At most 10,000
+  are kept for one plugin, for three days, each up to the site's limit for a job's payload;
+  administrators are told when a plugin is far behind or missed some. Not kept, but dropped and
+  counted (`PluginManager::admission_stats`): page views, the counts of `page.*`, `piece.*`,
+  `search.*`, `link.*` and `file.*` events, and read-only deliveries. A delivery that ran and
+  failed is not repeated.
 
 ### What a failed delivery means
 
@@ -538,7 +653,12 @@ access checks need (third review T4), and calls queued before a check would run 
 what it waits for in most host calls. **Not** what it waits for the site's own database (`kv`,
 `records`, `config`, `mail::send`, `jobs`) or another server (`http::fetch` and its configured
 form): in a rush each order waits for those before it, and that is not the plugin's load. For that
-time the call gives its slot back and stands in a waiting place. What the host computes for the call
+time the call gives its slot back and stands in a waiting place. Nor the time the host works at the
+site's content and library (`entity`, `content`, `media`, `uploads`), such as adding a file on a slow
+machine: the call keeps its slot, and that time is charged to the allowance for the database (45
+seconds a minute for each turn of the class) instead. The time a single call may take
+(`plugins.call_timeout_ms`) counts all of it: add files or save items in small portions, note after
+each what is done, and let the next request go on from there. What the host computes for the call
 meanwhile, such as reading its arguments, is still charged. So each protection still holds:
 
 | Attack | What holds it |
@@ -615,11 +735,16 @@ What a failure means to the caller is decided per hook class, never by why it fa
 | `alter` (`before_save`, `normalize_field`, `load`, own hooks) | veto | veto | veto | veto | veto |
 | `extend` (`page.props`) | skip | skip | skip | skip | skip |
 
-*busy* covers a full queue and a used-up budget; *denied* a delivery the classification or
+*busy* covers a full queue and a used-up budget; *timeout* also a call that spent its time waiting
+behind other plugins, which is not held against yours; *denied* a delivery the classification or
 grant no longer allows. Security-relevant classes always fail closed: a deny or
 restriction plugin that is overloaded or broken refuses, it never silently drops out. For
 `skip`/`ignore` classes the host answers the bus with the unchanged payload; for the
 others it returns the error, which the caller must treat as a refusal.
+
+A *request* that meets *busy* or *suspended* was not carried out at all, and one that meets
+*timeout* may be in part. Whoever sent it is told which, on the form with what they filled in or on a
+page with status 503 and `Retry-After`, in the administration and on the site.
 
 **The decision cache.** The decisions of `collect` and `veto` hooks on entities (`access`,
 `restrict_query`, `validate`, `before_delete`) are cached per plugin, keyed by the plugin
@@ -700,6 +825,7 @@ Hooks the core fires that plugins can subscribe to (`<type>` is an entity type s
 | `entity.<type>.validate` | collect, can veto | The entity, `original` and the core `errors` | Return `{"errors": {field: [message]}}` to add errors. |
 | `entity.<type>.load` | filter | `{"entities": [...]}` after a read | Change `title`, `status`, `owner_id`, `language`, `fields` of each entity. |
 | `entity.<type>.inserted` / `updated` / `saved` / `deleted` / `revision_created` / `revision_reverted` | event | The entity (and `original` / revision details) | React. |
+| `entity.<type>.pending_saved` | event | `{entity_type, subtype, id}`: a version of a published item that waits for review was saved. Nothing of what it says, not even its title | React, for example by reading the item with `items::get` in the version the package may see. |
 | `entity.<type>.before_delete` | can veto | The entity about to be deleted | Fail to stop the delete. |
 | `entity.<type>.restrict_query` | collect, can veto | `{entity_type, subtype, query, context}` (without `visitor:read`, `query` is only `{subtypes}`) | Return `{"restrictions": [...]}` (only ever ANDed). |
 | `subtype.<type>.created` / `updated` / `deleted` / `renamed`, `field.<type>.created` / `updated` / `deleted` | event | Subtype or field definitions of `<type>` | React. |
@@ -799,6 +925,7 @@ Response::calendar(&calendar)     // Result<Response>: text/calendar, written by
 Response::feed(&feed)             // Result<Response>: application/rss+xml, written by the host
 Response::file(&file)             // Result<Response>: a file of the library (`media:read`)
 Response::new(status, content_type, body)
+response.saved_as("export.json")  // Result<Response>: JSON, text, CSV or a picture as a download
 response.with_status(201).with_header("cache-control", "no-store")
 ```
 
@@ -813,6 +940,14 @@ The host polices every response:
 - Every response is per request, so `cache-control` is always private: `public`,
   `s-maxage` and unknown directives are dropped, `no-store` is kept as is, and a response
   without one gets `private, no-cache`.
+- A picture (or sound, film or font) without an `etag` gets one made from its bytes, and a browser
+  that has it is answered `304`: your route still runs, but nothing is sent. Say
+  `cache-control: max-age=…` when the address keeps its meaning for that long, and the browser does
+  not even ask.
+- One client may ask for 120 pages of plugins a minute. A public route that answers with pictures,
+  sound, films or fonts a browser may keep (not `no-store`) has a limit of its own instead, 1200 a
+  minute; whatever else such a route answers, a page or a 404 too, counts as a page,
+  and after 120 such answers in a minute the client's next requests are refused before your code runs.
 - A non-empty body needs a content type, and it must be one of
   `application/vnd.corlith.ui+json`, `application/json`, `text/plain`, `text/csv`,
   `image/png`, `image/jpeg`, `image/gif` or `image/webp`. HTML, SVG and scripts are
@@ -917,8 +1052,32 @@ they are defined, `sdk/corlith-plugin-sdk/src/ui.rs`; `examples/plugins/fairs` u
   `list`, `columns`, `tabs`, `accordion`, `calendar`, `map_link`, `empty`, `pagination`, `video`,
   `countdown`, `copy`, `popup`, `bar`, `steps`; `table` takes `sortable`, `filterable`,
   `actions` and `bulk`.
-  `rich_text` takes HTML and shows what the site's text format `basic` keeps of it.
+  `rich_text` takes HTML and shows what the site's text format `basic` keeps of it. In a `thread`
+  its links to other sites are marked as a visitor's (`nofollow ugc`), so put there what people wrote.
 - A form with `"quiet": true` has a plain button: for what takes something back.
+- `icon`: one of the site's own icons. `icon` (its name), `text` (words beside it) or `label` (what it
+  says to those who cannot see it; with neither it is decoration), `size` (`small`, `medium`,
+  `large`). It has the colour of the words. A name not listed here is refused; a setting of type
+  `icon` lets an administrator choose one. There are no marks of brands: write a network's name beside
+  a neutral icon. The names, which are only ever added to (`ui::ICONS`):
+  `arrow_down`, `arrow_left`, `arrow_right`, `arrow_up`, `bell`, `book`, `bookmark`, `calendar`,
+  `camera`, `card`, `cart`, `chat`, `check`, `chevron_down`, `chevron_left`, `chevron_right`,
+  `chevron_up`, `clock`, `copy`, `cross`, `download`, `edit`, `external`, `eye`, `file`, `flag`,
+  `folder`, `gift`, `globe`, `grid`, `heart`, `home`, `image`, `information`, `key`, `leaf`,
+  `link`, `list`, `lock`, `mail`, `map`, `menu`, `microphone`, `minus`, `music`, `pause`, `phone`,
+  `pin`, `play`, `plus`, `print`, `question`, `quote`, `search`, `send`, `share`, `shield`,
+  `sliders`, `star`, `sun`, `tag`, `thumb_up`, `truck`, `user`, `users`, `video`, `warning`.
+- `links`: links and buttons side by side, each at least 44 px high and wide; they wrap. `label` (what
+  they are, read out: "Share this page"), `links` (1 to 50: `text`, `href` as a `link`'s, optional
+  `icon`, `icon_only` to show the icon alone while `text` is read out, `button` with a style to draw
+  it as a button, `current`) and `stacked` (one below the other).
+- `link`, `button` and `links` also take `tel:` (an optional `+`, 2 to 15 digits, `-` between them) and
+  `mailto:` with one address and at most a `subject` and a `body`, percent-encoded
+  (`ui::percent_encode`); without an address the reader chooses whom to write to. Everything else,
+  such as `cc`, further recipients or a line break in the subject, is refused (`ui::check_contact`).
+- `person`: who somebody is, as a card like a `quote`'s but without a quotation: `name`, `href` (where
+  the name leads), `role`, `text` (a few words, plain), `picture` (a round portrait; no `caption`) and
+  `links` (as in `links`, up to 50). Only the name is needed; what is left out leaves no room.
 - `quote`: what a person said. `text` (required, no quotation marks of your own), `title`, `name`,
   `detail` (one line each, such as a company), `href` (checked as a `link`'s; on the first line of
   `detail`, or the name), `source` (such as "Shortened" or "Translated"), `picture` (a small round
@@ -944,6 +1103,16 @@ they are defined, `sdk/corlith-plugin-sdk/src/ui.rs`; `examples/plugins/fairs` u
   as a list; no map tiles yet), `floating` (a corner of the window), `schedule` (day, week,
   month, list or timeline; `moves` names the route that moves an entry), `grid` (a table to edit,
   read back with `Grid::read`), `pictures` (grid, justified, masonry or single).
+  Slides, compared pictures, countdowns, the large view and what floats are drawn with the Page
+  Designer's own components, fetched only by pages that have them. Their choices are closed:
+  `slides` takes `across` (1 to 6 beside one another, at most two on a tablet and one on a phone),
+  `stops` (at the last one), `words_below` (below the picture on a phone), and per slide `href` and
+  `seconds`; `pictures` takes `columns` (1 to 8, at most three on a tablet and two on a phone),
+  `shape` (`own`, `square`, `landscape` for 4:3, `wide` for 3:2), `caption_place` (`below`, `over`,
+  `none`) and `links` (one for each picture, in their order; an empty one opens it large);
+  `compare` takes `start` (per cent) and `upright`; `floating` takes `distance` (`near`, `usual`,
+  `far`), `screens` (`all`, `phones`, `not_phones`) and `button`: `text`, `icon` (a name of the
+  host's set), `round`, and either `href` or the `children` as the window it opens beside itself.
 - `list` with `"style": "row"` and a `label` puts links side by side, for the sections of a package
   (`UiNode::sections`). They stay links in a `nav`. `current` on an item marks the page one is on.
 - An action of a table: `more` puts it behind the row's one button "More" (without scripts it stands with
@@ -957,11 +1126,14 @@ they are defined, `sdk/corlith-plugin-sdk/src/ui.rs`; `examples/plugins/fairs` u
 - `region`, `updates` and `piece`: see "Updating part of a page" and
   ["Working with other packages"](manifest.md#working-with-other-packages).
 - `video` takes `captions` (`language`, `label`, `src`: a WebVTT file of the site). A video with speech
-  needs them.
+  needs them. A film at YouTube or Vimeo (`src`: its address as people copy it) plays in the page after
+  a press once an administrator has allowed the service under Media; the host shows beside it which
+  service is contacted. Otherwise, and at any other host, it is a link. A package does nothing for it
+  and cannot allow it. Give a `poster` of the site: nothing is fetched from the service before the press.
 - `pdf` is offered to be saved, never opened in the page: a browser's viewer would run what the file
   holds.
-- Without scripts, slides and pictures lie below each other, the compared pictures side by side, a
-  floating node stays in its place, an entry is moved with its own small form, and an `updates` form
+- Without scripts, slides are a row to be scrolled, pictures lie below each other, the compared
+  pictures side by side, a floating node stays in its place (a button as something to unfold), an entry is moved with its own small form, and an `updates` form
   leads to its answer as a page of its own.
 - Inputs: `date`, `time`, `datetime`, `file`, `radio`, `checkboxes`, `rating`, `tel`,
   `password`, `signature`, `item`, `repeat`, `range`, `colour`, `masked`, and in the administration
@@ -1119,6 +1291,19 @@ the record, never as the price or the right itself.
 
 `FormField::note(name, text)` puts words between two fields. Nothing is sent for it.
 
+A form that asks for a password, a PIN, a token, card details or another secret is not shown: a
+notice stands in its place, the rest of the page stays, and the log names the fields. A field is
+judged by its `name`, `label`, `placeholder` and `description`, and by what it is: a `password`
+input always asks for one, a `checkbox` or `hidden` one never does, and a `select`, `radio` or
+`checkboxes` may speak of cookies, sessions and credit cards ("Cookie banner"). A description under
+a label in sight may name an API key, in the administration also cookies, sessions and tokens.
+"Session" alone is no secret ("Which session do you want to attend?"), but near cookie, id, key,
+token, code, log-in or sign-in it is. Only words count, not what the sentence means: a description
+"We never ask for your password" hides the form, so say that beside the form. Text beside or above a
+form is not judged: nothing stops a plugin from asking there for a password in a field called
+"Answer", so a plugin's own pages deserve the trust its publisher does. Keys your plugin needs
+belong in a `secret` setting.
+
 **The confirmation.** Put what a form is answered with in an `answer` node. The focus goes to it, on a page
 of its own and in a region alike, so that nobody has to look for it. With `focus: false` the focus stays
 and the answer is announced. Someone who is typing is never interrupted.
@@ -1139,7 +1324,9 @@ The reply to `<id>.piece` is a document (or, as before 0.3, a list of links). Pa
 a plugin installed: a piece with `cache = "page"` is kept for visitors who are not signed in until
 the plugin writes something, and one with `cache = "none"` is asked for on every view. What it hears
 is `visitors::PieceAsked`: `page.item` and `page.term` name the item or term whose page it is on, for
-`items::get`. There is none on other pages, on error pages and behind a preview link, so do without.
+`items::get`. There is none on other pages, on error pages and behind a preview link, so do without. With `outline = true` in the manifest `page.outline` holds the headings of its body in
+order; a link to `#` and the `anchor` of one leads there. An anchor stays as long as the words of its
+heading do.
 One with `cache = "none"` may ask about its visitor (`visitor::is_remembered`, `visitor::guest`,
 `items::viewable`), as while a `GET` is answered: it sets no cookie.
 While an access hook is installed, a piece that may read visible content or ask another package is
@@ -1768,6 +1955,9 @@ your signed package with a page about it; how is in
 - Say what is new in each version, and whether it closes a security hole. Sites count those apart.
 - `dependencies` and `optional_dependencies` in `plugin.toml` are shown before Install, with a link to each.
 - What the plugin asks for is read from `plugin.toml` and shown in the words of the consent screen.
+- Tell whoever runs the catalogue which Corlith a version needs, if it uses something newer than the interface: the
+  manifest has no place for that. Sites with an older one are not offered it, and a file uploaded there by hand is
+  refused or falls short, depending on what it uses.
 - To take a version back, tell whoever runs the catalogue why. Sites that have it are told the reason.
 
 ### `corlith plugin install <ID or FILE>`

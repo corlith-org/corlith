@@ -151,9 +151,11 @@ async fn site(ctx: &AppContext) {
         .await
         .expect("languages");
     ctx.save_site(corlith_kernel::SiteConfig {
+        slogan: String::new(),
         name: "Harbour News".into(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        icon: None,
         home_page: String::new(),
     })
     .await
@@ -1513,11 +1515,13 @@ async fn every_translatable_document_kind_is_read_by_its_originals_readers(db: D
         ("stage_set.", STAGE_SET_UPDATE.readers()),
         ("search.settings", SEARCH_SETTINGS_UPDATE.readers()),
         ("card.settings", CARD_SETTINGS_UPDATE.readers()),
+        ("media.films", MEDIA_FILMS_UPDATE.readers()),
         ("theme.", THEME_SETTINGS_UPDATE.readers()),
         ("theme.placements", THEME_PLACEMENTS_UPDATE.readers()),
         ("interface.", INTERFACE_OVERRIDES_UPDATE.readers()),
         ("paths.", PATTERN_UPDATE.readers()),
         ("menu.", MENU_UPDATE.readers()),
+        ("design.", DESIGN_SITE_UPDATE.readers()),
         ("text.format.", TEXT_FORMAT_UPDATE.readers()),
         ("subtype.", SUBTYPE_UPDATE.readers()),
         ("presentation.", PRESENTATION_UPDATE.readers()),

@@ -1,0 +1,369 @@
+/* The parts of designed pages that show what the site holds (listings, menus, terms, search and the
+ * like) before their owner styles anything. Linked by the pages that have one, after
+ * parts-basic.css, in the same layer: a design's own sheet always wins. */
+@layer corlith-look {
+  .part-listing,
+  .part-listing__found {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--part-gap);
+    scroll-margin-top: 1rem;
+  }
+
+  /* What a design says of the room and the direction between the entries is said of the part. */
+  .part-listing__found,
+  .part-listing__entries {
+    gap: inherit;
+  }
+
+  .part-listing__entries,
+  .part-terms__list,
+  .part-menu__list,
+  .part-trail__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .part-listing__entries {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .part-listing__item,
+  .part-listing__entry {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 0.5rem;
+  }
+
+  .part-listing__entries--list > .part-listing__item:not(:first-child) {
+    padding-block-start: var(--part-gap);
+    border-block-start: 1px solid var(--part-line);
+  }
+
+  .part-listing__entries--cards {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, max(12rem, calc((100% - (var(--across) - 1) * var(--part-gap)) / var(--across)))), 1fr));
+  }
+
+  .part-across-1 { --across: 1; }
+  .part-across-2 { --across: 2; }
+  .part-across-3 { --across: 3; }
+  .part-across-4 { --across: 4; }
+  .part-across-5 { --across: 5; }
+  .part-across-6 { --across: 6; }
+
+  .part-listing__entries--cards .part-listing__entry {
+    padding: 1rem;
+    border: 1px solid var(--part-line);
+    border-radius: var(--part-radius);
+    background-color: var(--part-surface);
+    color: var(--part-text);
+  }
+
+  .part-listing__entries--cards .part-listing__item {
+    align-content: stretch;
+  }
+
+  .part-listing__entries--timeline {
+    padding-inline-start: 1.5rem;
+    border-inline-start: 2px solid var(--part-line);
+  }
+
+  /* In one line, moving past */
+  .part-listing--ticker {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .part-listing--ticker > .part-listing__pages {
+    grid-column: 1 / -1;
+  }
+
+  .part-listing__line {
+    --ticker-to: -50%;
+
+    container-type: inline-size;
+    /* Words for the ear alone are placed in it, and do not widen the page. */
+    position: relative;
+    overflow: auto hidden;
+    scrollbar-width: thin;
+  }
+
+  .part-listing__line:dir(rtl) {
+    --ticker-to: 50%;
+  }
+
+  .part-listing__line--moves {
+    overflow: hidden;
+  }
+
+  .part-listing__tools {
+    display: flex;
+  }
+
+  .part-listing__belt {
+    display: flex;
+    width: max-content;
+  }
+
+  .composition--designed .part-listing__row {
+    display: flex;
+    flex: none;
+    gap: 2.5rem;
+    align-items: center;
+    min-width: 100cqi;
+    padding: 0;
+    padding-inline-end: 2.5rem;
+    list-style: none;
+  }
+
+  .part-listing__row > .part-listing__item {
+    flex: none;
+    max-width: 20rem;
+  }
+
+  .part-listing__row .part-listing__title {
+    font-size: 1rem;
+    white-space: nowrap;
+  }
+
+  /* As long as there is to read. */
+  .part-listing__line--moves > .part-listing__belt {
+    animation: part-ticker 24s linear infinite;
+  }
+
+  .part-listing__line--moves > .part-listing__belt:has(> .part-listing__row > :nth-child(6)) {
+    animation-duration: 48s;
+  }
+
+  .part-listing__line--moves > .part-listing__belt:has(> .part-listing__row > :nth-child(12)) {
+    animation-duration: 96s;
+  }
+
+  .part-listing__line--moves > .part-listing__belt:has(> .part-listing__row > :nth-child(24)) {
+    animation-duration: 192s;
+  }
+
+  .part-listing__line:is(:hover, :focus-within, .part-listing__line--stopped) > .part-listing__belt {
+    animation-play-state: paused;
+  }
+
+  @keyframes part-ticker {
+    to {
+      transform: translateX(var(--ticker-to));
+    }
+  }
+
+  @media (scripting: none), (prefers-reduced-motion: reduce) {
+    .composition--designed .part-listing__tools {
+      display: none;
+    }
+  }
+
+  .part-listing__when {
+    position: relative;
+    font-weight: 600;
+  }
+
+  .part-listing__when::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0.45em;
+    inset-inline-start: calc(-1.5rem - 1px - 0.35rem);
+    width: 0.7rem;
+    height: 0.7rem;
+    border-radius: 50%;
+    background-color: var(--part-accent);
+  }
+
+  .part-listing__title {
+    font-size: 1.25rem;
+    line-height: 1.3;
+  }
+
+  .part-listing__about {
+    color: var(--part-muted);
+    font-size: 0.875rem;
+  }
+
+  .part-listing__picture .entity-image {
+    width: 100%;
+    height: auto;
+  }
+
+  .part-listing__pages {
+    margin: 0;
+  }
+
+  /* Menus */
+  .part-menu,
+  .part-search {
+    position: relative;
+  }
+
+  .part-menu,
+  .part-terms {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .part-menu--across {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 0.25rem 1rem;
+  }
+
+  .part-menu > .part-menu__links,
+  .part-terms > .part-terms__list {
+    display: flex;
+    flex-flow: inherit;
+    align-items: inherit;
+    justify-content: inherit;
+    gap: inherit;
+  }
+
+  .part-menu__list {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .part-menu__list .part-menu__list,
+  .part-terms__list .part-terms__list {
+    padding-inline-start: 1rem;
+  }
+
+  .part-menu__link {
+    display: inline-block;
+    padding: 0.375rem 0.5rem;
+    border-block-end: 2px solid transparent;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .part-menu__link:hover {
+    text-decoration: underline;
+  }
+
+  .part-menu__link[aria-current] {
+    font-weight: 600;
+  }
+
+  .part-menu--across > .part-menu__links > li {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .part-menu--line .part-menu__link:hover,
+  .part-menu--line .part-menu__link[aria-current] {
+    border-block-end-color: var(--part-accent);
+    text-decoration: none;
+  }
+
+  .part-menu--filled .part-menu__link {
+    border-radius: var(--part-radius);
+  }
+
+  .part-menu--filled .part-menu__link:hover,
+  .part-menu--filled .part-menu__link[aria-current] {
+    background-color: var(--part-accent);
+    color: var(--part-on-accent);
+    text-decoration: none;
+  }
+
+  .part-menu summary,
+  .part-search summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+    justify-content: center;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .part-menu summary::-webkit-details-marker,
+  .part-search summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .part-menu__below[open] > summary .part-drawing {
+    transform: rotate(180deg);
+  }
+
+  .part-menu__below > .part-menu__list,
+  .part-search__fold > .search-form {
+    position: absolute;
+    z-index: 5;
+    inset-block-start: 100%;
+    inset-inline-start: 0;
+    min-width: 14rem;
+    padding: 0.75rem;
+    border: 1px solid var(--part-line);
+    border-radius: var(--part-radius);
+    background-color: var(--part-surface);
+    color: var(--part-text);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 15%);
+  }
+
+  /* In a zone a designed block shows nothing outside its own box: there they open in the flow. */
+  [data-zone] :is(.part-menu__below > .part-menu__list, .part-search__fold > .search-form) {
+    position: static;
+  }
+
+  /* The site's sheet shows this in the place of the links, on the devices the menu names. */
+  .part-menu__fold {
+    display: none;
+  }
+
+  .part-menu__fold > summary {
+    padding: 0.5rem 0.875rem;
+    border: 1px solid currentColor;
+    border-radius: var(--part-radius);
+  }
+
+  .part-menu__fold > .part-menu__list {
+    padding-block-start: 0.5rem;
+  }
+
+  .part-terms__list {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .part-trail__list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.5rem;
+  }
+
+  .part-trail__list > li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .part-trail__list--strokes > li:not(:first-child)::before {
+    content: "/";
+    content: "/" / "";
+    color: var(--part-muted);
+  }
+
+  .part-site__logo {
+    display: block;
+    max-width: 100%;
+    height: auto;
+  }
+
+  @media (forced-colors: active) {
+    .part-menu--filled .part-menu__link[aria-current] {
+      outline: 2px solid;
+    }
+  }
+}

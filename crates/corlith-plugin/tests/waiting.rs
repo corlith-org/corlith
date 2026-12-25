@@ -93,6 +93,7 @@ impl Host for SlowHost {
         entity_type: &Identifier,
         entity: Value,
     ) -> Result<Value> {
+        tokio::time::sleep(self.delay).await;
         self.inner.entity_save(plugin, entity_type, entity).await
     }
     async fn entity_delete(
@@ -152,9 +153,12 @@ async fn site(delay: Duration, one_by_one: bool, limits: Limits) -> Site {
     fixture
         .install_enabled(&manager, &shop, wasm("hello"), &["log", "kv"])
         .await;
-    let hostile = with_capabilities(&manifest("hostile"), &["log", "kv"]);
+    // Hooks of its own are the only ones that no module has to describe.
+    let may = ["log", "kv", "entity:write:content"];
+    let hostile = with_capabilities(&manifest("hostile"), &may)
+        + "\n[[hooks]]\nname = \"hostile.entity_save\"\n";
     fixture
-        .install_enabled(&manager, &hostile, wasm("hostile"), &["log", "kv"])
+        .install_enabled(&manager, &hostile, wasm("hostile"), &may)
         .await;
     let quiet = minimal("quiet", "1.0.0", &[]).replace("page.props", "quiet.ping");
     fixture
@@ -168,6 +172,13 @@ async fn site(delay: Duration, one_by_one: bool, limits: Limits) -> Site {
 }
 
 impl Site {
+    async fn save(&self, class: &str) -> Result<Value> {
+        let payload = json!({ "principal_class": class, "entity": { "id": "1" } });
+        self.manager
+            .call_hook(&id("hostile"), "hostile.entity_save", payload)
+            .await
+    }
+
     async fn call(&self, plugin: &str, hook: &str, class: &str) -> Result<Value> {
         self.manager
             .call_hook(&id(plugin), hook, json!({ "principal_class": class }))
@@ -215,6 +226,42 @@ on_both_runtimes! {
             order.expect("joined").expect("served");
         }
         assert_eq!(site.refused_for_budget("shop"), 0);
+    }
+
+    /// An administrator saves one thing after another on a slow machine: 2 seconds of waiting for
+    /// the site, with 0.2 seconds to spend.
+    async fn saving_on_a_slow_machine_is_not_the_plugins_time() {
+        let limits = Limits {
+            call_budget: Duration::from_secs(1),
+            call_budget_interval: Duration::from_secs(3_600),
+            ..test_limits()
+        };
+        let site = site(Duration::from_millis(250), false, limits).await;
+        for _ in 0..8 {
+            site.save("administrator").await.expect("saved");
+        }
+        assert_eq!(site.refused_for_budget("hostile"), 0);
+    }
+
+    /// But it is not free either: a plugin that keeps the site busy with saving is refused itself.
+    async fn who_keeps_the_site_busy_with_saving_is_refused_itself() {
+        let limits = Limits {
+            database_budget: Duration::from_millis(300),
+            database_budget_interval: Duration::from_secs(3_600),
+            ..test_limits()
+        };
+        let site = site(Duration::from_millis(200), false, limits).await;
+        let mut served = 0;
+        let refused = loop {
+            match site.save("anonymous").await {
+                Ok(_) => served += 1,
+                Err(error) => break error.to_string(),
+            }
+            assert!(served < 5, "0.6 seconds were never used up by saves of 0.2");
+        };
+        assert!(refused.contains("of time at the database"), "{refused}");
+        site.save("administrator").await.expect("another class");
+        site.call("shop", "page.props", "anonymous").await.expect("another plugin");
     }
 
     /// What a guest does itself is charged as before, and to its class of principal alone.
@@ -330,7 +377,10 @@ on_both_runtimes! {
         let mut waiting = site.begin(6, "shop", "page.props", "anonymous");
         while let Some(call) = waiting.join_next().await {
             let error = call.expect("joined").expect_err("no time is left").to_string();
-            assert!(error.contains("busy") && error.contains("behind other plugins"), "{error}");
+            assert!(error.contains("behind other plugins"), "{error}");
+            // It ran: a kept notification that ends like this is not given to it again.
+            let failure = corlith_plugin::Failure::of(&corlith_core::Error::plugin(error.trim_start_matches("plugin error: ")));
+            assert_eq!(failure, Some(corlith_plugin::Failure::Behind), "{error}");
         }
         let stats = site.manager.admission_stats(&id("shop")).expect("stats");
         assert!(stats.open_breakers.is_empty() && stats.refused_suspended == 0, "{stats:?}");

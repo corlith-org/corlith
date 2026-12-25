@@ -1,23 +1,23 @@
 import { Link } from "@inertiajs/react";
 import type { ReactNode } from "react";
 import { cx } from "../lib/cx";
+import { own } from "../lib/own";
+import { Away } from "./Away";
 import { safeExternalUrl } from "../lib/url";
 import type { RenderContext, RenderField, RenderNode, RenderSection, RenderTree } from "../types/contract";
 import { CompositionView } from "./CompositionView";
 import { Time } from "./display";
 import { FormattedText, isSafeHtml } from "./FormattedText";
-
-/** `record[key]` when it is the record's own property (a key like `constructor` resolves nothing). */
-function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
-  return Object.hasOwn(record, key) ? record[key] : undefined;
-}
+import type { PictureOptions } from "./parts/basic/drawing";
+import { late } from "./parts/basic/late";
 
 /**
  * One presented value, by kind: a fixed set of components. Text is always text; links only to
  * `http(s)` addresses (checked again here) or to the addresses the server sent (`urls`);
  * formatted text only from the server's sanitised `markup`, as {@link FormattedText}.
+ * `picture`: how an image is shown.
  */
-export function RenderedNode({ node, context }: { node: RenderNode; context: RenderContext }): ReactNode {
+export function RenderedNode({ node, context, picture }: { node: RenderNode; context: RenderContext; picture?: PictureOptions }): ReactNode {
   switch (node.kind) {
     case "text":
       return node.multiline === true ? <span className="prewrap">{node.text}</span> : <>{node.text}</>;
@@ -28,9 +28,7 @@ export function RenderedNode({ node, context }: { node: RenderNode; context: Ren
       return href === null ? (
         <>{node.text}</>
       ) : (
-        <a href={href} rel="noopener noreferrer nofollow">
-          {node.text}
-        </a>
+        <Away href={href}>{node.text}</Away>
       );
     }
     case "email":
@@ -48,6 +46,10 @@ export function RenderedNode({ node, context }: { node: RenderNode; context: Ren
       if (view === undefined || !view.image) {
         return null;
       }
+      if (late.pictures) {
+        return <late.pictures.Picture node={node} view={view} {...picture} />;
+      }
+      // Without sizes to choose from: what `Picture` draws then, too.
       const rendered = node.rendition === undefined ? undefined : own(view.renditions, node.rendition);
       return (
         <img
@@ -78,14 +80,19 @@ export function RenderedNode({ node, context }: { node: RenderNode; context: Ren
       return (
         <CompositionView
           parts={node.parts}
+          styles={node.styles}
           context={context}
-          leaf={(leaf) => <RenderedNode node={leaf} context={context} />}
+          leaf={(leaf, picture) => <RenderedNode node={leaf} context={context} picture={picture} />}
         />
       );
   }
 }
 
 function FieldLabel({ field }: { field: RenderField }) {
+  // A designed page is not a value with a name: the field's label would stand over it.
+  if (field.values.some((node) => node.kind === "composition" && node.styles !== undefined)) {
+    return null;
+  }
   switch (field.label_position) {
     case "top":
       return <div className="rendered-field__label">{field.label}</div>;

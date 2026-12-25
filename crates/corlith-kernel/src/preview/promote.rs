@@ -264,6 +264,8 @@ fn decides(name: &str) -> Option<&'static str> {
         "search: it decides what is found"
     } else if prefix == crate::context::SITE_CONFIG {
         "the site's settings: they decide what the front page shows"
+    } else if prefix == crate::films::DOCUMENT {
+        "films: it decides which outside services the site's pages may play them from"
     } else {
         return None;
     })
@@ -1063,6 +1065,7 @@ mod tests {
                 corlith_display::ENTRY_FORM_PREFIX,
                 corlith_theme::placements::PLACEMENTS_DOCUMENT,
                 crate::themes::DOCUMENT_PREFIX,
+                crate::design::site::SITE_DOCUMENT,
                 crate::editorial::SETTINGS_DOCUMENT,
                 crate::language::SETTINGS_DOCUMENT,
                 corlith_entity::OVERLAY_PREFIX,

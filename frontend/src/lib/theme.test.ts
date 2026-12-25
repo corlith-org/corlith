@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ThemeProp } from "../types/contract";
-import { BUILT_IN_THEME, contrast, isColour, isThemeStyle, normaliseTheme, pageKind, showsSidebar, syncStyles, wantedStyles } from "./theme";
+import { awaitSheets, BUILT_IN_THEME, contrast, isColour, isThemeStyle, normaliseTheme, pageKind, showsSidebar, syncStyles, wantedStyles } from "./theme";
 
 const THEME: ThemeProp = {
   ...BUILT_IN_THEME,
@@ -42,6 +42,15 @@ describe("wantedStyles", () => {
     expect(wantedStyles(BUILT_IN_THEME, "home")).toEqual([]);
   });
 
+  it("links the sheets of designs last, on no account page and not in the admin", () => {
+    const styles = { sheets: ["/design-styles/site/0123456789abcdef.css", "//evil.example/x.css", 7], frame: "theme", hide_title: false };
+    expect(wantedStyles(THEME, "item", styles)).toEqual([THEME.tokens, ...THEME.stylesheets, "/design-styles/site/0123456789abcdef.css"]);
+    expect(wantedStyles(BUILT_IN_THEME, "item", styles)).toEqual(["/design-styles/site/0123456789abcdef.css"]);
+    expect(wantedStyles(THEME, "account", styles)).toEqual([THEME.account_tokens]);
+    expect(wantedStyles(THEME, null, styles)).toEqual([]);
+    expect(wantedStyles(BUILT_IN_THEME, "item", { sheets: "x" })).toEqual([]);
+  });
+
   it("drops anything that is not a plain path of this site", () => {
     const hostile: ThemeProp = {
       ...THEME,
@@ -54,7 +63,45 @@ describe("wantedStyles", () => {
   });
 });
 
+describe("awaitSheets", () => {
+  const props = { page_styles: { sheets: ["/design-styles/site/0123456789abcdef.css"] } };
+  const preloads = () => Array.from(document.head.querySelectorAll('link[rel="preload"]'));
+
+  it("waits for the sheets of the next page, and not when they are linked or not wanted", async () => {
+    let shown = false;
+    const waiting = awaitSheets(document, "Site/Entity", props).then(() => {
+      shown = true;
+    });
+    await Promise.resolve();
+    expect(preloads()).toHaveLength(1);
+    expect(shown).toBe(false);
+    preloads()[0]?.dispatchEvent(new Event("load"));
+    await waiting;
+    expect(preloads()).toHaveLength(0);
+    await awaitSheets(document, "Auth/Login", props);
+    await awaitSheets(document, "Admin/Dashboard", props);
+    await awaitSheets(document, "Site/Entity", undefined);
+    syncStyles(document, props.page_styles.sheets);
+    await awaitSheets(document, "Site/Entity", props);
+    expect(preloads()).toHaveLength(0);
+  });
+
+  it("waits half a second at most", async () => {
+    vi.useFakeTimers();
+    const waiting = awaitSheets(document, "Site/Entity", props);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(waiting).resolves.toBeUndefined();
+    vi.useRealTimers();
+  });
+});
+
 describe("syncStyles", () => {
+  it("puts a new link where it belongs among those that stay", () => {
+    syncStyles(document, ["/a.css", "/c.css"]);
+    syncStyles(document, ["/a.css", "/b.css", "/c.css", "/d.css"]);
+    expect(Array.from(document.head.querySelectorAll("link[data-theme-style]")).map((link) => link.getAttribute("href"))).toEqual(["/a.css", "/b.css", "/c.css", "/d.css"]);
+  });
+
   it("adds missing links in order, keeps present ones and removes stale ones", () => {
     const stale = document.createElement("link");
     stale.setAttribute("data-theme-style", "");

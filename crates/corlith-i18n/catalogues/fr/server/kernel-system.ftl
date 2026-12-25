@@ -48,7 +48,7 @@ kernel-system-permission-set-dates-description = Indiquer quand un élément cr�
 kernel-system-permission-content-files = Charger et écrire des fichiers de contenu
 kernel-system-permission-content-files-description = Exporter le contenu à clé du site vers un répertoire de fichiers, et charger un tel répertoire dans le site (`corlith content export`, `import`, `prune`) : les outils lisent chaque élément, y compris ceux non publiés ou masqués, sans appliquer les règles d’accès de chacun, et écrivent n’importe lequel. Ils ne s’exécutent que pour l’opérateur de la ligne de commande, quiconque d’autre détienne cette permission (un administrateur les détient toutes).
 kernel-system-permission-imports = Importer un site et voir ce que les imports ont fait
-kernel-system-permission-imports-description = Lire les exécutions de `corlith import` et leurs messages, qui nomment des éléments de l’ancien site, y compris non publiés. Un import ne s’exécute et ne s’annule que depuis la ligne de commande, par l’opérateur du site, quiconque d’autre détienne cette permission.
+kernel-system-permission-imports-description = Lire les exécutions de `corlith import` et leurs messages, qui nomment des éléments de l’ancien site, y compris non publiés. Et annuler un import depuis sa page, une fois le mot de passe confirmé, ce qui supprime ce qu’il a créé et que personne n’a modifié depuis. Un import ne s’exécute que depuis la ligne de commande, par l’opérateur du site, quiconque d’autre détienne cette permission.
 kernel-api-field-shared = est commun à toutes les langues : modifiez-le sur l’élément lui-même, pas dans une traduction
 kernel-api-language-unknown = `language` ne désigne aucune des langues activées de ce site
 kernel-api-page-with-cursor = parcourez les résultats avec `cursor`
@@ -149,6 +149,7 @@ kernel-plugin-address-placeholders = doit contenir les parties variables de la p
 kernel-plugin-address-reserved = ne doit pas commencer par « { $segment } » : le site l’utilise
 kernel-plugin-address-shape = doit être un chemin comme /events : minuscules, chiffres, traits d’union et tirets bas
 kernel-plugin-address-used = est déjà l’adresse de la page d’une autre extension : { $address }
+kernel-plugin-busy = Cette partie du site a trop à faire en ce moment. Rien n’a été modifié. Réessayez dans quelques secondes.
 kernel-plugin-form-entries = Ajoutez ou retirez des entrées : il y en a trop ou pas assez.
 kernel-plugin-form-expired = Ce formulaire est resté ouvert longtemps. Vos réponses sont conservées : veuillez l’envoyer à nouveau.
 kernel-plugin-form-file-again = Veuillez choisir de nouveau le fichier : une page ne peut pas le garder.
@@ -171,8 +172,10 @@ kernel-plugin-page-slow = La requête est arrivée trop lentement. Réessayez, p
 kernel-plugin-page-leaving = Vous allez être dirigé vers { $host }.
 kernel-plugin-page-leaving-link = Continuer vers { $host }
 kernel-plugin-page-leaving-title = Continuer sur { $host }
+kernel-plugin-paused = Cette partie du site a échoué plusieurs fois et fait une courte pause. Rien n’a été modifié. Réessayez dans une minute.
 kernel-plugin-piece-setting = n’est pas une valeur acceptée par ce réglage
 kernel-plugin-piece-unknown = « { $plugin } » n’a pas d’élément « { $name } »
+kernel-plugin-unfinished = Cela a pris trop de temps et a été arrêté. Une partie est peut-être faite : vérifiez d’abord, puis réessayez le reste par petites portions.
 kernel-plugins-acknowledge-each = Ce changement retire ces restrictions : { $restrictions }. Reconnaissez-les toutes pour continuer.
 kernel-plugins-acknowledge-nothing = Ce changement ne retire aucune restriction ; il n’y a rien à reconnaître.
 kernel-plugins-capability-admins-only = seuls les administrateurs peuvent l’accorder
@@ -199,6 +202,7 @@ kernel-site-home-page-item = n’est pas un élément de contenu publié
 kernel-site-home-page-listing = n’est pas une liste ayant sa propre page, utilisable sans valeur dans son adresse
 kernel-site-invalid-settings = n’est pas un réglage de site valide : { $error }
 kernel-site-name-length = doit compter de 1 à { $max } caractères
+kernel-site-slogan-length = doit compter au plus { $max } caractères, sans saut de ligne
 kernel-site-unknown-document = n’est pas un document de configuration connu de ce site
 kernel-step-up-throttled = Trop de tentatives. Réessayez dans { NUMBER($seconds, useGrouping: "false") } secondes.
 kernel-two-step-change-code-used = L’un des codes de récupération de votre compte a été utilisé ; il en reste { $left }.
@@ -255,6 +259,7 @@ kernel-plugin-challenge-wrong = Ce n’était pas la réponse. Répondez à la n
 kernel-plugin-challenge-again = Répondez de nouveau à la question : celle-ci a déjà servi ou est trop ancienne.
 kernel-plugin-upload-required = Choisissez un fichier.
 kernel-plugin-upload-count = { $max } fichiers au plus.
+kernel-plugin-upload-json = Ce n’est pas un fichier JSON, ou il est endommagé.
 kernel-plugin-upload-type = Types de fichiers acceptés : { $types }.
 kernel-plugin-upload-size = Un fichier peut avoir { $max } octets au plus.
 kernel-plugin-upload-grown = L’image est réécrite sans ses détails cachés et dépasse alors { $max } octets. Choisissez-en une plus petite.
@@ -262,6 +267,16 @@ kernel-plugin-upload-too-many = Vous avez envoyé trop de fichiers aujourd’hui
 kernel-plugin-upload-full = Les fichiers ne peuvent pas être reçus pour le moment.
 kernel-plugin-connection-settings = Remplissez d’abord le réglage « { $setting } ».
 kernel-plugin-connection-attempt = Cette connexion n’a pas été lancée ici, a pris trop de temps ou a déjà servi. Recommencez.
+
+## What a plugin closed.
+kernel-plugin-gate-wrong = Ce n’est pas le mot de passe.
+kernel-plugin-gate-wait = Trop d’essais. Veuillez attendre { $seconds ->
+    [one] { NUMBER($seconds, useGrouping: "false") } seconde
+   *[other] { NUMBER($seconds, useGrouping: "false") } secondes
+  }.
+kernel-plugin-gate-days = doit être compris entre 1 et { $max } jours
+kernel-plugin-gate-password = Saisir le mot de passe
+kernel-plugin-gate-sign-in = Se connecter
 
 # Maintenance mode and deploys.
 kernel-system-permission-maintenance = Activer et désactiver le mode maintenance, et utiliser le site pendant celui-ci

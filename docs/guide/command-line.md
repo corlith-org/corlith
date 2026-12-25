@@ -305,6 +305,7 @@ corlith state get search rebuild
 
 | Command | Purpose |
 |---|---|
+| `design check` | Look at every designed page as it is stored: the kinds of parts in use, and the pages that show a file, an item or a plugin's part that is gone, or whose design cannot be read. Changes nothing; fails when there are any. |
 | `search rebuild` | Index every searched item again, in this process (the site keeps searching meanwhile), and forget what is no longer searched. Audited (`search.rebuild`). Needed after switching the database's full-text configuration; settings changes in the admin queue a rebuild themselves. |
 | `search status` | The index in use (`postgres-tsvector`, `mysql-fulltext`, `sqlite-fts5` or `terms`), how many documents it holds and the last rebuild. |
 

@@ -554,6 +554,28 @@ pub const TABLES: &[(&str, Table)] = &[
         Emptied("addresses from content, checked anew"),
     ),
     ("plugin_link_uses", Emptied("of the links")),
+    (
+        "plugin_short_links",
+        Copied(&[
+            ("digest", Keep),
+            ("plugin", Keep),
+            ("path", Addresses),
+            ("target", Addresses),
+            ("status", Keep),
+            ("sponsored", Keep),
+            ("set_at", Keep),
+        ]),
+    ),
+    // What a package closes stays closed in a copy; its passwords are among its settings.
+    (
+        "plugin_site_rules",
+        Copied(&[
+            ("plugin", Keep),
+            ("kind", Keep),
+            ("value", Addresses),
+            ("set_at", Keep),
+        ]),
+    ),
     ("mail_senders", Emptied("addresses of people")),
     ("plugin_catalogue", Emptied("fetched again when needed")),
 ];
@@ -591,6 +613,8 @@ pub(crate) fn kept_row(shape: &TableShape, row: &Row) -> bool {
         // The site's own keys, and what packages keep. The kernel's namespace says which indexes
         // are built.
         "kv" | "kv_namespaces" => text("namespace") == "kernel",
+        // Not what the private links to closed pages are signed with.
+        "plugin_site_rules" => text("kind") != corlith_kernel::plugin_visitors::gate::LINKS_KIND,
         _ => true,
     }
 }

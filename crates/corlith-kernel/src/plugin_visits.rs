@@ -15,6 +15,7 @@
 //!   administration, pages a browser only prepares, parts of one that is open
 //!   (partial reloads, regions), the administration, the
 //!   account pages and every other reserved path, and whatever was not answered with a page.
+//!   Also whoever asks not to be followed ([`declines`]); their page is the same.
 //! * **After the response**: a visit is noted once the answer is made and delivered with others
 //!   from a task of its own, [`DELAY`] later, at most [`BATCH`] at a time. When no plugin listens
 //!   nothing is noted. At most [`KEPT`] wait on each server; more are dropped and counted in the
@@ -41,6 +42,7 @@ use corlith_plugin::hook_policy::PAGE_VIEWED;
 use corlith_plugin::services::{Campaign, Device, PageShows, Visit, Visits};
 use sha2::{Digest, Sha256};
 
+use crate::boxed::Boxed;
 use crate::context::AppContext;
 
 const DELAY: Duration = Duration::from_secs(5);
@@ -75,7 +77,8 @@ async fn open_to_all(ctx: &AppContext, shown: PageShows) -> Option<PageShows> {
         let anybody = ctx.access.principal_for(None).await?;
         crate::terms::may_view(ctx, &anybody, id).await
     };
-    match seen.await {
+    // Nor what a plugin closed and this visitor has a pass for.
+    match crate::plugin_visitors::as_stranger(seen).await {
         Ok(true) => Some(shown),
         Ok(false) => None,
         Err(error) => {
@@ -215,7 +218,11 @@ pub async fn forget_past(ctx: &AppContext) -> Result<u64> {
 }
 
 /// See [`crate::plugin_data::observe`].
-pub(crate) async fn observe(ctx: AppContext, request: Request, next: Next) -> Response {
+pub(crate) fn observe(ctx: AppContext, request: Request, next: Next) -> Boxed<'static, Response> {
+    Box::pin(observed(ctx, request, next))
+}
+
+async fn observed(ctx: AppContext, request: Request, next: Next) -> Response {
     // Nobody listens on most sites: then nothing is even looked at.
     if request.method() != Method::GET || ctx.hooks.providers(PAGE_VIEWED).is_empty() {
         return next.run(request).await;
@@ -228,6 +235,7 @@ pub(crate) async fn observe(ctx: AppContext, request: Request, next: Next) -> Re
     if response.status() != StatusCode::OK
         || !is_page(&response)
         || is_prepared(&seen.headers)
+        || declines(&seen.headers)
         || is_program(agent(&seen.headers))
         || !is_public(&ctx, seen.uri.path())
     {
@@ -329,7 +337,7 @@ fn header(headers: &HeaderMap, name: impl axum::http::header::AsHeaderName) -> &
         .unwrap_or_default()
 }
 
-fn agent(headers: &HeaderMap) -> &str {
+pub(crate) fn agent(headers: &HeaderMap) -> &str {
     header(headers, USER_AGENT)
 }
 
@@ -340,7 +348,7 @@ fn is_page(response: &Response) -> bool {
 }
 
 /// A page a browser only prepares, or a part of one that is open already.
-fn is_prepared(headers: &HeaderMap) -> bool {
+pub(crate) fn is_prepared(headers: &HeaderMap) -> bool {
     ["purpose", "sec-purpose", "x-moz"]
         .iter()
         .any(|name| header(headers, *name).contains("prefetch"))
@@ -349,8 +357,17 @@ fn is_prepared(headers: &HeaderMap) -> bool {
         || headers.contains_key(X_CORLITH_REGION)
 }
 
+/// Whether the browser asks that its visitor is not followed: Global Privacy Control or the older
+/// "Do Not Track". Nothing such a visitor does is counted, by any event of `visits:read`.
+pub(crate) fn declines(headers: &HeaderMap) -> bool {
+    ["sec-gpc", "dnt"]
+        .iter()
+        .flat_map(|name| headers.get_all(*name))
+        .any(|value| value.as_bytes().trim_ascii() == b"1")
+}
+
 /// Whether a program asked, by its own account; one that names nothing is one.
-fn is_program(agent: &str) -> bool {
+pub(crate) fn is_program(agent: &str) -> bool {
     const SIGNS: [&str; 24] = [
         "bot",
         "crawl",
@@ -382,7 +399,7 @@ fn is_program(agent: &str) -> bool {
         || SIGNS.iter().any(|sign| agent.contains(sign))
 }
 
-fn device(agent: &str) -> Device {
+pub(crate) fn device(agent: &str) -> Device {
     let has = |sign: &str| agent.contains(sign);
     if has("iPad") || has("Tablet") || (has("Android") && !has("Mobile")) {
         Device::Tablet
@@ -397,23 +414,35 @@ fn device(agent: &str) -> Device {
 
 /// The site's pages: the front page (which no other page may take, so its path is reserved too),
 /// and no reserved path, except where content without an address is shown.
-fn is_public(ctx: &AppContext, path: &str) -> bool {
+pub(crate) fn is_public(ctx: &AppContext, path: &str) -> bool {
     path == "/"
         || ctx.paths.reserved().reserved_by(path).is_none()
-        || ctx.paths.routed().iter().any(|routed| {
-            let base = routed.internal_path(uuid::Uuid::nil());
-            base.strip_suffix(&uuid::Uuid::nil().to_string())
-                .is_some_and(|base| path.starts_with(base))
-        })
+        || item_part(ctx, path).is_some()
 }
 
-fn own_host(ctx: &AppContext) -> Option<String> {
+/// What follows the internal address of items of any type in `path` (`<id>` of `/content/<id>`).
+fn item_part<'a>(ctx: &AppContext, path: &'a str) -> Option<&'a str> {
+    let nil = uuid::Uuid::nil();
+    ctx.paths.routed().iter().find_map(|routed| {
+        let base = routed.internal_path(nil);
+        path.strip_prefix(base.strip_suffix(&nil.to_string())?)
+    })
+}
+
+/// Whether `path` is or is below the internal address of one item.
+pub(crate) fn names_item(ctx: &AppContext, path: &str) -> bool {
+    item_part(ctx, path)
+        .and_then(|rest| rest.split('/').next())
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
+pub(crate) fn own_host(ctx: &AppContext) -> Option<String> {
     let base: Uri = ctx.settings.app.base_url.parse().ok()?;
     base.host().map(str::to_ascii_lowercase)
 }
 
 /// The host a visitor came from: `None` for this site, and for anything that is no web address.
-fn referrer(headers: &HeaderMap, own: Option<&str>) -> Option<String> {
+pub(crate) fn referrer(headers: &HeaderMap, own: Option<&str>) -> Option<String> {
     let from: Uri = header(headers, REFERER).parse().ok()?;
     if !matches!(from.scheme_str(), Some("http" | "https")) {
         return None;
@@ -441,7 +470,7 @@ pub(crate) fn country(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-fn campaign(uri: &Uri) -> Campaign {
+pub(crate) fn campaign(uri: &Uri) -> Campaign {
     let mut campaign = Campaign::default();
     let Ok(Query(pairs)) = Query::<Vec<(String, String)>>::try_from_uri(uri) else {
         return campaign;
@@ -463,7 +492,7 @@ fn campaign(uri: &Uri) -> Campaign {
     campaign
 }
 
-fn short(text: &str) -> Option<String> {
+pub(crate) fn short(text: &str) -> Option<String> {
     let text: String = text
         .chars()
         .filter(|c| !c.is_control())

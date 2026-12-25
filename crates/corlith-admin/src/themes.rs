@@ -25,8 +25,31 @@ use crate::support::{admin, done, parse_name};
 
 /// The themes page.
 pub const INDEX: &str = "/admin/themes";
-/// Most images offered as a logo.
+/// Most images offered as a logo or an icon.
 const LOGO_CHOICES: u64 = 100;
+
+/// The public raster images of the library, newest first: what a logo or the site's icon is
+/// chosen from.
+pub(crate) async fn public_images(ctx: &AppContext) -> corlith_core::Result<Vec<Value>> {
+    let page = ctx.media.files().list(None, 0, LOGO_CHOICES).await?;
+    Ok(page
+        .files
+        .iter()
+        .filter(|file| {
+            file.visibility == corlith_media::Visibility::Public
+                && corlith_media::RasterFormat::from_mime(&file.mime).is_some()
+        })
+        .map(|file| {
+            json!({
+                "id": file.id,
+                "filename": file.filename,
+                "url": format!("/files/{}", file.id),
+                "width": file.width,
+                "height": file.height,
+            })
+        })
+        .collect())
+}
 
 /// One installed theme as the themes page shows it.
 #[derive(Debug, Serialize)]
@@ -299,25 +322,7 @@ pub async fn settings(
             .map_or(0.0, |ratio| (ratio * 100.0).floor() / 100.0),
         })
         .collect();
-    // Public raster images of the library, newest first, for the logo.
-    let page = ctx.media.files().list(None, 0, LOGO_CHOICES).await?;
-    let images: Vec<Value> = page
-        .files
-        .iter()
-        .filter(|file| {
-            file.visibility == corlith_media::Visibility::Public
-                && corlith_media::RasterFormat::from_mime(&file.mime).is_some()
-        })
-        .map(|file| {
-            json!({
-                "id": file.id,
-                "filename": file.filename,
-                "url": format!("/files/{}", file.id),
-                "width": file.width,
-                "height": file.height,
-            })
-        })
-        .collect();
+    let images = public_images(&ctx).await?;
     inertia
         .render(
             "Admin/Themes/Settings",

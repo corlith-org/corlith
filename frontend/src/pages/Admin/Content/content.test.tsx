@@ -111,6 +111,7 @@ describe("Admin/Content/Form", () => {
       published: true,
       fields: { body: "Text", tags: ["news"], featured: true, rating: null },
       entry_form: "default",
+      saved_at: null,
     });
   });
 

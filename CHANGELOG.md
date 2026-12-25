@@ -8,24 +8,74 @@ things work; read its entry before you upgrade. Releases are made as
 
 ## [Unreleased]
 
-There has been no release yet. The first one will hold what follows. Several parts are written
-and still await independent security review; [docs/ROADMAP.md](docs/ROADMAP.md) says which.
+## [0.2.0] - 2026-12-24
+
+The first published release. If your site runs the unreleased 0.1.0 of December 2026, read "Before you
+upgrade".
+
+### Before you upgrade
+
+- Make a backup of the database and of `storage`. There is no downgrade: that backup, with the
+  version that made it, is the way back.
+- Stop every server and worker of the older version before the new one starts. Database migrations
+  run by themselves.
+- Give a server 90 seconds to stop. In a Compose file of your own, add `stop_grace_period: 90s`.
+- Move pages, redirects and listings of your own that have the address `/sign-in-link` or
+  `/design-styles`, or one that begins with `/account`: these belong to Corlith now.
+- Upgrade Corlith before its plugins. Plugins at 1.0.1 show times on the site's clock; set it under
+  *Site time zone*.
 
 ### Added
 
 - One program, `corlith`, with SQLite built in; PostgreSQL, MySQL and MariaDB are supported too.
+- Setup of a new site in the browser or from a script, with `corlith setup`.
 - Content types and fields defined in the browser, revisions on every save, translations, and
-  configuration that can be exported and imported.
+  configuration that can be exported and imported. Articles and pages of a new site hold formatted
+  text; a site that exists keeps its fields.
+- The Page Designer: design a page on the page itself, with ready-made pages and sections, a look of
+  its own for phones, and shared styles. `corlith design check` lists pages that show something gone.
 - Users, roles and permissions, two-step sign-in, sign-up and password reset, and an audit log.
+- Undo from the audit log for many changes, and an inbox in which an API token or an agent asks a
+  person before something is removed. The inbox is off until an administrator turns it on.
+- Agents with an owner, tokens and budgets of their own, which can be paused.
 - Plugins as signed WebAssembly components in a sandbox, with the capabilities an administrator
   grants them, and a catalogue of published ones.
+- For plugins: closing parts of the site, short links, own pages in the sitemap, public files, and
+  events for missing pages, searches and followed links. The interface is still 0.3; a plugin that
+  uses these needs Corlith 0.2.0.
+- A page `/account`, which lists what plugins offer a signed-in person.
 - Themes as signed packages, with zones for pieces of a page.
 - Addresses, redirects and menus, categories, search, a sitemap, caching, background jobs, mail
   and media.
+- A slogan and an icon for the site, and films of YouTube and Vimeo that play on the page if you
+  allow it.
 - A web API with scoped tokens, and an assistant that drafts plugins with a model you choose.
+- Preview environments, a first version on the command line: `corlith preview` copies a site, without
+  personal data unless asked, shows what changed on either side and brings chosen changes over.
 - A command line for operators, encrypted backup and restore, deploys and maintenance mode,
-  copying between environments, previews to try changes in, and an importer for WordPress export
-  files.
-- Articles and pages of a new site hold formatted text. A site that exists keeps its fields.
-- Downloads for Linux, macOS and Windows and a container image, with checksums, signatures,
-  build provenance and a software bill of materials.
+  copying between environments, and an importer for WordPress export files.
+
+### Changed
+
+- Visitors whose browser asks not to be tracked are no longer counted.
+- A plugin's form that asks for a password, a PIN or card details is left out, and the rest of the
+  page stays. The help and example text of a field are looked at too.
+- Links to the site itself no longer carry `nofollow`, except in visitors' comments.
+- When two windows edit one page, the first to save keeps its draft and the other one says so.
+- Smaller versions of public pictures that are missing are made in the background.
+- When the address of an account changes, the old address is told.
+
+### Fixed
+
+- An approval in the inbox runs exactly what its page showed, or nothing.
+- Imports keep the joiners that Persian, Indic scripts and emoji need.
+- An SVG with an attribute name outside ASCII no longer stops its upload with an internal error.
+- A page with a countdown is no longer kept past the moment the countdown ends.
+- What the audit log says of a page that was published, taken down or deleted no longer comes up to
+  a minute late.
+
+### Known issues
+
+- When very many items are changed at once, a plugin can miss a few of them. The log says so.
+- Several parts still await independent security review; [docs/ROADMAP.md](docs/ROADMAP.md) says
+  which.

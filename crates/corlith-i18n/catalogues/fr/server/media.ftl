@@ -29,7 +29,7 @@ media-reference-dimensions = l’image est plus grande que ce que ce champ autor
 media-upload-extension-missing = doit avoir une extension de nom de fichier
 media-upload-empty = est vide
 media-upload-type-unknown = est d’un type qui n’est pas accepté
-media-upload-type-not-allowed = le type { $mime } n’est pas autorisé ici
+media-upload-type-not-allowed = les fichiers du type { $mime } ne sont pas autorisés sur ce site (réglage media.upload.allowed_types)
 media-upload-type-mismatch = est { $mime }, mais a été envoyé comme { $declared }
 media-upload-extension-mismatch = a l’extension .{ $extension }, qui ne correspond pas à son type { $mime }
 media-upload-svg-too-large = est trop volumineux pour une image SVG
@@ -37,7 +37,7 @@ media-upload-too-large-pixels = fait { NUMBER($width, useGrouping: "false") }×{
 media-upload-any-size = aucun
 media-upload-too-slow = le téléversement était trop lent et a été arrêté ; réessayez
 media-upload-interrupted = le téléversement a été interrompu
-media-upload-too-large = dépasse la limite de { NUMBER($max, useGrouping: "false") } octets
+media-upload-too-large = dépasse ce que ce site accepte : { $limit } au plus
 media-too-slow = a pris trop de temps à traiter
 
 ### Fichiers jamais acceptés.

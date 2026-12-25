@@ -108,6 +108,7 @@ async fn export_preview_and_apply(db: Db) {
         &page,
         &[
             "site_settings",
+            "images",
             "home_item",
             "home_listings",
             "time_zone",
@@ -483,9 +484,11 @@ async fn n5_configuration_administrators_reach_only_their_namespace(db: Db) {
 
     // Export: the site settings only — no subtypes, no plugin settings or their tokens.
     ctx.save_site(corlith_kernel::SiteConfig {
+        slogan: String::new(),
         name: "Mine".into(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        icon: None,
         home_page: String::new(),
     })
     .await

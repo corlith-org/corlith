@@ -17,7 +17,8 @@
 //!   ([`ImagePolicy`]), lazily loaded, without a referrer and with bounded sizes.
 //! * The sanitiser parses with the WHATWG HTML parser (`html5ever`), keeps only allowed
 //!   elements and attributes, checks every URL (including each `srcset` candidate) against
-//!   the policy's schemes, forces `rel="noopener noreferrer"` (and `nofollow`) on links,
+//!   the policy's schemes, forces `rel="noopener noreferrer"` on links (and `nofollow` on those
+//!   that leave the site),
 //!   keeps `id` only on headings and only with a prefix that cannot clobber document
 //!   properties, and accepts its output only when parsing it again yields the same markup
 //!   (see [`sanitise`](crate::sanitise) for why that defeats mutation attacks).
@@ -104,6 +105,7 @@
 //! assert_eq!(html.as_str(), "");
 //! ```
 
+mod anchors;
 mod dom;
 mod error;
 mod extract;
@@ -119,6 +121,7 @@ mod scan;
 mod steps;
 mod url;
 
+pub use anchors::Anchors;
 pub use error::TextError;
 pub use extract::{TocEntry, urls_in};
 pub use filters::{Filter, FilterConfig, FilterContext, FilterRegistry, RawHtml};

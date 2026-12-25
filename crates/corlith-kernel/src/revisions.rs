@@ -156,7 +156,8 @@ pub(crate) async fn destroying(
 /// storage): one record per item whose revisions it destroys ([`destroying`]), and one per
 /// item whose published state it changes other than by a stage move — the item, its revision
 /// and the revision's hash, made by whoever the revision says made it (forty-second review AI9:
-/// at the sink, for every writer). `wake` tells this process's runner that records wait.
+/// at the sink, for every writer). `wake` tells this process's runner that records wait, once they
+/// are committed.
 #[derive(Debug, Clone)]
 pub(crate) struct ContentRecords {
     pub wake: crate::paths::FollowUpWake,
@@ -209,7 +210,7 @@ impl BeforeCommit for ContentRecords {
             recorded = true;
         }
         if recorded {
-            self.wake.wake();
+            self.wake.wake_after(tx);
         }
         Ok(())
     }
@@ -219,7 +220,7 @@ impl BeforeCommit for ContentRecords {
             destroying(tx, item.entity_id, &item.revisions, Cause::Deleted).await?;
         }
         if deleting.iter().any(|item| !item.revisions.is_empty()) {
-            self.wake.wake();
+            self.wake.wake_after(tx);
         }
         Ok(())
     }

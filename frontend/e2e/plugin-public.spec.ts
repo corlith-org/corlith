@@ -53,6 +53,27 @@ test.describe("a plugin's pages for visitors", () => {
     });
   }
 
+  test.describe("before any script", () => {
+    test.use({ javaScriptEnabled: false });
+
+    test("a plugin's page links the styles of what it shows, and hides the trap field", async ({ page }) => {
+      test.skip(process.env.E2E_SSR === "off", "needs the render service");
+      await page.goto("/plugins/fairs/showcase");
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Everything a plugin can show");
+      // Of the sheets the server links, one has the rules of plugins' documents.
+      const linked = await page
+        .locator('head link[rel="stylesheet"][href^="/build/"]')
+        .evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href));
+      const sheets = await Promise.all(linked.map(async (href) => (await page.request.get(href)).text()));
+      expect(sheets.filter((sheet) => sheet.includes(".ui-trap"))).toHaveLength(1);
+      const trap = page.locator(".ui-trap").first();
+      await expect(trap).toBeAttached();
+      // Not `display: none`, which programs look for: a clipped point.
+      expect(await trap.boundingBox()).toMatchObject({ width: 1, height: 1 });
+      await expect(trap).toHaveCSS("clip-path", "inset(50%)");
+    });
+  });
+
   for (const colorScheme of ["light", "dark"] as const) {
     test(`everything a plugin can show is accessible (${colorScheme})`, async ({ page }) => {
       await page.emulateMedia({ colorScheme });
@@ -94,10 +115,18 @@ test.describe("a plugin's pages for visitors", () => {
       });
       await page.emulateMedia({ colorScheme });
       await page.goto("/plugins/fairs/larger");
-      await expect(page.getByRole("button", { name: "Next slide" })).toBeVisible();
+      const next = page.getByRole("region", { name: "The fair in pictures" }).getByRole("button", { name: "Next" });
+      await expect(next).toBeVisible();
       expect(await violations(page)).toEqual([]);
-      await page.getByRole("button", { name: "Next slide" }).click();
-      await expect(page.getByRole("heading", { name: "Music all day" })).toBeVisible();
+      await next.click();
+      await expect(page.getByRole("heading", { name: "Music all day" })).toBeInViewport();
+      // One button in the corner, its window beside it, and the focus back where it was.
+      const ask = page.getByRole("button", { name: "Ask us" });
+      await ask.click();
+      await expect(page.getByRole("dialog", { name: "Ask us" })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(ask).toBeFocused();
       await page.getByText("Move: Build the stalls").click();
       await page.getByRole("slider", { name: "The hall before and after" }).press("ArrowRight");
       // Only its part of the page changes.
@@ -293,9 +322,12 @@ test.describe("a plugin's pages for visitors", () => {
     page.on("request", (request) => asked.push(request.url()));
     await page.goto("/");
     await page.waitForLoadState("networkidle");
-    expect(asked.filter((url) => url.includes("UiDocumentView"))).toEqual([]);
+    // The script of plugins' documents and their sheet (`document.css`).
+    const sheet = /\/assets\/document-[^/]*\.css$/;
+    expect(asked.filter((url) => url.includes("UiDocumentView") || sheet.test(url))).toEqual([]);
     await page.goto("/events");
     await page.waitForLoadState("networkidle");
-    expect(asked.some((url) => /UiDocumentView-.*\.css/.test(url))).toBe(true);
+    expect(asked.some((url) => url.includes("UiDocumentView"))).toBe(true);
+    expect(asked.some((url) => sheet.test(url))).toBe(true);
   });
 });

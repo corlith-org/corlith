@@ -5,6 +5,7 @@
 //! from the kernel's `EntityAccess`, errors and redirects from `corlith-http`.
 
 pub mod account;
+pub mod account_area;
 pub mod agents;
 pub mod api_tokens;
 pub mod approvals;
@@ -19,6 +20,8 @@ mod config_translation;
 mod content;
 mod content_paths;
 mod dashboard;
+mod design;
+mod design_starters;
 mod display;
 mod editor;
 mod events;
@@ -37,6 +40,7 @@ mod personal;
 mod placements;
 mod plugin_addresses;
 mod plugin_parts;
+mod plugin_site;
 mod plugins;
 mod presented;
 mod redirects;
@@ -342,6 +346,9 @@ impl Module for AdminModule {
             .page("/", site::home)
             .page("/content/{id}", site::entity)
             .page("/term/{id}", terms::page)
+            // A signed-in person's own area.
+            .page(account_area::PATH, account_area::page)
+            .no_store(account_area::PATH)
             // Account cards: public pages (only for public cards), the card form of one's
             // own account and of others', and the site's card settings.
             .page("/cards/{id}", cards::page)
@@ -427,6 +434,48 @@ impl Module for AdminModule {
                 "/admin/content/{type}/new/{subtype}/preview",
                 editor::preview_new,
             )
+            // The Page Designer: a composition field with `design`, edited on the page itself.
+            .get("/admin/content/{type}/{id}/design", design::edit)
+            .post("/admin/content/{type}/{id}/design", design::publish)
+            .post(
+                "/admin/content/{type}/{id}/design/working-copy",
+                design::save_draft,
+            )
+            .get(
+                "/admin/content/{type}/{id}/design/working-copy",
+                design::draft,
+            )
+            .post(
+                "/admin/content/{type}/{id}/design/working-copy/discard",
+                design::discard,
+            )
+            .get(
+                "/admin/content/{type}/{id}/design/revisions",
+                design::revisions,
+            )
+            .get(
+                "/admin/content/{type}/{id}/design/revisions/{revision}",
+                design::revision,
+            )
+            .post("/admin/content/{type}/{id}/design/render", design::render)
+            .post("/admin/design/site-styles", design::save_site_styles)
+            .post("/admin/design/prefs", design::save_prefs)
+            .get("/admin/design/survey", design::survey_site)
+            .no_store("/admin/design/survey")
+            .get("/admin/design/starters", design_starters::list)
+            .post("/admin/design/starters", design_starters::keep)
+            .get("/admin/design/starters/{id}", design_starters::one)
+            .post("/admin/design/starters/{id}", design_starters::rename)
+            .post(
+                "/admin/design/starters/{id}/delete",
+                design_starters::remove,
+            )
+            .no_store("/admin/design/starters")
+            .no_store("/admin/design/starters/{id}")
+            .no_store("/admin/content/{type}/{id}/design")
+            .no_store("/admin/content/{type}/{id}/design/working-copy")
+            .no_store("/admin/content/{type}/{id}/design/revisions")
+            .no_store("/admin/content/{type}/{id}/design/revisions/{revision}")
             .no_store("/admin/content/{type}/{id}/preview")
             .post(plugin_parts::PANEL, plugin_parts::panel)
             .get(plugin_parts::CARD, plugin_parts::card)
@@ -463,6 +512,10 @@ impl Module for AdminModule {
                 content::revert,
             )
             .get("/admin/structure", structure::index)
+            .post(
+                "/admin/structure/designed-page",
+                structure::add_designed_page,
+            )
             .post("/admin/structure/{type}", structure::create)
             .get("/admin/structure/{type}/new", structure::create_form)
             .put("/admin/structure/{type}/{subtype}", structure::update)
@@ -638,6 +691,7 @@ impl Module for AdminModule {
                 "/admin/media",
                 media::upload.layer(DefaultBodyLimit::disable()),
             )
+            .put("/admin/media/films", media::save_films)
             .get("/admin/media/{id}", media::show)
             .delete("/admin/media/{id}", media::delete)
             .post("/admin/media/{id}/purge", media::purge)
@@ -645,6 +699,11 @@ impl Module for AdminModule {
             .post("/admin/assistant", assistant::draft)
             .post("/admin/assistant/stream", assistant::stream)
             .get("/admin/plugins", plugins::index)
+            .get(plugin_site::INDEX, plugin_site::index)
+            .get(plugin_site::LINKS, plugin_site::index)
+            .post(plugin_site::LINKS, plugin_site::make_link)
+            .delete(plugin_site::LINKS, plugin_site::end_links)
+            .no_store(plugin_site::LINKS)
             .post("/admin/plugins", plugins::install)
             .post("/admin/plugins/keys/revoke", plugins::revoke_key)
             .get("/admin/plugins/{id}", plugins::show)

@@ -61,6 +61,7 @@ mod tests {
             Capability::PageHead,
             Capability::PagePieces,
             Capability::MediaRead,
+            Capability::MediaPublic,
             Capability::MediaWrite,
             Capability::ContentMeta,
             Capability::Redirect(HostName::new("pay.example.com").expect("host")),
@@ -83,6 +84,7 @@ mod tests {
             Capability::RedirectsRules,
             Capability::LinksShort,
             Capability::SiteFiles,
+            Capability::SitemapPages,
             Capability::CardsVisible,
             Capability::AccountsObserve,
             Capability::AccountsAsk,
@@ -110,6 +112,7 @@ mod tests {
                 | Capability::PageHead
                 | Capability::PagePieces
                 | Capability::MediaRead
+                | Capability::MediaPublic
                 | Capability::MediaWrite
                 | Capability::ContentMeta
                 | Capability::AccountsSignIn
@@ -130,6 +133,7 @@ mod tests {
                 | Capability::RedirectsRules
                 | Capability::LinksShort
                 | Capability::SiteFiles
+                | Capability::SitemapPages
                 | Capability::CardsVisible
                 | Capability::AccountsObserve
                 | Capability::AccountsAsk

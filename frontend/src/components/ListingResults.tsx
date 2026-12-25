@@ -62,13 +62,16 @@ export function ListingResults({
   displays,
   context,
   level = 2,
+  prefix = "result",
 }: {
-  listing: ListingDescription;
+  listing: Pick<ListingDescription, "name" | "title" | "show" | "empty_text">;
   items: readonly ResultItem[];
   displays: Record<string, RenderTree>;
   context: RenderContext;
   /** The heading level of each item's title. */
   level?: 2 | 3;
+  /** Keeps ids unique where a page shows one listing twice. */
+  prefix?: string;
 }): ReactNode {
   const t = useT();
   if (items.length === 0) {
@@ -83,8 +86,8 @@ export function ListingResults({
           const tree = own(displays, item.id);
           return (
             <li key={item.id}>
-              <article className="teaser" aria-labelledby={`result-${listing.name}-${item.id}`}>
-                <Heading id={`result-${listing.name}-${item.id}`}>
+              <article className="teaser" aria-labelledby={`${prefix}-${listing.name}-${item.id}`}>
+                <Heading id={`${prefix}-${listing.name}-${item.id}`}>
                   <Title item={item} urls={context.urls} />
                 </Heading>
                 {tree !== undefined && <RenderTreeView className="teaser__summary" tree={tree} context={context} />}

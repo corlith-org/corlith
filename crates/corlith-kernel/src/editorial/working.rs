@@ -59,6 +59,17 @@ pub struct Draft {
     pub fields: Map<String, Value>,
 }
 
+impl Draft {
+    /// Whether it says what `item` says already.
+    pub fn says_what(&self, item: &Entity) -> bool {
+        self.title == item.title
+            && self.published == item.status
+            && self.fields.iter().all(|(name, value)| {
+                item.fields.get(name.as_str()).unwrap_or(&Value::Null) == value
+            })
+    }
+}
+
 /// One account's working copy.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WorkingCopy {
@@ -133,7 +144,8 @@ fn account(principal: &Principal) -> Result<Uuid> {
 /// field the form does not offer, a hidden one included, is never stored), and the problems
 /// a save of it by `principal` would meet now: the save's own checks, the author rules
 /// included (formats, files, compositions, embedded items: [`EntityAccess::check_draft`]),
-/// without the `required` rule (an edit in progress may be incomplete). This is the one check
+/// without the `required` rule (an edit in progress may be incomplete), nor the one that a picture
+/// has a description ([`crate::composition::described`]): saving the item holds to both. This is the one check
 /// of unsaved values, used before a copy is stored, restored into the form or previewed
 /// (twelfth review C1): nothing is stored or shown from unsaved data that the same author
 /// could not save.
@@ -159,7 +171,7 @@ async fn checked(
             EntityEdit {
                 title: draft.title.clone(),
                 published: draft.published,
-                fields: draft.fields.clone(),
+                fields: crate::composition::described(subtype, &draft.fields),
             },
         )
         .await?;
@@ -204,17 +216,61 @@ async fn usable(
     Ok(errors.is_empty().then_some(draft))
 }
 
+/// The answer to a window that has not seen the account's last copy.
+fn elsewhere() -> Error {
+    Error::invalid("saved_at", msg!("kernel-editorial-copy-elsewhere"))
+}
+
+/// Count one filling in of the designer's canvas against `principal`'s account, as often as it
+/// may autosave; refused when it asks too often.
+pub fn admit_canvas(ctx: &AppContext, principal: &Principal) -> Result<()> {
+    let account = account(principal)?;
+    if ctx.editorial.canvas.admit(account, ctx.clock.monotonic()) {
+        Ok(())
+    } else {
+        Err(Error::invalid("parts", throttled()))
+    }
+}
+
+/// When `principal`'s copy of `subject` was last saved, also one [`find`] does not return because
+/// it no longer passes its checks; `None` without a copy. What a window has to say it has seen
+/// ([`save`], [`discard_seen`]).
+pub async fn last_saved(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: &Subject,
+) -> Result<Option<DateTime<Utc>>> {
+    let account = account(principal)?;
+    let row: Option<(Timestamp,)> = ctx
+        .db
+        .fetch_optional(
+            &Query::select()
+                .column("updated_at")
+                .from(WORKING_COPIES)
+                .and_where(Expr::col("account_id").eq(account))
+                .and_where(Expr::col("subject").eq(subject.key()))
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.map(|(at,)| at.as_datetime()))
+}
+
 /// Autosave `draft` (made in entry form `form`, from `base_revision` of the item) as
 /// `principal`'s working copy of `subject`: authorized as an edit (or a create), held to the
 /// form and checked (see [`checked`]), rate-limited per account, at most
 /// [`MAX_PER_ACCOUNT`] copies per account (the least recently saved is dropped). The item is
 /// never changed. `conflict` reports that the item has a newer revision than `base_revision`.
+///
+/// `seen` is when the copy was saved that the window has seen last. A copy saved since, by another
+/// window of the account, is not written over (a problem keyed `saved_at`), unless it says just
+/// this: then an answer was lost on its way. Without a copy anything may be saved.
 pub async fn save(
     ctx: &AppContext,
     principal: &Principal,
     subject: &Subject,
     form: &str,
     base_revision: Option<Uuid>,
+    seen: Option<DateTime<Utc>>,
     draft: Draft,
 ) -> Result<Saved> {
     let account = account(principal)?;
@@ -248,15 +304,15 @@ pub async fn save(
     let named = ctx.media.namer().named(&data);
     // The write runs again if it loses a lock conflict (thirty-fifth review AB4): it reads
     // what it changes and commits nothing until the end, so a second run is the same write.
-    let id = ctx
+    let (id, saved_at) = ctx
         .db
         .retry_transient(|| async {
             let data = data.clone();
             let mut tx = ctx.db.begin_write().await?;
-            let existing: Option<(Uuid,)> = tx
+            let existing: Option<(Uuid, Timestamp, Json<Value>)> = tx
                 .fetch_optional(
                     &Query::select()
-                        .column("id")
+                        .columns(["id", "updated_at", "data"])
                         .from(WORKING_COPIES)
                         .and_where(Expr::col("account_id").eq(account))
                         .and_where(Expr::col("subject").eq(key.as_str()))
@@ -264,19 +320,32 @@ pub async fn save(
                 )
                 .await?;
             let id = match existing {
-                Some((id,)) => {
-                    tx.execute(
-                        &Query::update()
-                            .table(WORKING_COPIES)
-                            .value("data", data)
-                            .value("bytes", bytes)
-                            .value("base_revision", base_revision)
-                            .value("entry_form", form.as_str())
-                            .value("updated_at", now)
-                            .and_where(Expr::col("id").eq(id))
-                            .to_owned(),
-                    )
-                    .await?;
+                Some((id, at, kept)) => {
+                    if seen != Some(at.as_datetime()) {
+                        return if kept.0 == data {
+                            Ok((id, at.as_datetime()))
+                        } else {
+                            Err(elsewhere())
+                        };
+                    }
+                    let written = tx
+                        .execute(
+                            &Query::update()
+                                .table(WORKING_COPIES)
+                                .value("data", data)
+                                .value("bytes", bytes)
+                                .value("base_revision", base_revision)
+                                .value("entry_form", form.as_str())
+                                .value("updated_at", now)
+                                .and_where(Expr::col("id").eq(id))
+                                // Another may have come first since it was read.
+                                .and_where(Expr::col("updated_at").eq(at))
+                                .to_owned(),
+                        )
+                        .await?;
+                    if written == 0 {
+                        return Err(elsewhere());
+                    }
                     id
                 }
                 None => {
@@ -350,12 +419,12 @@ pub async fn save(
                 .record_draft_in(&mut tx, &crate::file_uses::working_copy_holder(id), &named)
                 .await?;
             tx.commit().await?;
-            Ok(id)
+            Ok((id, now.as_datetime()))
         })
         .await?;
     Ok(Saved {
         id,
-        saved_at: now.as_datetime(),
+        saved_at,
         conflict,
     })
 }
@@ -474,6 +543,38 @@ pub async fn discard(ctx: &AppContext, principal: &Principal, subject: &Subject)
         )
         .await?;
     Ok(deleted > 0)
+}
+
+/// [`discard`] for a window that has seen the copy saved at `seen`: one saved since by another
+/// window stays (a problem keyed `saved_at`).
+pub async fn discard_seen(
+    ctx: &AppContext,
+    principal: &Principal,
+    subject: &Subject,
+    seen: Option<DateTime<Utc>>,
+) -> Result<bool> {
+    let Some(at) = last_saved(ctx, principal, subject).await? else {
+        return Ok(false);
+    };
+    if seen != Some(at) {
+        return Err(elsewhere());
+    }
+    let account = account(principal)?;
+    let deleted = ctx
+        .db
+        .execute(
+            &Query::delete()
+                .from_table(WORKING_COPIES)
+                .and_where(Expr::col("account_id").eq(account))
+                .and_where(Expr::col("subject").eq(subject.key()))
+                .and_where(Expr::col("updated_at").eq(Timestamp::saturating(at)))
+                .to_owned(),
+        )
+        .await?;
+    if deleted == 0 {
+        return Err(elsewhere());
+    }
+    Ok(true)
 }
 
 /// The item `principal`'s working copy of `subject` describes, unsaved: the stored item (or a

@@ -160,3 +160,29 @@ async fn a_message_being_sent_is_counted_apart_and_not_sent_again(db: Db) {
         .expect("erases");
     assert_eq!((erased.messages, erased.running), (1, 0));
 }
+
+/// What a plugin is still to be told of a person is exported and erased with the rest.
+#[corlith_db::test]
+async fn a_kept_notification_is_exported_and_erased(db: Db) {
+    let app = app_with(db, |builder| builder).await;
+    let ctx = app.context();
+    hire(ctx, "clerk").await;
+    for who in ["ann@example.com", "bob@example.com"] {
+        let payload = json!({"id": "x", "title": format!("Letter to {who}")});
+        corlith_kernel::plugin_kept::keep(ctx, &id("clerk"), "entity.content.inserted", &payload)
+            .await
+            .expect("kept");
+    }
+    let operator = Actor::testing_operator();
+    let found = export(ctx, &operator, "ann@example.com").await;
+    let jobs = found.expect("exports").jobs;
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].name, "entity.content.inserted");
+    assert_eq!(jobs[0].payload["title"], "Letter to ann@example.com");
+    let erased = erase(ctx, &operator, "ann@example.com").await;
+    assert_eq!(erased.expect("erases").jobs, 1);
+    let left = export(ctx, &operator, "ann@example.com").await;
+    assert!(left.expect("exports").jobs.is_empty());
+    let others = export(ctx, &operator, "bob@example.com").await;
+    assert_eq!(others.expect("exports").jobs.len(), 1);
+}

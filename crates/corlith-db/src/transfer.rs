@@ -236,6 +236,7 @@ impl Db {
             inner: TxInner::Base(base),
             guard: self.guard.clone(),
             cut_off: false,
+            after: crate::db::After::default(),
         };
         // On PostgreSQL and SQLite the moment is that of the first statement that reads.
         let _: Option<(i32,)> = tx

@@ -142,11 +142,11 @@ async fn draw(
 /// `[{"name", "bytes"}, …]`, for a form that takes up to two files.
 async fn files(
     State(ctx): State<AppContext>,
-    Path((plugin, _)): Path<(String, String)>,
+    Path((plugin, path)): Path<(String, String)>,
     Json(body): Json<Vec<(String, Vec<u8>)>>,
 ) -> Answer<Json<Value>> {
     let input = Input::File {
-        accept: ["pdf", "txt", "png", "svg", "docx", "exe", "html"]
+        accept: ["pdf", "txt", "png", "svg", "docx", "exe", "html", "json"]
             .map(str::to_owned)
             .to_vec(),
         max_bytes: 5_000,
@@ -156,7 +156,12 @@ async fn files(
         .into_iter()
         .map(|(name, bytes)| Sent { name, bytes })
         .collect();
-    let held = uploads::hold(&ctx, &Identifier::new(plugin)?, "cv", &input, files).await;
+    let from = if path == "manage" {
+        uploads::From::Administration
+    } else {
+        uploads::From::Visitors
+    };
+    let held = uploads::hold(&ctx, &Identifier::new(plugin)?, "cv", &input, files, from).await;
     Ok(Json(match held {
         Ok(held) => json!({ "ok": held }),
         Err(Error::Validation(errors)) => json!({ "refused": fields(&errors) }),
@@ -354,7 +359,8 @@ async fn what_is_uploaded_is_what_the_form_takes_and_what_it_says(db: Db) {
     let page = b"<!doctype html><script>alert(1)</script>".as_slice();
     let picture = br#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#;
     let photo = picture_with_place();
-    let cases: [(&str, Files<'_>); 17] = [
+    let cases: [(&str, Files<'_>); 18] = [
+        ("data, from a visitor", vec![("a.json", b"{}")]),
         (
             "too many",
             vec![("a.pdf", PDF), ("b.pdf", PDF), ("c.pdf", PDF)],
@@ -1508,4 +1514,48 @@ async fn a_plugin_that_runs_past_the_limit_holds_up_nobody_and_is_not_done(db: D
     }
     assert!(erased.is_complete(), "{erased:?}");
     assert_eq!(erased.values, 1);
+}
+
+#[corlith_db::test]
+async fn the_administration_takes_json_as_data(db: Db) {
+    let (app, _) = site(db).await;
+    let ctx = app.context();
+    desk(ctx, "desk", |manifest| manifest).await;
+    let mut client = visitor(&app).await;
+    let mut sent = async |name: &str, bytes: &[u8]| {
+        let files = json!([(name, bytes)]);
+        post(&mut client, "desk/manage/files", &files).await.json()
+    };
+    let data = br#"{"a": ["<script>alert(1)</script>"]}"#;
+    let held = sent("Export.JSON", data).await;
+    assert_eq!(held["ok"][0]["media_type"], "application/json", "{held}");
+    let deep = "[".repeat(100_000);
+    let wrong: [(&str, &[u8]); 7] = [
+        ("empty.json", b""),
+        ("page.json", b"<!doctype html><script>alert(1)</script>"),
+        ("two.json", b"{} {}"),
+        ("script.json", b"alert(1)"),
+        ("bytes.json", b"\"\xff\""),
+        ("deep.json", &deep.as_bytes()[..4_000]),
+        // Only under its own name: as another file it is held to that file's rules.
+        ("data.html", data),
+    ];
+    for (name, bytes) in wrong {
+        assert_eq!(
+            sent(name, bytes).await,
+            json!({ "refused": ["cv"] }),
+            "{name}"
+        );
+    }
+    assert_eq!(rows(ctx, "plugin_uploads").await, 1);
+    // It is no file of the library, and goes out as a download only.
+    let id = held["ok"][0]["id"].as_str().expect("held");
+    let promote = json!({ "do": "promote", "id": id, "file": { "name": "a.json" } });
+    refused(&mut client, "desk", promote).await;
+    let plugin = Identifier::new("desk").expect("an id");
+    let file = uploads::download(ctx, &plugin, id).await.expect("sent");
+    let header = |name: &str| file.headers()[name].to_str().expect("text").to_owned();
+    assert_eq!(header("content-type"), "application/octet-stream");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert!(header("content-disposition").starts_with("attachment;"));
 }

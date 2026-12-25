@@ -30,7 +30,7 @@ use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Opaque, Result};
 
 use crate::backend::Backend;
-use crate::db::{BaseTx, CUT_OFF, cut_off_by_time};
+use crate::db::{After, BaseTx, CUT_OFF, cut_off_by_time};
 use crate::exec::Conn;
 use crate::{Db, Tx};
 
@@ -51,6 +51,8 @@ pub(crate) struct Shared {
     /// Savepoints dropped without being released, undone before the next statement.
     dropped: std::sync::Mutex<Vec<u64>>,
     next: AtomicU64,
+    /// What is done once the whole transaction has committed.
+    after: std::sync::Mutex<After>,
 }
 
 #[derive(Debug)]
@@ -93,7 +95,7 @@ impl Scope {
         tx.into_scope(db)
     }
 
-    pub(crate) fn new(db: &Db, tx: BaseTx) -> Self {
+    pub(crate) fn new(db: &Db, tx: BaseTx, after: After) -> Self {
         let shared = Opaque::new(Shared {
             backend: tx.backend(),
             state: tokio::sync::Mutex::new(State {
@@ -103,6 +105,7 @@ impl Scope {
             }),
             dropped: std::sync::Mutex::new(Vec::new()),
             next: AtomicU64::new(1),
+            after: std::sync::Mutex::new(after),
         });
         Self {
             db: db.scoped(shared.clone()),
@@ -156,7 +159,9 @@ impl Scope {
         };
         let tx = guard.state.tx.take().ok_or_else(|| Error::storage(ENDED))?;
         drop(guard);
-        tx.commit().await
+        tx.commit().await?;
+        std::mem::take(&mut *self.shared.after()).run();
+        Ok(())
     }
 
     /// Undo everything done through the scope's handles.
@@ -187,6 +192,10 @@ pub(crate) struct Guard<'a> {
 impl Shared {
     pub(crate) fn backend(&self) -> Backend {
         self.backend
+    }
+
+    fn after(&self) -> std::sync::MutexGuard<'_, After> {
+        self.after.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) async fn enter(&self) -> Result<Guard<'_>> {
@@ -320,11 +329,12 @@ impl Nested {
         Ok(guard)
     }
 
-    pub(crate) fn release(self) -> Boxed<'static, Result<()>> {
-        Box::pin(self.release_now())
+    /// Keep what was done in it; `after` is done once the scope has committed.
+    pub(crate) fn release(self, after: After) -> Boxed<'static, Result<()>> {
+        Box::pin(self.release_now(after))
     }
 
-    async fn release_now(mut self) -> Result<()> {
+    async fn release_now(mut self, after: After) -> Result<()> {
         self.done = true;
         let mut guard = self.enter().await?;
         guard
@@ -332,6 +342,7 @@ impl Nested {
             .await?;
         let id = self.id;
         guard.state.live.retain(|open| *open < id);
+        self.shared.after().append(after);
         Ok(())
     }
 

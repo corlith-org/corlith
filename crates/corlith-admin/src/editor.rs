@@ -34,6 +34,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::permissions::{ADMIN_ACCESS, CONFIG_ADMINISTER};
+use crate::presented::{Finished, finish_page};
 use crate::support::{Params, done, entity_type, parse_id, text};
 use crate::view::{SubtypeView, entity_view};
 
@@ -56,6 +57,17 @@ struct WorkingCopyInput {
     revision_id: Option<Uuid>,
     #[serde(default)]
     entry_form: Option<String>,
+    /// When the copy was saved that this window has seen last.
+    #[serde(default)]
+    saved_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A copy to be thrown away: the one this window has seen, and no other.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscardInput {
+    #[serde(default)]
+    saved_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn item_subject(ctx: &AppContext, kind: &str, id: &str) -> Result<Subject, HttpError> {
@@ -93,6 +105,7 @@ async fn save(
         &subject,
         &form,
         input.revision_id,
+        input.saved_at,
         Draft {
             title: input.title,
             published: input.published,
@@ -131,10 +144,12 @@ pub async fn discard_item(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((kind, id)): Path<(String, String)>,
+    input: Input,
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let subject = item_subject(&ctx, &kind, &id)?;
-    let discarded = working::discard(&ctx, &principal, &subject).await?;
+    let sent: DiscardInput = input.parse()?;
+    let discarded = working::discard_seen(&ctx, &principal, &subject, sent.saved_at).await?;
     Ok(Json(json!({ "discarded": discarded })))
 }
 
@@ -142,10 +157,12 @@ pub async fn discard_new(
     State(ctx): State<AppContext>,
     principal: Principal,
     Path((kind, subtype)): Path<(String, String)>,
+    input: Input,
 ) -> Result<Json<Value>, HttpError> {
     principal.require(ADMIN_ACCESS)?;
     let subject = new_subject(&ctx, &kind, &subtype)?;
-    let discarded = working::discard(&ctx, &principal, &subject).await?;
+    let sent: DiscardInput = input.parse()?;
+    let discarded = working::discard_seen(&ctx, &principal, &subject, sent.saved_at).await?;
     Ok(Json(json!({ "discarded": discarded })))
 }
 
@@ -216,7 +233,7 @@ async fn render_preview(
     } else {
         item
     };
-    let presented =
+    let mut presented =
         crate::presented::present_as(ctx, principal, &item, &decided_on, &subtype, &name).await?;
     // Only files the stored item already shows them, or that they may view (twelfth review C1).
     let media = ctx
@@ -230,23 +247,27 @@ async fn render_preview(
         )
         .await?;
     let fields = BTreeMap::from([(item.id, presented.entity.fields.clone())]);
-    let (markup, urls) =
-        crate::presented::finish(ctx, std::slice::from_ref(&presented.tree), &fields).await?;
+    let Finished {
+        markup,
+        urls,
+        outline,
+    } = finish_page(ctx, &mut presented.tree, &[], &fields).await?;
     let entity = serde_json::to_value(entity_view(ctx, &presented.entity).await?)
         .map_err(Error::internal)?;
-    let mut layout = if new {
-        paths::layout(
-            ctx,
-            principal,
-            LayoutPage::Page {
-                path: "/",
-                title: &item.title,
-            },
-        )
-        .await?
+    let page = if new {
+        LayoutPage::Page {
+            path: "/",
+            title: &item.title,
+        }
     } else {
-        paths::layout(ctx, principal, LayoutPage::Entity { entity: &entity }).await?
+        LayoutPage::Entity {
+            entity: &entity,
+            outline: &outline,
+        }
     };
+    let display = serde_json::to_value(&presented.tree).map_err(Error::internal)?;
+    let layout = paths::layout(ctx, principal, page);
+    let mut layout = corlith_kernel::design::live::round(Some(&display), layout).await?;
     if let Some(meta) = layout.get_mut("meta").and_then(Value::as_object_mut) {
         meta.insert("noindex".to_owned(), Value::Bool(true));
     }
@@ -264,13 +285,25 @@ async fn render_preview(
             subtype,
         } => format!("/admin/content/{entity_type}/new/{subtype}"),
     };
+    let tree = serde_json::to_value(&presented.tree).map_err(Error::internal)?;
+    let shown = [("display", &tree), ("layout", &layout)];
+    let styles = corlith_kernel::design::serve::page_styles(
+        &shown
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.clone()))
+            .collect(),
+    );
+    let mut props = Props::new();
+    if let Some(styles) = styles {
+        props = props.value("page_styles", styles);
+    }
     let mut response = inertia
         .render(
             "Site/Preview",
-            Props::new()
+            props
                 .value("subtype", SubtypeView::from(&subtype))
                 .value("entity", entity)
-                .value("display", &presented.tree)
+                .value("display", tree)
                 .value("byline", presented.byline)
                 .value("media", Value::Object(media))
                 .value("markup", markup)
@@ -319,7 +352,15 @@ pub async fn form_props(
             subtype: subtype.name.clone(),
         },
     };
-    let copy = working::find(ctx, principal, &subject).await?;
+    let mut copy = working::find(ctx, principal, &subject).await?;
+    let saved_at = working::last_saved(ctx, principal, &subject).await?;
+    // A copy that only a preview was made of has nothing to continue with.
+    if let (Some(found), Some(id)) = (&copy, item) {
+        let (_, latest) = ctx.entity_access.load_latest(principal, id).await?;
+        if found.draft.says_what(&latest) {
+            copy = None;
+        }
+    }
     // Only the fields the form offers (a field hidden by field access is not even named).
     let mut composition = corlith_kernel::composition::form_props(ctx, principal, subtype).await?;
     if let Value::Object(map) = &mut composition {
@@ -331,6 +372,7 @@ pub async fn form_props(
             copy.map_or(Ok(Value::Null), serde_json::to_value)
                 .map_err(Error::internal)?,
         ),
+        ("draft_saved_at", json!(saved_at)),
         ("composition", composition),
     ];
     if let Some(id) = item {
@@ -353,6 +395,7 @@ pub async fn translation_form_props(
     }
     Ok(vec![
         ("working_copy", Value::Null),
+        ("draft_saved_at", Value::Null),
         ("composition", composition),
     ])
 }
@@ -391,13 +434,15 @@ async fn schedule_props(
 }
 
 /// After the content form saved `subtype`'s item `item` (or created one): the account's working
-/// copy of it is done with.
+/// copy of it is done with, if it is the one the form has seen last (saved at `seen`). One that
+/// another window has saved since holds work this save knows nothing of: it stays.
 pub async fn after_save(
     ctx: &AppContext,
     principal: &Principal,
     subtype_entity_type: &Identifier,
     subtype: &Identifier,
     item: Option<Uuid>,
+    seen: Option<chrono::DateTime<chrono::Utc>>,
 ) {
     let subject = match item {
         Some(id) => Subject::Item {
@@ -409,8 +454,12 @@ pub async fn after_save(
             subtype: subtype.clone(),
         },
     };
-    if let Err(error) = working::discard(ctx, principal, &subject).await {
-        tracing::warn!(%error, "the working copy of a saved item could not be deleted");
+    match working::discard_seen(ctx, principal, &subject, seen).await {
+        // Another window's.
+        Ok(_) | Err(Error::Validation(_)) => {}
+        Err(error) => {
+            tracing::warn!(%error, "the working copy of a saved item could not be deleted");
+        }
     }
 }
 

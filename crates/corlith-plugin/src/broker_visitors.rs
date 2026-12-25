@@ -8,8 +8,8 @@ use crate::records::is_name;
 use crate::runtime::CallState;
 use crate::services::{NewMedia, ServiceError};
 use crate::visitors::{
-    CardFilter, Consent, FileGrant, GateRule, RedirectRule, ShortLink, check_gate, check_part,
-    check_redirects, check_remember, check_short_path, check_site_file,
+    CardFilter, Consent, FileGrant, GateRule, RedirectRule, ShortLink, SitemapPage, check_gate,
+    check_part, check_redirects, check_remember, check_short_path, check_site_file, check_sitemap,
 };
 
 /// One import: `|service| body`, behind `$capability`.
@@ -366,6 +366,16 @@ impl visitors::Host for CallState {
                 .visitors
                 .set_site_file(&service.plugin, &name, &text)
                 .await
+        })
+    }
+
+    async fn sitemap_set(&mut self, pages: String) -> wasmtime::Result<GuestResult<()>> {
+        import!(self, "sitemap-set", Capability::SitemapPages, |service| {
+            service.administering()?;
+            let pages: Vec<SitemapPage> = service.read("the pages", &pages)?;
+            check_sitemap(&pages)?;
+            let visitors = &service.services.visitors;
+            visitors.set_sitemap(&service.plugin, pages).await
         })
     }
 

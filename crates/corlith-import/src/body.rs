@@ -13,9 +13,8 @@
 use std::collections::BTreeMap;
 
 use corlith_composition::check::{InlineRules, Limits as PartLimits, check, check_link};
-use corlith_composition::{Composition, CompositionSettings, KindOptions, Part};
+use corlith_composition::{Composition, CompositionSettings, KindOptions, Mark, Part, Run};
 use corlith_core::Identifier;
-use corlith_display::tree::{Mark, Run};
 use corlith_text::{Limits, MarkupNode as Node, TextError, read_markup};
 use uuid::Uuid;
 
@@ -294,6 +293,7 @@ impl Body {
         builder.flush();
         let composition = Composition {
             parts: builder.parts,
+            design: None,
         };
         let value = serde_json::to_value(&composition)
             .ok()
@@ -702,6 +702,7 @@ impl Line {
             text: c.to_string(),
             marks: marks.to_vec(),
             link: link.map(str::to_owned),
+            colour: None,
         });
     }
 
@@ -786,7 +787,11 @@ impl Builder<'_> {
             "hr" => {
                 if self.offers("separator") {
                     let id = self.id();
-                    self.parts.push(Part::Separator { id });
+                    self.parts.push(Part::Separator {
+                        id,
+                        text: None,
+                        icon: None,
+                    });
                 }
             }
             "table" => self.table(node),
@@ -863,6 +868,8 @@ impl Builder<'_> {
             Mark::Strong => rules.strong,
             Mark::Emphasis => rules.emphasis,
             Mark::Code => rules.code,
+            // Only a designed field's; nothing here makes one.
+            Mark::Underline | Mark::Strike | Mark::Raised | Mark::Lowered => false,
         };
         if !allowed {
             self.note(Loss::Formatting);
@@ -933,6 +940,9 @@ impl Builder<'_> {
             file: file.id,
             alt,
             caption,
+            link: None,
+            opens_large: None,
+            small: None,
         })
     }
 
@@ -987,6 +997,7 @@ impl Builder<'_> {
             id,
             level: near,
             text,
+            link: None,
         });
     }
 
@@ -1009,6 +1020,7 @@ impl Builder<'_> {
             id,
             ordered: node.name() == "ol",
             items,
+            icon: None,
         });
     }
 
@@ -1085,6 +1097,9 @@ impl Builder<'_> {
             id,
             text: text.to_owned(),
             language,
+            file_name: None,
+            numbers: None,
+            copies: None,
         });
     }
 

@@ -46,7 +46,7 @@ kernel-system-permission-set-dates-description = Say when an item an import crea
 kernel-system-permission-content-files = Load and write content files
 kernel-system-permission-content-files-description = Export the site's keyed content to a directory of files, and load such a directory into the site (`corlith content export`, `import`, `prune`): the tools read every item, unpublished and hidden ones included, past every item's access rules, and write any. They run for the command line's operator only, whoever else holds this permission (an administrator holds every one).
 kernel-system-permission-imports = Import a site and see what imports did
-kernel-system-permission-imports-description = Read the runs of `corlith import` and their messages, which name items of the old site, unpublished ones included. An import is run and rolled back on the command line only, by the site's operator, whoever else holds this permission.
+kernel-system-permission-imports-description = Read the runs of `corlith import` and their messages, which name items of the old site, unpublished ones included. And roll an import back on its page, once the password is confirmed, which deletes what it made and nobody changed since. An import is run on the command line only, by the site's operator, whoever else holds this permission.
 kernel-api-field-shared = is shared by every language: change it on the item itself, not in a translation
 kernel-api-language-unknown = `language` names none of this site's enabled languages
 kernel-api-page-with-cursor = page through the results with `cursor`
@@ -147,6 +147,7 @@ kernel-plugin-address-placeholders = must have the changing parts of the page, o
 kernel-plugin-address-reserved = must not start with “{ $segment }”: the site uses it
 kernel-plugin-address-shape = must be a path such as /events: small letters, digits, hyphens and underscores
 kernel-plugin-address-used = is already the address of another plugin's page: { $address }
+kernel-plugin-busy = This part of the site has too much to do at the moment. Nothing was changed. Try again in a few seconds.
 kernel-plugin-form-entries = Add or remove entries: there are too many or too few.
 kernel-plugin-form-expired = This form was open for a long time. Your answers are still here: please send it again.
 kernel-plugin-form-file-again = Please choose the file again: a page cannot keep it.
@@ -169,8 +170,10 @@ kernel-plugin-page-slow = The request arrived too slowly. Please try again, perh
 kernel-plugin-page-leaving = You are being taken to { $host }.
 kernel-plugin-page-leaving-link = Continue to { $host }
 kernel-plugin-page-leaving-title = Continue at { $host }
+kernel-plugin-paused = This part of the site failed several times and is paused for a moment. Nothing was changed. Try again in a minute.
 kernel-plugin-piece-setting = is not a value this setting takes
 kernel-plugin-piece-unknown = “{ $plugin }” has no piece “{ $name }”
+kernel-plugin-unfinished = This took too long and was stopped. A part of it may be done: look first, then try the rest again in smaller portions.
 kernel-plugins-acknowledge-each = This change removes these restrictions: { $restrictions }. Acknowledge each of them to go ahead.
 kernel-plugins-acknowledge-nothing = This change removes no restrictions; there is nothing to acknowledge.
 kernel-plugins-capability-admins-only = only administrators can grant it
@@ -197,6 +200,7 @@ kernel-site-home-page-item = is not a published content item
 kernel-site-home-page-listing = is not a listing with a page of its own that works without a value in its address
 kernel-site-invalid-settings = is not valid site settings: { $error }
 kernel-site-name-length = must be 1 to { $max } characters
+kernel-site-slogan-length = must be at most { $max } characters, without line breaks
 kernel-site-unknown-document = is not a configuration document this site knows
 kernel-step-up-throttled = Too many attempts. Try again in { NUMBER($seconds, useGrouping: "false") } seconds.
 kernel-two-step-change-code-used = One of the recovery codes of your account was used; { $left } are left.
@@ -253,6 +257,7 @@ kernel-plugin-challenge-wrong = That was not the answer. Please answer the new q
 kernel-plugin-challenge-again = Please answer the question again: this one was used already or is too old.
 kernel-plugin-upload-required = Choose a file.
 kernel-plugin-upload-count = At most { $max } files.
+kernel-plugin-upload-json = This is not a JSON file, or it is damaged.
 kernel-plugin-upload-type = Files of these types are taken: { $types }.
 kernel-plugin-upload-size = A file may have at most { $max } bytes.
 kernel-plugin-upload-grown = The picture is rewritten without its hidden details, and is then larger than { $max } bytes. Choose a smaller one.
@@ -260,6 +265,16 @@ kernel-plugin-upload-too-many = You have sent too many files today. Please try a
 kernel-plugin-upload-full = Files cannot be received at the moment.
 kernel-plugin-connection-settings = Fill in the setting “{ $setting }” first.
 kernel-plugin-connection-attempt = This sign-in was not started here, took too long, or was used already. Start it again.
+
+## What a plugin closed.
+kernel-plugin-gate-wrong = That is not the password.
+kernel-plugin-gate-wait = Too many tries. Please wait { $seconds ->
+    [one] { NUMBER($seconds, useGrouping: "false") } second
+   *[other] { NUMBER($seconds, useGrouping: "false") } seconds
+  }.
+kernel-plugin-gate-days = must be 1 to { $max } days
+kernel-plugin-gate-password = Enter the password
+kernel-plugin-gate-sign-in = Sign in
 
 # Maintenance mode and deploys.
 kernel-system-permission-maintenance = Turn maintenance mode on and off, and use the site during it

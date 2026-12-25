@@ -217,6 +217,8 @@ or roles into a card.
   - *Bylines*: name the authors of items on public pages by their public card's display name,
     linked to its page. Without bylines public pages name no author. Usernames are never shown
     on public pages or to API callers who cannot see the people list.
+    A plugin that closes a card to visitors closes its page and its picture, not the name under
+    the author's open items: that name is public.
 - **Pictures of a card** are seen by exactly those who may see their field, and no longer: when
   the card is turned off, the field is made narrower, or the account is blocked, every address of
   the picture stops answering them at once, and no cache is asked to keep it. The same goes for a
@@ -320,7 +322,8 @@ To create an item, pick a subtype, fill in the title and fields, and choose whet
   and create, edit and delete for each subtype (your own, or anyone's). Lists show, and count,
   only what you may view.
 
-The public site shows a front page, and a page for each item at `/content/<id>`. For visitors who are not signed in these pages are cached for a short time. The
+The public site shows a front page (a list, or [what you choose](#the-home-page)), and a page for
+each item at `/content/<id>`. For visitors who are not signed in these pages are cached for a short time. The
 **Caches** page (`/admin/caches`, needs `cache.administer`) shows how the cache is doing and
 clears it.
 
@@ -332,15 +335,10 @@ keeps working, so note the address for the people who look after the site. Signe
 still see their account links and **Log out**. The change applies to the next page served,
 cached pages included.
 
-**The home page.** By default `/` lists published items, newest first. **Configuration → Home
-page** (`home_page` in `system.site`) can show one published content item instead, or a listing
-that has a page of its own. It has its own title and description (the item's page metadata or
-the title patterns, or the listing page's), and no date, type, teaser list or result count.
-While an item or listing is the home page, `/` is its only address: its other address answers
-with a temporary redirect to `/`, links and the sitemap use `/`, and a listing's filtered
-views (`/?page=2`) and feed (`<path>/feed`) keep working. Someone who may not view the item,
-and everyone once it is unpublished, sees the list again. In a configuration file the value is
-`""`, `item:<id>`, `key:<type>/<key>` (which travels between sites) or `listing:<name>`.
+**The home page.** `/` lists published items, newest first, unless you choose one item or a listing
+under **Home page** ("The home page" below; `home_page` in `system.site`). In a configuration file
+the value is `""` for the list, `item:<id>`, `key:<type>/<key>` (which travels between sites) or
+`listing:<name>`.
 
 ## How items are shown and edited
 
@@ -427,9 +425,124 @@ back, the form offers your changes back (and says so when someone else saved the
 meantime: restoring then replaces their values with yours when you save). Working copies are
 deleted after a save, and after 30 days.
 
+With the same item open in two windows, the first to save keeps its working copy: the other says
+that the draft was changed elsewhere and writes nothing over it. Reload it to go on with that
+draft.
+
 **Preview.** *Preview* saves your working copy and opens it in a new window exactly as the
 public page would show it (pick another presentation there). Only you can open it; it is never
 stored by a cache or indexed by search engines, and it follows your edits while it is open.
+
+## Designed pages
+
+The page designer lets you build a page on the page itself: add parts, move them, and change how
+they look. It is part of Corlith; there is nothing to install.
+
+**Make a page.** A new site has the content type **Designed page** for it. Choose
+**Content → Add Designed page**, type a title and press **Design this page**. That saves the item,
+unpublished, and opens the designer. The button stands on the form of every item whose type can be
+designed. **Publish** in the designer shows the page to visitors.
+
+A site made before this content type existed does not get it by itself. **Structure** offers
+**Add “Designed page”** there while no content type can be designed. One press adds it (needs
+`structure.administer`).
+
+**Another content type.** Add a field to it on **Structure**: field type **Composition**, one value,
+and tick **Pages can be designed**. Tick **Translated per language** too if your site has several
+languages. Three things to know:
+
+- The type of an existing field cannot be changed. A `body` field that holds plain or formatted
+  text stays what it is; add a second field beside it.
+- Text already written is not carried over. Copy it into the designer by hand, then empty or remove
+  the old field. Removing a field deletes what is stored in it.
+- A Composition field you already have needs only the tick. What is in it appears in the designer.
+
+**Who may do what.** Administrators may do everything here. Give other roles what they need on
+**People → Permissions**; a role also needs the right to edit the items.
+
+| Permission | With it | Without it |
+|---|---|---|
+| **Design pages** (`design.use`) | Add, move and remove parts, change their look, put in ready-made and kept sections | Words, pictures and links can still be changed in the designer, nothing else |
+| **Keep sections and pages for others** (`design.starters`) | Keep a section, a page or the usual look of a part for everybody; rename and remove them; bring them in from a file | Those kept can be used, not changed |
+| **Change site styles** (`design.site.administer`) | Colours, text styles, spaces, shared styles, usual looks and screen sizes of the whole site; choose which parts are on offer; count where parts are used | Site styles can be used on a page, not changed |
+| **Put parts over the page** (`design.overlay`) | Parts that stay in place while the page scrolls, or lie over others | See *Over the page* below |
+
+Whoever chooses pictures in the designer also needs **Upload files** (`media.upload`): without it the
+media library is closed to them, and the example pictures of ready-made sections are left out.
+
+**Start from something.** On an empty page, **Start from a page** offers whole pages: home, about you,
+services and prices, contact, one offer, opening soon and others. **Add → Sections** holds ready-made
+sections. Their words, numbers and pictures are examples. **Examples left** lists those you have not
+changed yet, and you are asked before you publish them. **Keep for later…** in the menu of a part keeps
+it for other pages of the site; **Keep the page as a start for others…** keeps the whole page. Pages
+that use a kept section have a copy: changing one does not change the others.
+
+**Screen sizes.** Choose **Wide screen**, **Tablet** or **Phone** in the bar. A look you set for a
+smaller screen applies there and on smaller ones; the wide screen stays as it is. A part can be hidden
+on some screens. It is still in the page, where anybody can find it, so do not hide secrets that way.
+**Site styles → Screen sizes** changes the widths and adds more.
+
+**Site styles.** Colours, text styles, spaces, corners and shared styles with a name, used by all
+designed pages. Change one and every page that uses it changes. They are saved apart from the page,
+with **Save for the whole site**. The colours and fonts of the theme are changed in the theme.
+
+**Drafts.** What you do is saved as your own draft every few seconds. Visitors see nothing of it until
+you press **Publish**. **Save without publishing** keeps it for the other editors as well. If somebody
+else publishes the page meanwhile, yours is not put over theirs: open the new version and choose.
+
+**Versions.** **History** lists the steps since you opened the page, which you can go back to, and the
+**Saved versions**. A version can be looked at, compared and brought back.
+
+**Show without design**, in the settings of the page, gives visitors the words and pictures in the
+theme's plain look. The design is kept and comes back when you clear it.
+
+**Translations.** A translation has its own words and shows the design of the original, so a change of
+look is made once, on the original.
+
+**Problems** lists what should be put right on the page: pictures without words for people who cannot
+see them, text that is hard to read, levels of headings left out, links that lead nowhere, and more.
+Press one to go to its part. For all pages at once, `corlith design check` lists those that show a file,
+an item or a plugin's part that is gone. It changes nothing.
+
+**Keyboard.** Everything can be done without a mouse. The most useful keys (Cmd instead of Ctrl on a Mac):
+
+| Keys | Do |
+|---|---|
+| Up, Down | Previous or next part |
+| Left, Right | What is around a part, or inside it |
+| Enter, Esc | Edit the text; leave it, then select what is around |
+| M, then arrows, Enter | Move a part; Esc puts it back |
+| Alt and arrows | Move a part one place |
+| W, then arrows | Change its width |
+| Shift F10 | Menu of the part |
+| Ctrl D, Delete | Duplicate, remove |
+| Ctrl C, Ctrl X, Ctrl V | Copy, cut, paste, also between pages |
+| Ctrl Z, Ctrl Shift Z | Undo, redo |
+| Ctrl K | Find a part, a command or a page |
+| F6 | Next panel |
+
+All of them are listed under **Keyboard shortcuts** in the designer. M, W and H can be switched off
+there.
+
+**As the home page.** Publish the page, then choose it as the [home page](#the-home-page).
+
+**Not there yet.** Designed headers and footers; films of other sites as a part of a page; showing a
+part only to some visitors or at some times; a design of its own for one language; and website kits (a whole site's pages and styles in one
+file).
+
+- **Over the page.** Parts that stay in place while the page scrolls, or lie over others, need
+  the permission **Put parts over the page**. Even with it, a part lies *under* the site's
+  header, its announcement and its messages, so nobody can lay a sign-in of their own over
+  yours. To do without the header on one page, set **Around the page** to
+  **Nothing**. Panels and dialogs a visitor opens still open over everything.
+  What such a part says and where it leads can be changed only with the same permission, so a
+  bar somebody was allowed to place cannot be turned into something else by others who edit
+  the page. Its translations are held to the same: only with the permission can a
+  translation say something else there than the original does.
+- **How much one page shows.** All listings of a page, with the blocks round it, show 200
+  entries together, and its terms are counted for 200 terms. A listing with no entries left
+  shows its title and a link to its own page. The designer names the parts that go over this among the
+  *problems* of the page; visitors see fewer entries, and terms without numbers.
 
 ## Dates and times
 
@@ -899,6 +1012,9 @@ scripts, styles, event handlers, forms, frames or embedded objects.
   the audit log. Making a format keep more (an element, an attribute, a kind of address, an
   image host, a larger limit, or no longer escaping markup) needs an administrator; making it
   stricter does not.
+- **Links to other sites** ask search engines not to follow them, unless the format is changed to
+  leave that out. Links to pages of this site never do, also when the site's whole address is
+  written. In comments and the like, links to other sites are always marked as a visitor's.
 - **Images** in Rich HTML and Markdown come from this site only, unless the site's operator
   lists other image hosts (`[text] image_hosts`, see the self-hosting guide) and the format
   allows them. Images are loaded lazily, send no referrer, and sizes above the format's limit
@@ -911,11 +1027,30 @@ scripts, styles, event handlers, forms, frames or embedded objects.
 
 **Configuration** (`/admin/config`, needs `config.administer`) has two parts.
 
-The site settings are the site name, what the home page shows, the subtype its list is limited
-to, and whether visitors are offered a **Log in** link.
+The site settings are the site name and slogan, what the [home page](#the-home-page) shows, the
+content type its list is limited to, the icon in the browser tab, and whether visitors are offered a
+**Log in** link.
 
 Error pages (not found, not allowed, failures) are drawn on the server like other public pages,
 for visitors who are not signed in, and say no more than the status.
+
+### The home page
+
+The address `/` lists the newest published items, of one content type if you name it under **Front page
+content type**. Under **Home page** you can choose one content item instead, designed or not, or a
+listing, and **The list of published items** brings the list back.
+
+- What you choose then has one address, `/`. Its own address and links to it lead there; menus, the
+  sitemap and search engines name only `/`. When you choose something else, its own address works again.
+- In each language, the home page (`/fr`) shows the item's translation, or the original where there is
+  none.
+- While the item is not published, and after it is deleted, `/` shows the list. Visitors who may not see
+  the item get the list as well, without it.
+- A plugin that closes the item or the listing's page, with a password or until a date, closes `/` in
+  the same way.
+- Blocks placed only on the front page stay there.
+- Its title and description for search engines are those of the item or the listing.
+- The pages of a listing (`/?page=2`) and its feed (`<path>/feed`) keep working.
 
 ### Configuration export and import
 
@@ -1303,6 +1438,10 @@ depend on the ledger are held until then.
 A plugin can add pages. They are shown marked as third-party content. A plugin page cannot show
 a form with a password, token or card-number field.
 
+Some plugins have pages for each signed-in person, such as their tickets or their courses. People
+find them under **Your account** (`/account`), which public pages show beside **Log out** while there
+is anything in it for them. The address `/account` is the site's own: no page can have it.
+
 For writing plugins, see [docs/plugins/authoring.md](../plugins/authoring.md).
 
 ## The assistant
@@ -1329,3 +1468,10 @@ see, and **warnings**: things the running site found unsafe, such as requests th
 through a reverse proxy nobody configured, or a plugin ledger that is not authenticated.
 Warnings are one sentence each and are normally empty. If you see one, tell whoever runs the
 server; the [self-hosting guide](self-hosting.md#start-up-checks-in-production) explains them.
+
+## Films of YouTube and Vimeo
+
+Plugins may show films of these services. Until you allow a service they are links. Under **Media**,
+"Films of outside services", allow each one you want to play on your pages. A visitor's browser
+contacts the service only after they press play, and the page says so beside the button. The service
+then learns the visitor's address and that the film is on your site: name it in your privacy notice.

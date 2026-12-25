@@ -66,7 +66,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use corlith_auth::{User, UserStatus};
 use corlith_db::Db;
-use corlith_entity::{Entity, RevisionMeta};
+use corlith_entity::{Entity, FieldDefinition, RevisionMeta, Subtype};
 use corlith_http::testing::TestClient;
 use corlith_kernel::cards::{self, Audience, CardSettings, Pages};
 use corlith_kernel::governance::{self, Actor};
@@ -271,6 +271,8 @@ surfaces! {
     rendered_text_follows_its_inputs, rendered_text_follows_its_inputs_at_the_default_interval => "rendered text",
     theme_documents_follow_their_inputs, theme_documents_follow_their_inputs_at_the_default_interval => "theme documents",
     the_theme_pages_show_follows_its_inputs, the_theme_pages_show_follows_its_inputs_at_the_default_interval => "the theme pages show",
+    the_sites_icon_follows_its_inputs, the_sites_icon_follows_its_inputs_at_the_default_interval => "the site's icon",
+    designs_sheets_follow_their_inputs, designs_sheets_follow_their_inputs_at_the_default_interval => "designs' sheets",
     package_cards_follow_their_inputs, package_cards_follow_their_inputs_at_the_default_interval => "package cards",
     paths_documents_follow_their_inputs, paths_documents_follow_their_inputs_at_the_default_interval => "paths documents",
     menus_follow_their_inputs, menus_follow_their_inputs_at_the_default_interval => "menus",
@@ -529,6 +531,8 @@ pub(crate) struct Env {
     /// Made by the setups that need them.
     brief: OnceCell<(Uuid, Uuid)>,
     grace: OnceCell<(Uuid, Uuid)>,
+    /// The item with a design.
+    designed: OnceCell<Uuid>,
 }
 
 impl Env {
@@ -676,6 +680,7 @@ impl Env {
             redirect,
             brief: OnceCell::new(),
             grace: OnceCell::new(),
+            designed: OnceCell::new(),
         };
         // What the setup queued (the term set's follow-up, aliases) is done before reading.
         for _ in 0..200 {
@@ -975,12 +980,11 @@ impl Env {
         self.two().plugins.refresh().await.expect("refreshed");
     }
 
-    /// A public image of the media library as the theme's logo.
-    async fn with_logo(&self) {
+    /// A public image of the media library, uploaded on the first instance.
+    async fn picture(&self) -> corlith_media::FileRecord {
         let ctx = self.one();
         let root = root_principal(ctx).await;
-        let file = ctx
-            .media
+        ctx.media
             .upload(
                 ctx,
                 &root,
@@ -994,7 +998,95 @@ impl Env {
                 png().as_slice(),
             )
             .await
-            .expect("uploaded");
+            .expect("uploaded")
+    }
+
+    /// An item of a type of its own whose text is red on a phone.
+    async fn with_designed(&self) {
+        self.designed
+            .get_or_init(|| async {
+                let ctx = self.one();
+                ctx.entity_access
+                    .create_subtype(
+                        &Actor::testing_operator(),
+                        Subtype::new(name("content"), name("feature"), "Feature").with_field(
+                            FieldDefinition::new(name("body"), "Body", name("composition"))
+                                .settings(json!({ "design": true })),
+                        ),
+                    )
+                    .await
+                    .expect("subtype");
+                let Value::Object(fields) = json!({ "body": {
+                    "parts": [{ "kind": "paragraph", "id": "p", "text": [{ "text": "x" }] }],
+                    "design": { "version": 1, "parts": { "p": { "styles": { "self": {
+                        "at": { "phone": { "text_colour": { "hex": "#aa0000" } } }
+                    } } } } },
+                } }) else {
+                    unreachable!("an object")
+                };
+                let edit = EntityEdit {
+                    title: "Designed".to_owned(),
+                    published: true,
+                    fields,
+                };
+                ctx.entity_access
+                    .create(
+                        &root_principal(ctx).await,
+                        name("content"),
+                        name("feature"),
+                        edit,
+                    )
+                    .await
+                    .expect("created")
+                    .id
+            })
+            .await;
+    }
+
+    /// The current sheet of the designed item, asked for by a name it never had.
+    async fn design_sheet(&self) -> String {
+        let id = *self.designed.get().expect("made");
+        let item = self.one().entities.get_raw(id).await.expect("stored");
+        self.document(&format!(
+            "/design-styles/{}/0000000000000000.css",
+            item.revision_id
+        ))
+        .await
+    }
+
+    async fn unpublish_designed(&self) {
+        let id = *self.designed.get().expect("made");
+        set_published(self.two(), id, false).await;
+    }
+
+    /// A public image of the media library as the icon of the site.
+    async fn with_icon(&self) {
+        let icon = self.picture().await.id;
+        let ctx = self.one();
+        let site = ctx.site().await.expect("site");
+        ctx.save_site(SiteConfig {
+            icon: Some(icon),
+            ..site
+        })
+        .await
+        .expect("saved");
+    }
+
+    async fn purge_icon(&self) {
+        let icon = self
+            .two()
+            .site()
+            .await
+            .expect("site")
+            .icon
+            .expect("an icon");
+        self.purge(icon).await;
+    }
+
+    /// A public image of the media library as the theme's logo.
+    async fn with_logo(&self) {
+        let file = self.picture().await;
+        let ctx = self.one();
         let harbour = name("harbour");
         let mut settings = ctx.themes.settings(&harbour).await.expect("settings");
         settings.logo = Some(file.id.to_string());
@@ -1008,18 +1100,24 @@ impl Env {
         .expect("saved");
     }
 
-    /// Erase the theme's logo's file on the second instance, as an administrator who has just
-    /// confirmed who they are.
+    /// Erase the theme's logo's file on the second instance.
     async fn purge_logo(&self) {
-        let ctx = self.two();
-        let root = root_principal(ctx).await;
-        let logo = ctx
+        let logo = self
+            .two()
             .themes
             .settings(&name("harbour"))
             .await
             .expect("settings")
             .logo
             .expect("a logo");
+        self.purge(Uuid::parse_str(&logo).expect("an id")).await;
+    }
+
+    /// Erase `file` on the second instance, as an administrator who has just confirmed who they
+    /// are.
+    async fn purge(&self, file: Uuid) {
+        let ctx = self.two();
+        let root = root_principal(ctx).await;
         ctx.media
             .purge(
                 ctx,
@@ -1028,7 +1126,7 @@ impl Env {
                     governance::Origin::testing(governance::Bearer::Session, true)
                         .with_session("0123456789abcdef".to_owned()),
                 ),
-                Uuid::parse_str(&logo).expect("an id"),
+                file,
             )
             .await
             .expect("erased");
@@ -1210,11 +1308,26 @@ async fn root_principal(ctx: &AppContext) -> corlith_auth::Principal {
         .expect("principal")
 }
 
+/// The site's phones end at `width` pixels.
+async fn phone_width(ctx: &AppContext, width: usize) {
+    use corlith_kernel::design::site;
+    let styles = serde_json::from_value(json!({
+        "version": 1, "devices": [{ "name": "phone", "max": width }],
+    }))
+    .expect("site styles");
+    let before = site::styles(ctx).await;
+    site::save(ctx, &Actor::testing_operator(), before, styles)
+        .await
+        .expect("saved");
+}
+
 async fn site_name(ctx: &AppContext, name: String) {
     ctx.save_site(SiteConfig {
         name,
+        slogan: String::new(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        icon: None,
         home_page: String::new(),
     })
     .await
@@ -1224,8 +1337,10 @@ async fn site_name(ctx: &AppContext, name: String) {
 async fn home_is(ctx: &AppContext, home_page: String) {
     ctx.save_site(SiteConfig {
         name: "Harness".to_owned(),
+        slogan: String::new(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        icon: None,
         home_page,
     })
     .await

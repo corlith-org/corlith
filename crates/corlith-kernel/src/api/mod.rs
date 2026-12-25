@@ -79,6 +79,7 @@ use crate::context::AppContext;
 use crate::governance::agents::AGENTS_ADMINISTER;
 use crate::governance::api_tokens::{API_TOKENS_ADMINISTER, API_TOKENS_OWN};
 use crate::module::Module;
+use crate::plugin_visitors::gate;
 
 pub(crate) use auth::token_caller;
 pub use auth::{Caller, Credential};
@@ -402,6 +403,12 @@ async fn admit(
             .map_err(framework_error)?;
     }
     let principal = caller.principal.clone();
+    // Where a plugin closed the whole site, the web API says no more than the pages do.
+    match gate::admits_api(&state.ctx, &principal).await? {
+        gate::Api::Open => {}
+        gate::Api::Refused => return Err(ApiError::new(Code::Forbidden)),
+        gate::Api::Unknown => return Err(ApiError::not_found()),
+    }
     request.extensions_mut().insert(caller);
     Ok(crate::governance::acting_for_request(actor, &principal, next.run(request)).await)
 }

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use axum::http::header::LOCATION;
 use axum::response::Response;
 use corlith_core::{Error, Identifier, Result, Text, msg};
 use corlith_entity::Subtype;
@@ -76,4 +77,20 @@ pub async fn done(
 /// The problem of a required field left empty.
 pub fn required() -> Text {
     msg!("admin-is-required").into()
+}
+
+/// `redirect` with `query` (in a form of our own making) added to where it leads.
+pub(crate) fn with_query(mut redirect: Response, query: &str) -> Response {
+    if query.is_empty() {
+        return redirect;
+    }
+    let location = redirect
+        .headers()
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|location| format!("{location}?{query}"));
+    if let Some(value) = location.and_then(|location| location.parse().ok()) {
+        redirect.headers_mut().insert(LOCATION, value);
+    }
+    redirect
 }

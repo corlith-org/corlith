@@ -144,7 +144,11 @@ pub struct Portrait {
 /// Ada, outside the admin area, with a public card and a public portrait uploaded from her own
 /// form.
 pub async fn portrait(db: Db) -> Portrait {
-    let app = api_app(db).await;
+    portrait_on(api_app(db).await).await
+}
+
+/// [`portrait`] on a site that is there already, with the web API on.
+pub async fn portrait_on(app: App) -> Portrait {
     let ctx = app.context();
     role(ctx, "portraits", &[MEDIA_UPLOAD, cards::CARDS_PUBLISH_OWN]).await;
     portrait_audience(ctx, Audience::Public).await;

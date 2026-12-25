@@ -57,6 +57,7 @@ async fn configuration(db: Db) {
         &page,
         &[
             "site_settings",
+            "images",
             "home_item",
             "home_listings",
             "time_zone",
@@ -161,9 +162,11 @@ async fn site_pages_and_front_page_subtype(db: Db) {
     );
 
     ctx.save_site(corlith_kernel::SiteConfig {
+        slogan: String::new(),
         name: "S".into(),
         front_page_subtype: "page".into(),
         visitor_account_links: true,
+        icon: None,
         home_page: String::new(),
     })
     .await
@@ -181,9 +184,11 @@ async fn site_pages_and_front_page_subtype(db: Db) {
         .await
         .expect("revoke");
     ctx.save_site(corlith_kernel::SiteConfig {
+        slogan: String::new(),
         name: "S".into(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        icon: None,
         home_page: String::new(),
     })
     .await
@@ -419,4 +424,83 @@ fn site_documents_without_visitor_account_links_are_accepted() {
     assert!(read.visitor_account_links);
     assert!(problems(json!({ "name": "Site", "visitor_account_links": false })).is_empty());
     assert!(!problems(json!({ "name": "Site", "visitor_account_links": "no" })).is_empty());
+}
+
+/// The site's icon: a public picture of the media library, linked on every page (public, sign-in
+/// and admin) while its file is there and public; anything else is refused and never linked.
+#[corlith_db::test]
+async fn the_sites_icon_is_a_public_picture_linked_on_every_page(db: Db) {
+    use corlith_kernel::media::NewUpload;
+    use corlith_media::Visibility;
+    // A 1x1 GIF.
+    const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let app = app(db).await;
+    let ctx = app.context();
+    let root = admin(ctx).await;
+    let root = ctx
+        .access
+        .principal_for(Some(root.id))
+        .await
+        .expect("principal");
+    let mut files = Vec::new();
+    for visibility in [Visibility::Public, Visibility::Private] {
+        files.push(
+            ctx.media
+                .upload(
+                    ctx,
+                    &root,
+                    &corlith_kernel::governance::Actor::principal(&root),
+                    None,
+                    NewUpload {
+                        filename: "icon.gif".to_owned(),
+                        declared_type: Some("image/gif".to_owned()),
+                        visibility,
+                    },
+                    GIF,
+                )
+                .await
+                .expect("uploaded"),
+        );
+    }
+    let mut client = login(&app, "root").await;
+    let settings = |icon: Value| json!({ "name": "Site", "front_page_subtype": "", "visitor_account_links": true, "icon": icon });
+    let referer = "/admin/config";
+    for refused in [json!(files[1].id), json!(uuid::Uuid::now_v7())] {
+        let response = send(
+            &mut client,
+            Method::PUT,
+            "/admin/config",
+            settings(refused),
+            referer,
+        )
+        .await;
+        let errors = errors_after(&mut client, &response, referer).await;
+        assert!(errors["icon"].is_string(), "{errors}");
+    }
+    let saved = send(
+        &mut client,
+        Method::PUT,
+        "/admin/config",
+        settings(json!(files[0].id)),
+        referer,
+    )
+    .await;
+    assert!(saved.status.is_redirection(), "{}", saved.text());
+    let link = format!("<link rel=\"icon\" href=\"/files/{}\">", files[0].id);
+    let mut anonymous = visitor(&app).await;
+    for path in ["/", "/login"] {
+        let page = anonymous.get(path).await.text();
+        assert!(page.contains(&link), "{path}: {page}");
+    }
+    assert!(client.get("/admin").await.text().contains(&link));
+    // Taken away: no page links an icon.
+    send(
+        &mut client,
+        Method::PUT,
+        "/admin/config",
+        settings(Value::Null),
+        referer,
+    )
+    .await;
+    assert!(!anonymous.get("/").await.text().contains("rel=\"icon\""));
 }

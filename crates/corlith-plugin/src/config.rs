@@ -143,6 +143,15 @@ impl SchemaHost {
 
 #[async_trait]
 impl Host for SchemaHost {
+    async fn keep_notification(
+        &self,
+        plugin: &Identifier,
+        hook: &str,
+        payload: &Value,
+    ) -> Result<()> {
+        self.inner.keep_notification(plugin, hook, payload).await
+    }
+
     async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         self.inner.log(plugin, level, message).await;
     }

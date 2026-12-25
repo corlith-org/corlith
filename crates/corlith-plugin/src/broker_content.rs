@@ -165,6 +165,33 @@ impl content::Host for CallState {
         )
     }
 
+    async fn content_at(
+        &mut self,
+        entity_type: String,
+        path: String,
+        options: String,
+    ) -> wasmtime::Result<GuestResult<Option<String>>> {
+        on_type!(
+            self,
+            "content-at",
+            read = true,
+            entity_type,
+            |service, kind| {
+                crate::content::check_item_path(&path)?;
+                let options: ItemOptions = service.read("the options", &options)?;
+                let acting = service.reading(&kind, options.as_visitor)?;
+                let content = &service.services.content;
+                // Where nothing is and where something hidden is: the answer is the same.
+                let found = content.locate(&service.plugin, &acting, &kind, &path);
+                let Some(id) = found.await? else {
+                    return Ok(None);
+                };
+                let item = content.get(&service.plugin, &acting, &kind, &id).await?;
+                item.map(|item| service.write(&item)).transpose()
+            }
+        )
+    }
+
     async fn content_query(
         &mut self,
         entity_type: String,

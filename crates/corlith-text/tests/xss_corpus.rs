@@ -253,6 +253,8 @@ fn representative_results() {
     let render = |format: &corlith_text::CompiledFormat, input: &str| {
         format.render(input).expect("rendered").into_string()
     };
+    // Without an address it leads nowhere.
+    let none = "rel=\"noopener noreferrer\"";
     let rel = "rel=\"noopener noreferrer nofollow\"";
     // Every image is lazy and sends no referrer (eighth review Y13).
     let img = "loading=\"lazy\" referrerpolicy=\"no-referrer\"";
@@ -261,7 +263,7 @@ fn representative_results() {
     let hosted = common::compiled(hosted);
     assert_eq!(
         render(&rich, "<a href=\"jav&#x09;ascript:alert(1)\">x</a>"),
-        format!("<a {rel}>x</a>")
+        format!("<a {none}>x</a>")
     );
     assert_eq!(
         render(&rich, "<img src=x onerror=alert(1)>"),
@@ -342,7 +344,7 @@ fn representative_results() {
     );
     assert_eq!(
         render(&basic, "<a href=\"tel:+1\">x</a>"),
-        format!("<p><a {rel}>x</a></p>")
+        format!("<p><a {none}>x</a></p>")
     );
 }
 

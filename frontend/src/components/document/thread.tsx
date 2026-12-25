@@ -22,7 +22,7 @@ function EntryView({ entry, draw, level }: { entry: Untrusted; draw: Draw; level
       <div className="ui-post__who">
         {src !== null && <img src={src} alt={text(picture?.alt)} width={40} height={40} loading="lazy" decoding="async" />}
         <p>
-          {name !== "" && <strong dir="auto">{entry.href === undefined ? name : <PluginLink href={entry.href}>{name}</PluginLink>}</strong>}
+          {name !== "" && <strong dir="auto">{entry.href === undefined ? name : <PluginLink href={entry.href} byVisitor>{name}</PluginLink>}</strong>}
           {text(entry.mark) !== "" && <Badge>{text(entry.mark)}</Badge>}
           {shown !== null && <span className="ui-post__about">{time?.href === undefined ? shown : <PluginLink href={time.href}>{shown}</PluginLink>}</span>}
           {text(entry.detail) !== "" && (

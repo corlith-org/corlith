@@ -11,6 +11,9 @@ export function newContentUrl(entityType: string, subtype: string): string {
   return `/admin/content/${seg(entityType)}/new/${seg(subtype)}`;
 }
 
+/** Gives the site the content type "Designed page", as a new site has it. */
+export const ADD_DESIGNED_PAGE_URL = "/admin/structure/designed-page";
+
 export function structureUrl(entityType?: string, ...rest: string[]): string {
   return ["/admin/structure", ...(entityType === undefined ? [] : [seg(entityType)]), ...rest.map(seg)].join("/");
 }
@@ -46,6 +49,10 @@ export function publicEntityUrl(id: string): string {
 export function rolesUrl(name?: string, ...rest: string[]): string {
   return ["/admin/people/roles", ...(name === undefined ? [] : [seg(name)]), ...rest.map(seg)].join("/");
 }
+
+/** What plugins do to the whole site, and the private links past what they close. */
+export const PLUGIN_SITE_URL = "/admin/plugins/site";
+export const PLUGIN_SITE_LINKS_URL = "/admin/plugins/site/links";
 
 export const SETUP_URL = "/setup";
 export const SETUP_STATE_URL = "/setup/state";
@@ -141,6 +148,7 @@ export function menuUrl(name: string): string {
 }
 
 export const MEDIA_URL = "/admin/media";
+export const MEDIA_FILMS_URL = "/admin/media/films";
 
 export function mediaUrl(id: string): string {
   return `${MEDIA_URL}/${seg(id)}`;

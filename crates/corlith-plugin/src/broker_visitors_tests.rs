@@ -18,6 +18,7 @@ const FORMS: &str = r#"
         "uploads", "media:write", "media:read", "client:signals", "client:address",
         "visitor:contact", "visitor:guest", "visitor:returning", "files:grant", "consent",
         "site:gate", "redirects:rules", "links:short", "site:files", "cards:visible",
+        "sitemap:pages",
     ]
 
     [dependencies]
@@ -137,6 +138,10 @@ macro_rules! every {
                 import!(guest, site_file_set("llms.txt", "x")),
             ),
             (
+                "sitemap_set",
+                import!(guest, sitemap_set(r#"[{"path":"list"}]"#)),
+            ),
+            (
                 "cards_visible",
                 import!(guest, cards_visible("{}")).map(|_| ()),
             ),
@@ -228,7 +233,13 @@ async fn no_visitor_changes_the_site_for_everyone() {
     macro_rules! changes {
         ($guest:expr) => {
             every!($guest).into_iter().filter(|(what, _)| {
-                ["gate_set", "redirect_rules_set", "site_file_set"].contains(what)
+                [
+                    "gate_set",
+                    "redirect_rules_set",
+                    "site_file_set",
+                    "sitemap_set",
+                ]
+                .contains(what)
             })
         };
     }

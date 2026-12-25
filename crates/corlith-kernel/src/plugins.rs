@@ -90,6 +90,8 @@ pub struct PluginStateTable {
     ids: Mutex<BTreeSet<Identifier>>,
     /// Ids of the installed packages that run code (plugins, not themes).
     code_ids: Mutex<BTreeSet<Identifier>>,
+    /// Ids of those an administrator switched off; not of one that is held back by the host.
+    off_ids: Mutex<BTreeSet<Identifier>>,
     /// Ledger appends made while no gate transaction was joined (sixth review: the ledger is a
     /// linear chain, so every append must happen under the authority gate's lock).
     outside_gate: Arc<std::sync::atomic::AtomicUsize>,
@@ -106,6 +108,7 @@ impl PluginStateTable {
             seen: Mutex::new(0),
             ids: Mutex::new(BTreeSet::new()),
             code_ids: Mutex::new(BTreeSet::new()),
+            off_ids: Mutex::new(BTreeSet::new()),
             outside_gate: Arc::default(),
             wrote: std::sync::atomic::AtomicBool::new(false),
         }
@@ -155,6 +158,12 @@ impl PluginStateTable {
     fn set_ids(&self, state: &PluginState) {
         *self.ids.lock().unwrap_or_else(PoisonError::into_inner) =
             state.plugins.keys().cloned().collect();
+        *self.off_ids.lock().unwrap_or_else(PoisonError::into_inner) = state
+            .plugins
+            .iter()
+            .filter(|(_, record)| record.status == PluginStatus::Disabled && record.hold.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
         *self.code_ids.lock().unwrap_or_else(PoisonError::into_inner) = state
             .plugins
             .iter()
@@ -997,6 +1006,13 @@ impl Plugins {
         self.current().store.ids()
     }
 
+    /// The installed plugins an administrator switched off. One that failed is not among them.
+    pub(crate) fn switched_off(&self) -> BTreeSet<Identifier> {
+        let current = self.current();
+        let off = current.store.off_ids.lock();
+        off.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// Take the gate's lock with this process's plugin manager holding the stored plugin state
     /// (see [`crate::governance::plugins`]): no plugin changes while the lock is held, so what
     /// is read under it is what the change applies to.
@@ -1596,6 +1612,17 @@ impl Plugins {
     ) -> Result<corlith_plugin::WebhookReply> {
         self.refresh_if_due().await;
         self.manager().handle_webhook(id, request).await
+    }
+
+    /// Deliver a notification kept for the plugin ([`crate::plugin_kept`]).
+    pub(crate) async fn deliver_kept(
+        &self,
+        id: &Identifier,
+        hook: &str,
+        payload: Value,
+    ) -> Result<()> {
+        self.refresh_if_due().await;
+        self.manager().deliver_kept(id, hook, payload).await
     }
 
     /// Run job `name` of the plugin ([`corlith_plugin::PluginManager::run_job`]).

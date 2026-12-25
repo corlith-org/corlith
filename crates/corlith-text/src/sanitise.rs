@@ -17,7 +17,7 @@ use serde::{Serialize, Serializer};
 use crate::dom::{self, NodeId, NodeKind, Tree};
 use crate::error::TextError;
 use crate::limits::Limits;
-use crate::policy::{DROPPED_WITH_CONTENT, Policy};
+use crate::policy::{DROPPED_WITH_CONTENT, LinkPlace, Policy};
 
 /// Rounds of clean-and-reparse before markup is declared unstable. Ordinary markup is
 /// stable after one; the parser's corrections (implied end tags, foster parenting) settle
@@ -59,6 +59,11 @@ pub struct SafeHtml(String);
 pub const SAFE_HTML_KEY: &str = "safe_html";
 
 impl SafeHtml {
+    /// Sanitised markup whose headings were given anchors ([`crate::Anchors`]).
+    pub(crate) fn with_anchors(html: String) -> Self {
+        Self(html)
+    }
+
     /// The markup, for storing and comparing. Never write it into markup yourself: see the
     /// type's documentation.
     pub fn as_str(&self) -> &str {
@@ -120,6 +125,8 @@ pub(crate) fn escape_str(text: &str) -> String {
 pub struct Sanitiser {
     policy: Policy,
     limits: Limits,
+    /// Decides the `rel` of links only.
+    pub(crate) place: LinkPlace,
 }
 
 impl Sanitiser {
@@ -127,7 +134,11 @@ impl Sanitiser {
     pub fn new(policy: Policy, limits: Limits) -> Result<Self, TextError> {
         policy.validate()?;
         limits.validate()?;
-        Ok(Self { policy, limits })
+        Ok(Self {
+            policy,
+            limits,
+            place: LinkPlace::default(),
+        })
     }
 
     pub fn policy(&self) -> &Policy {
@@ -164,7 +175,7 @@ impl Sanitiser {
                 return Err(TextError::OutputTooLarge { limit });
             }
             let parsed = dom::parse(&current, &self.limits)?;
-            let cleaned = clean(&parsed, &self.policy).serialize()?;
+            let cleaned = clean(&parsed, &self.policy, &self.place).serialize()?;
             if cleaned == current && parsed.serialize()? == current {
                 return Ok(SafeHtml(current));
             }
@@ -209,7 +220,7 @@ fn action(tree: &Tree, id: NodeId, policy: &Policy) -> Action {
 }
 
 /// A new tree holding only what `policy` allows of `source`.
-fn clean(source: &Tree, policy: &Policy) -> Tree {
+fn clean(source: &Tree, policy: &Policy, place: &LinkPlace) -> Tree {
     let mut out = Tree::new();
     let mut stack: Vec<(NodeId, NodeId)> = Vec::new();
     let push_children = |stack: &mut Vec<(NodeId, NodeId)>, from: NodeId, into: NodeId| {
@@ -227,7 +238,7 @@ fn clean(source: &Tree, policy: &Policy) -> Tree {
                 match &node.kind {
                     NodeKind::Text(text) => out.append_text(parent, text),
                     NodeKind::Element { attrs } => {
-                        let attrs = policy.clean_attributes(&node.name.local, attrs);
+                        let attrs = policy.clean_attributes(place, &node.name.local, attrs);
                         let element = out.create_element(node.name.clone(), attrs);
                         out.append(parent, element);
                         push_children(&mut stack, id, element);
@@ -358,6 +369,7 @@ mod tests {
         }
         assert!(policy.validate().is_err());
         let s = Sanitiser {
+            place: LinkPlace::default(),
             policy,
             limits: Limits::default(),
         };

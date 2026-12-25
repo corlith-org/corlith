@@ -203,6 +203,8 @@ pub async fn save(ctx: &AppContext, actor: &Actor, placements: Placements) -> Re
 struct Resolved {
     piece: Value,
     shareable: bool,
+    /// What the live parts of a designed block were filled in from.
+    tags: Vec<Tag>,
 }
 
 fn title(placement: &Placement) -> Value {
@@ -224,6 +226,7 @@ async fn resolve_piece(
         Ok(Some(Resolved {
             piece,
             shareable: true,
+            tags: Vec::new(),
         }))
     };
     let id = placement.id.as_str();
@@ -325,7 +328,8 @@ async fn resolve_piece(
                     "urls": urls,
                 }),
                 // A private file is shown only after an access check, per viewer.
-                shareable: !presented.media.private,
+                shareable: presented.media.shareable(),
+                tags: presented.media.tags,
             }))
         }
         PieceSpec::Terms { set, limit } => {
@@ -419,7 +423,7 @@ async fn listing_piece(
     let trees: Vec<corlith_display::tree::RenderTree> = shown
         .trees
         .values()
-        .filter_map(|tree| serde_json::from_value(tree.clone()).ok())
+        .filter_map(crate::presented::read_tree)
         .collect();
     let fields: std::collections::BTreeMap<uuid::Uuid, Map<String, Value>> = shown
         .items
@@ -462,17 +466,22 @@ async fn listing_piece(
             "more": results.more,
         }),
         // A private file is shown only after an access check, per viewer.
-        shareable: !shown.media.private,
+        shareable: shown.media.shareable(),
+        tags: shown.media.tags,
     }))
 }
 
+/// The pieces of the zones, whether they may be shared, and what they were made of.
+type ZonePieces = (Map<String, Value>, bool, Vec<Tag>);
+
 /// The pieces of every zone for `page` and `principal`, by zone name, in order, and whether
-/// the result may be shared between anonymous visitors.
+/// the result may be shared between anonymous visitors, and what it was made of beside the
+/// placements.
 fn compute<'a>(
     ctx: &'a AppContext,
     principal: &'a Principal,
     page: &'a PageContext<'a>,
-) -> Boxed<'a, Result<(Map<String, Value>, bool)>> {
+) -> Boxed<'a, Result<ZonePieces>> {
     Box::pin(computed(ctx, principal, page))
 }
 
@@ -480,7 +489,7 @@ async fn computed(
     ctx: &AppContext,
     principal: &Principal,
     page: &PageContext<'_>,
-) -> Result<(Map<String, Value>, bool)> {
+) -> Result<ZonePieces> {
     // Headings and text pieces in the page's language (configuration translation; the cache
     // of pieces is keyed by the language).
     let placements = ctx
@@ -490,6 +499,7 @@ async fn computed(
     let roles: Vec<String> = principal.roles.iter().cloned().collect();
     let mut zones: Map<String, Value> = Map::new();
     let mut shareable = true;
+    let mut tags = Vec::new();
     let mut menus = None;
     for placement in placements
         .placements
@@ -504,6 +514,7 @@ async fn computed(
             continue;
         };
         shareable &= resolved.shareable;
+        tags.extend(resolved.tags);
         if let Value::Array(pieces) = zones
             .entry(placement.zone.name().to_owned())
             .or_insert_with(|| Value::Array(Vec::new()))
@@ -511,7 +522,7 @@ async fn computed(
             pieces.push(resolved.piece);
         }
     }
-    Ok((zones, shareable))
+    Ok((zones, shareable, tags))
 }
 
 /// The pieces of every zone for `page` and `principal` (see the module documentation for what
@@ -524,21 +535,28 @@ pub fn pieces<'a>(
     page: &'a PageContext<'a>,
 ) -> Boxed<'a, Value> {
     Box::pin(async move {
+        if crate::plugin_visitors::is_bare() {
+            return Value::Object(Map::new());
+        }
         let result = async {
+            // What the page itself left of its budget for live parts; all blocks share it.
+            let left = crate::design::live::left_now();
+            let compute = || crate::design::live::with_left(left, compute(ctx, principal, page));
             // Error pages answer any address: their pieces are never cached per path (a flood of
             // unknown addresses must not fill the cache).
             if page.kind == PageKind::Error || ctx.pages.bypass_reason(principal).is_some() {
-                return Ok::<Value, Error>(Value::Object(compute(ctx, principal, page).await?.0));
+                return Ok::<Value, Error>(Value::Object(compute().await?.0));
             }
             let epoch = crate::plugins::decision_epoch(&ctx.db).await?;
             let key = format!(
-                "pieces:anonymous:e{epoch}:{}:{}:{}:{}",
+                "pieces:anonymous:e{epoch}{}:{}:{}:{}:{}",
+                left.key(),
                 page.kind.name(),
                 page.subtype.unwrap_or_default(),
                 page.language,
                 page.path
             );
-            let tags = vec![
+            let mut tags = vec![
                 Tag::config(PLACEMENTS_DOCUMENT)?,
                 crate::pages::authority_tag()?,
             ];
@@ -546,7 +564,8 @@ pub fn pieces<'a>(
                 .paths
                 .bin()
                 .get_or_compute_json(&key, || async {
-                    let (zones, shareable) = compute(ctx, principal, page).await?;
+                    let (zones, shareable, more) = compute().await?;
+                    tags.extend(more);
                     Ok(Computed {
                         // Not shareable (a private file): not stored, computed again next time.
                         value: shareable.then_some(Value::Object(zones)),
@@ -557,10 +576,10 @@ pub fn pieces<'a>(
                 .await;
             match cached {
                 Ok(Some(value)) => Ok(value),
-                Ok(None) => Ok(Value::Object(compute(ctx, principal, page).await?.0)),
+                Ok(None) => Ok(Value::Object(compute().await?.0)),
                 Err(error) => {
                     tracing::warn!(%error, "the pieces cache failed; resolving directly");
-                    Ok(Value::Object(compute(ctx, principal, page).await?.0))
+                    Ok(Value::Object(compute().await?.0))
                 }
             }
         }
@@ -614,6 +633,7 @@ pub(crate) async fn for_layout(
     use crate::paths::LayoutPage;
     let (code, _) = crate::language::translation::now(ctx).await?;
     let mut shown = None;
+    let mut headings: &[Value] = &[];
     let (path, kind, subtype) = match page {
         LayoutPage::Home => ("/".to_owned(), PageKind::Home, None),
         LayoutPage::Page { path, .. } => {
@@ -627,8 +647,9 @@ pub(crate) async fn for_layout(
         }
         LayoutPage::Listing { path, .. } => (path.to_owned(), PageKind::Listing, None),
         LayoutPage::Search { path, .. } => (path.to_owned(), PageKind::Search, None),
-        LayoutPage::Entity { entity } => {
+        LayoutPage::Entity { entity, outline } => {
             shown = Some(entity);
+            headings = outline;
             let entity_type = entity
                 .get("entity_type")
                 .and_then(Value::as_str)
@@ -655,8 +676,13 @@ pub(crate) async fn for_layout(
             (path, kind, subtype)
         }
     };
-    // An item or a listing shown as the home page is the home page (`crate::home`).
-    let kind = if path == "/" { PageKind::Home } else { kind };
+    // An item or a listing shown as the home page is the home page (`crate::home`): what stands
+    // on the front page only stands there whatever is shown there.
+    let kind = if path == crate::paths::HOME {
+        PageKind::Home
+    } else {
+        kind
+    };
     let lower = path.to_lowercase();
     let mut context = page_context(&lower, kind, subtype, &code);
     // The page was drawn from it, so this visitor sees it. A page made around something else (a
@@ -672,6 +698,7 @@ pub(crate) async fn for_layout(
                 .get("subtype")
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
+            outline: headings,
         })
     });
     if let Some(shows) = context.shows {

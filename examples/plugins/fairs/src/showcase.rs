@@ -52,6 +52,16 @@ pub fn document() -> Value {
                 { "type": "image", "src": "/files/none-3", "alt": "The wood at night", "caption": "The wood" },
                 { "type": "video", "title": "Last year", "src": "https://video.example.com/last-year" },
             ] },
+            { "type": "section", "title": "People and ways to reach them", "children": [
+                { "type": "icon", "icon": "truck", "text": "Free delivery" },
+                { "type": "links", "label": "Share this page", "links": [
+                    { "text": "By mail", "href": "mailto:?subject=Spring%20fair", "icon": "mail" },
+                    { "text": "Elsewhere", "href": "https://share.example.com/?u=fair", "icon": "share", "icon_only": true },
+                    { "text": "All events", "href": "/events", "button": "secondary" },
+                ] },
+                { "type": "person", "name": "Ann Bakker", "href": "/events", "role": "Baker", "text": "Bakes since 1998.",
+                  "links": [{ "text": "Call", "href": "tel:+31-20-1234567", "icon": "phone" }] },
+            ] },
             { "type": "section", "title": "Panels", "children": [
                 { "type": "tabs", "tabs": [
                     { "title": "Programme", "children": [{ "type": "list", "ordered": true, "items": [{ "text": "Doors open" }, { "text": "Music", "href": "/events" }] }] },
@@ -119,8 +129,11 @@ pub fn larger() -> Value {
         "version": 1,
         "title": "The larger things a plugin can show",
         "body": [
-            { "type": "floating", "corner": "bottom_right", "children": [{ "type": "link", "text": "Ask us", "href": "/events" }] },
-            { "type": "slides", "label": "The fair in pictures", "autoplay_seconds": 8, "transition": "fade", "thumbnails": true, "slides": [
+            { "type": "floating", "corner": "bottom_right", "button": { "text": "Ask us", "icon": "chat", "round": true }, "children": [
+                { "type": "text", "text": "We answer until six in the evening." },
+                { "type": "link", "text": "All events", "href": "/events" },
+            ] },
+            { "type": "slides", "label": "The fair in pictures", "autoplay_seconds": 8, "transition": "fade", "thumbnails": true, "words_below": true, "slides": [
                 { "picture": picture("slide-1", "Stalls in the hall"), "href": "/events",
                   "layers": [{ "place": "bottom_left", "narrow": "bottom", "children": words("Forty stalls") }] },
                 { "picture": picture("slide-2", "A band on the stage"),
@@ -128,7 +141,12 @@ pub fn larger() -> Value {
                       { "type": "heading", "level": 1, "text": "Music all day" },
                       { "type": "button", "text": "Programme", "href": "/events" },
                   ] }] },
-                { "layers": [{ "place": "top_right", "children": words("See you in April") }] },
+                { "layers": [{ "place": "top_right", "children": words("See you in April") }], "seconds": 4 },
+            ] },
+            { "type": "countdown", "until": "2099-04-17T08:00:00Z", "after": "The fair is open." },
+            { "type": "slides", "label": "Stalls to look forward to", "across": 3, "stops": true, "slides": [
+                { "picture": picture("p1", "Seedlings") }, { "picture": picture("p2", "Bread") },
+                { "picture": picture("p3", "A bat") }, { "picture": picture("slide-1", "Stalls in the hall") },
             ] },
             { "type": "section", "title": "Seats", "children": [
                 { "type": "region", "id": "seats", "children": words("28 seats left."), "refresh": { "href": "seats", "seconds": 60 } },
@@ -146,7 +164,10 @@ pub fn larger() -> Value {
                   "chapters": [{ "title": "Welcome", "seconds": 0 }, { "title": "Music", "seconds": 95 }], "transcript": "Welcome to the fair." },
                 { "type": "video", "title": "The film", "src": "/files/film",
                   "captions": [{ "language": "en", "label": "English", "src": "/files/film-en" }] },
-                { "type": "compare", "label": "The hall before and after", "before": picture("before", "An empty hall"), "after": picture("after", "A full hall") },
+                { "type": "compare", "label": "The hall before and after", "before": picture("before", "An empty hall"), "after": picture("after", "A full hall"), "start": 40 },
+                { "type": "pictures", "layout": "grid", "columns": 3, "shape": "square", "caption_place": "over", "viewer": true, "links": ["/events"], "pictures": [
+                    { "src": "/files/p1", "alt": "Seedlings", "caption": "Seedlings" }, { "src": "/files/p2", "alt": "Bread", "caption": "Bread" }, picture("p3", "A bat"),
+                ] },
                 { "type": "pictures", "layout": "masonry", "viewer": true, "per_page": 2, "pictures": [
                     picture("p1", "Seedlings"), picture("p2", "Bread"), picture("p3", "A bat"),
                 ] },

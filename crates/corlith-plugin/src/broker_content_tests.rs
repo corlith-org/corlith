@@ -118,6 +118,12 @@ async fn a_person_is_acted_for_only_on_their_own_request() {
             "nothing refused reached the host"
         );
     }
+    for (what, guest) in [("anonymous", &anonymous), ("a job", &job)] {
+        denied(
+            what,
+            import!(guest, content_at("content", "/a", AS_VISITOR)),
+        );
+    }
     // Reading as the person is no change.
     let seen = import!(opened_a_link, content_get("content", "2", AS_VISITOR));
     assert_eq!(seen, Ok(None), "hidden from them");

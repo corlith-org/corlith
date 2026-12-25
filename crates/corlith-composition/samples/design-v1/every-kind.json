@@ -1,0 +1,742 @@
+{
+  "design": {
+    "off": true,
+    "version": 1
+  },
+  "parts": [
+    {
+      "id": "k1",
+      "kind": "paragraph",
+      "text": [
+        {
+          "text": "Some "
+        },
+        {
+          "colour": "accent",
+          "marks": [
+            "strong",
+            "underline"
+          ],
+          "text": "words"
+        }
+      ]
+    },
+    {
+      "id": "k2",
+      "kind": "heading",
+      "level": 0,
+      "link": {
+        "path": "/a"
+      },
+      "text": [
+        {
+          "text": "Some "
+        },
+        {
+          "colour": "accent",
+          "marks": [
+            "strong",
+            "underline"
+          ],
+          "text": "words"
+        }
+      ]
+    },
+    {
+      "icon": {
+        "name": "arrow-right",
+        "set": "extra"
+      },
+      "id": "k3",
+      "items": [
+        [
+          {
+            "text": "Some "
+          },
+          {
+            "colour": "accent",
+            "marks": [
+              "strong",
+              "underline"
+            ],
+            "text": "words"
+          }
+        ],
+        []
+      ],
+      "kind": "list",
+      "ordered": true
+    },
+    {
+      "citation": "Someone",
+      "id": "k4",
+      "kind": "quote",
+      "text": [
+        {
+          "text": "Some "
+        },
+        {
+          "colour": "accent",
+          "marks": [
+            "strong",
+            "underline"
+          ],
+          "text": "words"
+        }
+      ]
+    },
+    {
+      "alt": "A",
+      "caption": [
+        {
+          "text": "Some "
+        },
+        {
+          "colour": "accent",
+          "marks": [
+            "strong",
+            "underline"
+          ],
+          "text": "words"
+        }
+      ],
+      "file": "0190a000-0000-7000-8000-000000000001",
+      "id": "k5",
+      "kind": "image",
+      "link": {
+        "file": "0190a000-0000-7000-8000-000000000001"
+      },
+      "opens_large": true,
+      "small": {
+        "file": "0190a000-0000-7000-8000-000000000001",
+        "on": "phone"
+      }
+    },
+    {
+      "description": "A file",
+      "file": "0190a000-0000-7000-8000-000000000001",
+      "id": "k6",
+      "kind": "file"
+    },
+    {
+      "entity_type": "content",
+      "id": "k7",
+      "item": "0190a000-0000-7000-8000-000000000002",
+      "kind": "embed"
+    },
+    {
+      "header": true,
+      "id": "k8",
+      "kind": "table",
+      "rows": [
+        [
+          [
+            {
+              "text": "Some "
+            },
+            {
+              "colour": "accent",
+              "marks": [
+                "strong",
+                "underline"
+              ],
+              "text": "words"
+            }
+          ],
+          []
+        ]
+      ]
+    },
+    {
+      "copies": true,
+      "file_name": "main.rs",
+      "id": "k9",
+      "kind": "code",
+      "language": "rust",
+      "numbers": true,
+      "text": "let a = 1;"
+    },
+    {
+      "icon": {
+        "name": "arrow-right",
+        "set": "extra"
+      },
+      "id": "k10",
+      "kind": "separator",
+      "text": "Our breads"
+    },
+    {
+      "columns": [
+        {
+          "parts": [
+            {
+              "id": "k11a",
+              "kind": "paragraph",
+              "text": [
+                {
+                  "text": "Inside"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "parts": []
+        }
+      ],
+      "id": "k11",
+      "kind": "columns"
+    },
+    {
+      "id": "k12",
+      "kind": "group",
+      "label": "Aside",
+      "parts": [
+        {
+          "id": "k12a",
+          "kind": "paragraph",
+          "text": [
+            {
+              "text": "Inside"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "k13",
+      "kind": "box",
+      "link": {
+        "item": {
+          "entity_type": "content",
+          "id": "0190a000-0000-7000-8000-000000000002"
+        }
+      },
+      "parts": [
+        {
+          "id": "k13a",
+          "kind": "paragraph",
+          "text": [
+            {
+              "text": "Inside"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "k14",
+      "kind": "spacer"
+    },
+    {
+      "icon": {
+        "name": "arrow-right",
+        "set": "extra"
+      },
+      "icon_after": false,
+      "id": "k15",
+      "kind": "button",
+      "link": {
+        "new_tab": true,
+        "path": "/shop",
+        "rel": [
+          "nofollow"
+        ]
+      },
+      "second_text": "Now",
+      "text": "See the shop"
+    },
+    {
+      "alt": "Star",
+      "draws": {
+        "again": true,
+        "filled": "after",
+        "time": 1200,
+        "when": "seen"
+      },
+      "icon": {
+        "name": "star"
+      },
+      "id": "k16",
+      "kind": "icon",
+      "link": {
+        "anchor": "opening"
+      }
+    },
+    {
+      "captions": "0190a000-0000-7000-8000-000000000001",
+      "end": 60,
+      "id": "k17",
+      "kind": "video",
+      "loop": true,
+      "muted": true,
+      "opens_large": true,
+      "picture": "0190a000-0000-7000-8000-000000000001",
+      "source": {
+        "code": "76979871",
+        "outside": "vimeo"
+      },
+      "start": 5,
+      "title": "A film"
+    },
+    {
+      "file": "0190a000-0000-7000-8000-000000000001",
+      "id": "k18",
+      "kind": "audio",
+      "title": "A song"
+    },
+    {
+      "id": "k19",
+      "kind": "shape_text",
+      "line": "circle",
+      "link": {
+        "web": "https://example.org/"
+      },
+      "reversed": true,
+      "start": 25000,
+      "text": "Round and round"
+    },
+    {
+      "closes": true,
+      "id": "k20",
+      "kind": "notice",
+      "text": [
+        {
+          "text": "Some "
+        },
+        {
+          "colour": "accent",
+          "marks": [
+            "strong",
+            "underline"
+          ],
+          "text": "words"
+        }
+      ],
+      "title": "Mind",
+      "tone": "warning"
+    },
+    {
+      "at_side": true,
+      "folds_on": "phone",
+      "id": "k21",
+      "items": [
+        {
+          "icon": {
+            "name": "arrow-right",
+            "set": "extra"
+          },
+          "id": "k21a",
+          "parts": [
+            {
+              "id": "k21b",
+              "kind": "paragraph",
+              "text": [
+                {
+                  "text": "Inside"
+                }
+              ]
+            }
+          ],
+          "title": "One"
+        },
+        {
+          "id": "k21c",
+          "parts": [],
+          "title": "Two"
+        }
+      ],
+      "kind": "tabs",
+      "label": "Views"
+    },
+    {
+      "id": "k22",
+      "items": [
+        {
+          "id": "k22a",
+          "open": true,
+          "parts": [
+            {
+              "id": "k22b",
+              "kind": "paragraph",
+              "text": [
+                {
+                  "text": "Inside"
+                }
+              ]
+            }
+          ],
+          "picture": "0190a000-0000-7000-8000-000000000001",
+          "title": "Why?"
+        }
+      ],
+      "kind": "accordion",
+      "level": null,
+      "one_open": true,
+      "questions": true,
+      "strips": true
+    },
+    {
+      "across": 3,
+      "across_on": {
+        "phone": 1
+      },
+      "arrows": true,
+      "dots": true,
+      "id": "k23",
+      "items": [
+        {
+          "id": "k23a",
+          "parts": [
+            {
+              "id": "k23b",
+              "kind": "paragraph",
+              "text": [
+                {
+                  "text": "Inside"
+                }
+              ]
+            }
+          ],
+          "title": "First"
+        }
+      ],
+      "kind": "slides",
+      "label": "Pictures",
+      "loop": false,
+      "plays_every": 5000
+    },
+    {
+      "id": "k24",
+      "items": [
+        {
+          "id": "k24a",
+          "parts": [
+            {
+              "id": "k24b",
+              "kind": "paragraph",
+              "text": [
+                {
+                  "text": "Inside"
+                }
+              ]
+            }
+          ],
+          "title": "Front"
+        },
+        {
+          "id": "k24c",
+          "parts": [],
+          "title": "Back"
+        }
+      ],
+      "kind": "flip",
+      "turns": "upwards"
+    },
+    {
+      "button": "Menu",
+      "icon": {
+        "name": "arrow-right",
+        "set": "extra"
+      },
+      "id": "k25",
+      "kind": "side_panel",
+      "label": "Site menu",
+      "parts": [
+        {
+          "id": "k25a",
+          "kind": "paragraph",
+          "text": [
+            {
+              "text": "Inside"
+            }
+          ]
+        }
+      ],
+      "side": "end"
+    },
+    {
+      "id": "k26",
+      "kind": "hint",
+      "parts": [
+        {
+          "id": "k26a",
+          "kind": "paragraph",
+          "text": [
+            {
+              "text": "Inside"
+            }
+          ]
+        }
+      ],
+      "text": "More about it"
+    },
+    {
+      "after": " kg",
+      "before": "> ",
+      "decimals": 1,
+      "from": 0,
+      "id": "k27",
+      "kind": "counter",
+      "label": "of flour",
+      "time": 2000,
+      "to": 1500500
+    },
+    {
+      "form": "half_ring",
+      "id": "k28",
+      "kind": "progress",
+      "label": "Done",
+      "value": 62500
+    },
+    {
+      "icon": {
+        "name": "star"
+      },
+      "id": "k29",
+      "kind": "rating",
+      "label": "Taste",
+      "of": 5000,
+      "value": 4500
+    },
+    {
+      "id": "k30",
+      "kind": "countdown",
+      "then": {
+        "text": [
+          {
+            "text": "Some "
+          },
+          {
+            "colour": "accent",
+            "marks": [
+              "strong",
+              "underline"
+            ],
+            "text": "words"
+          }
+        ]
+      },
+      "units": [
+        "days",
+        "hours"
+      ],
+      "until": "2026-12-24T18:00:00+01:00"
+    },
+    {
+      "form": "bars",
+      "id": "k31",
+      "kind": "chart",
+      "rows": [
+        {
+          "colour": {
+            "token": "accent"
+          },
+          "label": "Bread",
+          "value": 1500
+        },
+        {
+          "label": "Cake",
+          "value": 0
+        }
+      ],
+      "title": "Sales"
+    },
+    {
+      "at_first": 6,
+      "id": "k32",
+      "items": [
+        {
+          "alt": "One",
+          "caption": [
+            {
+              "text": "Some "
+            },
+            {
+              "colour": "accent",
+              "marks": [
+                "strong",
+                "underline"
+              ],
+              "text": "words"
+            }
+          ],
+          "file": "0190a000-0000-7000-8000-000000000001",
+          "groups": [
+            "Summer"
+          ],
+          "id": "k32a"
+        },
+        {
+          "alt": "Two",
+          "file": "0190a000-0000-7000-8000-000000000001",
+          "id": "k32b"
+        }
+      ],
+      "kind": "gallery",
+      "opens_large": true
+    },
+    {
+      "after": {
+        "alt": "New",
+        "file": "0190a000-0000-7000-8000-000000000001",
+        "label": "After"
+      },
+      "before": {
+        "alt": "Old",
+        "file": "0190a000-0000-7000-8000-000000000001",
+        "label": "Before"
+      },
+      "id": "k33",
+      "kind": "compare",
+      "start": 50000
+    },
+    {
+      "id": "k34",
+      "kind": "map",
+      "places": [
+        {
+          "latitude": 48856600,
+          "longitude": -2352200,
+          "name": "Shop",
+          "text": "Open daily"
+        }
+      ],
+      "zoom": 12
+    },
+    {
+      "across": 3,
+      "empty": "Nothing yet",
+      "id": "k35",
+      "kind": "listing",
+      "layout": "cards",
+      "limit": 5,
+      "listing": "news",
+      "pages": "numbered",
+      "shows": [
+        "picture",
+        "title",
+        "date",
+        "author",
+        "text",
+        "more"
+      ]
+    },
+    {
+      "button_on": "phone",
+      "down": true,
+      "id": "k36",
+      "kind": "menu",
+      "marked": "line",
+      "menu": "main"
+    },
+    {
+      "counts": true,
+      "id": "k37",
+      "kind": "terms",
+      "vocabulary": "tags"
+    },
+    {
+      "behind_icon": true,
+      "id": "k38",
+      "kind": "search",
+      "label": "Find"
+    },
+    {
+      "between": {
+        "name": "chevron-right"
+      },
+      "icon": {
+        "name": "home"
+      },
+      "id": "k39",
+      "kind": "trail"
+    },
+    {
+      "id": "k40",
+      "kind": "site",
+      "links_home": true,
+      "shows": "logo"
+    },
+    {
+      "field": "title",
+      "id": "k41",
+      "kind": "item",
+      "level": 1
+    },
+    {
+      "id": "k42",
+      "kind": "piece",
+      "plugin": "events",
+      "parts": [
+        {
+          "id": "k42a",
+          "kind": "paragraph",
+          "text": [
+            {
+              "text": "Inside"
+            }
+          ]
+        }
+      ],
+      "name": "calendar",
+      "settings": {
+        "title": "Soon",
+        "view": {
+          "is": [
+            "list",
+            3,
+            null
+          ]
+        }
+      }
+    },
+    {
+      "after": "!",
+      "before": "Bread that is ",
+      "how": "typed",
+      "id": "k43",
+      "kind": "changing_text",
+      "level": 2,
+      "loop": true,
+      "words": [
+        "fresh",
+        "warm"
+      ]
+    },
+    {
+      "id": "k44",
+      "items": [
+        {
+          "icon": {
+            "name": "arrow-right",
+            "set": "extra"
+          },
+          "id": "k44a",
+          "text": [
+            {
+              "text": "Some "
+            },
+            {
+              "colour": "accent",
+              "marks": [
+                "strong",
+                "underline"
+              ],
+              "text": "words"
+            }
+          ]
+        },
+        {
+          "id": "k44b",
+          "text": [
+            {
+              "text": "Rye"
+            }
+          ]
+        }
+      ],
+      "kind": "icon_list"
+    }
+  ]
+}

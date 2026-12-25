@@ -68,7 +68,7 @@
 //! entity the principal may delete changes nothing else, and requiring edit rights would
 //! let any author block deletions by referencing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::boxed::Boxed;
@@ -79,6 +79,7 @@ use corlith_core::{
     Error, HookBus, Identifier, Opaque, Permission, PermissionRegistry, Result, Text,
     ValidationErrors, handler_fn, msg,
 };
+use corlith_display::Presentation;
 use corlith_entity::{
     Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef, NewEntity, Page,
     Restriction, Subtype, SubtypeStore,
@@ -384,6 +385,8 @@ pub fn query_context(principal: &Principal, entity_type: &Identifier) -> Value {
         "account": principal.user_id(),
         "roles": principal.roles,
         "admin": principal.is_admin,
+        // Whoever may open the administration: nothing a plugin's gate closes is closed to them.
+        "backstage": principal.can("admin.access"),
         "permissions": permissions,
     })
 }
@@ -990,6 +993,25 @@ impl EntityAccess {
             crate::governance::actions::SUBTYPE_CREATE,
             subtype,
             None,
+            None,
+        )
+        .await
+    }
+
+    /// [`create_subtype`](Self::create_subtype) with the presentation it starts with, in one
+    /// transaction: both stand, or neither. Audited as each is by itself.
+    pub(crate) async fn create_presented(
+        &self,
+        actor: &Actor,
+        subtype: Subtype,
+        page: &Presentation,
+    ) -> Result<Subtype> {
+        self.change_subtype(
+            actor,
+            crate::governance::actions::SUBTYPE_CREATE,
+            subtype,
+            None,
+            Some(page),
         )
         .await
     }
@@ -1002,6 +1024,7 @@ impl EntityAccess {
             crate::governance::actions::SUBTYPE_UPDATE,
             subtype,
             Some(()),
+            None,
         )
         .await
     }
@@ -1012,6 +1035,7 @@ impl EntityAccess {
         action: crate::governance::AuditAction,
         subtype: Subtype,
         update: Option<()>,
+        page: Option<&Presentation>,
     ) -> Result<Subtype> {
         let _guard = self.inner.sync.lock().await;
         // An update may delete fields plugin restrictions depend on: read under the lock with
@@ -1086,6 +1110,20 @@ impl EntityAccess {
             summary,
         ))
         .await?;
+        if let Some(page) = page {
+            let document = page.document_name();
+            let value = serde_json::to_value(page).map_err(Error::internal)?;
+            let subtypes = self.subtypes().on(lock.db());
+            Box::pin(subtypes.config().set(&document, &value)).await?;
+            drop(subtypes);
+            Box::pin(lock.record(
+                actor,
+                crate::display::PRESENTATION_UPDATE,
+                AuditTarget::config(&document),
+                json!({ "before": null, "after": value }),
+            ))
+            .await?;
+        }
         Box::pin(lock.release()).await?;
         drop(noted);
         for permission in subtype_permissions(&stored) {
@@ -1594,6 +1632,22 @@ impl EntityAccess {
             .await
     }
 
+    /// How many entities matching `query` that the principal may view refer to each of `targets`
+    /// through one of `fields` (subtype, field): one question for all of them.
+    pub async fn count_referring(
+        &self,
+        principal: &Principal,
+        query: EntityQuery,
+        fields: &[(Identifier, Identifier)],
+        targets: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, u64>> {
+        let context = query_context(principal, query.entity_type());
+        self.inner
+            .entities
+            .count_referring(&query.with_context(context), fields, targets)
+            .await
+    }
+
     /// One page of the entities matching `query` that the principal may view;
     /// `status` filters by published state.
     pub async fn list(
@@ -1948,6 +2002,12 @@ impl EntityAccess {
         } else {
             DECIDED.scope(std::cell::RefCell::default(), work).await
         }
+    }
+
+    /// Run `work` remembering its decisions apart from those of the request around it: it asks
+    /// under other rules (`plugin_visitors::gate`: as if nothing were closed).
+    pub(crate) async fn deciding_apart<F: std::future::Future>(work: F) -> F::Output {
+        DECIDED.scope(std::cell::RefCell::default(), work).await
     }
 
     /// [`Self::deciding_once`], for tests outside the crate (the `testing` feature only).

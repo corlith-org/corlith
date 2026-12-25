@@ -7,8 +7,9 @@
 //!
 //! **Where links go.** Whatever changes something (form, row and bulk actions) stays inside
 //! the plugin's own mount (`/plugins/<id>/`: [`check_href`]). Links and pictures may also be
-//! paths elsewhere on the same site ([`check_target`]). Only `link`, `map_link` and `video`
-//! may name another site, over `https` ([`check_link`]).
+//! paths elsewhere on the same site ([`check_target`]). Only nodes whose description says so (as
+//! `link`, `links`, `map_link` and `video`) may name another site, over `https` ([`check_link`]).
+//! `link`, `links` and `button` may also open a mail or a call ([`check_contact`]).
 //!
 //! This file is the single definition of the format. It is compiled into both the guest SDK
 //! (`corlith-plugin-sdk`) and the host (`corlith-plugin`, via `#[path]`), so it may only
@@ -104,7 +105,8 @@ pub enum UiNode {
         text: String,
     },
     /// `href` is relative to the plugin mount, a path on this site or an `https://` address
-    /// (shown as leading away, opened without a referrer).
+    /// (shown as leading away, opened without a referrer), or a `mailto:` or `tel:` address
+    /// ([`check_contact`]).
     Link {
         text: String,
         href: String,
@@ -120,6 +122,8 @@ pub enum UiNode {
     Image(Picture),
     /// What a person said, as a quotation with its source.
     Quote(Quote),
+    /// Who somebody is: not what they said, which is a [`UiNode::Quote`].
+    Person(Person),
     /// What people wrote to each other, answers below what they answer.
     Thread(Thread),
     /// Pictures side by side; `viewer` lets the reader open them large.
@@ -132,7 +136,12 @@ pub enum UiNode {
     RichText {
         text: String,
     },
-    /// A link drawn as a button. What changes something is a form.
+    /// An icon of the site, by itself or before a few words.
+    Icon(Icon),
+    /// Links and buttons side by side, which wrap.
+    Links(Links),
+    /// A link drawn as a button, to a place on this site, a `mailto:` or a `tel:` address. What
+    /// changes something is a form.
     Button {
         text: String,
         href: String,
@@ -334,7 +343,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// A picture: `src` is a path on this site (the `url` of a media item).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Picture {
     pub src: String,
@@ -343,6 +352,82 @@ pub struct Picture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
 }
+
+/// One of [`ICONS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Icon {
+    pub icon: String,
+    /// Words beside it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// What it says to those who cannot see it, where no `text` does. Empty: decoration.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default)]
+    pub size: IconSize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IconSize {
+    /// As high as the words.
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+/// Links and buttons side by side, each large enough to tap. On a narrow screen they wrap.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Links {
+    /// What the links are, read out before them: "Share this page".
+    pub label: String,
+    pub links: Vec<RowLink>,
+    /// One below the other, as in a column of a menu.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stacked: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowLink {
+    /// What it is called, also where only its icon is shown.
+    pub text: String,
+    /// As a [`UiNode::Link`]'s.
+    pub href: String,
+    /// One of [`ICONS`]. Never read out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Show the icon alone; `text` is read out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub icon_only: bool,
+    /// Drawn as a button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<ButtonStyle>,
+    /// The page one is on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub current: bool,
+}
+
+impl RowLink {
+    pub fn new(text: impl Into<String>, href: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            href: href.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn icon(mut self, name: impl Into<String>) -> Self {
+        self.icon = name.into();
+        self
+    }
+}
+
+/// Most links of one row.
+pub const MAX_ROW_LINKS: usize = 50;
 
 /// What a person said: the words in a `blockquote`, who they are in its caption. Every field is
 /// text, never markup. Search engines do not accept a site's own testimonials as review stars, so
@@ -373,6 +458,28 @@ pub struct Quote {
     /// 1 to 5 stars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<u8>,
+}
+
+/// The card of a person. Every field is text, never markup; what is left out leaves no room.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Person {
+    pub name: String,
+    /// Where the name leads: as a `link`'s `href`, no mail and no call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+    /// What they do, such as "Editor".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// A few words about them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// A round portrait, without a caption. Leave `alt` empty unless it says more than the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    /// Ways to reach them, as in a [`UiNode::Links`]; read out as links of this person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<RowLink>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -961,6 +1068,15 @@ impl UiNode {
             level,
             text: text.into(),
         }
+    }
+
+    /// The icon `name` of the site before `text`, which may be empty.
+    pub fn icon(name: impl Into<String>, text: impl Into<String>) -> Self {
+        Self::Icon(Icon {
+            icon: name.into(),
+            text: text.into(),
+            ..Icon::default()
+        })
     }
 
     pub fn link(text: impl Into<String>, href: impl Into<String>) -> Self {
@@ -1644,6 +1760,41 @@ impl Checker<'_> {
         }
     }
 
+    /// [`Self::outside`], or a mail or a call.
+    fn reaches(&mut self, path: &str, href: &str) {
+        if !is_contact(href) {
+            self.outside(path, href);
+        } else if let Err(message) = check_contact(href) {
+            self.error(path, message);
+        }
+    }
+
+    fn row(&mut self, path: &str, links: &[RowLink]) {
+        self.count(links.len());
+        if !(1..=MAX_ROW_LINKS).contains(&links.len()) {
+            self.error(path, format!("1 to {MAX_ROW_LINKS} links"));
+        }
+        for (index, link) in links.iter().enumerate() {
+            let at = format!("{path}[{index}]");
+            self.text(&format!("{at}.text"), &link.text);
+            if link.text.trim().is_empty() {
+                self.error(&format!("{at}.text"), "a link needs words");
+            }
+            self.reaches(&format!("{at}.href"), &link.href);
+            if !link.icon.is_empty() {
+                self.icon(&format!("{at}.icon"), &link.icon);
+            } else if link.icon_only {
+                self.error(&format!("{at}.icon"), "there is no icon to show alone");
+            }
+        }
+    }
+
+    fn icon(&mut self, path: &str, name: &str) {
+        if icon(name).is_none() {
+            self.error(path, "not an icon of the site");
+        }
+    }
+
     fn picture(&mut self, path: &str, picture: &Picture) {
         self.count(1);
         self.text(&format!("{path}.alt"), &picture.alt);
@@ -1675,14 +1826,33 @@ impl Checker<'_> {
         if let Some(href) = &quote.href {
             self.outside(&format!("{path}.href"), href);
         }
-        if let Some(picture) = &quote.picture {
-            self.picture(&format!("{path}.picture"), picture);
-            if picture.caption.is_some() {
-                self.error(&format!("{path}.picture"), "a portrait has no caption");
-            }
-        }
+        self.portrait(path, quote.picture.as_ref());
         if quote.rating.is_some_and(|stars| !(1..=5).contains(&stars)) {
             self.error(&format!("{path}.rating"), "a quote has 1 to 5 stars");
+        }
+    }
+
+    fn portrait(&mut self, path: &str, picture: Option<&Picture>) {
+        let Some(picture) = picture else { return };
+        self.picture(&format!("{path}.picture"), picture);
+        if picture.caption.is_some() {
+            self.error(&format!("{path}.picture"), "a portrait has no caption");
+        }
+    }
+
+    fn person(&mut self, path: &str, person: &Person) {
+        if person.name.trim().is_empty() {
+            self.error(&format!("{path}.name"), "a person has a name");
+        }
+        self.text(&format!("{path}.name"), &person.name);
+        self.text(&format!("{path}.role"), &person.role);
+        self.text(&format!("{path}.text"), &person.text);
+        if let Some(href) = &person.href {
+            self.outside(&format!("{path}.href"), href);
+        }
+        self.portrait(path, person.picture.as_ref());
+        if !person.links.is_empty() {
+            self.row(&format!("{path}.links"), &person.links);
         }
     }
 
@@ -1828,7 +1998,7 @@ impl Checker<'_> {
             }
             UiNode::Link { text, href } => {
                 self.text(&format!("{path}.text"), text);
-                self.outside(&format!("{path}.href"), href);
+                self.reaches(&format!("{path}.href"), href);
             }
             UiNode::Form(form) => self.form(path, form),
             UiNode::Section { title, children } => {
@@ -1839,6 +2009,7 @@ impl Checker<'_> {
             }
             UiNode::Image(picture) => self.picture(path, picture),
             UiNode::Quote(quote) => self.quote(path, quote),
+            UiNode::Person(person) => self.person(path, person),
             UiNode::Gallery { images, .. } => {
                 for (index, picture) in images.iter().enumerate() {
                     self.picture(&format!("{path}.images[{index}]"), picture);
@@ -1847,9 +2018,29 @@ impl Checker<'_> {
             UiNode::RichText { text } | UiNode::Badge { text, .. } => {
                 self.text(&format!("{path}.text"), text);
             }
+            UiNode::Icon(shown) => {
+                self.icon(&format!("{path}.icon"), &shown.icon);
+                self.text(&format!("{path}.text"), &shown.text);
+                self.text(&format!("{path}.label"), &shown.label);
+                if !shown.text.is_empty() && !shown.label.is_empty() {
+                    self.error(path, "an icon beside words needs no label");
+                }
+            }
+            UiNode::Links(row) => {
+                self.text(&format!("{path}.label"), &row.label);
+                if row.label.trim().is_empty() {
+                    self.error(&format!("{path}.label"), "say what the links are");
+                }
+                self.row(&format!("{path}.links"), &row.links);
+            }
             UiNode::Button { text, href, .. } => {
                 self.text(&format!("{path}.text"), text);
-                self.target(&format!("{path}.href"), href);
+                let at = format!("{path}.href");
+                if is_contact(href) {
+                    self.reaches(&at, href);
+                } else {
+                    self.target(&at, href);
+                }
             }
             UiNode::Rating { value, max, .. } => {
                 if !(1..=10).contains(max) || !(0.0..=f64::from(*max)).contains(value) {
@@ -2281,8 +2472,8 @@ impl Checker<'_> {
             {
                 self.error(&at, message);
             }
-            if !mark.icon.is_empty() && icon(&mark.icon).is_none() {
-                self.error(&at, "not an icon of the site");
+            if !mark.icon.is_empty() {
+                self.icon(&at, &mark.icon);
             }
         }
     }
@@ -2573,19 +2764,10 @@ fn is_link_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "/._~-%?=&".contains(c)
 }
 
-/// Whether `href` is a path on this site ([`check_site_path`]) or an `https://` address: a
-/// DNS name (no address literal, user or port), then the same characters and `:`.
-pub fn check_link(href: &str) -> Result<(), String> {
-    let Some(rest) = href.strip_prefix("https://") else {
-        return check_site_path(href);
-    };
-    if href.len() > MAX_LINK_LEN {
-        return Err(format!("link exceeds {MAX_LINK_LEN} bytes"));
-    }
-    let end = rest.find(['/', '?']).unwrap_or(rest.len());
-    let host = &rest[..end];
+/// Whether `host` is a DNS name with a dot in it, and no way to write an address.
+fn is_public_name(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
-    let named = labels.len() >= 2
+    labels.len() >= 2
         && host.len() <= 253
         && labels.iter().all(|label| {
             !label.is_empty()
@@ -2599,7 +2781,119 @@ pub fn check_link(href: &str) -> Result<(), String> {
         && labels
             .last()
             .is_some_and(|label| label.bytes().any(|b| b.is_ascii_alphabetic()))
-        && !labels.last().is_some_and(|label| label.starts_with("0x"));
+        && !labels.last().is_some_and(|label| label.starts_with("0x"))
+}
+
+/// Whether `href` opens a mail or a call: to be checked with [`check_contact`].
+pub fn is_contact(href: &str) -> bool {
+    href.starts_with("mailto:") || href.starts_with("tel:")
+}
+
+/// Whether `href` is one of:
+///
+/// * `tel:`, an optional `+`, then 2 to 15 digits, which single `-` may part;
+/// * `mailto:` and one address (letters, digits and `._+-` before the `@`, a DNS name after it),
+///   then at most a `subject` and a `body`, percent-encoded. The address may be missing where
+///   there is one of these: the reader chooses whom to write to. Nothing else can be set: no
+///   further recipients, no copies, no attachment.
+pub fn check_contact(href: &str) -> Result<(), String> {
+    if href.len() > MAX_HREF_LEN {
+        return Err(format!("link exceeds {MAX_HREF_LEN} bytes"));
+    }
+    if let Some(number) = href.strip_prefix("tel:") {
+        let number = number.strip_prefix('+').unwrap_or(number);
+        let parts = || number.split('-');
+        let digits: usize = parts().map(str::len).sum();
+        let whole =
+            parts().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+        return if whole && (2..=15).contains(&digits) {
+            Ok(())
+        } else {
+            Err("not a telephone number: digits, with a + before and - between".into())
+        };
+    }
+    let Some(rest) = href.strip_prefix("mailto:") else {
+        return Err("not a mailto: or tel: address".into());
+    };
+    let (address, query) = match rest.split_once('?') {
+        Some((address, query)) => (address, Some(query)),
+        None => (rest, None),
+    };
+    if !(address.is_empty() && query.is_some()) && !is_mail_address(address) {
+        return Err("not one mail address".into());
+    }
+    let mut seen = BTreeSet::new();
+    for pair in query.into_iter().flat_map(|query| query.split('&')) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if !matches!(name, "subject" | "body") || !seen.insert(name) {
+            return Err("a mail link sets a subject and a body, each once".into());
+        }
+        let Some(text) = decoded(value) else {
+            return Err(format!("the {name} is not percent-encoded text"));
+        };
+        // Lines in the body only: one in a header would begin another header.
+        let breaks = |c: char| name == "body" && matches!(c, '\r' | '\n');
+        if text.is_empty() || text.chars().any(|c| c.is_control() && !breaks(c)) {
+            return Err(format!("the {name} is empty or holds what it may not"));
+        }
+    }
+    Ok(())
+}
+
+fn is_mail_address(address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    let word = |b: u8| b.is_ascii_alphanumeric() || b"_+-".contains(&b);
+    (1..=64).contains(&local.len())
+        && local
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(word))
+        && is_public_name(domain)
+}
+
+/// What the percent-encoded `value` says, if it is written in unreserved characters and `%XX`.
+fn decoded(value: &str) -> Option<String> {
+    let mut bytes = value.bytes();
+    let mut out = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'%' => {
+                let digit = |b: u8| char::from(b).to_digit(16);
+                let (high, low) = (digit(bytes.next()?)?, digit(bytes.next()?)?);
+                out.push(u8::try_from(high * 16 + low).ok()?);
+            }
+            b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => out.push(b),
+            _ => return None,
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `value` percent-encoded, as [`check_contact`] and links that share a page want it.
+pub fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether `href` is a path on this site ([`check_site_path`]) or an `https://` address: a
+/// DNS name (no address literal, user or port), then the same characters and `:`.
+pub fn check_link(href: &str) -> Result<(), String> {
+    let Some(rest) = href.strip_prefix("https://") else {
+        return check_site_path(href);
+    };
+    if href.len() > MAX_LINK_LEN {
+        return Err(format!("link exceeds {MAX_LINK_LEN} bytes"));
+    }
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let named = is_public_name(&rest[..end]);
     if !named {
         return Err("link does not name a public host".into());
     }
@@ -2875,6 +3169,99 @@ mod tests {
         assert!(UiDocument::parse(extra_field, MOUNT).is_err());
     }
 
+    /// What is checked of a node written as JSON, as a package in any language sends it.
+    fn errors_in(node: serde_json::Value) -> Vec<String> {
+        errors_of(serde_json::from_value(node).expect("a node"))
+    }
+
+    #[test]
+    fn slides_pictures_and_what_floats_have_closed_choices() {
+        use serde_json::json;
+        let picture = json!({ "src": "/a", "alt": "A" });
+        let slides = |more: serde_json::Value| {
+            let mut node =
+                json!({ "type": "slides", "label": "Views", "slides": [{ "picture": picture }] });
+            node.as_object_mut()
+                .expect("an object")
+                .extend(more.as_object().expect("an object").clone());
+            node
+        };
+        let pictures = |more: serde_json::Value| {
+            let mut node = json!({ "type": "pictures", "layout": "grid", "pictures": [picture] });
+            node.as_object_mut()
+                .expect("an object")
+                .extend(more.as_object().expect("an object").clone());
+            node
+        };
+        let words = json!([{ "type": "text", "text": "Until six." }]);
+        for good in [
+            slides(json!({ "across": 6, "stops": true, "words_below": true })),
+            slides(json!({ "slides": [{ "picture": picture, "seconds": 2 }] })),
+            pictures(
+                json!({ "columns": 8, "shape": "own", "caption_place": "over", "links": ["/about"] }),
+            ),
+            json!({ "type": "compare", "label": "Change", "before": picture, "after": picture, "start": 100, "upright": true }),
+            json!({ "type": "floating", "corner": "top_left", "children": words }),
+            json!({ "type": "floating", "corner": "top_left", "children": words, "distance": "far", "screens": "phones", "button": { "text": "Ask us", "icon": "chat", "round": true } }),
+            json!({ "type": "floating", "corner": "top_left", "button": { "text": "Ask us", "href": "/ask" } }),
+        ] {
+            assert_eq!(errors_in(good.clone()), Vec::<String>::new(), "{good}");
+        }
+        for (bad, at) in [
+            (slides(json!({ "across": 7 })), "across"),
+            (
+                slides(json!({ "slides": [{ "picture": picture, "seconds": 1 }] })),
+                "seconds",
+            ),
+            (pictures(json!({ "columns": 0 })), "columns"),
+            (pictures(json!({ "links": ["/a", "/b"] })), "links"),
+            (pictures(json!({ "links": ["javascript:x"] })), "links[0]"),
+            (
+                json!({ "type": "compare", "label": "Change", "before": picture, "after": picture, "start": 101 }),
+                "start",
+            ),
+            (
+                json!({ "type": "floating", "corner": "top_left" }),
+                "1 to 4",
+            ),
+            (
+                json!({ "type": "floating", "corner": "top_left", "children": words, "button": { "text": "Ask", "href": "/ask" } }),
+                "opens no window",
+            ),
+            (
+                json!({ "type": "floating", "corner": "top_left", "children": words, "button": { "text": " " } }),
+                "button.text",
+            ),
+            (
+                json!({ "type": "floating", "corner": "top_left", "children": words, "button": { "text": "Ask", "round": true } }),
+                "button.icon",
+            ),
+            (
+                json!({ "type": "floating", "corner": "top_left", "children": words, "button": { "text": "Ask", "icon": "<svg>" } }),
+                "button.icon",
+            ),
+            (
+                json!({ "type": "floating", "corner": "top_left", "button": { "text": "Ask", "href": "javascript:x" } }),
+                "button.href",
+            ),
+        ] {
+            let errors = errors_in(bad.clone());
+            assert!(
+                errors.iter().any(|error| error.contains(at)),
+                "{bad}: {errors:?}"
+            );
+        }
+        // What an older host does not know is not sent unless it was chosen.
+        assert_eq!(
+            serde_json::to_value(UiNode::Floating(Floating {
+                children: vec![UiNode::text("Hi")],
+                ..Floating::default()
+            }))
+            .expect("json"),
+            json!({ "type": "floating", "corner": "bottom_right", "children": [{ "type": "text", "text": "Hi" }] })
+        );
+    }
+
     fn errors_of(node: UiNode) -> Vec<String> {
         match UiDocument::new("x").push(node).validate(MOUNT) {
             Ok(()) => Vec::new(),
@@ -3005,6 +3392,18 @@ mod tests {
             json!({"type": "gallery", "images": [{"src": "/files/a.png", "alt": "", "caption": "c"}], "viewer": true}),
             json!({"type": "rich_text", "text": "**x**"}),
             json!({"type": "button", "text": "Go", "href": "/shop?page=2", "style": "secondary"}),
+            json!({"type": "icon", "icon": "star", "label": "Favourite", "size": "large"}),
+            json!({"type": "icon", "icon": "truck", "text": "Free delivery"}),
+            json!({"type": "links", "label": "Share", "stacked": true, "links": [
+                {"text": "Elsewhere", "href": "https://example.com/share?u=x", "icon": "share", "icon_only": true},
+                {"text": "By mail", "href": "mailto:?subject=A%20page&body=Look%0D%0Ahere", "icon": "mail"},
+                {"text": "Call", "href": "tel:+31-20-1234567", "button": "secondary"},
+                {"text": "Here", "href": "/a", "current": true}]}),
+            json!({"type": "person", "name": "Ann"}),
+            json!({"type": "person", "name": "Ann", "href": "/people/ann", "role": "Editor", "text": "Writes.", "picture": {"src": "/files/a.png", "alt": ""},
+                "links": [{"text": "Mail", "href": "mailto:ann@example.com", "icon": "mail"}]}),
+            json!({"type": "link", "text": "Write", "href": "mailto:a.b+c@example.com"}),
+            json!({"type": "button", "text": "Call", "href": "tel:112"}),
             json!({"type": "badge", "text": "New", "level": "info"}),
             json!({"type": "rating", "value": 4.5, "max": 5, "count": 12}),
             json!({"type": "progress", "label": "Raised", "value": 3.0, "max": 10.0}),
@@ -3103,6 +3502,52 @@ mod tests {
             (
                 json!({"type": "gallery", "images": [{"src": "//evil.example/a", "alt": ""}]}),
                 "body[0].images[0].src",
+            ),
+            (json!({"type": "icon", "icon": "<svg>"}), "body[0].icon"),
+            (
+                json!({"type": "links", "label": "x", "links": []}),
+                "body[0].links",
+            ),
+            (
+                json!({"type": "links", "label": " ", "links": [{"text": "x", "href": "/"}]}),
+                "body[0].label",
+            ),
+            (
+                json!({"type": "links", "label": "x", "links": [{"text": "", "href": "/", "icon": "star"}]}),
+                "body[0].links[0].text",
+            ),
+            (
+                json!({"type": "links", "label": "x", "links": [{"text": "x", "href": "/", "icon_only": true}]}),
+                "body[0].links[0].icon",
+            ),
+            (
+                json!({"type": "links", "label": "x", "links": [{"text": "x", "href": "javascript:alert(1)"}]}),
+                "body[0].links[0].href",
+            ),
+            (
+                json!({"type": "link", "text": "x", "href": "mailto:a@example.com?bcc=b@example.com"}),
+                "body[0].href",
+            ),
+            (json!({"type": "person", "name": " "}), "body[0].name"),
+            (
+                json!({"type": "person", "name": "x", "href": "tel:112"}),
+                "body[0].href",
+            ),
+            (
+                json!({"type": "person", "name": "x", "picture": {"src": "/a.png", "alt": "", "caption": "x"}}),
+                "body[0].picture",
+            ),
+            (
+                json!({"type": "person", "name": "x", "links": [{"text": "x", "href": "sms:1"}]}),
+                "body[0].links[0].href",
+            ),
+            (
+                json!({"type": "map_link", "text": "x", "address": "x", "href": "tel:112"}),
+                "body[0].href",
+            ),
+            (
+                json!({"type": "icon", "icon": "star", "text": "a", "label": "b"}),
+                "body[0]",
             ),
             (
                 json!({"type": "button", "text": "x", "href": "https://evil.example/"}),
@@ -3298,6 +3743,65 @@ mod tests {
                     .any(|error| error.contains("elements"))
             );
         }
+    }
+
+    #[test]
+    fn a_mail_or_a_call_says_nothing_but_whom_and_what() {
+        for good in [
+            "tel:112",
+            "tel:+31201234567",
+            "tel:020-123-45-67",
+            "mailto:team@example.com",
+            "mailto:a.b+c_d-e@mail.example.com?subject=Hello%20there",
+            "mailto:?subject=x&body=One%0D%0Atwo%20%C3%A9",
+        ] {
+            assert_eq!(check_contact(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "tel:",
+            "tel:1",
+            "tel:+",
+            "tel:++31",
+            "tel:1--2",
+            "tel:-12",
+            "tel:12-",
+            "tel:1234567890123456",
+            "tel:12;ext=3",
+            "tel:*21*123#",
+            "tel:12 34",
+            "TEL:112",
+            "mailto:",
+            "mailto:?",
+            "mailto:team",
+            "mailto:a@b",
+            "mailto:a@127.0.0.1",
+            "mailto:.a@example.com",
+            "mailto:a..b@example.com",
+            "mailto:a@example.com,b@example.com",
+            "mailto:a%40example.com",
+            "mailto:a@example.com%0D%0ABcc:b@example.com",
+            "mailto:a@example.com?cc=b@example.com",
+            "mailto:a@example.com?Subject=x",
+            "mailto:a@example.com?subject=x&subject=y",
+            "mailto:a@example.com?subject=x%0D%0ABcc:%20b",
+            "mailto:a@example.com?subject=x%0ABcc%3A%20b",
+            "mailto:a@example.com?subject=a b",
+            "mailto:a@example.com?subject=%",
+            "mailto:a@example.com?subject=%FF",
+            "mailto:a@example.com?subject=",
+            "mailto:a@example.com?body=x%00",
+            "mailto:a@example.com?body=<b>",
+            "mailto:a@example.com#x",
+            "sms:112",
+            "javascript:alert(1)",
+        ] {
+            assert!(check_contact(bad).is_err(), "{bad:?}");
+        }
+        let said = "Más & más?\nx";
+        assert_eq!(decoded(&percent_encode(said)).as_deref(), Some(said));
+        // Elsewhere they stay refused.
+        assert!(check_link("tel:112").is_err() && check_target("tel:112", MOUNT).is_err());
+        assert!(check_href("mailto:a@example.com", MOUNT).is_err());
     }
 
     #[test]

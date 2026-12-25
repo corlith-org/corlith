@@ -1,9 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithPage, spyVisits, visit } from "../../test/harness";
 import type { UiDocument, UiNode } from "../../types/ui-document";
+import "../parts/basic/atHand";
 import { UiDocumentView } from "../UiDocumentView";
 
 const doc = (...body: unknown[]): UiDocument => ({ version: 1, title: "T", body: body as UiNode[] });
@@ -202,7 +203,7 @@ describe("a chart", () => {
     expect(container.querySelectorAll(".ui-chart__plot--wide polyline")).toHaveLength(1);
     // One series needs no legend.
     expect(container.querySelector(".ui-legend")).toBeNull();
-    expect(within(screen.getByRole("table", { hidden: true })).getAllByRole("cell", { hidden: true }).map((cell) => cell.textContent)).toEqual(["2", "0"]);
+    expect(within(screen.getByRole("table")).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["2", "0"]);
   });
 
   it("names its series, shortens long labels and writes only those that fit", () => {
@@ -211,7 +212,7 @@ describe("a chart", () => {
     const { container } = show({ type: "chart", kind: "line", title: "Many", labels, series });
     // More than eight could not be told apart: the rest are in the table only.
     expect(container.querySelectorAll(".ui-legend li")).toHaveLength(8);
-    expect(screen.getByRole("columnheader", { name: "S8", hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "S8" })).toBeInTheDocument();
     const written = [...container.querySelectorAll(".ui-chart__plot--wide text[text-anchor=middle]")];
     expect(written.length).toBeLessThan(50);
     expect(written[0]).toHaveTextContent("A rather long l…");
@@ -237,56 +238,132 @@ describe("slides with choices", () => {
     label: "Views",
     transition: "fade",
     full_width: true,
+    words_below: true,
     thumbnails: true,
     autoplay_seconds: 5,
-    slides: [{ picture: picture("one"), href: "/plugins/fairs/one" }, { href: "/plugins/fairs/two" }],
+    slides: [{ picture: picture("one"), href: "/plugins/fairs/one" }, { href: "/plugins/fairs/two", seconds: 9 }],
+  };
+  const button = (name: string) => screen.getByRole("button", { name });
+  /** jsdom lays nothing out: each slide is 100 wide, and the row goes where it is sent. */
+  const layOut = () => {
+    const row = screen.getByRole("group", { name: "Views" });
+    Object.defineProperty(row, "clientWidth", { value: 100, configurable: true });
+    [...row.children].forEach((slide, index) => {
+      Object.defineProperty(slide, "offsetLeft", { value: index * 100, configurable: true });
+    });
+    row.scrollTo = ((options: ScrollToOptions) => {
+      row.scrollLeft = options.left ?? 0;
+      fireEvent.scroll(row);
+    }) as never;
   };
 
-  it("links each slide under its picture's words or its place, and fades to the chosen one", async () => {
+  it("links each slide under its picture's words or its place, and goes to the chosen one", async () => {
     const { container } = show(slides);
+    layOut();
     expect(screen.getByRole("link", { name: "one" })).toHaveAttribute("href", "/plugins/fairs/one");
-    expect(container.querySelector(".ui-slides")).toHaveClass("ui-slides--full");
-    const stage = container.querySelector(".ui-slides__stage")!;
-    expect(stage).toHaveClass("ui-slides__stage--none");
-    const second = screen.getByRole("button", { name: "Show slide 2" });
-    await userEvent.click(second);
-    expect(second).toHaveAttribute("aria-current", "true");
-    expect(stage).toHaveClass("ui-slides__stage--fade");
-    expect(screen.getByRole("link", { name: "2 of 2" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Show slide 1" }).querySelector("img")).toHaveAttribute("alt", "");
+    expect(container.querySelector(".ui-slides")).toHaveClass("ui-slides--full", "ui-slides--fade", "ui-slides--below");
+    await userEvent.click(button("2 of 2"));
+    expect(button("2 of 2")).toHaveAttribute("aria-pressed", "true");
+    expect(container.querySelector("[data-now]")).toContainElement(screen.getByRole("link", { name: "2 of 2" }));
+    expect(button("1 of 2").querySelector("img")).toHaveAttribute("alt", "");
+    expect(button("2 of 2")).toHaveTextContent("2");
   });
 
-  it("stand still while the reader points at them or is in them, and while paused", () => {
+  it("stand still while the reader is at them or has paused them, and each as long as it says", () => {
     vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const { container } = show(slides);
+    layOut();
     const section = container.querySelector(".ui-slides")!;
-    const first = () => screen.getByRole("button", { name: "Show slide 1" });
-    const wait = () => {
+    const wait = (seconds: number) => {
       act(() => {
-        vi.advanceTimersByTime(5000);
+        vi.advanceTimersByTime(seconds * 1000);
       });
     };
-    fireEvent.mouseEnter(section);
-    wait();
-    expect(first()).toHaveAttribute("aria-current", "true");
-    fireEvent.mouseLeave(section);
-    fireEvent.focus(first());
-    wait();
-    expect(first()).toHaveAttribute("aria-current", "true");
-    fireEvent.blur(first());
-    fireEvent.click(screen.getByRole("button", { name: "Pause the slides" }));
-    wait();
-    expect(first()).toHaveAttribute("aria-current", "true");
-    fireEvent.click(screen.getByRole("button", { name: "Move the slides on" }));
-    wait();
-    expect(first()).not.toHaveAttribute("aria-current");
-    fireEvent.click(screen.getByRole("button", { name: "Previous slide" }));
-    expect(first()).toHaveAttribute("aria-current", "true");
+    const isAt = (name: string) => {
+      expect(button(name)).toHaveAttribute("aria-pressed", "true");
+    };
+    fireEvent.pointerEnter(section);
+    wait(6);
+    isAt("1 of 2");
+    fireEvent.pointerLeave(section);
+    fireEvent.click(button("Pause"));
+    wait(6);
+    isAt("1 of 2");
+    fireEvent.click(button("Play"));
+    wait(5);
+    isAt("2 of 2");
+    wait(8);
+    isAt("2 of 2");
+    wait(1);
+    isAt("1 of 2");
   });
 
-  it("offer no controls for one slide", () => {
-    show({ type: "slides", label: "One", slides: [{ picture: picture("one") }] });
+  it("begin again after the last, unless they stop there", async () => {
+    const { unmount } = show(slides);
+    layOut();
+    await userEvent.click(button("Previous"));
+    expect(button("2 of 2")).toHaveAttribute("aria-pressed", "true");
+    unmount();
+    show({ ...slides, stops: true });
+    layOut();
+    expect(button("Previous")).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(button("Previous"));
+    expect(button("1 of 2")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("offer no controls for one slide, or for as many as stand beside one another", () => {
+    const { unmount } = show({ type: "slides", label: "One", slides: [{ picture: picture("one") }] });
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    unmount();
+    const { container } = show({ type: "slides", label: "Two", across: 2, slides: [{ picture: picture("one") }, { picture: picture("two") }] });
+    expect(container.querySelector(".ui-slides")).toHaveClass("part-carousel--across-2");
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+  });
+});
+
+describe("pictures with choices", () => {
+  const pictures = {
+    type: "pictures",
+    layout: "grid",
+    viewer: true,
+    columns: 3,
+    shape: "square",
+    caption_place: "none",
+    pictures: [{ ...picture("a"), caption: "First" }, picture("b"), picture("c")],
+    links: ["", "/plugins/fairs/b", "javascript:alert(1)"],
+  };
+
+  it("have their columns and shape, and lead where their link says instead of opening large", () => {
+    const { container } = show(pictures);
+    expect(container.querySelector(".ui-gallery")).toHaveClass("ui-gallery--columns-3", "ui-gallery--square");
+    expect(screen.queryByText("First")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "b" })).toHaveAttribute("href", "/plugins/fairs/b");
+    expect(screen.getByRole("link", { name: "Open larger: c" })).toHaveAttribute("href", "/files/c.png");
+  });
+
+  it("open large with their caption, and go on with a key or a finger", async () => {
+    show(pictures);
+    await userEvent.click(screen.getByRole("link", { name: "Open larger: a" }));
+    const dialog = await screen.findByRole("dialog", { name: "a" });
+    expect(dialog).toHaveTextContent("1 of 3");
+    expect(within(dialog).getByText("First")).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "ArrowRight" });
+    expect(dialog).toHaveTextContent("2 of 3");
+    const swipe = (x: number, y = 0) => {
+      fireEvent.touchStart(dialog, { touches: [{ clientX: 200, clientY: 100 }] });
+      fireEvent.touchEnd(dialog, { changedTouches: [{ clientX: 200 + x, clientY: 100 + y }] });
+    };
+    swipe(-90);
+    expect(dialog).toHaveTextContent("3 of 3");
+    swipe(-90);
+    expect(dialog).toHaveTextContent("1 of 3");
+    swipe(90);
+    expect(dialog).toHaveTextContent("3 of 3");
+    // Too short, or rather down than across.
+    swipe(20);
+    swipe(60, 90);
+    expect(dialog).toHaveTextContent("3 of 3");
   });
 });
 
@@ -323,9 +400,64 @@ describe("comparing and places", () => {
     const { container } = show({ type: "compare", label: "Change", before: { ...picture("old"), caption: "In May" }, after: picture("new") });
     const slider = screen.getByRole("slider", { name: "Change" });
     fireEvent.change(slider, { target: { value: "30" } });
-    expect(slider).toHaveAttribute("aria-valuetext", "30 % of the first picture");
-    expect(container.querySelector<HTMLElement>(".ui-compare__over")!.style.clipPath).toBe("inset(0px 70% 0px 0px)");
-    expect(container.querySelector(".ui-compare__names")).toHaveTextContent("In MayAfter");
+    expect(container.querySelector<HTMLElement>(".part-compare")!.style.getPropertyValue("--at")).toBe("30%");
+    expect([...container.querySelectorAll("figcaption")].map((each) => each.textContent)).toEqual(["In May", "After"]);
+  });
+
+  it("starts where it is asked to, with a line that lies across", () => {
+    const { container } = show({ type: "compare", label: "Change", before: picture("old"), after: picture("new"), start: 20, upright: true });
+    expect(screen.getByRole("slider")).toHaveValue("20");
+    expect(container.querySelector(".part-compare")).toHaveClass("part-compare--upright");
+  });
+
+  it("puts links side by side, with their words where only an icon is seen", () => {
+    show({
+      type: "links",
+      label: "Share",
+      links: [
+        { text: "Elsewhere", href: "https://example.com/s", icon: "share", lines: "M1 1h2", icon_only: true },
+        { text: "By mail", href: "mailto:?subject=A%20page" },
+        { text: "Call", href: "tel:+31-20-1234567", button: "secondary" },
+        { text: "Not a link", href: "javascript:alert(1)" },
+        { text: "Nor this", href: "mailto:a@example.com?bcc=b@example.com" },
+      ],
+    });
+    const row = within(screen.getByRole("list", { name: "Share" }));
+    expect(row.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["https://example.com/s", "mailto:?subject=A%20page", "tel:+31-20-1234567"]);
+    expect(row.getByRole("link", { name: "Elsewhere" })).toHaveAttribute("rel", "noopener noreferrer nofollow");
+    expect(row.getByRole("link", { name: "Call" })).toHaveClass("btn--secondary");
+    expect(row.getByText("Not a link")).toBeInTheDocument();
+  });
+
+  it("shows who somebody is, without a quotation or an empty box", () => {
+    const { container, unmount } = show({
+      type: "person",
+      name: "Ann",
+      href: "/people/ann",
+      role: "Editor",
+      text: "Writes.",
+      picture: { src: "/files/a.png", alt: "" },
+      links: [{ text: "Mail", href: "mailto:ann@example.com" }],
+    });
+    expect(screen.getByRole("link", { name: "Ann" })).toHaveAttribute("href", "/people/ann");
+    expect(screen.getByText("Editor")).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Ann" })).getByRole("link", { name: "Mail" })).toHaveAttribute("href", "mailto:ann@example.com");
+    expect(container.querySelector("blockquote")).toBeNull();
+    unmount();
+    const bare = show({ type: "person", name: "Bob" });
+    expect(bare.container.querySelectorAll(".ui-person p, .ui-person ul, .ui-person img")).toHaveLength(1);
+  });
+
+  it("draws the site's icons from their lines and nothing else", () => {
+    const { container } = show(
+      { type: "icon", icon: "star", lines: "M1 1h2", label: "Favourite" },
+      { type: "icon", icon: "truck", lines: "M1 1h3", text: "Free delivery", size: "large" },
+      { type: "icon", icon: "x", lines: "M1\"/><script>", text: "Plain" },
+    );
+    expect(Array.from(container.querySelectorAll("path"), (path) => path.getAttribute("d"))).toEqual(["M1 1h2", "M1 1h3"]);
+    expect(screen.getByText("Favourite")).toHaveClass("visually-hidden");
+    expect(screen.getByText("Free delivery")).toBeInTheDocument();
+    expect(screen.getByText("Plain")).toBeInTheDocument();
   });
 
   it("lists what is on the map, linked and described, with areas and lines", () => {
@@ -360,6 +492,54 @@ describe("comparing and places", () => {
       matches.mockRestore();
       Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
     }
+  });
+});
+
+describe("one button in the corner", () => {
+  const help = { type: "floating", corner: "bottom_left", distance: "far", screens: "phones", button: { text: "Ask us", icon: "chat", round: true }, children: [{ type: "text", text: "We answer until six." }] };
+
+  // jsdom knows no popovers and takes what floats for hidden, without focus.
+  const shown = document.createElement("style");
+  shown.textContent = "[popover] { display: flex !important; }";
+  beforeEach(() => {
+    document.head.append(shown);
+  });
+  afterEach(() => {
+    shown.remove();
+  });
+
+  it("opens its window beside itself and gives the focus back", async () => {
+    const { container } = show(help);
+    expect(container.querySelector(".ui-floating")).toHaveClass("ui-floating--bottom_left", "ui-floating--far", "ui-floating--on-phones", "ui-floating--button");
+    const button = screen.getByRole("button", { name: "Ask us" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("We answer until six.")).not.toBeInTheDocument();
+    await userEvent.click(button);
+    const opened = screen.getByRole("dialog", { name: "Ask us" });
+    expect(opened).toHaveFocus();
+    expect(opened).toHaveTextContent("We answer until six.");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(button).toHaveFocus();
+  });
+
+  it("is a link when it leads somewhere, and nothing when that is no address", () => {
+    const { container, unmount } = show({ ...help, children: [], button: { text: "Ask us", href: "/plugins/fairs/ask" } });
+    expect(screen.getByRole("link", { name: "Ask us" })).toHaveAttribute("href", "/plugins/fairs/ask");
+    expect(container.querySelector(".ui-corner--round")).toBeNull();
+    unmount();
+    show({ ...help, children: [], button: { text: "Ask us", href: "javascript:alert(1)" } });
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("stands in its place as something to unfold where no scripts run", () => {
+    const html = renderToString(<UiDocumentView pluginId="fairs" document={doc(help)} />);
+    expect(html).toContain("<summary>Ask us</summary>");
+    expect(html).toContain("We answer until six.");
+    expect(html).not.toContain("<button");
   });
 });
 

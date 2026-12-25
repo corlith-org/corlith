@@ -575,6 +575,8 @@ Each asks one question and gives a recommendation; what follows it is the state 
 
 #### HTTP, sessions, sign-in and the frontend
 
+- [ ] Every public page that shows a time is drawn twice in Safari: the render service (Node) and WebKit write the date differently ("Dec 1, 2026, 9:00 AM" and "Dec 1, 2026 at 9:00 AM"), so React finds a difference (error 418) and draws the page again (`Time` in `components/display.tsx`; found while testing the Page Designer's parts in WebKit). Write the first drawing's date from its parts, without the language data's own pattern
+- [ ] The public page of a term shows designed summaries without their stylesheets: `terms.rs` in `corlith-admin` sends no `page_styles`
 - [ ] Inertia adapter: prop kinds nested below the top level, `rescuedProps` and live props (`liveProps`) are not implemented
 - [ ] The site's own forms (`corlith_kernel::extract::Input`, sign-in among them) read up to 2 MiB before the handler asks for permission, with no bound on how many at once. A body has to keep arriving (`corlith_http::pace`), so none is held for long (fiftieth review, second part). Bound: `crates/corlith-kernel/src/extract.rs`, as `plugin_public::bodies` does.
 - [ ] Changing an account's address clears its verification (review N6), but there is no flow to confirm a new address yet: until one exists such an account signs in normally but cannot receive a password-reset link
@@ -657,7 +659,6 @@ Each asks one question and gives a recommendation; what follows it is the state 
 - [ ] Text formats: new sites have a `formatted_text` body in `article` and `page` (written 2026-12-24, awaiting independent verification; `system.rs`, test cli `import.rs` `a_new_site_takes_bodies_with_their_formatting`). Sites made before keep their `long_text` one; offer a migration of a `long_text` field to `formatted_text` (`plain`) in the structure page. The shared test application still has plain bodies (`AppBuilder::testing`), as about eighty test files write strings into them: move them over a crate at a time
 - [ ] Text formats: a format deleted by a configuration import leaves its text shown escaped as plain text (it is kept as stored when the item is saved; changing it needs another format); an import that deletes a format still in use is not warned about in its dry run
 - [ ] Text formats: no cap on the formatted text of one page, and the check at a save (`entity.validate`) and the preview render on the threads that serve requests (ninth review Z7)
-- [ ] A link written with the site's own absolute address is still `nofollow`: the sanitiser does not know the site's address
 
 #### Media
 
@@ -753,6 +754,7 @@ Each asks one question and gives a recommendation; what follows it is the state 
 
 #### Operating, backup, deploy and releases
 
+- [ ] A debug build of `corlith serve` overflows a worker thread's 2 MiB stack on the first request for the public home page (macOS, arm64, SQLite; found while proving the Page Designer); with `RUST_MIN_STACK=33554432` it answers. How near a release build comes to the limit has not been measured
 - [ ] No downgrade tooling: `corlith migrate` only moves forward, and nothing takes a backup before an upgrade's migrations run by itself. The way back is `corlith restore --replace` of a backup made before the upgrade, with the release that made it (written, awaiting independent verification); no test upgrades and goes back between two releases
 - [ ] Backups (`corlith-backup`; written, awaiting independent verification), not done: backups on a schedule with old ones deleted; writing to a bucket or to standard output; only what changed since the last one; deleting the files only a replaced site had (a storage cannot list its objects); a package saying which of its values and settings are free of personal data, so that a sanitised copy could keep them
 - [ ] Targets and `corlith sync` (`crates/corlith-cli/src/{targets,remote,sync}.rs`; written, awaiting independent verification), open beside them:
@@ -829,6 +831,10 @@ Each asks one question and gives a recommendation; what follows it is the state 
   - [ ] a piece inside an item that is itself shown inside another page (a listing's teaser, an embedded item) shows nothing
   - [ ] files a visitor sends wait in the holding area only for a package with the capability `uploads`; one without it gets them with the request
   - [ ] a visitor names an item by its id (`item` input): the picker searches the administration only
+  - [ ] Films of outside services (`films.rs`), `media:public`, what the site's script counts (`page.measured`) and the anchors of headings: written (2026-12-23), awaiting independent verification
+  - [ ] Changes carried out without their client (`corlith_http::finish`), notifications kept for a plugin (`plugin_kept.rs`) and the narrower guard of secret fields: written (2026-12-23), awaiting independent verification. A notification being delivered when a server is killed, not stopped, is lost: at most `max_background_calls_per_plugin` for each plugin
+  - [ ] The findings of its first review (kept notifications in a queue of their own, `media:public` without the files of closed items, `page.missing` without their addresses, a share per client of changes without their client): fixes written (2026-12-23), awaiting independent verification. Left: `page.missing` no longer tells of a deleted item's own address (`/content/<id>`), since that would tell it from a closed one
+  - [ ] A notification that ran past `background_timeout` (one second) is not repeated, since half of it may be done, and nobody is told: on an overloaded server a plugin misses it silently. Needed: written down as lost, as those that are not kept are. `a_plugin_hears_of_every_item_of_a_bulk_change` fails for this reason on a machine under heavy load
   - [ ] `map` shows places without map tiles: no provider can be set, and the site serves no tiles
   - [ ] the `connection` input says that signing in is not possible there yet, and `account` asks for an id, without a picker
   - [ ] importing configuration does not claim changed plugin addresses until the next start or plugin change
@@ -841,8 +847,24 @@ Each asks one question and gives a recommendation; what follows it is the state 
   - [ ] Mail: whether a sender's domain allows the site to send for it is not checked, no open and click counting, and no bounces or complaints in `mail.result`; a bulk message to a role is refused, because its unsubscribe route could not tell whose it is; a role reaches its first 1,000 people
   - [ ] The link check reads published content, not menus, and does not check links within the site; redirects are not followed, by it or by an import
 
+#### Page Designer
+
+- [ ] Page Designer, WP0: the canvas is proven by browser tests only; real screen readers (VoiceOver, NVDA, Orca) across the frame's edge and dragging by touch or pen have not been tried by a person
+- [ ] Page Designer: the fuzz target `design_document` (`crates/corlith-design/fuzz`) is wired into `cargo xtask fuzz`, the CI fuzz workflow and `cargo xtask audit` but has never run; `.github/dependabot.yml` lists the plugin and design fuzz crates, not those of media and text
+- [ ] Page Designer: what a translation keeps of a part's settings when the original changes is to be decided and tested
+- [ ] Page Designer, WP4: a map is a list of places with links until the site serves tiles; films of other sites open there, since the content security policy has no `frame-src`; the contract has no field yet for code colouring
+- [ ] Page Designer: the structure panel is docked before or after the page and does not float
+- [ ] Page Designer, parts that open, turn, slide or count, and movement (WP5): built, awaiting independent verification (`frontend/src/components/parts/active`, `lib/motion.ts`; `e2e/design-active.spec.ts`). Open: tabs folded on a screen size the site made itself fold only once scripts run; in a browser without scroll-driven animations a part does not follow the scrolling or fade on leaving, there is no reading bar, and the button to the top is always shown (tried by hand in none: all three test browsers have them); the button and the bar are for pages with a design alone; an interactive circle, tilting with the pointer and scrolling page by page have no field in the contract; icons of packages are not drawn line by line until packages bring icons
+- [ ] Page Designer, joined on a running site: a file that only an old version shows is drawn there as a card; a designed value can no longer be edited in the content form's composer
+- [ ] Page Designer: pieces of packages are parts of a page. Open for them: a picture and areas to style, conditions between their settings
+- [ ] Page Designer: examples of a ready-made page or section that are still there are listed when the page is published in the designer; publishing the item in the content form, by a schedule or through the web API does not ask (`frontend/src/design/starters/examples.ts`). An example is known by its words in the languages of the page, the site and the editor: one from a catalogue whose wording changed since is not found
+- [ ] Page Designer, what comes next, in this order: (1) the slider on a page of 1,000 parts measured in WebKit on a quiet machine, and the specs that need the mail catcher, the render container or packed sample plugins (`accounts`, `ssr`, `plugins`); (2) an independent verification of the newest parts: kept sections and looks (`design/own`), the survey, one set of components for parts and packages; (3) a website kit, making a block out of a section, the export and import of designs on the command line, tools for the assistant and taking a design off a page; (4) forms in the ready-made pages "Contact" and "Opening soon" where Forms is installed, and a line about examples left in the content form
+- [ ] Nodes of packages: a picture is sent in one size, a table cell holds no picture, and films of other sites are links (their player needs a security review of its own).
+- [ ] Page Designer: a page with one part of every kind weighs 198 KiB, and those the budget of 192 KiB is for, 80 parts of 8 kinds, weigh 185.7 and 188.0: the code every page loads has grown by 7 KiB since the budget was first set at 184, and is worth making smaller
+
 #### Tests, documents and the build
 
+- [ ] `frontend/e2e/editor.spec.ts` fails on macOS: End does not move the caret there, so Enter replaces the selected word (an arrow key works)
 - [ ] Media and text fuzzing: run on Linux, not yet seen green in CI — `cargo xtask fuzz` and `.github/workflows/fuzz.yml` now enumerate `crates/corlith-media/fuzz` (`sniff`, `svg`, `image_metadata`) and `crates/corlith-text/fuzz` (`render`, `sanitise`) beside the plugin crate's targets, and `cargo xtask audit` checks both workspaces; the hostile-image corpus and `review4` run in every `cargo xtask ci` (the workspace tests) and again in the CI job `hostile-images` under a 1 GiB memory cgroup. libFuzzer cannot run on the Windows development machine; on 2026-12-21 all nine targets ran for a minute each in a Linux container without a crash, after both kinds of job were found failing in CI before they reached any test (the fuzz jobs built for a platform that is not installed, the cgroup job could not find cargo). Both are fixed (eighth review, media precondition 7, still open until they run green)
 - [ ] `docs/guide` was written from the code. The reference of the tool commands is generated and held by a test (`crates/corlith-cli/src/reference.rs`); no other command of the guide is run by one
 - [ ] `cargo xtask perf` (the budget of a page) runs in no workflow

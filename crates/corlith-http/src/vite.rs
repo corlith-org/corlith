@@ -4,8 +4,9 @@
 //! ([`AssetSettings::dev_server_url`] set) they point at the Vite dev server, including the
 //! React refresh preamble (an inline module script carrying the request's CSP nonce).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use corlith_core::settings::AssetSettings;
 use corlith_core::{Error, Result};
@@ -22,6 +23,9 @@ pub const MANIFEST_PATH: &str = ".vite/manifest.json";
 #[serde(rename_all = "camelCase")]
 pub struct Chunk {
     pub file: String,
+    /// What the chunk is called: the file name of the module it is of, without its ending.
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub src: Option<String>,
     #[serde(default)]
@@ -53,6 +57,24 @@ impl Manifest {
         self.chunks.get(key)
     }
 
+    /// The key of the chunk the module `path` (`src/components/View.tsx`) is in. A module that is
+    /// loaded on demand has its path as the key, until another chunk also imports it directly:
+    /// then its chunk is a shared one, listed as `_View-<hash>.js` with only its `name` to go by.
+    /// Such a name counts when exactly one shared chunk has it.
+    pub fn key_of<'a>(&'a self, path: &'a str) -> Option<&'a str> {
+        if self.chunks.contains_key(path) {
+            return Some(path);
+        }
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let name = file.rsplit_once('.').map_or(file, |(name, _)| name);
+        let mut shared = self
+            .chunks
+            .iter()
+            .filter(|(_, chunk)| chunk.src.is_none() && chunk.name.as_deref() == Some(name))
+            .map(|(key, _)| key.as_str());
+        shared.next().filter(|_| shared.next().is_none())
+    }
+
     /// Keys of every entry chunk.
     pub fn entries(&self) -> impl Iterator<Item = &str> {
         self.chunks
@@ -78,6 +100,8 @@ enum Mode {
 pub struct Vite {
     mode: Mode,
     version: String,
+    /// The modules without styles the log has named: once each, not at every visit.
+    unstyled: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Vite {
@@ -108,6 +132,7 @@ impl Vite {
                 public_path: public_path.trim_end_matches('/').to_owned(),
             },
             version: digest[..32].to_owned(),
+            unstyled: Arc::default(),
         })
     }
 
@@ -119,6 +144,7 @@ impl Vite {
                 server: server.trim_end_matches('/').to_owned(),
             },
             version: String::new(),
+            unstyled: Arc::default(),
         }
     }
 
@@ -135,11 +161,11 @@ impl Vite {
         }
     }
 
-    /// HTML tags loading `entry` (a manifest key / source path such as `src/main.tsx`).
-    ///
     /// The stylesheets of the module `key`, which pages load only when they need it
     /// (`src/components/….tsx`): linked by a page known to need it, it is styled without
-    /// scripts too. None in dev mode, where modules bring their styles themselves.
+    /// scripts too. None in dev mode, where modules bring their styles themselves. A module the
+    /// build does not have, or has without styles, is named in the log: its pages are unstyled
+    /// until their scripts run. `tests/built_frontend.rs` holds every name to the real build.
     pub fn styles(&self, key: &str) -> Vec<String> {
         let Mode::Build {
             manifest,
@@ -148,17 +174,32 @@ impl Vite {
         else {
             return Vec::new();
         };
-        let Some(chunk) = manifest.chunk(key) else {
-            return Vec::new();
-        };
         let mut css = Vec::new();
-        let mut visited = HashSet::from([key.to_owned()]);
-        collect(manifest, chunk, &mut visited, &mut css, &mut Vec::new());
+        if let Some(found) = manifest.key_of(key)
+            && let Some(chunk) = manifest.chunk(found)
+        {
+            let mut visited = HashSet::from([found.to_owned()]);
+            collect(manifest, chunk, &mut visited, &mut css, &mut Vec::new());
+        }
+        if css.is_empty()
+            && self
+                .unstyled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.to_owned())
+        {
+            tracing::warn!(
+                module = key,
+                "the frontend build has no styles for a module: pages that show it are unstyled until their scripts run"
+            );
+        }
         css.iter()
             .map(|file| format!("{public_path}/{file}"))
             .collect()
     }
 
+    /// HTML tags loading `entry` (a manifest key / source path such as `src/main.tsx`).
+    ///
     /// Build mode: entry CSS, CSS of every statically imported chunk (recursively,
     /// de-duplicated), the entry module script, then `modulepreload` links for the
     /// imported chunks. Dev mode: React refresh preamble (with `nonce`), `@vite/client`
@@ -322,6 +363,34 @@ mod tests {
             ["/build/assets/View.css", "/build/assets/main.css"]
         );
         assert!(vite.styles("src/Other.tsx").is_empty());
+    }
+
+    #[test]
+    fn a_module_in_a_shared_chunk_is_found_by_its_name() {
+        let manifest = br#"{
+            "_View-AAAA.js": { "file": "assets/View-AAAA.js", "name": "View", "css": ["assets/View.css"] },
+            "_Twice-BBBB.js": { "file": "assets/Twice-BBBB.js", "name": "Twice", "css": ["assets/b.css"] },
+            "_Twice-CCCC.js": { "file": "assets/Twice-CCCC.js", "name": "Twice", "css": ["assets/c.css"] },
+            "src/pages/Index.tsx": { "file": "assets/Index.js", "name": "Index", "src": "src/pages/Index.tsx", "css": ["assets/Index.css"] }
+        }"#;
+        let vite = Vite::from_manifest(manifest, "/build").expect("a manifest");
+        assert_eq!(
+            vite.styles("src/components/View.tsx"),
+            ["/build/assets/View.css"]
+        );
+        // Two of the name: neither is taken. And a module of its own is not another's.
+        assert!(vite.styles("src/Twice.tsx").is_empty());
+        assert!(vite.styles("src/other/Index.tsx").is_empty());
+    }
+
+    #[test]
+    fn a_module_without_styles_is_named_in_the_log_once() {
+        let vite = vite();
+        assert!(vite.styles("src/Gone.tsx").is_empty());
+        assert!(vite.clone().styles("src/Gone.tsx").is_empty());
+        assert!(!vite.styles("src/pages/Lazy.tsx").is_empty());
+        let named = vite.unstyled.lock().expect("not poisoned");
+        assert_eq!(named.iter().collect::<Vec<_>>(), ["src/Gone.tsx"]);
     }
 
     #[test]

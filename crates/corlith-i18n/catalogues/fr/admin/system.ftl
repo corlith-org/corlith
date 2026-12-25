@@ -28,10 +28,15 @@ admin-dashboard-updated = Modifié
 ## Configuration.
 admin-config-title = Configuration
 admin-config-site-name = Nom du site
+admin-config-slogan = Slogan
+admin-config-slogan-description = Quelques mots affichés là où une page les demande, par exemple « Du pain depuis 1904 ».
 admin-config-front-page = Type de contenu de la page d’accueil
-admin-config-front-page-description = Clé du type dont les éléments publiés sont listés sur la page d’accueil.
+admin-config-front-page-description = Clé du type dont les éléments publiés figurent dans la liste de la page d’accueil ; vide pour tous.
+admin-config-icon = Icône dans l’onglet du navigateur
+admin-config-icon-description = Une image publique de la médiathèque, de préférence carrée et large d’au moins 48 pixels.
+admin-config-no-icon = Aucune icône
 admin-config-home = Page d’accueil
-admin-config-home-description = Ce que les visiteurs voient à l’adresse du site. Un élément ou une liste choisi ici n’a pas d’autre adresse tant qu’il sert de page d’accueil.
+admin-config-home-description = Ce que les visiteurs voient à l’adresse du site. Un élément ou une liste choisi ici n’a pas d’autre adresse tant qu’il sert de page d’accueil. Tant que l’élément n’est pas publié, la liste est affichée.
 admin-config-home-list = La liste des éléments publiés
 admin-config-home-item = Un élément de contenu
 admin-config-home-listing = Une liste

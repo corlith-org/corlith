@@ -316,6 +316,16 @@ impl Response {
         Self::new(200, "text/plain; charset=utf-8", body.into())
     }
 
+    /// Have the browser save this answer (JSON, plain text, CSV or a picture) as a file called
+    /// `name`, whose ending fits the type: `export.json`. Under another ending it is not saved.
+    pub fn saved_as(self, name: &str) -> Result<Self> {
+        services::check_file_name(name)?;
+        Ok(self.with_header(
+            "content-disposition",
+            format!("attachment; filename=\"{name}\""),
+        ))
+    }
+
     pub fn not_found() -> Self {
         Self::text("not found").with_status(404)
     }
@@ -598,6 +608,14 @@ pub mod items {
             .transpose()
     }
 
+    /// The item of this type at an address of the site such as `/about`, without the prefix of a
+    /// language: with the rights of [`get`], and `None` also for what those do not show.
+    pub fn at(entity_type: &str, path: &str, options: &ItemOptions) -> Result<Option<Value>> {
+        raw_content::content_at(entity_type, path, &to_json(options)?)?
+            .map(from_json)
+            .transpose()
+    }
+
     /// `entity:read:<type>`, or `content:visible` as in [`get`].
     pub fn query(entity_type: &str, query: &ItemQuery) -> Result<ItemPage> {
         from_json(raw_content::content_query(entity_type, &to_json(query)?)?)
@@ -862,8 +880,10 @@ pub mod site {
     use super::*;
     pub use crate::content::SiteInfo;
     pub use crate::visitors::{
-        GateAnswer, GateRule, GateScope, GateStatus, PatternKind, RedirectRule, ShortLink,
+        GateAnswer, GateException, GateRule, GateScope, GateStatus, GateStay, PatternKind,
+        RedirectRule, ShortLink, SitemapPage,
     };
+    pub use crate::visitors::{MAX_EXCEPTIONS, MAX_STAY_DAYS};
 
     /// Put `rules` in place of the package's own (`site:gate`).
     pub fn set_gate(rules: &[GateRule]) -> Result<()> {
@@ -888,6 +908,12 @@ pub mod site {
     /// `site:files`; empty text takes the file away.
     pub fn set_file(name: &str, text: &str) -> Result<()> {
         Ok(raw_visitors::site_file_set(name, text)?)
+    }
+
+    /// Put `pages` in place of the package's pages in the sitemap (`sitemap:pages`). The host
+    /// leaves out what a visitor who is not signed in cannot open.
+    pub fn set_sitemap(pages: &[SitemapPage]) -> Result<()> {
+        Ok(raw_visitors::sitemap_set(&to_json(&pages)?)?)
     }
 
     pub fn info() -> Result<SiteInfo> {
@@ -1121,7 +1147,7 @@ pub mod jobs {
     }
 }
 
-/// The media library (`media:read` and `media:write` capabilities).
+/// The media library (`media:read`, `media:public` for its public files only, and `media:write`).
 pub mod media {
     use super::*;
 

@@ -9,9 +9,9 @@ import { useT } from "../../hooks/useMessages";
 import { FORGOT_PASSWORD_URL, REGISTER_URL } from "../../lib/routes";
 import type { LoginPayload, LoginProps } from "../../types/contract";
 
-export default function Login({ accounts }: LoginProps) {
+export default function Login({ accounts, to }: LoginProps) {
   const t = useT();
-  const form = useAppForm<LoginPayload>({ identifier: "", password: "" });
+  const form = useAppForm<LoginPayload>({ identifier: "", password: "", to });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", "/login", {

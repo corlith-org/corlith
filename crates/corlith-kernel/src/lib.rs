@@ -73,6 +73,7 @@ pub mod content_files;
 mod context;
 pub mod deploy;
 pub mod describe;
+pub mod design;
 pub mod display;
 pub mod docs;
 pub mod doctor;
@@ -80,6 +81,7 @@ pub mod editorial;
 pub mod events;
 pub mod extract;
 pub mod file_uses;
+pub mod films;
 pub mod governance;
 pub mod harden;
 pub mod home;
@@ -100,6 +102,8 @@ pub mod paths;
 pub mod plugin_admin;
 pub mod plugin_content;
 mod plugin_data;
+pub mod plugin_events;
+pub mod plugin_kept;
 mod plugin_mail;
 pub mod plugin_mail_jobs;
 mod plugin_media;
@@ -142,8 +146,8 @@ pub use crate::app::{
     assistant_from_settings, default_assistant_config,
 };
 pub use crate::context::{
-    AppContext, ContextWatch, SITE_CONFIG, SITE_NAME_MAX_CHARS, Services, SiteConfig, SiteSchema,
-    WeakContext, site_problems,
+    AppContext, ContextWatch, SITE_CONFIG, SITE_NAME_MAX_CHARS, SITE_SLOGAN_MAX_CHARS, Services,
+    SiteConfig, SiteSchema, WeakContext, site_problems,
 };
 pub use crate::extract::Input;
 pub use crate::host::KernelHost;

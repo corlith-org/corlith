@@ -3,15 +3,16 @@ import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { DataTable } from "../../../components/DataTable";
 import { Badge, Notice, Time } from "../../../components/display";
-import { Field } from "../../../components/Field";
+import { CheckboxField, Field } from "../../../components/Field";
 import { Select } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
 import { formatBytes } from "../../../lib/format";
-import { MEDIA_URL, mediaUrl } from "../../../lib/routes";
+import { MEDIA_FILMS_URL, MEDIA_URL, mediaUrl } from "../../../lib/routes";
 import { acceptAttribute, precheck, uploadFile, uploadMessage, type Visibility } from "../../../lib/upload";
-import type { MediaIndexProps, MediaRow, UploadRules } from "../../../types/contract";
+import type { FilmService, MediaIndexProps, MediaRow, UploadRules } from "../../../types/contract";
 import { messageId } from "../../../lib/messages";
+import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 
 const VISIBILITIES = [
@@ -112,8 +113,45 @@ function UploadForm({ upload }: { upload: UploadRules }) {
   );
 }
 
+/** Which outside services' films play on the site's pages. */
+function FilmsForm({ films }: { films: FilmService[] }) {
+  const t = useT();
+  const form = useAppForm<{ services: string[] }>({ services: films.filter((film) => film.allowed).map((film) => film.id) });
+  const { services } = form.data;
+  return (
+    <form
+      className="form"
+      aria-label={t("admin-media-films")}
+      onSubmit={(event) => {
+        event.preventDefault();
+        form.submit("put", MEDIA_FILMS_URL);
+      }}
+    >
+      <h2>{t("admin-media-films")}</h2>
+      <p>{t("admin-media-films-description")}</p>
+      {films.map((film) => (
+        <CheckboxField
+          key={film.id}
+          id={`film-${film.id}`}
+          label={film.name}
+          description={t("admin-media-films-host", { host: film.host })}
+          checked={services.includes(film.id)}
+          onCheckedChange={(allowed) => {
+            form.set("services", allowed ? [...services, film.id] : services.filter((id) => id !== film.id));
+          }}
+        />
+      ))}
+      <div className="form__actions">
+        <Button type="submit" variant="primary" disabled={form.processing}>
+          {t("common-save")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /** The media library: every file the user may see, newest first, and the upload form. */
-export default function MediaIndex({ files, upload, all_files, suggested_renditions }: MediaIndexProps) {
+export default function MediaIndex({ files, upload, all_files, suggested_renditions, films }: MediaIndexProps) {
   const t = useT();
   return (
     <>
@@ -132,6 +170,7 @@ export default function MediaIndex({ files, upload, all_files, suggested_renditi
       ) : (
         <p className="empty-state">{t("admin-media-no-upload")}</p>
       )}
+      {films !== null && <FilmsForm films={films} />}
       <DataTable<MediaRow>
         caption={t("admin-media-library")}
         rows={files.items}

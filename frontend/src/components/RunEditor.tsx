@@ -1,3 +1,4 @@
+import { withoutUnseen } from "../lib/clean-text";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { linkProblem, plainText, readRuns, renderRuns, replaceRange, select, selectionIn, setLink, sliceRuns, toggleMark } from "../lib/composition";
 import { useT } from "../hooks/useMessages";
@@ -21,6 +22,8 @@ export interface RunEditorProps {
   rules: Pick<CompositionRules, "marks" | "links">;
   /** Enter (without Shift): the text before and after the caret. Without it, Enter is a line break. */
   onEnter?: (before: Run[], after: Run[]) => void;
+  /** Tab: whether it was used to go to another text. */
+  onTab?: (back: boolean) => boolean;
   /** Backspace in an empty text. */
   onBackspaceEmpty?: () => void;
   /** `/` typed into an empty text (opens the part inserter). */
@@ -28,6 +31,8 @@ export interface RunEditorProps {
   /** Says what happened (the composer's live region). */
   announce?: (message: string) => void;
   placeholder?: string;
+  /** Made of `span`s, to stand inside a paragraph or a heading (the designer's canvas). */
+  inline?: boolean;
 }
 
 /**
@@ -37,8 +42,11 @@ export interface RunEditorProps {
  * markup is never read); marks and links are applied through the runs, never by the browser's
  * own formatting commands, and only those the field's text format allows.
  */
-export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspaceEmpty, onSlash, announce, placeholder }: RunEditorProps) {
+export function RunEditor({ id, label, runs, onChange, rules, onEnter, onTab, onBackspaceEmpty, onSlash, announce, placeholder, inline = false }: RunEditorProps) {
   const t = useT();
+  // Both are plain elements; the type names one of them.
+  const Element = (inline ? "span" : "div") as "div";
+  const Problem = inline ? "span" : "p";
   const ref = useRef<HTMLDivElement>(null);
   const shown = useRef<string | null>(null);
   const [linking, setLinking] = useState<{ start: number; end: number; href: string; problem: string | null } | null>(null);
@@ -61,6 +69,23 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
       shown.current = json;
     }
   }, [runs]);
+
+  // The browser's own formatting (a menu's "Bold", say), drops and paragraphs, which would make
+  // markup. Listened to on the element: React's event of this name comes from another one of the
+  // browser, which says nothing of the kind of input.
+  useEffect(() => {
+    const element = ref.current;
+    const refuse = (event: InputEvent) => {
+      const type = event.inputType;
+      if (type.startsWith("format") || type === "insertFromDrop" || type === "insertFromPaste" || type === "insertParagraph") {
+        event.preventDefault();
+      }
+    };
+    element?.addEventListener("beforeinput", refuse);
+    return () => {
+      element?.removeEventListener("beforeinput", refuse);
+    };
+  }, []);
 
   const read = () => {
     const element = ref.current;
@@ -131,7 +156,9 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
     announce?.(href === null ? t("admin-editor-link-removed") : t("admin-editor-link-added"));
   };
 
-  const insertPlain = (text: string) => {
+  const insertPlain = (given: string) => {
+    // A tab or a control character would be refused when it is saved.
+    const { text } = withoutUnseen(given);
     const element = ref.current;
     if (element === null) {
       return;
@@ -180,6 +207,10 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
       onEnter(before, after);
       return;
     }
+    if (event.key === "Tab" && onTab?.(event.shiftKey) === true) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === "Backspace" && empty && onBackspaceEmpty !== undefined) {
       event.preventDefault();
       onBackspaceEmpty();
@@ -192,8 +223,8 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
   };
 
   return (
-    <div className="composer__inline">
-      <div className="composer__marks" role="toolbar" aria-label={t("admin-editor-text-of", { label })}>
+    <Element className="composer__inline">
+      <Element className="composer__marks" role="toolbar" aria-label={t("admin-editor-text-of", { label })}>
         {MARK_BUTTONS.map(({ mark, label: name, text, key }) => (
           <Button
             key={mark}
@@ -222,8 +253,8 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
         >
           {t("admin-editor-link")}
         </Button>
-      </div>
-      <div
+      </Element>
+      <Element
         ref={ref}
         id={id}
         className="composer__text"
@@ -247,15 +278,9 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
           event.preventDefault();
           insertPlain(event.dataTransfer.getData("text/plain"));
         }}
-        onBeforeInput={(event) => {
-          const type = event.nativeEvent.inputType;
-          if (type.startsWith("format") || type === "insertFromDrop" || type === "insertFromPaste" || type === "insertParagraph") {
-            event.preventDefault();
-          }
-        }}
       />
       {linking !== null && (
-        <div className="composer__link-form" role="group" aria-label={t("admin-editor-link-address")}>
+        <Element className="composer__link-form" role="group" aria-label={t("admin-editor-link-address")}>
           <TextInput
             id={`${id}-link`}
             aria-label={t("admin-editor-link-address")}
@@ -291,12 +316,12 @@ export function RunEditor({ id, label, runs, onChange, rules, onEnter, onBackspa
             {t("admin-editor-remove-link")}
           </Button>
           {linking.problem !== null && (
-            <p className="field__error" role="alert">
+            <Problem className="field__error" role="alert">
               {linking.problem}
-            </p>
+            </Problem>
           )}
-        </div>
+        </Element>
       )}
-    </div>
+    </Element>
   );
 }

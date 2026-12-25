@@ -27,6 +27,14 @@ pub const MAX_FILES: usize = 256;
 /// Largest theme (all files).
 pub const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 
+/// `css` in the cascade layer Corlith's own rules are in (`frontend/src/styles/app.css`): the two
+/// win and lose among themselves as if neither were in one, the protections (the first layer) win
+/// over both, and the sheet of a design, which is in none, wins over them without strong
+/// selectors. A theme cannot write `@layer` itself ([`css::filter`]).
+fn layered(css: &str) -> Vec<u8> {
+    format!("@layer corlith-protect,corlith-look;@layer corlith-look{{{css}}}").into_bytes()
+}
+
 /// What the bytes of a file are, as the media pipeline judges them.
 pub trait ContentCheck {
     /// The type `bytes` are (a MIME type such as `image/png`), `None` when unknown or
@@ -266,7 +274,7 @@ impl CompiledTheme {
                 Ok(out) => {
                     files.insert(
                         path.clone(),
-                        ThemeFile::new("text/css; charset=utf-8", out.into_bytes()),
+                        ThemeFile::new("text/css; charset=utf-8", layered(&out)),
                     );
                 }
                 Err(found) => {
@@ -335,7 +343,7 @@ impl CompiledTheme {
             settings.effective_dark(&self.spec).as_ref(),
             &font_urls,
         );
-        ThemeFile::new("text/css; charset=utf-8", css.into_bytes())
+        ThemeFile::new("text/css; charset=utf-8", layered(&css))
     }
 
     /// The token stylesheet of the credential pages for `settings` (see
@@ -345,7 +353,7 @@ impl CompiledTheme {
             &settings.effective_tokens(&self.spec),
             settings.effective_dark(&self.spec).as_ref(),
         );
-        ThemeFile::new("text/css; charset=utf-8", css.into_bytes())
+        ThemeFile::new("text/css; charset=utf-8", layered(&css))
     }
 
     /// Paths and sizes of every file (for the admin's review of a theme).
@@ -360,6 +368,16 @@ impl CompiledTheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every sheet a theme gives is in the look's layer, which comes after the protections'.
+    #[test]
+    fn sheets_are_in_the_layer_after_the_protections() {
+        let css = String::from_utf8(layered(".corlith-themed a{color:red}")).expect("utf-8");
+        assert_eq!(
+            css,
+            "@layer corlith-protect,corlith-look;@layer corlith-look{.corlith-themed a{color:red}}"
+        );
+    }
 
     /// A stand-in for the media pipeline's sniffing.
     struct Sniff;
@@ -424,6 +442,10 @@ mod tests {
             .expect("shape");
         let css = theme.file(fingerprint, path).expect("served");
         let text = String::from_utf8(css.bytes.clone()).expect("utf-8");
+        let text = text
+            .strip_prefix("@layer corlith-protect,corlith-look;@layer corlith-look{")
+            .and_then(|text| text.strip_suffix('}'))
+            .expect("in the look's layer");
         assert!(
             text.starts_with(".corlith-themed .hero{background:url(\"/theme-assets/harbour/"),
             "{text}"

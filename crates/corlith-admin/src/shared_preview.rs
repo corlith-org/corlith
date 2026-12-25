@@ -15,6 +15,7 @@ use corlith_kernel::paths::{self, LayoutPage};
 use corlith_kernel::plugin_content::preview;
 use serde_json::Value;
 
+use crate::presented::{Finished, finish_page};
 use crate::view::{SubtypeView, public_entity_view};
 
 pub const PAGE: &str = "/shared-preview/{link}";
@@ -38,17 +39,19 @@ pub async fn page(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     let shown = preview::open(&ctx, &link, query.as_deref().unwrap_or_default()).await?;
-    let presented = shown.presented;
+    let mut presented = shown.presented;
     let fields = BTreeMap::from([(presented.entity.id, presented.entity.fields.clone())]);
-    let trees = std::slice::from_ref(&presented.tree);
-    let (markup, urls) = crate::presented::finish(&ctx, trees, &fields).await?;
+    let Finished { markup, urls, .. } =
+        finish_page(&ctx, &mut presented.tree, &[], &fields).await?;
     // The page around it is a visitor's, never that of the person who happens to look.
     let visitor = ctx.access.principal_for(None).await?;
     let around = LayoutPage::Page {
         path: "/",
         title: &presented.entity.title,
     };
-    let mut layout = paths::layout(&ctx, &visitor, around).await?;
+    let display = serde_json::to_value(&presented.tree).map_err(corlith_core::Error::internal)?;
+    let layout = paths::layout(&ctx, &visitor, around);
+    let mut layout = corlith_kernel::design::live::round(Some(&display), layout).await?;
     if let Some(meta) = layout.get_mut("meta").and_then(Value::as_object_mut) {
         meta.insert("noindex".to_owned(), Value::Bool(true));
     }

@@ -1,16 +1,11 @@
 //! Anchor ids for headings.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use super::{Filter, FilterContext};
+use crate::anchors::Slugs;
 use crate::dom::{self, NodeId};
 use crate::error::TextError;
-use crate::policy::{HEADINGS, slug_of};
-use crate::steps::{READ, Steps, VISIT};
-
-/// Longest slug taken from a heading's text, leaving room for a number within
-/// [`MAX_ID_LEN`](crate::policy::MAX_ID_LEN).
-const BASE_LEN: usize = 60;
+use crate::policy::HEADINGS;
+use crate::steps::Steps;
 
 /// Gives every heading (`h1`–`h6`) an id made of the format's id prefix and a slug of its
 /// text (`text-getting-started`), numbered when repeated (`text-notes-2`), replacing any
@@ -38,36 +33,10 @@ fn with_ids(input: &str, context: &FilterContext<'_>, steps: &Steps) -> Result<S
         .descendants()
         .filter(|&id| HEADINGS.iter().any(|h| tree.is_html(id, h)))
         .collect();
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    // Per slug, the last number tried, so repeated headings stay linear.
-    let mut last: BTreeMap<String, usize> = BTreeMap::new();
+    let mut slugs = Slugs::default();
     for heading in headings {
-        let text = tree
-            .descendants_of(heading)
-            .take_while(|_| steps.spend(VISIT))
-            .filter_map(|id| tree.node_text(id))
-            .flat_map(str::chars)
-            .take_while(|_| steps.spend(READ));
-        let mut base = slug_of(text, BASE_LEN);
-        if steps.ran_out() {
-            return Err(steps.error());
-        }
-        if base.is_empty() {
-            base = "section".to_owned();
-        }
-        let mut n = last.get(&base).copied().unwrap_or(1);
-        let mut id = if n == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{n}")
-        };
-        while used.contains(&id) {
-            n += 1;
-            id = format!("{base}-{n}");
-        }
-        last.insert(base, n);
+        let id = slugs.of(&tree, heading, steps)?;
         tree.set_attr(heading, "id", &format!("{}{id}", context.id_prefix));
-        used.insert(id);
     }
     tree.serialize()
 }
@@ -76,6 +45,7 @@ fn with_ids(input: &str, context: &FilterContext<'_>, steps: &Steps) -> Result<S
 mod tests {
     use super::*;
     use crate::limits::Limits;
+    use crate::steps::READ;
 
     fn ids(input: &str) -> String {
         HeadingIds

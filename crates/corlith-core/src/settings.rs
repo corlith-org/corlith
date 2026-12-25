@@ -1067,6 +1067,8 @@ impl Default for JobsSettings {
                 ("mail", 2),
                 ("mail_resets", 4),
                 ("packages", 2),
+                // What plugins could not be told at once: apart from the jobs they made.
+                ("notifications", 2),
             ]
             .into_iter()
             .map(|(name, concurrency)| (name.to_owned(), concurrency))

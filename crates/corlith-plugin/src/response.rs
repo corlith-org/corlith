@@ -5,7 +5,8 @@
 //! allow-listed content types, never a status the browser would act on, and is never
 //! cacheable by a shared cache.** In detail:
 //!
-//! * only `content-type`, `cache-control`, `content-language`, `etag` and `last-modified`
+//! * only `content-type`, `cache-control`, `content-language`, `content-disposition` (one form: a
+//!   download under a plain name that fits the type), `etag` and `last-modified`
 //!   pass, and a response naming any of them twice is refused (a second `content-type`
 //!   could otherwise turn a JSON answer into a same-origin script);
 //! * the content type must be one of [`ALLOWED_CONTENT_TYPES`] (no HTML, SVG or script),
@@ -99,6 +100,7 @@ pub const ALLOWED_RESPONSE_HEADERS: &[&str] = &[
     "content-language",
     "etag",
     "last-modified",
+    "content-disposition",
 ];
 
 /// Content types a plugin may serve. No HTML, SVG or script: plugins never ship code to
@@ -191,6 +193,57 @@ fn parse_content_type(value: &str) -> Result<(String, String)> {
         _ => essence.clone(),
     };
     Ok((essence, serialised))
+}
+
+/// The name in `attachment; filename="…"`, the only form a package may write, or `None`.
+fn download_name(value: &str) -> Option<&str> {
+    let name = value
+        .strip_prefix("attachment; filename=\"")?
+        .strip_suffix('"')?;
+    crate::services::check_file_name(name).ok()?;
+    Some(name)
+}
+
+/// Whether a file called `name` may hold content of the type `essence`: nothing is saved under
+/// a name that would open as something else.
+fn fits_type(name: &str, essence: &str) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, end)| end.to_lowercase());
+    let known: &[&str] = match essence {
+        "application/json" => &["json"],
+        "text/plain" => &["txt", "md", "log"],
+        "text/csv" => &["csv"],
+        "image/png" => &["png"],
+        "image/jpeg" => &["jpg", "jpeg"],
+        "image/gif" => &["gif"],
+        "image/webp" => &["webp"],
+        _ => &[],
+    };
+    extension.is_some_and(|extension| known.contains(&extension.as_str()))
+}
+
+/// `Content-Disposition` for saving under `name`, whatever is in it (RFC 6266): ASCII only.
+pub fn attachment(name: &str) -> String {
+    let plain: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " ._-()".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"._-".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}")
 }
 
 /// An `entity-tag` (`"…"` or `W/"…"` with `etagc` characters), or `None`.
@@ -338,6 +391,7 @@ pub(crate) fn harden_response(
             "etag" => canonical_etag(&value),
             "last-modified" => canonical_http_date(&value),
             "content-language" => canonical_languages(&value),
+            "content-disposition" => download_name(&value).map(str::to_owned),
             _ => None,
         };
         match canonical {
@@ -385,6 +439,16 @@ pub(crate) fn harden_response(
             )));
         }
     };
+    // The name is written out once the type it must fit is known.
+    let named = headers
+        .iter()
+        .position(|(name, _)| name == "content-disposition")
+        .map(|index| headers.remove(index).1);
+    if let (Some(name), Some(essence), 200) = (named, essence.as_deref(), status)
+        && fits_type(&name, essence)
+    {
+        headers.push(("content-disposition".to_owned(), attachment(&name)));
+    }
     let requested_cache = headers
         .iter()
         .position(|(name, _)| name == "cache-control")
@@ -711,5 +775,42 @@ mod tests {
             harden_response(missing, "/plugins/x/").expect("ok").status,
             404
         );
+    }
+
+    #[test]
+    fn a_download_is_named_plainly_and_as_what_it_is() {
+        let named = |kind: &'static str, value: &str, status: u16| {
+            let mut raw = response(Some(kind), b"{}");
+            raw.status = status;
+            raw.headers
+                .push(("Content-Disposition".to_owned(), value.to_owned()));
+            let hardened = harden_response(raw, "/plugins/x/").expect("answers all the same");
+            hardened.header("content-disposition").map(str::to_owned)
+        };
+        let of = |name: &str| format!("attachment; filename=\"{name}\"");
+        assert_eq!(
+            named("application/json", &of("export 1.json"), 200).as_deref(),
+            Some("attachment; filename=\"export 1.json\"; filename*=UTF-8''export%201.json")
+        );
+        assert_eq!(
+            named("text/csv", &of("Größe.csv"), 200).as_deref(),
+            Some("attachment; filename=\"Gr__e.csv\"; filename*=UTF-8''Gr%C3%B6%C3%9Fe.csv")
+        );
+        for (kind, value) in [
+            ("application/json", of("export.html")),
+            ("application/json", of("export.json.exe")),
+            ("text/plain", of("run.sh")),
+            ("text/plain", of("export")),
+            ("application/json", of("../export.json")),
+            ("application/json", of(".json")),
+            ("application/json", of("a\"; filename*=x.json")),
+            ("application/json", of("%2e%2e.json")),
+            ("application/json", "inline".to_owned()),
+            ("application/json", "inline; filename=\"a.json\"".to_owned()),
+            ("application/json", "attachment; filename=a.json".to_owned()),
+        ] {
+            assert_eq!(named(kind, &value, 200), None, "{kind} {value}");
+        }
+        assert_eq!(named("application/json", &of("a.json"), 404), None);
     }
 }

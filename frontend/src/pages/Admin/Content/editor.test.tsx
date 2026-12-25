@@ -1,3 +1,4 @@
+import { router } from "@inertiajs/react";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -113,6 +114,22 @@ describe("the content form's editor", () => {
     expect(screen.getByRole("textbox", { name: "Paragraph “Stored”" })).toBeInTheDocument();
   });
 
+  it("names the draft it has seen when the item is saved, so that another window's stays", async () => {
+    mockFetch();
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const visits = spyVisits();
+    renderPage(ContentForm, props({ draft_saved_at: "2026-12-14T10:00:00Z" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ saved_at: "2026-12-14T10:00:00Z" });
+    // Once it has saved one of its own, that is the one.
+    await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => { expect(open).toHaveBeenCalled(); });
+    visits.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => { expect(visits).toHaveBeenCalled(); });
+    expect(visit(visits).data).toMatchObject({ saved_at: "2026-12-14T10:05:00Z" });
+  });
+
   it("saves the draft before opening the preview in a new window", async () => {
     const calls = mockFetch();
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
@@ -123,6 +140,76 @@ describe("the content form's editor", () => {
     });
     expect(calls[0]?.url).toBe(`/admin/content/content/${ENTITY_ID}/working-copy`);
     expect((calls[0]?.body as { fields: { story: { parts: Part[] } } }).fields.story.parts[0]).toMatchObject({ kind: "paragraph" });
+  });
+
+  describe("with a field that can be designed", () => {
+    const rules = props().composition as NonNullable<ContentFormProps["composition"]>;
+    const designable = (overrides: Partial<ContentFormProps> = {}) => props({ composition: { story: { ...rules.story!, design: true } }, ...overrides });
+    const button = () => screen.getByRole("button", { name: "Design this page" });
+    const address = `/admin/content/content/${ENTITY_ID}/design?field=story`;
+
+    it("opens the designer, with what was typed kept first", async () => {
+      const calls = mockFetch();
+      const visits = vi.spyOn(router, "visit").mockImplementation(() => undefined);
+      renderPage(ContentForm, designable());
+      await userEvent.click(button());
+      await waitFor(() => {
+        expect(visits).toHaveBeenCalledWith(address);
+      });
+      // Nothing was changed: no draft is made of it.
+      expect(calls).toEqual([]);
+      await userEvent.type(screen.getByRole("textbox", { name: /^Title/ }), "!");
+      await userEvent.click(button());
+      await waitFor(() => {
+        expect(visits).toHaveBeenCalledTimes(2);
+      });
+      expect(calls[0]?.url).toBe(`/admin/content/content/${ENTITY_ID}/working-copy`);
+    });
+
+    it("stays when what was typed cannot be kept", async () => {
+      vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("away"));
+      const visits = vi.spyOn(router, "visit").mockImplementation(() => undefined);
+      renderPage(ContentForm, designable());
+      await userEvent.type(screen.getByRole("textbox", { name: /^Title/ }), "!");
+      await userEvent.click(button());
+      expect(await screen.findByText(/the designer was not opened/)).toBeInTheDocument();
+      expect(visits).not.toHaveBeenCalled();
+    });
+
+    it("never lets the composer lose a design", () => {
+      const story = { parts: [{ kind: "paragraph", id: "a", text: [{ text: "Stored" }] }], design: { version: 1 } };
+      const { unmount } = renderPage(ContentForm, designable({ entity: entity({ fields: { story } }) }));
+      expect(screen.getByText("This page is designed.")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: /Paragraph/ })).toBeNull();
+      expect(button()).toBeEnabled();
+      unmount();
+      // Parts only a designed page has, further in, are more than the composer knows too.
+      const inside = { parts: [{ kind: "group", id: "g", parts: [{ kind: "box", id: "b", parts: [] }] }] };
+      renderPage(ContentForm, designable({ entity: entity({ fields: { story: inside } }) }));
+      expect(screen.getByText("This page is designed.")).toBeInTheDocument();
+    });
+
+    it("creates a new item and goes on to its design", async () => {
+      const visits = spyVisits();
+      renderPage(ContentForm, designable({ entity: null, schedule: null }));
+      await userEvent.type(screen.getByLabelText(/^Title/), "Bakery");
+      await userEvent.click(button());
+      expect(visits.mock.calls.at(-1)?.[0]).toBe("/admin/content/content/new/article");
+      expect(JSON.stringify(visits.mock.calls.at(-1)?.[1])).toContain('"design":"story"');
+    });
+
+    it("waits for the choice about unsaved changes", () => {
+      const { unmount } = renderPage(ContentForm, designable({ entity: null, schedule: null }));
+      expect(button()).toBeEnabled();
+      unmount();
+      renderPage(ContentForm, designable({ working_copy: copy() }));
+      expect(button()).toBeDisabled();
+    });
+
+    it("is not offered where the field does not allow it", () => {
+      renderPage(ContentForm, props());
+      expect(screen.queryByRole("button", { name: "Design this page" })).toBeNull();
+    });
   });
 
   it("schedules in the site's time zone", async () => {

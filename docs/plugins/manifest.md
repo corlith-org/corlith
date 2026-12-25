@@ -111,9 +111,10 @@ Capabilities are strings in a fixed grammar. Anything else is refused.
 | `records` | The plugin's own collections of records, declared as [`[records.<collection>]`](#recordscollection). |
 | `mail:send` | Mail from the site's own address, or another sender in its mail settings, as text the host lays out. |
 | `jobs` | Work done later, and at the times [`[[schedules]]`](#schedules) names. |
-| `visits:read` | The event `page.viewed`: page views, with the item each page showed if anybody may open it, without who viewed them. Never an address. |
+| `visits:read` | The event `page.viewed`: page views, with the item each page showed if anybody may open it, without who viewed them. Also `page.missing`, `search.performed` and `link.followed`: missing addresses, what visitors search for and followed short links, without who. Never an address. |
 | `page:head` | The hook `page.head`: titles, descriptions and other typed metadata of pages. |
 | `page:pieces` | The hook `<id>.piece` and [`[[pieces]]`](#pieces). |
+| `media:public` | Seeing the public files of the media library, never a private one, nor one that belongs only to drafts, earlier versions and other closed items. Enough for galleries, portraits and whatever else shows pictures: ask for it instead of `media:read`. An update that asks for it in place of `media:read` needs no new consent. |
 | `media:read` | Reading the media library, private files included. |
 | `media:write` | Adding files to the media library and describing them. |
 | `content:meta` | Addresses, page titles, descriptions, `noindex` and redirects of content. |
@@ -124,7 +125,7 @@ Capabilities are strings in a fixed grammar. Anything else is refused.
 | `content:visible` | Reading published content and terms with `content-get` and `content-query`, as the visitor of the request may see them; as an anonymous visitor in jobs, hooks and kept pieces. |
 | `translations:publish` | Publishing the translations it writes; without it they are drafts. |
 | `content:preview` | Links that show an item's latest version, published or not, to whoever has them, for up to 90 days. |
-| `page:inspect` | Reading finished public pages as an anonymous visitor finds them, from a job. |
+| `page:inspect` | Reading finished public pages as an anonymous visitor finds them, from a job. Not built yet: this version answers `unavailable`. |
 | `uploads` | Files visitors send with a `file` input: read in parts, keep, delete, and with `media:write` move into the media library. |
 | `client:signals` | Of the request being answered: a mark that changes daily, the country, the submissions of the last hour and day, and whether the address is in a list an administrator typed. Never the address. |
 | `client:address` | The address itself, for services that need it. |
@@ -137,6 +138,7 @@ Capabilities are strings in a fixed grammar. Anything else is refused.
 | `redirects:rules` | `[[redirect_rules]]`, and setting such rules at run time. |
 | `links:short` | Addresses of this site that lead to other sites, from an administration route. |
 | `site:files` | `llms.txt`, `ads.txt`, `security.txt`, an IndexNow key, additions to `robots.txt`. |
+| `sitemap:pages` | The package's own public pages in the sitemap, from an administration route or a job. |
 | `cards:visible` | The cards of people that the visitor of the request may see. |
 | `accounts:observe` | The events `account.created` and `account.signed_in`, with the id only. |
 | `accounts:ask` | From a job, whether an account the package already knows may see an item the package may read; with `accounts:observe`, which tells of every account that signs in, a package can so list who may see what; and the name of such an account, for people who may see accounts. |
@@ -347,6 +349,7 @@ a zone or in content.
 | `description` | string | no | Long text. |
 | `settings` | table of tables | no | What the editor fills in when placing it, written like `[config.<key>]`. No `secret`: a placement is content. |
 | `cache` | string | yes | `page`: the same for every visitor, kept with the page until the plugin's records or settings change. `none`: built for each request; pages showing it are not cached. |
+| `outline` | boolean | no | Since 0.3: `page.outline` in the payload is the headings of the item or term whose page it is, as this visitor sees them: `[{ "level", "text", "anchor" }]`, at most 200. |
 
 ## `[[content_types]]`
 
@@ -441,10 +444,18 @@ status = 301
   time taken, a proof of work, an accessible question) before the package sees the request.
 - **`signed_in`** on a public route: the host sends everyone else to sign in.
 - **`[[account_pages]]`**: a page (`title`) in every signed-in person's own area, answered by a `GET`
-  `route` with `signed_in = true`.
+  `route` with `signed_in = true`. The site lists them at `/account`, which its public pages link to
+  beside "Log out": only pages of running packages that this person may open (the route's
+  `permission`, and whatever closes parts of the site). The title is translated by the package's
+  catalogues where they have `pkg-<id>-account-<route>`, the route's slashes, dots and underscores
+  written as hyphens.
 - **`[[measures]]`** (`visits:read`): what the site's own script counts, for the event
   `page.measured`. `what` is `clicks` (with a `pattern`: a path or a host), `downloads`,
-  `outside_links`, `submissions`, `scroll_depth` or `time_on_page`.
+  `outside_links`, `submissions` (forms that send something, not searches), `scroll_depth` or
+  `time_on_page`. A `pattern` is the start of a path of this site (`/shop`) or a host, with a path if you
+  like (`partner.example.com/offer`). Downloads are links to files of the site and links marked as
+  downloads. The script is loaded only on pages where something is counted; it sets no cookie, keeps
+  nothing in the browser, and counts nothing for those who may open the administration.
 - **`[[redirect_rules]]`** (`redirects:rules`): where a path that would answer 404 leads. `kind` is
   `exact` (when left out), `starts_with` or `expression` (a regular expression over the whole path,
   whose groups the `target` takes as `$1` to `$9`, never in its first segment). The target is a page

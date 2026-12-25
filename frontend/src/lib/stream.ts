@@ -97,8 +97,8 @@ export function refusedForToken(status: number, report: unknown): boolean {
  * `POST` `data`, once more when it is refused only for its token: the refusal changed nothing and
  * set the cookie a second attempt needs, as for the site's forms (`csrf.ts`).
  */
-async function post(url: string, data: unknown, accept: string, signal?: AbortSignal): Promise<Response> {
-  const send = () => fetch(url, { method: "POST", credentials: "same-origin", redirect: "manual", headers: jsonHeaders(accept), body: JSON.stringify(data), signal });
+async function post(url: string, data: unknown, accept: string, signal?: AbortSignal, keepalive?: boolean): Promise<Response> {
+  const send = () => fetch(url, { method: "POST", credentials: "same-origin", redirect: "manual", headers: jsonHeaders(accept), body: JSON.stringify(data), signal, keepalive });
   const response = await send();
   if (response.status !== 403) {
     return response;
@@ -119,10 +119,11 @@ function jsonHeaders(accept: string): Record<string, string> {
 
 /**
  * `POST` `data` as JSON to `url` and return the JSON answer. Rejects with a [`StreamError`]
- * when the request is refused (with the server's field errors, if any).
+ * when the request is refused (with the server's field errors, if any). `keepalive`: it goes on
+ * when the page is left.
  */
-export async function postJson(url: string, data: unknown, signal?: AbortSignal): Promise<unknown> {
-  const response = await post(url, data, "application/json", signal);
+export async function postJson(url: string, data: unknown, signal?: AbortSignal, keepalive?: boolean): Promise<unknown> {
+  const response = await post(url, data, "application/json", signal, keepalive);
   if (!response.ok) {
     throw await refusal(response);
   }

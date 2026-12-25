@@ -70,6 +70,10 @@ const REVIEWED: &[&str] = &[
     "corlith-api/src/openapi.rs",
     // Mentions `SafeHtml` in documentation only; the tree carries markup by key.
     "corlith-display/src/tree.rs",
+    // Both carry it from the text formats to the page's `markup` prop, by way of
+    // `Anchors::place`; neither reads it as text nor builds markup.
+    "corlith-kernel/src/display.rs",
+    "corlith-kernel/src/presented.rs",
 ];
 
 fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

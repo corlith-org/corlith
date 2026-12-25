@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { DraftLine } from "../lib/drafts";
 import { fallbackMessages } from "../lib/messages";
 import { StreamError, postJson } from "../lib/stream";
 import type { WorkingCopySaved } from "../types/contract";
@@ -24,9 +25,10 @@ function isSaved(value: unknown): value is WorkingCopySaved {
 /**
  * Save `payload` as the user's working copy at `url` (`POST`, CSRF header added) a little
  * while after it last changed, while `enabled`. The server stores it for this user alone, never
- * publishes it, and says whether the item changed since the edit began.
+ * publishes it, and says whether the item changed since the edit began. `line` tells it which
+ * copy this window has seen last: one that another window has saved since is not written over.
  */
-export function useAutosave(url: string, payload: unknown, enabled: boolean, delayMs = 2500): Autosave {
+export function useAutosave(url: string, payload: object, line: DraftLine, enabled: boolean, delayMs = 2500): Autosave {
   const [status, setStatus] = useState<AutosaveStatus>("idle");
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -46,7 +48,7 @@ export function useAutosave(url: string, payload: unknown, enabled: boolean, del
     }
     setStatus("saving");
     try {
-      const answer = await postJson(url, JSON.parse(body) as unknown);
+      const answer = await line.post((sent) => postJson(url, sent), JSON.parse(body) as object);
       stored.current = body;
       if (isSaved(answer)) {
         setSavedAt(answer.saved_at);
@@ -64,7 +66,7 @@ export function useAutosave(url: string, payload: unknown, enabled: boolean, del
       setStatus("failed");
       return false;
     }
-  }, [url]);
+  }, [url, line]);
 
   useEffect(() => {
     // Nothing typed yet: nothing to keep.

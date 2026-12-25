@@ -293,8 +293,10 @@ impl Site {
         if !begun.given.has("app.name") {
             let site = SiteConfig {
                 name: self.name.trim().to_owned(),
+                slogan: String::new(),
                 front_page_subtype: String::new(),
                 visitor_account_links: true,
+                icon: None,
                 home_page: String::new(),
             };
             for (_, texts) in site_problems(&site).iter() {

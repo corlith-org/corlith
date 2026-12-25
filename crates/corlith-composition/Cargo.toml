@@ -11,9 +11,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
 corlith-core.workspace = true
+corlith-design.workspace = true
 corlith-entity.workspace = true
 corlith-display.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

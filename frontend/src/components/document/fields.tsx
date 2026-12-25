@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SelectHTMLAttributes } from "react";
+import { Icon } from "./icon";
 import { cx } from "../../lib/cx";
 import { errorList } from "../../lib/errors";
 import type { ValidationErrors } from "../../types/contract";
@@ -302,9 +303,7 @@ function MarkView({ mark }: { mark: Mark | undefined }) {
     return <img className="ui-choice__picture" src={mark.picture} alt="" loading="lazy" />;
   }
   return mark.lines === "" ? null : (
-    <svg className="ui-choice__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      <path d={mark.lines} />
-    </svg>
+    <Icon lines={mark.lines} className="ui-choice__icon" />
   );
 }
 

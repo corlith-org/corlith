@@ -36,6 +36,10 @@ const OUTPUTS: &[(&str, &str)] = &[
         "corlith-text/5",
         "5b335c2db0a428cde1fdc7e812a9c74c2bcde3af0071dc2a610113c14a3c88b5",
     ),
+    (
+        "corlith-text/6",
+        "b8ea830f77d62c86bc1ff49aece528899a73d7854e07dfcb0e606a0f16b9752e",
+    ),
 ];
 
 /// Texts that use each filter, and each decision of the parser and the sanitiser that has changed

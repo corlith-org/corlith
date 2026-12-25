@@ -1,6 +1,6 @@
 /** What the specs about plugins' pages share: `examples/plugins/fairs` (`fairs.tar.gz`), and axe. */
 import AxeBuilder from "@axe-core/playwright";
-import type { Page } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { ADMIN_PASSWORD, expect, login } from "./support";
 
@@ -10,15 +10,24 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-prac
 /** The host refuses a form sent back faster than a person could. */
 export const A_MOMENT = 2500;
 
-/** What axe finds on `page`, by WCAG 2.2 AA and the best practices. */
+/** What axe finds on `page`, by WCAG 2.2 AA and the best practices, once nothing on it is fading in: half there, every colour is too weak. */
 export async function violations(page: Page): Promise<string[]> {
+  await page.evaluate(async () => {
+    const ending = document.getAnimations().filter(({ effect, playState, timeline }) => {
+      const end = effect?.getComputedTiming().endTime;
+      return playState === "running" && timeline instanceof DocumentTimeline && typeof end === "number" && Number.isFinite(end);
+    });
+    // One that is taken away before its end is over too.
+    await Promise.allSettled(ending.map(({ finished }) => finished));
+  });
   const { violations: found } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
   return found.map((violation) => `${violation.id}: ${violation.nodes.map((node) => `${node.target.join(" ")} ${node.failureSummary ?? ""}`).join(" | ")}`);
 }
 
 /** Install and enable it, unless that is done. */
-export async function enableFairs(browser: { newPage: () => Promise<Page> }): Promise<void> {
-  const page = await browser.newPage();
+export async function enableFairs(browser: Browser | BrowserContext): Promise<void> {
+  // With scripts, whatever the first test after it uses: the administration needs them.
+  const page = await ("browserType" in browser ? browser.newPage({ javaScriptEnabled: true }) : browser.newPage());
   await login(page);
   await page.goto("/admin/plugins");
   const card = page.getByRole("article", { name: /^Events/ });

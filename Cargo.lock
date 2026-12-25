@@ -623,7 +623,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "corlith-admin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -634,8 +634,10 @@ dependencies = [
  "corlith-api",
  "corlith-auth",
  "corlith-cache",
+ "corlith-composition",
  "corlith-core",
  "corlith-db",
+ "corlith-design",
  "corlith-display",
  "corlith-entity",
  "corlith-http",
@@ -674,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -696,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -715,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-auth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -738,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-backup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -766,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-cache"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -787,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -839,11 +841,14 @@ dependencies = [
 
 [[package]]
 name = "corlith-composition"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "chrono",
  "corlith-core",
+ "corlith-design",
  "corlith-display",
  "corlith-entity",
+ "proptest",
  "serde",
  "serde_json",
  "uuid",
@@ -851,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "corlith-i18n",
@@ -865,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corlith-core",
@@ -883,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-db-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -891,8 +896,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "corlith-design"
+version = "0.2.0"
+dependencies = [
+ "corlith-theme",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "corlith-display"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corlith-core",
@@ -904,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-entity"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -926,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -958,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -976,12 +994,11 @@ dependencies = [
 
 [[package]]
 name = "corlith-import"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corlith-composition",
  "corlith-core",
- "corlith-display",
  "corlith-text",
  "hex",
  "proptest",
@@ -996,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-jobs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1021,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1035,6 +1052,7 @@ dependencies = [
  "corlith-composition",
  "corlith-core",
  "corlith-db",
+ "corlith-design",
  "corlith-display",
  "corlith-entity",
  "corlith-http",
@@ -1086,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-listing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corlith-core",
@@ -1101,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-mail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -1131,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1167,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-paths"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corlith-core",
@@ -1182,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1219,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-search"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "corlith-core",
@@ -1235,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corlith-core",
  "hex",
@@ -1253,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-theme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corlith-core",
  "hex",
@@ -1266,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "corlith-core",
@@ -6109,7 +6127,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "flate2",

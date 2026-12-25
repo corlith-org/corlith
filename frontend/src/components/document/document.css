@@ -30,7 +30,8 @@
   margin-block-start: var(--space-8);
 }
 
-.ui-document > :first-child {
+/* Not a window over the page: its margins hold it in the middle. */
+.ui-document > :first-child:where(:not(dialog)) {
   margin-block-start: 0;
 }
 
@@ -544,14 +545,65 @@
 }
 
 .ui-choice__icon {
-  flex: none;
   inline-size: 1.5rem;
   block-size: 1.5rem;
+}
+
+/* ---- Icons of the site ---- */
+.ui-icon {
+  flex: none;
+  inline-size: 1.25em;
+  block-size: 1.25em;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.ui-icon--medium {
+  inline-size: 2rem;
+  block-size: 2rem;
+}
+
+.ui-icon--large {
+  inline-size: 3.5rem;
+  block-size: 3.5rem;
+}
+
+/* ---- A row of links: each at least 44 px high and wide ---- */
+.ui-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-links--stacked {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.ui-links__link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-inline-size: 2.75rem;
+  min-block-size: 2.75rem;
+  overflow-wrap: anywhere;
+}
+
+.ui-links__link[aria-current] {
+  font-weight: 700;
+}
+
+.ui-icon-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .ui-note__title {
@@ -811,6 +863,32 @@
   box-shadow: inset 0 0 0 1px currentColor;
 }
 
+/* Beside its box where the headings of the columns are folded away; elsewhere the box says enough. */
+.ui-table__all {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.ui-table__all > span {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@container table (max-width: 40rem) {
+  .table--folds .ui-table__all > span {
+    position: static;
+    inline-size: auto;
+    block-size: auto;
+    clip-path: none;
+    white-space: normal;
+  }
+}
+
 .ui-actions--bulk {
   padding: var(--space-3);
   background: var(--ui-tint);
@@ -919,9 +997,19 @@
   color: var(--color-muted);
 }
 
+.ui-film {
+  margin: 0;
+}
+
+.ui-film figcaption {
+  margin-block-start: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
 /* On a wide page these would be larger than what they say. */
 .ui-chart,
-.ui-video {
+.ui-film,
+.ui-video__player {
   max-inline-size: 48rem;
 }
 
@@ -944,24 +1032,6 @@
   display: block;
 }
 
-.ui-viewer {
-  width: min(64rem, 100vw - 2rem);
-}
-
-.ui-viewer .ui-image img {
-  max-height: 65vh;
-  margin-inline: auto;
-}
-
-/* However low the screen and long the caption, the ways on and out stay in sight. */
-.ui-viewer .dialog__footer {
-  position: sticky;
-  inset-block-end: calc(-1 * var(--space-6));
-  margin-block-end: calc(-1 * var(--space-6));
-  padding-block: var(--space-3);
-  background: inherit;
-}
-
 /* A file's name may be one long word. */
 .ui-form .field label,
 .ui-form legend,
@@ -971,13 +1041,17 @@
 }
 
 .ui-video {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ui-video__picture {
   position: relative;
   display: grid;
   place-items: center;
   aspect-ratio: 16 / 9;
   overflow: hidden;
   background: #17191c;
-  border: 1px solid var(--ui-line);
   border-radius: var(--radius);
 }
 
@@ -989,19 +1063,29 @@
   object-fit: cover;
 }
 
-.ui-video__label {
+/* Round, in the middle, and light on dark whatever is behind it. */
+.ui-video__play {
   position: relative;
-  max-width: calc(100% - 2rem);
-  padding: var(--space-2) var(--space-4);
-  font-weight: 600;
-  color: #fff;
+  inline-size: 4.5rem;
+  block-size: 4.5rem;
+  padding: 1.125rem;
+  fill: #fff;
+  background: #17191ce6;
+  border: 2px solid #fff;
+  border-radius: 50%;
+}
+
+.ui-video:hover .ui-video__play {
   background: #17191c;
-  border: 1px solid #fff;
-  border-radius: var(--radius);
+}
+
+.ui-video__label {
+  font-weight: 600;
 }
 
 .ui-video__player {
   display: block;
+  border: 0;
   inline-size: 100%;
   aspect-ratio: 16 / 9;
   background: #000;
@@ -1068,11 +1152,13 @@
   background: currentColor;
 }
 
-.ui-countdown__left {
-  display: block;
-  font-size: clamp(1.125rem, 6.5cqi, var(--text-xl));
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+.ui-countdown {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ui-countdown > p {
+  margin: 0;
 }
 
 .ui-copy {
@@ -1489,10 +1575,9 @@
   }
 }
 
-/* ---- Slides: in turn with scripts, below each other without ---- */
-.ui-slides {
-  display: grid;
-  gap: var(--space-3);
+/* ---- Slides: the Page Designer's row (`parts-shared.css`), with a picture and words on each ---- */
+.ui-parts--apart {
+  display: contents;
 }
 
 .ui-slides--full {
@@ -1504,9 +1589,30 @@
   overflow-x: clip;
 }
 
-.ui-slides__stage {
+.ui-slide > .ui-layer {
   display: grid;
-  gap: var(--space-4);
+  gap: var(--space-3);
+  justify-items: start;
+}
+
+.ui-slides .part-carousel__frame {
+  --arrows-at: calc(50% - 1.375rem);
+}
+
+@media (width <= 64rem) {
+  .ui-slides:is(.part-carousel--across-3, .part-carousel--across-4, .part-carousel--across-5, .part-carousel--across-6) {
+    --across: 2;
+  }
+}
+
+@media (width <= 40rem) {
+  .ui-slides[class*="part-carousel--across-"] {
+    --across: 1;
+  }
+
+  .ui-slides .part-carousel__bar {
+    padding-inline: 0;
+  }
 }
 
 .ui-slide {
@@ -1514,14 +1620,11 @@
   display: grid;
   grid-template: repeat(3, auto) / repeat(3, minmax(0, 1fr));
   gap: var(--space-2);
+  flex: 1;
   min-block-size: 14rem;
   overflow: hidden;
   border: 1px solid var(--ui-line);
   border-radius: var(--radius);
-}
-
-.ui-slide[hidden] {
-  display: none;
 }
 
 .ui-slide > img,
@@ -1666,13 +1769,28 @@
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .ui-slides__stage--fade .ui-slide {
-    animation: ui-fade 400ms ease-out;
+/* The words of a slide have the picture's whole height to themselves on a phone, or their own place below it. */
+@media (width <= 40rem) {
+  .ui-slides--below .ui-slide {
+    grid-template: auto / minmax(0, 1fr);
+    align-content: start;
+    min-block-size: 0;
   }
 
-  .ui-slides__stage--slide .ui-slide {
-    animation: ui-slide 400ms ease-out;
+  .ui-slides--below .ui-slide > * {
+    grid-area: auto;
+    max-inline-size: none;
+    margin: 0;
+  }
+
+  .ui-slides--below .part-carousel__frame {
+    --arrows-at: min(20vw, 8rem);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ui-slides--fade .part-carousel__slide[data-now] {
+    animation: ui-fade 400ms ease-out;
   }
 }
 
@@ -1682,41 +1800,12 @@
   }
 }
 
-@keyframes ui-slide {
-  from {
-    transform: translateX(3rem);
-  }
-}
-
-.ui-slides__controls,
-.ui-slides__choose {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ui-document .ui-slides__choose button {
+.ui-document .part-carousel__picture {
   min-inline-size: 2.75rem;
   min-block-size: 2.75rem;
-  padding: var(--space-1);
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 1px solid var(--ui-line-strong);
-  border-radius: var(--radius);
-  cursor: pointer;
 }
 
-.ui-document .ui-slides__choose button[aria-current] {
-  font-weight: 700;
-  outline: 3px solid currentColor;
-  outline-offset: 1px;
-}
-
-.ui-slides__choose img {
+.ui-document .part-carousel__picture img {
   display: block;
   inline-size: 5rem;
   aspect-ratio: 4 / 3;
@@ -1783,52 +1872,20 @@
 }
 
 .ui-compare {
-  display: grid;
-  gap: var(--space-2);
   max-inline-size: 48rem;
 }
 
-.ui-compare--apart {
-  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
-}
-
-/* What the slider changes is for screen readers; the two names say it to the eye. */
-.ui-compare > label {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.ui-compare__stage {
-  position: relative;
-}
-
-.ui-compare__stage img {
+.ui-compare img {
   display: block;
   inline-size: 100%;
-  aspect-ratio: 3 / 2;
+  block-size: 100%;
   object-fit: cover;
 }
 
-.ui-compare__over {
-  position: absolute;
-  inset: 0;
-}
-
-.ui-compare input,
 .ui-range input {
   inline-size: 100%;
   min-block-size: 2.75rem;
   accent-color: var(--ui-accent);
-}
-
-.ui-compare__names {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-4);
 }
 
 .ui-map {
@@ -1909,22 +1966,119 @@
 
 .ui-floating.ui-floating--top_left,
 .ui-floating.ui-floating--top_right {
-  inset-block-start: 1rem;
+  inset-block-start: var(--edge, 1rem);
 }
 
 .ui-floating.ui-floating--bottom_left,
 .ui-floating.ui-floating--bottom_right {
-  inset-block-end: 1rem;
+  inset-block-end: var(--edge, 1rem);
 }
 
 .ui-floating.ui-floating--top_left,
 .ui-floating.ui-floating--bottom_left {
-  inset-inline-start: 1rem;
+  inset-inline-start: var(--edge, 1rem);
 }
 
 .ui-floating.ui-floating--top_right,
 .ui-floating.ui-floating--bottom_right {
-  inset-inline-end: 1rem;
+  inset-inline-end: var(--edge, 1rem);
+}
+
+.ui-floating--near[popover] {
+  --edge: 0.5rem;
+}
+
+.ui-floating--far[popover] {
+  --edge: 5rem;
+}
+
+@media (width <= 40rem) {
+  .ui-floating--on-not_phones {
+    display: none;
+  }
+}
+
+@media (width > 40rem) {
+  .ui-floating--on-phones {
+    display: none;
+  }
+}
+
+/* One filled button has no box round it; its window opens beside it, away from the corner. */
+.ui-floating--button[popover] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0.75rem;
+  align-items: flex-end;
+  max-inline-size: calc(100vw - 2rem);
+  max-block-size: calc(100dvh - 2rem);
+  padding: 0;
+  overflow: visible;
+  background: none;
+  border: 0;
+}
+
+.ui-floating--button:is(.ui-floating--top_left, .ui-floating--bottom_left) {
+  align-items: flex-start;
+}
+
+.ui-floating--button:is(.ui-floating--top_left, .ui-floating--top_right) {
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+}
+
+.ui-floating .ui-corner {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 3.5rem;
+  padding: 0.75rem 1.25rem;
+  font: inherit;
+  font-weight: 600;
+  color: var(--part-on-accent);
+  text-decoration: none;
+  background: var(--part-accent);
+  border: 1px solid transparent;
+  border-radius: 3.5rem;
+  box-shadow: 0 2px 10px #0004;
+  cursor: pointer;
+}
+
+.ui-floating .ui-corner--round {
+  inline-size: 3.5rem;
+  padding: 0;
+}
+
+.ui-corner:focus-visible {
+  outline: 3px solid CanvasText;
+  outline-offset: 3px;
+}
+
+.ui-corner--round .part-drawing {
+  font-size: 1.25rem;
+}
+
+.ui-corner__window {
+  position: relative;
+  display: grid;
+  gap: var(--space-3);
+  inline-size: min(22rem, 100vw - 2rem);
+  min-block-size: 0;
+  padding: var(--space-4);
+  padding-block-start: 3rem;
+  overflow: auto;
+  color: var(--part-text);
+  background: var(--part-page);
+  border: 1px solid var(--part-line);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 24px #0003;
+}
+
+.ui-corner__close {
+  position: absolute;
+  inset-block-start: 0.125rem;
+  inset-inline-end: 0.125rem;
 }
 
 @media print {
@@ -1966,6 +2120,92 @@
 
 .ui-gallery--single {
   grid-template-columns: minmax(0, 48rem);
+}
+
+/* A number of columns: they fill the row, fewer on smaller windows. */
+.ui-gallery[class*="ui-gallery--columns-"] {
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+}
+
+.ui-gallery--masonry[class*="ui-gallery--columns-"] {
+  columns: var(--columns);
+}
+
+.ui-gallery--columns-1 {
+  --columns: 1;
+}
+
+.ui-gallery--columns-2 {
+  --columns: 2;
+}
+
+.ui-gallery--columns-3 {
+  --columns: 3;
+}
+
+.ui-gallery--columns-4 {
+  --columns: 4;
+}
+
+.ui-gallery--columns-5 {
+  --columns: 5;
+}
+
+.ui-gallery--columns-6 {
+  --columns: 6;
+}
+
+.ui-gallery--columns-7 {
+  --columns: 7;
+}
+
+.ui-gallery--columns-8 {
+  --columns: 8;
+}
+
+@media (width <= 64rem) {
+  .ui-gallery:is(.ui-gallery--columns-4, .ui-gallery--columns-5, .ui-gallery--columns-6, .ui-gallery--columns-7, .ui-gallery--columns-8) {
+    --columns: 3;
+  }
+}
+
+@media (width <= 40rem) {
+  .ui-gallery[class*="ui-gallery--columns-"]:not(.ui-gallery--columns-1) {
+    --columns: 2;
+  }
+}
+
+.ui-gallery--own img {
+  aspect-ratio: auto;
+}
+
+.ui-gallery--square img {
+  aspect-ratio: 1;
+}
+
+.ui-gallery--landscape img {
+  aspect-ratio: 4 / 3;
+}
+
+.ui-gallery--wide img {
+  aspect-ratio: 3 / 2;
+}
+
+.ui-gallery--over .ui-image {
+  position: relative;
+}
+
+/* On a ground of its own: what is under it may be any picture. */
+.ui-gallery--over figcaption {
+  position: absolute;
+  inset: auto 0 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: #fff;
+  background: #000000b3;
+  border-end-start-radius: var(--radius);
+  border-end-end-radius: var(--radius);
+  pointer-events: none;
 }
 
 /* ---- Schedules ---- */
@@ -2143,13 +2383,12 @@
 }
 
 /* A dialog has a surface of its own, whatever colour a theme gives the page's headings. */
-.dialog.ui-popup :is(h1, h2, h3, h4, h5, h6),
-.dialog.ui-viewer :is(h1, h2, h3, h4, h5, h6) {
+.dialog.ui-popup :is(h1, h2, h3, h4, h5, h6) {
   color: inherit;
 }
 
-/* ---- Quotations ---- */
-.ui-quote {
+/* ---- Quotations, and people ---- */
+.ui-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -2161,7 +2400,7 @@
   overflow-wrap: anywhere;
 }
 
-.ui-quote :is(blockquote, p, figcaption) {
+.ui-card :is(blockquote, p, figcaption) {
   margin: 0;
 }
 
@@ -2178,7 +2417,8 @@
 }
 
 .ui-quote__title,
-.ui-quote__name {
+.ui-quote__name,
+.ui-person__name {
   font-weight: 700;
 }
 
@@ -2189,17 +2429,20 @@
   margin-block-start: auto;
 }
 
-.ui-quote__who {
+.ui-quote__who,
+.ui-person__who {
   display: flex;
   align-items: center;
   gap: var(--space-3);
 }
 
-.ui-quote__who > div {
+.ui-quote__who > div,
+.ui-person__who > div {
   min-width: 0;
 }
 
-.ui-quote__who img {
+.ui-quote__who img,
+.ui-person__who img {
   flex: none;
   width: 3.5rem;
   height: 3.5rem;
@@ -2212,22 +2455,22 @@
 }
 
 /* In columns, the cards of a row are equally high. */
-.ui-columns__column:has(.ui-quote) {
+.ui-columns__column:has(.ui-card) {
   display: flex;
   flex-direction: column;
 }
 
-.ui-columns__column > .ui-quote,
-.ui-columns__column > .ui-section:has(> .ui-quote) {
+.ui-columns__column > .ui-card,
+.ui-columns__column > .ui-section:has(> .ui-card) {
   flex: 1;
 }
 
-.ui-columns__column > .ui-section:has(> .ui-quote) {
+.ui-columns__column > .ui-section:has(> .ui-card) {
   display: flex;
   flex-direction: column;
 }
 
-.ui-columns__column > .ui-section > .ui-quote {
+.ui-columns__column > .ui-section > .ui-card {
   flex: 1;
 }
 
@@ -2244,8 +2487,8 @@
   border-radius: var(--radius);
 }
 
-/* One quotation after another, each in its own section, never touches the next. */
-.ui-section:has(> .ui-quote) + .ui-section:has(> .ui-quote) {
+/* One card after another, each in its own section, never touches the next. */
+.ui-section:has(> .ui-card) + .ui-section:has(> .ui-card) {
   margin-block-start: var(--space-6);
 }
 

@@ -4927,6 +4927,8 @@ async fn check_import(
     // Listings: every one the store will hold against the subtypes it will hold, and the ones
     // that change against the site's paths (fifteenth review F14: not the archive alone).
     crate::listings::check_import(ctx, db, &after, &stored).await?;
+    // The site's styles: fonts the theme it will have brings.
+    crate::design::site::check_import(ctx, &after, &stored).await?;
     // Stage sets: against the content types and the items in their stages.
     crate::stages::config::check_import(db, &after, &stored).await?;
     // Search settings: against the subtypes they name.

@@ -17,8 +17,9 @@ use sqlx::sqlite::SqliteError;
 /// * a deadlock or a serialization failure (SQLSTATE `40001` or `40P01`; MySQL's 1213) is an
 ///   [`Error::Storage`] that [`is_transient`] recognises: running the whole transaction again
 ///   may succeed ([`crate::Db::retry_transient`]);
-/// * everything else (including lock-wait timeouts and `SQLITE_BUSY`) is an opaque
-///   [`Error::Storage`].
+/// * `SQLITE_BUSY` is an [`Error::Storage`] that this crate recognises, to wait on where nothing
+///   was begun yet ([`crate::SQLITE_WRITE_WAIT`]);
+/// * everything else (including lock-wait timeouts) is an opaque [`Error::Storage`].
 ///
 /// The constraint name is the one the schema declared, on every backend: Postgres reports
 /// it; MySQL and MariaDB name the key in the message; SQLite names only the columns, which
@@ -35,6 +36,7 @@ pub fn map_error(error: sqlx::Error) -> Error {
                 constraint_name(db.as_ref())
             )),
             _ if transient(db.as_ref()) => Error::storage(format!("{TRANSIENT}: {error}")),
+            _ if locked(db.as_ref()) => Error::storage(format!("{BUSY}: {error}")),
             _ if timed_out(db.as_ref()) => Error::storage(format!("{TIMED_OUT}: {error}")),
             _ => Error::storage(error),
         },
@@ -61,6 +63,23 @@ fn transient(db: &dyn DatabaseError) -> bool {
 /// transaction may be run again.
 pub fn is_transient(error: &Error) -> bool {
     matches!(error, Error::Storage(message) if message.starts_with(TRANSIENT))
+}
+
+/// How [`map_error`] begins what SQLite refused because another connection was writing.
+const BUSY: &str = "another write held the database";
+
+/// `SQLITE_BUSY` or `SQLITE_LOCKED`, including their extended codes.
+pub(crate) fn locked(db: &dyn DatabaseError) -> bool {
+    db.try_downcast_ref::<SqliteError>().is_some()
+        && db
+            .code()
+            .and_then(|code| code.parse::<i32>().ok())
+            .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+}
+
+/// Whether `error` is SQLite's "busy", as [`map_error`] says it.
+pub(crate) fn is_locked(error: &Error) -> bool {
+    matches!(error, Error::Storage(message) if message.starts_with(BUSY))
 }
 
 /// How [`map_error`] begins the end of a statement by the server's own limit of time.

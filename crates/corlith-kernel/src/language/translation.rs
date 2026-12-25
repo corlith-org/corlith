@@ -628,7 +628,8 @@ pub async fn slot_shown(
 }
 
 /// The path of item `id` of `entity_type` (a type with public pages) in language `code` for
-/// `principal`, decoded and without the language's URL prefix: its alias in that language when
+/// `principal`, decoded and without the language's URL prefix: `/` of the home page
+/// ([`AppContext::home_item`]), else its alias in that language when
 /// `principal` may see that version ([`slot_shown`]), else its site-wide alias, else its
 /// internal path (`/content/<id>`, `/term/<id>`). **Every address of an item in a language is
 /// built here** (links, menus, the switcher, `hreflang`, the sitemap, redirects, a page's own
@@ -640,10 +641,6 @@ pub async fn path_for(
     id: Uuid,
     code: &str,
 ) -> Result<String> {
-    // The item the home page shows is at `/` (`crate::home`).
-    if entity_type == crate::CONTENT && crate::home::is_item(ctx, principal, id).await? {
-        return Ok("/".to_owned());
-    }
     if let Some(alias) = alias_for(ctx, principal, entity_type, id, code).await? {
         return Ok(alias);
     }
@@ -661,6 +658,9 @@ pub async fn alias_for(
     id: Uuid,
     code: &str,
 ) -> Result<Option<String>> {
+    if crate::paths::is_home(ctx, entity_type, id).await? {
+        return Ok(Some(crate::paths::HOME.to_owned()));
+    }
     let none = corlith_paths::schema::NO_LANGUAGE;
     if code != none
         && let Some(alias) = ctx.paths.alias_record(entity_type, id, code).await?
@@ -696,20 +696,15 @@ pub async fn addresses_for(
             .aliases_with_sources(entity_type, ids, code)
             .await?;
         for (id, (path, sources)) in translated {
-            if found.contains_key(&id)
+            if found
+                .get(&id)
+                .is_some_and(|address| address != crate::paths::HOME)
                 && slot_shown(ctx, principal, id, code).await?
                 && crate::paths::address_shown(ctx, entity_type, id, code, &sources).await?
             {
                 found.insert(id, corlith_paths::encode(&path));
             }
         }
-    }
-    if entity_type == crate::CONTENT
-        && let Some(home) = crate::home::chosen_item(ctx).await?
-        && found.contains_key(&home)
-        && crate::home::is_item(ctx, principal, home).await?
-    {
-        found.insert(home, "/".to_owned());
     }
     Ok(found)
 }

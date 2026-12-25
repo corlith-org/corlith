@@ -4,6 +4,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { toEditable, type EditableField } from "../lib/field-settings";
 import { field } from "../test/fixtures";
+import { ANONYMOUS, renderWithPage } from "../test/harness";
 import type { ValidationErrors } from "../types/contract";
 import { FieldDefinitionEditor } from "./FieldDefinitionEditor";
 
@@ -50,6 +51,33 @@ describe("FieldDefinitionEditor", () => {
     fireEvent.change(name, { target: { value: "hero" } });
     await userEvent.type(label, "!");
     expect(last(spy)[0]).toMatchObject({ label: "Hero Image!", name: "hero" });
+  });
+
+  it("turns designing on and off for a composition, beside its other settings", async () => {
+    const spy = vi.fn();
+    const settings = { max_parts: 20 };
+    render(<Harness initial={[toEditable(field({ name: "body", field_type: "composition", settings }))]} spy={spy} />);
+    const design = screen.getByRole("checkbox", { name: "Pages can be designed" });
+    expect(design).not.toBeChecked();
+    await userEvent.click(design);
+    expect(last(spy)[0]?.settings).toEqual({ max_parts: 20, design: true });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Settings/ }), { target: { value: '{"max_parts":30}' } });
+    expect(last(spy)[0]?.settings).toEqual({ max_parts: 30, design: true });
+    await userEvent.click(design);
+    expect(last(spy)[0]?.settings).toEqual({ max_parts: 30 });
+  });
+
+  it("leads who may change permissions to those of designing, once it is turned on", async () => {
+    const fields = [toEditable(field({ name: "body", field_type: "composition", settings: {} }))];
+    const as = (permissions: string[]) => renderWithPage(<Harness initial={fields} spy={vi.fn()} />, { auth: { ...ANONYMOUS, permissions } });
+    const administrator = as(["role.administer"]);
+    expect(screen.queryByRole("link")).toBeNull();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Pages can be designed" }));
+    expect(screen.getByRole("link", { name: /^Choose who may design/ })).toHaveAttribute("href", "/admin/people/permissions#permission-design.use");
+    administrator.unmount();
+    as([]);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Pages can be designed" }));
+    expect(screen.queryByRole("link")).toBeNull();
   });
 
   it("locks names of existing fields and confirms their removal", async () => {

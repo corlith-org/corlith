@@ -58,7 +58,8 @@
 //! (`veto`, `collect`, `alter`) always fail closed: an altering plugin may be sanitising
 //! what it alters (on `load` as much as on `before_save`), so skipping it would serve what it
 //! exists to clean. *busy* covers a full queue and an
-//! exhausted time budget; *denied* a delivery the current classification or grant no
+//! exhausted time budget; *timeout* also a call that spent its time waiting behind other
+//! plugins (`Behind`: no fault of its own); *denied* a delivery the current classification or grant no
 //! longer allows. The manager applies the table to bus deliveries itself (a failure of a
 //! `skip`/`ignore` class is answered with the unchanged payload; any other failure is
 //! returned as the error), so a caller only has to treat an error as a veto or denial —
@@ -268,6 +269,9 @@ pub enum Failure {
     Suspended,
     /// The call hit its wall-clock deadline.
     Timeout,
+    /// The call ran and hit its deadline, but mostly waited behind other plugins: no fault of the
+    /// plugin, and not to be repeated either, since part of its work may be done.
+    Behind,
     /// Any other sandbox fault: trap, panic, fuel, memory, resource or host-call limit.
     Trap,
     /// The current classification or grant no longer allows the delivery.
@@ -275,10 +279,11 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub const ALL: [Failure; 5] = [
+    pub const ALL: [Failure; 6] = [
         Failure::Busy,
         Failure::Suspended,
         Failure::Timeout,
+        Failure::Behind,
         Failure::Trap,
         Failure::Denied,
     ];
@@ -293,6 +298,8 @@ impl Failure {
                     Some(Self::Busy)
                 } else if message.starts_with("suspended") {
                     Some(Self::Suspended)
+                } else if message.starts_with("behind") {
+                    Some(Self::Behind)
                 } else if message.starts_with("deadline exceeded") {
                     Some(Self::Timeout)
                 } else if crate::guard::is_fault(error) {
@@ -335,7 +342,7 @@ pub struct FailureRule {
     /// What it covers.
     pub covers: &'static str,
     /// The outcome for each failure, in [`Failure::ALL`] order.
-    pub outcomes: [OnFailure; 5],
+    pub outcomes: [OnFailure; 6],
 }
 
 impl FailureRule {
@@ -352,7 +359,7 @@ const fn row(class: &'static str, covers: &'static str, outcome: OnFailure) -> F
     FailureRule {
         class,
         covers,
-        outcomes: [outcome; 5],
+        outcomes: [outcome; 6],
     }
 }
 
@@ -435,6 +442,21 @@ const FROZEN_ENTITY_KEYS: &[&str] = &[
 impl HookClass {
     pub fn new(data: Data, effect: Effect) -> Self {
         Self { data, effect }
+    }
+
+    /// Whether a notification of this class is kept for a plugin that has no place for it now
+    /// ([`crate::Host::keep_notification`]): all but the counts of visits, searches and the like,
+    /// and what a plugin reads along of hooks that ask something.
+    pub fn is_kept(&self) -> bool {
+        self.effect == Effect::Notify
+            && match &self.data {
+                Data::Event(event) => matches!(
+                    event,
+                    Event::AccountCreated | Event::AccountSignedIn | Event::MailResult
+                ),
+                Data::Visits => false,
+                _ => true,
+            }
     }
 
     /// Whether this is a restriction-class hook whose decisions may be cached: a
@@ -919,6 +941,8 @@ pub const ENTITY_EVENTS: &[(&str, Effect)] = &[
     ("before_delete", Effect::Veto),
     ("deleted", Effect::Notify),
     ("restrict_query", Effect::Collect),
+    // Names the item only; the broad hook of this name, which has the values, is refused.
+    ("pending_saved", Effect::Notify),
 ];
 /// Subtype and field definition events (notifications).
 pub const SUBTYPE_EVENTS: &[&str] = &["created", "updated", "deleted", "renamed"];
@@ -1402,6 +1426,7 @@ mod tests {
         for (hook, effect) in [
             ("entity.content.before_save", Effect::Alter),
             ("entity.content.article.saved", Effect::Notify),
+            ("entity.content.pending_saved", Effect::Notify),
             ("entity.content.article.body.normalize_field", Effect::Alter),
             ("entity.content.before_delete", Effect::Veto),
             ("entity.content.validate", Effect::Collect),
@@ -1416,6 +1441,7 @@ mod tests {
         for hook in [
             "entity.before_save",
             "entity.load",
+            "entity.pending_saved",
             "subtype.created",
             "field.deleted",
             "field_type.text.normalize_field",

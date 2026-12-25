@@ -276,6 +276,20 @@ impl ItemQuery {
     }
 }
 
+/// Whether `path` can be the address of an item: a path of this site, without a query.
+pub fn check_item_path(path: &str) -> Checked {
+    let plain = path.len() <= 1_000
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(['?', '#', '\\'])
+        && !path.chars().any(char::is_control);
+    if plain {
+        Ok(())
+    } else {
+        invalid("an address is a path of this site, without `?` and `#`")
+    }
+}
+
 /// One page of items, each as `entity-get` gives it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemPage {
@@ -295,9 +309,13 @@ pub struct FormattedValue {
     pub format: Option<String>,
 }
 
+/// Most formatted texts of one field in one save.
+pub const MAX_TEXTS: usize = 100;
+
 fn check_fields(
     fields: &BTreeMap<String, Value>,
     texts: &BTreeMap<String, FormattedValue>,
+    lists: &BTreeMap<String, Vec<FormattedValue>>,
     as_visitor: bool,
 ) -> Checked {
     for (name, value) in fields {
@@ -312,11 +330,24 @@ fn check_fields(
             return invalid(format!("formatted text of `{name}` goes into `texts`"));
         }
     }
-    for (name, value) in texts {
+    for (name, values) in lists {
+        check_name("a field", name)?;
+        if fields.contains_key(name) || texts.contains_key(name) {
+            return invalid(format!("`{name}` is given twice"));
+        }
+        if values.len() > MAX_TEXTS {
+            return Err(ServiceError::too_large(format!(
+                "a field takes at most {MAX_TEXTS} texts"
+            )));
+        }
+    }
+    for name in texts.keys() {
         check_name("a field", name)?;
         if fields.contains_key(name) {
             return invalid(format!("`{name}` is given twice"));
         }
+    }
+    for value in texts.values().chain(lists.values().flatten()) {
         if value.text.len() > MAX_TEXT_BYTES {
             return Err(ServiceError::too_large(format!(
                 "a formatted text is at most {MAX_TEXT_BYTES} bytes"
@@ -360,6 +391,10 @@ pub struct ItemSave {
     pub fields: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub texts: BTreeMap<String, FormattedValue>,
+    /// Every text of a field that holds several, in their order: they take the place of those
+    /// there are. A field is here or in `texts`, never in both.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub text_lists: BTreeMap<String, Vec<FormattedValue>>,
     /// Composition fields; only with `as_visitor`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub compositions: BTreeMap<String, Value>,
@@ -399,13 +434,16 @@ impl ItemSave {
             check_line("the title", title, true)?;
         }
         self.language.as_deref().map_or(Ok(()), check_language)?;
-        check_fields(&self.fields, &self.texts, self.as_visitor)?;
+        check_fields(&self.fields, &self.texts, &self.text_lists, self.as_visitor)?;
         if !self.compositions.is_empty() && !self.as_visitor {
             return invalid("a composition is written by a person");
         }
         for name in self.compositions.keys() {
             check_name("a field", name)?;
-            if self.fields.contains_key(name) || self.texts.contains_key(name) {
+            if self.fields.contains_key(name)
+                || self.texts.contains_key(name)
+                || self.text_lists.contains_key(name)
+            {
                 return invalid(format!("`{name}` is given twice"));
             }
         }
@@ -445,6 +483,10 @@ pub struct Translation {
     pub fields: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub texts: BTreeMap<String, FormattedValue>,
+    /// Every text of a field that holds several, in their order: they take the place of those
+    /// there are. A field is here or in `texts`, never in both.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub text_lists: BTreeMap<String, Vec<FormattedValue>>,
     /// Published at once, which needs `translations:publish`; otherwise a draft.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub publish: bool,
@@ -454,7 +496,7 @@ impl Translation {
     pub fn check(&self) -> Checked {
         check_language(&self.language)?;
         check_line("the title", &self.title, true)?;
-        check_fields(&self.fields, &self.texts, self.as_visitor)
+        check_fields(&self.fields, &self.texts, &self.text_lists, self.as_visitor)
     }
 }
 
@@ -690,6 +732,8 @@ pub struct MemoryContent {
     pub items: BTreeMap<(String, String), Value>,
     /// What no visitor may see.
     pub hidden: BTreeSet<ItemRef>,
+    /// By address.
+    pub addresses: BTreeMap<String, ItemRef>,
     pub site: SiteInfo,
     pub previews: Vec<PreviewLink>,
     /// By list: positions by item id.
@@ -704,6 +748,12 @@ pub struct MemoryContent {
 }
 
 impl MemoryContent {
+    /// The id of the item of this type at `path`.
+    pub fn at(&self, entity_type: &str, path: &str) -> Option<String> {
+        let item = self.addresses.get(path)?;
+        (item.entity_type == entity_type).then(|| item.id.clone())
+    }
+
     fn sees(&self, as_visitor: bool, entity_type: &str, id: &str) -> bool {
         !as_visitor || !self.hidden.contains(&ItemRef::new(entity_type, id))
     }
@@ -804,10 +854,15 @@ impl MemoryContent {
         };
         let mut fields = save.fields.clone();
         fields.extend(save.compositions.clone());
-        for (name, text) in &save.texts {
+        let formatted = |text: &FormattedValue| {
             let format = text.format.as_deref().unwrap_or("package");
-            let value = serde_json::json!({ "value": text.text, "format": format });
-            fields.insert(name.clone(), value);
+            serde_json::json!({ "value": text.text, "format": format })
+        };
+        for (name, text) in &save.texts {
+            fields.insert(name.clone(), formatted(text));
+        }
+        for (name, texts) in &save.text_lists {
+            fields.insert(name.clone(), texts.iter().map(formatted).collect());
         }
         let plain = [
             ("title", &save.title),
@@ -1049,6 +1104,48 @@ mod tests {
         ];
         for (index, change) in bad.iter().enumerate() {
             assert!(!problems(change).is_empty(), "case {index}");
+        }
+    }
+
+    #[test]
+    fn a_field_takes_its_texts_once_and_not_too_many() {
+        let text = FormattedValue {
+            text: "One".to_owned(),
+            format: None,
+        };
+        let save = |texts: usize, twice: bool| ItemSave {
+            id: Some("1".to_owned()),
+            texts: twice
+                .then(|| ("body".to_owned(), text.clone()))
+                .into_iter()
+                .collect(),
+            text_lists: BTreeMap::from([("body".to_owned(), vec![text.clone(); texts])]),
+            ..ItemSave::default()
+        };
+        assert!(save(3, false).check().is_ok() && save(0, false).check().is_ok());
+        assert!(save(1, true).check().is_err(), "given twice");
+        let many = save(MAX_TEXTS + 1, false).check().expect_err("too many");
+        assert_eq!(many.code, "too_large");
+        let mut chosen = save(1, false);
+        for text in chosen.text_lists.values_mut().flatten() {
+            text.format = Some("full".to_owned());
+        }
+        assert!(chosen.check().is_err(), "a package chooses no format");
+    }
+
+    #[test]
+    fn an_address_is_a_path_of_the_site() {
+        check_item_path("/about/us").expect("valid");
+        for bad in [
+            "about",
+            "//evil.example",
+            "/a?b",
+            "/a#b",
+            "/a\\b",
+            "/a\nb",
+            "",
+        ] {
+            assert!(check_item_path(bad).is_err(), "{bad:?}");
         }
     }
 }

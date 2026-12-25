@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithPage } from "../../test/harness";
 import type { UiDocument, UiNode } from "../../types/ui-document";
+import "../parts/basic/atHand";
 import { UiDocumentView } from "../UiDocumentView";
 import { maskPattern } from "./fields";
 import { movedBy } from "./ScheduleView";
@@ -33,7 +34,8 @@ describe("the larger nodes without scripts", () => {
     for (const there of ["one.png", "two.png", "On top", "plan.pdf", "a.mp3#t=90", "Hello all", "old.png", "new.png", "Quay", "Help", "a.png", "b.png", "Now"]) {
       expect(html).toContain(there);
     }
-    expect(html).not.toContain("<button");
+    // The stylesheet hides what does nothing without scripts (`scripting: none`): only the buttons of the slides are written.
+    expect(html.match(/<button[^>]*class="[^"]*"/g)?.every((button) => button.includes("part-carousel__"))).toBe(true);
     expect(html).not.toContain(" style=");
     expect(html).not.toMatch(/<(iframe|object|embed|script)/);
   });
@@ -53,35 +55,16 @@ describe("the larger nodes without scripts", () => {
   });
 });
 
-describe("slides", () => {
-  const slides = { type: "slides", label: "Views", autoplay_seconds: 5, slides: [{ picture: picture("one") }, { picture: picture("two") }] };
-
-  it("show one at a time and move until the reader takes over", () => {
-    vi.useFakeTimers();
-    show(slides);
-    expect(screen.getByRole("group", { name: "1 of 2" })).toBeVisible();
-    act(() => {
-      vi.advanceTimersByTime(5000);
-    });
-    expect(screen.getByRole("group", { name: "2 of 2" })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Next slide" }));
-    act(() => {
-      vi.advanceTimersByTime(20_000);
-    });
-    expect(screen.getByRole("group", { name: "1 of 2" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Move the slides on" })).toBeInTheDocument();
+it("slides never move by themselves for whoever wants less movement", () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  show({ type: "slides", label: "Views", autoplay_seconds: 5, slides: [{ picture: picture("one") }, { picture: picture("two") }] });
+  act(() => {
+    vi.advanceTimersByTime(30_000);
   });
-
-  it("never move for whoever wants less movement", () => {
-    vi.useFakeTimers();
-    vi.stubGlobal("matchMedia", () => ({ matches: true }));
-    show(slides);
-    act(() => {
-      vi.advanceTimersByTime(30_000);
-    });
-    expect(screen.getByRole("group", { name: "1 of 2" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Pause the slides" })).not.toBeInTheDocument();
-  });
+  expect(screen.getByRole("button", { name: "1 of 2" })).toHaveAttribute("aria-pressed", "true");
+  // They may still ask for it.
+  expect(screen.getByRole("button", { name: "Play" })).toBeInTheDocument();
 });
 
 it("a video has its captions once it plays", async () => {

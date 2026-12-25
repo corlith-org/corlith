@@ -442,7 +442,7 @@ async fn render(
     };
     // A visit of the internal address goes to the page's own address.
     if matches!(&place, Shown::Page(via) if via.0.is_none()) {
-        return Ok(paths::moved_to(&localized(ctx, &here).await?));
+        return Ok(paths::moved_to(ctx, &localized(ctx, &here).await?).await?);
     }
     let prepared = listings::prepare(ctx, &listing).await?;
     // The address parameter: an id, and for a term one the visitor may view (anything else
@@ -652,7 +652,7 @@ pub async fn feed(
             return Err(not_found());
         };
         let path = format!("{}/{}", spec.path, listings::FEED_SEGMENT);
-        return Ok(paths::moved_to(&localized(&ctx, &path).await?));
+        return Ok(paths::moved_to(&ctx, &localized(&ctx, &path).await?).await?);
     }
     // Bounded by what the listing declares (a "within the last N days" criterion; thirty-first
     // review X1): the feed's max-age is no longer than its items hold.

@@ -21,6 +21,8 @@ fn config(home_page: impl Into<String>) -> SiteConfig {
         front_page_subtype: String::new(),
         visitor_account_links: true,
         home_page: home_page.into(),
+        slogan: String::new(),
+        icon: None,
     }
 }
 
@@ -321,6 +323,19 @@ async fn a_listing_as_the_home_page_and_in_the_sitemap_breadcrumbs_and_feed(db: 
     let trail = crumbs(&post.props["layout"]);
     assert_eq!(trail.len(), 2, "{trail:?}");
     assert_eq!(trail[0].1, json!("/"));
+
+    // One that asks to be left out of search engines is in no sitemap as the home page either.
+    let mut hidden = listings::get(ctx, "blog").await.expect("there");
+    hidden.page.as_mut().expect("a page").noindex = true;
+    let operator = Actor::testing_operator();
+    listings::save(ctx, &operator, hidden, false)
+        .await
+        .expect("saved");
+    let sitemap = anonymous.get("/sitemap/1.xml").await.text();
+    assert!(
+        !sitemap.contains("/</loc>") && sitemap.contains("<loc>"),
+        "{sitemap}"
+    );
 
     home_is(ctx, "").await;
     let home = page(&mut anonymous, "/", "Site/Home").await;

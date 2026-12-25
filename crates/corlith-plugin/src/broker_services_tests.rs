@@ -26,7 +26,7 @@ const MANIFEST: &str = r#"
     api_version = "0.3"
     capabilities = [
         "records", "mail:send", "jobs", "media:read", "media:write", "content:meta",
-        "accounts:sign_in", "accounts:roles", "redirect:id.example.com", "config:read",
+        "accounts:sign_in", "accounts:roles", "redirect:id.example.com", "config:read", "kv",
     ]
 
     [records.orders]
@@ -200,6 +200,18 @@ async fn no_import_works_without_its_capability() {
         account_revoke("1", "member"),
     );
     assert!(guest.host.calls().is_empty(), "nothing reached the host");
+}
+
+/// PostgreSQL would refuse it with an error of the database, the others keep it.
+#[tokio::test]
+async fn a_zero_byte_is_refused_before_the_database() {
+    let guest = Guest::new();
+    assert_eq!(
+        import!(guest, kv_set("a", "one\0two")),
+        Err(codes::INVALID.into())
+    );
+    assert!(guest.host.calls().is_empty(), "nothing reached the host");
+    assert_eq!(import!(guest, kv_set("a", "one\ntwo")), Ok(()));
 }
 
 #[tokio::test]

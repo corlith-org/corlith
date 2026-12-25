@@ -68,6 +68,14 @@ impl<K: Hash + Eq + Clone> Buckets<K> {
         Ok(())
     }
 
+    /// Give `key` back one request that turned out to count towards something else.
+    pub fn give_back(&self, key: &K) {
+        let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((tokens, _)) = buckets.get_mut(key) {
+            *tokens = (*tokens + 1.0).min(self.capacity);
+        }
+    }
+
     /// Buckets currently kept.
     pub fn len(&self) -> usize {
         self.buckets
@@ -97,6 +105,11 @@ mod tests {
             wait <= Duration::from_secs(20) && wait > Duration::ZERO,
             "{wait:?}"
         );
+        // One that is given back can be taken again, and no more than there were.
+        buckets.give_back(&"a");
+        assert!(buckets.admit(&"a", start).is_ok());
+        assert!(buckets.admit(&"a", start).is_err());
+        buckets.give_back(&"nobody");
         // Another key has its own bucket.
         assert!(buckets.admit(&"b", start).is_ok());
         // A third of a minute later one request is back (3 a minute).

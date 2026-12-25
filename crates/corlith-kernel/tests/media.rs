@@ -22,7 +22,7 @@ use corlith_kernel::media::{
 };
 use corlith_kernel::{App, AppBuilder, AppContext, EntityEdit};
 use corlith_media::admission::UPLOADER_BUSY;
-use corlith_media::{ClientKey, FileRecord, Visibility};
+use corlith_media::{ClientKey, FileRecord, UploadPolicy, Visibility};
 use corlith_plugin::hook_policy::{
     Classification, Data, Effect, FAILURE_TABLE, Failure, OnFailure,
 };
@@ -525,7 +525,7 @@ async fn every_hostile_class_is_refused_or_neutralised(db: Db) {
         .await,
         "size",
     );
-    assert!(message.contains("larger than"), "{message}");
+    assert!(message.contains("at most 64 KB"), "{message}");
     refused(
         upload_as(
             ctx,
@@ -1098,6 +1098,8 @@ async fn image_renditions_are_generated_by_jobs(db: Db) {
     assert_eq!(derivative.mime, "image/png");
     // Its URL is signed; without the signature nothing is served.
     let view = ctx.media.view(&file);
+    // 16 by 8, made 4 wide: the browser is told, to choose among the renditions.
+    assert_eq!(view.rendition_sizes["thumb"], (4, 2));
     let url = view.renditions["thumb"].clone();
     let (path, query) = url.split_once('?').expect("signed");
     assert_eq!(path, format!("/files/renditions/thumb/{}", file.id));
@@ -1124,6 +1126,35 @@ async fn image_renditions_are_generated_by_jobs(db: Db) {
             .expect("collected"),
         0
     );
+}
+
+/// Pictures from before a rendition was configured are made ready too, each once; private ones and
+/// what cannot be scaled hold nothing up.
+#[corlith_db::test]
+async fn renditions_of_older_pictures_are_made_ready(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    role(ctx, "editor", &[MEDIA_UPLOAD]).await;
+    let editor = user(ctx, "editor", &["editor"]).await;
+    let editor = principal(ctx, Some(&editor)).await;
+    let mut files = Vec::new();
+    for (name, visibility, wide) in [
+        ("one.png", Visibility::Public, 16),
+        ("shut.png", Visibility::Private, 17),
+        ("two.png", Visibility::Public, 18),
+    ] {
+        let picture = png(wide, 8);
+        let stored = upload_as(ctx, &editor, name, None, visibility, &picture).await;
+        files.push(stored.expect("uploaded"));
+    }
+    let derivatives = &ctx.media.media().derivatives;
+    let ready = |index: usize| derivatives.ready("thumb", &files[index]);
+    assert!(ready(0).await.expect("read").is_none(), "no job ran yet");
+    assert_eq!(ctx.media.prepare().await.expect("prepares"), 2);
+    assert!(ready(0).await.expect("read").is_some());
+    assert!(ready(1).await.expect("read").is_none(), "a private one");
+    assert!(ready(2).await.expect("read").is_some());
+    assert_eq!(ctx.media.prepare().await.expect("prepares"), 0, "once");
 }
 
 /// Thirtieth review W8: what names a file without using it (the theme's logo, cached with the
@@ -1366,6 +1397,81 @@ async fn a_new_site_has_two_renditions(db: Db) {
         .await
         .expect("builds");
     assert!(names(&none).is_empty());
+}
+
+/// A new site takes films and sound, also after it was started again; what its settings say comes
+/// first, and a site that was there before keeps its types and is told the setting.
+#[corlith_db::test]
+async fn a_new_site_takes_films_and_sound(db: Db) {
+    let film = [&[0, 0, 0, 24][..], b"ftypisom\0\0\x02\0isomiso2", &[7; 64]].concat();
+    let sound = [&[0, 0, 0, 24][..], b"ftypM4A \0\0\x02\0isomiso2", &[7; 64]].concat();
+    for _ in 0..2 {
+        let app = AppBuilder::testing(db.clone())
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        let types = &ctx.media.policy().allowed_types;
+        assert!(
+            media::STARTING_FILMS
+                .iter()
+                .all(|film| types.iter().any(|one| one == film))
+        );
+    }
+    let app = AppBuilder::testing(db.clone())
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    role(ctx, "editor", &[MEDIA_UPLOAD]).await;
+    let editor = user(ctx, "editor", &["editor"]).await;
+    let editor = principal(ctx, Some(&editor)).await;
+    let upload = async |ctx: &AppContext, name: &str, bytes: &[u8]| {
+        upload_as(ctx, &editor, name, None, Visibility::Public, bytes).await
+    };
+    // What is shown and said is what gets through: the smaller of the setting and a request.
+    let most = ctx.media.policy().max_bytes;
+    assert!(most < UploadPolicy::default().max_bytes && most < ctx.body_limit as u64);
+    let mut long = film.clone();
+    long.resize(usize::try_from(most).expect("small") + 1, 7);
+    let refused = upload(ctx, "long.mp4", &long).await.expect_err("too large");
+    assert!(refused.to_string().contains("at most 7.9 MB"), "{refused}");
+    let kept = upload(ctx, "oven.mp4", &film).await.expect("a film");
+    assert_eq!(kept.mime, "video/mp4");
+    let kept = upload(ctx, "bell.m4a", &sound).await.expect("a sound");
+    assert_eq!(kept.mime, "audio/mp4");
+    // The bytes decide, as for every file.
+    for (name, bytes) in [
+        ("bell.mp4", &sound[..]),
+        ("oven.webm", &film[..]),
+        ("page.mp4", b"<html><script>alert(1)</script></html>"),
+    ] {
+        upload(ctx, name, bytes).await.expect_err(name);
+    }
+
+    let said = AppBuilder::testing(db.clone())
+        .settings(|settings| {
+            let only = json!({ "upload": { "allowed_types": ["image/png"] } });
+            settings.media = serde_json::from_value(only).expect("settings");
+        })
+        .build()
+        .await
+        .expect("builds");
+    assert_eq!(said.context().media.policy().allowed_types, ["image/png"]);
+
+    // A site made before.
+    app.context()
+        .config
+        .delete("system.module.films")
+        .await
+        .expect("forgotten");
+    let older = AppBuilder::testing(db).build().await.expect("builds");
+    let ctx = older.context();
+    let types = UploadPolicy::default().allowed_types;
+    assert_eq!(ctx.media.policy().allowed_types, types);
+    let refused = upload(ctx, "loaf.mp4", &[&film[..], b"other"].concat()).await;
+    let refused = refused.expect_err("not allowed").to_string();
+    assert!(refused.contains("media.upload.allowed_types"), "{refused}");
 }
 
 /// Pictures uploaded before a rendition was set up get theirs when somebody first looks.

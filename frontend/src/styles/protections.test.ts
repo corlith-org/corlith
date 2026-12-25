@@ -8,7 +8,12 @@ const css = readFileSync(resolve(process.cwd(), "src/styles/app.css"), "utf8");
 /** The text of every `@layer corlith-protect { … }` block, braces balanced. */
 function protectLayers(text: string): string[] {
   const blocks: string[] = [];
-  let at = text.indexOf("@layer corlith-protect");
+  // Its blocks, not the statement that puts it first.
+  const next = (from: number) => {
+    const found = text.slice(from).search(/@layer corlith-protect\s*\{/);
+    return found === -1 ? -1 : from + found;
+  };
+  let at = next(0);
   while (at !== -1) {
     const open = text.indexOf("{", at);
     let depth = 0;
@@ -24,7 +29,7 @@ function protectLayers(text: string): string[] {
       }
     }
     blocks.push(text.slice(open, end + 1));
-    at = text.indexOf("@layer corlith-protect", end);
+    at = next(end);
   }
   return blocks;
 }
@@ -52,6 +57,37 @@ describe("Corlith's accessibility protections (thirteenth review D8)", () => {
     ]) {
       expect(layered).toContain(declaration);
     }
+  });
+});
+
+describe("the layers (docs/design/page-designer.md, 4.3)", () => {
+  const tokens = readFileSync(resolve(process.cwd(), "src/styles/tokens.css"), "utf8");
+  const uncommented = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+
+  it("put the protections first and every other rule in the look's layer, so a design wins without either losing", () => {
+    for (const sheet of [css, tokens].map(uncommented)) {
+      expect(sheet).toMatch(/^@layer corlith-protect, corlith-look;/);
+      let depth = 0;
+      let top = "";
+      for (const char of sheet) {
+        if (char === "}") {
+          depth -= 1;
+        }
+        if (depth === 0 && char !== "}") {
+          top += char;
+        }
+        if (char === "{") {
+          depth += 1;
+        }
+      }
+      expect(depth).toBe(0);
+      expect(top.replace(/@layer corlith-(look|protect) \{/g, "").replace("@layer corlith-protect, corlith-look;", "").trim()).toBe("");
+    }
+  });
+
+  it("keep the skip link above whatever a design may stack", () => {
+    const link = /\.skip-link\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(Number(/z-index: (\d+)/.exec(link)?.[1])).toBeGreaterThan(50);
   });
 });
 

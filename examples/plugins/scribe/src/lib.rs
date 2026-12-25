@@ -24,6 +24,11 @@ fn perform(call: &Value) -> Result<Value> {
     Ok(match text(call, "do") {
         "info" => json!(corlith_plugin_sdk::site::info()?),
         "get" => json!(items::get(kind, id, &part(call, "options")?)?),
+        "at" => json!(items::at(
+            kind,
+            text(call, "path"),
+            &part(call, "options")?
+        )?),
         "query" => json!(items::query(kind, &part(call, "query")?)?),
         "save" => json!(items::save(kind, &part(call, "item")?)?),
         "delete" => json!(items::delete(kind, id, &part(call, "options")?)?),

@@ -118,13 +118,13 @@ enum Task {
         #[arg(long)]
         results: bool,
     },
-    /// Fuzz the untrusted-input parsers of the plugin, media, text and import crates with cargo-fuzz
+    /// Fuzz the untrusted-input parsers of the plugin, media, text, design and import crates with cargo-fuzz
     /// (nightly toolchain, `cargo install cargo-fuzz`). libFuzzer runs on Linux and macOS
     /// only; elsewhere this explains why and only checks that the targets compile.
     Fuzz {
         /// One target (plugin: `manifest`, `unpack`, `signature`, `archive`; media: `sniff`,
-        /// `svg`, `image_metadata`; text: `render`, `sanitise`; import:
-        /// `wordpress_export`); all when omitted.
+        /// `svg`, `image_metadata`; text: `render`, `sanitise`; design: `design_document`;
+        /// import: `wordpress_export`); all when omitted.
         target: Option<String>,
         /// Seconds per target.
         #[arg(long, default_value_t = 60)]
@@ -501,7 +501,7 @@ const E2E_DOWN: Step = step(
         "--remove-orphans",
     ],
 );
-const PLAYWRIGHT_BROWSER: Step = step(
+const PLAYWRIGHT_BROWSERS: Step = step(
     FRONTEND,
     "npm",
     &[
@@ -575,6 +575,20 @@ const FRONTEND_LINT: Step = step(FRONTEND, "npm", &["run", "lint"]);
 const FRONTEND_TYPES: Step = step(FRONTEND, "npm", &["run", "typecheck"]);
 const FRONTEND_TEST: Step = step(FRONTEND, "npm", &["run", "test:coverage"]);
 const FRONTEND_BUILD: Step = step(FRONTEND, "npm", &["run", "build"]);
+/// The frontend modules the server names are in the build, with their styles.
+const BUILT_FRONTEND: Step = step(
+    ".",
+    "cargo",
+    &[
+        "test",
+        "-p",
+        "corlith-http",
+        "--test",
+        "built_frontend",
+        "--",
+        "--include-ignored",
+    ],
+);
 const E2E: Step = step(FRONTEND, "npm", &["run", "e2e"]);
 /// The same suite against the SQLite stack: the SSR spec stops and restarts that stack's
 /// render service.
@@ -627,7 +641,7 @@ macro_rules! deny_fuzz {
 
 /// Every fuzz crate: the plugin crate's package and manifest parsers, the media crate's
 /// sniffing, SVG check and image metadata walk, the text crate's renderer and sanitiser, the
-/// import crate's reader of export files.
+/// Page Designer's compiler, the import crate's reader of export files.
 const FUZZ_CRATES: &[FuzzCrate] = &[
     FuzzCrate {
         dir: "crates/corlith-plugin/fuzz",
@@ -646,6 +660,12 @@ const FUZZ_CRATES: &[FuzzCrate] = &[
         targets: &["render", "sanitise"],
         check: step("crates/corlith-text/fuzz", "cargo", &["check", "--bins"]),
         deny: deny_fuzz!("crates/corlith-text/fuzz"),
+    },
+    FuzzCrate {
+        dir: "crates/corlith-design/fuzz",
+        targets: &["design_document"],
+        check: step("crates/corlith-design/fuzz", "cargo", &["check", "--bins"]),
+        deny: deny_fuzz!("crates/corlith-design/fuzz"),
     },
     FuzzCrate {
         dir: "crates/corlith-import/fuzz",
@@ -806,7 +826,7 @@ impl Task {
             Self::Down => vec![DOWN],
             Self::Plugins => vec![PLUGINS],
             Self::PackagePlugins => vec![PLUGINS, KEYGEN, PACK_HELLO, VERIFY_HELLO, PACK_THEME],
-            Self::Perf => vec![FRONTEND_BUILD],
+            Self::Perf => vec![FRONTEND_BUILD, BUILT_FRONTEND],
             Self::Dev => vec![UP, DEV],
             Self::Lint => vec![FMT, CLIPPY, FRONTEND_LINT, FRONTEND_TYPES],
             Self::TestRust => vec![
@@ -861,7 +881,7 @@ impl Task {
                 KEYGEN_LIST,
                 PACK_LISTED,
                 BUILD_LIST,
-                PLAYWRIGHT_BROWSER,
+                PLAYWRIGHT_BROWSERS,
                 E2E_DOWN,
                 E2E_UP,
                 E2E,
@@ -877,7 +897,7 @@ impl Task {
                 KEYGEN_LIST,
                 PACK_LISTED,
                 BUILD_LIST,
-                PLAYWRIGHT_BROWSER,
+                PLAYWRIGHT_BROWSERS,
                 E2E_SQLITE_DOWN,
                 E2E_SQLITE_UP,
                 E2E_ON_SQLITE,
@@ -899,6 +919,7 @@ impl Task {
                 CATALOGUES,
                 FRONTEND_TEST,
                 FRONTEND_BUILD,
+                BUILT_FRONTEND,
                 KEYGEN,
                 PACK_HELLO,
                 VERIFY_HELLO,
@@ -908,7 +929,7 @@ impl Task {
                 KEYGEN_LIST,
                 PACK_LISTED,
                 BUILD_LIST,
-                PLAYWRIGHT_BROWSER,
+                PLAYWRIGHT_BROWSERS,
                 E2E_DOWN,
                 E2E_UP,
                 E2E,
@@ -1416,7 +1437,7 @@ mod tests {
             perf_problems(&serde_json::json!({}), &PERF_BUDGETS).len(),
             2
         );
-        assert_eq!(Task::Perf.steps(), vec![FRONTEND_BUILD]);
+        assert_eq!(Task::Perf.steps(), vec![FRONTEND_BUILD, BUILT_FRONTEND]);
     }
 
     #[test]
@@ -1973,7 +1994,7 @@ mod tests {
                 position(&steps, &PACK_HELLO) < up,
                 "the stack trusts the dev key"
             );
-            assert!(position(&steps, &PLAYWRIGHT_BROWSER) < e2e);
+            assert!(position(&steps, &PLAYWRIGHT_BROWSERS) < e2e);
             assert_eq!(task.cleanup(), [E2E_DOWN], "{task:?}");
         }
         assert!(E2E_UP.args.contains(&"--wait") && E2E_UP.args.contains(&"--build"));
@@ -2223,6 +2244,7 @@ mod tests {
             "crates/corlith-plugin/fuzz/Cargo.toml",
             "crates/corlith-media/fuzz/Cargo.toml",
             "crates/corlith-text/fuzz/Cargo.toml",
+            "crates/corlith-design/fuzz/Cargo.toml",
         ] {
             assert!(
                 steps.iter().any(|step| step.args.contains(&manifest)),
@@ -2299,6 +2321,10 @@ mod tests {
         assert_eq!(
             fuzz_crate_of("sanitise").map(|krate| krate.dir),
             Some("crates/corlith-text/fuzz")
+        );
+        assert_eq!(
+            fuzz_crate_of("design_document").map(|krate| krate.dir),
+            Some("crates/corlith-design/fuzz")
         );
         assert!(
             Task::Fuzz {
@@ -3132,6 +3158,15 @@ esac
             assert_eq!(script.len(), 1, "{name}");
             // The stand-ins first, whatever the system's paths look like to bash.
             let script = format!("PATH=\"$PWD/bin:$PATH\"\n{}", script.remove(0));
+            // The runner's bash writes a name in small letters by itself; the one of macOS is older.
+            let script = if cfg!(target_os = "macos") {
+                script.replace(
+                    "${GITHUB_REPOSITORY,,}",
+                    "$(printf %s \"$GITHUB_REPOSITORY\" | tr A-Z a-z)",
+                )
+            } else {
+                script
+            };
             self.write("step.sh", script);
             self.write("told", "");
             let out = Command::new(&self.bash)

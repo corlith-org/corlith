@@ -142,7 +142,7 @@ async fn the_preview_is_its_authors_alone_and_never_cached_or_indexed(db: Db) {
         &mut alice,
         Method::PUT,
         &base,
-        json!({ "title": "Saved", "published": true, "fields": { "body": composed("Final"), "summary": "S" }, "revision_id": item.revision_id }),
+        json!({ "title": "Saved", "published": true, "fields": { "body": composed("Final"), "summary": "S" }, "revision_id": item.revision_id, "saved_at": saved.json()["saved_at"] }),
         &format!("{base}/edit"),
     )
     .await;
@@ -202,7 +202,7 @@ async fn autosaves_need_the_csrf_token_and_a_valid_new_item_preview_works(db: Db
     let discarded = alice
         .post_json(
             "/admin/content/content/new/story/working-copy/discard",
-            &json!({}),
+            &json!({ "saved_at": ok.json()["saved_at"] }),
         )
         .await;
     assert_eq!(discarded.json()["discarded"], json!(true));

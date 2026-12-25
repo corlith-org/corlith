@@ -28,7 +28,7 @@ media-reference-dimensions = the image is larger than this field allows
 media-upload-extension-missing = must have a file name extension
 media-upload-empty = is empty
 media-upload-type-unknown = is of a type that is not accepted
-media-upload-type-not-allowed = type { $mime } is not allowed here
+media-upload-type-not-allowed = files of the type { $mime } are not allowed on this site (setting media.upload.allowed_types)
 media-upload-type-mismatch = is { $mime }, but was sent as { $declared }
 media-upload-extension-mismatch = has the extension .{ $extension }, which does not match its type { $mime }
 media-upload-svg-too-large = is too large for an SVG image
@@ -36,7 +36,7 @@ media-upload-too-large-pixels = is { NUMBER($width, useGrouping: "false") }×{ N
 media-upload-any-size = any
 media-upload-too-slow = upload was too slow and was stopped; try again
 media-upload-interrupted = upload was interrupted
-media-upload-too-large = is larger than the limit of { NUMBER($max, useGrouping: "false") } bytes
+media-upload-too-large = is larger than this site takes: at most { $limit }
 media-too-slow = took too long to process
 
 ### Files that are never accepted.

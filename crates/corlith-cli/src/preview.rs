@@ -536,6 +536,7 @@ fn parsed(words: Vec<String>) -> Result<Command> {
         | Command::Api(_)
         | Command::Search(_)
         | Command::Theme(_)
+        | Command::Design(_)
         | Command::State(_)
         | Command::Log(_)
         | Command::Media(_)

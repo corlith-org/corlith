@@ -183,6 +183,11 @@ pub const CATALOGUE_VERSION_SEPARATOR: char = '~';
 pub trait PageStyles: Send + Sync {
     fn stylesheets(&self, page: &Page) -> Vec<String>;
 
+    /// The icon of the browser tab, an address held to the same rule as a stylesheet's.
+    fn icon(&self, _page: &Page) -> Option<String> {
+        None
+    }
+
     /// The frontend modules `page` shows that are loaded on demand (manifest keys): their
     /// styles are linked before [`stylesheets`](Self::stylesheets), so the page is styled
     /// before, and without, its scripts.
@@ -626,6 +631,14 @@ pub(crate) async fn render(
             )
         })
         .collect();
+    let icon = config
+        .styles
+        .as_ref()
+        .and_then(|styles| styles.icon(&page))
+        .filter(|href| is_page_style(href))
+        .map(|href| format!("<link rel=\"icon\" href=\"{}\">\n", html::escape(&href)))
+        .unwrap_or_default();
+    let styles = icon + &styles;
     // The catalogue, fetched by the app before it mounts: preloaded with the document.
     let preload = catalogue
         .filter(|catalogue| is_page_style(&catalogue.href))

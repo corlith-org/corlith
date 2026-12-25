@@ -311,3 +311,47 @@ admin-plugins-ui-form-blocked-body = This plugin form asks for a password or ano
 admin-plugins-ui-select = - Select -
 admin-plugins-ui-submit = Submit
 admin-plugins-ui-unsupported = This plugin page uses a document format this site cannot display.
+
+## What plugins do to the whole site.
+admin-plugin-site-title = What plugins do to the site
+admin-plugin-site-help = What plugins close, and their short links. You always see the whole site; no plugin can close the administration or sign-in.
+admin-plugin-site-plugin = Plugin
+admin-plugin-site-closed = Closed parts
+admin-plugin-site-none-closed = Nothing is closed.
+admin-plugin-site-held = { $plugin } does not run, and what it closed stays closed
+admin-plugin-site-held-help = Visitors see it again only once you decide: on the plugin’s page, let another version run, or switch the plugin off or remove it.
+admin-plugin-site-what = Closed
+admin-plugin-site-when = From – until
+admin-plugin-site-who = Who passes
+admin-plugin-site-links = Private links
+admin-plugin-site-everything = The whole site
+admin-plugin-site-path = { $path } and below
+admin-plugin-site-subtype = content of type { $subtype }
+admin-plugin-site-item = item { $item }
+admin-plugin-site-administrators = whoever may open the administration
+admin-plugin-site-role = role { $role }
+admin-plugin-site-password = whoever knows the password
+admin-plugin-site-link = whoever has a private link
+admin-plugin-site-except = except { $what }
+admin-plugin-site-start = the start page
+admin-plugin-site-not-found = visitors are told there is nothing
+admin-plugin-site-stay = who then stays let in for { $days ->
+    [one] { $days } day
+   *[other] { $days } days
+}
+admin-plugin-site-stay-browser = who then stays let in until the browser closes, a day at most
+admin-plugin-site-kept-out = never role { $role }
+admin-plugin-site-unknown-roles = { $plugin }, rule { $rule }: this site has no role { $roles }
+admin-plugin-site-unknown-roles-help = The role may be mistyped, renamed or removed. It keeps nobody out and lets nobody in. Correct it where the plugin makes its rules.
+admin-plugin-site-links-of = Private links for { $rule }
+admin-plugin-site-days = Valid for days
+admin-plugin-site-make = Make a link
+admin-plugin-site-end = End all links
+admin-plugin-site-end-ask = Every private link made so far for this rule stops working at once, also for those who already used one.
+admin-plugin-site-made = Private link
+admin-plugin-site-once = Whoever opens this address may see what is closed. It is shown only this once.
+admin-plugin-site-short = Short links
+admin-plugin-site-none = None.
+admin-plugin-site-from = From
+admin-plugin-site-to = To
+admin-plugin-site-status = Status

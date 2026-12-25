@@ -5,12 +5,20 @@
  * elements built with `createElement`, and the DOM is read back as text plus those elements
  * only (anything else contributes its text). The server checks every value again on save.
  */
-import type { Translate } from "../hooks/useMessages";
 import type { CompositionValue, Mark, Part, PartKindName, Run } from "../types/contract";
+import type { DesignedMark, DesignedRun } from "../types/design";
 import type { JsonValue } from "../types/json";
 import { locateNode, removeNode, updateNode, type TreeNodeLike } from "./tree";
 
+export { linkProblem } from "./links";
+
 export const MARKS: readonly Mark[] = ["strong", "emphasis", "code"];
+
+/**
+ * What the runs of a designed page may carry beside these. The operations here keep it (editing a
+ * text never loses what another control gave it); whether a field allows it is the server's to say.
+ */
+const DESIGNED_MARKS: readonly DesignedMark[] = [...MARKS, "underline", "strike", "raised", "lowered"];
 
 // ---------------------------------------------------------------------------------------
 // Values
@@ -303,18 +311,19 @@ export function insertNode(nodes: PartNode[], parentId: string | null, index: nu
 // Runs
 // ---------------------------------------------------------------------------------------
 
-function sameStyle(a: Run, b: Run): boolean {
-  const marks = (run: Run) => [...(run.marks ?? [])].sort().join(",");
-  return marks(a) === marks(b) && (a.link ?? "") === (b.link ?? "");
+function sameStyle(a: DesignedRun, b: DesignedRun): boolean {
+  const marks = (run: DesignedRun) => [...(run.marks ?? [])].sort().join(",");
+  return marks(a) === marks(b) && (a.link ?? "") === (b.link ?? "") && a.colour === b.colour;
 }
 
-function cleanRun(run: Run): Run {
-  const marks = MARKS.filter((mark) => run.marks?.includes(mark));
+function cleanRun(run: DesignedRun): Run {
+  const marks = DESIGNED_MARKS.filter((mark) => run.marks?.includes(mark));
   return {
     text: run.text,
     ...(marks.length > 0 ? { marks } : {}),
     ...(run.link !== undefined && run.link !== "" ? { link: run.link } : {}),
-  };
+    ...(run.colour === undefined ? {} : { colour: run.colour }),
+  } as Run;
 }
 
 /** Runs without empty texts, with neighbours of the same style merged and marks in order. */
@@ -399,51 +408,11 @@ export function splitRuns(runs: readonly Run[], offset: number): [Run[], Run[]] 
   return [sliceRuns(runs, 0, offset), sliceRuns(runs, offset, length)];
 }
 
-/** Characters no address may contain: spaces, controls, backslashes, invisible and reordering ones. */
-function unsafeInAddress(char: string): boolean {
-  const code = char.codePointAt(0) ?? 0;
-  return (
-    /\s/.test(char) ||
-    char === "\\" ||
-    code < 0x20 ||
-    (code >= 0x7f && code <= 0x9f) ||
-    (code >= 0x200b && code <= 0x200f) ||
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2060 && code <= 0x2064) ||
-    (code >= 0x2066 && code <= 0x2069) ||
-    code === 0xfeff
-  );
-}
-
-/** Why `href` cannot be a link under `rules`, if it cannot (the server checks it again). */
-export function linkProblem(href: string, rules: { readonly schemes: readonly string[]; readonly relative: boolean }, t: Translate): string | null {
-  const text = href.trim();
-  if (text === "" || text.length > 2048 || Array.from(text).some(unsafeInAddress)) {
-    return t("ui-link-invalid");
-  }
-  const lower = text.toLowerCase();
-  for (const scheme of ["https", "http", "mailto"]) {
-    if (lower.startsWith(`${scheme}:`)) {
-      if (!rules.schemes.includes(scheme)) {
-        return t("ui-link-scheme", { scheme });
-      }
-      if (scheme === "mailto") {
-        return /^mailto:[^/<>"]+@[^/<>"]+$/i.test(text) ? null : t("ui-link-invalid-email");
-      }
-      return /^https?:\/\/[^/?#@:]+/i.test(text) ? null : t("ui-link-invalid-web");
-    }
-  }
-  if (text.startsWith("/") && !text.startsWith("//")) {
-    return rules.relative ? null : t("ui-link-relative");
-  }
-  return t("ui-link-unknown");
-}
-
 // ---------------------------------------------------------------------------------------
 // Runs and the DOM of an editable region
 // ---------------------------------------------------------------------------------------
 
-const MARK_TAGS: Record<Mark, string> = { strong: "strong", emphasis: "em", code: "code" };
+const MARK_TAGS: Record<DesignedMark, string> = { strong: "strong", emphasis: "em", code: "code", underline: "u", strike: "s", raised: "sup", lowered: "sub" };
 
 /** Fill `root` with `runs`: text nodes in `strong`/`em`/`code` and link elements, built with `createElement`. */
 export function renderRuns(root: HTMLElement, runs: readonly Run[]): void {
@@ -453,6 +422,13 @@ export function renderRuns(root: HTMLElement, runs: readonly Run[]): void {
     let node: Node = doc.createTextNode(run.text);
     for (const mark of [...(run.marks ?? [])].reverse()) {
       const element = doc.createElement(MARK_TAGS[mark]);
+      element.append(node);
+      node = element;
+    }
+    const colour = (run as DesignedRun).colour;
+    if (colour !== undefined) {
+      const element = doc.createElement("span");
+      element.dataset.colour = colour;
       element.append(node);
       node = element;
     }
@@ -472,30 +448,40 @@ export function renderRuns(root: HTMLElement, runs: readonly Run[]): void {
 /** The runs `root` holds: its text, with marks and links from a fixed set of elements only. */
 export function readRuns(root: Node): Run[] {
   const runs: Run[] = [];
-  const walk = (node: Node, marks: Mark[], link: string | undefined) => {
+  const walk = (node: Node, marks: DesignedMark[], link: string | undefined, colour: string | undefined) => {
+    const add = (text: string) => {
+      runs.push({ text, marks, ...(link === undefined ? {} : { link }), ...(colour === undefined ? {} : { colour }) } as Run);
+    };
     if (node.nodeType === Node.TEXT_NODE) {
-      runs.push({ text: node.textContent ?? "", marks, ...(link === undefined ? {} : { link }) });
+      add(node.textContent ?? "");
       return;
     }
-    if (!(node instanceof Element)) {
+    // By type, not by class: the region may be in a frame, whose elements are not this window's.
+    if (node.nodeType !== Node.ELEMENT_NODE) {
       return;
     }
-    if (node.tagName === "BR") {
-      runs.push({ text: "\n", marks, ...(link === undefined ? {} : { link }) });
+    const element = node as Element;
+    if (element.tagName === "BR") {
+      add("\n");
       return;
     }
-    const tag = node.tagName;
+    const tag = element.tagName;
     const next = [...marks];
     if ((tag === "STRONG" || tag === "B") && !next.includes("strong")) next.push("strong");
     if ((tag === "EM" || tag === "I") && !next.includes("emphasis")) next.push("emphasis");
     if (tag === "CODE" && !next.includes("code")) next.push("code");
-    const own = node instanceof HTMLElement && node.dataset.link !== undefined ? node.dataset.link : link;
+    // Only from what `renderRuns` made: pasting takes text alone, and the browser's own commands are refused.
+    for (const mark of ["underline", "strike", "raised", "lowered"] as const) {
+      if (tag === MARK_TAGS[mark].toUpperCase() && !next.includes(mark)) next.push(mark);
+    }
+    const own = element.getAttribute("data-link") ?? link;
+    const tint = element.getAttribute("data-colour") ?? colour;
     for (const child of node.childNodes) {
-      walk(child, next, own);
+      walk(child, next, own, tint);
     }
   };
   for (const child of root.childNodes) {
-    walk(child, [], undefined);
+    walk(child, [], undefined, undefined);
   }
   return normalizeRuns(runs);
 }

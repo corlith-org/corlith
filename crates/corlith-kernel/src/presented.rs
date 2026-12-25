@@ -17,12 +17,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::AppContext;
+use crate::design::live::Viewed;
 use crate::display::{linked_items, markup};
 use crate::media::PageMedia;
-use corlith_core::Result;
-use corlith_display::tree::{Node, RenderTree};
+use corlith_core::{Identifier, Result};
+use corlith_display::tree::{Headed, Node, RenderTree};
 use corlith_entity::{Entity, Subtype};
-use serde_json::{Map, Value};
+use corlith_text::{Anchors, SafeHtml};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 /// One item ready for a page: its values limited to what the viewer may see, its render
@@ -91,6 +93,26 @@ pub async fn present_through(
     .await
 }
 
+/// Field `field` alone of an item, without its label, as `viewed` sees it: a field of the item on
+/// its own designed page.
+pub(crate) async fn one_field(viewed: &Viewed<'_>, field: &Identifier) -> Result<Presented> {
+    let presentation = crate::listings::fields_presentation(
+        viewed.ctx,
+        viewed.subtype,
+        std::slice::from_ref(field),
+        corlith_listing::Layout::Table,
+    )?;
+    present_with(
+        viewed.ctx,
+        viewed.principal,
+        viewed.entity,
+        viewed.decided_on,
+        viewed.subtype,
+        Through::Given(&presentation),
+    )
+    .await
+}
+
 /// Which presentation an item is shown through.
 enum Through<'a> {
     Named(&'a str),
@@ -111,19 +133,30 @@ async fn present_with(
         .await?;
     let mut shown = entity.clone();
     shown.fields.retain(|field, _| visible.contains(field));
-    let (tree, byline) = match through {
+    // What a design keeps back leaves here, before anything reads the values.
+    let drawn =
+        crate::design::render::prepare(ctx, principal, subtype, decided_on, &mut shown).await?;
+    let (mut tree, byline) = match through {
         Through::Named(name) => {
             let byline = ctx.display.presentation(subtype, name).await?.byline;
             let tree = ctx
                 .display
-                .render(ctx, principal, &shown, subtype, name, &visible)
+                .render_designed(ctx, principal, &shown, subtype, name, &visible, &drawn)
                 .await?;
             (tree, byline)
         }
         Through::Given(presentation) => {
             let tree = ctx
                 .display
-                .render_presentation(ctx, principal, &shown, subtype, presentation, &visible)
+                .present_designed(
+                    ctx,
+                    principal,
+                    &shown,
+                    subtype,
+                    presentation,
+                    &visible,
+                    &drawn,
+                )
                 .await?;
             (tree, presentation.byline)
         }
@@ -133,9 +166,28 @@ async fn present_with(
     shown
         .fields
         .retain(|field, _| in_tree.contains(field.as_str()));
-    keep_shown_references(ctx, subtype, &tree, &mut shown.fields);
-    // The files of those fields (a private one makes the page uncacheable).
-    let media = ctx.media.page_media(subtype, &shown.fields).await?;
+    let behind: Vec<Uuid> = in_tree
+        .iter()
+        .flat_map(|field| drawn.files(field))
+        .collect();
+    keep_shown_references(ctx, subtype, &tree, drawn.links(), &mut shown.fields);
+    // The files of those fields and of those behind their parts (a private one makes
+    // the page uncacheable).
+    let mut media = ctx
+        .media
+        .page_media_with(subtype, &shown.fields, behind)
+        .await?;
+    // Last: what the design's live parts show, which no hook hears of.
+    let viewed = Viewed {
+        ctx,
+        principal,
+        entity,
+        decided_on,
+        subtype,
+        visible: &visible,
+        outline: &[],
+    };
+    crate::design::live::fill(viewed, &mut tree, &shown.fields, &mut media).await;
     Ok(Presented {
         entity: shown,
         tree,
@@ -146,11 +198,13 @@ async fn present_with(
 
 /// Reference values cut down to the items the tree shows (an item the viewer may not view
 /// was removed from the tree, so its id leaves the values too; eleventh review B18), the
-/// items embedded in compositions included.
+/// items embedded in compositions included; parts of designed ones may also link to those in
+/// `links`, all of which the viewer may view.
 fn keep_shown_references(
     ctx: &AppContext,
     subtype: &Subtype,
     tree: &RenderTree,
+    links: &BTreeSet<Uuid>,
     fields: &mut Map<String, Value>,
 ) {
     let linked: BTreeSet<Uuid> = tree
@@ -161,7 +215,8 @@ fn keep_shown_references(
         })
         .collect();
     // A composition keeps only the embeds the tree shows (the viewer may view them).
-    crate::composition::keep_embeds(subtype, &linked, fields);
+    let embedded: BTreeSet<Uuid> = linked.union(links).copied().collect();
+    crate::composition::keep_embeds(subtype, &embedded, fields);
     let shown = |value: &Value| {
         value
             .as_str()
@@ -211,20 +266,160 @@ pub async fn finish(
     Ok((Value::Object(rendered), Value::Object(urls)))
 }
 
+/// Most headings of a page a package hears of, and most characters of one.
+const MAX_OUTLINE: usize = 200;
+const MAX_OUTLINE_TEXT: usize = 200;
+
+/// What [`finish_page`] made.
+#[derive(Debug, Default)]
+pub struct Finished {
+    pub markup: Value,
+    pub urls: Value,
+    /// The headings of the item's body, in order: `level`, `text` and `anchor` of each.
+    pub outline: Vec<Value>,
+}
+
+/// [`finish`] for the page of one item: every heading in `main` gets an anchor, once on the page
+/// and the same as long as its words are, and `others` are shown beside it.
+pub async fn finish_page(
+    ctx: &AppContext,
+    main: &mut RenderTree,
+    others: &[RenderTree],
+    fields: &BTreeMap<Uuid, Map<String, Value>>,
+) -> Result<Finished> {
+    let (markup, urls) = finish(ctx, others, fields).await?;
+    let (Value::Object(mut markup), Value::Object(mut urls)) = (markup, urls) else {
+        return Ok(Finished::default());
+    };
+    let empty = Map::new();
+    let own = fields.get(&main.id).unwrap_or(&empty);
+    let mut rendered = crate::display::rendered(ctx, main, own).await;
+    let outline = outline(main, &mut rendered);
+    for (key, html) in rendered {
+        let html = serde_json::to_value(html).map_err(corlith_core::Error::internal)?;
+        markup.insert(key, html);
+    }
+    urls.extend(crate::display::item_urls(ctx, &linked_items(main)).await?);
+    Ok(Finished {
+        markup: Value::Object(markup),
+        urls: Value::Object(urls),
+        outline,
+    })
+}
+
+/// The headings [`finish_page`] will find in `tree`, with the anchors it will give them.
+pub(crate) async fn headings(
+    ctx: &AppContext,
+    tree: &RenderTree,
+    fields: &Map<String, Value>,
+) -> Vec<Value> {
+    let mut rendered = crate::display::rendered(ctx, tree, fields).await;
+    outline(&mut tree.clone(), &mut rendered)
+}
+
+/// Give the headings of `tree` and of its texts in `markup` their anchors.
+fn outline(tree: &mut RenderTree, markup: &mut BTreeMap<String, SafeHtml>) -> Vec<Value> {
+    let mut anchors = Anchors::default();
+    for html in markup.values() {
+        // One that cannot be read again is shown as it is.
+        if let Err(error) = anchors.reserve(html) {
+            tracing::warn!(%error, "the headings of a text are not known");
+        }
+    }
+    for own in tree.own_anchors() {
+        anchors.reserve_id(own);
+    }
+    let mut found: Vec<(u8, String, String)> = Vec::new();
+    let mut done = BTreeSet::new();
+    tree.headed(|place| match place {
+        Headed::Markup(key) => {
+            let Some(html) = markup.get_mut(key).filter(|_| done.insert(key.to_owned())) else {
+                return;
+            };
+            match anchors.place(html) {
+                Ok((placed, headings)) => {
+                    *html = placed;
+                    let anchored = headings.into_iter();
+                    found.extend(anchored.filter_map(|one| Some((one.level, one.title, one.id?))));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the headings of a text get no anchors");
+                }
+            }
+        }
+        Headed::Heading {
+            level,
+            text,
+            anchor,
+        } => {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            // What a designer named keeps its name: links to it exist.
+            let own = anchor.take().unwrap_or_else(|| anchors.take(&text));
+            // As it is drawn: the title of the page is its only heading of level 1.
+            found.push((level.clamp(2, 6), text, own.clone()));
+            *anchor = Some(own);
+        }
+    });
+    found.retain(|(_, text, _)| !text.is_empty());
+    found.truncate(MAX_OUTLINE);
+    let told = |(level, text, anchor): (u8, String, String)| {
+        let text: String = text.chars().take(MAX_OUTLINE_TEXT).collect();
+        json!({ "level": level, "text": text, "anchor": anchor })
+    };
+    found.into_iter().map(told).collect()
+}
+
 /// The trees in a page's props (`display`, or every value of `displays`).
 pub fn trees_of(value: Option<&Value>) -> Vec<RenderTree> {
     match value {
         Some(Value::Object(map)) if map.contains_key("items") => {
-            serde_json::from_value(Value::Object(map.clone()))
-                .into_iter()
-                .collect()
+            read_tree(&Value::Object(map.clone())).into_iter().collect()
         }
-        Some(Value::Object(map)) => map
-            .values()
-            .filter_map(|tree| serde_json::from_value(tree.clone()).ok())
-            .collect(),
+        Some(Value::Object(map)) => map.values().filter_map(read_tree).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The render tree `value`. One that cannot be read back is shown without its links and texts:
+/// that is a fault of the site (a plugin's change included), so it is written to the log, once for
+/// each version of a page, with the part it is in and nothing of what the page says.
+pub(crate) fn read_tree(value: &Value) -> Option<RenderTree> {
+    match serde_json::from_value(value.clone()) {
+        Ok(tree) => Some(tree),
+        Err(_) => {
+            if first_told(value) {
+                let of = |key: &str| {
+                    let value = value.get(key).and_then(Value::as_str).unwrap_or("");
+                    value.chars().take(64).collect::<String>()
+                };
+                tracing::error!(
+                    item = of("id"),
+                    kind = of("entity_type"),
+                    presentation = of("presentation"),
+                    error = corlith_display::tree::unreadable(value),
+                    "a finished page cannot be read back; it is sent without its links and texts"
+                );
+            }
+            None
+        }
+    }
+}
+
+/// Whether this unreadable tree is met for the first time, as far as is remembered.
+fn first_told(value: &Value) -> bool {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    /// Most of them remembered; then it starts anew.
+    const MOST: usize = 1000;
+    static TOLD: std::sync::Mutex<BTreeSet<u64>> = std::sync::Mutex::new(BTreeSet::new());
+    let mut hasher = DefaultHasher::new();
+    value.to_string().hash(&mut hasher);
+    let mut told = TOLD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if told.len() >= MOST {
+        told.clear();
+    }
+    told.insert(hasher.finish())
 }
 
 /// The fields of the entities in `values` (entity props), by id.
@@ -242,4 +437,60 @@ pub fn fields_by_id<'a>(
             Some((id, fields))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What was written to the log while `work` ran.
+    fn logged(work: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("log").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let to = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || to.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, work);
+        let written = log.0.lock().expect("log").clone();
+        String::from_utf8(written).expect("text")
+    }
+
+    /// Proof: such a page lost its links and texts and nobody was told.
+    #[test]
+    fn a_page_that_cannot_be_read_back_is_logged_once_for_each_version() {
+        let id = Uuid::now_v7();
+        let page = |words: &str| {
+            let part = json!({ "part": "countdown", "over": true, "wings": words });
+            json!({ "entity_type": "content", "subtype": "page", "id": id, "presentation": "full", "items": [
+                { "kind": "field", "key": "field:body", "field": "body", "label": "Body", "label_position": "none", "multiple": false,
+                  "values": [{ "kind": "composition", "parts": [{ "part": "box", "parts": [part] }] }] },
+            ] })
+        };
+        let (one, two) = (page("zebra"), page("giraffe"));
+        let log = logged(|| {
+            for _ in 0..3 {
+                assert!(trees_of(Some(&one)).is_empty());
+                assert!(trees_of(Some(&json!({ "x": two }))).is_empty());
+            }
+        });
+        assert_eq!(log.lines().count(), 2, "{log}");
+        assert!(log.contains(&id.to_string()), "{log}");
+        assert!(
+            log.contains("box > countdown: unknown key `wings`"),
+            "{log}"
+        );
+        assert!(!log.contains("zebra") && !log.contains("giraffe"), "{log}");
+    }
 }

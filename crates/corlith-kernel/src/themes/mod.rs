@@ -594,12 +594,28 @@ impl ThemeService {
     /// transaction, so no instance shows a deleted file's address (twenty-ninth review V5; it
     /// was a lookup of this process's own, kept a minute whatever happened elsewhere).
     async fn logo(&self, media: &crate::media::MediaService, settings: &ThemeSettings) -> Value {
-        let Some(id) = settings
-            .logo
-            .as_deref()
-            .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        else {
+        let Some(id) = settings.logo.as_deref() else {
             return Value::Null;
+        };
+        match self.public_picture(media, id).await {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(%error, "the theme's logo could not be read; none is shown");
+                Value::Null
+            }
+        }
+    }
+
+    /// Picture `id` for every page (a theme's logo, the site's icon): `{ url, width, height }`, or
+    /// null when it is not a public raster image of the media library. Cached as
+    /// [`logo`](Self::logo) says.
+    pub(crate) async fn public_picture(
+        &self,
+        media: &crate::media::MediaService,
+        id: &str,
+    ) -> Result<Value> {
+        let Ok(id) = uuid::Uuid::parse_str(id) else {
+            return Ok(Value::Null);
         };
         let look_up = || async {
             match media.files().get(id).await {
@@ -617,8 +633,7 @@ impl ThemeService {
                 Err(error) => Err(error),
             }
         };
-        let cached = self
-            .inner
+        self.inner
             .bin
             .get_or_compute_json(&format!("logo:{id}"), || async {
                 Ok(Computed::value(
@@ -626,14 +641,8 @@ impl ThemeService {
                     vec![crate::pages::authority_tag()?],
                 ))
             })
-            .await;
-        match cached {
-            Ok(value) => value.unwrap_or(Value::Null),
-            Err(error) => {
-                tracing::warn!(%error, "the theme's logo could not be read; none is shown");
-                Value::Null
-            }
-        }
+            .await
+            .map(|value| value.unwrap_or(Value::Null))
     }
 }
 
@@ -789,7 +798,26 @@ impl corlith_http::PageStyles for ThemeStyles {
         {
             out.extend(sheets.iter().filter_map(Value::as_str).map(str::to_owned));
         }
+        // The sheets of the page's designs, last: a design wins over the theme.
+        if kind.themed_styles()
+            && let Some(sheets) = page
+                .props
+                .get("page_styles")
+                .and_then(|styles| styles.get("sheets"))
+                .and_then(Value::as_array)
+        {
+            out.extend(sheets.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
         out
+    }
+
+    /// The site's icon, on every page (the kernel's shared `site` prop).
+    fn icon(&self, page: &Page) -> Option<String> {
+        page.props
+            .get("site")?
+            .get("icon")?
+            .as_str()
+            .map(str::to_owned)
     }
 
     fn modules(&self, page: &Page) -> Vec<String> {
@@ -1047,7 +1075,13 @@ mod tests {
         });
         let page = |component: &str| Page {
             component: component.to_owned(),
-            props: serde_json::Map::from_iter([("theme".to_owned(), theme.clone())]),
+            props: serde_json::Map::from_iter([
+                ("theme".to_owned(), theme.clone()),
+                (
+                    "page_styles".to_owned(),
+                    json!({ "sheets": ["/design-styles/site/d.css"] }),
+                ),
+            ]),
             url: "/".to_owned(),
             version: String::new(),
             encrypt_history: false,
@@ -1066,7 +1100,12 @@ mod tests {
         use corlith_http::PageStyles;
         assert_eq!(
             ThemeStyles.stylesheets(&page("Site/Home")),
-            vec!["/theme-tokens/t/a.css", "/theme-assets/t/b/x.css"]
+            vec![
+                "/theme-tokens/t/a.css",
+                "/theme-assets/t/b/x.css",
+                "/design-styles/site/d.css"
+            ],
+            "a design's sheets come after the theme's"
         );
         // Credential pages: the colours-only token sheet, never the one with the theme's
         // fonts (thirteenth review D9).

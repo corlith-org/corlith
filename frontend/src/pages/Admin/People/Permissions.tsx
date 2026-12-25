@@ -112,7 +112,7 @@ export default function Permissions({ roles, permissions, grants, confirm_restri
                   </th>
                 </tr>
                 {group.map((permission) => (
-                  <tr key={permission.id} className={permission.restricted ? "matrix__restricted" : undefined}>
+                  <tr key={permission.id} id={`permission-${permission.id}`} className={permission.restricted ? "matrix__restricted" : undefined}>
                     <th scope="row">
                       <PermissionName permission={permission} />
                       {permission.restricted && <Badge tone="warning">{t("admin-people-restricted")}</Badge>}

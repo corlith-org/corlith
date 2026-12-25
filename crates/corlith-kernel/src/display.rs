@@ -53,6 +53,7 @@ use corlith_entity::{
     ConfigSchema, ConfigStore, Entity, EntityQuery, EntityService, FormattedText, Restriction,
     Subtype, SubtypeStore,
 };
+use corlith_text::SafeHtml;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -668,6 +669,37 @@ impl DisplayService {
             .await
     }
 
+    /// [`render`](Self::render), with the designs of the item's compositions (`entity` holds the
+    /// values [`crate::design::render::prepare`] cleaned).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn render_designed(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        entity: &Entity,
+        subtype: &Subtype,
+        name: &str,
+        visible: &BTreeSet<String>,
+        drawn: &crate::design::render::Drawn,
+    ) -> Result<RenderTree> {
+        let presentation = self.presentation(subtype, name).await?;
+        let presentation = self
+            .inner
+            .translations
+            .shown(&presentation.document_name(), presentation)
+            .await;
+        self.present_designed(
+            ctx,
+            principal,
+            entity,
+            subtype,
+            &presentation,
+            visible,
+            drawn,
+        )
+        .await
+    }
+
     /// `subtype` with its labels and descriptions in the task's language (configuration
     /// translation). For what is shown; never saved.
     pub async fn shown_subtype(&self, subtype: &Subtype) -> Subtype {
@@ -690,6 +722,30 @@ impl DisplayService {
         presentation: &Presentation,
         visible: &BTreeSet<String>,
     ) -> Result<RenderTree> {
+        let drawn = crate::design::render::Drawn::default();
+        self.present_designed(
+            ctx,
+            principal,
+            entity,
+            subtype,
+            presentation,
+            visible,
+            &drawn,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn present_designed(
+        &self,
+        ctx: &AppContext,
+        principal: &Principal,
+        entity: &Entity,
+        subtype: &Subtype,
+        presentation: &Presentation,
+        visible: &BTreeSet<String>,
+        drawn: &crate::design::render::Drawn,
+    ) -> Result<RenderTree> {
         // Field labels in the page's language.
         let subtype = &self.shown_subtype(subtype).await;
         let mut tree = build(
@@ -700,6 +756,7 @@ impl DisplayService {
             &entity.fields,
             &|field| visible.contains(field),
         );
+        drawn.put_into(&mut tree, subtype, presentation, &entity.fields);
         resolve_items(ctx, principal, &mut tree).await?;
         tree.prune_empty();
         self.present_hooks(entity, visible, &mut tree).await;
@@ -1023,7 +1080,18 @@ pub async fn markup(
     tree: &RenderTree,
     fields: &Map<String, Value>,
 ) -> Result<Map<String, Value>> {
-    let mut out = Map::new();
+    let rendered = rendered(ctx, tree, fields).await;
+    let json = |(key, html)| Ok((key, serde_json::to_value(html).map_err(Error::internal)?));
+    rendered.into_iter().map(json).collect()
+}
+
+/// [`markup`] before it is sent.
+pub(crate) async fn rendered(
+    ctx: &AppContext,
+    tree: &RenderTree,
+    fields: &Map<String, Value>,
+) -> BTreeMap<String, SafeHtml> {
+    let mut out = BTreeMap::new();
     for node in tree.nodes() {
         let Node::Markup {
             key,
@@ -1049,12 +1117,9 @@ pub async fn markup(
             Some(chars) => ctx.text.summary(&text, *chars as usize).await,
             None => ctx.text.render(&text).await,
         };
-        out.insert(
-            key.clone(),
-            serde_json::to_value(html).map_err(Error::internal)?,
-        );
+        out.insert(key.clone(), html);
     }
-    Ok(out)
+    out
 }
 
 /// The item ids `tree` links to (for their addresses).

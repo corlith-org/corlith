@@ -58,8 +58,8 @@ pub use crate::schema::{SCHEMA, TRANSLATION_SLOT};
 pub use crate::service::with_next_revision_id;
 pub use crate::service::{
     DeletionEffects, DeletionHold, EntityService, HOOK_BEFORE_SAVE, HOOK_DELETED,
-    HOOK_PENDING_SAVED, HOOK_SAVED, HeldVersions, MAX_PENDING_WALK, MAX_TITLE_CHARS, Restore,
-    pending_base_moved, restoring, value_problems,
+    HOOK_PENDING_SAVED, HOOK_SAVED, HeldVersions, MAX_PENDING_WALK, MAX_TITLE_CHARS,
+    PENDING_SAVED_EVENT, Restore, pending_base_moved, restoring, value_problems,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use crate::storage::locking_statements;

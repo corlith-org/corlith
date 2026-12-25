@@ -6,22 +6,30 @@
 mod common;
 mod common_picture;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
+use axum::extract::State;
 use axum::http::{Method, Request, StatusCode};
 use common::*;
 use corlith_cache::ManualClock;
 use corlith_db::Db;
-use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
+use corlith_entity::{EntityData, FieldDefinition, KvNamespace, NewEntity, RevisionMeta, Subtype};
+use corlith_http::HttpError;
 use corlith_http::testing::{self, TestClient, TestResponse, assert_inertia_component, form_body};
 use corlith_kernel::governance::{Actor, plugins};
 use corlith_kernel::host::kv_namespace;
-use corlith_kernel::{App, AppContext};
+use corlith_kernel::media::NewUpload;
+use corlith_kernel::plugin_public::{FILES_PER_MINUTE, VIEWS_PER_MINUTE};
+use corlith_kernel::{App, AppBuilder, AppContext, Module, Routes};
+use corlith_media::Visibility;
 use corlith_plugin::Package;
 use corlith_plugin::manifest::Manifest;
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
 
 const BOOK: &str = "/plugins/fairs/book";
 
@@ -86,10 +94,14 @@ async fn enable_as(ctx: &AppContext, id: &str, manifest: Vec<u8>, guest: &str) {
 
 /// A site with the `events` plugin running, and a clock the test moves.
 async fn site(db: Db) -> Site {
+    site_with(db, |builder| builder).await
+}
+
+async fn site_with(db: Db, more: impl FnOnce(AppBuilder) -> AppBuilder) -> Site {
     let clock = ManualClock::new(chrono::Utc::now());
     let given = Arc::clone(&clock);
     let app = app_with(db, move |builder| {
-        builder.clock(given).settings(|settings| {
+        more(builder).clock(given).settings(|settings| {
             settings.plugins.allow_unsigned = true;
             settings.cache.page_http_max_age_secs = 60;
         })
@@ -529,7 +541,6 @@ async fn hostile_replies_are_refused(db: Db) {
         "elsewhere",
         "logout",
         "other-plugin",
-        "secret",
         "node",
         "ticket",
         "confirm",
@@ -545,6 +556,12 @@ async fn hostile_replies_are_refused(db: Db) {
         assert!(page.props.get("document").is_none(), "{how}");
         assert!(!response.text().contains("evil.example"), "{how}");
     }
+    // A form that asks for a secret is left out; the page stays.
+    let response = visitor.get("/plugins/fairs/bad/secret").await;
+    assert_eq!(response.status, StatusCode::OK);
+    assert!(!response.text().contains("Your password"));
+    let shown = &assert_inertia_component(&response, "Site/Plugin").props["document"]["body"][0];
+    assert_eq!(shown, &json!({ "type": "form", "withheld": true }));
     let html = visitor.get("/plugins/fairs/bad/html").await;
     assert!(
         html.status.is_server_error()
@@ -766,6 +783,37 @@ async fn inputs_are_drawn_with_the_sites_icons_and_checked_again(db: Db) {
     assert_eq!(cookies(&shown), 0);
 }
 
+/// Icons, rows of links and people go out with the site's drawings, and a mail or a call as it is.
+#[corlith_db::test]
+async fn people_and_links_are_drawn_with_the_sites_icons(db: Db) {
+    let site = site(db).await;
+    let shown = site.visitor().get("/plugins/fairs/showcase").await;
+    let document = assert_inertia_component(&shown, "Site/Plugin").props["document"].clone();
+    let sections = document["body"].as_array().expect("nodes");
+    let children = sections
+        .iter()
+        .filter_map(|section| section["children"].as_array())
+        .find(|children| children.iter().any(|child| child["type"] == "person"))
+        .expect("the section");
+    let node = |kind: &str| {
+        let found = children.iter().find(|child| child["type"] == kind);
+        found.expect("the node").clone()
+    };
+    let (icon, row, person) = (node("icon"), node("links"), node("person"));
+    for drawn in [
+        &icon,
+        &row["links"][0],
+        &row["links"][1],
+        &person["links"][0],
+    ] {
+        let lines = drawn["lines"].as_str();
+        assert!(lines.is_some_and(|lines| lines.starts_with('M')), "{drawn}");
+    }
+    assert_eq!(row["links"][0]["href"], "mailto:?subject=Spring%20fair");
+    assert_eq!(person["links"][0]["href"], "tel:+31-20-1234567");
+    assert_eq!(cookies(&shown), 0);
+}
+
 /// A piece hears which item or term its page shows: of each page its own, kept pages included, and
 /// nothing where the visitor sees none.
 #[corlith_db::test]
@@ -927,6 +975,175 @@ async fn a_hook_leaves_pieces_kept_that_know_nothing_of_content(db: Db) {
         .await
         .expect("stored");
     assert_eq!(note().await, Value::Null, "not asked again");
+}
+
+/// Every heading of an item's body has an anchor, once on the page, and a piece that asks for them
+/// hears them: those this visitor sees, of this page, kept pages included.
+#[corlith_db::test]
+async fn a_piece_hears_the_headings_of_the_page_its_visitor_sees(db: Db) {
+    let site = site(db).await;
+    let ctx = site.ctx();
+    let story = Subtype::new(name("content"), name("story"), "Story")
+        .with_field(FieldDefinition::new(
+            name("body"),
+            "Body",
+            name("composition"),
+        ))
+        .with_field(FieldDefinition::new(
+            name("inside"),
+            "Inside",
+            name("formatted_text"),
+        ))
+        .with_field(FieldDefinition::new(
+            name("notes"),
+            "Notes",
+            name("formatted_text"),
+        ));
+    ctx.entity_access
+        .create_subtype(&Actor::testing_operator(), story)
+        .await
+        .expect("subtype");
+    let hide = corlith_core::handler_fn(|payload: Value| async move {
+        let sees = payload["context"]["admin"] == true;
+        Ok(json!({ "hidden": if sees { json!([]) } else { json!(["inside"]) } }))
+    });
+    ctx.hooks
+        .register("entity.content.story.view_fields", "probe", 0, hide);
+    let write = async |title: &str, first: &str| {
+        let body = json!({ "parts": [
+            { "kind": "heading", "id": "a", "level": 2, "text": [{ "text": first }] },
+            { "kind": "heading", "id": "b", "level": 3, "text": [{ "text": "No" }, { "text": "tes" }] },
+        ] });
+        let formatted = |text: &str| json!({ "value": text, "format": "markdown" });
+        let data = EntityData::new(title)
+            .published(true)
+            .field("body", body)
+            .field("inside", formatted("## Only for the house"))
+            .field(
+                "notes",
+                formatted("## Notes\n\nText\n\n### <script>x</script> & more"),
+            );
+        let new = NewEntity::new(name("content"), name("story"), data);
+        let made = corlith_kernel::text::as_site(ctx.entities.create(new, RevisionMeta::default()));
+        made.await.expect("a story").id
+    };
+    let one = write("One", "First steps").await;
+    let two = write("Two", "Second steps").await;
+    place(&site, &[("contents", json!({})), ("here", json!({}))]).await;
+    site.wait(1);
+    let links = async |client: &mut TestClient, id: uuid::Uuid| {
+        let response = client.inertia_get(&format!("/content/{id}")).await;
+        let page = response.page();
+        let zones = match page.props["layout"]["zones"].get("feature") {
+            Some(zone) => zone.clone(),
+            None => page.props["theme"]["pieces"]["feature"].clone(),
+        };
+        let nodes = zones[0]["document"]["body"]
+            .as_array()
+            .expect("links")
+            .clone();
+        let links: Vec<(String, String)> = nodes
+            .iter()
+            .map(|node| {
+                let text = |key: &str| node[key].as_str().expect("text").to_owned();
+                (text("text"), text("href"))
+            })
+            .collect();
+        // One that did not ask for them hears none.
+        let here = zones[1]["document"]["body"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(!here.contains("outline"), "{here}");
+        // Each is on the page, once.
+        let shown = format!("{}{}", page.props["display"], page.props["markup"]);
+        for (_, href) in &links {
+            let anchor = href.strip_prefix('#').expect("of this page");
+            let in_text = shown.matches(&format!("id=\\\"{anchor}\\\"")).count();
+            let in_parts = shown.matches(&format!("\"anchor\":\"{anchor}\"")).count();
+            assert_eq!(in_text + in_parts, 1, "{anchor}: {shown}");
+        }
+        links
+    };
+    let mut visitor = site.visitor();
+    let mut root = login(&site.app, "root").await;
+    for _ in 0..2 {
+        for (id, first) in [(one, "First steps"), (two, "Second steps")] {
+            let found = links(&mut visitor, id).await;
+            let texts: Vec<&str> = found.iter().map(|(text, _)| text.as_str()).collect();
+            assert_eq!(
+                texts[..3],
+                [&format!("2 {first}"), "3 Notes", "2 Notes"],
+                "{texts:?}"
+            );
+            assert_eq!(texts.len(), 4, "{texts:?}");
+            // The anchor the text had stays; the composition's heading gets the next.
+            assert_eq!(found[1].1, "#text-notes-2");
+            assert_eq!(found[2].1, "#text-notes");
+            assert!(
+                !texts.concat().contains("house"),
+                "a field the visitor may not see"
+            );
+            let found = links(&mut root, id).await;
+            assert!(found.iter().any(|(text, _)| text == "2 Only for the house"));
+        }
+    }
+}
+
+/// The same on a designed page, where the piece is one of its parts: a heading keeps the anchor its
+/// designer named, no other gets it, and what only looks like a heading is none.
+#[corlith_db::test]
+async fn a_piece_of_a_designed_page_hears_its_headings(db: Db) {
+    let site = site(db).await;
+    let ctx = site.ctx();
+    let story = Subtype::new(name("content"), name("story"), "Story").with_field(
+        FieldDefinition::new(name("body"), "Body", name("composition"))
+            .settings(json!({ "design": true })),
+    );
+    ctx.entity_access
+        .create_subtype(&Actor::testing_operator(), story)
+        .await
+        .expect("subtype");
+    let heading = |id: &str, level: u8, text: &str| json!({ "kind": "heading", "id": id, "level": level, "text": [{ "text": text }] });
+    let body = json!({
+        "parts": [
+            { "kind": "piece", "id": "list", "plugin": "fairs", "name": "contents", "settings": {} },
+            heading("plain", 2, "Notes"),
+            heading("looks", 0, "Not one"),
+            { "kind": "group", "id": "box", "parts": [heading("named", 3, "Prices")] },
+            heading("same", 2, "Prices"),
+        ],
+        "design": { "version": 1, "parts": { "named": { "anchor": "text-prices" } } },
+    });
+    let data = EntityData::new("One").published(true).field("body", body);
+    let new = NewEntity::new(name("content"), name("story"), data);
+    let made = corlith_kernel::text::as_site(ctx.entities.create(new, RevisionMeta::default()));
+    let id = made.await.expect("a story").id;
+    let mut visitor = site.visitor();
+    let response = visitor.inertia_get(&format!("/content/{id}")).await;
+    let display = response.page().props["display"].clone();
+    let parts = display["items"][0]["values"][0]["parts"].clone();
+    let nodes = parts[0]["document"]["body"].as_array().expect("links");
+    let told: Vec<_> = nodes
+        .iter()
+        .map(|node| (node["text"].as_str(), node["href"].as_str()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (Some("2 Notes"), Some("#text-notes")),
+            (Some("3 Prices"), Some("#text-prices")),
+            (Some("2 Prices"), Some("#text-prices-2")),
+        ],
+        "{display}"
+    );
+    let shown = parts.to_string();
+    for (_, href) in told {
+        let anchor = format!(
+            "\"anchor\":\"{}\"",
+            href.expect("an address").replace('#', "")
+        );
+        assert_eq!(shown.matches(&anchor).count(), 1, "{anchor}: {shown}");
+    }
 }
 
 /// `page.props` runs around the kept page, not inside it: the page is kept, and what the plugin
@@ -1098,6 +1315,180 @@ async fn a_client_that_asks_too_often_is_told_to_wait(db: Db) {
     assert_eq!(visitor.get("/").await.status, StatusCode::OK);
     site.wait(61);
     assert_eq!(visitor.get("/events").await.status, StatusCode::OK);
+}
+
+const PICTURE: &str = "/plugins/fairs/picture";
+
+/// A gallery is one page and hundreds of pictures: they take nothing from what its visitor may look
+/// at, and have a limit of their own.
+#[corlith_db::test]
+async fn pictures_do_not_use_up_the_pages(db: Db) {
+    let site = site(db).await;
+    let mut visitor = site.visitor();
+    for asked in 0..400 {
+        let picture = visitor.get(&format!("{PICTURE}/stall")).await;
+        assert_eq!(picture.status, StatusCode::OK, "picture {asked}");
+    }
+    assert_eq!(visitor.get("/events").await.status, StatusCode::OK);
+    let mut answered = 400;
+    let refused = loop {
+        let picture = visitor.get(&format!("{PICTURE}/hall")).await;
+        if picture.status == StatusCode::TOO_MANY_REQUESTS {
+            break picture;
+        }
+        answered += 1;
+        assert!(answered <= FILES_PER_MINUTE, "no limit");
+    };
+    assert!(refused.header("retry-after").is_some());
+    assert_eq!(answered, FILES_PER_MINUTE);
+    // Pages are still there, and pictures a minute later.
+    assert_eq!(visitor.get("/events").await.status, StatusCode::OK);
+    site.wait(61);
+    let again = visitor.get(&format!("{PICTURE}/hall")).await;
+    assert_eq!(again.status, StatusCode::OK);
+}
+
+/// The limit of pictures is no way round the limit of pages: not on the picture's own route, not
+/// with what a browser may not keep, not by asking for what is not there, and not by asking for a
+/// picture before each page.
+#[corlith_db::test]
+async fn attack_pages_on_the_route_of_a_picture_count_as_pages(db: Db) {
+    let site = site(db).await;
+    for (before, wanted, status) in [
+        ("stall", "page", StatusCode::OK),
+        ("stall", "today", StatusCode::OK),
+        ("stall", "none", StatusCode::NOT_FOUND),
+    ] {
+        let mut visitor = site.visitor();
+        let mut seen = 0;
+        for _ in 0..(3 * VIEWS_PER_MINUTE) {
+            visitor.get(&format!("{PICTURE}/{before}")).await;
+            let page = visitor.get(&format!("{PICTURE}/{wanted}")).await;
+            if page.status == StatusCode::TOO_MANY_REQUESTS {
+                assert!(page.header("retry-after").is_some());
+                assert!(!page.text().contains("A page"), "withheld");
+            } else {
+                assert_eq!(page.status, status, "{wanted}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, VIEWS_PER_MINUTE, "{wanted}");
+        let other = visitor.get("/events").await;
+        assert_eq!(other.status, StatusCode::TOO_MANY_REQUESTS, "{wanted}");
+        // Nor does the package run for more of them: not even its pictures are asked for.
+        if wanted == "none" {
+            let picture = visitor.get(&format!("{PICTURE}/{before}")).await;
+            assert_eq!(picture.status, StatusCode::TOO_MANY_REQUESTS);
+        }
+        site.wait(61);
+    }
+}
+
+/// A large gallery asks for more pictures at once than its package may answer or keep waiting. What
+/// was refused before the package ran takes nothing from its visitor: the pictures come when they
+/// are asked for again, and so do pages.
+#[corlith_db::test]
+async fn pictures_refused_in_a_rush_are_served_afterwards(db: Db) {
+    let site = site(db).await;
+    let mut visitor = site.visitor();
+    let slow = format!("{PICTURE}/slow");
+    assert_eq!(visitor.get(&slow).await.status, StatusCode::OK);
+    let (mut asked, mut refused) = (0, 0);
+    // The site's clock stands still: no limit fills up again.
+    while refused <= VIEWS_PER_MINUTE {
+        let mut rush = tokio::task::JoinSet::new();
+        for _ in 0..80 {
+            let (mut visitor, slow) = (site.visitor(), slow.clone());
+            rush.spawn(async move { visitor.get(&slow).await.status });
+        }
+        while let Some(status) = rush.join_next().await {
+            asked += 1;
+            match status.expect("answered") {
+                StatusCode::OK => {}
+                StatusCode::SERVICE_UNAVAILABLE => refused += 1,
+                other => panic!("{other} after {asked} pictures, {refused} of them refused"),
+            }
+        }
+        assert!(
+            asked < FILES_PER_MINUTE - 100,
+            "only {refused} were refused"
+        );
+    }
+    for path in [slow.as_str(), "/events"] {
+        let mut status = StatusCode::SERVICE_UNAVAILABLE;
+        // Until the package has time again: its budget is measured by the machine's clock.
+        for _ in 0..60 {
+            status = visitor.get(path).await.status;
+            if status != StatusCode::SERVICE_UNAVAILABLE {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+}
+
+/// A file of the library a package answers with is for this visitor, like all it answers: no
+/// shared cache keeps it, and the browser asks again and is not sent it twice.
+#[corlith_db::test]
+async fn a_public_file_of_the_library_is_answered_privately(db: Db) {
+    let site = site(db).await;
+    let ctx = site.ctx();
+    let root = ctx.users.find_by_username("root").await.expect("reads");
+    let root = root.expect("an account").id;
+    let root = ctx.access.principal_for(Some(root)).await.expect("root");
+    let sound = [&[0, 0, 0, 24][..], b"ftypM4A \0\0\x02\0isomiso2", &[7; 64]].concat();
+    let upload = NewUpload {
+        filename: "bell.m4a".to_owned(),
+        declared_type: None,
+        visibility: Visibility::Public,
+    };
+    let actor = Actor::principal(&root);
+    let kept = ctx
+        .media
+        .upload(ctx, &root, &actor, None, upload, sound.as_slice())
+        .await
+        .expect("kept");
+    let mut visitor = site.visitor();
+    let path = format!("{PICTURE}/{}", kept.id);
+    let first = visitor.get(&path).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(first.header("cache-control"), Some("private, no-cache"));
+    let again = testing::request(Method::GET, &path)
+        .header("if-none-match", first.header("etag").expect("a tag"))
+        .body(Body::empty())
+        .expect("a request");
+    let second = visitor.send(again).await;
+    assert_eq!(second.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(second.header("cache-control"), Some("private, no-cache"));
+}
+
+/// A browser that has a picture is not sent it again; how long it does not even ask is the
+/// package's to say.
+#[corlith_db::test]
+async fn a_picture_is_sent_once(db: Db) {
+    let site = site(db).await;
+    let mut visitor = site.visitor();
+    let ask = |tag: &str| {
+        testing::request(Method::GET, &format!("{PICTURE}/stall"))
+            .header("if-none-match", tag)
+            .body(Body::empty())
+            .expect("a request")
+    };
+    let first = visitor.get(&format!("{PICTURE}/stall")).await;
+    assert_eq!(first.header("cache-control"), Some("private, no-cache"));
+    let tag = first.header("etag").expect("a tag").to_owned();
+    let second = visitor.send(ask(&tag)).await;
+    assert_eq!(second.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(second.text(), "");
+    assert_eq!(second.header("etag"), Some(tag.as_str()));
+    assert_eq!(visitor.send(ask("\"other\"")).await.status, StatusCode::OK);
+
+    let kept = visitor.get(&format!("{PICTURE}/hall")).await;
+    assert_eq!(kept.header("cache-control"), Some("private, max-age=600"));
+    let never = visitor.get(&format!("{PICTURE}/today")).await;
+    assert_eq!(never.header("cache-control"), Some("no-store"));
+    assert_eq!(never.header("etag"), None);
 }
 
 /// What a region that asks for itself again sends.
@@ -1622,6 +2013,58 @@ async fn a_list_works_the_same_on_the_site_and_in_the_administration(db: Db) {
     }
 }
 
+/// Whoever asked for more than a package has time for is told what became of it and to try again,
+/// not that the server failed: the administrator on the page they came from, a visitor on a page.
+#[corlith_db::test]
+async fn an_action_that_was_not_finished_says_so(db: Db) {
+    let site = site_with(db, |builder| {
+        builder.settings(|settings| settings.plugins.call_timeout_ms = 700)
+    })
+    .await;
+    let held = &site.ctx().kv;
+    let held = held.namespace(kv_namespace(&name("fairs")).expect("a name"));
+    held.set("slow", &json!("yes")).await.expect("written");
+    let slow = [("ids", "pears")];
+    let bulk = |response: &TestResponse, component: &str| {
+        let page = assert_inertia_component(response, component);
+        find(&page.props["document"], "table").expect("a table")["bulk"]["actions"].clone()
+    };
+
+    let (mut root, office) = (login(&site.app, "root").await, "/plugins/fairs/office");
+    let actions = bulk(&root.get(office).await, "Admin/Plugins/Page");
+    site.wait(10);
+    let mut told = Vec::new();
+    for _ in 0..6 {
+        let answer = act(&mut root, &actions, "Down", office, &slow).await;
+        assert_eq!(answer.status, StatusCode::SEE_OTHER, "{}", answer.text());
+        assert_eq!(answer.header("location"), Some(office));
+        // The dashboard shows it too: no package is needed for that.
+        let page = root.get("/admin/plugins").await;
+        let page = page.page();
+        told.push(page.props["errors"]["form"].to_string());
+    }
+    assert!(told[0].contains("A part of it may be done"), "{told:?}");
+    // It failed five times: now it is not even asked.
+    assert!(told[5].contains("Nothing was changed"), "{told:?}");
+    let refused = root.get(office).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.header("retry-after"), Some("60"));
+    let page = assert_inertia_component(&refused, "Error");
+    let said = page.props["message"].as_str().expect("a message");
+    assert!(said.contains("Try again in a minute"), "{said}");
+
+    let (mut visitor, desk) = (site.visitor(), "/plugins/fairs/desk");
+    let actions = bulk(&visitor.get(desk).await, "Site/Plugin");
+    site.wait(10);
+    let answer = act(&mut visitor, &actions, "Down", desk, &slow).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer.header("retry-after"), Some("10"));
+    let page = assert_inertia_component(&answer, "Site/Plugin");
+    let notice = find(&page.props["document"], "notice").expect("words");
+    let said = notice["text"].as_str().expect("a text");
+    assert!(said.contains("A part of it may be done"), "{said}");
+}
+
 /// The site's own limit holds for a visitor's form, not a smaller one of the framework: a file
 /// just under it arrives, and more is answered in words.
 #[corlith_db::test]
@@ -1759,4 +2202,107 @@ async fn a_photograph_in_a_request_says_nothing_beside_itself(db: Db) {
             assert!(!got.contains(said), "{said}");
         }
     }
+}
+
+/// A form of the site's own administration that takes two steps.
+struct TwoSteps;
+
+impl Module for TwoSteps {
+    fn name(&self) -> &'static str {
+        "two_steps"
+    }
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+    fn dependencies(&self) -> &'static [&'static str] {
+        &["system"]
+    }
+    fn routes(&self) -> Routes {
+        Routes::new().post("/admin/two-steps", two_steps)
+    }
+}
+
+async fn two_steps(State(ctx): State<AppContext>) -> Result<&'static str, HttpError> {
+    let kv = ctx.kv.namespace(name("two_steps"));
+    kv.set("first", &json!(true)).await?;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    kv.set("second", &json!(true)).await?;
+    Ok("done")
+}
+
+/// Send `request` to the server, wait until `begun` says it was begun, and hang up.
+async fn press_and_leave<F: Future<Output = bool>>(
+    address: SocketAddr,
+    head: &str,
+    fields: &[(&str, &str)],
+    begun: impl Fn() -> F,
+) {
+    let body = form_body(fields);
+    let request = format!(
+        "POST {head}\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\n\
+         Sec-Fetch-Site: same-origin\r\nContent-Type: application/x-www-form-urlencoded\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(address).await.expect("connects");
+    stream.write_all(request.as_bytes()).await.expect("sends");
+    for _ in 0..2_000 {
+        if begun().await {
+            return;
+        }
+        let mut answer = vec![0; 4096];
+        if let Ok(read) = stream.try_read(&mut answer) {
+            let answer = String::from_utf8_lossy(&answer[..read]).into_owned();
+            panic!("answered already: {answer}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never begun: {head}");
+}
+
+/// A browser that leaves right after a button was pressed, on the real server over TCP: what was
+/// begun is carried out, by a plugin a visitor sends a form to and by the site's own
+/// administration, and a server that stops waits for it.
+#[corlith_db::test]
+async fn what_was_begun_is_carried_out_when_the_browser_leaves(db: Db) {
+    let site = site_with(db, |builder| builder.module(TwoSteps)).await;
+    let ctx = site.ctx().clone();
+    let (_, sealed) = fair(&mut site.visitor()).await;
+    site.wait(5);
+    let root = login(&site.app, "root").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+    let address = listener.local_addr().expect("an address");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(site.app.serve_with_shutdown(listener, async move {
+        let _ = stopped.await;
+    }));
+
+    let of_plugin = ctx
+        .kv
+        .namespace(kv_namespace(&name("fairs")).expect("a name"));
+    let of_site = ctx.kv.namespace(name("two_steps"));
+    let holds = async |held: &KvNamespace, key: &str| held.get(key).await.expect("reads").is_some();
+    let mut slow = ADA;
+    slow[0].1 = "Slow";
+    let head = format!("{BOOK} HTTP/1.1");
+    press_and_leave(address, &head, &with(&sealed, &slow), || {
+        holds(&of_plugin, "last")
+    })
+    .await;
+    let cookie = |name: &str| root.cookie(name).unwrap_or_default().to_owned();
+    let (session, token) = (cookie("corlith_session"), cookie("XSRF-TOKEN"));
+    let head = format!(
+        "/admin/two-steps HTTP/1.1\r\nX-XSRF-TOKEN: {token}\r\n\
+         Cookie: corlith_session={session}; XSRF-TOKEN={token}"
+    );
+    press_and_leave(address, &head, &[], || holds(&of_site, "first")).await;
+
+    stop.send(()).expect("the server runs");
+    let served = tokio::time::timeout(Duration::from_secs(60), server).await;
+    served.expect("stops").expect("ends").expect("served");
+    let ends = (
+        holds(&of_plugin, "drawn").await,
+        holds(&of_site, "second").await,
+    );
+    assert_eq!(ends, (true, true), "the plugin's call, the site's own form");
 }

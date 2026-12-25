@@ -9,6 +9,10 @@
 //   answering `POST /render` for the page object, timed round trip as the Rust server sees
 //   it; the median and 95th percentile of RUNS renders after WARMUP.
 //
+// Other pages and another build can be weighed the same way: PERF_BUILD and PERF_SSR name the
+// build's folder and render service, PERF_PAGES a JSON file of `{ name, page, module, loads,
+// sheets }` (`loads`: modules the page fetches of itself; `sheets`: `{ href, css }` it links).
+//
 // Prints one JSON object on stdout; `cargo xtask perf` compares it with the budget.
 
 import { spawn } from "node:child_process";
@@ -17,8 +21,8 @@ import { gzipSync } from "node:zlib";
 import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "../..");
-const BUILD = join(ROOT, "public/build");
-const SSR = join(ROOT, "public/ssr/ssr.js");
+const BUILD = process.env.PERF_BUILD ?? join(ROOT, "public/build");
+const SSR = process.env.PERF_SSR ?? join(ROOT, "public/ssr/ssr.js");
 const THEME_CSS = join(ROOT, "themes/harbour/assets/theme.css");
 // The public English catalogue as the server serves it (compact JSON; `cargo xtask catalogues`
 // writes it pretty-printed for the frontend's tests): fetched once per language and cached.
@@ -32,10 +36,10 @@ function sizes(bytes) {
 }
 
 /**
- * The entry's script and the page component's chunk (loaded at once on a first visit), their
- * static imports and every stylesheet they pull in.
+ * The entry's script and the page component's chunk (loaded at once on a first visit), the
+ * chunks the page `loads` itself, their static imports and every stylesheet they pull in.
  */
-function assets(pageModule) {
+function assets(pageModule, loads = []) {
   const manifest = JSON.parse(readFileSync(join(BUILD, ".vite/manifest.json"), "utf8"));
   const seen = new Set();
   const files = [];
@@ -50,6 +54,7 @@ function assets(pageModule) {
   visit("src/main.tsx");
   if (manifest[pageModule] === undefined) throw new Error(`${pageModule} is not in the build`);
   visit(pageModule);
+  loads.forEach(visit);
   return [...new Set(files)].map((file) => ({ file, ...sizes(readFileSync(join(BUILD, file))) }));
 }
 
@@ -188,14 +193,14 @@ function percentile(values, fraction) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))];
 }
 
-async function measure(name, pageObject, pageModule, theme, catalogue) {
-  const files = assets(pageModule);
+async function measure(name, pageObject, pageModule, theme, catalogue, { loads = [], sheets = [] } = {}) {
+  const files = [...assets(pageModule, loads), ...sheets.map(({ href, css }) => ({ file: href, sheet: true, ...sizes(Buffer.from(css)) }))];
   const shared = {
     raw: files.reduce((sum, file) => sum + file.raw, 0) + theme.raw + catalogue.raw,
     gzip: files.reduce((sum, file) => sum + file.gzip, 0) + theme.gzip + catalogue.gzip,
     tags:
       `<link rel="preload" href="/interface/en/public.0123456789abcdef.json" as="fetch" crossorigin="anonymous" data-messages="">\n` +
-      files.map((file) => `<link href="/build/${file.file}">\n`).join(""),
+      files.map((file) => (file.sheet ? `<link rel="stylesheet" href="${file.file}">\n` : `<link href="/build/${file.file}">\n`)).join(""),
   };
   const times = [];
   let output = null;
@@ -241,10 +246,14 @@ async function main() {
   });
   try {
     await waitForService();
+    const others = process.env.PERF_PAGES === undefined ? [] : JSON.parse(readFileSync(process.env.PERF_PAGES, "utf8"));
     const pages = [
       await measure("home", HOME, "src/pages/Site/Home.tsx", theme, catalogue),
       await measure("item", ITEM, "src/pages/Site/Entity.tsx", theme, catalogue),
     ];
+    for (const { name, page: sent, module, ...more } of others) {
+      pages.push(await measure(name, sent, module, theme, catalogue, more));
+    }
     process.stdout.write(`${JSON.stringify({ node: process.version, theme_css: css, pages }, null, 2)}\n`);
   } finally {
     service.kill();

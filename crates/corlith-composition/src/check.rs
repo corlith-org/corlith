@@ -8,17 +8,22 @@
 //! every text, no control characters, and the inline rules ([`InlineRules`]): marks and links
 //! only as the field's text format allows, links only to `http(s)` addresses, `mailto:` or
 //! this site's own paths. Messages name positions and limits, never the author's text.
+//!
+//! A field that allows a design has more to check, all of it only there: the contents of the
+//! kinds a design adds ([`crate::check_kinds`]) and the design itself
+//! ([`crate::check_design`]). Every other field is exactly as strict as before designs existed.
 
 use std::collections::{BTreeSet, HashSet};
 
 use corlith_core::{Message, Text, msg};
-use corlith_display::tree::{Mark, Run};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::MAX_JSON_DEPTH;
 use crate::kinds::KindOptions;
-use crate::model::{Composition, Part, json_depth_exceeds};
+use crate::link::{LinkChoice, LinkTarget};
+use crate::model::{Composition, Mark, Part, Run, json_depth_exceeds};
 use crate::settings::CompositionSettings;
+use crate::{check_design, check_kinds, versions};
 
 /// Fixed limits on the pieces of a composition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +42,8 @@ impl Limits {
     pub const LINK_CHARS: usize = 2048;
     /// Characters of a part id.
     pub const ID_CHARS: usize = 32;
+    /// Characters of an anchor name.
+    pub const ANCHOR_CHARS: usize = 64;
 }
 
 /// What runs may carry, as the field's text format allows it.
@@ -66,12 +73,65 @@ impl InlineRules {
             relative: true,
         }
     }
+}
+
+/// What runs may carry in a designed field: [`InlineRules`], and what only designs have. Made
+/// from [`InlineRules`] alone, it allows nothing more than they do. A field that does not allow
+/// a design never gets the extras, whatever the rules say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignedRules {
+    pub inline: InlineRules,
+    pub underline: bool,
+    pub strike: bool,
+    pub raised: bool,
+    pub lowered: bool,
+    /// Telephone links (`tel:`).
+    pub phone: bool,
+    /// Links to an anchor name of the page (`#…`).
+    pub anchors: bool,
+    /// Words in a colour of the theme.
+    pub colours: bool,
+}
+
+impl DesignedRules {
+    /// Every mark and every kind of link.
+    pub fn all() -> Self {
+        Self {
+            inline: InlineRules::all(),
+            underline: true,
+            strike: true,
+            raised: true,
+            lowered: true,
+            phone: true,
+            anchors: true,
+            colours: true,
+        }
+    }
 
     fn allows(&self, mark: Mark) -> bool {
         match mark {
-            Mark::Strong => self.strong,
-            Mark::Emphasis => self.emphasis,
-            Mark::Code => self.code,
+            Mark::Strong => self.inline.strong,
+            Mark::Emphasis => self.inline.emphasis,
+            Mark::Code => self.inline.code,
+            Mark::Underline => self.underline,
+            Mark::Strike => self.strike,
+            Mark::Raised => self.raised,
+            Mark::Lowered => self.lowered,
+        }
+    }
+}
+
+impl From<&InlineRules> for DesignedRules {
+    fn from(inline: &InlineRules) -> Self {
+        Self {
+            inline: inline.clone(),
+            underline: false,
+            strike: false,
+            raised: false,
+            lowered: false,
+            phone: false,
+            anchors: false,
+            colours: false,
         }
     }
 }
@@ -82,7 +142,7 @@ fn invisible(c: char) -> bool {
 }
 
 /// Text that is fine in a run: no control character but a line break.
-fn clean_text(text: &str, allow_tab: bool) -> bool {
+pub(crate) fn clean_text(text: &str, allow_tab: bool) -> bool {
     !text
         .chars()
         .any(|c| c.is_control() && c != '\n' && !(allow_tab && c == '\t'))
@@ -99,6 +159,7 @@ pub enum InlineProblem {
     TooManyRuns,
     MarkRepeated,
     MarkForbidden,
+    ColourForbidden,
 }
 
 impl InlineProblem {
@@ -113,8 +174,99 @@ impl InlineProblem {
             Self::TooManyRuns => msg!("composition-part-runs-many"),
             Self::MarkRepeated => msg!("composition-part-mark-repeated"),
             Self::MarkForbidden => msg!("composition-part-mark-forbidden"),
+            Self::ColourForbidden => msg!("composition-part-colour-forbidden"),
         }
     }
+}
+
+/// A name a person gave (`[a-z][a-z0-9_]*`, at most 32 long), as the styles take them.
+pub(crate) fn is_name(name: &str) -> bool {
+    name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The shape of an anchor name: a lower-case letter, then letters, digits, `-` and `_`.
+pub(crate) fn is_anchor(name: &str) -> bool {
+    name.len() <= Limits::ANCHOR_CHARS
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// A telephone number: digits, an optional `+` first, and the usual marks between.
+fn is_phone(number: &str) -> bool {
+    let digits = number.bytes().filter(u8::is_ascii_digit).count();
+    number.len() <= 40
+        && (3..=20).contains(&digits)
+        && number
+            .strip_prefix('+')
+            .unwrap_or(number)
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'(' | b')' | b'.' | b'-'))
+}
+
+/// Why `href` may not be a run's link in a designed field under `rules`, if it may not.
+fn check_designed_link(href: &str, rules: &DesignedRules) -> Option<InlineProblem> {
+    let (allowed, valid) = if let Some(anchor) = href.strip_prefix('#') {
+        (rules.anchors, is_anchor(anchor))
+    } else if let Some(number) = href.strip_prefix("tel:") {
+        (rules.phone, !number.contains(' ') && is_phone(number))
+    } else {
+        return check_link(href, &rules.inline);
+    };
+    if allowed && valid {
+        None
+    } else if valid && (rules.anchors || rules.phone) {
+        Some(InlineProblem::LinkKind)
+    } else {
+        Some(InlineProblem::LinkAddress)
+    }
+}
+
+/// Why the link of a whole part may not be, if it may not. The text format decides about web,
+/// email and site links as it does in text; a telephone number, an anchor, a file and an item
+/// are typed values it has no say in.
+fn check_choice(link: &LinkChoice, rules: &DesignedRules) -> Option<InlineProblem> {
+    let valid = match &link.target {
+        LinkTarget::Path(path) => {
+            return if path.starts_with('/') {
+                check_link(path, &rules.inline)
+            } else {
+                Some(InlineProblem::LinkAddress)
+            };
+        }
+        LinkTarget::Web(address) => {
+            return if corlith_display::registry::is_web_address(address) {
+                check_link(address, &rules.inline)
+            } else {
+                Some(InlineProblem::LinkAddress)
+            };
+        }
+        LinkTarget::Email(address) => {
+            return if address.contains(['?', ':']) {
+                Some(InlineProblem::LinkAddress)
+            } else {
+                check_link(&format!("mailto:{address}"), &rules.inline)
+            };
+        }
+        LinkTarget::Phone(number) => is_phone(number),
+        LinkTarget::Anchor(name) => is_anchor(name),
+        LinkTarget::File(_) | LinkTarget::Item(_) => true,
+    };
+    (!valid).then_some(InlineProblem::LinkAddress)
+}
+
+/// The problems of `part`'s text and of its link.
+fn text_problems(part: &Part, rules: &DesignedRules) -> Vec<InlineProblem> {
+    part.inline()
+        .into_iter()
+        .flat_map(|runs| inline_problems(runs, rules))
+        .chain(part.link().and_then(|link| check_choice(link, rules)))
+        .collect()
 }
 
 /// Why `href` may not be a run's link under `rules`, if it may not.
@@ -155,7 +307,7 @@ pub fn check_link(href: &str, rules: &InlineRules) -> Option<InlineProblem> {
 }
 
 /// The problems of one piece of inline text under `rules` (empty when it is fine).
-pub fn inline_problems(runs: &[Run], rules: &InlineRules) -> Vec<InlineProblem> {
+pub fn inline_problems(runs: &[Run], rules: &DesignedRules) -> Vec<InlineProblem> {
     let mut problems = Vec::new();
     if runs.len() > Limits::RUNS {
         problems.push(InlineProblem::TooManyRuns);
@@ -176,7 +328,14 @@ pub fn inline_problems(runs: &[Run], rules: &InlineRules) -> Vec<InlineProblem> 
                 problems.push(InlineProblem::MarkForbidden);
             }
         }
-        if let Some(problem) = run.link.as_deref().and_then(|href| check_link(href, rules)) {
+        if run.colour.is_some() && !rules.colours {
+            problems.push(InlineProblem::ColourForbidden);
+        }
+        if let Some(problem) = run
+            .link
+            .as_deref()
+            .and_then(|href| check_designed_link(href, rules))
+        {
             problems.push(problem);
         }
     }
@@ -186,31 +345,31 @@ pub fn inline_problems(runs: &[Run], rules: &InlineRules) -> Vec<InlineProblem> 
 }
 
 /// The marks and links of every run of `composition` checked again under `rules` (the
-/// kernel's check of the field's text format): problems keyed by part position.
-pub fn check_links(composition: &Composition, rules: &InlineRules) -> Vec<Text> {
+/// kernel's check of the field's text format), and the links of its parts: problems keyed by
+/// part position. Under [`InlineRules`] nothing only designs have is allowed in text.
+pub fn check_links(composition: &Composition, rules: impl Into<DesignedRules>) -> Vec<Text> {
+    let rules = rules.into();
     let mut out = Vec::new();
     for (index, (part, _)) in composition.walk().into_iter().enumerate() {
-        for runs in part.inline() {
-            for problem in inline_problems(runs, rules) {
-                out.push(
-                    problem
-                        .message()
-                        .arg("index", index + 1)
-                        .arg("kind", part.kind())
-                        .into(),
-                );
-            }
+        for problem in text_problems(part, &rules) {
+            out.push(
+                problem
+                    .message()
+                    .arg("index", index + 1)
+                    .arg("kind", part.kind())
+                    .into(),
+            );
         }
     }
     out.dedup();
     out
 }
 
-fn short_ok(text: &str) -> bool {
+pub(crate) fn short_ok(text: &str) -> bool {
     text.chars().count() <= Limits::SHORT_CHARS && clean_text(text, false)
 }
 
-fn id_ok(id: &str) -> bool {
+pub(crate) fn id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= Limits::ID_CHARS
         && id
@@ -223,8 +382,12 @@ fn id_ok(id: &str) -> bool {
 pub fn check(
     value: &Value,
     settings: &CompositionSettings,
-    rules: &InlineRules,
+    rules: impl Into<DesignedRules>,
 ) -> Result<Composition, Vec<Text>> {
+    let mut rules = rules.into();
+    if !settings.design {
+        rules = (&rules.inline).into();
+    }
     if json_depth_exceeds(value, MAX_JSON_DEPTH) {
         return Err(vec![msg!("composition-too-deep").into()]);
     }
@@ -239,19 +402,38 @@ pub fn check(
     let Some(parts) = value.get("parts").and_then(Value::as_array) else {
         return Err(vec![msg!("composition-not-object").into()]);
     };
+    if settings.design && versions::is_newer(value) {
+        return Err(vec![msg!("composition-design-newer").into()]);
+    }
     // Each top-level part on its own, so the problem can say which one.
     let mut problems = Vec::new();
     for (index, part) in parts.iter().enumerate() {
         if serde_json::from_value::<Part>(part.clone()).is_err() {
-            problems.push(msg!("composition-bad-part", index = index + 1).into());
+            problems.push(if settings.design {
+                msg!("composition-design-bad-part", at = bad_part(part, index)).into()
+            } else {
+                msg!("composition-bad-part", index = index + 1).into()
+            });
         }
     }
     if !problems.is_empty() {
         return Err(problems);
     }
-    let Some(composition) = Composition::from_value(value) else {
-        return Err(vec![msg!("composition-unknown-key").into()]);
+    let composition = match Composition::from_value(value) {
+        Some(composition) if settings.design || composition.design.is_none() => composition,
+        _ => {
+            return Err(match value.get("design").filter(|_| settings.design) {
+                Some(design) => check_design::malformed(design),
+                None => vec![msg!("composition-unknown-key").into()],
+            });
+        }
     };
+    if settings.design {
+        let problems = lists_for_objects(value, &composition);
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+    }
     let walked = composition.walk();
     if walked.len() > settings.max_parts as usize {
         return Err(vec![
@@ -280,10 +462,20 @@ pub fn check(
             say(msg!("composition-part-kind-not-offered"));
             continue;
         };
-        for runs in part.inline() {
-            for problem in inline_problems(runs, rules) {
-                say(problem.message());
+        for problem in text_problems(part, &rules) {
+            say(problem.message());
+        }
+        if settings.design {
+            for id in part.item_ids() {
+                if !id_ok(id) {
+                    say(msg!("composition-part-id-shape"));
+                } else if !ids.insert(id) {
+                    say(msg!("composition-part-id-twice"));
+                }
             }
+            check_kinds::check(part, &mut say);
+        } else if designed_only(part) {
+            say(msg!("composition-part-designed-only"));
         }
         match (part, options) {
             (Part::Heading { level, .. }, KindOptions::Heading(heading)) => {
@@ -354,11 +546,112 @@ pub fn check(
             _ => {}
         }
     }
+    if let Some(design) = &composition.design {
+        problems.extend(check_design::check(&composition, design));
+    }
     if problems.is_empty() {
         Ok(composition)
     } else {
         problems.dedup();
         Err(problems)
+    }
+}
+
+/// Whether `value` has the shape of `written`, the same thing as it is written again: an
+/// object where there is one, a list where there is one. Beside that, `value` may leave out
+/// what has a default and, among the parts, spell out what is left out (`null`, an empty list, no settings).
+/// Not in a design (`nulls` false): what compiles it takes `null` for a value and refuses it.
+fn same_shape(value: &Value, written: &Value, nulls: bool) -> bool {
+    let mut stack = vec![(value, written)];
+    while let Some((value, written)) = stack.pop() {
+        match (value, written) {
+            (Value::Object(value), Value::Object(written)) => {
+                for (key, value) in value {
+                    match written.get(key) {
+                        Some(written) => stack.push((value, written)),
+                        None if nulls && value.is_null() => {}
+                        None if nulls && value.as_array().is_some_and(Vec::is_empty) => {}
+                        None if nulls && value.as_object().is_some_and(Map::is_empty) => {}
+                        None => return false,
+                    }
+                }
+            }
+            (Value::Array(value), Value::Array(written)) if value.len() == written.len() => {
+                stack.extend(value.iter().zip(written));
+            }
+            (value, written) if value == written => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The parts and entries of `value` that parsed only because the parser takes a list for an
+/// object, and what a design sets to `null`: they would be stored in a shape nothing else reads.
+fn lists_for_objects(value: &Value, composition: &Composition) -> Vec<Text> {
+    let written = serde_json::to_value(composition).unwrap_or(Value::Null);
+    let mut problems: Vec<Text> = Vec::new();
+    let list = |value: &Value| value.get("parts").and_then(Value::as_array).cloned();
+    let parts = list(value).unwrap_or_default();
+    let again = list(&written).unwrap_or_default();
+    for (index, (part, written)) in parts.iter().zip(&again).enumerate() {
+        if !same_shape(part, written, true) {
+            problems.push(msg!("composition-design-bad-part", at = (index + 1).to_string()).into());
+        }
+    }
+    let same = |design: &Value, written: &Value| same_shape(design, written, false);
+    if let (Some(design), Some(written)) = (value.get("design"), written.get("design"))
+        && !same(design, written)
+    {
+        problems.extend(check_design::misshapen(design, written, &same));
+    }
+    problems
+}
+
+/// Whether one of the twelve kinds uses something only designed fields have.
+fn designed_only(part: &Part) -> bool {
+    match part {
+        Part::Heading { link, .. } => link.is_some(),
+        Part::Image {
+            link,
+            opens_large,
+            small,
+            ..
+        } => link.is_some() || opens_large.is_some() || small.is_some(),
+        Part::List { icon, .. } => icon.is_some(),
+        Part::Code {
+            file_name,
+            numbers,
+            copies,
+            ..
+        } => file_name.is_some() || numbers.is_some() || copies.is_some(),
+        Part::Separator { text, icon, .. } => text.is_some() || icon.is_some(),
+        _ => false,
+    }
+}
+
+/// The position of the innermost part of `part` that is not valid, as `2.1.3`: the third part
+/// in the first part of the second. Parts of columns and items are counted through.
+fn bad_part(part: &Value, index: usize) -> String {
+    let mut path = (index + 1).to_string();
+    let mut part = part;
+    // Bounded: a value is never nested deeper than `MAX_JSON_DEPTH` here.
+    loop {
+        let slots = ["columns", "items"]
+            .iter()
+            .filter_map(|key| part.get(key)?.as_array())
+            .flatten();
+        let inner = std::iter::once(part)
+            .chain(slots)
+            .filter_map(|slot| slot.get("parts")?.as_array())
+            .flatten()
+            .enumerate()
+            .find(|(_, inner)| serde_json::from_value::<Part>((*inner).clone()).is_err());
+        let Some((index, inner)) = inner else {
+            return path;
+        };
+        path.push_str(&format!(".{}", index + 1));
+        part = inner;
     }
 }
 
@@ -592,7 +885,7 @@ mod tests {
         assert!(
             problems(json!({ "parts": [{ "kind": "image", "id": "i", "file": Uuid::now_v7(), "alt": " " }] }))
                 .iter()
-                .any(|p| p.contains("text alternative"))
+                .any(|p| p.contains("what the picture shows"))
         );
         assert!(
             problems(json!({ "parts": [{ "kind": "table", "id": "t", "rows": [[]] }] }))

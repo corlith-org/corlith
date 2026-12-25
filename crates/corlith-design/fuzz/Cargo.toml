@@ -1,0 +1,27 @@
+# cargo-fuzz target for the Page Designer's compiler. A workspace of its own (outside the host
+# workspace, like the plugin, media and text crates' fuzz targets).
+[package]
+name = "corlith-design-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+corlith-design = { path = ".." }
+corlith-theme = { path = "../../corlith-theme" }
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+[[bin]]
+name = "design_document"
+path = "fuzz_targets/design_document.rs"
+test = false
+doc = false
+bench = false

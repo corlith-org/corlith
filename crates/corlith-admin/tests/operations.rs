@@ -183,7 +183,7 @@ async fn the_jobs_page_lists_counts_schedules_and_summaries_never_payloads(db: D
         json!(["pending", "running", "succeeded", "dead", "cancelled"])
     );
     let queues = page.props["queues"].as_array().expect("queues");
-    for queue in ["default", "mail", "packages"] {
+    for queue in ["default", "mail", "packages", "notifications"] {
         assert!(queues.contains(&json!(queue)), "{queues:?}");
     }
     let schedules = page.props["schedules"].as_array().expect("schedules");

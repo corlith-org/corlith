@@ -7,6 +7,7 @@ import type { CompositionRules, FieldDefinition, FileView, FormTerms, InputContr
 import type { JsonValue } from "../types/json";
 import { Button } from "./Button";
 import { Composer } from "./Composer";
+import { DesignedField, type DesignLink } from "./DesignedField";
 import { CheckboxField, Field, FieldErrors, Fieldset, type ControlProps } from "./Field";
 import { FileInput } from "./FileInput";
 import { FormattedTextInput } from "./FormattedTextInput";
@@ -32,9 +33,11 @@ interface Choice {
   terms: FormTerms[string] | undefined;
   /** For a composition: what the composer offers. */
   composition: CompositionRules | undefined;
+  /** For a composition that can be designed: the way to the designer. */
+  design: DesignLink | undefined;
 }
 
-const NO_CHOICE: Choice = { control: null, settings: {}, placeholder: "", terms: undefined, composition: undefined };
+const NO_CHOICE: Choice = { control: null, settings: {}, placeholder: "", terms: undefined, composition: undefined, design: undefined };
 
 interface ValueInputProps {
   field: FieldDefinition;
@@ -111,8 +114,8 @@ function ValueInput(props: ValueInputProps) {
 function TypeInput({ field, value, onChange, control, textFormats, media, upload, placeholder, choice }: ValueInputProps & { placeholder: string | undefined }) {
   const t = useT();
   switch (field.field_type) {
-    case "composition":
-      return (
+    case "composition": {
+      const composer = (
         <Composer
           id={control.id}
           label={control["aria-label"] ?? field.label}
@@ -123,6 +126,14 @@ function TypeInput({ field, value, onChange, control, textFormats, media, upload
           upload={upload}
         />
       );
+      return choice.composition?.design === true ? (
+        <DesignedField id={control.id} label={control["aria-label"] ?? field.label} field={field.name} value={value} rules={choice.composition} link={choice.design}>
+          {composer}
+        </DesignedField>
+      ) : (
+        composer
+      );
+    }
     case "file":
     case "image":
       return <FileInput field={field} value={value} onChange={onChange} control={control} media={media} upload={upload} />;
@@ -234,6 +245,8 @@ export interface FieldInputProps {
   terms?: FormTerms[string];
   /** For a composition: what the composer offers (`composition[field]` of the form's props). */
   composition?: CompositionRules;
+  /** For a composition that can be designed: the way to the designer (saved items only). */
+  design?: DesignLink;
 }
 
 /**
@@ -241,7 +254,7 @@ export interface FieldInputProps {
  * entry form offers for it (its control and settings, label, help text, placeholder, and a
  * requiredness that can only be stricter than the definition's).
  */
-export function FieldInput({ field: definition, value, onChange, errors, textFormats = [], media = NO_MEDIA, upload = NO_UPLOAD, offered, terms, composition }: FieldInputProps) {
+export function FieldInput({ field: definition, value, onChange, errors, textFormats = [], media = NO_MEDIA, upload = NO_UPLOAD, offered, terms, composition, design }: FieldInputProps) {
   const t = useT();
   const field: FieldDefinition =
     offered === undefined
@@ -249,8 +262,8 @@ export function FieldInput({ field: definition, value, onChange, errors, textFor
       : { ...definition, label: offered.label, description: offered.help, required: definition.required || offered.required };
   const choice: Choice =
     offered === undefined
-      ? { ...NO_CHOICE, composition }
-      : { control: offered.control, settings: offered.settings, placeholder: offered.placeholder, terms, composition };
+      ? { ...NO_CHOICE, composition, design }
+      : { control: offered.control, settings: offered.settings, placeholder: offered.placeholder, terms, composition, design };
   const id = `field-${field.name}`;
   const key = `fields.${field.name}`;
   const fieldErrors = errorList(errors, key);

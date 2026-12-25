@@ -17,7 +17,7 @@ describe("compositions in a render tree", () => {
     const { container } = render(
       <RenderTreeView
         tree={tree([
-          { part: "heading", level: 1, runs: [{ text: "Title" }] },
+          { part: "heading", level: 1, runs: [{ text: "Title" }], anchor: "text-title" },
           { part: "paragraph", runs: [{ text: "<img src=x onerror=alert(1)>" }, { text: " bold", marks: ["strong", "emphasis"] }, { text: " code", marks: ["code"] }] },
           { part: "list", ordered: true, items: [[{ text: "one" }], [{ text: "two" }]] },
           { part: "quote", runs: [{ text: "Said" }], citation: "Someone" },
@@ -32,7 +32,7 @@ describe("compositions in a render tree", () => {
       />,
     );
     // A level-1 heading part is shown as level 2: the page title is the only level 1.
-    expect(screen.getByRole("heading", { level: 2, name: "Title" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Title" })).toHaveAttribute("id", "text-title");
     expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
     expect(container.querySelector("img[src='x'], script")).toBeNull();
     expect(container.querySelector("strong em, em strong")?.textContent).toBe(" bold");

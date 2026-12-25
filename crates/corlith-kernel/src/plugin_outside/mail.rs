@@ -161,9 +161,10 @@ async fn files(
         let too_large = || ServiceError::too_large("the files together are over 5 MiB");
         let (name, content_type, data) = match attachment {
             Attachment::Media { id, name } => {
-                let file = crate::plugin_media::seen(ctx, plugin, id)
-                    .await?
-                    .ok_or_else(|| ServiceError::not_found("no such file"))?;
+                let file =
+                    crate::plugin_media::seen(ctx, plugin, id, corlith_plugin::MediaReach::Seen)
+                        .await?
+                        .ok_or_else(|| ServiceError::not_found("no such file"))?;
                 let media = &ctx.media.media().service;
                 let source = media.storage_of(&file)?.get(&file.storage_key, None);
                 let data = super::read(source.await?, left).await;

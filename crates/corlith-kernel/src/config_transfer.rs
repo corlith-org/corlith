@@ -18,6 +18,7 @@
 //! | `language.settings` | `languages.administer` | the languages (BCP 47 codes, prefixes that take no route, a site language that is enabled); a language content is written in cannot be removed (`crate::language::check_import`) |
 //! | `presentation.*`, `entry_form.*` | `structure.administer` | known presenters and inputs with valid settings, named like their document; against the subtype (imported or stored): its fields, types that fit, no required field hidden from a form (`crate::display::check_import`) |
 //! | `theme.placements` | `placements.administer` | placements of a fixed shape (kinds, zones, conditions, bounds); what a piece names is checked when saved through the admin and tolerated when missing (the piece is left out) |
+//! | `design.site` | `design.site.administer` | the site's styles: typed values only (`crate::design::site::DocumentSchema`), fonts the theme the site will have brings (`crate::design::site::check_import`) |
 //! | `theme.site`, `theme.settings.*` | `themes.administer` | the site's theme by id; settings with the settings' shape, against the theme's declaration when it is running (`crate::themes::DocumentSchema`) |
 //! | `stage_set.*` | `stages.administer` | a stage set of a fixed shape (stages, a starting stage that is not live, moves between existing stages, bounded); against the content types it covers (imported or stored; each covered by one set) and the items in the database: no stage in use removed or made live or not live, no content type with pending versions taken out (`crate::stages::config::check_import`) |
 //! | `listing.*` | `listings.administer` | a listing of a fixed shape (bounded criteria, typed values, allow-listed visitor filters); against the subtypes it covers (imported or stored) and the presentation it names; a page path no alias, redirect, reserved prefix or other listing holds (`crate::listings::check_import`) |
@@ -168,6 +169,12 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: false,
         owner: Owner::Permission(crate::themes::THEMES_ADMINISTER),
     },
+    // The site's styles for designs.
+    Namespace {
+        prefix: crate::design::site::SITE_DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::design::site::DESIGN_SITE_ADMINISTER),
+    },
     // Publishing settings (the site's time zone for schedules).
     Namespace {
         prefix: crate::editorial::SETTINGS_DOCUMENT,
@@ -203,6 +210,12 @@ pub const NAMESPACES: &[Namespace] = &[
         prefix: crate::cards::SETTINGS_DOCUMENT,
         exact: true,
         owner: Owner::Permission(crate::cards::CARDS_ADMINISTER),
+    },
+    // The outside services whose films play on the site's pages.
+    Namespace {
+        prefix: crate::films::DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::media::MEDIA_ADMINISTER),
     },
     // Configuration translation: the overlays of each language.
     Namespace {

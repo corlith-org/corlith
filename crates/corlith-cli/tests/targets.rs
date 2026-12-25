@@ -160,7 +160,8 @@ impl World {
             })
             .filter(|name| name != "lock" && name != "made.json")
             .collect();
-        names.sort();
+        // In the order they were made, those of one second too: `…Z`, `…Z-2`, `…Z-3`.
+        names.sort_by_key(|name| name.trim_end_matches(".corlith").to_owned());
         names
     }
 }

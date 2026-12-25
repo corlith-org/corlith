@@ -75,6 +75,17 @@ fn not_found() -> Response {
     HttpError::from(Error::not_found("page")).into_response()
 }
 
+/// On a 404: something is there which the visitor may not see. Nobody is told of the address
+/// (`page.missing`); the visitor's answer does not differ.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Closed;
+
+pub(crate) fn closed() -> Response {
+    let mut response = not_found();
+    response.extensions_mut().insert(Closed);
+    response
+}
+
 /// A redirect with `status` to `location` (a checked path or URL). A value that cannot be a
 /// header (it never can: targets are checked when saved) is not found.
 fn redirect(status: StatusCode, location: &str) -> Response {
@@ -99,9 +110,32 @@ async fn visible(ctx: &AppContext, principal: &Principal, id: Uuid) -> bool {
 /// The router's fallback: aliases, then redirects, then not found (see the module
 /// documentation of [`crate::paths`]). `direct` is the router without this fallback.
 pub(crate) async fn fallback(ctx: AppContext, direct: Router, request: Request) -> Response {
-    match resolve(&ctx, direct, request).await {
+    // Only what looks may be led elsewhere; its body, if any, is nobody's business.
+    let looks = matches!(*request.method(), Method::GET | Method::HEAD);
+    let asked = looks.then(|| {
+        let mut asked = Request::new(());
+        *asked.method_mut() = request.method().clone();
+        *asked.uri_mut() = request.uri().clone();
+        *asked.headers_mut() = request.headers().clone();
+        // The language, and the session: who runs the site is not counted as its visitor.
+        *asked.extensions_mut() = request.extensions().clone();
+        asked.into_parts().0
+    });
+    let answered = match resolve(&ctx, direct, request).await {
         Ok(response) => response,
         Err(error) => HttpError::from(error).into_response(),
+    };
+    let Some(asked) = asked.filter(|_| answered.status() == StatusCode::NOT_FOUND) else {
+        return answered;
+    };
+    // Whatever the reason it is not found: a hidden item's address answers like no address.
+    match crate::plugin_visitors::links::instead(&ctx, &asked).await {
+        Ok(Some(other)) => other,
+        Ok(None) => answered,
+        Err(error) => {
+            tracing::warn!(%error, "could not ask plugins' short links");
+            answered
+        }
     }
 }
 
@@ -122,7 +156,8 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         .unwrap_or_default();
     // A spelling in another letter case answers like an unknown path under `not_found`.
     if found.variant && found.case_differs && settings.case == CasePolicy::NotFound {
-        return Ok(not_found());
+        // Whatever is there in the right spelling: told, it would say that something is.
+        return Ok(closed());
     }
 
     // An entry of another site, named by its number: kept only for the very path and number, so
@@ -172,14 +207,15 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
             .oneshot(Request::from_parts(parts, body))
             .await
             .unwrap_or_else(|never| match never {});
+        // A term the visitor may not view, or none.
         if response.status() == StatusCode::NOT_FOUND {
-            return Ok(not_found());
+            return Ok(closed());
         }
         return Ok(response);
     }
 
     let alias = match alias_for_visit(ctx, &principal, &found.canonical, &language.code).await? {
-        AliasFound::Hidden => return Ok(not_found()),
+        AliasFound::Hidden => return Ok(closed()),
         AliasFound::Item(hit) => Some(hit),
         AliasFound::Nothing => None,
     };
@@ -192,7 +228,7 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
         if found.variant {
             // Only to an item the visitor may view: the redirect would reveal the alias.
             if !visible(ctx, &principal, alias.entity_id).await {
-                return Ok(not_found());
+                return Ok(closed());
             }
             return Ok(redirect(
                 StatusCode::MOVED_PERMANENTLY,
@@ -223,7 +259,7 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
             .unwrap_or_else(|never| match never {});
         // A refused or missing item answers exactly like an unknown path.
         if response.status() == StatusCode::NOT_FOUND {
-            return Ok(not_found());
+            return Ok(closed());
         }
         let hook = hook_path_resolved(&alias.entity_type);
         if response.status().is_success() && ctx.hooks.idle([hook.as_str()]).is_ok_and(|idle| !idle)
@@ -251,7 +287,7 @@ async fn resolve(ctx: &AppContext, direct: Router, request: Request) -> Result<R
     {
         let inertia = is_inertia(&parts.headers);
         let answered = answer(ctx, &principal, &stored, &language.code, inertia).await?;
-        return Ok(answered.unwrap_or_else(not_found));
+        return Ok(answered.unwrap_or_else(closed));
     }
     Ok(crate::plugin_public::mounted(ctx, &found.canonical, &parts)
         .await?
@@ -283,7 +319,7 @@ async fn answer(
             Err(_) => not_found(),
         }));
     }
-    let status = redirect_status(ctx, principal, stored).await?;
+    let status = redirect_status(ctx, stored).await?;
     let status = StatusCode::from_u16(status)
         .map_err(|_| Error::internal("a stored redirect status is not a status"))?;
     Ok(Some(redirect(status, &location)))
@@ -328,7 +364,7 @@ pub(crate) enum AliasFound {
 /// The alias a visit of `principal` in language `code` finds at `canonical`: the language's own
 /// (a translation's) first — **only for a principal who may view that translation**; for
 /// anyone else the path is unknown (fourteenth review E3: its slug comes from a title that may
-/// be under embargo) — else the site-wide one. An alias that names a title no longer public
+/// be under embargo) — else the site-wide one. The home page's item is found at `/`. An alias that names a title no longer public
 /// is unknown to everyone (twentieth review L1, [`super::sources`]). The site's pages and the
 /// web API's path resolution both ask here.
 pub(crate) async fn alias_for_visit(
@@ -337,6 +373,17 @@ pub(crate) async fn alias_for_visit(
     canonical: &str,
     code: &str,
 ) -> Result<AliasFound> {
+    if canonical == super::HOME {
+        return Ok(match ctx.home_item().await? {
+            Some(entity_id) => AliasFound::Item(super::AliasHit {
+                entity_type: crate::CONTENT.to_owned(),
+                entity_id,
+                path: canonical.to_owned(),
+                sources: Vec::new(),
+            }),
+            None => AliasFound::Nothing,
+        });
+    }
     let (hit, slot) = match ctx.paths.alias_in_slot(canonical, code).await? {
         Some(hit) => {
             if !crate::language::translation::slot_shown(ctx, principal, hit.entity_id, code)
@@ -393,23 +440,28 @@ pub(crate) async fn redirect_location(
 /// home page shows, which it does only as long as the setting says so (sixty-ninth review BJ6).
 pub(crate) async fn redirect_status(
     ctx: &AppContext,
-    principal: &Principal,
     stored: &corlith_paths::store::Redirect,
 ) -> Result<u16> {
     Ok(match &stored.target {
-        StoredTarget::Item { entity_type, id }
-            if entity_type == crate::CONTENT
-                && crate::home::is_item(ctx, principal, *id).await? =>
-        {
+        StoredTarget::Item { entity_type, id } if super::is_home(ctx, entity_type, *id).await? => {
             StatusCode::FOUND.as_u16()
         }
         _ => stored.status.code(),
     })
 }
 
-/// A 301 to `location` (a path the site built: an item's address in a language).
-pub fn moved_to(location: &str) -> Response {
-    redirect(StatusCode::MOVED_PERMANENTLY, location)
+/// A 301 to `location` (a path the site built: an item's address in a language), but a 302 to the
+/// home page: another item may be that any day.
+pub async fn moved_to(ctx: &AppContext, location: &str) -> Result<Response> {
+    let languages = ctx.languages.settings().await?;
+    let home = languages
+        .enabled()
+        .any(|language| languages.localized_path(&language.code, super::HOME) == location);
+    Ok(if home {
+        found(location)
+    } else {
+        redirect(StatusCode::MOVED_PERMANENTLY, location)
+    })
 }
 
 /// A 302 to `location`, for an address that is elsewhere only while a setting says so (the
@@ -421,7 +473,7 @@ pub fn found(location: &str) -> Response {
 /// The internal path of an item of `entity_type` (`/content/<id>`, `/term/<id>`) that has an
 /// alias: 301 to the alias (its alias in the request's language only when `principal` may view
 /// that version), unless the request came through the alias (call after the item's page was
-/// rendered, so access was checked).
+/// rendered, so access was checked). The home page's item is at `/` alone (302, [`moved_to`]).
 pub async fn internal_redirect(
     ctx: &AppContext,
     principal: &Principal,
@@ -429,10 +481,14 @@ pub async fn internal_redirect(
     entity_type: &str,
     id: Uuid,
 ) -> Result<Option<Response>> {
+    let language = &via.1;
+    if super::is_home(ctx, entity_type, id).await? {
+        let home = localized(ctx, language, super::HOME).await?;
+        return Ok(Some(redirect(StatusCode::FOUND, &home)));
+    }
     if via.0.is_some() {
         return Ok(None);
     }
-    let language = &via.1;
     match crate::language::translation::alias_for(ctx, principal, entity_type, id, &language.code)
         .await?
     {
@@ -479,8 +535,8 @@ pub(crate) async fn robots(
     ))
 }
 
-/// The visitor the sitemap is built for: one who is not signed in.
-async fn anonymous(ctx: &AppContext) -> Result<Principal> {
+/// A visitor who is not signed in, as the sitemap is built for.
+pub(crate) async fn anonymous(ctx: &AppContext) -> Result<Principal> {
     ctx.access.principal_for_session(None, 0).await
 }
 
@@ -564,7 +620,7 @@ pub(crate) async fn sitemap_index(
                 .map(|(_, count)| count)
                 .sum();
             // The front page and the listings' pages are more URLs, first.
-            let fixed = fixed_addresses(&ctx).await?.len() as u64;
+            let fixed = fixed_addresses(&ctx, &principal).await?.len() as u64;
             for page in 1..=sitemap::pages_for(total + fixed) {
                 pages.push(ctx.paths.absolute(
                     &languages.localized_path(&language.code, &format!("/sitemap/{page}.xml")),
@@ -600,6 +656,9 @@ fn sitemap_query(entity_type: &str, code: &str, default: &str) -> Result<EntityQ
     )
 }
 
+/// What [`listed`] calls the pages of packages, which are no type.
+const PACKAGE_PAGES: &str = "package pages";
+
 /// How many versions of each routed type the sitemap in language `code` lists at most
 /// (published ones `principal` may view, counted in the query), in the order the sitemap lists
 /// them — each count cached.
@@ -630,30 +689,63 @@ async fn listed(
         .await?;
         counts.push((entity_type, total));
     }
+    // Once, in the site's own language: a package's page is one page.
+    if code == default {
+        let total = cached_sitemap(
+            ctx,
+            principal,
+            &format!("total:packages:{code}"),
+            || async {
+                let pages = crate::plugin_visitors::sitemap::pages(ctx, principal).await?;
+                Ok(pages.len() as u64)
+            },
+        )
+        .await?;
+        counts.push((PACKAGE_PAGES, total));
+    }
     Ok(counts)
 }
 
 /// The addresses the sitemap lists before any item: the front page, then each listing's page
-/// that needs nothing from its address and does not ask to be left out (the listing shown as
-/// the front page is that already).
-async fn fixed_addresses(ctx: &AppContext) -> Result<Vec<String>> {
-    let home = crate::home::listing(ctx).await?.map(|listing| listing.name);
-    let mut addresses = vec!["/".to_owned()];
+/// that needs nothing from its address, does not ask to be left out and is not closed to
+/// `principal` by a plugin. An item or a listing shown as the front page is listed as that, unless
+/// it asks to be left out.
+async fn fixed_addresses(ctx: &AppContext, principal: &Principal) -> Result<Vec<String>> {
+    let home = crate::home::listing(ctx).await?;
+    let unlisted = match ctx.home_item().await? {
+        Some(id) => {
+            !ctx.paths.store().noindexed(&[id]).await?.is_empty()
+                && visible(ctx, principal, id).await
+        }
+        None => home
+            .as_ref()
+            .and_then(|listing| listing.page.as_ref())
+            .is_some_and(|page| page.noindex),
+    };
+    let home = home.map(|listing| listing.name);
+    let mut pages = Vec::new();
     for listing in crate::home::choices(ctx).await? {
         if home.as_ref() == Some(&listing.name) {
             continue;
         }
+        let internal = format!("{}{}", crate::listings::INTERNAL_PREFIX, listing.name);
         if let Some(page) = listing.page.filter(|page| !page.noindex) {
-            addresses.push(page.path);
+            pages.push((vec![page.path.clone(), internal], page.path));
         }
     }
-    Ok(addresses)
+    let open = crate::plugin_visitors::gate::open_addresses(ctx, principal, pages).await?;
+    let front = (!unlisted).then(|| super::HOME.to_owned());
+    Ok(front
+        .into_iter()
+        .chain(open.into_iter().map(|(_, path)| path))
+        .collect())
 }
 
 /// `GET /sitemap/<n>.xml`: one page of at most [`MAX_URLS`] URLs — the front page and the
 /// listings' pages (on the first), then every item of each routed type (content, then terms) a visitor who is not
 /// signed in may view, except those asking not to be indexed, at their canonical address,
-/// oldest first.
+/// oldest first, and in the site's own language the public pages packages name
+/// ([`crate::plugin_visitors::sitemap`]).
 pub(crate) async fn sitemap_page(
     State(ctx): State<AppContext>,
     language: RequestLanguage,
@@ -679,7 +771,7 @@ pub(crate) async fn sitemap_page(
         let counts = listed(&ctx, &principal, &code).await?;
         let total: u64 = counts.iter().map(|(_, count)| count).sum();
         // A page past the last is refused before anything is built or cached for it.
-        let fixed = fixed_addresses(&ctx).await?.len() as u64;
+        let fixed = fixed_addresses(&ctx, &principal).await?.len() as u64;
         if number > sitemap::pages_for(total + fixed) {
             return Ok(None);
         }
@@ -717,7 +809,7 @@ async fn sitemap_document(
     let first = (number - 1) * MAX_URLS as u64;
     let end = first + MAX_URLS as u64;
     let total: u64 = counts.iter().map(|(_, count)| count).sum();
-    let fixed = fixed_addresses(ctx).await?;
+    let fixed = fixed_addresses(ctx, principal).await?;
     if first >= total + fixed.len() as u64 {
         return Ok(None);
     }
@@ -738,6 +830,13 @@ async fn sitemap_document(
             continue;
         }
         let (mut offset, mut remaining) = (low - (start - count), high - low);
+        if *entity_type == PACKAGE_PAGES {
+            let pages = crate::plugin_visitors::sitemap::pages(ctx, principal).await?;
+            let skipped = usize::try_from(offset).unwrap_or(usize::MAX);
+            let taken = usize::try_from(remaining).unwrap_or(usize::MAX);
+            entries.extend(pages.into_iter().skip(skipped).take(taken));
+            continue;
+        }
         while remaining > 0 {
             let limit = u32::try_from(remaining.min(u64::from(corlith_entity::MAX_LIMIT)))
                 .unwrap_or(corlith_entity::MAX_LIMIT);
@@ -776,7 +875,7 @@ async fn sitemap_document(
             {
                 // The item on the front page is listed as the front page, once.
                 if let Some(address) = addresses.get(&item.item_id())
-                    && address != "/"
+                    && address != super::HOME
                 {
                     entries.push(Entry {
                         loc: format!(

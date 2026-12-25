@@ -34,7 +34,7 @@ use corlith_plugin::outside::{
 };
 use corlith_plugin::services::ServiceError;
 use corlith_plugin::{
-    HostName, OutboundRequest, OutboundResponse, OutsideService, ServiceResult, net,
+    HostName, MediaReach, OutboundRequest, OutboundResponse, OutsideService, ServiceResult, net,
 };
 use tokio::io::AsyncReadExt;
 
@@ -184,8 +184,14 @@ impl OutsideService for Outside {
         connections::token(&self.site.context()?, plugin, connection).await
     }
 
-    async fn picture(&self, plugin: &Identifier, id: &str, width: u32) -> ServiceResult<Vec<u8>> {
-        picture(&self.site.context()?, plugin, id, width).await
+    async fn picture(
+        &self,
+        plugin: &Identifier,
+        id: &str,
+        width: u32,
+        reach: MediaReach,
+    ) -> ServiceResult<Vec<u8>> {
+        picture(&self.site.context()?, plugin, id, width, reach).await
     }
 
     async fn links(&self, plugin: &Identifier, query: LinkQuery) -> ServiceResult<LinkPage> {
@@ -196,6 +202,9 @@ impl OutsideService for Outside {
         links::recheck(&self.site.context()?, &item).await
     }
 }
+
+/// How long a package's call waits for its turn to have a picture scaled.
+const PICTURE_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How wide `operations` can make a picture at most.
 fn widest(operations: &[Operation]) -> Option<u32> {
@@ -211,15 +220,17 @@ fn widest(operations: &[Operation]) -> Option<u32> {
 }
 
 /// The picture itself if it is no wider than `width`, else the widest of the site's renditions
-/// that is not.
+/// that is not. While the site is busy making others, a narrower one that is ready already: a
+/// package told that there is none would show the original.
 async fn picture(
     ctx: &AppContext,
     plugin: &Identifier,
     id: &str,
     width: u32,
+    reach: MediaReach,
 ) -> ServiceResult<Vec<u8>> {
     let missing = || ServiceError::not_found("no such picture");
-    let file = crate::plugin_media::seen(ctx, plugin, id)
+    let file = crate::plugin_media::seen(ctx, plugin, id, reach)
         .await?
         .filter(|file| file.mime.starts_with("image/"))
         .ok_or_else(missing)?;
@@ -228,18 +239,32 @@ async fn picture(
         (file.backend.clone(), file.storage_key.clone())
     } else {
         let renditions = &ctx.media.settings().renditions;
-        let fitting = renditions
+        let mut fitting: Vec<_> = renditions
             .iter()
-            .filter_map(|rendition| Some((widest(&rendition.operations)?, rendition)))
+            .filter_map(|rendition| Some((widest(&rendition.operations)?, rendition.name.as_str())))
             .filter(|(wide, _)| *wide <= width)
-            .max_by_key(|(wide, _)| *wide);
-        let Some((_, rendition)) = fitting else {
+            .collect();
+        fitting.sort_by_key(|(wide, _)| std::cmp::Reverse(*wide));
+        let Some(((_, first), narrower)) = fitting.split_first() else {
             return Err(ServiceError::unavailable(
                 "the site has no rendition that narrow",
             ));
         };
-        let made = media.derivatives.generate(rendition.name.as_str(), &file);
-        let made = made.await?;
+        let derivatives = &media.derivatives;
+        let made = derivatives.generate_in_turn(first, &file, PICTURE_PATIENCE);
+        let made = match made.await {
+            Err(busy @ (Error::Conflict(_) | Error::Storage(_))) => {
+                let mut ready = None;
+                for (_, name) in narrower {
+                    ready = derivatives.ready(name, &file).await?;
+                    if ready.is_some() {
+                        break;
+                    }
+                }
+                ready.ok_or(busy)?
+            }
+            made => made?,
+        };
         (made.backend, made.storage_key)
     };
     let storage = media.service.storages().get(&backend)?;

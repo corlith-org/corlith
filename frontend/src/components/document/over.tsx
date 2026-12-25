@@ -128,7 +128,7 @@ export function PopupView({ node, children }: { node: Untrusted; children: React
           </Button>
         </p>
       )}
-      <Dialog open={open} title={title} className="ui-popup" onClose={close} footer={<Button onClick={close}>{word("close")}</Button>}>
+      <Dialog open={open} title={title} className="ui-popup" onClose={close} footer={<Button data-dismiss="" onClick={close}>{word("close")}</Button>}>
         {children}
       </Dialog>
     </>
@@ -153,6 +153,7 @@ export function BarView({ node, children }: { node: Untrusted; children: ReactNo
       {hydrated && dismissible && (
         <Button
           variant="ghost"
+          data-dismiss=""
           onClick={() => {
             saw(key, node.frequency);
             setGone(true);

@@ -934,6 +934,7 @@ fn n4_failure_semantics_are_data_and_security_classes_never_skip() {
         ("budget: used up", Failure::Busy),
         ("suspended: breaker", Failure::Suspended),
         ("deadline exceeded: 2s", Failure::Timeout),
+        ("behind: other plugins", Failure::Behind),
         ("trap: unreachable", Failure::Trap),
         ("out of fuel: x", Failure::Trap),
     ] {

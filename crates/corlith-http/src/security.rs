@@ -152,6 +152,12 @@ pub fn content_security_policy_with_images(
     )
 }
 
+/// In a response's extensions, put there by the application itself: a page made to stand in a
+/// frame of this site's own pages (its policy says `frame-ancestors 'self'`). Every other
+/// response may not be framed at all.
+#[derive(Debug, Clone, Copy)]
+pub struct FramedByThisSite;
+
 async fn headers(
     State(config): State<Arc<SecurityConfig>>,
     mut request: Request,
@@ -163,9 +169,13 @@ async fn headers(
     }
     let mut response = next.run(request).await;
     default_cache_control(&mut response);
+    let framing = match response.extensions().get::<FramedByThisSite>() {
+        Some(FramedByThisSite) => HeaderValue::from_static("SAMEORIGIN"),
+        None => HeaderValue::from_static("DENY"),
+    };
     let headers = response.headers_mut();
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(X_FRAME_OPTIONS, framing);
     // A handler may be stricter: pages that carry a one-time token send `no-referrer`.
     if !headers.contains_key(REFERRER_POLICY) {
         headers.insert(

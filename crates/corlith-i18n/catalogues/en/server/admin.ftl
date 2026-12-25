@@ -247,6 +247,10 @@ admin-browse-installed = Fetched { $name } { $version }. See what it asks for, t
 admin-browse-looked = This is the newest list.
 admin-browse-to-review = Fetched { $name } { $version }. It needs your review before it replaces the running version.
 admin-browse-waits = Fetched { $name } { $version }. It becomes active on its own once it is old enough, or approve it now.
+admin-media-films-saved = The films of outside services were saved.
+
+## What plugins do to the whole site.
+admin-plugin-site-links-ended = The private links no longer work.
 
 # Agents.
 admin-agent-made = Made the agent { $name }. Give it a token next.

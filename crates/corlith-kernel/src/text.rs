@@ -466,6 +466,7 @@ pub struct TextService {
 #[derive(Debug)]
 struct Inner {
     settings: TextSettings,
+    origin: String,
     filters: FilterRegistry,
     config: ConfigStore,
     subtypes: SubtypeStore,
@@ -497,6 +498,8 @@ pub(crate) struct TextWiring {
     pub document_cache: CacheBin,
     pub cache: corlith_cache::Cache,
     pub clock: Arc<dyn corlith_cache::Clock>,
+    /// The site's own origin: links to it are its own.
+    pub origin: String,
     /// The labels formats are offered by, in the request's language.
     pub translations: crate::language::configuration::ConfigTranslations,
 }
@@ -506,6 +509,7 @@ impl TextService {
         let service = Self {
             inner: Arc::new(Inner {
                 settings: wiring.settings,
+                origin: wiring.origin,
                 filters: FilterRegistry::new(),
                 config: wiring.config,
                 subtypes: wiring.subtypes,
@@ -575,6 +579,7 @@ impl TextService {
             let compiled = format
                 .compile(&self.inner.filters)
                 .map_err(|error| Error::config(format!("{name}: {error}")))?;
+            let compiled = compiled.on_site(&self.inner.origin);
             formats.insert(format.name.to_string(), Arc::new(compiled));
         }
         let mut state = Sha256::new();
@@ -750,7 +755,17 @@ impl TextService {
     /// longer renders (a limit was lowered) is shown escaped as plain text — never through a
     /// looser format.
     pub async fn render(&self, text: &FormattedText) -> SafeHtml {
-        match self.try_render(text).await {
+        self.shown(text, false).await
+    }
+
+    /// [`render`](Self::render), of what a visitor wrote: search engines are told so of its links
+    /// that leave the site, whatever the format says of others.
+    pub async fn render_of_visitor(&self, text: &FormattedText) -> SafeHtml {
+        self.shown(text, true).await
+    }
+
+    async fn shown(&self, text: &FormattedText, by_visitor: bool) -> SafeHtml {
+        match self.try_render(text, by_visitor).await {
             Ok(html) => html,
             Err(error) => {
                 tracing::warn!(format = %text.format, %error, "formatted text could not be rendered; shown as plain text");
@@ -759,8 +774,11 @@ impl TextService {
         }
     }
 
-    async fn try_render(&self, text: &FormattedText) -> Result<SafeHtml> {
-        let format = self.format(text.format.as_str()).await?;
+    async fn try_render(&self, text: &FormattedText, by_visitor: bool) -> Result<SafeHtml> {
+        let mut format = self.format(text.format.as_str()).await?;
+        if by_visitor {
+            format = Arc::new(format.by_visitor());
+        }
         // A preview's text is unsaved and changes with every keystroke: rendered directly,
         // never kept in the shared render cache or this process's memory (twelfth review C8).
         if crate::display::is_preview() {

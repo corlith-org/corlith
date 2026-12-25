@@ -908,3 +908,54 @@ async fn attack_a_preview_link_is_neither_forged_moved_nor_used_after_its_end(db
         .expect("disables");
     assert!(!opens(&at, &second, &second_query).await);
 }
+
+/// Every text of a field is written, not the first alone; a field for one takes one.
+#[corlith_db::test]
+async fn a_field_keeps_all_the_texts_it_is_given(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    let mut parts = FieldDefinition::new(id("parts"), "Parts", id("formatted_text"));
+    parts.cardinality = corlith_entity::Cardinality::Unlimited;
+    let long = Subtype::new(id("content"), id("long"), "Long")
+        .with_field(parts)
+        .with_field(FieldDefinition::new(
+            id("body"),
+            "Body",
+            id("formatted_text"),
+        ));
+    ctx.entity_access
+        .create_subtype(&Actor::testing_operator(), long)
+        .await
+        .expect("subtype");
+    let texts = |words: &[&str]| -> Vec<Value> {
+        words.iter().map(|word| json!({ "text": word })).collect()
+    };
+    let save = |field: &str, words: &[&str]| {
+        json!({ "do": "save", "item": { "subtype": "long", "title": "Long",
+            "text_lists": { field: texts(words) } } })
+    };
+    let made = done(
+        ctx,
+        None,
+        save("parts", &["<p>One</p>", "<p>Two</p>", "<script>x</script>"]),
+    )
+    .await;
+    let kept = made["fields"]["parts"].as_array().expect("a list");
+    assert_eq!(kept.len(), 3, "{made}");
+    assert_eq!(kept[1]["value"], "<p>Two</p>");
+    // In the package's format, as one text is.
+    assert!(kept.iter().all(|text| text["format"] == kept[0]["format"]));
+    let fewer = json!({ "do": "save", "item": { "id": made["id"],
+        "text_lists": { "parts": texts(&["<p>Only</p>"]) } } });
+    let now = done(ctx, None, fewer).await;
+    assert_eq!(now["fields"]["parts"].as_array().map(Vec::len), Some(1));
+    for (field, words) in [("body", &["a", "b"][..]), ("body", &[]), ("title", &["a"])] {
+        let code = refused(ctx, None, save(field, words)).await;
+        assert_eq!(code, "invalid", "{field} {words:?}");
+    }
+    assert_eq!(
+        done(ctx, None, save("body", &["a"])).await["fields"]["body"]["value"],
+        "a"
+    );
+}

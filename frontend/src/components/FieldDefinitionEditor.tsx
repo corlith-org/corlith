@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useListKeys } from "../hooks/useListKeys";
 import { useT } from "../hooks/useMessages";
+import { useCan } from "../hooks/useShared";
 import { moveItem, removeItem, replaceItem } from "../lib/array";
 import { errorList } from "../lib/errors";
 import { newField, ON_DELETE_OPTIONS, settingsKind, type EditableField } from "../lib/field-settings";
 import { KEY_PATTERN, toKey } from "../lib/format";
 import { messageId } from "../lib/messages";
+import { peopleUrl } from "../lib/routes";
 import type { FieldTypeOption, ValidationErrors } from "../types/contract";
 import type { JsonValue } from "../types/json";
 import { Button } from "./Button";
@@ -43,6 +45,7 @@ interface SettingsEditorProps {
 /** Per-type settings: max length, min/max, allowed values, reference target, or raw JSON. */
 function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
   const t = useT();
+  const can = useCan();
   const s = field.settings;
   const set = (key: string, value: JsonValue) => {
     onChange({ ...s, [key]: value });
@@ -50,6 +53,44 @@ function SettingsEditor({ field, id, onChange, errors }: SettingsEditorProps) {
   const kind = settingsKind(field.field_type);
   if (kind === "none") {
     return <FieldErrors id={undefined} errors={errors} />;
+  }
+  if (field.field_type === "composition") {
+    const { design, ...rest } = s;
+    return (
+      <div className="settings">
+        <CheckboxField
+          id={`${id}-design`}
+          label={t("admin-structure-design")}
+          description={t("admin-structure-design-help")}
+          checked={design === true}
+          onCheckedChange={(checked) => {
+            onChange(checked ? { ...rest, design: true } : rest);
+          }}
+        />
+        {design === true && can("role.administer") && (
+          // A tab of its own: what is changed in this form is not saved yet.
+          <p className="field__description">
+            <a href={`${peopleUrl("permissions")}#permission-design.use`} target="_blank" rel="noopener">
+              {t("admin-structure-design-who")}
+            </a>
+          </p>
+        )}
+        <Field id={`${id}-settings`} label={t("admin-structure-settings-json")} errors={errors}>
+          {(control) => (
+            <JsonInput
+              {...control}
+              objectOnly
+              rows={4}
+              value={rest}
+              onValueChange={(value) => {
+                const typed = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+                onChange({ ...typed, ...(design === true ? { design: true } : {}) });
+              }}
+            />
+          )}
+        </Field>
+      </div>
+    );
   }
   if (kind === "json") {
     return (

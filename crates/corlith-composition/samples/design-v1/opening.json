@@ -1,0 +1,108 @@
+{
+  "parts": [
+    {
+      "kind": "box",
+      "id": "hero",
+      "parts": [
+        {
+          "kind": "heading",
+          "id": "h1",
+          "level": 2,
+          "text": [
+            {
+              "text": "Fresh bread, daily"
+            }
+          ]
+        },
+        {
+          "kind": "button",
+          "id": "b1",
+          "text": "See the shop",
+          "link": {
+            "path": "/shop"
+          }
+        }
+      ]
+    }
+  ],
+  "design": {
+    "version": 1,
+    "page": {
+      "frame": "full_width",
+      "hide_title": true
+    },
+    "parts": {
+      "hero": {
+        "name": "Opening",
+        "element": "section",
+        "styles": {
+          "self": {
+            "base": {
+              "layout": "column",
+              "gap": [
+                {
+                  "size": "l"
+                }
+              ],
+              "padding": [
+                {
+                  "size": "xl"
+                }
+              ],
+              "background": [
+                {
+                  "colour": {
+                    "token": "surface"
+                  }
+                }
+              ]
+            },
+            "at": {
+              "phone": {
+                "padding": [
+                  {
+                    "size": "m"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "conditions": {
+          "languages": [
+            "en"
+          ]
+        },
+        "motion": {
+          "name": "rise",
+          "when": "seen",
+          "time": 400
+        },
+        "scroll": {
+          "follows": "slower",
+          "leaves": "fade",
+          "strength": 1,
+          "not_on": [
+            "phone"
+          ]
+        }
+      },
+      "b1": {
+        "shared": [
+          "main_button"
+        ],
+        "styles": {
+          "self": {
+            "hover": {
+              "shadow": [
+                {
+                  "size": "m"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

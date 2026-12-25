@@ -58,6 +58,15 @@ impl Drop for Forgets<'_> {
 
 #[async_trait]
 impl Host for ForgetsDecisionsOnWrite {
+    async fn keep_notification(
+        &self,
+        plugin: &Identifier,
+        hook: &str,
+        payload: &Value,
+    ) -> Result<()> {
+        self.inner.keep_notification(plugin, hook, payload).await
+    }
+
     async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {
         self.inner.log(plugin, level, message).await;
     }
@@ -278,6 +287,9 @@ impl ActivePlugin {
 /// itself with a moment in the queue.
 const OWN_FAULT: u32 = 2;
 
+/// How long a change waits for a notification of it to be kept.
+const KEEPING: Duration = Duration::from_secs(5);
+
 /// Where a call runs and who pays for it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallKind {
@@ -377,12 +389,15 @@ impl Invoker {
                         tracing::warn!(plugin = %plugin, hook, %error, "read-only hook handler failed");
                     }
                 } else {
-                    self.in_background(hook, delivered, caller);
+                    self.in_background(hook, delivered, caller, class.is_kept())
+                        .await;
                 }
                 Ok(payload)
             }
             Delivery::Full(class) if class.effect == Effect::Notify && !direct => {
-                self.in_background(hook, class.prepare_for(&payload, self.granted()), caller);
+                let delivered = class.prepare_for(&payload, self.granted());
+                self.in_background(hook, delivered, caller, class.is_kept())
+                    .await;
                 Ok(payload)
             }
             Delivery::Full(class) => self.deliver(hook, payload, direct, class, caller).await,
@@ -542,45 +557,91 @@ impl Invoker {
     }
 
     /// Run a delivery whose reply cannot change anything off the caller's path, in this
-    /// plugin's own bounded background lane with its short deadline. Dropped (logged and
-    /// counted for this plugin) when its lane or queue is full.
-    fn in_background(self: &Arc<Self>, hook: &str, delivered: Value, caller: PrincipalClass) {
-        let plugin = self.context.plugin.clone();
+    /// plugin's own bounded background lane with its short deadline. When its lane or queue is
+    /// full it is given to the host to keep (`kept`, [`HookClass::is_kept`]), for which the
+    /// caller waits, or dropped (logged and counted for this plugin).
+    async fn in_background(
+        self: &Arc<Self>,
+        hook: &str,
+        delivered: Value,
+        caller: PrincipalClass,
+        kept: bool,
+    ) {
         let Ok(permit) = self.guard.background.clone().try_acquire_owned() else {
-            self.guard
-                .dropped_background
-                .fetch_add(1, Ordering::Relaxed);
-            tracing::warn!(plugin = %plugin, hook, "the plugin's background lane is full; delivery dropped");
-            return;
+            return self.set_aside(hook, delivered, kept).await;
         };
         let invoker = self.clone();
         let hook = hook.to_owned();
-        let deadline = self
-            .site
-            .limits
-            .background_timeout
-            .min(self.site.limits.timeout);
         tokio::spawn(async move {
             let _permit = permit;
-            let kind = CallKind {
-                lane: Lane::Background,
-                class: caller,
-                decision: false,
-                nested: false,
+            let Err(error) = invoker.notification(&hook, &delivered, caller).await else {
+                return;
             };
-            if let Err(error) = invoker
-                .run_hook(&hook, &delivered, Some(deadline), kind)
-                .await
-            {
-                if matches!(Failure::of(&error), Some(Failure::Busy)) {
-                    invoker
-                        .guard
-                        .dropped_background
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                tracing::warn!(plugin = %plugin, hook, %error, "background hook delivery failed");
+            tracing::warn!(plugin = %invoker.context.plugin, hook, %error, "background hook delivery failed");
+            // Refused before the plugin ran: nothing of it is done yet.
+            if let Some(Failure::Busy | Failure::Suspended) = Failure::of(&error) {
+                invoker.set_aside(&hook, delivered, kept).await;
             }
         });
+    }
+
+    async fn notification(
+        &self,
+        hook: &str,
+        delivered: &Value,
+        caller: PrincipalClass,
+    ) -> Result<()> {
+        let kind = CallKind {
+            lane: Lane::Background,
+            class: caller,
+            decision: false,
+            nested: false,
+        };
+        let limits = &self.site.limits;
+        let deadline = limits.background_timeout.min(limits.timeout);
+        self.run_hook(hook, delivered, Some(deadline), kind)
+            .await
+            .map(drop)
+    }
+
+    /// Deliver a kept notification with today's grant.
+    pub(crate) async fn kept(&self, hook: &str, payload: &Value) -> Result<()> {
+        let plugin = &self.context.plugin;
+        match self.policy.delivery(plugin, hook, self.granted(), payload) {
+            Delivery::Observe(class) | Delivery::Full(class) if class.is_kept() => {
+                let delivered = class.prepare_for(payload, self.granted());
+                self.notification(hook, &delivered, PrincipalClass::System)
+                    .await
+            }
+            Delivery::Skip(why) => Err(Error::access_denied(why)),
+            _ => Err(Error::access_denied(format!(
+                "`{hook}` is no notification that is kept"
+            ))),
+        }
+    }
+
+    /// Have the host keep a notification the plugin has no place for, or drop it.
+    async fn set_aside(&self, hook: &str, delivered: Value, kept: bool) {
+        let plugin = self.context.plugin.clone();
+        let guard = Arc::clone(&self.guard);
+        let hook = hook.to_owned();
+        let dropped = move |plugin: &Identifier, hook: &str, why: &str| {
+            guard.dropped_background.fetch_add(1, Ordering::Relaxed);
+            tracing::warn!(plugin = %plugin, hook, why, "the plugin's background lane is full; delivery dropped");
+        };
+        if !kept {
+            return dropped(&plugin, &hook, "a count");
+        }
+        let host = Arc::clone(&self.context.host);
+        // On a task of its own, so that a caller that is given up does not lose it. The caller
+        // waits, which slows a bulk change down to what can be written; not for ever, since it
+        // may itself hold what the write waits for.
+        let keeping = tokio::spawn(async move {
+            if let Err(error) = host.keep_notification(&plugin, &hook, &delivered).await {
+                dropped(&plugin, &hook, &error.to_string());
+            }
+        });
+        let _ = tokio::time::timeout(KEEPING, keeping).await;
     }
 
     /// Admission (see [`crate::admission`]), the call itself, then accounting.
@@ -665,7 +726,7 @@ impl Invoker {
         {
             // No fault of this plugin, and no success either: the breaker learns nothing.
             return Err(Error::plugin(format!(
-                "busy: the call ran out of its {} ms after waiting {} ms behind other plugins for \
+                "behind: the call ran out of its {} ms after waiting {} ms behind other plugins for \
                  a turn at the database",
                 limit.as_millis(),
                 behind_others.as_millis()

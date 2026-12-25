@@ -1,6 +1,7 @@
 import { router } from "@inertiajs/react";
 import { Fragment, type SubmitEvent } from "react";
 import { useT } from "../hooks/useMessages";
+import { cx } from "../lib/cx";
 import type { SearchSegment } from "../types/contract";
 import { Button } from "./Button";
 
@@ -14,12 +15,18 @@ export function SearchForm({
   query = "",
   idPrefix = "search",
   label,
+  field,
+  classes,
 }: {
   action: string;
   query?: string;
   idPrefix?: string;
   /** The form's accessible name (the site search's own when omitted). */
   label?: string;
+  /** What the box is called, over it. */
+  field?: string;
+  /** The look a design gives the box and the button. */
+  classes?: { field?: string; button?: string };
 }) {
   const t = useT();
   const id = `${idPrefix}-q`;
@@ -34,11 +41,11 @@ export function SearchForm({
   return (
     <form className="search-form" role="search" aria-label={label ?? t("ui-search-site")} method="get" action={action} onSubmit={onSubmit}>
       <label htmlFor={id} className="field__label">
-        {t("ui-search-field")}
+        {field ?? t("ui-search-field")}
       </label>
       <div className="search-form__row">
-        <input key={query} id={id} name="q" type="search" className="input" defaultValue={query} maxLength={200} />
-        <Button type="submit" variant="primary">
+        <input key={query} id={id} name="q" type="search" className={cx("input", classes?.field)} defaultValue={query} maxLength={200} />
+        <Button type="submit" variant="primary" className={classes?.button}>
           {t("common-search")}
         </Button>
       </div>

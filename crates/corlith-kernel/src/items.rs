@@ -254,6 +254,13 @@ async fn present_now(
         // A caller who may not edit the item reads a composition's embeds of items it may
         // view only (an editor gets the value as stored, to write it back unchanged).
         if !editable {
+            crate::design::render::withhold(
+                &ctx.entities,
+                subtype,
+                raw.item_id(),
+                &mut item.fields,
+            )
+            .await?;
             crate::composition::viewable_embeds(ctx, principal, subtype, &mut item.fields).await?;
         }
         let item = &item;

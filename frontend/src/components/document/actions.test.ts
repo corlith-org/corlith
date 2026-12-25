@@ -13,7 +13,7 @@ function rule(selector: string): string {
 describe("buttons that follow one another", () => {
   it("stand on one line, also where the first of them opens the document", () => {
     // The first node of a document has no margin above it and the next ones do.
-    expect(rule(".ui-document > :first-child")).toMatch(/margin-block-start: 0;/u);
+    expect(rule(".ui-document > :first-child:where(:not(dialog))")).toMatch(/margin-block-start: 0;/u);
     expect(rule(".ui-document .ui-action")).toMatch(/display: inline-block;/u);
     expect(rule(".ui-document .ui-action")).toMatch(/vertical-align: bottom;/u);
   });

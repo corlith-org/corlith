@@ -14,7 +14,6 @@ workspace = true
 chrono.workspace = true
 corlith-composition.workspace = true
 corlith-core.workspace = true
-corlith-display.workspace = true
 corlith-text.workspace = true
 hex.workspace = true
 quick-xml.workspace = true

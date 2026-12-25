@@ -25,6 +25,7 @@ use corlith_db::{Db, IN_LIST_MAX, Timestamp, Tx, in_chunks, insert_ignore, upser
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::image::RasterFormat;
 use crate::key::StorageKey;
 use crate::storage::{Storage, StorageRegistry};
 
@@ -1797,6 +1798,28 @@ impl FileStore {
                 .collect::<Result<_>>()?,
             total: unsigned(total),
         })
+    }
+
+    /// Up to `limit` public raster pictures whose id comes after `after`, by id.
+    pub async fn public_pictures(
+        &self,
+        after: Option<Uuid>,
+        limit: u64,
+    ) -> Result<Vec<FileRecord>> {
+        let mut select = Query::select();
+        select
+            .columns(COLUMNS)
+            .from("files")
+            .and_where(usable())
+            .and_where(Expr::col("visibility").eq(Visibility::Public.as_str()))
+            .and_where(Expr::col("mime").is_in(RasterFormat::ALL.map(RasterFormat::mime)))
+            .order_by("id", Order::Asc)
+            .limit(limit);
+        if let Some(after) = after {
+            select.and_where(Expr::col("id").gt(after));
+        }
+        let rows: Vec<FileRow> = self.db.fetch_all(&select).await?;
+        rows.into_iter().map(FileRecord::try_from).collect()
     }
 
     /// How many live uses each of `ids` has — rows other than [`KEEPS_ONLY`], the ones that

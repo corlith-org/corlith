@@ -41,9 +41,11 @@ async fn site(db: Db) -> App {
         .expect("languages saved");
     app.context()
         .save_site(corlith_kernel::SiteConfig {
+            slogan: String::new(),
             name: "Harbour News".into(),
             front_page_subtype: String::new(),
             visitor_account_links: true,
+            icon: None,
             home_page: String::new(),
         })
         .await

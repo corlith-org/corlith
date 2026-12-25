@@ -52,6 +52,10 @@
     "auth-login-identifier": "Username or email",
     "auth-login-title": "Log in",
     "auth-new-password": "New password",
+    "auth-pass-continue": "Continue",
+    "auth-pass-description": "Enter the password you were given to go on.",
+    "auth-pass-password": "Password of the page",
+    "auth-pass-title": "This page has a password",
     "auth-password": "Password",
     "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
     "auth-repeat-password": "Repeat the password",
@@ -167,6 +171,253 @@
     "common-unpublished": "Unpublished",
     "common-view": "View",
     "common-yes": "Yes",
+    "parts-carousel": "carousel",
+    "parts-close-video": "Pause the video and put it back",
+    "parts-compare": [
+      "Share of “",
+      {
+        "v": "label"
+      },
+      "” shown"
+    ],
+    "parts-copied": "Copied",
+    "parts-copy": "Copy",
+    "parts-days": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "day"
+          ],
+          [
+            "other",
+            "days"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-download": [
+      "Download ",
+      {
+        "v": "name"
+      }
+    ],
+    "parts-entry-next": "Next entry",
+    "parts-entry-previous": "Previous entry",
+    "parts-go-on": "Continue",
+    "parts-hours": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "hour"
+          ],
+          [
+            "other",
+            "hours"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-larger": "Show larger",
+    "parts-map": "Open the map",
+    "parts-marked": "Marked. Copy it with the keyboard or the menu.",
+    "parts-menu": "Menu",
+    "parts-menu-below": [
+      "More under “",
+      {
+        "v": "title"
+      },
+      "”"
+    ],
+    "parts-minutes": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "minute"
+          ],
+          [
+            "other",
+            "minutes"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-more": "Show more",
+    "parts-new-tab": "(opens in a new tab)",
+    "parts-pause": "Pause",
+    "parts-picture-of": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "at"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      }
+    ],
+    "parts-play": "Play",
+    "parts-rating": [
+      {
+        "v": "value"
+      },
+      " out of ",
+      {
+        "v": "of"
+      }
+    ],
+    "parts-read-more": "Read more",
+    "parts-seconds": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "second"
+          ],
+          [
+            "other",
+            "seconds"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-slide": "slide",
+    "parts-slide-at": [
+      {
+        "v": "title"
+      },
+      " (",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "at"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      },
+      ")"
+    ],
+    "parts-term-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              ", ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " item"
+            ]
+          ],
+          [
+            "other",
+            [
+              ", ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " items"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-turn": "Turn over",
+    "parts-watch": [
+      "Watch on ",
+      {
+        "v": "name"
+      }
+    ],
+    "site-account-description": [
+      "Your own pages on ",
+      {
+        "v": "site"
+      },
+      "."
+    ],
+    "site-account-empty": "There is nothing for you here yet.",
+    "site-account-title": "Your account",
     "site-by": [
       "By ",
       {
@@ -182,6 +433,10 @@
         "v": "site"
       }
     ],
+    "site-closed-body": "You cannot see this page at the moment.",
+    "site-closed-password": "Enter the password",
+    "site-closed-sign-in": "Sign in",
+    "site-closed-title": "This page is not open to everyone",
     "site-entity-description": [
       {
         "v": "subtype"
@@ -526,7 +781,9 @@
       },
       ". Only you see it, in this session."
     ],
+    "ui-shell-sections": "On this page",
     "ui-shell-skip": "Skip to main content",
+    "ui-shell-to-top": "Back to top",
     "ui-shell-zone-after-content": "After content",
     "ui-shell-zone-announcement": "Announcement",
     "ui-shell-zone-before-content": "Before content",

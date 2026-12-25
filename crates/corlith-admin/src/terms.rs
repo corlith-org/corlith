@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::permissions::{ADMIN_ACCESS, STRUCTURE_ADMINISTER};
-use crate::presented::{fields_by_id, finish, present, trees_of};
+use crate::presented::{Finished, fields_by_id, finish_page, present, trees_of};
 use crate::support::{Params, admin, done, offset, parse_id, parse_name};
 use crate::view::{Paginated, SubtypeView};
 
@@ -270,7 +270,7 @@ pub async fn page(
     if let Some(location) =
         corlith_kernel::language::translation::translation_page(&ctx, &principal, id).await?
     {
-        return Ok(corlith_kernel::paths::moved_to(&location));
+        return Ok(corlith_kernel::paths::moved_to(&ctx, &location).await?);
     }
     let offset = clamped(&ctx, &principal, &stored.subtype, id, offset(&params)).await?;
     let request = PageRequest {
@@ -294,8 +294,7 @@ pub async fn page(
                 .with_tag(authority_tag()?)
                 .with_tag(Tag::entity(&term.entity_type, term.id))
                 .with_tag(Tag::subtype_list(&term.entity_type, &term.subtype))
-                .with_tag(Tag::entity_list(&content))
-                .merged(&presented.media.metadata());
+                .with_tag(Tag::entity_list(&content));
             let query = terms::items_query(&ctx, &set.name, id)
                 .await?
                 .limit(PAGE_SIZE)
@@ -310,21 +309,23 @@ pub async fn page(
             .await?;
             let mut shown = Vec::new();
             let mut displays = Map::new();
-            let mut media = presented.media.files.clone();
-            let mut private = presented.media.private;
+            let mut media = presented.media.clone();
             for item in &listed.items {
                 metadata = metadata.with_tag(Tag::entity(&content, item.id));
                 let subtype = ctx.subtypes.get(&content, &item.subtype).await?;
-                let summary =
-                    present(&ctx, &principal, item, &subtype, corlith_display::SUMMARY).await?;
+                let summary = corlith_kernel::design::live::among_others(present(
+                    &ctx,
+                    &principal,
+                    item,
+                    &subtype,
+                    corlith_display::SUMMARY,
+                ))
+                .await?;
                 displays.insert(item.id.to_string(), to(&summary.tree)?);
-                private |= summary.media.private;
-                media.extend(summary.media.files);
+                media.add(summary.media);
                 shown.push(summary.entity);
             }
-            if private {
-                metadata = metadata.merged(&CacheMetadata::uncacheable());
-            }
+            metadata = metadata.merged(&media.metadata());
             let children = terms::children(&ctx, &principal, &set.name, id).await?;
             let mut props = Map::new();
             props.insert("term_set".to_owned(), to(&SubtypeView::from(&set))?);
@@ -342,7 +343,7 @@ pub async fn page(
                 ))?,
             );
             props.insert("displays".to_owned(), Value::Object(displays));
-            props.insert("media".to_owned(), Value::Object(media));
+            props.insert("media".to_owned(), Value::Object(media.files));
             Ok((props, metadata))
         })
         .await?;
@@ -351,7 +352,12 @@ pub async fn page(
     if let Some(redirect) =
         corlith_kernel::paths::internal_redirect(&ctx, &principal, &via, TERM, id).await?
     {
-        return Ok(with_query(redirect, offset));
+        let query = if offset == 0 {
+            String::new()
+        } else {
+            format!("offset={offset}")
+        };
+        return Ok(crate::support::with_query(redirect, &query));
     }
     let mut page = page;
     let mut entities: Vec<Value> = page
@@ -362,9 +368,17 @@ pub async fn page(
         .cloned()
         .unwrap_or_default();
     entities.extend(page.props.get("term").cloned());
-    let mut trees = trees_of(page.props.get("displays"));
-    trees.extend(trees_of(page.props.get("display")));
-    let (markup, mut urls) = finish(&ctx, &trees, &fields_by_id(&entities)).await?;
+    let listed = trees_of(page.props.get("displays"));
+    let mut finished = Finished::default();
+    if let Some(mut tree) = trees_of(page.props.get("display")).pop() {
+        finished = finish_page(&ctx, &mut tree, &listed, &fields_by_id(&entities)).await?;
+        page.props.insert("display".to_owned(), to(&tree)?);
+    }
+    let Finished {
+        markup,
+        mut urls,
+        outline,
+    } = finished;
     // The listed items' own addresses (aliases), and the child terms'.
     let listed: Vec<(String, uuid::Uuid)> = entities
         .iter()
@@ -386,9 +400,12 @@ pub async fn page(
     let layout = corlith_kernel::paths::layout(
         &ctx,
         &principal,
-        corlith_kernel::paths::LayoutPage::Entity { entity: &term },
-    )
-    .await?;
+        corlith_kernel::paths::LayoutPage::Entity {
+            entity: &term,
+            outline: &outline,
+        },
+    );
+    let layout = corlith_kernel::design::live::round(page.props.get("display"), layout).await?;
     page.props.insert("layout".to_owned(), layout);
     let mut props = Props::new();
     for (key, value) in page.props {
@@ -420,24 +437,6 @@ fn children_ids(value: Option<&Value>) -> Vec<(String, uuid::Uuid)> {
         walk(nodes, &mut out);
     }
     out
-}
-
-/// `redirect` (to a term's alias) keeping the page of items the visitor asked for.
-fn with_query(mut redirect: Response, offset: u64) -> Response {
-    if offset == 0 {
-        return redirect;
-    }
-    let location = redirect
-        .headers()
-        .get(axum::http::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-        .map(|location| format!("{location}?offset={offset}"));
-    if let Some(value) = location.and_then(|location| location.parse().ok()) {
-        redirect
-            .headers_mut()
-            .insert(axum::http::header::LOCATION, value);
-    }
-    redirect
 }
 
 /// A page prop as JSON.

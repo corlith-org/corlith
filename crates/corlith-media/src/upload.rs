@@ -170,6 +170,20 @@ pub const UPLOAD_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 /// [`UPLOAD_IDLE_TIMEOUT`] (the overall deadline: [`upload_deadline`]).
 pub const UPLOAD_MIN_RATE: u64 = 128 * 1024;
 
+/// `8 MB`, `7.9 MB`, `512 KB`, `100 bytes` (powers of 1024, as browsers report file sizes), never
+/// more than it is: a file of the size a limit is said to have fits.
+pub fn human_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    let tenths = (bytes % MIB) * 10 / MIB;
+    match bytes {
+        MIB.. if tenths == 0 => format!("{} MB", bytes / MIB),
+        MIB.. => format!("{}.{tenths} MB", bytes / MIB),
+        KIB.. => format!("{} KB", bytes / KIB),
+        _ => format!("{bytes} bytes"),
+    }
+}
+
 /// How long receiving a body of at most `max_bytes` may take in all: the idle timeout plus
 /// `max_bytes` at [`UPLOAD_MIN_RATE`].
 pub fn upload_deadline(max_bytes: u64) -> std::time::Duration {
@@ -621,7 +635,10 @@ async fn receive(
         }
         size += read as u64;
         if size > max_bytes {
-            return Err(invalid(msg!("media-upload-too-large", max = max_bytes)));
+            return Err(invalid(msg!(
+                "media-upload-too-large",
+                limit = human_size(max_bytes)
+            )));
         }
         let chunk = &buffer[..read];
         hash.update(chunk);
@@ -655,6 +672,15 @@ async fn hash_file(path: &Path) -> Result<(u64, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_is_said_as_people_read_it_and_never_too_large() {
+        assert_eq!(human_size(8 * 1024 * 1024), "8 MB");
+        assert_eq!(human_size(8 * 1024 * 1024 - 16 * 1024), "7.9 MB");
+        assert_eq!(human_size(1536 * 1024), "1.5 MB");
+        assert_eq!(human_size(2048), "2 KB");
+        assert_eq!(human_size(100), "100 bytes");
+    }
 
     #[test]
     fn policies_are_checked() {

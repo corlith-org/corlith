@@ -957,8 +957,46 @@ async fn existing_term(
 /// which items a listing selects and counts would reveal values of fields the visitor may
 /// not see, so a listing selects only on fields no handler can hide.
 pub async fn items_query(ctx: &AppContext, set: &Identifier, id: Uuid) -> Result<EntityQuery> {
+    let any = fields_of(ctx, set)
+        .await?
+        .into_iter()
+        .map(|(subtype, field)| {
+            Restriction::AllOf(vec![
+                Restriction::Subtypes(vec![subtype]),
+                Restriction::Field(FieldRestriction {
+                    name: field,
+                    quantifier: Quantifier::Any,
+                    condition: Condition::Eq(Value::String(id.to_string())),
+                }),
+            ])
+        })
+        .collect();
+    Ok(EntityQuery::new(Identifier::new(crate::CONTENT)?)
+        .status(true)
+        .restrict(Restriction::AnyOf(any))
+        .sort(SortKey::CreatedAt, Direction::Desc))
+}
+
+/// How many items the page of each of terms `ids` of `set` lists for `principal` (those of
+/// [`items_query`]), with one question for all of them; a term that lists none is left out.
+pub async fn counts(
+    ctx: &AppContext,
+    principal: &Principal,
+    set: &Identifier,
+    ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, u64>> {
+    let fields = fields_of(ctx, set).await?;
+    let query = EntityQuery::new(Identifier::new(crate::CONTENT)?).status(true);
+    ctx.entity_access
+        .count_referring(principal, query, &fields, ids)
+        .await
+}
+
+/// The fields of content types that may hold terms of `set`, each with its type, without those of
+/// types with field access handlers ([`items_query`]).
+async fn fields_of(ctx: &AppContext, set: &Identifier) -> Result<Vec<(Identifier, Identifier)>> {
     let content = Identifier::new(crate::CONTENT)?;
-    let mut any = Vec::new();
+    let mut out = Vec::new();
     for subtype in ctx.subtypes.list(&content).await? {
         if ctx.display.field_access_hooked(&subtype) {
             continue;
@@ -973,27 +1011,16 @@ pub async fn items_query(ctx: &AppContext, set: &Identifier, id: Uuid) -> Result
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            if !sets.is_empty()
-                && !sets
+            if sets.is_empty()
+                || sets
                     .iter()
                     .any(|allowed| allowed.as_str() == Some(set.as_str()))
             {
-                continue;
+                out.push((subtype.name.clone(), field.name.clone()));
             }
-            any.push(Restriction::AllOf(vec![
-                Restriction::Subtypes(vec![subtype.name.clone()]),
-                Restriction::Field(FieldRestriction {
-                    name: field.name.clone(),
-                    quantifier: Quantifier::Any,
-                    condition: Condition::Eq(Value::String(id.to_string())),
-                }),
-            ]));
         }
     }
-    Ok(EntityQuery::new(content)
-        .status(true)
-        .restrict(Restriction::AnyOf(any))
-        .sort(SortKey::CreatedAt, Direction::Desc))
+    Ok(out)
 }
 
 /// The child terms of term `id` `principal` may view, ordered like the tree.

@@ -17,7 +17,7 @@ async fn login_page_renders_with_shared_props(db: Db) {
     let app = app(db).await;
     let mut client = visitor(&app).await;
     let page = page(&mut client, "/login", "Auth/Login").await;
-    assert_props(&page, &["accounts"]);
+    assert_props(&page, &["accounts", "to"]);
     assert_eq!(
         page.props["accounts"],
         json!({ "registration": false, "password_reset": false }),

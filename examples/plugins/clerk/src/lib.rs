@@ -5,7 +5,7 @@
 use corlith_plugin_sdk::prelude::*;
 use corlith_plugin_sdk::records::{ABSENT, Increment};
 use corlith_plugin_sdk::serde::de::DeserializeOwned;
-use corlith_plugin_sdk::serde_json;
+use corlith_plugin_sdk::{serde_json, site};
 
 #[derive(Default)]
 struct Clerk;
@@ -16,6 +16,14 @@ fn text<'a>(call: &'a Value, key: &str) -> &'a str {
 
 fn part<T: DeserializeOwned>(call: &Value, key: &str) -> Result<T> {
     Ok(serde_json::from_value(call[key].clone())?)
+}
+
+/// A number nothing had before: two deliveries may hold the same events in the same places, and
+/// what is kept of one must not take the place of the other.
+fn fresh() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    // Every `RandomState` has keys of its own, from the host's random numbers.
+    std::hash::RandomState::new().build_hasher().finish()
 }
 
 fn perform(call: &Value) -> Result<Value> {
@@ -42,6 +50,7 @@ fn perform(call: &Value) -> Result<Value> {
         )?),
         "cancel" => json!(jobs::cancel(text(call, "key"))?),
         "media_get" => json!(media::get(id)?),
+        "media_read" => json!(media::read(id, 800)?.len()),
         "media_query" => json!(media::query(&part(call, "query")?)?),
         "media_save" => json!(media::save(
             &part(call, "file")?,
@@ -51,6 +60,7 @@ fn perform(call: &Value) -> Result<Value> {
         "meta_get" => json!(meta::get(text(call, "type"), id)?),
         "meta_set" => json!(meta::set(text(call, "type"), id, &part(call, "patch")?)?),
         "link" => json!(accounts::link(&part(call, "step")?)?),
+        "short_link" => json!(site::set_short_link(&part(call, "link")?)?),
         "grant" => json!(accounts::grant(
             id,
             text(call, "role"),
@@ -88,6 +98,11 @@ impl Plugin for Clerk {
     }
 
     fn on_hook(&self, hook: &str, payload: Value) -> Result<Value> {
+        if hook.ends_with(".piece") {
+            return Ok(json!(
+                UiDocument::new("").push(UiNode::text("At your service"))
+            ));
+        }
         if hook == "page.viewed" {
             for (at, visit) in payload["visits"]
                 .as_array()
@@ -95,9 +110,27 @@ impl Plugin for Clerk {
                 .flatten()
                 .enumerate()
             {
-                let id = format!("{}-{at}-{}", text(visit, "at"), text(visit, "visitor"));
+                let id = format!("{}-{at}-{:x}", text(visit, "at"), fresh());
                 store::put("seen", &id, visit)?;
             }
+        }
+        if hook.ends_with(".pending_saved") || hook.ends_with(".inserted") {
+            let event = if hook.ends_with(".inserted") {
+                &payload["title"]
+            } else {
+                &payload
+            };
+            let told = json!({ "hook": hook, "event": event });
+            store::put("told", text(&payload, "id"), &told)?;
+        }
+        for (at, event) in payload["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let told = json!({ "hook": hook, "event": event });
+            store::put("told", &format!("{at}-{:x}", fresh()), &told)?;
         }
         Ok(payload)
     }

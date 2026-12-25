@@ -33,10 +33,11 @@ use corlith_core::{Error, msg};
 use corlith_http::session::{Flash, Session};
 use corlith_http::{HttpError, Inertia, Props, session};
 use corlith_kernel::cards::CARDS_EDIT_OWN;
+use corlith_kernel::films::{self, Films, Service};
 use corlith_kernel::media::{
     FileView, LIBRARY_PAGE_SIZE, MEDIA_ADMINISTER, MEDIA_PURGE, MEDIA_UPLOAD, NewUpload,
 };
-use corlith_kernel::{AppContext, Principal};
+use corlith_kernel::{AppContext, Input, Principal};
 use corlith_media::{FileRecord, Visibility};
 use futures::TryStreamExt;
 use serde::Serialize;
@@ -44,7 +45,7 @@ use serde_json::{Value, json};
 use tokio_util::io::StreamReader;
 
 use crate::permissions::ADMIN_ACCESS;
-use crate::support::{Params, done, offset, parse_id};
+use crate::support::{Params, admin, done, offset, parse_id};
 use crate::view::{Paginated, usernames};
 
 const INDEX: &str = "/admin/media";
@@ -128,10 +129,25 @@ pub async fn index(
             file: file.file,
         })
         .collect();
+    let services = if principal.can(MEDIA_ADMINISTER) {
+        let allowed = films::allowed(&ctx).await?.services;
+        let service = |service: Service| {
+            json!({
+                "id": service,
+                "name": service.name(),
+                "host": service.host(),
+                "allowed": allowed.contains(&service),
+            })
+        };
+        Some(Service::ALL.map(service))
+    } else {
+        None
+    };
     inertia
         .render(
             "Admin/Media/Index",
             Props::new()
+                .value("films", services)
                 .value(
                     "files",
                     Paginated::new(rows, total, LIBRARY_PAGE_SIZE, start),
@@ -145,6 +161,20 @@ pub async fn index(
                 ),
         )
         .await
+}
+
+/// `PUT /admin/media/films`: the outside services whose films play on the site's pages.
+pub async fn save_films(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    admin(&principal, MEDIA_ADMINISTER)?;
+    let films: Films = input.parse()?;
+    films::save(&ctx, &principal.actor(), &films).await?;
+    done(&inertia, &session, msg!("admin-media-films-saved"), INDEX).await
 }
 
 pub async fn show(

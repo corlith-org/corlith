@@ -34,6 +34,23 @@ describe("Admin/Structure/Index", () => {
   });
 });
 
+describe("Admin/Structure/Index, a site whose pages cannot be designed", () => {
+  const name = "Add “Designed page”";
+  const page = (fields: ReturnType<typeof field>[]) => ({ entity_types: [{ name: "content", label: "Content", subtypes: [subtype({ fields })] }, { name: "term", label: "Term", subtypes: [] }] });
+
+  it("adds the type in one press, and offers it only while there is none", async () => {
+    const visits = spyVisits();
+    const { unmount } = renderPage(StructureIndex, page([field({ name: "body", field_type: "composition", settings: {} })]));
+    const add = screen.getByRole("button", { name });
+    expect(add).toHaveAccessibleDescription(/No content type here can be designed yet/);
+    await userEvent.click(add);
+    expect(visit(visits)).toMatchObject({ url: "/admin/structure/designed-page", method: "post" });
+    unmount();
+    renderPage(StructureIndex, page([field({ name: "body", field_type: "composition", settings: { design: true } })]));
+    expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+});
+
 describe("Admin/Structure/Form", () => {
   it("creates a subtype with fields, deriving keys", async () => {
     const visits = spyVisits();

@@ -6,9 +6,10 @@
 //! * [`uploads`]: what visitors send, held outside the media library;
 //! * [`challenge`]: telling people from machines before a package sees a form;
 //! * [`guests`]: visitors without an account, and browsers that come back;
-//! * [`grants`]: a private file for one person.
+//! * [`grants`]: a private file for one person;
+//! * [`links`]: a path of this site that leads where an administrator typed.
 //!
-//! The site gate, redirect rules, short links, site files, consent and cards answer
+//! The site gate, redirect rules, site files, consent and cards answer
 //! `unavailable` still.
 //!
 //! **Which request.** [`receive`] sees every request of the site inside the session and keeps
@@ -22,18 +23,21 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::extract::{Request, State};
 use axum::http::header::{CACHE_CONTROL, COOKIE};
-use axum::http::{HeaderMap, HeaderValue, Method};
+use axum::http::request::Parts;
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::TimeDelta;
+use corlith_api::limits::Buckets;
 use corlith_auth::SealingKey;
 use corlith_core::settings::IpNetwork;
 use corlith_core::{Error, Identifier, Message, Result};
@@ -43,7 +47,9 @@ use corlith_http::cookie::{self, CookieSpec};
 use corlith_http::session::Session;
 use corlith_media::ClientKey;
 use corlith_plugin::services::{MediaItem, NewMedia, ServiceError};
-use corlith_plugin::visitors::{ClientSignals, Contact, FileGrant, FileLink, Upload};
+use corlith_plugin::visitors::{
+    ClientSignals, Contact, FileGrant, FileLink, GateRule, ShortLink, SitemapPage, Upload,
+};
 use corlith_plugin::{Capability, RequestScope, ServiceResult, VisitorsService};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -56,13 +62,17 @@ use crate::context::AppContext;
 use crate::host::Site;
 
 pub mod challenge;
+pub mod gate;
 pub mod grants;
 pub mod guests;
+pub mod links;
 pub(crate) mod personal;
 pub(crate) mod schema;
+mod site;
+pub(crate) mod sitemap;
 pub mod uploads;
 
-use schema::{GRANTS, SPENT, SUBMISSIONS, UPLOADS};
+use schema::{GRANTS, LINKS, RULES, SPENT, SUBMISSIONS, UPLOADS};
 
 const KEY_NAME: &str = "visitor_key";
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -75,8 +85,8 @@ pub(crate) fn service(site: Site) -> Arc<dyn VisitorsService> {
 // ---------------------------------------------------------------------------------------
 // The request
 
-/// A cookie to set, for so many days; `None`: to remove.
-type NewCookie = Option<(String, i64)>;
+/// A cookie to set, for so many days, or until the browser closes; `None`: to remove.
+type NewCookie = Option<(String, Option<i64>)>;
 
 /// What the services may ask of one request.
 #[derive(Debug, Default)]
@@ -91,6 +101,12 @@ struct Visit {
     sent: Mutex<Vec<(&'static str, Uuid)>>,
     /// The package and path whose challenge this request met.
     passed: Mutex<Option<(Identifier, String)>>,
+    /// The gate's rules, read once.
+    gate: tokio::sync::OnceCell<Arc<Vec<(Identifier, GateRule)>>>,
+    /// Some rule closes something: what is shown may differ from visitor to visitor.
+    gated: AtomicBool,
+    /// The whole site is closed to this visitor.
+    bare: AtomicBool,
 }
 
 pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -111,7 +127,12 @@ impl Visit {
     }
 
     fn set_cookie(&self, name: String, value: String, days: i64) {
-        locked(&self.set).insert(name, Some((value, days)));
+        locked(&self.set).insert(name, Some((value, Some(days))));
+    }
+
+    /// One the browser forgets when it closes.
+    fn set_passing_cookie(&self, name: String, value: String) {
+        locked(&self.set).insert(name, Some((value, None)));
     }
 
     fn forget_cookie(&self, name: String) {
@@ -119,9 +140,29 @@ impl Visit {
     }
 }
 
-/// The requests being answered, by their handle. Cheap to clone; one per application.
+/// What this process keeps for visitors. Cheap to clone; one per application.
 #[derive(Debug, Clone, Default)]
-pub struct Visiting(Arc<Mutex<HashMap<String, Arc<Visit>>>>);
+pub struct Visiting(Arc<Kept>);
+
+#[derive(Debug)]
+struct Kept {
+    /// The requests being answered, by their handle.
+    open: Mutex<HashMap<String, Arc<Visit>>>,
+    /// Tries of the gate's passwords.
+    tries: gate::Tries,
+    /// Short links followed, told to their packages.
+    follows: Buckets<ClientKey>,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            open: Mutex::default(),
+            tries: gate::Tries::default(),
+            follows: Buckets::per_minute(links::TOLD_PER_MINUTE),
+        }
+    }
+}
 
 /// Forgets a request when it is answered, or given up.
 struct Open<'a> {
@@ -131,14 +172,14 @@ struct Open<'a> {
 
 impl Drop for Open<'_> {
     fn drop(&mut self) {
-        locked(&self.visiting.0).remove(&self.handle);
+        locked(&self.visiting.0.open).remove(&self.handle);
     }
 }
 
 impl Visiting {
     fn open(&self, visit: Arc<Visit>) -> Open<'_> {
         let handle = Uuid::new_v4().to_string();
-        locked(&self.0).insert(handle.clone(), visit);
+        locked(&self.0.open).insert(handle.clone(), visit);
         Open {
             visiting: self,
             handle,
@@ -148,7 +189,7 @@ impl Visiting {
     /// The request a call answers.
     fn of(&self, scope: &RequestScope) -> ServiceResult<Arc<Visit>> {
         let handle = scope.handle.as_deref().unwrap_or_default();
-        locked(&self.0)
+        locked(&self.0.open)
             .get(handle)
             .cloned()
             .ok_or_else(|| ServiceError::unavailable("the request is over"))
@@ -171,6 +212,53 @@ pub(crate) fn current() -> Option<String> {
     CURRENT.try_with(|(handle, _)| handle.clone()).ok()
 }
 
+/// Whether some rule closes something: what is shown here may differ from visitor to visitor, and
+/// is kept for nobody.
+pub(crate) fn is_gated() -> bool {
+    here().gated.load(Ordering::Relaxed)
+}
+
+/// Whether the whole site is closed to this visitor: what they still see (signing in, the page
+/// that says so) is drawn without menus and zones.
+pub(crate) fn is_bare() -> bool {
+    here().bare.load(Ordering::Relaxed)
+}
+
+/// `work` for an answer that may be made outside [`receive`] (an error page): there it knows its
+/// visitor, and what is closed to them, as inside.
+pub(crate) async fn around<F: Future>(ctx: &AppContext, parts: &Parts, work: F) -> F::Output {
+    if current().is_some() || !ctx.plugins.any_installed() {
+        return work.await;
+    }
+    let visit = Arc::new(visit_of(ctx, &parts.extensions, &parts.headers));
+    gate::mark(ctx, &visit, parts).await;
+    // No service answers for a request that has no handle.
+    CURRENT.scope((String::new(), visit), work).await
+}
+
+/// `work` as for somebody who just came by, whatever the visitor of this request passes: for what
+/// is told of the site to others.
+pub(crate) async fn as_stranger<F: Future>(work: F) -> F::Output {
+    let visit = Visit {
+        gated: AtomicBool::new(is_gated()),
+        ..Visit::default()
+    };
+    let work = crate::EntityAccess::deciding_apart(work);
+    CURRENT.scope((String::new(), Arc::new(visit)), work).await
+}
+
+/// Whether `plugin` runs with `capability`.
+fn holds(ctx: &AppContext, plugin: &Identifier, capability: &Capability) -> bool {
+    let manifest = ctx.plugins.manager().running_manifest(plugin);
+    manifest.is_some_and(|manifest| manifest.capabilities.contains(capability))
+}
+
+/// Whether any package does.
+fn any(ctx: &AppContext, capability: &Capability) -> bool {
+    let ids = ctx.plugins.ids();
+    ids.iter().any(|plugin| holds(ctx, plugin, capability))
+}
+
 /// The request being answered here as a package's call gets it, for the account `account`.
 /// `changes`: it is not a `GET` and its CSRF token, or its ticket, was checked.
 pub fn scope(account: Option<Uuid>, changes: bool) -> RequestScope {
@@ -179,6 +267,22 @@ pub fn scope(account: Option<Uuid>, changes: bool) -> RequestScope {
         admin: false,
         changes,
         handle: current(),
+    }
+}
+
+fn visit_of(ctx: &AppContext, extensions: &Extensions, headers: &HeaderMap) -> Visit {
+    let mut cookies = HeaderMap::new();
+    for value in headers.get_all(COOKIE) {
+        cookies.append(COOKIE, value.clone());
+    }
+    Visit {
+        address: crate::client::request_client_ip(ctx, extensions, headers),
+        country: crate::client::from_proxy(ctx, extensions)
+            .then(|| crate::plugin_visits::country(headers))
+            .flatten(),
+        cookies,
+        session: extensions.get::<Session>().cloned(),
+        ..Visit::default()
     }
 }
 
@@ -193,19 +297,7 @@ pub(crate) async fn receive(
         return next.run(request).await;
     }
     let (parts, body) = request.into_parts();
-    let mut cookies = HeaderMap::new();
-    for value in parts.headers.get_all(COOKIE) {
-        cookies.append(COOKIE, value.clone());
-    }
-    let visit = Arc::new(Visit {
-        address: crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers),
-        country: crate::client::from_proxy(&ctx, &parts.extensions)
-            .then(|| crate::plugin_visits::country(&parts.headers))
-            .flatten(),
-        cookies,
-        session: parts.extensions.get::<Session>().cloned(),
-        ..Visit::default()
-    });
+    let visit = Arc::new(visit_of(&ctx, &parts.extensions, &parts.headers));
     let open = ctx.visitors.open(Arc::clone(&visit));
     let answer = async {
         guests::signed_in(&ctx, &parts, &visit).await;
@@ -226,7 +318,9 @@ pub(crate) async fn receive(
         let cookie = match value {
             Some((value, days)) => {
                 let mut cookie = cookie::build(&name, &value, spec);
-                cookie.set_max_age(time::Duration::days(days));
+                if let Some(days) = days {
+                    cookie.set_max_age(time::Duration::days(days));
+                }
                 cookie
             }
             None => cookie::removal(&name, spec),
@@ -292,6 +386,10 @@ impl Keys {
         };
         self.digest("client", &[plugin.as_str(), &address])
     }
+}
+
+fn now(ctx: &AppContext) -> Timestamp {
+    after(ctx, TimeDelta::zero())
 }
 
 fn after(ctx: &AppContext, delta: TimeDelta) -> Timestamp {
@@ -638,6 +736,22 @@ impl VisitorsService for Visitors {
     async fn revoke_file(&self, plugin: &Identifier, id: &str) -> ServiceResult<bool> {
         grants::revoke(&self.site.context()?, plugin, id).await
     }
+
+    async fn set_gate(&self, plugin: &Identifier, rules: Vec<GateRule>) -> ServiceResult<()> {
+        gate::set(&self.site.context()?, plugin, rules).await
+    }
+
+    async fn set_short_link(&self, plugin: &Identifier, link: ShortLink) -> ServiceResult<()> {
+        links::set_link(&self.site.context()?, plugin, link).await
+    }
+
+    async fn set_sitemap(&self, plugin: &Identifier, pages: Vec<SitemapPage>) -> ServiceResult<()> {
+        sitemap::set(&self.site.context()?, plugin, pages).await
+    }
+
+    async fn remove_short_link(&self, plugin: &Identifier, path: &str) -> ServiceResult<bool> {
+        links::remove_link(&self.site.context()?, plugin, path).await
+    }
 }
 
 /// Delete what has ended.
@@ -665,7 +779,7 @@ pub async fn prune(ctx: &AppContext) -> Result<()> {
 /// bytes go with the next [`prune`], as no storage takes part in a transaction.
 pub(crate) async fn forget(db: &Db, plugin: &Identifier) -> Result<u64> {
     let mut gone = 0;
-    for table in [SUBMISSIONS, GRANTS] {
+    for table in [SUBMISSIONS, GRANTS, LINKS, RULES] {
         gone += db
             .execute(
                 &Query::delete()

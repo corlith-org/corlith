@@ -2,6 +2,7 @@
  * The page contract between the server and the frontend, mirroring `docs/PAGES.md`.
  * Change both sides together. Pages import their prop types from here and nowhere else.
  */
+import type { PageStyles } from "./design";
 import type { LedgerKeyState, PluginNews } from "./browse";
 import type { JsonValue } from "./json";
 import type { UiDocument } from "./ui-document";
@@ -29,6 +30,8 @@ export interface Auth {
   /** Empty for admins; check `is_admin` first. */
   permissions: string[];
   is_admin: boolean;
+  /** Where the pages plugins have for this person are (`Site/Account`), on public pages, if there are any. */
+  account?: string;
 }
 
 export interface MenuItem {
@@ -667,6 +670,8 @@ export interface ContentFormProps {
   menu_link?: ContentMenuLink | null;
   /** The user's own autosaved, unsaved edit of this item (or of a new one), if any. */
   working_copy?: WorkingCopy | null;
+  /** When the account's draft of the item was last saved, also one that is not offered. */
+  draft_saved_at?: string | null;
   /** What the composer offers each composition field. */
   composition?: Record<string, CompositionRules>;
   /** The item's scheduled changes (existing items only). */
@@ -881,6 +886,8 @@ export interface CompositionRules {
   links: { schemes: string[]; relative: boolean };
   max_parts: number;
   max_depth: number;
+  /** The value can be designed on the page itself (`Admin/Design/Edit`). */
+  design?: boolean;
 }
 
 /** The user's own autosaved edit. */
@@ -1351,7 +1358,9 @@ export interface PluginPageProps {
 
 export interface ConfigProps {
   /** The site settings (not `site`: that shared prop belongs to the kernel). */
-  site_settings: { name: string; front_page_subtype: string; visitor_account_links: boolean; home_page: string };
+  site_settings: { name: string; slogan?: string; front_page_subtype: string; visitor_account_links: boolean; icon?: string; home_page: string };
+  /** The public images the icon is chosen from. */
+  images: { id: string; filename: string }[];
   /** The id of the item the home page names now, if it names one. */
   home_item: string | null;
   /** The listings that can be the home page. */
@@ -1421,6 +1430,7 @@ export interface ErrorProps {
 export interface LoginPayload {
   identifier: string;
   password: string;
+  to: string | null;
 }
 
 /** `POST /login/two-step` and `/login/two-step/setup`. */
@@ -1477,9 +1487,58 @@ export interface AccountSecurityProps {
   recovery_codes: string[] | null;
 }
 
+/** `Site/Closed`: what a visitor sees of a page a plugin closed without a page of its own for them. */
+export interface SiteClosedProps {
+  message: string | null;
+  /** The closed item, where the visitor could see it if it were open. */
+  summary: { title: string; text: string } | null;
+  /** Where the password is asked for (`Auth/Pass`). */
+  pass: string | null;
+  sign_in: string | null;
+}
+
+/** `Auth/Pass`: the password of what a plugin closed. */
+export interface PassProps {
+  action: string;
+  /** Where the visitor goes on. */
+  to: string;
+}
+
+/** A rule of a plugin that closes part of the site. */
+export interface ClosedPart {
+  plugin: string;
+  name: string;
+  scope: { path: string | null; subtype: string | null; item: string | null; from: string | null; until: string | null };
+  /** What the rule leaves open of it. */
+  except: { path: string | null; subtype: string | null; item: string | null }[];
+  roles: string[];
+  /** Roles that do not pass, whatever else would let them. */
+  kept_out: string[];
+  password: boolean;
+  /** Of `roles` and `kept_out`, those the site does not have. */
+  unknown_roles: string[];
+  /** Days somebody stays let in after the password, 0 until the browser closes; null without a password. */
+  stay: number | null;
+  /** Others are told there is nothing. */
+  not_found: boolean;
+  private_link: boolean;
+}
+
+/** `Admin/Plugins/Site`. */
+export interface PluginSiteProps {
+  closed: ClosedPart[];
+  /** Plugins that closed something and do not run, and why: it stays closed until somebody decides. */
+  held: { plugin: string; reason: string }[];
+  links: { plugin: string; path: string; target: string; status: number }[];
+  /** A new private link, in the one response that made it. */
+  link: string | null;
+}
+
 /** Which account links the login page offers (`Auth/Login`). */
 export interface LoginProps {
   accounts: { registration: boolean; password_reset: boolean };
+  /** The page of this site to go on to. */
+  to: string | null;
 }
 
 /** `POST /register`: the address only (the username is chosen on the link's page). */
@@ -1656,8 +1715,12 @@ export interface RevokeKeyPayload {
 
 export interface ConfigPayload {
   name: string;
+  slogan: string;
   front_page_subtype: string;
   visitor_account_links: boolean;
+  /** The icon in the browser tab: a public image, or none. */
+  icon: string | null;
+  /** What `/` shows: `item:<id>`, `key:<type>/<key>`, `listing:<name>`, or empty for the list. */
   home_page: string;
 }
 
@@ -1924,6 +1987,8 @@ export interface PluginPieceContent {
   plugin: string;
   items?: { text: string; href: string | null }[];
   document?: UiDocument;
+  /** The plugin is told what visitors do with the piece. */
+  counted?: { piece: string; placement: string };
 }
 
 /** Public-page layout data (absent on the `Error` page). */
@@ -1936,6 +2001,8 @@ export interface Layout {
   languages?: LanguageLink[];
   menus: Record<string, NavLink[]>;
   breadcrumbs: Breadcrumb[];
+  /** The site's button back to the top, for pages whose own design does not say (`PageStyles.to_top`). */
+  to_top?: string;
   meta: PageMetadata;
   /** The pieces placed in each zone for this page and visitor; a zone not named shows its default. */
   zones?: Partial<Record<ZoneName, Piece[]>>;
@@ -2126,6 +2193,8 @@ export interface FileView {
   url: string;
   /** URLs of the site's image renditions: signed (a private file's expire after an hour), or checked on every request for a private file an account card shows. */
   renditions: Record<string, string>;
+  /** Width and height in each rendition, where the file's own size is known. */
+  rendition_sizes?: Record<string, [number, number]>;
   /** When it was uploaded; `null` where an account card shows the file. */
   created_at: string | null;
 }
@@ -2161,7 +2230,18 @@ export interface ImageValue {
 
 export type MediaRow = LibraryFile & { owner: string | null; usage: number };
 
+/** An outside service whose films may play on the site's pages. */
+export interface FilmService {
+  id: string;
+  name: string;
+  /** What a visitor's browser contacts after the press. */
+  host: string;
+  allowed: boolean;
+}
+
 export interface MediaIndexProps {
+  /** `null`: the user does not administer media. */
+  films: FilmService[] | null;
   files: Paginated<MediaRow>;
   upload: UploadRules;
   /** The user administers media: every file is listed, not only their own. */
@@ -2236,7 +2316,8 @@ export type RenderNode =
   | { kind: "image"; file: string; rendition?: string; alt: string; title?: string }
   | { kind: "file"; file: string }
   | { kind: "code"; text: string }
-  | { kind: "composition"; parts: ShownPart[] };
+  /** `styles` when a design is shown; what the page does with them is in `page_styles`. */
+  | { kind: "composition"; parts: ShownPart[]; styles?: PageStyles };
 
 /** A stress mark on a run (a fixed set: never a class or a style). */
 export type Mark = "strong" | "emphasis" | "code";
@@ -2254,7 +2335,7 @@ export interface Run {
 /** One part of a composition as presented: one component per kind, no markup. */
 export type ShownPart =
   | { part: "paragraph"; runs: Run[] }
-  | { part: "heading"; level: number; runs: Run[] }
+  | { part: "heading"; level: number; runs: Run[]; anchor?: string }
   | { part: "list"; ordered: boolean; items: Run[][] }
   | { part: "quote"; runs: Run[]; citation?: string }
   | { part: "code"; text: string; language?: string }
@@ -2918,7 +2999,18 @@ export interface SearchPiece {
 }
 
 /** The `theme` shared prop. */
+/** Something the site's script counts on the page for a plugin that declared it. */
+export interface PageMeasure {
+  plugin: string;
+  name: string;
+  what: "clicks" | "downloads" | "outside_links" | "submissions" | "scroll_depth" | "time_on_page";
+  /** For `clicks`: a path of this site, or a host. */
+  pattern?: string;
+}
+
 export interface ThemeProp {
+  /** Absent where nothing is counted, and for whoever may open the administration. */
+  measures?: PageMeasure[];
   /** `null`: the built-in look (no theme, or one that cannot be used). */
   id: string | null;
   version: string | null;
@@ -3325,6 +3417,13 @@ export interface CardSettingsProps {
   pages: CardPages;
   bylines: boolean;
   fields: { name: string; label: string; audience: CardAudience }[];
+}
+
+/** `Site/Account`: a signed-in person's own area. */
+export interface SiteAccountProps {
+  /** The pages of plugins this person may open. */
+  pages: { title: string; href: string }[];
+  layout?: Layout;
 }
 
 /** `Site/Card`: a public account card. */

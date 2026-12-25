@@ -315,8 +315,12 @@ pub struct JobSystem {
     /// Kept for the producers of plugins, which come and go while the site runs
     /// ([`package_producer`](Self::package_producer)); nothing hands it out.
     mint: Arc<ProducerMint>,
+    refusals: Arc<crate::plugin_kept::Refusals>,
     settings: JobsSettings,
 }
+
+/// What follows a plugin's id in the producer of the notifications kept for it.
+pub(crate) const KEPT: &str = ".kept";
 
 impl JobSystem {
     /// The system on `db`, with a producer minted for each of `declared` (granted exactly
@@ -350,7 +354,13 @@ impl JobSystem {
             producers: Arc::new(producers),
             mint: Arc::new(mint),
             settings: settings.clone(),
+            refusals: Arc::default(),
         })
+    }
+
+    /// The plugins that had no place for what is kept for them.
+    pub(crate) fn refusals(&self) -> &crate::plugin_kept::Refusals {
+        &self.refusals
     }
 
     /// The queue and its operations (counts, list, retry, cancel, purge, prune, metrics).
@@ -397,12 +407,33 @@ impl JobSystem {
                 max_pending: quotas.package_max_pending,
                 // The limit is the plugin's payload's; the job adds whose it is and its name.
                 max_payload_bytes: quotas.package_max_payload_bytes.saturating_add(1024),
+                max_pending_bytes: u64::MAX,
+                queue: None,
                 min_schedule_interval: Duration::from_secs(60),
                 max_schedules: usize::MAX,
                 max_priority: 0,
                 max_delay: Duration::from_secs(
                     corlith_plugin::services::MAX_JOB_DELAY_SECS.saturating_add(60),
                 ),
+            },
+        );
+        Ok(producer)
+    }
+
+    /// The producer of the notifications kept for plugin `id` ([`crate::plugin_kept`]), with a
+    /// quota and a queue apart from those of its own jobs. No plugin id has a dot, so it is nobody else's.
+    pub(crate) fn kept_producer(&self, id: &corlith_core::Identifier) -> Result<Producer> {
+        let grants = Grants::new().job::<crate::plugin_kept::KeptNotification>();
+        let producer = self.mint.package(&format!("{id}{KEPT}"), grants)?;
+        self.jobs.set_quota(
+            &producer,
+            Quota {
+                max_pending: crate::plugin_kept::MOST_KEPT,
+                max_pending_bytes: crate::plugin_kept::MOST_KEPT_BYTES,
+                queue: Some(crate::plugin_kept::QUEUE),
+                max_priority: 0,
+                max_schedules: 0,
+                ..Quota::MODULE
             },
         );
         Ok(producer)

@@ -4,6 +4,7 @@ import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithPage, setPage, spyVisits, visit } from "../../test/harness";
 import type { UiDocument, UiFormField, UiNode } from "../../types/ui-document";
+import "../parts/basic/atHand";
 import { UiDocumentView } from "../UiDocumentView";
 import { money, shown, totalOf, fieldSpecs } from "./answers";
 import { monthFrom } from "./CalendarView";
@@ -12,7 +13,7 @@ import { due } from "./over";
 import { destination, submission } from "./values";
 
 const doc = (...body: UiNode[]): UiDocument => ({ version: 1, title: "T", body });
-const show = (body: UiNode[], props: Record<string, unknown> = {}) => renderWithPage(<UiDocumentView pluginId="shop" document={doc(...body)} />, props);
+const show = (body: UiNode[], props: Record<string, unknown> = {}, admin = false) => renderWithPage(<UiDocumentView pluginId="shop" document={doc(...body)} admin={admin} />, props);
 /** The markup a visitor without scripts gets. */
 const still = (body: UiNode[], props: Record<string, unknown> = {}): HTMLElement => {
   setPage(props);
@@ -40,6 +41,14 @@ describe("where a document leads", () => {
       expect(submission("shop", hostile, false), String(hostile)).toBeNull();
     }
     expect(submission("shop", "/events", true)).toBe("/events");
+  });
+
+  it("leads to a heading of the page it is on", () => {
+    expect(destination("contents", "#text-first-steps")).toEqual({ href: "#text-first-steps", host: null });
+    // Any other fragment is one of the plugin's own page, as before.
+    for (const other of ["#main", "#text-", "#text-A b", "#text-x/../y"]) {
+      expect(destination("contents", other)?.href ?? "", other).not.toMatch(/^#/);
+    }
   });
 
   it("follows no other scheme", () => {
@@ -411,6 +420,18 @@ describe("tables", () => {
   };
   const names = () => screen.getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell")[1]?.textContent);
 
+  it("say why nothing came of a button, where no form says it", () => {
+    const refused = { errors: { form: "Try again in a few seconds." }, old: { ids: "1" } };
+    const first = show([table], refused, true);
+    expect(screen.getByText("Try again in a few seconds.")).toBeInTheDocument();
+    first.unmount();
+    const second = show([table], { ...refused, old: { _form: "another", ids: "1" } }, true);
+    expect(screen.queryByText("Try again in a few seconds.")).toBeNull();
+    second.unmount();
+    show([table], refused);
+    expect(screen.queryByText("Try again in a few seconds.")).toBeNull();
+  });
+
   it("sort by number or by word, and filter", async () => {
     show([table]);
     await userEvent.click(screen.getByRole("button", { name: /^Sold/ }));
@@ -604,8 +625,12 @@ describe("the other nodes", () => {
     show([gallery]);
     expect(screen.getAllByRole("img")).toHaveLength(2);
     await userEvent.click(screen.getByRole("link", { name: "Open larger: A pear" }));
-    const dialog = screen.getByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Next picture" }));
+    // It waits for its stylesheet, which jsdom does not fetch.
+    const dialog = await waitFor(() => {
+      document.querySelectorAll("link").forEach((link) => fireEvent.load(link));
+      return screen.getByRole("dialog");
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Next" }));
     expect(within(dialog).getByRole("img", { name: "A plum" })).toBeInTheDocument();
     expect(still([gallery]).querySelector("a")).toHaveAttribute("href", "/files/1");
   });
@@ -618,6 +643,23 @@ describe("the other nodes", () => {
     expect(screen.getByRole("link", { name: /Watch “Talk” at video.example/ })).toHaveAttribute("href", "https://video.example/1");
     await userEvent.click(screen.getByRole("link", { name: /Play the video: Tour/ }));
     expect(container.querySelector("video")).toHaveAttribute("src", "/files/9");
+  });
+  it("ask an outside service for a film only after the press, and say so", async () => {
+    const film = { service: "YouTube", src: "/files/films/youtube/aqz-KE-bpKQ?sig=x" };
+    const node = { type: "video", title: "Talk", src: "https://youtu.be/aqz-KE-bpKQ", film } as unknown as UiNode;
+    const { container } = show([node]);
+    expect(container.querySelector("iframe")).toBeNull();
+    const play = screen.getByRole("link", { name: "Play the video: Talk" });
+    expect(play).toHaveAttribute("href", "https://youtu.be/aqz-KE-bpKQ");
+    expect(play).toHaveAccessibleDescription("Playing it contacts YouTube.");
+    await userEvent.click(play);
+    expect(container.querySelector("iframe")).toHaveAttribute("src", film.src);
+  });
+  it("frame no address of another site", async () => {
+    const node = { type: "video", title: "Talk", src: "https://youtu.be/aqz-KE-bpKQ", film: { service: "X", src: "https://evil.example/" } };
+    const { container } = show([node as unknown as UiNode]);
+    await userEvent.click(screen.getByRole("link", { name: /Watch “Talk” at youtu.be/ }));
+    expect(container.querySelector("iframe")).toBeNull();
   });
   it("place formatted text the host sanitised, and anything else as text", () => {
     const { container } = show([
@@ -632,10 +674,10 @@ describe("the other nodes", () => {
   it("count down, and say so when it is over", () => {
     vi.useFakeTimers({ now: Date.parse("2027-01-01T00:00:00Z") });
     show([{ type: "countdown", until: "2027-01-02T01:00:02Z", after: "Open!" }]);
-    expect(screen.getByRole("timer")).toHaveTextContent("1 d 01 h 00 min 02 s");
+    expect(screen.getByRole("timer")).toHaveTextContent("1 day01 hour00 minutes02 seconds");
     act(() => {
       vi.setSystemTime(Date.parse("2027-01-02T01:00:02Z"));
-      vi.advanceTimersByTime(1000);
+      vi.advanceTimersByTime(1100);
     });
     expect(screen.getByText("Open!")).toBeInTheDocument();
     expect(still([{ type: "countdown", until: "2099-01-02T00:00:00Z", after: "Open!" }]).querySelector("time")).not.toBeNull();

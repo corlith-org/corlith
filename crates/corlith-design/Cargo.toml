@@ -1,0 +1,23 @@
+[package]
+name = "corlith-design"
+description = "The Page Designer's styles: one table of properties, and the compiler that turns typed values into a page's stylesheet."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The filter every compiled sheet must pass, and the bundled theme as the site serves it.
+corlith-theme.workspace = true
+toml.workspace = true

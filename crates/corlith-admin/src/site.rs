@@ -9,6 +9,9 @@
 //! showing a private file is never cached (its metadata is uncacheable), and the file itself
 //! is served only after an access check, as `private, no-store`.
 //!
+//! `/` shows the item or the listing the site's settings name as its home page
+//! (`corlith_kernel::home`), an item to whoever may view it; every other address of it leads there.
+//!
 //! The `layout` prop (menus, breadcrumbs, canonical URL, page metadata) and `Site/Home`'s
 //! `urls` are built per response after the page cache too (`corlith_kernel::paths`): a
 //! changed alias or menu never waits for a cached page. `/content/<id>` of an item with an
@@ -36,6 +39,7 @@ use corlith_core::Identifier;
 use corlith_entity::{Direction, EntityQuery, SortKey, Subtype};
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::deploy::Warmed;
+use corlith_kernel::design::live::{self, Asked, LIST_KEY};
 use corlith_kernel::media::PageMedia;
 use corlith_kernel::pages::{CacheMetadata, Context, PageRequest, Rendered, Tag, authority_tag};
 use corlith_kernel::paths::{self, LayoutPage, Via};
@@ -43,7 +47,7 @@ use corlith_kernel::{AppContext, CONTENT, Principal, SITE_CONFIG};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::presented::{fields_by_id, finish, present, trees_of};
+use crate::presented::{Finished, fields_by_id, finish, finish_page, present, trees_of};
 use crate::support::{Params, offset, parse_id};
 use crate::view::{Paginated, SubtypeView, public_entity_view, public_entity_views};
 
@@ -72,7 +76,12 @@ pub(crate) async fn respond(
     component: &str,
     page: Rendered,
 ) -> Result<Response, HttpError> {
+    // The sheets of the page's designs, gathered from the trees and zones it has by now.
+    let styles = corlith_kernel::design::serve::page_styles(&page.props);
     let mut props = Props::new();
+    if let Some(styles) = styles {
+        props = props.value("page_styles", styles);
+    }
     for (key, value) in page.props {
         props = props.value(key, value);
     }
@@ -187,11 +196,16 @@ async fn home_page(
                 let Some(subtype) = subtypes.get(&entity.subtype) else {
                     continue;
                 };
-                let presented =
-                    present(ctx, principal, entity, subtype, corlith_display::SUMMARY).await?;
+                let presented = live::among_others(present(
+                    ctx,
+                    principal,
+                    entity,
+                    subtype,
+                    corlith_display::SUMMARY,
+                ))
+                .await?;
                 displays.insert(entity.id.to_string(), json(&presented.tree)?);
-                media.private |= presented.media.private;
-                media.files.extend(presented.media.files);
+                media.add(presented.media);
                 shown.push(presented.entity);
             }
             metadata = metadata.merged(&media.metadata());
@@ -264,7 +278,7 @@ async fn warm_language(ctx: &AppContext, visitor: &corlith_auth::Principal, code
         }
     };
     for id in newest {
-        let done = item_page(ctx, visitor, id, false).await;
+        let done = item_page(ctx, visitor, id, Asked::default(), false).await;
         note(&format!("/content/{id}"), done.map(|_| ()));
     }
     warmed
@@ -277,11 +291,15 @@ async fn warm_home(
     visitor: &corlith_auth::Principal,
     note: &mut (impl FnMut(&str, corlith_core::Result<()>) + Send),
 ) -> corlith_core::Result<Vec<uuid::Uuid>> {
-    let chosen = corlith_kernel::home::item(ctx, visitor).await?;
-    let listed = chosen.is_none() && corlith_kernel::home::listing(ctx).await?.is_none();
+    let mut chosen = ctx.home_item().await?;
     if let Some(id) = chosen {
-        note("/", item_page(ctx, visitor, id, true).await.map(|_| ()));
+        match item_page(ctx, visitor, id, Asked::default(), true).await {
+            // Not for visitors: they get the list.
+            Err(error) if is_hidden(&error) => chosen = None,
+            done => note("/", done.map(|_| ())),
+        }
     }
+    let listed = chosen.is_none() && corlith_kernel::home::listing(ctx).await?.is_none();
     let size = u64::from(HOME_PAGE_SIZE);
     let mut newest = Vec::new();
     for list in 0..WARMED_LISTS {
@@ -317,6 +335,16 @@ async fn warm_home(
     Ok(newest)
 }
 
+/// Whether `error` says that an item is not there for a visitor.
+fn is_hidden(error: &corlith_core::Error) -> bool {
+    matches!(
+        error,
+        corlith_core::Error::NotFound(_)
+            | corlith_core::Error::AccessDenied(_)
+            | corlith_core::Error::Unauthenticated
+    )
+}
+
 /// `GET /`: the item or listing the site chose (`corlith_kernel::home`), otherwise published
 /// content (of the configured front page subtype, if any), newest first.
 pub async fn home(
@@ -335,8 +363,16 @@ pub async fn home(
     {
         return Ok(response);
     }
-    if let Some(id) = corlith_kernel::home::item(&ctx, &principal).await? {
-        return home_item(&ctx, &principal, id, inertia).await;
+    if let Some(id) = ctx.home_item().await? {
+        match Shown::read(&ctx, &principal, id, &params, true).await {
+            Ok(shown) => {
+                let page = shown.finished(&ctx, &principal).await?;
+                return respond(inertia, "Site/Home", page).await;
+            }
+            // Not for this visitor: they get the list, which leaves it out.
+            Err(error) if is_hidden(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     if let Some(listing) = corlith_kernel::home::listing(&ctx).await? {
         return crate::listings::home(&ctx, &principal, listing.name.as_str(), &pairs, inertia)
@@ -376,65 +412,13 @@ pub async fn home(
     respond(inertia, "Site/Home", page).await
 }
 
-/// One entity the visitor may view (anything else is not found).
-pub async fn entity(
-    State(ctx): State<AppContext>,
-    principal: Principal,
-    Path(id): Path<String>,
-    via: Via,
-    inertia: Inertia,
-) -> Result<Response, HttpError> {
-    let id = parse_id(&id)?;
-    // A translation's own id is its item's page in its language (once the visitor may see it).
-    if let Some(location) =
-        corlith_kernel::language::translation::translation_page(&ctx, &principal, id).await?
-    {
-        // The home page's address is this item's only while the setting says so.
-        let original = ctx.entities.get_raw(id).await?.translation_of;
-        let home = match original {
-            Some(original) => corlith_kernel::home::is_item(&ctx, &principal, original).await?,
-            None => false,
-        };
-        return Ok(if home {
-            paths::found(&location)
-        } else {
-            paths::moved_to(&location)
-        });
-    }
-    let page = item_page(&ctx, &principal, id, false).await?;
-    // While `/` shows this item it has no other address (only now, once the page showed the
-    // visitor may view it).
-    if corlith_kernel::home::is_item(&ctx, &principal, id).await? {
-        let (code, languages) = corlith_kernel::language::translation::now(&ctx).await?;
-        return Ok(paths::found(&languages.localized_path(&code, "/")));
-    }
-    // An item with an alias is at its alias: the internal path redirects there (only now,
-    // once the page showed the visitor may view it).
-    if let Some(redirect) = paths::internal_redirect(&ctx, &principal, &via, CONTENT, id).await? {
-        return Ok(redirect);
-    }
-    let page = finish_item(&ctx, &principal, page).await?;
-    respond(inertia, "Site/Entity", page).await
-}
-
-/// `/` showing item `id`: the item as its page shows it, without the line under the title.
-async fn home_item(
-    ctx: &AppContext,
-    principal: &Principal,
-    id: uuid::Uuid,
-    inertia: Inertia,
-) -> Result<Response, HttpError> {
-    let page = item_page(ctx, principal, id, true).await?;
-    let page = finish_item(ctx, principal, page).await?;
-    respond(inertia, "Site/Home", page).await
-}
-
-/// The cached props of the page showing item `id` (its own page, or with `at_home` the home
-/// page), from the cache or rendered into it.
+/// The page of item `id` (its own, or with `at_home` the home page) with the page of a listing
+/// `asked` for, from the cache where it may be.
 async fn item_page(
     ctx: &AppContext,
     principal: &corlith_auth::Principal,
     id: uuid::Uuid,
+    asked: Asked,
     at_home: bool,
 ) -> corlith_core::Result<Rendered> {
     // The canonical path: every spelling of the id is the same page.
@@ -442,13 +426,13 @@ async fn item_page(
         PageRequest {
             page: corlith_kernel::pages::CachedPage::Home,
             path: "/".to_owned(),
-            query: "item".to_owned(),
+            query: format!("item={}&{}", id.hyphenated(), asked.query()),
         }
     } else {
         PageRequest {
             page: corlith_kernel::pages::CachedPage::Entity,
             path: format!("/content/{}", id.hyphenated()),
-            query: String::new(),
+            query: asked.query(),
         }
     };
     ctx.pages
@@ -467,9 +451,13 @@ async fn item_page(
             // The item in its `full` presentation, with only the fields the visitor may see;
             // the files those fields show (a private one makes the page uncacheable: it is
             // served only after an access check, per visitor).
-            let presented =
-                present(ctx, principal, &entity, &subtype, corlith_display::FULL).await?;
+            let presented = live::paged(
+                asked,
+                present(ctx, principal, &entity, &subtype, corlith_display::FULL),
+            )
+            .await?;
             let mut metadata = base_metadata(ctx)?
+                .with_context(Context::url_query())
                 .merged(&presented.media.metadata())
                 .with_tag(Tag::entity(&entity.entity_type, entity.id))
                 .with_tag(Tag::subtype_list(&entity.entity_type, &entity.subtype))
@@ -495,24 +483,103 @@ async fn item_page(
         .await
 }
 
-/// Per response, after the cache: the rendered text, the linked items' addresses, the layout.
-async fn finish_item(
-    ctx: &AppContext,
-    principal: &Principal,
-    mut page: Rendered,
-) -> Result<Rendered, HttpError> {
-    let (markup, urls) = finish(
-        ctx,
-        &trees_of(page.props.get("display")),
-        &fields_by_id(page.props.get("entity")),
-    )
-    .await?;
-    page.props.insert("markup".to_owned(), markup);
-    page.props.insert("urls".to_owned(), urls);
-    let layout = match page.props.get("entity") {
-        Some(entity) => paths::layout(ctx, principal, LayoutPage::Entity { entity }).await?,
-        None => Value::Null,
-    };
-    page.props.insert("layout".to_owned(), layout);
-    Ok(page)
+/// One entity the visitor may view (anything else is not found).
+pub async fn entity(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    Query(params): Query<Params>,
+    via: Via,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    let id = parse_id(&id)?;
+    // A translation's own id is its item's page in its language (once the visitor may see it).
+    if let Some(location) =
+        corlith_kernel::language::translation::translation_page(&ctx, &principal, id).await?
+    {
+        return Ok(paths::moved_to(&ctx, &location).await?);
+    }
+    let shown = Shown::read(&ctx, &principal, id, &params, false).await?;
+    // An item with an alias is at its alias: the internal path redirects there (only now,
+    // once the page showed the visitor may view it).
+    if let Some(redirect) = paths::internal_redirect(&ctx, &principal, &via, CONTENT, id).await? {
+        return Ok(crate::support::with_query(redirect, &shown.asked.query()));
+    }
+    let page = shown.finished(&ctx, &principal).await?;
+    respond(inertia, "Site/Entity", page).await
+}
+
+/// An item's page, at its own address or as the site's home page.
+struct Shown {
+    page: Rendered,
+    /// The page of a listing on it.
+    asked: Asked,
+    /// What is drawn before a press on "More".
+    first: Option<Value>,
+}
+
+impl Shown {
+    /// Item `id` as `principal` may see it (at its own address, or `at_home`), with the page of a
+    /// listing `params` ask for.
+    async fn read(
+        ctx: &AppContext,
+        principal: &Principal,
+        id: uuid::Uuid,
+        params: &Params,
+        at_home: bool,
+    ) -> corlith_core::Result<Self> {
+        // The one thing the page reads of the query, in a fixed form: a later page of a listing on it.
+        let mut asked = Asked::parse(params.get(LIST_KEY).map(String::as_str));
+        let mut page = item_page(ctx, principal, id, Asked::default(), at_home).await?;
+        // Only a page some listing there has: the page itself says which there are, so whatever else
+        // an address asks for is never kept as a page of its own.
+        let there = page
+            .props
+            .get("display")
+            .is_some_and(|display| asked.is_on(display));
+        if !there {
+            asked = Asked::default();
+        }
+        // Before a press on "More": what stands round the page stays as it is.
+        let first = page.props.get("display").cloned();
+        if asked != Asked::default() {
+            page = item_page(ctx, principal, id, asked, at_home).await?;
+        }
+        Ok(Self { page, asked, first })
+    }
+
+    /// The page with what is made for each answer: its text, addresses and layout.
+    async fn finished(
+        self,
+        ctx: &AppContext,
+        principal: &Principal,
+    ) -> corlith_core::Result<Rendered> {
+        let Self {
+            mut page, first, ..
+        } = self;
+        let mut finished = Finished::default();
+        if let Some(mut tree) = trees_of(page.props.get("display")).pop() {
+            let fields = fields_by_id(page.props.get("entity"));
+            finished = finish_page(ctx, &mut tree, &[], &fields).await?;
+            page.props.insert("display".to_owned(), json(&tree)?);
+        }
+        page.props.insert("markup".to_owned(), finished.markup);
+        page.props.insert("urls".to_owned(), finished.urls);
+        let layout = match page.props.get("entity") {
+            Some(entity) => {
+                let layout = paths::layout(
+                    ctx,
+                    principal,
+                    LayoutPage::Entity {
+                        entity,
+                        outline: &finished.outline,
+                    },
+                );
+                live::round(first.as_ref(), layout).await?
+            }
+            None => Value::Null,
+        };
+        page.props.insert("layout".to_owned(), layout);
+        Ok(page)
+    }
 }

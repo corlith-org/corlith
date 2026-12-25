@@ -71,6 +71,19 @@ pub trait Host: Send + Sync + 'static {
         }
     }
 
+    /// Keep a notification `plugin` had no place for (`payload` as it was to be delivered), to be
+    /// given to [`PluginManager::deliver_kept`](crate::PluginManager::deliver_kept) later. The
+    /// default keeps nothing. A host that wraps another must pass this on.
+    async fn keep_notification(
+        &self,
+        plugin: &Identifier,
+        hook: &str,
+        payload: &Value,
+    ) -> Result<()> {
+        let _ = (plugin, hook, payload);
+        Err(Error::plugin("this host keeps no notifications"))
+    }
+
     /// Value of `key` in `plugin`'s private namespace.
     async fn kv_get(&self, plugin: &Identifier, key: &str) -> Result<Option<String>>;
     async fn kv_set(&self, plugin: &Identifier, key: &str, value: &str) -> Result<()>;

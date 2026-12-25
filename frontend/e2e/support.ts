@@ -4,7 +4,7 @@ export { expect };
 
 /** Text of a console message reporting a Content Security Policy violation. */
 export function isCspViolation(text: string): boolean {
-  return /Content Security Policy|Refused to (apply|load|execute|evaluate|connect|frame)/i.test(text);
+  return /Content[- ]Security[- ]Policy|Refused to (apply|load|execute|evaluate|connect|frame)/i.test(text);
 }
 
 /**

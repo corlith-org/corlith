@@ -106,8 +106,8 @@ pub enum MomentStyle {
     Relative,
 }
 
-/// Slides, one at a time, with buttons for the one before, the next, and to pause. Nothing
-/// moves by itself for whoever asked their device for less movement.
+/// Slides to swipe through, with arrows on the picture, a dot for each and a button to pause.
+/// Nothing moves by itself for whoever asked their device for less movement.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Slides {
@@ -122,6 +122,23 @@ pub struct Slides {
     pub thumbnails: bool,
     /// As wide as the window.
     pub full_width: bool,
+    /// Slides beside one another on a wide window, 1 to 6: at most two on a tablet, one on a phone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub across: Option<u8>,
+    /// Stays at the last slide; otherwise the first comes after it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub stops: bool,
+    /// On a phone the words stand below the picture, not on it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub words_below: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it with a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -133,6 +150,9 @@ pub struct Slide {
     /// Where the whole slide leads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
+    /// How long this one stands, 2 to 60 seconds, where the slides move on by themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u8>,
 }
 
 /// Nodes at one place of a slide.
@@ -204,13 +224,19 @@ pub struct Chapter {
 }
 
 /// Two pictures of one thing, with a slider between them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Compare {
     /// What the slider changes: "Before and after".
     pub label: String,
     pub before: Picture,
     pub after: Picture,
+    /// How much of the first is shown at first, in per cent; half when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u8>,
+    /// The line between them lies across and is moved up and down.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub upright: bool,
 }
 
 /// Places on a map of the provider an administrator chose, whose tiles the site serves; always
@@ -246,21 +272,88 @@ pub struct Shape {
     pub closed: bool,
 }
 
-/// A few nodes that stay in a corner of the window, over none of the site's own controls.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A few nodes that stay in a corner of the window, over none of the site's own controls. With a
+/// `button` only that is in the corner, and the nodes are in the window it opens beside itself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Floating {
     pub corner: Corner,
+    #[serde(default)]
     pub children: Vec<UiNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<FloatingButton>,
+    #[serde(default, skip_serializing_if = "Distance::is_usual")]
+    pub distance: Distance,
+    #[serde(default, skip_serializing_if = "Screens::is_all")]
+    pub screens: Screens,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One filled button in a corner.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloatingButton {
+    /// What it does, in words: shown beside the icon, or only read out when it is `round`.
+    pub text: String,
+    /// One of [`ICONS`](super::ICONS), such as `chat`, `phone` or `mail`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The icon alone, in a circle.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub round: bool,
+    /// Where it leads; then it opens no window and there are no `children`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Corner {
     TopLeft,
     TopRight,
     BottomLeft,
+    #[default]
     BottomRight,
+}
+
+/// How far from the edges of the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Distance {
+    Near,
+    #[default]
+    Usual,
+    /// Above a bar at the edge of the window.
+    Far,
+}
+
+impl Distance {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde calls it with a reference"
+    )]
+    const fn is_usual(&self) -> bool {
+        matches!(self, Self::Usual)
+    }
+}
+
+/// On which windows something is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Screens {
+    #[default]
+    All,
+    Phones,
+    NotPhones,
+}
+
+impl Screens {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde calls it with a reference"
+    )]
+    const fn is_all(&self) -> bool {
+        matches!(self, Self::All)
+    }
 }
 
 /// A calendar by day, week, month, as a list or in lanes.
@@ -337,7 +430,7 @@ pub struct GridRow {
 }
 
 /// Pictures in one of several layouts, a page at a time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pictures {
     pub layout: PictureLayout,
@@ -347,11 +440,58 @@ pub struct Pictures {
     pub viewer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_page: Option<u8>,
+    /// Pictures beside one another on a wide window, 1 to 8, filling the row: at most three on a
+    /// tablet and two on a phone. As many as fit when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<PictureShape>,
+    #[serde(default, skip_serializing_if = "CaptionPlace::is_below")]
+    pub caption_place: CaptionPlace,
+    /// Where each picture leads, in their order: a link takes the place of the large view, and an
+    /// empty one leaves it. Fewer than there are pictures are enough.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
 }
 
+/// The shape pictures are cut to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PictureShape {
+    /// As they are.
+    Own,
+    Square,
+    /// 4:3.
+    Landscape,
+    /// 3:2.
+    Wide,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionPlace {
+    #[default]
+    Below,
+    /// On the picture, at its lower edge.
+    Over,
+    /// Only in the large view.
+    None,
+}
+
+impl CaptionPlace {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde calls it with a reference"
+    )]
+    const fn is_below(&self) -> bool {
+        matches!(self, Self::Below)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PictureLayout {
+    #[default]
     Grid,
     Justified,
     Masonry,
@@ -509,6 +649,12 @@ impl Checker<'_> {
         {
             self.error(&format!("{path}.autoplay_seconds"), "5 to 60 seconds");
         }
+        if slides
+            .across
+            .is_some_and(|across| !(1..=6).contains(&across))
+        {
+            self.error(&format!("{path}.across"), "1 to 6 slides fit a window");
+        }
         for (index, slide) in slides.slides.iter().enumerate() {
             let at = format!("{path}.slides[{index}]");
             if let Some(picture) = &slide.picture {
@@ -516,6 +662,12 @@ impl Checker<'_> {
             }
             if let Some(href) = &slide.href {
                 self.target(&format!("{at}.href"), href);
+            }
+            if slide
+                .seconds
+                .is_some_and(|seconds| !(2..=60).contains(&seconds))
+            {
+                self.error(&format!("{at}.seconds"), "2 to 60 seconds");
             }
             for (number, layer) in slide.layers.iter().enumerate() {
                 self.count(1);
@@ -560,6 +712,9 @@ impl Checker<'_> {
         self.text(&format!("{path}.label"), &compare.label);
         self.picture(&format!("{path}.before"), &compare.before);
         self.picture(&format!("{path}.after"), &compare.after);
+        if compare.start.is_some_and(|start| start > 100) {
+            self.error(&format!("{path}.start"), "0 to 100 per cent");
+        }
     }
 
     pub(super) fn map(&mut self, path: &str, map: &Map) {
@@ -591,8 +746,33 @@ impl Checker<'_> {
     }
 
     pub(super) fn floating(&mut self, path: &str, floating: &Floating, depth: usize) {
-        if !(1..=4).contains(&floating.children.len()) {
+        let leads = floating
+            .button
+            .as_ref()
+            .is_some_and(|button| button.href.is_some());
+        if leads && !floating.children.is_empty() {
+            self.error(path, "a button that leads somewhere opens no window");
+        } else if !leads && !(1..=4).contains(&floating.children.len()) {
             self.error(path, "1 to 4 nodes fit a corner");
+        }
+        if let Some(button) = &floating.button {
+            let at = format!("{path}.button");
+            self.text(&format!("{at}.text"), &button.text);
+            if button.text.trim().is_empty() {
+                self.error(&format!("{at}.text"), "a button says what it does");
+            }
+            if let Some(href) = &button.href {
+                self.target(&format!("{at}.href"), href);
+            }
+            match &button.icon {
+                Some(name) if super::icon(name).is_none() => {
+                    self.error(&format!("{at}.icon"), "not an icon of the site");
+                }
+                None if button.round => {
+                    self.error(&format!("{at}.icon"), "a round button shows an icon");
+                }
+                _ => {}
+            }
         }
         self.nodes(&format!("{path}.children"), &floating.children, depth + 1);
     }
@@ -681,6 +861,20 @@ impl Checker<'_> {
         self.parts(&format!("{path}.pictures"), pictures.pictures.len(), 0);
         if pictures.per_page == Some(0) {
             self.error(&format!("{path}.per_page"), "at least one");
+        }
+        if pictures
+            .columns
+            .is_some_and(|columns| !(1..=8).contains(&columns))
+        {
+            self.error(&format!("{path}.columns"), "1 to 8 fit a row");
+        }
+        if pictures.links.len() > pictures.pictures.len() {
+            self.error(&format!("{path}.links"), "more links than pictures");
+        }
+        for (index, link) in pictures.links.iter().enumerate() {
+            if !link.is_empty() {
+                self.target(&format!("{path}.links[{index}]"), link);
+            }
         }
         for (index, picture) in pictures.pictures.iter().enumerate() {
             self.picture(&format!("{path}.pictures[{index}]"), picture);

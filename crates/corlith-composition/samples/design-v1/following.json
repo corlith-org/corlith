@@ -1,0 +1,17 @@
+{
+  "design": {
+    "version": 1,
+    "follow": true
+  },
+  "parts": [
+    {
+      "kind": "paragraph",
+      "id": "p1",
+      "text": [
+        {
+          "text": "Du pain frais"
+        }
+      ]
+    }
+  ]
+}

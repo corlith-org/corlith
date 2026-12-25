@@ -170,14 +170,16 @@ export function TableView({ node }: { node: Untrusted }) {
               {choosable && (
                 <th scope="col" {...AS.heading}>
                   {hydrated ? (
-                    <input
-                      type="checkbox"
-                      aria-label={word("choose-all")}
-                      checked={allChosen}
-                      onChange={() => {
-                        setChosen(allChosen ? new Set() : new Set(visibleIds));
-                      }}
-                    />
+                    <label className="ui-table__all">
+                      <input
+                        type="checkbox"
+                        checked={allChosen}
+                        onChange={() => {
+                          setChosen(allChosen ? new Set() : new Set(visibleIds));
+                        }}
+                      />
+                      <span>{word("choose-all")}</span>
+                    </label>
                   ) : (
                     <span className="visually-hidden">{word("bulk")}</span>
                   )}

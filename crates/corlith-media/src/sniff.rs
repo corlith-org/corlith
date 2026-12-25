@@ -103,6 +103,12 @@ pub const SUPPORTED: &[FileType] = &[
         inline: true,
         raster: false,
     },
+    FileType {
+        mime: "audio/mp4",
+        extensions: &["m4a"],
+        inline: true,
+        raster: false,
+    },
 ];
 
 /// The supported type for a MIME type (aliases such as `image/jpg` included).
@@ -122,6 +128,7 @@ pub fn canonical(mime: &str) -> String {
     match base.as_str() {
         "image/jpg" | "image/pjpeg" => "image/jpeg".to_owned(),
         "audio/mp3" => "audio/mpeg".to_owned(),
+        "audio/x-m4a" | "audio/m4a" => "audio/mp4".to_owned(),
         "audio/x-wav" | "audio/wave" => "audio/wav".to_owned(),
         "application/x-zip-compressed" => "application/zip".to_owned(),
         _ => base,
@@ -217,13 +224,15 @@ fn binary(head: &[u8]) -> Option<Sniffed> {
     } else if at(0, b"RIFF") && at(8, b"WAVE") {
         known(10)
     } else if at(4, b"ftyp") {
-        // ISO media: only the plain MP4 brands; HEIC/AVIF and others are not supported.
+        // ISO media: only the plain MP4 brands, and the one of sound alone; HEIC/AVIF and others are not supported.
         let brand = head.get(8..12)?;
         if [b"isom", b"iso2", b"mp41", b"mp42", b"avc1", b"M4V "]
             .iter()
             .any(|b| brand == *b)
         {
             known(11)
+        } else if brand == b"M4A " {
+            known(13)
         } else {
             Sniffed::Unknown
         }

@@ -29,12 +29,37 @@ not_personal = "Counts how often each job ran."
 indexes = { at = "time" }
 not_personal = "Page views, which come without who viewed them."
 
+[records.told]
+indexes = { hook = "text" }
+not_personal = "Missing addresses, searches and followed links, which come without who it was."
+
 [[schedules]]
 name = "nightly"
 cron = "30 3 * * *"
 
 [[hooks]]
 name = "page.viewed"
+
+[[hooks]]
+name = "page.missing"
+
+[[hooks]]
+name = "page.measured"
+
+[[measures]]
+name = "partner"
+what = "clicks"
+pattern = "partner.example.com"
+
+[[measures]]
+name = "depth"
+what = "scroll_depth"
+
+[[hooks]]
+name = "search.performed"
+
+[[hooks]]
+name = "link.followed"
 
 [[routes]]
 method = "POST"

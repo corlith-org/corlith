@@ -104,7 +104,7 @@ describe("Admin/TextFormats/Form", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "lang" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "http: addresses" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Addresses on this site (relative addresses)" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Tell search engines not to follow links" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Tell search engines not to follow links to other sites" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Links may open a new window" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Keep anchors on headings" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Images from https://img.example.org" }));

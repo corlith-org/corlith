@@ -7,7 +7,8 @@
 //!   revocation of forbidden grants — is never refused or held back by what follows it, and
 //!   what follows is never lost to a crash after the commit (twenty-third review P6).
 //! * **Carried out after the commit** by this process's runner ([`start`]: woken by each
-//!   record, it first waits until the gate is free, so the change that woke it has committed),
+//!   record; a change under the gate wakes it before its commit, and it first waits until the
+//!   gate is free; every other write wakes it once it has committed ([`Wake::wake_after`])),
 //!   at every start, and every minute by a scheduled job ([`CarryOutFollowUps`]). One that
 //!   cannot be carried out now (the job queue full or locked, a storage error) waits and is
 //!   tried again.
@@ -91,6 +92,14 @@ impl Wake {
     /// Something was recorded: the runner carries it out once the gate is free.
     pub(crate) fn wake(&self) {
         self.0.notify_one();
+    }
+
+    /// Something was recorded in `tx`, which need not hold the gate: the runner is woken once it
+    /// has committed. Woken before, it could look too early, find nothing, and leave the record
+    /// to the next change or the scheduled job.
+    pub(crate) fn wake_after(&self, tx: &mut Tx) {
+        let wake = self.clone();
+        tx.after_commit(move || wake.wake());
     }
 }
 
@@ -1223,6 +1232,103 @@ pub(super) mod tests {
             carried_out.is_ok(),
             "R2: the wake for a follow-up recorded before the runner started was dropped"
         );
+    }
+
+    /// The last work of an entity transaction before its commit: it says that it was reached and
+    /// waits to be let go.
+    #[derive(Debug, Default)]
+    struct Held {
+        reached: tokio::sync::Notify,
+        go: tokio::sync::Notify,
+    }
+
+    impl Held {
+        async fn hold(&self) -> Result<()> {
+            self.reached.notify_one();
+            self.go.notified().await;
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl corlith_entity::BeforeCommit for Held {
+        async fn run(&self, _: &mut Tx, _: &[corlith_entity::Written]) -> Result<()> {
+            self.hold().await
+        }
+
+        async fn deleting(&self, _: &mut Tx, _: &[corlith_entity::Deleting]) -> Result<()> {
+            self.hold().await
+        }
+    }
+
+    /// A content change whose commit takes a while is in the audit log soon after it all the same:
+    /// the runner is woken by the commit, not by the record that nobody else can read yet. (It was:
+    /// a deletion's record then waited for the next change or the scheduled job.)
+    #[corlith_db::test]
+    async fn a_slow_commit_does_not_leave_its_record_behind(db: Db) {
+        use corlith_entity::{EntityData, NewEntity, RevisionMeta};
+        let app = crate::AppBuilder::testing(db)
+            .build()
+            .await
+            .expect("builds");
+        let ctx = app.context();
+        let store = ctx.paths.store().db().clone();
+        carry_out(ctx).await.expect("nothing waits");
+        let held = Arc::new(Held::default());
+        let records = crate::revisions::ContentRecords {
+            wake: ctx.paths.follow_ups().clone(),
+        };
+        let entities = corlith_entity::EntityService::with_storage(
+            Arc::new(
+                corlith_entity::DbEntityStorage::recorded(store.clone(), Arc::new(records))
+                    .with_before_commit(Arc::clone(&held) as Arc<dyn corlith_entity::BeforeCommit>),
+            ),
+            Arc::clone(&ctx.hooks),
+            ctx.subtypes.clone(),
+        );
+        let slowly =
+            async |action: &str, work: std::pin::Pin<Box<dyn Future<Output = Uuid> + Send>>| {
+                let work = tokio::spawn(work);
+                held.reached.notified().await;
+                // Long enough for a runner that was woken already to look and go back to sleep.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                held.go.notify_one();
+                let id = work.await.expect("no panic");
+                let carried = tokio::time::timeout(Duration::from_secs(20), async {
+                    loop {
+                        let query = crate::governance::AuditQuery {
+                            action: Some(action.to_owned()),
+                            limit: 100,
+                            ..Default::default()
+                        };
+                        let log = crate::governance::audit_log(ctx, &query).await;
+                        let entries = log.expect("the log").entries;
+                        if entries.iter().any(|entry| entry.target == id.to_string()) {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                });
+                assert!(carried.await.is_ok(), "{action} was left behind");
+                id
+            };
+        let name = |name: &str| Identifier::new(name).expect("a name");
+        let new = NewEntity::new(
+            name("content"),
+            name("article"),
+            EntityData::new("Slow").published(true),
+        );
+        let writer = entities.clone();
+        let publish = async move {
+            let made = writer.create(new, RevisionMeta::default()).await;
+            made.expect("created").id
+        };
+        let id = slowly("content.publish", Box::pin(publish)).await;
+        let delete = async move {
+            entities.delete(id).await.expect("deleted");
+            id
+        };
+        slowly("content.delete", Box::pin(delete)).await;
     }
 
     /// Record an eviction of `path` (as a write that pushed it out does), by `by`.

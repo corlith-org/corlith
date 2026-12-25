@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type InputHTMLAttributes, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useEffect, useRef, useState, type InputHTMLAttributes, type Ref, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { useT, type Translate } from "../hooks/useMessages";
 import { useZone } from "../hooks/useShared";
 import { cx } from "../lib/cx";
@@ -11,6 +11,7 @@ export interface TextInputProps extends InputBase {
   value: string;
   onValueChange: (value: string) => void;
   type?: "text" | "email" | "url" | "password" | "search";
+  ref?: Ref<HTMLInputElement>;
 }
 
 export function TextInput({ value, onValueChange, type = "text", className, ...rest }: TextInputProps) {

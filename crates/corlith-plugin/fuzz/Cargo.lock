@@ -269,7 +269,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "corlith-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "corlith-i18n",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -300,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "corlith-core",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-theme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "corlith-core",
  "hex",

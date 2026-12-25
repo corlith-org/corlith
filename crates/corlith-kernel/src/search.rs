@@ -590,7 +590,7 @@ pub fn guarded(ctx: &AppContext, subtype: &Subtype) -> bool {
 
 /// The plain text of the words of a composition value.
 fn composition_text(value: &Value) -> String {
-    use corlith_composition::model::{Composition, Part};
+    use corlith_composition::Composition;
     let Some(composition) = Composition::from_value(value) else {
         return String::new();
     };
@@ -599,24 +599,102 @@ fn composition_text(value: &Value) -> String {
         for runs in part.inline() {
             out.push(runs.iter().map(|run| run.text.as_str()).collect());
         }
-        match part {
-            Part::Code { text, .. } => out.push(text.clone()),
-            Part::Image { alt, .. } => out.push(alt.clone()),
-            Part::Quote {
-                citation: Some(citation),
-                ..
-            } => out.push(citation.clone()),
-            Part::File {
-                description: Some(description),
-                ..
-            } => out.push(description.clone()),
-            Part::Group {
-                label: Some(label), ..
-            } => out.push(label.clone()),
-            _ => {}
-        }
+        out.extend(words_of(part).into_iter().map(str::to_owned));
     }
     out.join("\n")
+}
+
+/// The words a visitor reads (or hears) of `part` that are not inline text, in the order they are
+/// shown; what is inside it has its own. Names for the page's authors and settings are no words.
+fn words_of(part: &corlith_composition::model::Part) -> Vec<&str> {
+    use corlith_composition::model::Part;
+    fn both<'a>(first: &'a str, second: &'a Option<String>) -> Vec<&'a str> {
+        std::iter::once(first).chain(second.as_deref()).collect()
+    }
+    match part {
+        Part::Code { text, .. } | Part::ShapeText { text, .. } | Part::Hint { text, .. } => {
+            vec![text]
+        }
+        Part::Image { alt, .. } => vec![alt],
+        Part::Quote { citation, .. } => citation.as_deref().into_iter().collect(),
+        Part::File { description, .. } => description.as_deref().into_iter().collect(),
+        Part::Group { label, .. } | Part::Rating { label, .. } => {
+            label.as_deref().into_iter().collect()
+        }
+        Part::Separator { text, .. } => text.as_deref().into_iter().collect(),
+        Part::Icon { alt, .. } => alt.as_deref().into_iter().collect(),
+        Part::Button {
+            text, second_text, ..
+        } => both(text, second_text),
+        Part::Video { title, .. } | Part::Audio { title, .. } => vec![title],
+        Part::Notice { title, .. } => title.as_deref().into_iter().collect(),
+        Part::Tabs { label, items, .. } | Part::Slides { label, items, .. } => {
+            std::iter::once(label.as_str())
+                .chain(items.iter().map(|item| item.title.as_str()))
+                .collect()
+        }
+        Part::Accordion { items, .. } => items.iter().map(|item| item.title.as_str()).collect(),
+        Part::Flip { items, .. } => items.iter().map(|item| item.title.as_str()).collect(),
+        Part::SidePanel { button, label, .. } => vec![button, label],
+        Part::Counter {
+            before,
+            after,
+            label,
+            ..
+        } => [before, after, label]
+            .into_iter()
+            .filter_map(|text| text.as_deref())
+            .collect(),
+        Part::Progress { label, .. } => vec![label],
+        Part::Chart { title, rows, .. } => std::iter::once(title.as_str())
+            .chain(rows.iter().map(|row| row.label.as_str()))
+            .collect(),
+        Part::Gallery { items, .. } => items
+            .iter()
+            .flat_map(|item| {
+                std::iter::once(item.alt.as_str())
+                    .chain(item.groups.iter().flatten().map(String::as_str))
+            })
+            .collect(),
+        Part::Compare { before, after, .. } => {
+            vec![&before.alt, &before.label, &after.alt, &after.label]
+        }
+        Part::Map { places, .. } => places
+            .iter()
+            .flat_map(|place| both(&place.name, &place.text))
+            .collect(),
+        Part::ChangingText {
+            before,
+            words,
+            after,
+            ..
+        } => before
+            .iter()
+            .chain(words)
+            .chain(after)
+            .map(String::as_str)
+            .collect(),
+        // Their words are other items' or the site's, or a package's settings.
+        Part::Listing { .. }
+        | Part::Menu { .. }
+        | Part::Terms { .. }
+        | Part::Search { .. }
+        | Part::Trail { .. }
+        | Part::Site { .. }
+        | Part::Item { .. }
+        | Part::Piece { .. }
+        | Part::Embed { .. } => Vec::new(),
+        // Inline text only, or none.
+        Part::Paragraph { .. }
+        | Part::Heading { .. }
+        | Part::List { .. }
+        | Part::Table { .. }
+        | Part::IconList { .. }
+        | Part::Columns { .. }
+        | Part::Box { .. }
+        | Part::Spacer { .. }
+        | Part::Countdown { .. } => Vec::new(),
+    }
 }
 
 /// The plain text of `values` for `fields` of `subtype` (fields of other types, and missing
@@ -679,7 +757,7 @@ pub async fn document_for(
         Err(Error::NotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let (values, source_revision) = match row.translation_of {
+    let (mut values, source_revision) = match row.translation_of {
         None => (row.fields.clone(), None),
         Some(original_id) => {
             let original = match ctx.entities.get_raw(original_id).await {
@@ -708,6 +786,8 @@ pub async fn document_for(
             .fields_of(row.entity_type.as_str(), row.subtype.as_str())
             .to_vec()
     };
+    // What a design keeps back is never indexed: it can neither find, move nor quote a result.
+    crate::design::render::withhold(&ctx.entities, &subtype, row.item_id(), &mut values).await?;
     let body = text_of(ctx, &subtype, &values, &fields).await;
     Ok(Some(Document::new(
         Source {
@@ -1309,7 +1389,7 @@ async fn guarded_text(
     row: &Entity,
 ) -> Result<Option<(String, String, Reach)>> {
     let loaded = ctx.entities.get(row.id).await?;
-    let version = if row.is_translation() {
+    let mut version = if row.is_translation() {
         match crate::language::translation::completed(ctx, principal, row, &loaded).await? {
             Some(version) => version,
             None => return Ok(None),
@@ -1320,6 +1400,8 @@ async fn guarded_text(
         version.fields.retain(|name, _| visible.contains(name));
         version
     };
+    crate::design::render::withhold(&ctx.entities, subtype, row.item_id(), &mut version.fields)
+        .await?;
     let body = text_of(
         ctx,
         subtype,
@@ -1448,6 +1530,64 @@ mod tests {
             assert!(text.contains(word), "{word} in {text}");
         }
         assert_eq!(composition_text(&json!({ "nonsense": true })), "");
+    }
+
+    /// The words of the kinds only a designed field has are found; names and settings are not.
+    #[test]
+    fn the_words_of_designed_parts_are_searched() {
+        let file = "018f0000-0000-7000-8000-000000000001";
+        let text = composition_text(&json!({
+            "design": { "version": 1, "parts": { "b": { "name": "notaword" } } },
+            "parts": [
+                { "kind": "button", "id": "b", "text": "wordbutton", "second_text": "wordsecond" },
+                { "kind": "tabs", "id": "t", "label": "wordtabs", "items": [
+                    { "id": "i1", "title": "wordtab", "parts": [
+                        { "kind": "notice", "id": "n", "tone": "success", "title": "wordnotice", "text": [{ "text": "wordsaid" }] } ] } ] },
+                { "kind": "accordion", "id": "a", "level": null, "items": [{ "id": "i2", "title": "wordpanel", "parts": [] }] },
+                { "kind": "side_panel", "id": "s", "button": "wordopens", "side": "end", "label": "wordside", "parts": [] },
+                { "kind": "hint", "id": "h", "text": "wordhint", "parts": [] },
+                { "kind": "counter", "id": "c", "from": 0, "to": 5, "before": "wordbefore", "label": "wordcount" },
+                { "kind": "chart", "id": "ch", "form": "pie", "title": "wordchart", "rows": [{ "label": "wordrow", "value": 1 }] },
+                { "kind": "gallery", "id": "g", "items": [{ "id": "i3", "file": file, "alt": "wordpicture", "caption": [{ "text": "wordcaption" }] }] },
+                { "kind": "compare", "id": "co", "before": { "file": file, "alt": "wordold", "label": "wordwas" }, "after": { "file": file, "alt": "wordnew", "label": "wordis" } },
+                { "kind": "map", "id": "m", "zoom": 3, "places": [{ "name": "wordplace", "latitude": 0, "longitude": 0, "text": "wordthere" }] },
+                { "kind": "changing_text", "id": "w", "before": "wordfirst", "words": ["wordone", "wordtwo"], "how": "faded" },
+                { "kind": "countdown", "id": "cd", "until": "2030-01-01T00:00:00Z", "units": ["days"], "then": { "text": [{ "text": "wordover" }] } },
+            ],
+        }));
+        for word in [
+            "wordbutton",
+            "wordsecond",
+            "wordtabs",
+            "wordtab",
+            "wordnotice",
+            "wordsaid",
+            "wordpanel",
+            "wordopens",
+            "wordside",
+            "wordhint",
+            "wordbefore",
+            "wordcount",
+            "wordchart",
+            "wordrow",
+            "wordpicture",
+            "wordcaption",
+            "wordold",
+            "wordwas",
+            "wordnew",
+            "wordis",
+            "wordplace",
+            "wordthere",
+            "wordfirst",
+            "wordone",
+            "wordtwo",
+            "wordover",
+        ] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        for not in ["notaword", "success", "faded", file] {
+            assert!(!text.contains(not), "{not}: {text}");
+        }
     }
 
     #[test]

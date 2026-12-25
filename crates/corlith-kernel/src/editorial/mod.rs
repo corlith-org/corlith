@@ -173,6 +173,8 @@ pub const MIGRATIONS: &[Migration] = &[
 pub struct EditorialService {
     pub(crate) autosave: crate::text::PreviewLimiter,
     pub(crate) preview: crate::text::PreviewLimiter,
+    /// What the designer's canvas is filled in with, as often as an account may save.
+    pub(crate) canvas: crate::text::PreviewLimiter,
 }
 
 impl Default for EditorialService {
@@ -180,6 +182,7 @@ impl Default for EditorialService {
         Self {
             autosave: crate::text::PreviewLimiter::new(AUTOSAVE_BURST, AUTOSAVE_INTERVAL_MS),
             preview: crate::text::PreviewLimiter::new(PREVIEW_BURST, PREVIEW_INTERVAL_MS),
+            canvas: crate::text::PreviewLimiter::new(AUTOSAVE_BURST, AUTOSAVE_INTERVAL_MS),
         }
     }
 }

@@ -88,7 +88,7 @@ pub enum Refusal {
 }
 
 /// The site's key for tickets.
-pub(super) async fn key(ctx: &AppContext) -> Result<SealingKey> {
+pub(crate) async fn key(ctx: &AppContext) -> Result<SealingKey> {
     crate::governance::site_key(
         ctx,
         crate::plugin_secrets::KEY_NAMESPACE,

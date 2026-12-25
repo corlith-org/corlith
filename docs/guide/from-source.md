@@ -135,7 +135,8 @@ cargo xtask test-db         # every crate's database tests on Postgres, MySQL, M
 ```
 
 `cargo xtask e2e` packages the example plugin (and the security-critical `guard` fixture),
-installs Chromium for Playwright, builds the
+installs Chromium, Firefox and WebKit for Playwright (the last two for the Page Designer's
+specs alone), builds the
 image and starts a throwaway production-mode stack on `127.0.0.1:8080` (admin `admin` /
 `correct-horse-battery-staple` seeded with the CLI, the dev key trusted, unsigned plugins
 refused, public pages rendered by the `ssr` service), runs the

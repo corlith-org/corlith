@@ -51,7 +51,6 @@ const PLAIN: &[&str] = &[
     "map_link",
     "empty",
     "pagination",
-    "video",
     "countdown",
     "copy",
     "popup",
@@ -72,6 +71,23 @@ const PLAIN: &[&str] = &[
 /// The text format rich text is rendered with; without it, rich text is shown as plain text.
 const RICH_TEXT_FORMAT: &str = "basic";
 
+/// The lines of the icon `map` names, beside its name.
+fn drawn(map: &mut Map<String, Value>) {
+    if let Some(lines) = map.get("icon").and_then(Value::as_str).and_then(icon) {
+        map.insert("lines".into(), lines.into());
+    }
+}
+
+/// The same for each of the links of `map`.
+fn row(map: &mut Map<String, Value>) {
+    let links = map.get_mut("links").and_then(Value::as_array_mut);
+    for link in links.into_iter().flatten() {
+        if let Value::Object(link) = link {
+            drawn(link);
+        }
+    }
+}
+
 struct Drawing<'a> {
     ctx: &'a AppContext,
     plugin: &'a Identifier,
@@ -81,6 +97,16 @@ struct Drawing<'a> {
     languages: crate::language::LanguageSettings,
 }
 
+/// `#` and an anchor of the page a document is on, as `page.outline` tells them.
+fn is_heading_of_the_page(href: &str) -> bool {
+    href.strip_prefix("#text-").is_some_and(|anchor| {
+        (1..=80).contains(&anchor.len())
+            && anchor
+                .bytes()
+                .all(|b| b == b'-' || b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
 impl Drawing<'_> {
     /// The link at `key` of `map` as an address of this site. `posts`: it is sent to, which
     /// only the plugin's own address takes.
@@ -88,7 +114,10 @@ impl Drawing<'_> {
         let Some(Value::String(href)) = map.get(key) else {
             return;
         };
-        if href.starts_with("https://") {
+        if href.starts_with("https://")
+            || corlith_plugin::ui::is_contact(href)
+            || (!posts && is_heading_of_the_page(href))
+        {
             return;
         }
         let site = if posts {
@@ -143,9 +172,8 @@ impl Drawing<'_> {
             }
             let marks = field.get_mut("marks").and_then(Value::as_object_mut);
             for mark in marks.into_iter().flat_map(Map::values_mut) {
-                let lines = mark.get("icon").and_then(Value::as_str).and_then(icon);
-                if let (Some(lines), Value::Object(mark)) = (lines, mark) {
-                    mark.insert("lines".into(), lines.into());
+                if let Value::Object(mark) = mark {
+                    drawn(mark);
                 }
             }
             self.fields(field.pointer_mut("/input/fields"));
@@ -274,14 +302,18 @@ impl Drawing<'_> {
         Ok(())
     }
 
-    async fn rich_text(&self, map: &mut Map<String, Value>) -> Result<()> {
+    async fn rich_text(&self, map: &mut Map<String, Value>, by_visitor: bool) -> Result<()> {
         let text = map.get("text").and_then(Value::as_str).unwrap_or_default();
         let html = if self.ctx.text.format(RICH_TEXT_FORMAT).await.is_ok() {
             let written = corlith_entity::FormattedText {
                 value: text.to_owned(),
                 format: Identifier::new(RICH_TEXT_FORMAT)?,
             };
-            self.ctx.text.render(&written).await
+            if by_visitor {
+                self.ctx.text.render_of_visitor(&written).await
+            } else {
+                self.ctx.text.render(&written).await
+            }
         } else {
             escape(text)
         };
@@ -290,15 +322,28 @@ impl Drawing<'_> {
         Ok(())
     }
 
+    /// A film of an outside service an administrator allowed: what plays it here. Any other stays
+    /// a link.
+    async fn video(&self, map: &mut Map<String, Value>) -> Result<()> {
+        let address = map.get("src").and_then(Value::as_str).unwrap_or_default();
+        if let Some(film) = crate::films::shown(self.ctx, address).await? {
+            map.insert("film".into(), film);
+        }
+        Ok(())
+    }
+
     /// Every node below `value`, each object once. Not recursive, so that it can wait for the
-    /// text service without a box per level.
+    /// text service without a box per level. What is in a `thread` people of the site wrote.
     async fn draw(&self, value: &mut Value) -> Result<()> {
-        let mut waiting = vec![value];
-        while let Some(value) = waiting.pop() {
+        let mut waiting = vec![(value, false)];
+        while let Some((value, by_visitor)) = waiting.pop() {
             match value {
-                Value::Array(items) => waiting.extend(items),
+                Value::Array(items) => {
+                    waiting.extend(items.iter_mut().map(|item| (item, by_visitor)));
+                }
                 Value::Object(map) => {
                     match map.get("type").and_then(Value::as_str) {
+                        Some("form") if map.contains_key(super::secrets::WITHHELD) => continue,
                         Some("form") => {
                             self.form(map).await?;
                             continue;
@@ -308,7 +353,7 @@ impl Drawing<'_> {
                             continue;
                         }
                         Some("rich_text") => {
-                            self.rich_text(map).await?;
+                            self.rich_text(map, by_visitor).await?;
                             continue;
                         }
                         Some("grid") => {
@@ -316,6 +361,9 @@ impl Drawing<'_> {
                             continue;
                         }
                         Some("schedule") => self.schedule(map)?,
+                        Some("video") => self.video(map).await?,
+                        Some("icon") => drawn(map),
+                        Some("links" | "person") => row(map),
                         // The other package's (`pieces::place`): nothing in here is this one's.
                         Some("piece") => continue,
                         Some(plain) if PLAIN.contains(&plain) => {}
@@ -324,10 +372,12 @@ impl Drawing<'_> {
                         }
                         None => {}
                     }
+                    let by_visitor =
+                        by_visitor || map.get("type").and_then(Value::as_str) == Some("thread");
                     for key in ["href", "previous", "next"] {
                         self.readdress(map, key, false);
                     }
-                    waiting.extend(map.values_mut());
+                    waiting.extend(map.values_mut().map(|value| (value, by_visitor)));
                 }
                 _ => {}
             }
@@ -336,8 +386,8 @@ impl Drawing<'_> {
     }
 }
 
-/// `document` of `plugin` as the frontend draws it for the account `account`. Refused when a
-/// form asks for a secret.
+/// `document` of `plugin` as the frontend draws it for the account `account`. A form that
+/// asks for a secret is not shown.
 pub async fn prepare(
     ctx: &AppContext,
     plugin: &Identifier,
@@ -346,7 +396,7 @@ pub async fn prepare(
     shown: Shown,
 ) -> Result<Value> {
     let mut value = serde_json::to_value(document).map_err(Error::internal)?;
-    super::secrets::check_document(plugin, &value)?;
+    super::secrets::withhold_forms(plugin, &mut value, shown)?;
     if shown == Shown::ToVisitors {
         super::secrets::check_for_visitors(plugin, &value)?;
     }

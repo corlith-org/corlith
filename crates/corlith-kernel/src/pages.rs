@@ -467,9 +467,12 @@ impl PageCache {
         self.outside_decision()
     }
 
-    /// Which hook decides what a visitor sees, or what menus hold, if one does: nothing that
-    /// shows content may then be kept, whoever it is for.
+    /// Which hook decides what a visitor sees, or what menus hold, if one does, or whether a
+    /// plugin's gate does: nothing that shows content may then be kept, whoever it is for.
     pub fn outside_decision(&self) -> Option<String> {
+        if crate::plugin_visitors::is_gated() {
+            return Some("a plugin closes parts of the site".to_owned());
+        }
         // A hook may decide what a visitor sees by state outside the data this cache is
         // invalidated by (a plugin's own storage, the clock). That a plugin is installed is no
         // reason by itself: only what it subscribes to is. (Its pieces and page metadata are kept

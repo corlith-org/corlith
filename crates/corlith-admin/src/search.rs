@@ -6,7 +6,8 @@
 //! budget (per client address, or per account when signed in); past it the page says when to
 //! try again (429) and nothing is searched. Pages for visitors who are not signed in are
 //! cached like every public page, keyed by the canonical terms, the page and the language;
-//! what the visitor typed is echoed per response, after the cache, as text.
+//! what the visitor typed is echoed per response, after the cache, as text, and told to the plugins
+//! that may count searches, without who searched (`corlith_kernel::plugin_events`).
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -159,6 +160,17 @@ pub async fn page(
                 }
             }
         }
+    }
+    if throttled.is_none() {
+        corlith_kernel::plugin_events::searched(
+            &ctx,
+            &principal,
+            inertia.parts(),
+            &query,
+            found["total"].as_u64().unwrap_or(0),
+            page + 1,
+            &code,
+        );
     }
     let title = if query.is_empty() {
         TITLE.to_owned()

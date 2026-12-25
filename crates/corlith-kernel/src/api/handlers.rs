@@ -544,11 +544,24 @@ async fn get_user(call: &Call) -> Outcome {
 /// An account card as the caller may see it (`crate::cards::seen`), in the request's language
 /// where it has a translation; formatted text as the items' (rendered; the source only to
 /// whoever may change the card).
+/// Refuses, like an unknown address, what a plugin closed to the caller at the site's address
+/// `path` (canonical).
+async fn open_at(call: &Call, path: &str) -> std::result::Result<(), ApiError> {
+    let raw = corlith_paths::canonical::encode(path);
+    let open = crate::plugin_visitors::gate::admits_path(call.ctx(), call.principal(), &raw);
+    if open.await.map_err(framework_error)? {
+        Ok(())
+    } else {
+        Err(ApiError::not_found())
+    }
+}
+
 async fn get_card(call: &Call) -> Outcome {
     call.no_query()?;
     let id = call.id("id")?;
     let ctx = call.ctx();
     let principal = call.principal();
+    open_at(call, &crate::cards::page_path(id)).await?;
     let seen = crate::cards::seen(ctx, principal, id)
         .await
         .map_err(framework_error)?
@@ -837,6 +850,8 @@ async fn list_listing_items(call: &Call) -> Outcome {
         Ok(_) | Err(Error::NotFound(_)) => return Err(ApiError::not_found()),
         Err(error) => return Err(framework_error(error)),
     };
+    let page = format!("{}{}", crate::listings::INTERNAL_PREFIX, listing.name);
+    open_at(call, &page).await?;
     if call.query.iter().any(|(key, _)| key == "page") {
         return Err(ApiError::query(msg!("kernel-api-page-with-cursor")));
     }
@@ -1748,6 +1763,7 @@ async fn resolve_path(call: &Call) -> Outcome {
     }
     let canonical =
         corlith_paths::canonical::canonicalise(&path).ok_or_else(ApiError::not_found)?;
+    open_at(call, &canonical).await?;
     let (code, _) = crate::language::translation::now(ctx)
         .await
         .map_err(framework_error)?;
@@ -1811,7 +1827,7 @@ async fn resolve_path(call: &Call) -> Outcome {
             .await
             .map_err(framework_error)?
             .ok_or_else(ApiError::not_found)?;
-        let status = crate::paths::redirect_status(ctx, principal, &redirect)
+        let status = crate::paths::redirect_status(ctx, &redirect)
             .await
             .map_err(framework_error)?;
         let location = match &redirect.target {

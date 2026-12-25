@@ -40,3 +40,14 @@ site-error-none = No response from the server
 site-error-status = Error { NUMBER($status, useGrouping: "false") }
 site-error-home = Go to the home page
 site-card-description = { $name } on { $site }
+
+## A signed-in person's own area.
+site-account-title = Your account
+site-account-description = Your own pages on { $site }.
+site-account-empty = There is nothing for you here yet.
+
+## A page a plugin closed.
+site-closed-title = This page is not open to everyone
+site-closed-body = You cannot see this page at the moment.
+site-closed-password = Enter the password
+site-closed-sign-in = Sign in

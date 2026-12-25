@@ -1,0 +1,651 @@
+/* The parts of designed pages that open, turn or slide (docs/design/page-designer.md,
+ * section 5), linked by the pages that have one. As `parts-basic.css`: in the shared layer, in the
+ * theme's colours. Where no scripts run (`scripting: none`), everything there is is shown. */
+
+@layer corlith-look {
+  /* Tabs */
+  .part-tabs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--part-gap);
+  }
+
+  .part-tabs__titles {
+    display: flex;
+    gap: 0.25rem;
+    overflow: auto hidden;
+    scrollbar-width: thin;
+    border-block-end: 1px solid var(--part-line);
+  }
+
+  .composition--designed .part-tabs__title {
+    display: flex;
+    flex: none;
+    gap: 0.5em;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0.5rem 1rem;
+    font: inherit;
+    font-weight: 600;
+    color: inherit;
+    text-align: start;
+    text-decoration: none;
+    background: none;
+    border: 0 solid transparent;
+    border-block-end-width: 3px;
+    cursor: pointer;
+  }
+
+  .composition--designed .part-tabs__title:hover {
+    background: color-mix(in srgb, currentColor 8%, transparent);
+  }
+
+  .composition--designed .part-tabs__title[aria-selected="true"] {
+    border-color: var(--part-accent);
+  }
+
+  .part-tabs__titles .part-tabs__title:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .part-tabs__item {
+    display: contents;
+  }
+
+  .part-tabs__panel {
+    display: none;
+    flex-direction: column;
+    gap: var(--part-gap);
+    min-width: 0;
+  }
+
+  .part-tabs__item--open > .part-tabs__panel,
+  .part-tabs:not(.part-tabs--live) .part-tabs__panel:is(:target, :has(:target)) {
+    display: flex;
+  }
+
+  .composition--designed .part-tabs__fold {
+    display: none;
+  }
+
+  @media (min-width: 40.0625rem) {
+    .part-tabs--side {
+      grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr);
+      gap: calc(var(--part-gap) * 1.5);
+    }
+
+    .part-tabs--side > .part-tabs__titles {
+      flex-direction: column;
+      overflow: visible;
+      border-block-end: 0;
+      border-inline-end: 1px solid var(--part-line);
+    }
+
+    .composition--designed .part-tabs--side > .part-tabs__titles > .part-tabs__title {
+      border-block-end-width: 0;
+      border-inline-end-width: 3px;
+    }
+  }
+
+  /* On a ring round what is open. Its places: a turn of the ring for each title, from the top. */
+  @media screen and (min-width: 48rem) {
+    .part-tabs--ring {
+      position: relative;
+      grid-template-columns: minmax(0, 1fr);
+      place-items: center;
+      width: min(100%, 40rem);
+      min-height: min(100cqi, 34rem);
+      padding: 6rem 9rem;
+      margin-inline: auto;
+      text-align: center;
+    }
+
+    .part-tabs--ring > .part-tabs__titles {
+      --of: 1;
+      --way: 1;
+
+      position: absolute;
+      inset: 2rem 4.5rem;
+      overflow: visible;
+      border: 0;
+    }
+
+    .part-tabs--ring > .part-tabs__titles:dir(rtl) {
+      --way: -1;
+    }
+
+    .part-tabs--ring > .part-tabs__titles::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border: 2px solid var(--part-line);
+      border-radius: 50%;
+    }
+
+    .composition--designed .part-tabs--ring > .part-tabs__titles > .part-tabs__title {
+      --turn: calc(360deg * var(--place, 0) / var(--of));
+
+      position: absolute;
+      top: calc(50% - 50% * cos(var(--turn)));
+      left: calc(50% + 50% * sin(var(--turn)) * var(--way));
+      max-width: 9rem;
+      background: var(--part-surface);
+      border: 2px solid var(--part-line);
+      border-radius: 1.5rem;
+      translate: -50% -50%;
+    }
+
+    .composition--designed .part-tabs--ring > .part-tabs__titles > [aria-selected="true"] {
+      color: var(--part-on-accent);
+      background: var(--part-accent);
+      border-color: var(--part-accent);
+    }
+
+    .part-tabs--ring > .part-tabs__titles:has(> :nth-child(2)) {
+      --of: 2;
+    }
+
+    .part-tabs--ring > .part-tabs__titles > :nth-child(2) {
+      --place: 1;
+    }
+
+    .part-tabs--ring > .part-tabs__titles:has(> :nth-child(3)) {
+      --of: 3;
+    }
+
+    .part-tabs--ring > .part-tabs__titles > :nth-child(3) {
+      --place: 2;
+    }
+
+    .part-tabs--ring > .part-tabs__titles:has(> :nth-child(4)) {
+      --of: 4;
+    }
+
+    .part-tabs--ring > .part-tabs__titles > :nth-child(4) {
+      --place: 3;
+    }
+
+    .part-tabs--ring > .part-tabs__titles:has(> :nth-child(5)) {
+      --of: 5;
+    }
+
+    .part-tabs--ring > .part-tabs__titles > :nth-child(5) {
+      --place: 4;
+    }
+
+    .part-tabs--ring > .part-tabs__titles:has(> :nth-child(6)) {
+      --of: 6;
+    }
+
+    .part-tabs--ring > .part-tabs__titles > :nth-child(6) {
+      --place: 5;
+    }
+
+    .part-tabs--ring > .part-tabs__titles:has(> :nth-child(7)) {
+      --of: 7;
+    }
+
+    .part-tabs--ring > .part-tabs__titles > :nth-child(7) {
+      --place: 6;
+    }
+
+    .part-tabs--ring > .part-tabs__titles:has(> :nth-child(8)) {
+      --of: 8;
+    }
+
+    .part-tabs--ring > .part-tabs__titles > :nth-child(8) {
+      --place: 7;
+    }
+
+    .part-tabs--ring > .part-tabs__item {
+      width: 100%;
+    }
+  }
+
+  /* Folded, each title stands over its panel: on which screens, the site's sheet says (`screens` in properties.json). */
+  .composition--designed .part-tabs__fold {
+    width: 100%;
+    border-block-end: 1px solid var(--part-line);
+  }
+
+  .composition--designed .part-tabs__fold::after {
+    content: "";
+    flex: none;
+    width: 0.5em;
+    height: 0.5em;
+    margin-inline-start: auto;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+
+  .part-tabs__item--open > .part-tabs__fold::after {
+    transform: rotate(225deg);
+  }
+
+  /* Accordion */
+  .part-accordion {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .part-accordion__entry {
+    border-block-end: 1px solid var(--part-line);
+  }
+
+  .part-accordion__title {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 2.75rem;
+    padding-block: 0.75rem;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .part-accordion__title::-webkit-details-marker {
+    display: none;
+  }
+
+  .composition--designed .part-accordion__words {
+    display: flex;
+    gap: 0.5em;
+    align-items: center;
+    margin: 0;
+    font: inherit;
+    letter-spacing: inherit;
+  }
+
+  .part-accordion__title:hover .part-accordion__words {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .part-accordion__mark {
+    transition: transform 0.2s;
+  }
+
+  .part-accordion__entry[open] > summary > .part-accordion__mark {
+    transform: rotate(180deg);
+  }
+
+  .part-accordion__panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--part-gap);
+    min-width: 0;
+    padding-block-end: var(--part-gap);
+  }
+
+  /* Strips beside one another, the open one wide */
+  .part-accordion--strips {
+    gap: 0.5rem;
+  }
+
+  .part-accordion--strips > .part-accordion__entry {
+    position: relative;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--part-text);
+    background: var(--part-surface);
+    border: 0;
+    border-radius: var(--part-radius);
+  }
+
+  .part-accordion--strips > .part-accordion__entry:has(.part-accordion__picture) {
+    color: #fff;
+    background: #333;
+  }
+
+  .part-accordion--strips > .part-accordion__entry > .part-accordion__title {
+    align-items: end;
+    min-height: 6rem;
+    padding: 1rem;
+  }
+
+  .part-accordion--strips .part-accordion__panel {
+    padding: 0 1rem 1rem;
+  }
+
+  .part-accordion--strips .part-accordion__mark {
+    display: none;
+  }
+
+  /* Over the picture, which is under the whole strip and dark enough for white words. */
+  .part-accordion--strips :is(.part-accordion__words, .part-accordion__panel) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .part-accordion__picture,
+  .part-accordion__picture::after {
+    position: absolute;
+    inset: 0;
+  }
+
+  .part-accordion__picture::after {
+    content: "";
+    background: #00000099;
+  }
+
+  .part-accordion__picture .entity-image {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  @media (min-width: 768px) {
+    .composition--designed .part-accordion--strips {
+      display: flex;
+      gap: 0.5rem;
+    }
+
+    .part-accordion--strips > .part-accordion__entry {
+      flex: 1 1 0;
+      transition: flex-grow 0.4s;
+    }
+
+    .part-accordion--strips > .part-accordion__entry[open] {
+      flex-grow: 5;
+    }
+
+    .part-accordion--strips > .part-accordion__entry > .part-accordion__title {
+      min-height: 22rem;
+    }
+
+    .part-accordion--strips > .part-accordion__entry[open] > .part-accordion__title {
+      min-height: 12rem;
+    }
+
+    /* Their titles stand upright, for want of width. */
+    .part-accordion--strips > .part-accordion__entry:not([open]) .part-accordion__words {
+      writing-mode: vertical-rl;
+      max-height: 20rem;
+    }
+  }
+
+  /* Slides */
+  /* A box with two sides */
+  .part-flip {
+    position: relative;
+    perspective: 75rem;
+  }
+
+  .part-flip__sides {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    transition: transform 0.6s;
+    transform-style: preserve-3d;
+  }
+
+  .part-flip__side {
+    display: flex;
+    grid-area: 1 / 1;
+    flex-direction: column;
+    gap: var(--part-gap);
+    min-width: 0;
+    min-height: 12rem;
+    padding: var(--corlith-size-l, 1.5rem);
+    background: var(--part-surface);
+    border-radius: var(--part-radius);
+    backface-visibility: hidden;
+  }
+
+  .part-flip__title {
+    display: flex;
+    gap: 0.5em;
+    align-items: center;
+    font-weight: 700;
+  }
+
+  /* By its button, by what in it has the focus, and where there is a pointer by that. */
+  @media (prefers-reduced-motion: no-preference) {
+    .part-flip__side--back,
+    :is(.part-flip--turned, .part-flip--live:has(.part-flip__side--back:focus-within)) > .part-flip__sides {
+      transform: rotateY(180deg);
+    }
+
+    .part-flip--upwards .part-flip__side--back,
+    .part-flip--upwards:is(.part-flip--turned, .part-flip--live:has(.part-flip__side--back:focus-within)) > .part-flip__sides {
+      transform: rotateX(180deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) and (hover: hover) {
+    .part-flip--live:hover > .part-flip__sides {
+      transform: rotateY(180deg);
+    }
+
+    .part-flip--upwards.part-flip--live:hover > .part-flip__sides {
+      transform: rotateX(180deg);
+    }
+  }
+
+  /* Where less motion is asked for the other side is simply there, without turning. */
+  @media (prefers-reduced-motion: reduce) {
+    .part-flip__side--back,
+    .part-flip--turned .part-flip__side:first-child {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .part-flip--turned .part-flip__side--back,
+    .part-flip--live:has(.part-flip__side--back:focus-within) .part-flip__side--back {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) and (hover: hover) {
+    .part-flip--live:hover .part-flip__side--back {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  .composition--designed .part-flip__button {
+    position: absolute;
+    z-index: 2;
+    inset-block-end: 0.25rem;
+    inset-inline-end: 0.25rem;
+    color: var(--part-text);
+  }
+
+  /* A panel at the side: its button looks as any button, its panel lies over the page. */
+  .composition--designed .part-side_panel {
+    display: inline-flex;
+    gap: 0.5em;
+    align-items: center;
+    justify-content: center;
+    width: fit-content;
+    max-width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 1.25rem;
+    font: inherit;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--part-on-accent);
+    background-color: var(--part-accent);
+    border: 0;
+    border-radius: var(--part-radius);
+    cursor: pointer;
+    transition: background-color 0.15s;
+  }
+
+  .composition--designed .part-side_panel:hover {
+    background-color: color-mix(in srgb, var(--part-accent) 86%, var(--part-text));
+  }
+
+  .part-side-panel {
+    position: fixed;
+    inset-block: 0;
+    flex-direction: column;
+    gap: var(--part-gap);
+    width: min(24rem, 100vw - 3rem);
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: var(--corlith-size-l, 1.5rem);
+    overflow: auto;
+    color: var(--part-text);
+    background: var(--part-page);
+    border: 0;
+    box-shadow: 0 0 2rem #0005;
+  }
+
+  .part-side-panel--start {
+    inset-inline: 0 auto;
+  }
+
+  .part-side-panel--end {
+    inset-inline: auto 0;
+  }
+
+  .part-side-panel[open] {
+    display: flex;
+    animation: part-panel-in 0.25s ease-out;
+  }
+
+  .part-side-panel:popover-open {
+    display: flex;
+  }
+
+  .part-side-panel--end:dir(ltr),
+  .part-side-panel--start:dir(rtl) {
+    --from: 2rem;
+  }
+
+  .part-side-panel::backdrop {
+    background: #0008;
+  }
+
+  /* On the designer's canvas: where it is worked on. */
+  .part-side-panel--here {
+    position: static;
+    display: flex;
+    height: auto;
+  }
+
+  .composition--designed .part-side-panel__close {
+    align-self: end;
+    margin: -0.75rem -0.75rem 0 0;
+  }
+
+  .part-side-panel__close:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+
+  @keyframes part-panel-in {
+    from {
+      opacity: 0;
+      transform: translateX(var(--from, -2rem));
+    }
+  }
+
+  /* A hint */
+  .part-hint {
+    position: relative;
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .part-hint__bubble {
+    position: absolute;
+    z-index: 5;
+    inset-block-end: 100%;
+    left: 0;
+    display: none;
+    width: max-content;
+    max-width: min(18rem, 100vw - 2rem);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--part-page);
+    background: var(--part-text);
+    border-radius: var(--part-radius);
+    translate: var(--over, 0);
+  }
+
+  .part-hint__bubble--below {
+    inset-block: 100% auto;
+  }
+
+  .part-hint--shown > .part-hint__bubble {
+    display: block;
+  }
+
+  /* In a zone a designed block shows nothing outside its own box. */
+  [data-zone] .part-hint__bubble {
+    position: static;
+    translate: none;
+  }
+
+  @media (scripting: none) {
+    .part-tabs > .part-tabs__titles,
+    .composition--designed .part-tabs__fold::after,
+    .part-flip > .part-flip__button {
+      display: none;
+    }
+
+    .part-tabs.part-tabs--side {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .composition--designed .part-tabs__fold,
+    .part-tabs__item > .part-tabs__panel {
+      display: flex;
+    }
+
+    .part-flip .part-flip__side {
+      grid-area: auto;
+      min-height: 0;
+      opacity: 1;
+      pointer-events: auto;
+      transform: none;
+    }
+
+    .part-flip .part-flip__sides {
+      gap: var(--part-gap);
+    }
+
+    .part-hint:is(:hover, :focus-within) > .part-hint__bubble {
+      display: block;
+    }
+  }
+
+  @media print {
+    .part-tabs > .part-tabs__titles,
+    .composition--designed :is(.part-carousel__arrow, .part-carousel__bar, .part-flip__button) {
+      display: none;
+    }
+
+    .composition--designed .part-tabs__fold,
+    .part-tabs__item > .part-tabs__panel {
+      display: flex;
+    }
+
+    .part-carousel .part-carousel__row {
+      flex-direction: column;
+    }
+
+    .part-flip .part-flip__side {
+      grid-area: auto;
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .composition--designed .part-side_panel,
+    .part-hint__bubble {
+      border: 1px solid;
+    }
+
+    .composition--designed .part-tabs__title[aria-selected="true"] {
+      border-color: Highlight;
+    }
+  }
+}

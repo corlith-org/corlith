@@ -37,14 +37,14 @@ pub fn router(ctx: AppContext) -> Router {
         .with_state(ctx)
 }
 
-fn is_fingerprint(text: &str) -> bool {
+pub(crate) fn is_fingerprint(text: &str) -> bool {
     text.len() == 16
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     let mut response = StatusCode::NOT_FOUND.into_response();
     response
         .headers_mut()
@@ -52,7 +52,7 @@ fn not_found() -> Response {
     response
 }
 
-fn respond(content_type: &'static str, bytes: Vec<u8>) -> Response {
+pub(crate) fn respond(content_type: &'static str, bytes: Vec<u8>) -> Response {
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));

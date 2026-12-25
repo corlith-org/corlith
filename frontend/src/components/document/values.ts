@@ -25,26 +25,39 @@ export const whole = (value: unknown, min: number, max: number): number =>
 
 // Control characters, whitespace and backslashes: nothing the host sends has them.
 const FORBIDDEN = /[\s\p{Cc}\\]/u;
+/** A heading of the page it is on (`page.outline`). */
+const ANCHOR = /^#text-[a-z0-9-]{1,80}$/;
 
 /** `value` when it is a path of this site, else `null`. */
 export function sitePath(value: unknown): string | null {
   return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !FORBIDDEN.test(value) ? value : null;
 }
 
+// `check_contact` of the SDK, less its lengths: one number, or one address with a subject and a body.
+const CONTACT = /^(?:tel:\+?\d+(?:-\d+)*|mailto:(?:[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)?(?:\?(?:subject|body)=[A-Za-z0-9%._~-]+(?:&(?:subject|body)=[A-Za-z0-9%._~-]+)?)?)$/;
+
 export interface Destination {
   href: string;
   /** The other site it leads to, if it does. */
   host: string | null;
+  /** It opens a mail or a call, not a page. */
+  contact?: boolean;
 }
 
 /**
  * Where a link of a plugin leads: a path of this site, a page below the plugin's own address, or
- * another site over https. `null`: shown as text, never followed.
+ * another site over https, or a heading of the page it is on. `null`: shown as text, never followed.
  */
 export function destination(pluginId: string, value: unknown): Destination | null {
   if (typeof value === "string" && value.startsWith("https://")) {
     const external = FORBIDDEN.test(value) ? null : safeExternalUrl(value);
     return external === null ? null : { href: external, host: new URL(external).host };
+  }
+  if (typeof value === "string" && ANCHOR.test(value)) {
+    return { href: value, host: null };
+  }
+  if (typeof value === "string" && CONTACT.test(value)) {
+    return { href: value, host: null, contact: true };
   }
   const href = sitePath(value) ?? resolvePluginHref(pluginId, value);
   return href === null ? null : { href, host: null };

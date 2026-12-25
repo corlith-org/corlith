@@ -575,6 +575,43 @@ on_both_runtimes! {
 }
 
 on_both_runtimes! {
+    /// The gate's review: recovering a version that asks for no `site:gate` opens what the held
+    /// one closed, so the listing says so and the decision must accept it.
+    async fn recovering_a_version_without_the_gate_says_what_opens() {
+        for unreadable in [false, true] {
+            let fixture = Fixture::new();
+            let manager = manager_with_access(&fixture).await;
+            install_enabled_by(&fixture, &manager, &spy("t", "1.0.0", &["kv"], &[]), &fixture.other, &["kv"]).await;
+            let gate = ["kv", "site:gate"];
+            let next = manager
+                .install(&package(&spy("t", "1.1.0", &gate, &[]), wasm("hostile"), Some(&fixture.other)), &fixture.policy())
+                .await
+                .expect("installs");
+            manager.approve(&id("t"), &next.version, caps(&gate), &next.consent_sha256).await.expect("approves");
+            manager.revoke_key(&fixture.other_public, "incident").await.expect("revokes");
+            if unreadable {
+                let kept = fixture.settings().dir.join("t/1.1.0/plugin.toml");
+                std::fs::write(kept, "no manifest").expect("written");
+            }
+            let listed = manager.recoverable_versions(&id("t")).await.expect("lists");
+            let old = listed.iter().find(|version| !version.current).expect("retained");
+            assert_eq!(old.removes, ["site:gate"], "unreadable: {unreadable}");
+            if !unreadable {
+                let same = listed.iter().find(|version| version.current).expect("current");
+                assert!(same.removes.is_empty(), "{same:?}");
+            }
+            let decision = |accept_removed: Vec<String>| RecoveryDecision {
+                version: old.version.clone(),
+                contents_sha256: old.contents_sha256.clone(),
+                accept_removed,
+                reason: "incident".into(),
+            };
+            let unsaid = manager.recover_version(&id("t"), &decision(Vec::new())).await;
+            assert!(unsaid.is_err(), "{unsaid:?}");
+            manager.recover_version(&id("t"), &decision(old.removes.clone())).await.expect("recovers");
+        }
+    }
+
     /// Recovering the held version itself (its signer revoked): listed with nothing
     /// removed, and recovered as listed; an undated release with a registry's attestation
     /// soaks from the attested time.

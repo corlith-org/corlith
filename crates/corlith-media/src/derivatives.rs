@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use corlith_core::{Error, Identifier, Result, ValidationErrors};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::files::{DerivativeRecord, FileRecord, Hold, Take, Visibility, Written};
@@ -229,6 +230,48 @@ impl Derivatives {
             }
         }
         outcome
+    }
+
+    /// [`generate`](Self::generate), for a caller that can wait: refused because others are being
+    /// made, it asks again until `patience` has passed.
+    pub async fn generate_in_turn(
+        &self,
+        rendition: &str,
+        file: &FileRecord,
+        patience: Duration,
+    ) -> Result<DerivativeRecord> {
+        let deadline = tokio::time::Instant::now() + patience;
+        let mut pause = BUSY_POLL;
+        loop {
+            match self.generate(rendition, file).await {
+                Err(Error::Conflict(_)) if tokio::time::Instant::now() + pause < deadline => {
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(BUSY_POLL_MOST);
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    /// The derivative of `file` if it was made already: nothing is made for it.
+    pub async fn ready(
+        &self,
+        rendition: &str,
+        file: &FileRecord,
+    ) -> Result<Option<DerivativeRecord>> {
+        let (definition, digest) = self.lookup(rendition)?;
+        self.existing(file, definition, digest).await
+    }
+
+    /// What the renditions are now: another text once one is added, dropped or changed.
+    pub fn fingerprint(&self) -> String {
+        let mut all: Vec<String> = self
+            .renditions
+            .iter()
+            .map(|(name, (_, digest))| format!("{name}:{digest}"))
+            .collect();
+        all.sort();
+        hex::encode(Sha256::digest(all.join("\n")))
     }
 
     /// The refusal of a moment ago, if there was one.

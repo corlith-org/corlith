@@ -324,24 +324,18 @@ pub fn problems(html: &str, policy: &Policy) -> Vec<String> {
                         .iter()
                         .find(|a| &*a.name.local == "rel")
                         .map(|a| a.value.to_string());
-                    // A link that stays on the site (an address with no scheme that names no
-                    // host) is never `nofollow`; anything else carries the policy's.
-                    let stays = attrs.iter().any(|a| {
-                        let url = &*a.value;
-                        &*a.name.local == "href"
-                            && !url
-                                .split(['/', '?', '#'])
-                                .next()
-                                .unwrap_or_default()
-                                .contains(':')
-                            && !["//", "/\\", "\\/", "\\\\"]
-                                .iter()
-                                .any(|start| url.starts_with(start))
+                    let href = attrs
+                        .iter()
+                        .find(|a| &*a.name.local == "href")
+                        .map(|a| a.value.replace('\\', "/"));
+                    let leaves = href.is_some_and(|href| {
+                        let first = href.split(['/', '?', '#']).next().unwrap_or_default();
+                        href.starts_with("//") || first.contains(':')
                     });
-                    let expected = if stays {
-                        "noopener noreferrer"
-                    } else {
+                    let expected = if leaves {
                         policy.links.rel()
+                    } else {
+                        "noopener noreferrer"
                     };
                     if rel.as_deref() != Some(expected) {
                         problems.push(format!("link rel {rel:?}"));

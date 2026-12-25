@@ -17,6 +17,7 @@ pub mod access_log;
 pub mod cookie;
 pub mod csrf;
 pub mod error;
+pub mod finish;
 pub mod headers;
 pub mod html;
 pub mod inertia;

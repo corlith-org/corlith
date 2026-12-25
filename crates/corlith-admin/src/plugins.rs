@@ -1466,7 +1466,10 @@ pub async fn route(
             .value("document", question);
         return inertia.render("Admin/Plugins/Page", props).await;
     }
-    let response = ctx.plugins.handle_request(&id, request).await?;
+    let response = match ctx.plugins.handle_request(&id, request).await {
+        Ok(response) => response,
+        Err(error) => return Ok(plugin_public::try_again(&id, &inertia, error)?),
+    };
     if let Some(location) = &response.location {
         return Ok(inertia.location(location));
     }
@@ -1552,6 +1555,9 @@ fn posts(nodes: &[UiNode]) -> bool {
         | UiNode::Notice { .. }
         | UiNode::Link { .. }
         | UiNode::Image(_)
+        | UiNode::Icon(_)
+        | UiNode::Person(_)
+        | UiNode::Links(_)
         | UiNode::Quote(_)
         | UiNode::Gallery { .. }
         | UiNode::RichText { .. }
@@ -1643,8 +1649,9 @@ async fn plugin_name(ctx: &AppContext, id: &Identifier) -> Result<String, HttpEr
 mod tests {
     use axum::http::StatusCode;
     use corlith_kernel::plugin_public::document_status;
+    use corlith_kernel::plugin_public::documents::Shown;
     use corlith_kernel::plugin_public::secrets::{
-        check_document, is_sensitive_field, normalize_label,
+        WITHHELD, is_sensitive_field, normalize_label, withhold_forms,
     };
 
     use super::*;
@@ -1748,8 +1755,27 @@ mod tests {
         assert_eq!(normalize_label("A\u{2060}B"), "ab");
     }
 
+    /// Whether `document` is shown as it is; otherwise only its form is missing.
+    fn shown(document: &serde_json::Value) -> bool {
+        shown_in(document, Shown::ToVisitors)
+    }
+
+    fn shown_in(document: &serde_json::Value, place: Shown) -> bool {
+        let mut ready = document.clone();
+        let id = Identifier::new("hello").expect("id");
+        withhold_forms(&id, &mut ready, place).expect("the page is shown");
+        assert_eq!(ready["title"], document["title"]);
+        let same = ready == *document;
+        assert_eq!(ready.to_string().contains(WITHHELD), !same, "{ready}");
+        assert!(
+            same || !ready.to_string().contains("submit_label"),
+            "{ready}"
+        );
+        same
+    }
+
     #[test]
-    fn forms_asking_for_secrets_are_refused() {
+    fn forms_asking_for_secrets_are_not_shown() {
         for (name, label) in [
             ("password", "Your password"),
             ("new_password", "New"),
@@ -1760,18 +1786,40 @@ mod tests {
             ("code", "One-time PIN"),
             ("card", "Card number"),
             ("q", "Enter your passphrase"),
+            ("x", "Your card number"),
+            ("x", "Your passwords"),
+            ("x", "Both PINs"),
+            ("x", "Your credit card"),
+            ("x", "Session ID"),
+            ("x", "The key of your session"),
+            ("x", "Session code"),
+            ("x", "Your login session"),
+            ("x", "Sign-in session"),
+            ("x", "Log-in of the session"),
+            ("x", "Session of your log-in"),
+            ("session_id", "x"),
+            ("x", "Credit card number, please"),
+            ("credit_card_number", "x"),
+            ("x", "Security code"),
+            ("x", "Passcode"),
+            ("x", "CVV2"),
+            ("password1", "x"),
+            ("x", "pass\u{FE0F}word"),
+            ("x", "p\u{E0061}in"),
         ] {
             assert!(is_sensitive_field(name, label), "{name} / {label}");
         }
         for (name, label) in [
             ("name", "Who should we greet?"),
+            ("session", "Which session do you want to attend?"),
+            ("session", "Sessions"),
+            ("session", "Session you want to join, by its key"),
             ("title", "Title"),
             ("count", "How many?"),
             ("email", "Email"),
         ] {
             assert!(!is_sensitive_field(name, label), "{name} / {label}");
         }
-        let id = Identifier::new("hello").expect("id");
         let form = |name: &str, label: &str| {
             json!({ "version": 1, "title": "t", "body": [
                 { "type": "section", "children": [
@@ -1782,29 +1830,83 @@ mod tests {
                 ] }
             ] })
         };
-        assert!(check_document(&id, &form("greeting", "Greeting")).is_ok());
+        assert!(shown(&form("greeting", "Greeting")));
         let hidden = json!({ "version": 1, "title": "t", "body": [
             { "type": "form", "action": "x", "submit_label": "Go", "fields": [
                 { "name": "token", "label": "Token", "input": { "kind": "hidden", "value": "abc" } }
             ] }
         ] });
-        assert!(
-            check_document(&id, &hidden).is_ok(),
-            "hidden fields collect nothing"
-        );
-        let refused = check_document(&id, &form("password", "Password"));
-        assert!(
-            matches!(&refused, Err(Error::Plugin(message)) if message.contains("password")),
-            "{refused:?}"
-        );
-        assert!(check_document(&id, &json!({ "version": 1, "title": "t" })).is_ok());
+        assert!(shown(&hidden), "hidden fields collect nothing");
+        assert!(!shown(&form("password", "Password")));
+        assert!(shown(&json!({ "version": 1, "title": "t" })));
+        let loose = json!({ "title": "t", "body": [{ "type": "section", "input": { "kind": "password" } }] });
+        let id = Identifier::new("hello").expect("id");
+        assert!(withhold_forms(&id, &mut loose.clone(), Shown::ToVisitors).is_err());
+    }
+
+    /// What says in sight what goes in counts as much as the label. The honest ones are those of
+    /// published plugins.
+    #[test]
+    fn a_placeholder_or_description_may_not_ask_for_a_secret_either() {
+        for (key, said, label_hidden, allowed) in [
+            ("placeholder", "Your password", true, false),
+            ("placeholder", "Your password", false, false),
+            ("description", "Enter your PIN.", false, false),
+            ("description", "Your token", true, false),
+            ("placeholder", "Town", true, true),
+            ("description", "Paste your session cookie", false, false),
+            ("description", "The tokens you were sent", false, false),
+            ("description", "Such as X-Api-Key.", false, true),
+        ] {
+            let mut field = json!({ "name": "x", "label": "Answer",
+                "layout": { "label_hidden": label_hidden }, "input": { "kind": "text" } });
+            field[key] = json!(said);
+            let document = json!({ "title": "t", "body": [
+                { "type": "form", "action": "x", "submit_label": "Go", "fields": [field] }
+            ] });
+            assert_eq!(shown(&document), allowed, "{key}: {said}");
+        }
+        // Whoever runs the site sets up what a plugin does with cookies.
+        let document = json!({ "title": "t", "body": [
+            { "type": "form", "action": "x", "submit_label": "Go", "fields": [
+                { "name": "x", "label": "Name", "input": { "kind": "text" },
+                    "description": "Of the cookie, or of the service." }
+            ] }
+        ] });
+        assert!(shown_in(&document, Shown::InAdministration));
+        assert!(!shown(&document));
+    }
+
+    /// A field is judged by what it is: what is only chosen or ticked may speak of cookies.
+    #[test]
+    fn a_choice_about_cookies_asks_for_no_secret() {
+        for (kind, label, allowed) in [
+            ("checkbox", "Import the cookie notice", true),
+            ("checkbox", "Show the password rules", true),
+            ("select", "Cookie banner", true),
+            ("radio", "End the session after", true),
+            ("checkboxes", "Cookie groups", true),
+            ("select", "Pay by credit card or on delivery", true),
+            ("select", "First digit of your PIN", false),
+            ("radio", "Your password", false),
+            ("text", "Session cookie", false),
+            ("textarea", "Your cookie", false),
+            ("password", "City", false),
+        ] {
+            let document = json!({ "title": "t", "body": [
+                { "type": "text", "text": "Before" },
+                { "type": "form", "action": "x", "submit_label": "Go", "fields": [
+                    { "name": "x", "label": label, "input": { "kind": kind } }
+                ] }
+            ] });
+            assert_eq!(shown(&document), allowed, "{kind} / {label}");
+        }
     }
 
     /// Interface 0.3's containers and inputs do not hide a field that asks for a secret, and an
     /// input that conceals what is typed asks for one whatever it is called.
     #[test]
-    fn nested_and_concealed_fields_asking_for_secrets_are_refused() {
-        let id = Identifier::new("hello").expect("id");
+    fn nested_and_concealed_fields_asking_for_secrets_are_not_shown() {
         let form = |field: serde_json::Value| json!({ "type": "form", "action": "x", "submit_label": "Go", "fields": [field] });
         let harmless = json!({ "name": "city", "label": "City", "input": { "kind": "text" } });
         let secret = json!({ "name": "x", "label": "Password", "input": { "kind": "text" } });
@@ -1820,11 +1922,7 @@ mod tests {
                 json!([form(repeated)]),
             ] {
                 let document = json!({ "version": 1, "title": "t", "body": body });
-                assert_eq!(
-                    check_document(&id, &document).is_ok(),
-                    allowed,
-                    "{document}"
-                );
+                assert_eq!(shown(&document), allowed, "{document}");
             }
         }
     }

@@ -10,12 +10,12 @@ use crate::error::TextError;
 use crate::extract;
 use crate::filters::{Filter, FilterConfig, FilterContext, FilterRegistry, RawHtml};
 use crate::limits::Limits;
-use crate::policy::Policy;
+use crate::policy::{Policy, origin_of};
 use crate::sanitise::{SafeHtml, Sanitiser};
 
 /// Bumped whenever this crate changes what the sanitiser or a built-in filter produces,
 /// so that every [`CompiledFormat::cache_key`] changes with it.
-pub const RENDERER_REVISION: &str = "corlith-text/5";
+pub const RENDERER_REVISION: &str = "corlith-text/6";
 
 /// Most filters a format may run.
 const MAX_FILTERS: usize = 16;
@@ -333,6 +333,28 @@ pub struct CompiledFormat {
 }
 
 impl CompiledFormat {
+    /// This format on the site at `origin` (`https://example.org`): links to it are the site's own
+    /// (see [`crate::LinkPolicy::nofollow`]). Without it only relative addresses are.
+    #[must_use]
+    pub fn on_site(mut self, origin: &str) -> Self {
+        self.sanitiser.place.origin = origin_of(origin);
+        let digest = hex::encode(Sha256::digest(origin.as_bytes()));
+        self.cache_key = format!("{}:{}", self.cache_key, &digest[..16]);
+        self
+    }
+
+    /// This format for what a visitor wrote: its links that leave the site say so
+    /// ([`crate::policy::VISITOR_REL`]), whatever the policy says of `nofollow`.
+    #[must_use]
+    pub fn by_visitor(&self) -> Self {
+        let mut format = self.clone();
+        if !format.sanitiser.place.by_visitor {
+            format.sanitiser.place.by_visitor = true;
+            format.cache_key.push_str(":visitor");
+        }
+        format
+    }
+
     pub fn format(&self) -> &TextFormat {
         &self.format
     }
@@ -342,14 +364,16 @@ impl CompiledFormat {
     }
 
     /// `name:version:digest`, where the digest covers the whole configuration, the
-    /// renderer revision and every filter's revision. Equal keys render equal input
+    /// renderer revision and every filter's revision, and what [`on_site`](Self::on_site) and
+    /// [`by_visitor`](Self::by_visitor) add. Equal keys render equal input
     /// equally (rendering is deterministic), so rendered output can be cached under it.
     pub fn cache_key(&self) -> &str {
         &self.cache_key
     }
 
     /// A digest of what decides the output: as [`cache_key`](Self::cache_key), but for the
-    /// format's label, version and marker, which change nothing that is rendered.
+    /// format's label, version and marker, which change nothing that is rendered, and for where
+    /// it is shown and whose text it is, which change the `rel` of links only.
     pub fn rendering(&self) -> &str {
         &self.rendering
     }

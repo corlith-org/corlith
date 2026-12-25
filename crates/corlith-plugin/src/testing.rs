@@ -19,8 +19,8 @@ use crate::content::{
 };
 use crate::host::{Host, LogLevel, OutboundRequest, OutboundResponse};
 use crate::host_services::{
-    AskedItem, Callee, ContentService, DataService, HostServices, MailJobsService, OutsideService,
-    PackagesService, RecordsService, ServiceResult, VisitorsService,
+    AskedItem, Callee, ContentService, DataService, HostServices, MailJobsService, MediaReach,
+    OutsideService, PackagesService, RecordsService, ServiceResult, VisitorsService,
 };
 use crate::outside::{Connection, ConnectionState, Delivery, LinkPage, LinkQuery};
 use crate::packages::{ActionCall, FilterHandler};
@@ -34,7 +34,7 @@ use crate::services::{
 };
 use crate::visitors::{
     CardFilter, CardPage, ClientSignals, Consent, ConsentCategory, Contact, FileGrant, FileLink,
-    GateRule, RedirectRule, ShortLink, Upload,
+    GateRule, RedirectRule, ShortLink, SitemapPage, Upload,
 };
 
 /// `examples/plugins` of this repository (the example and hostile guests).
@@ -561,18 +561,28 @@ impl MailJobsService for MemoryHost {
 
 #[async_trait]
 impl DataService for MemoryHost {
-    async fn media_get(&self, plugin: &Identifier, id: &str) -> ServiceResult<Option<MediaItem>> {
-        self.serve(plugin, "media_get", id, |memory| memory.media(id))
+    async fn media_get(
+        &self,
+        plugin: &Identifier,
+        id: &str,
+        reach: MediaReach,
+    ) -> ServiceResult<Option<MediaItem>> {
+        let found = self.serve(plugin, "media_get", id, |memory| memory.media(id))?;
+        Ok(found.filter(|item| reach == MediaReach::Seen || !item.private))
     }
 
     async fn media_query(
         &self,
         plugin: &Identifier,
         query: MediaQuery,
+        reach: MediaReach,
     ) -> ServiceResult<MediaPage> {
-        self.serve(plugin, "media_query", "", |memory| {
+        let mut page = self.serve(plugin, "media_query", "", |memory| {
             memory.query_media(&query)
-        })
+        })?;
+        page.items
+            .retain(|item| reach == MediaReach::Seen || !item.private);
+        Ok(page)
     }
 
     async fn media_save(
@@ -591,6 +601,7 @@ impl DataService for MemoryHost {
         plugin: &Identifier,
         id: &str,
         patch: MediaPatch,
+        _reach: MediaReach,
     ) -> ServiceResult<MediaItem> {
         self.serve(plugin, "media_update", id, |memory| {
             memory.update_media(id, &patch)
@@ -691,6 +702,18 @@ impl ContentService for MemoryHost {
                 Acting::Visitor { .. } => item.filter(crate::content::MemoryContent::is_published),
                 _ => item,
             })
+        })
+    }
+
+    async fn locate(
+        &self,
+        plugin: &Identifier,
+        _acting: &Acting,
+        entity_type: &Identifier,
+        path: &str,
+    ) -> ServiceResult<Option<String>> {
+        self.serve(plugin, "content_locate", path, |memory| {
+            Ok(memory.content.at(entity_type.as_str(), path))
         })
     }
 
@@ -1076,6 +1099,13 @@ impl VisitorsService for MemoryHost {
         })
     }
 
+    async fn set_sitemap(&self, plugin: &Identifier, pages: Vec<SitemapPage>) -> ServiceResult<()> {
+        self.serve(plugin, "visitors_set_sitemap", "", |memory| {
+            memory.visitors.sitemap = pages;
+            Ok(())
+        })
+    }
+
     async fn cards(
         &self,
         plugin: &Identifier,
@@ -1126,7 +1156,13 @@ impl OutsideService for MemoryHost {
         })
     }
 
-    async fn picture(&self, plugin: &Identifier, id: &str, _width: u32) -> ServiceResult<Vec<u8>> {
+    async fn picture(
+        &self,
+        plugin: &Identifier,
+        id: &str,
+        _width: u32,
+        _reach: MediaReach,
+    ) -> ServiceResult<Vec<u8>> {
         self.serve(plugin, "outside_picture", id, |memory| {
             memory.outside.picture(id)
         })

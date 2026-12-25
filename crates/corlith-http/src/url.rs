@@ -130,6 +130,17 @@ pub fn local_path(path: &str) -> Option<&str> {
     safe.then_some(path)
 }
 
+/// `path` with what a header cannot carry percent-encoded, as browsers do: every byte outside
+/// printable ASCII, and spaces.
+pub fn in_ascii(path: &str) -> String {
+    path.bytes()
+        .map(|byte| match byte {
+            0x21..=0x7E => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

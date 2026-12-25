@@ -37,6 +37,14 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
   return { ...actual, usePage: harness.usePageStub, Head: harness.HeadStub };
 });
 
+// Stylesheets are not built for tests: the parts' have addresses all the same.
+vi.mock("../styles/parts-basic.css?url", () => ({ default: "/build/assets/parts-basic.css" }));
+vi.mock("../styles/parts-shared.css?url", () => ({ default: "/build/assets/parts-shared.css" }));
+vi.mock("../styles/parts-active.css?url", () => ({ default: "/build/assets/parts-active.css" }));
+vi.mock("../styles/parts-values.css?url", () => ({ default: "/build/assets/parts-values.css" }));
+vi.mock("../styles/motion.css?url", () => ({ default: "/build/assets/motion.css" }));
+vi.mock("../styles/parts-live.css?url", () => ({ default: "/build/assets/parts-live.css" }));
+
 // Components format with the page's catalogue; outside a provider (every unit test) that is
 // the English catalogue compiled from the Fluent sources (`cargo xtask catalogues`).
 setFallbackMessages(ENGLISH);

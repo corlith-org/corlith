@@ -350,6 +350,80 @@ async fn every_table_goes_from_one_database_into_another(db: Db) {
     same.drop_database().await.expect("dropped");
 }
 
+/// What came since the first public release (0.2.0 of 2026-12-23) and was public before the rest.
+const SECOND: [&str; 3] = ["0003_agents", "0009_revision_agent", "0011_imports"];
+/// What came with the approval inbox.
+const INBOX: [&str; 2] = ["0010_revision_approval", "0012_approvals"];
+/// What another line of work brought beside them.
+const BESIDE: [&str; 2] = ["0017_short_links", "0018_site_rules"];
+
+/// A site as the first public release left it takes what came since, from lines of work that were
+/// brought together afterwards, and ends as a new site does.
+#[corlith_db::test]
+async fn a_site_of_the_first_release_is_brought_up_to_date(db: Db) {
+    brought_up_to_date(db, &[&SECOND[..], &INBOX, &BESIDE].concat()).await;
+}
+
+/// The same of a site that has the agents and imports.
+#[corlith_db::test]
+async fn a_site_with_agents_is_brought_up_to_date(db: Db) {
+    brought_up_to_date(db, &[INBOX, BESIDE].concat()).await;
+}
+
+/// The same of a site that has the approval inbox.
+#[corlith_db::test]
+async fn a_site_with_the_approval_inbox_is_brought_up_to_date(db: Db) {
+    brought_up_to_date(db, &BESIDE).await;
+}
+
+/// Bring the empty database `db` to the state before the migrations `since`, and from there up to
+/// date.
+async fn brought_up_to_date(db: Db, since: &[&str]) {
+    let all = migrations();
+    let (new, then): (Vec<Migration>, Vec<Migration>) = all
+        .iter()
+        .copied()
+        .partition(|migration| since.contains(&migration.name));
+    assert_eq!(new.len(), since.len(), "{new:?}");
+    db.apply(&then).await.expect("the earlier version");
+    // An older revision has neither an agent nor an approval.
+    let tables = transfer::tables(&then).expect("tables");
+    let id = Uuid::new_v4();
+    let mut tx = db.begin().await.expect("begins");
+    for (name, key) in [("entities", "id"), ("entity_revisions", "entity_id")] {
+        let shape = tables.iter().find(|shape| shape.name == name).expect(name);
+        let mut kept = row(shape, 0, &[(key, Cell::Uuid(id))]);
+        for column in ["actor_agent", "actor_approval"] {
+            if let Some(at) = shape.index_of(column) {
+                kept[at] = Cell::Null;
+            }
+        }
+        tx.insert_rows(shape, vec![kept]).await.expect(name);
+    }
+    tx.commit().await.expect("commits");
+
+    let applied = db.apply(&all).await.expect("applies");
+    assert_eq!(applied.len(), since.len(), "{applied:?}");
+    assert!(db.apply(&all).await.expect("again").is_empty());
+    for column in ["actor_agent", "actor_approval"] {
+        assert_eq!(
+            only(&db, "entity_revisions", column).await,
+            Cell::Null,
+            "{column}"
+        );
+    }
+    let there = everything(&db).await;
+    for table in [
+        "agents",
+        "import_runs",
+        "approval_requests",
+        "plugin_short_links",
+        "plugin_site_rules",
+    ] {
+        assert!(there[table].is_empty(), "{table}");
+    }
+}
+
 /// A small site with people in it.
 struct Lived {
     article: Uuid,
@@ -480,6 +554,23 @@ async fn live(env: &Environment, db: &Db, dir: &Path) -> Lived {
         let values = [("name", text(name)), ("data", Cell::Json(data))];
         insert(db, "config", &values).await;
     }
+    for (kind, value) in [
+        ("gate", "[{\"name\":\"inside\"}]"),
+        ("gate_link_keys", "{\"inside\":\"hunter2\"}"),
+    ] {
+        let values = [
+            ("plugin", text("members")),
+            ("kind", text(kind)),
+            ("value", text(value)),
+        ];
+        insert(db, "plugin_site_rules", &values).await;
+    }
+    let values = [
+        ("plugin", text("links")),
+        ("path", text("/ann")),
+        ("target", text("mailto:ann@people.example")),
+    ];
+    insert(db, "plugin_short_links", &values).await;
     let kv = ctx.kv.namespace(name("plugin_members"));
     kv.set("secret", &json!("hunter2")).await.expect("set");
     Lived {
@@ -714,6 +805,10 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
     for table in ["plugin_records", "api_tokens", "two_step_methods"] {
         assert!(after[table].is_empty(), "{table}");
     }
+    // What a package closed stays closed, without what its private links are signed with.
+    assert_eq!(after["plugin_site_rules"].len(), 1);
+    assert!(after["plugin_site_rules"][0].contains("inside"));
+    assert_eq!(after["plugin_short_links"].len(), 1);
     let setup = there.setup().await.expect("opens");
     let article = setup.context().entities.get_raw(lived.article).await;
     let title = article.expect("there").data().title.clone();

@@ -280,6 +280,12 @@ describe("UiDocumentView refuses forms asking for secrets", () => {
     });
   }
 
+  it("says that the server took a form out, and shows the rest of the page", () => {
+    renderWithPage(<UiDocumentView pluginId="hello" document={doc([{ type: "form", withheld: true }, { type: "text", text: "Below" }])} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Form blocked");
+    expect(screen.getByText("Below")).toBeInTheDocument();
+  });
+
   it("draws a quiet form's button plain", () => {
     const body = [true, false].map((quiet) => ({ type: "form", action: "x", submit_label: quiet ? "Take back" : "Approve", quiet, fields: [] }));
     renderWithPage(<UiDocumentView pluginId="hello" document={doc(body)} admin />);

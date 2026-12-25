@@ -174,6 +174,7 @@ audit_actions! {
     TEXT_FORMAT_INSTALL = "text.format.install", Auditors;
     THEME_ACTIVATE = "theme.activate", Auditors;
     THEME_SETTINGS_UPDATE = "theme.settings.update", Auditors;
+    DESIGN_SITE_UPDATE = "design.site.update", Auditors;
     THEME_PLACEMENTS_UPDATE = "theme.placements.update", PLACEMENT_READERS;
     /// A translation of the placements: their titles and text pieces.
     PLACEMENTS_TRANSLATION_UPDATE = "theme.placements.translation.update", PLACEMENT_READERS;
@@ -301,6 +302,8 @@ audit_actions! {
     BACKUP_RESTORE = "backup.restore", Readers::Administrators;
     /// An administrator's erasure of a file whatever names it (thirty-second review Y1).
     MEDIA_PURGE = "media.purge", FILE_READERS;
+    /// The outside services whose films play on the site's pages.
+    MEDIA_FILMS_UPDATE = "media.films.update", Auditors;
     // Addresses, redirects and menus.
     ALIAS_UPDATE = "paths.alias.update", PATH_READERS;
     ALIAS_DELETE = "paths.alias.delete", PATH_READERS;
@@ -339,6 +342,7 @@ pub const DOCUMENTS: &[(&str, Readers)] = &[
     (crate::stages::DOCUMENT_PREFIX, STAGE_SET_UPDATE.readers),
     ("search.settings", SEARCH_SETTINGS_UPDATE.readers),
     ("card.settings", CARD_SETTINGS_UPDATE.readers),
+    (crate::films::DOCUMENT, MEDIA_FILMS_UPDATE.readers),
     (
         corlith_theme::placements::PLACEMENTS_DOCUMENT,
         THEME_PLACEMENTS_UPDATE.readers,
@@ -347,6 +351,7 @@ pub const DOCUMENTS: &[(&str, Readers)] = &[
         crate::themes::DOCUMENT_PREFIX,
         THEME_SETTINGS_UPDATE.readers,
     ),
+    ("design.", DESIGN_SITE_UPDATE.readers),
     ("interface.", INTERFACE_OVERRIDES_UPDATE.readers),
     ("paths.", PATTERN_UPDATE.readers),
     (corlith_paths::menu::MENU_PREFIX, MENU_UPDATE.readers),
@@ -583,6 +588,10 @@ mod tests {
             "card.settings.update",
             "which card fields are shown and to whom",
         ),
+        (
+            "media.films.update",
+            "the outside services whose films play on the site's pages",
+        ),
         ("editorial.settings.update", "the site's time zone"),
         (
             "search.settings.update",
@@ -595,6 +604,10 @@ mod tests {
         (
             "theme.settings.update",
             "the theme's tokens, options and public logo",
+        ),
+        (
+            "design.site.update",
+            "the site's colours, fonts, sizes and shared looks, all in its public sheet, and their titles",
         ),
         (
             "listing.update",

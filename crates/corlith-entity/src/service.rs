@@ -33,6 +33,11 @@ pub const HOOK_DELETED: &str = EntityHook::Deleted.name();
 /// so what a pending version references counts as used by the item (file usage; sixteenth
 /// review G3) without the pending values reaching any `saved` subscriber.
 pub const HOOK_PENDING_SAVED: &str = "entity.pending_saved";
+/// The event of `entity.<type>.pending_saved` and `entity.<type>.<subtype>.pending_saved`, which
+/// plugins may have: a pending version of an item was saved. The payload is `{entity_type,
+/// subtype, id}` and nothing of what waits. Not sent when the row of an item that has one is
+/// saved: that is `saved`.
+pub const PENDING_SAVED_EVENT: &str = "pending_saved";
 
 /// Longest accepted title, in characters.
 pub const MAX_TITLE_CHARS: usize = 255;
@@ -368,7 +373,8 @@ impl EntityService {
     /// "Stages"): the full save pipeline (filters, validation, the `validate` hook, with the
     /// latest version as `original`, so values it holds count as stored) runs on the new
     /// version, but only a revision is written and the row merely records it as pending — what
-    /// the row shows does not change, and no save notification is sent. `expected_latest` is
+    /// the row shows does not change, and no save notification is sent, only
+    /// [`PENDING_SAVED_EVENT`]. `expected_latest` is
     /// the latest revision the caller edited (the pending one, or the current one when there
     /// is none); if the entity moved on, nothing is written ([`Error::Conflict`]). Returns the
     /// new pending version as an entity.
@@ -432,6 +438,13 @@ impl EntityService {
                 stage: prepared.entity.stage.clone().unwrap_or_default(),
             });
             self.notify_pending(&row, &prepared.entity).await;
+            let (entity_type, subtype) = (&row.entity_type, &row.subtype);
+            let names = [
+                format!("entity.{entity_type}.{PENDING_SAVED_EVENT}"),
+                format!("entity.{entity_type}.{subtype}.{PENDING_SAVED_EVENT}"),
+            ];
+            let told = json!({ "entity_type": entity_type, "subtype": subtype, "id": row.id });
+            hooks::notify(&self.hooks, &names, &told).await;
             notifying.done();
             Ok(prepared.entity)
         })
@@ -1468,6 +1481,22 @@ impl EntityService {
         let mut page = self.storage.query(&restricted).await?;
         page.items = self.loaded(std::mem::take(&mut page.items)).await?;
         Ok(page)
+    }
+
+    /// How many entities matching `query` refer to each of `targets` through one of `fields`
+    /// (each a field of a subtype), under the same restrictions as [`query`](Self::query): one
+    /// statement however many targets there are. The filters and order of `query` hold; its page
+    /// does not.
+    pub async fn count_referring(
+        &self,
+        query: &EntityQuery,
+        fields: &[(Identifier, Identifier)],
+        targets: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, u64>> {
+        let restricted = self.restrict(query).await?;
+        self.storage
+            .count_referring(&restricted, fields, targets)
+            .await
     }
 
     /// `query` with every restriction the `restrict_query` handlers ask for ANDed on.

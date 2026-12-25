@@ -399,7 +399,7 @@ Background jobs send mail and do the site's regular upkeep. See [Background work
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
 | `workers` | `CORLITH_JOBS__WORKERS` | `true` | Run workers and the scheduler inside `corlith serve`. Set `false` to run them with `corlith jobs work`. |
-| `queues` | file only | `default = 4`, `mail = 2`, `mail_resets = 4`, `packages = 2` | A table of queue name to how many of its jobs run at once in one process. Names are lower-case snake case. Values from 1 to 1024. `mail_resets` carries password-reset requests on a lane of their own (four at once, and each send cut off after 15 s whatever `mail.timeout_secs` is, so one slow relay transaction cannot hold the lane); a worker process that serves mail should serve it too. `/healthz` reports password-reset requests that have waited more than five minutes, the sign that no worker serves this queue. |
+| `queues` | file only | `default = 4`, `mail = 2`, `mail_resets = 4`, `packages = 2`, `notifications = 2` | A table of queue name to how many of its jobs run at once in one process. Names are lower-case snake case. Values from 1 to 1024. `mail_resets` carries password-reset requests on a lane of their own (four at once, and each send cut off after 15 s whatever `mail.timeout_secs` is, so one slow relay transaction cannot hold the lane); a worker process that serves mail should serve it too. `notifications` holds what plugins could not be told at once, apart from the jobs they made themselves. `/healthz` reports password-reset requests that have waited more than five minutes, the sign that no worker serves this queue. |
 | `poll_interval_ms` | `CORLITH_JOBS__POLL_INTERVAL_MS` | `1000` | How often an idle queue looks for due jobs. |
 | `lease_secs` | `CORLITH_JOBS__LEASE_SECS` | `60` | How long a claimed job stays valid without renewal. |
 | `heartbeat_secs` | `CORLITH_JOBS__HEARTBEAT_SECS` | `15` | How often a running job renews its lease. At most half of `lease_secs`. |
@@ -529,8 +529,8 @@ is `storage.files_dir` (`media.local_root` is refused).
 | `s3.allow_http` | `false` | Allow a plain `http://` endpoint (a local test server or a private network). |
 | `s3.prefix`, `s3.timeout_secs` | `""`, `30` | A key prefix such as `site-a/`, and the per-request timeout. |
 | `temp_dir` | the system temporary directory | Where uploads are staged while they are checked. Must not be inside `assets.build_dir`. |
-| `upload.max_bytes` | `20971520` (20 MiB) | Largest upload. The effective limit is also bounded by the request body limit (8 MiB by default). |
-| `upload.allowed_types` | JPEG, PNG, GIF, WebP, PDF, plain text | Accepted types. HTML, XML, scripts, executables and legacy Office files can never be allowed; `image/svg+xml` can, and is then checked strictly and always downloaded, never shown inline. |
+| `upload.max_bytes` | `20971520` (20 MiB) | Largest upload. No request may be larger than 8 MiB, and there is no setting for that yet: a file gets through up to just under 8 MiB whatever is set here, and that smaller limit is what people are shown. |
+| `upload.allowed_types` | JPEG, PNG, GIF, WebP, PDF, plain text; on a new site also MP4 and WebM films and MP3 and M4A sound (`video/mp4`, `video/webm`, `audio/mpeg`, `audio/mp4`) | Accepted types. A site made before films and sound were in the list keeps the types it had: name them all here to add some. Of films and sound only the type is checked; what a phone wrote into them, such as the place, stays in them. A film has to fit the limit of `upload.max_bytes` too, so only short ones do; longer ones belong with a video service. HTML, XML, scripts, executables and legacy Office files can never be allowed; `image/svg+xml` can, and is then checked strictly and always downloaded, never shown inline. |
 | `upload.strip_metadata` | `true` | Re-encode images on upload: drops EXIF (with GPS positions), XMP and comments and applies the orientation. |
 | `upload.duplicates` | `reuse` | The same uploader uploading the same content again: `reuse`, `allow` or `reject`. |
 | `upload.image.*` | see the media crate | Decompression-bomb and cost limits for images (pixels, frames, memory, time). Keep the defaults unless measured. |
@@ -689,6 +689,15 @@ names the index in use.
   process; behind a reverse proxy, configure `http.trusted_proxies` so the client address is
   the visitor's.
 
+### Visitors who do not want to be counted
+
+*Written, awaiting independent verification.* When a visitor's browser asks for it with Global Privacy
+Control (`Sec-GPC: 1`) or Do Not Track (`DNT: 1`), plugins are not sent the events that count page
+views, missing pages, searches, followed short links, and what is done on a page or with a plugin's
+piece. Their numbers are then lower than those of the web server's log. Only these events are left
+out: a plugin still answers these visitors' requests and gets what they send it, such as a form, an
+order or a sign-up, and the pages are the same for them.
+
 ### Cookies
 
 *Written, awaiting independent verification.* Corlith sets two cookies, both for its own forms
@@ -832,7 +841,9 @@ start, as a `warning:` line on `/healthz`, and on the admin dashboard:
 Corlith limits sign-in attempts, sign-up and reset requests, and mail per client address. If a
 reverse proxy sits in front of the site and Corlith does not know it, every visitor appears to
 come from the proxy. One visitor could then use up the limits for everyone. So production makes
-you say how clients reach the server.
+you say how clients reach the server. The same goes for changes that are carried out after their
+browser has left: 16 at once for one address, so behind a proxy that is missing from
+`http.trusted_proxies` all visitors share 16 places, and one more is cut off halfway.
 
 - **Clients connect directly** (no proxy, or a load balancer that keeps client addresses): set
   `http.behind_proxy = false`.
@@ -946,6 +957,13 @@ To run them in a separate process:
 1. On the web server, set `jobs.workers = false`.
 2. Run `corlith jobs work` with the same settings. It stops on Ctrl-C or SIGTERM. Running jobs
    get `jobs.shutdown_grace_secs` to finish, and the rest are handed back.
+
+A server that is told to stop takes no new requests, answers those under way, gives changes whose
+browser has left up to 20 seconds, and then running jobs their `jobs.shutdown_grace_secs`. Let your
+process manager wait longer than both together, 90 seconds with the defaults, or it cuts
+off what is still being written: `stop_grace_period: 90s` in Docker Compose (which waits only 10
+seconds by itself), `docker stop --time 90`, `TimeoutStopSec=90` in a systemd unit,
+`terminationGracePeriodSeconds: 90` in Kubernetes.
 
 Look at and manage jobs:
 

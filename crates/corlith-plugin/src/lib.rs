@@ -94,8 +94,8 @@ pub use hook_policy::{
 };
 pub use host::{Host, LogLevel, OutboundRequest, OutboundResponse};
 pub use host_services::{
-    AskedItem, Callee, ContentService, DataService, HostServices, MailJobsService, NoServices,
-    OutsideService, PackagesService, RecordsService, ServiceResult, VisitorsService,
+    AskedItem, Callee, ContentService, DataService, HostServices, MailJobsService, MediaReach,
+    NoServices, OutsideService, PackagesService, RecordsService, ServiceResult, VisitorsService,
 };
 pub use interface::InterfaceVersion;
 pub use limits::{ArchiveLimits, Limits};

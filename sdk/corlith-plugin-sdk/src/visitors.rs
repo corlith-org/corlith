@@ -25,6 +25,12 @@ pub const MAX_GRANT_DAYS: i64 = 365;
 /// Most downloads of one file grant.
 pub const MAX_DOWNLOADS: u32 = 100;
 /// Most gate rules, and redirect rules, of one package.
+/// Most exceptions of one gate rule.
+pub const MAX_EXCEPTIONS: usize = 20;
+/// Longest somebody stays let in after a password.
+pub const MAX_STAY_DAYS: u16 = 90;
+/// Longest `Retry-After`: 30 days.
+pub const MAX_RETRY_AFTER: u32 = 30 * 86_400;
 pub const MAX_RULES: usize = 200;
 /// Longest pattern of a redirect rule.
 pub const MAX_PATTERN_BYTES: usize = 200;
@@ -187,6 +193,33 @@ pub struct GateScope {
     pub until: Option<String>,
 }
 
+/// What a rule leaves open of all it closes. Everything given must hold, and something must be.
+///
+/// An item is open by its address only when each of its addresses that the rule closes, one in each
+/// language, is below a `path` left open: one of them elsewhere, and it stays closed at all of them. What is open here may be
+/// closed by another rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GateException {
+    /// Pages at this path and below it, within the rule's own. `/` is the start page alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+}
+
+/// How long whoever knew the password stays let in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStay {
+    /// Until the browser closes, and a day at most.
+    Browser,
+    /// 1 to [`MAX_STAY_DAYS`].
+    Days(u16),
+}
+
 /// What others see.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "show", rename_all = "snake_case", deny_unknown_fields)]
@@ -200,6 +233,8 @@ pub enum GateAnswer {
     Teaser { message: String },
     /// Another page of this site.
     Page { path: String },
+    /// What the site says of an address nothing is at. No way in is shown.
+    NotFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +264,19 @@ pub struct GateRule {
     #[serde(default)]
     pub private_link: bool,
     pub answer: GateAnswer,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<GateException>,
+    /// Accounts with any of these roles do not pass, whatever other roles, password or link they
+    /// have. Never those who run the site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_out: Vec<String>,
+    /// 30 days if unsaid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay: Option<GateStay>,
+    /// With an answer of status `soon`: after how many seconds to ask again (`Retry-After`). The
+    /// host says less where the rule ends sooner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u32>,
 }
 
 /// Whether a path names a page of the site a package may speak about: no address elsewhere, no
@@ -261,7 +309,53 @@ fn check_names<'a>(what: &str, names: impl IntoIterator<Item = &'a String>) -> C
     Ok(())
 }
 
+impl GateException {
+    fn check(&self, scope: &GateScope) -> Checked {
+        if *self == Self::default() {
+            return invalid("an exception names a path, a subtype or an item");
+        }
+        let top = scope.path.as_deref().filter(|path| *path != "/");
+        match self.path.as_deref() {
+            None => {}
+            Some("/") if top.is_none() => {}
+            Some(path) => {
+                check_page_path("the open path", path)?;
+                let path = path.trim_end_matches('/').to_lowercase();
+                let within = top.is_none_or(|top| {
+                    let top = top.trim_end_matches('/').to_lowercase();
+                    path.strip_prefix(&top)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                });
+                if !within {
+                    return invalid("an open path is below the closed one");
+                }
+            }
+        }
+        check_names("a subtype", &self.subtype)?;
+        if let Some(item) = &self.item {
+            check_key("the item", item)?;
+        }
+        Ok(())
+    }
+}
+
 impl GateRule {
+    /// A rule that closes the whole site to everybody.
+    pub fn new(name: impl Into<String>, answer: GateAnswer) -> Self {
+        Self {
+            name: name.into(),
+            scope: GateScope::default(),
+            roles: Vec::new(),
+            password_setting: None,
+            private_link: false,
+            answer,
+            except: Vec::new(),
+            kept_out: Vec::new(),
+            stay: None,
+            retry_after: None,
+        }
+    }
+
     /// `mount`: the package's own, for the links in a document.
     fn check(&self, mount: &str) -> Checked {
         let scope = &self.scope;
@@ -283,6 +377,26 @@ impl GateRule {
         }
         check_names("a role", &self.roles)?;
         check_names("the setting", &self.password_setting)?;
+        check_names("a role kept out", &self.kept_out)?;
+        if self.kept_out.iter().any(|role| self.roles.contains(role)) {
+            return invalid("a role is let in or kept out, not both");
+        }
+        if self.except.len() > MAX_EXCEPTIONS {
+            return invalid(format!("at most {MAX_EXCEPTIONS} exceptions"));
+        }
+        self.except.iter().try_for_each(|open| open.check(scope))?;
+        if matches!(self.stay, Some(GateStay::Days(days)) if !(1..=MAX_STAY_DAYS).contains(&days)) {
+            return invalid(format!("somebody stays let in 1 to {MAX_STAY_DAYS} days"));
+        }
+        if let Some(seconds) = self.retry_after {
+            let soon = GateStatus::Soon;
+            if !matches!(&self.answer, GateAnswer::Document { status, .. } if *status == soon) {
+                return invalid("`retry_after` goes with the status `soon`");
+            }
+            if !(1..=MAX_RETRY_AFTER).contains(&seconds) {
+                return invalid(format!("`retry_after` is 1 to {MAX_RETRY_AFTER} seconds"));
+            }
+        }
         match &self.answer {
             GateAnswer::Document { document, .. } => match document.validate(mount) {
                 Ok(()) => Ok(()),
@@ -290,6 +404,7 @@ impl GateRule {
             },
             GateAnswer::Teaser { message } => check_block("the message", message),
             GateAnswer::Page { path } => check_page_path("the page", path),
+            GateAnswer::NotFound => Ok(()),
         }
     }
 }
@@ -462,6 +577,51 @@ pub fn check_site_file(name: &str, text: &str) -> Checked {
     Ok(())
 }
 
+/// Most pages of one package in the sitemap.
+pub const MAX_SITEMAP_PAGES: usize = 5_000;
+const MAX_SITEMAP_PATH: usize = 500;
+
+/// A public page of the package for the sitemap.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SitemapPage {
+    /// As the package's own route has it, with its placeholders filled in: `""`, `list`,
+    /// `items/red-shoes`. The host writes the address the page has on the site.
+    pub path: String,
+    /// When what it shows last changed: `YYYY-MM-DDTHH:MM:SSZ`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
+}
+
+pub fn check_sitemap(pages: &[SitemapPage]) -> Checked {
+    if pages.len() > MAX_SITEMAP_PAGES {
+        return Err(ServiceError::too_large(format!(
+            "at most {MAX_SITEMAP_PAGES} pages"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for page in pages {
+        let path = page.path.as_str();
+        let plain = path.len() <= MAX_SITEMAP_PATH
+            && !path.contains(['?', '#', '%', '\\'])
+            && !path.chars().any(|c| c.is_control() || c.is_whitespace())
+            && (path.is_empty()
+                || !path
+                    .split('/')
+                    .any(|segment| ["", ".", ".."].contains(&segment)));
+        if !plain {
+            return invalid("a page is named by the path of its route, without `/` before it");
+        }
+        if !seen.insert(path) {
+            return invalid(format!("`{path}` is there twice"));
+        }
+        if page.changed.as_deref().is_some_and(|time| !is_time(time)) {
+            return invalid("a time is written `YYYY-MM-DDTHH:MM:SSZ`");
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------
 // People
 
@@ -545,6 +705,18 @@ pub struct PiecePage {
     /// The same on the page of a term.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub term: Option<PageShows>,
+    /// The headings of its body in order, for a piece with `outline = true` in the manifest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outline: Vec<PageHeading>,
+}
+
+/// A heading of a page. `#` and its anchor is a link to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageHeading {
+    /// 1 to 6.
+    pub level: u8,
+    pub text: String,
+    pub anchor: String,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -713,7 +885,7 @@ pub enum Interaction {
     Submit,
 }
 
-/// `piece.interacted`: counted per piece and hour, for the package whose piece it is.
+/// `piece.interacted`: counted per piece and minute, for the package whose piece it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceInteracted {
     pub at: String,
@@ -900,6 +1072,7 @@ pub struct MemoryVisitors {
     pub redirects: Vec<RedirectRule>,
     pub short_links: BTreeMap<String, ShortLink>,
     pub files: BTreeMap<String, String>,
+    pub sitemap: Vec<SitemapPage>,
     /// What this visitor may see.
     pub cards: Vec<Card>,
     next: u64,
@@ -1045,7 +1218,45 @@ mod tests {
         ] {
             assert!(check(bad.clone()).is_err(), "{bad}");
         }
+        let soon = json!({"show": "document", "status": "soon", "document": {"version": 1, "title": "x", "body": []}});
+        for good in [
+            json!({"name": "a", "answer": {"show": "not_found"}}),
+            json!({"name": "a", "answer": answer, "stay": "browser", "kept_out": ["guest"]}),
+            json!({"name": "a", "answer": answer, "stay": {"days": 90},
+                   "except": [{"path": "/"}, {"path": "/news"}, {"subtype": "event"}]}),
+            json!({"name": "a", "scope": {"path": "/members"}, "answer": answer,
+                   "except": [{"path": "/members/join", "subtype": "page"}]}),
+            json!({"name": "a", "answer": soon, "retry_after": 3600}),
+        ] {
+            assert_eq!(check(good.clone()), Ok(()), "{good}");
+        }
+        for bad in [
+            json!({"name": "a", "answer": answer, "stay": {"days": 0}}),
+            json!({"name": "a", "answer": answer, "stay": {"days": 91}}),
+            json!({"name": "a", "answer": answer, "roles": ["a"], "kept_out": ["a"]}),
+            json!({"name": "a", "answer": answer, "kept_out": ["A"]}),
+            json!({"name": "a", "answer": answer, "except": [{}]}),
+            json!({"name": "a", "answer": answer, "except": [{"path": "/admin"}]}),
+            json!({"name": "a", "answer": answer, "except": [{"from": "2027-01-01T00:00:00Z"}]}),
+            json!({"name": "a", "answer": answer, "except": vec![json!({"path": "/a"}); 21]}),
+            json!({"name": "a", "answer": answer, "retry_after": 60}),
+            json!({"name": "a", "answer": soon, "retry_after": 0}),
+        ] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
+        // Only what the rule closes can be left open.
+        for path in ["/", "/other", "/members", "/members/", "/membership"] {
+            let bad = json!({"name": "a", "scope": {"path": "/members"}, "answer": answer,
+                             "except": [{"path": path}]});
+            assert!(check(bad).is_err(), "{path}");
+        }
+        // What a rule of before says is what it said: nothing new is written of it either.
         let rule: GateRule = read(json!({"name": "a", "answer": answer})).expect("valid");
+        assert_eq!(rule, GateRule::new("a", rule.answer.clone()));
+        let written = serde_json::to_value(&rule).expect("written");
+        for new in ["except", "kept_out", "stay", "retry_after"] {
+            assert!(written.get(new).is_none(), "{new}");
+        }
         assert!(check_gate(&[rule.clone(), rule.clone()], "/plugins/gate/").is_err());
         assert!(check_gate(&vec![rule; MAX_RULES + 1], "/plugins/gate/").is_err());
     }
@@ -1131,6 +1342,45 @@ mod tests {
         let large = "x".repeat(MAX_SITE_FILE_BYTES + 1);
         assert_eq!(
             check_site_file("ads.txt", &large).expect_err("large").code,
+            "too_large"
+        );
+    }
+
+    #[test]
+    fn pages_for_the_sitemap_are_the_packages_own_paths() {
+        let page = |path: &str, changed: Option<&str>| SitemapPage {
+            path: path.to_owned(),
+            changed: changed.map(str::to_owned),
+        };
+        let good = [
+            page("", None),
+            page("items/red-shoes", Some("2027-01-01T00:00:00Z")),
+        ];
+        check_sitemap(&good).expect("valid");
+        for path in [
+            "/items",
+            "//evil.example",
+            "a//b",
+            "a/../b",
+            "a?b=c",
+            "a#b",
+            "a%2Fb",
+            "a b",
+            "a/",
+            "a\\b",
+        ] {
+            assert!(check_sitemap(&[page(path, None)]).is_err(), "{path}");
+        }
+        assert!(check_sitemap(&[page("a", Some("yesterday"))]).is_err());
+        assert!(
+            check_sitemap(&[page("a", None), page("a", None)]).is_err(),
+            "twice"
+        );
+        let many: Vec<_> = (0..=MAX_SITEMAP_PAGES)
+            .map(|at| page(&at.to_string(), None))
+            .collect();
+        assert_eq!(
+            check_sitemap(&many).expect_err("too many").code,
             "too_large"
         );
     }

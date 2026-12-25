@@ -278,6 +278,12 @@ pub struct InUse {
     /// The pieces of each plugin that may show some. (One of an interface before 0.3 declares
     /// none, only the hook.)
     pub pieces: BTreeMap<Identifier, Vec<Piece>>,
+    /// Their pages in a signed-in person's own area, by package.
+    pub account_pages: Vec<super::account::Declared>,
+    /// What the site's script counts for them.
+    pub measures: Vec<crate::plugin_events::DeclaredMeasure>,
+    /// Those told what visitors do with their pieces.
+    pub counted: BTreeSet<Identifier>,
 }
 
 /// [`InUse`], read once per change of the site.
@@ -315,6 +321,16 @@ async fn read(ctx: &AppContext) -> Result<InUse> {
         &chosen(ctx).await?,
         ctx.paths.reserved(),
     );
+    let account_pages = running.iter().flat_map(super::account::declared).collect();
+    let measures = running
+        .iter()
+        .flat_map(|plugin| crate::plugin_events::declared(&plugin.manifest, &plugin.granted))
+        .collect();
+    let counted = running
+        .iter()
+        .filter(|one| crate::plugin_events::hears_of_pieces(&one.manifest, &one.granted))
+        .map(|plugin| plugin.id.clone())
+        .collect();
     let pieces = running
         .into_iter()
         .filter(|plugin| {
@@ -325,7 +341,13 @@ async fn read(ctx: &AppContext) -> Result<InUse> {
         })
         .map(|plugin| (plugin.id, plugin.manifest.pieces))
         .collect();
-    Ok(InUse { addresses, pieces })
+    Ok(InUse {
+        addresses,
+        pieces,
+        account_pages,
+        measures,
+        counted,
+    })
 }
 
 /// What is in use now.

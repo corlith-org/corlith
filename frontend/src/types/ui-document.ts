@@ -147,6 +147,18 @@ export interface UiEntry {
   rest?: { text: string; href: UiHref };
 }
 
+/** A link of a `links` node. */
+export interface UiRowLink {
+  text: string;
+  href: UiHref;
+  icon?: string;
+  /** Added by the host. */
+  lines?: string;
+  icon_only?: boolean;
+  button?: "primary" | "secondary" | "danger";
+  current?: boolean;
+}
+
 export type UiNode =
   | { type: "heading"; /** 1–6 */ level: number; text: string }
   | { type: "text"; text: string }
@@ -163,6 +175,8 @@ export type UiNode =
     }
   | { type: "notice" | "badge"; level: UiNoticeLevel; text: string }
   | { type: "link"; text: string; href: UiHref }
+  | { type: "icon"; icon: string; /** Added by the host. */ lines?: string; text?: string; label?: string; size?: "small" | "medium" | "large" }
+  | { type: "links"; label: string; links: UiRowLink[]; stacked?: boolean }
   | { type: "button"; text: string; href: UiHref; style?: "primary" | "secondary" | "danger" }
   | UiForm
   | { type: "section"; title?: string; children: UiNode[] }
@@ -170,6 +184,7 @@ export type UiNode =
   | { type: "gallery"; images: UiPicture[]; viewer?: boolean }
   | { type: "rating"; value: number; max: number; count?: number }
   | { type: "quote"; text: string; title?: string; name?: string; detail?: string; href?: UiHref; source?: string; picture?: UiPicture; rating?: number }
+  | { type: "person"; name: string; href?: UiHref; role?: string; text?: string; picture?: UiPicture; links?: UiRowLink[] }
   | { type: "thread"; label?: string; entries: UiEntry[] }
   | { type: "progress"; label: string; value: number; max: number }
   | { type: "chart"; kind: "bar" | "line" | "share"; title: string; labels: string[]; series: { name: string; values: number[] }[] }
@@ -190,22 +205,25 @@ export type UiNode =
   | {
       type: "slides";
       label: string;
-      slides: { picture?: UiPicture; layers?: { place: UiPlace; narrow?: UiPlace; children: UiNode[] }[]; href?: UiHref }[];
+      slides: { picture?: UiPicture; layers?: { place: UiPlace; narrow?: UiPlace; children: UiNode[] }[]; href?: UiHref; seconds?: number }[];
       autoplay_seconds?: number;
       transition?: "none" | "fade" | "slide";
       thumbnails?: boolean;
       full_width?: boolean;
+      across?: number;
+      stops?: boolean;
+      words_below?: boolean;
     }
   | { type: "pdf"; title: string; src: string; download?: boolean }
   | { type: "audio"; title: string; src: string; artwork?: UiPicture; chapters?: { title: string; seconds: number }[]; transcript?: string }
-  | { type: "compare"; label: string; before: UiPicture; after: UiPicture }
+  | { type: "compare"; label: string; before: UiPicture; after: UiPicture; start?: number; upright?: boolean }
   | {
       type: "map";
       title: string;
       markers: { title: string; latitude: number; longitude: number; text?: string; href?: UiHref }[];
       shapes?: { title: string; outline: [number, number][]; closed?: boolean }[];
     }
-  | { type: "floating"; corner: "top_left" | "top_right" | "bottom_left" | "bottom_right"; children: UiNode[] }
+  | { type: "floating"; corner: "top_left" | "top_right" | "bottom_left" | "bottom_right"; children?: UiNode[]; button?: { text: string; icon?: string; round?: boolean; href?: UiHref }; distance?: "near" | "usual" | "far"; screens?: "all" | "phones" | "not_phones" }
   | {
       type: "schedule";
       view: "day" | "week" | "month" | "list" | "timeline";
@@ -224,7 +242,7 @@ export type UiNode =
       ticket?: string;
       key?: string;
     }
-  | { type: "pictures"; layout: "grid" | "justified" | "masonry" | "single"; pictures: UiPicture[]; viewer?: boolean; per_page?: number }
+  | { type: "pictures"; layout: "grid" | "justified" | "masonry" | "single"; pictures: UiPicture[]; viewer?: boolean; per_page?: number; columns?: number; shape?: "own" | "square" | "landscape" | "wide"; caption_place?: "below" | "over" | "none"; links?: UiHref[] }
   | { type: "answer"; focus?: boolean; children: UiNode[] }
   | { type: "region"; id: string; children: UiNode[]; refresh?: { href: UiHref; seconds: number } }
   | { type: "updates"; region: string; children: UiNode[] }

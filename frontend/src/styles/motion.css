@@ -1,0 +1,769 @@
+/* The core's own movements of parts that arrive or follow the scrolling, and of icons that are
+ * drawn (`lib/motion.ts` has the classes), linked by the pages that have one. Each is only a beginning: a part ends as its own look has it, and without
+ * this file or a script it is simply there. `app.css` ends every movement at once for readers who
+ * asked for less. */
+
+/* What comes from the side makes no page wider. */
+html:has(.motion, .scrolls) {
+  overflow-x: clip;
+}
+
+@layer corlith-look {
+  .motion {
+    --motion: none;
+    --motion-side: -3rem;
+    --motion-left: 0;
+    --motion-right: 100%;
+    --motion-time-a: 0;
+    --motion-time-b: 0;
+    --motion-delay-a: 0;
+    --motion-delay-b: 0;
+    --motion-each-a: 0;
+    --motion-each-b: 0;
+    --motion-at: 0;
+    --motion-state: running;
+  }
+
+  .motion:dir(rtl) {
+    --motion-side: 3rem;
+    --motion-left: 100%;
+    --motion-right: 0;
+  }
+
+  :is(.motion--load, .motion--waits, .motion--now):not(.motion--each),
+  .motion--each:is(.motion--load, .motion--waits, .motion--now) > :not(.part-behind, .part-edge) {
+    --motion-for: calc((var(--motion-time-a) + var(--motion-time-b)) * 0.1s);
+    --motion-after: calc((var(--motion-delay-a) + var(--motion-delay-b)) * 0.1s + var(--motion-at) * (var(--motion-each-a) + var(--motion-each-b)) * 0.05s);
+
+    animation: var(--motion) var(--motion-for) cubic-bezier(0.2, 0.7, 0.2, 1) var(--motion-after) backwards var(--motion-state);
+  }
+
+  .motion--waits {
+    --motion-state: paused;
+  }
+
+  .motion--each > :nth-child(2) {
+    --motion-at: 1;
+  }
+
+  .motion--each > :nth-child(3) {
+    --motion-at: 2;
+  }
+
+  .motion--each > :nth-child(4) {
+    --motion-at: 3;
+  }
+
+  .motion--each > :nth-child(5) {
+    --motion-at: 4;
+  }
+
+  .motion--each > :nth-child(6) {
+    --motion-at: 5;
+  }
+
+  .motion--each > :nth-child(7) {
+    --motion-at: 6;
+  }
+
+  .motion--each > :nth-child(8) {
+    --motion-at: 7;
+  }
+
+  .motion--each > :nth-child(9) {
+    --motion-at: 8;
+  }
+
+  .motion--each > :nth-child(10) {
+    --motion-at: 9;
+  }
+
+  .motion--each > :nth-child(11) {
+    --motion-at: 10;
+  }
+
+  .motion--each > :nth-child(n + 12) {
+    --motion-at: 11;
+  }
+
+  .motion-fade {
+    --motion: motion-fade;
+  }
+
+  .motion-rise {
+    --motion: motion-rise;
+  }
+
+  .motion-drop {
+    --motion: motion-drop;
+  }
+
+  .motion-from-start {
+    --motion: motion-from-start;
+  }
+
+  .motion-from-end {
+    --motion: motion-from-end;
+  }
+
+  .motion-grow {
+    --motion: motion-grow;
+  }
+
+  .motion-shrink {
+    --motion: motion-shrink;
+  }
+
+  .motion-stretch {
+    --motion: motion-stretch;
+  }
+
+  .motion-lean {
+    --motion: motion-lean;
+  }
+
+  .motion-tilt {
+    --motion: motion-tilt;
+  }
+
+  .motion-swing {
+    --motion: motion-swing;
+  }
+
+  .motion-focus {
+    --motion: motion-focus;
+  }
+
+  .motion-unroll {
+    --motion: motion-unroll;
+  }
+
+  .motion-wipe {
+    --motion: motion-wipe;
+  }
+
+  .motion-open {
+    --motion: motion-open;
+  }
+
+  .motion-bounce {
+    --motion: motion-bounce;
+  }
+
+  .motion-time-10 {
+    --motion-time-a: 10;
+  }
+
+  .motion-time-20 {
+    --motion-time-a: 20;
+  }
+
+  .motion-time-30 {
+    --motion-time-a: 30;
+  }
+
+  .motion-time-40 {
+    --motion-time-a: 40;
+  }
+
+  .motion-time-50 {
+    --motion-time-a: 50;
+  }
+
+  .motion-time-60 {
+    --motion-time-a: 60;
+  }
+
+  .motion-time-70 {
+    --motion-time-a: 70;
+  }
+
+  .motion-time-80 {
+    --motion-time-a: 80;
+  }
+
+  .motion-time-90 {
+    --motion-time-a: 90;
+  }
+
+  .motion-time-100 {
+    --motion-time-a: 100;
+  }
+
+  .motion-time-1 {
+    --motion-time-b: 1;
+  }
+
+  .motion-time-2 {
+    --motion-time-b: 2;
+  }
+
+  .motion-time-3 {
+    --motion-time-b: 3;
+  }
+
+  .motion-time-4 {
+    --motion-time-b: 4;
+  }
+
+  .motion-time-5 {
+    --motion-time-b: 5;
+  }
+
+  .motion-time-6 {
+    --motion-time-b: 6;
+  }
+
+  .motion-time-7 {
+    --motion-time-b: 7;
+  }
+
+  .motion-time-8 {
+    --motion-time-b: 8;
+  }
+
+  .motion-time-9 {
+    --motion-time-b: 9;
+  }
+
+  .motion-delay-10 {
+    --motion-delay-a: 10;
+  }
+
+  .motion-delay-20 {
+    --motion-delay-a: 20;
+  }
+
+  .motion-delay-30 {
+    --motion-delay-a: 30;
+  }
+
+  .motion-delay-40 {
+    --motion-delay-a: 40;
+  }
+
+  .motion-delay-50 {
+    --motion-delay-a: 50;
+  }
+
+  .motion-delay-60 {
+    --motion-delay-a: 60;
+  }
+
+  .motion-delay-70 {
+    --motion-delay-a: 70;
+  }
+
+  .motion-delay-80 {
+    --motion-delay-a: 80;
+  }
+
+  .motion-delay-90 {
+    --motion-delay-a: 90;
+  }
+
+  .motion-delay-100 {
+    --motion-delay-a: 100;
+  }
+
+  .motion-delay-1 {
+    --motion-delay-b: 1;
+  }
+
+  .motion-delay-2 {
+    --motion-delay-b: 2;
+  }
+
+  .motion-delay-3 {
+    --motion-delay-b: 3;
+  }
+
+  .motion-delay-4 {
+    --motion-delay-b: 4;
+  }
+
+  .motion-delay-5 {
+    --motion-delay-b: 5;
+  }
+
+  .motion-delay-6 {
+    --motion-delay-b: 6;
+  }
+
+  .motion-delay-7 {
+    --motion-delay-b: 7;
+  }
+
+  .motion-delay-8 {
+    --motion-delay-b: 8;
+  }
+
+  .motion-delay-9 {
+    --motion-delay-b: 9;
+  }
+
+  .motion-each-10 {
+    --motion-each-a: 10;
+  }
+
+  .motion-each-20 {
+    --motion-each-a: 20;
+  }
+
+  .motion-each-30 {
+    --motion-each-a: 30;
+  }
+
+  .motion-each-40 {
+    --motion-each-a: 40;
+  }
+
+  .motion-each-1 {
+    --motion-each-b: 1;
+  }
+
+  .motion-each-2 {
+    --motion-each-b: 2;
+  }
+
+  .motion-each-3 {
+    --motion-each-b: 3;
+  }
+
+  .motion-each-4 {
+    --motion-each-b: 4;
+  }
+
+  .motion-each-5 {
+    --motion-each-b: 5;
+  }
+
+  .motion-each-6 {
+    --motion-each-b: 6;
+  }
+
+  .motion-each-7 {
+    --motion-each-b: 7;
+  }
+
+  .motion-each-8 {
+    --motion-each-b: 8;
+  }
+
+  .motion-each-9 {
+    --motion-each-b: 9;
+  }
+
+  @media (max-width: 767px) {
+    .motion-not--767 {
+      --motion: none;
+    }
+  }
+
+  @media (min-width: 768px) and (max-width: 1024px) {
+    .motion-not-768-1024 {
+      --motion: none;
+    }
+  }
+
+  @media (min-width: 1025px) {
+    .motion-not-1025- {
+      --motion: none;
+    }
+  }
+
+  /* What still waits is there for paper, and for a reader who asks for less motion meanwhile. */
+  @media print, (prefers-reduced-motion: reduce) {
+    .motion--waits {
+      --motion: none;
+    }
+  }
+
+  /* With the scrolling: while the part passes through the window, and as it goes out at the top,
+   * where it stays readable. Only `translate`, `scale` and `rotate` of their own, so that neither
+   * the look's transform nor the arrival is lost. */
+  .scrolls {
+    --follows: none;
+    --leaves: none;
+    --scroll-side: 1;
+    --scroll-by: 3rem;
+    --scroll-scale: 0.12;
+    --scroll-turn: 6deg;
+    --scroll-faint: 0.8;
+    --scroll-small: 0.94;
+    --scroll-blur: 1px;
+  }
+
+  .scrolls:dir(rtl) {
+    --scroll-side: -1;
+  }
+
+  .scrolls--by-1 {
+    --scroll-by: 1.5rem;
+    --scroll-scale: 0.06;
+    --scroll-turn: 3deg;
+    --scroll-faint: 0.9;
+    --scroll-small: 0.97;
+    --scroll-blur: 0.5px;
+  }
+
+  .scrolls--by-3 {
+    --scroll-by: 6rem;
+    --scroll-scale: 0.2;
+    --scroll-turn: 12deg;
+    --scroll-faint: 0.7;
+    --scroll-small: 0.9;
+    --scroll-blur: 1.5px;
+  }
+
+  .scrolls--slower {
+    --follows: follows-slower;
+  }
+
+  .scrolls--faster {
+    --follows: follows-faster;
+  }
+
+  .scrolls--to-start {
+    --follows: follows-to-start;
+  }
+
+  .scrolls--to-end {
+    --follows: follows-to-end;
+  }
+
+  .scrolls--grow {
+    --follows: follows-grow;
+  }
+
+  .scrolls--shrink {
+    --follows: follows-shrink;
+  }
+
+  .scrolls--turn {
+    --follows: follows-turn;
+  }
+
+  .scrolls--leaves-fade {
+    --leaves: leaves-fade;
+  }
+
+  .scrolls--leaves-shrink {
+    --leaves: leaves-shrink;
+  }
+
+  .scrolls--leaves-blur {
+    --leaves: leaves-blur;
+  }
+
+  @media (max-width: 767px) {
+    .scrolls-not--767 {
+      --follows: none;
+      --leaves: none;
+    }
+  }
+
+  @media (min-width: 768px) and (max-width: 1024px) {
+    .scrolls-not-768-1024 {
+      --follows: none;
+      --leaves: none;
+    }
+  }
+
+  @media (min-width: 1025px) {
+    .scrolls-not-1025- {
+      --follows: none;
+      --leaves: none;
+    }
+  }
+
+  .scrolls--still {
+    --follows: none;
+    --leaves: none;
+  }
+
+  @supports (animation-timeline: view()) {
+    @media screen and (prefers-reduced-motion: no-preference) {
+      .scrolls {
+        animation: var(--follows) linear both, var(--leaves) linear forwards;
+        animation-timeline: view(), view();
+        animation-range: cover, exit;
+      }
+
+      .scrolls.motion:is(.motion--load, .motion--waits, .motion--now):not(.motion--each) {
+        animation: var(--motion) var(--motion-for) cubic-bezier(0.2, 0.7, 0.2, 1) var(--motion-after) backwards var(--motion-state), var(--follows) linear both, var(--leaves) linear forwards;
+        animation-timeline: auto, view(), view();
+        animation-range: normal, cover, exit;
+      }
+
+      .draws--scroll {
+        view-timeline-name: --draws;
+      }
+
+      .draws--scroll path {
+        animation: draws linear both;
+        animation-timeline: --draws;
+        animation-range: entry 50% cover 50%;
+      }
+    }
+  }
+
+/* Leaning towards the mouse: how far, the script says (`active/tilt.ts`). */
+  :has(> .tilts) {
+    perspective: 60rem;
+  }
+
+  .tilts {
+    transition: rotate 150ms ease-out;
+  }
+
+  @keyframes follows-slower {
+    from {
+      translate: 0 calc(-1 * var(--scroll-by));
+    }
+
+    to {
+      translate: 0 var(--scroll-by);
+    }
+  }
+
+  @keyframes follows-faster {
+    from {
+      translate: 0 var(--scroll-by);
+    }
+
+    to {
+      translate: 0 calc(-1 * var(--scroll-by));
+    }
+  }
+
+  @keyframes follows-to-start {
+    from {
+      translate: calc(var(--scroll-side) * var(--scroll-by));
+    }
+
+    to {
+      translate: calc(-1 * var(--scroll-side) * var(--scroll-by));
+    }
+  }
+
+  @keyframes follows-to-end {
+    from {
+      translate: calc(-1 * var(--scroll-side) * var(--scroll-by));
+    }
+
+    to {
+      translate: calc(var(--scroll-side) * var(--scroll-by));
+    }
+  }
+
+  @keyframes follows-grow {
+    from {
+      scale: calc(1 - var(--scroll-scale));
+    }
+
+    to {
+      scale: calc(1 + var(--scroll-scale));
+    }
+  }
+
+  @keyframes follows-shrink {
+    from {
+      scale: calc(1 + var(--scroll-scale));
+    }
+
+    to {
+      scale: calc(1 - var(--scroll-scale));
+    }
+  }
+
+  @keyframes follows-turn {
+    from {
+      rotate: calc(-1 * var(--scroll-turn));
+    }
+
+    to {
+      rotate: var(--scroll-turn);
+    }
+  }
+
+  @keyframes leaves-fade {
+    to {
+      opacity: var(--scroll-faint);
+    }
+  }
+
+  @keyframes leaves-shrink {
+    to {
+      scale: var(--scroll-small);
+    }
+  }
+
+  @keyframes leaves-blur {
+    to {
+      filter: blur(var(--scroll-blur));
+    }
+  }
+
+  /* Icons whose lines are drawn; finished unless something moves them. */
+  .draws:is(.draws--load, .draws--now, .draws--waits) path,
+  .part-icon:is(:hover, :focus-visible) .draws--hover path {
+    animation: draws calc((var(--motion-time-a, 0) + var(--motion-time-b, 0)) * 0.1s) ease-in-out backwards, var(--draws-fill, none) 0.4s calc((var(--motion-time-a, 0) + var(--motion-time-b, 0)) * 0.1s) backwards;
+  }
+
+  .draws--waits path {
+    animation-play-state: paused;
+  }
+
+  .draws:is(.draws--filled-before, .draws--filled-after) path {
+    fill: currentColor;
+    fill-opacity: 0.25;
+  }
+
+  .draws--filled-after {
+    --draws-fill: draws-fill;
+  }
+
+  @media print, (prefers-reduced-motion: reduce) {
+    .draws path {
+      animation: none;
+    }
+  }
+
+  /* A little more than 1, so that no round end shows before its line begins. */
+  @keyframes draws {
+    from {
+      stroke-dasharray: 1 2;
+      stroke-dashoffset: 1.01;
+    }
+
+    to {
+      stroke-dasharray: 1 2;
+      stroke-dashoffset: 0;
+    }
+  }
+
+  /* Not of `fill` itself: mixed from the words' colour, it makes Chromium 160 crash. */
+  @keyframes draws-fill {
+    from {
+      fill-opacity: 0;
+    }
+  }
+
+  @keyframes motion-fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes motion-rise {
+    from {
+      opacity: 0;
+      transform: translateY(2.5rem);
+    }
+  }
+
+  @keyframes motion-drop {
+    from {
+      opacity: 0;
+      transform: translateY(-2.5rem);
+    }
+  }
+
+  @keyframes motion-from-start {
+    from {
+      opacity: 0;
+      transform: translateX(var(--motion-side));
+    }
+  }
+
+  @keyframes motion-from-end {
+    from {
+      opacity: 0;
+      transform: translateX(calc(-1 * var(--motion-side)));
+    }
+  }
+
+  @keyframes motion-grow {
+    from {
+      opacity: 0;
+      transform: scale(0.85);
+    }
+  }
+
+  @keyframes motion-shrink {
+    from {
+      opacity: 0;
+      transform: scale(1.15);
+    }
+  }
+
+  @keyframes motion-stretch {
+    from {
+      opacity: 0;
+      transform: scaleX(0.6);
+    }
+  }
+
+  @keyframes motion-lean {
+    from {
+      opacity: 0;
+      transform: rotate(-6deg);
+    }
+  }
+
+  @keyframes motion-tilt {
+    from {
+      opacity: 0;
+      transform: perspective(60rem) rotateX(35deg);
+    }
+  }
+
+  @keyframes motion-swing {
+    from {
+      opacity: 0;
+      transform: perspective(60rem) rotateY(35deg);
+    }
+  }
+
+  @keyframes motion-focus {
+    from {
+      opacity: 0;
+      filter: blur(0.75rem);
+    }
+  }
+
+  @keyframes motion-unroll {
+    from {
+      clip-path: inset(0 0 100%);
+    }
+  }
+
+  @keyframes motion-wipe {
+    from {
+      clip-path: inset(0 var(--motion-right) 0 var(--motion-left));
+    }
+  }
+
+  @keyframes motion-open {
+    from {
+      clip-path: inset(50%);
+    }
+  }
+
+  @keyframes motion-bounce {
+    from {
+      opacity: 0;
+      transform: translateY(2.5rem);
+    }
+
+    60% {
+      opacity: 1;
+      transform: translateY(-0.5rem);
+    }
+
+    80% {
+      transform: translateY(0.2rem);
+    }
+  }
+}

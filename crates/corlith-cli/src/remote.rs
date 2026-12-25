@@ -17,7 +17,7 @@ use corlith_tools::{exit, render};
 use crate::targets::{Place, Server, Target, Targets};
 use crate::{
     AiCommand, AiCommands, ApiCommand, AuditCommand, BackupCommand, CatalogueCommand, Cli, Command,
-    DbCommand, JobsCommand, LedgerKeyCommand, LogCommand, MailCommand, MediaCommand,
+    DbCommand, DesignCommand, JobsCommand, LedgerKeyCommand, LogCommand, MailCommand, MediaCommand,
     PersonalCommand, PluginCommand, SearchCommand, ThemeCommand, TokenCommand, UserCommand,
 };
 
@@ -492,6 +492,7 @@ fn weigh(command: &Command) -> Option<&'static str> {
             | ThemeCommand::Use { .. }
             | ThemeCommand::Settings { .. } => None,
         },
+        Command::Design(DesignCommand::Check) => None,
         Command::Search(SearchCommand::Rebuild | SearchCommand::Tool(_))
         | Command::Log(LogCommand::Tool(_) | LogCommand::Follow(_))
         | Command::Media(MediaCommand::Renditions(_))

@@ -4,7 +4,7 @@ import { useShared } from "../../hooks/useShared";
 import { cx } from "../../lib/cx";
 import { errorList } from "../../lib/errors";
 import { lookClasses } from "../../lib/formLook";
-import { isSensitiveField } from "../../lib/sensitive";
+import { asksForSecret } from "../../lib/sensitive";
 import { Button } from "../Button";
 import { Notice, useHydrated } from "../display";
 import { fieldSpecs, initialPairs, inUse, money, readPairs, shown, totalOf, type Earlier, type FieldSpec, type Pair } from "./answers";
@@ -26,25 +26,24 @@ const TRAP_FIELD = "contact-website";
 const BACK_FIELD = "_back";
 const FORM_KEY = "_form";
 
-const secret = (field: FieldSpec): boolean =>
-  // Hidden fields are not typed by the visitor, so they cannot collect a secret.
-  field.kind === "password" || (field.kind !== "hidden" && isSensitiveField(field.name, field.label)) || field.fields.some(secret);
+const secret = (field: FieldSpec, admin: boolean): boolean =>
+  asksForSecret(field, admin) || field.fields.some((inner) => secret(inner, admin));
 
 /** A plugin's form, or why it is not shown. */
 export function FormView({ node }: { node: Untrusted }) {
   const word = useWord();
-  const { pluginId } = useDocument();
-  const action = submission(pluginId, node.action, node.method === "GET");
-  if (action === null) {
-    return <Notice level="warning">{word("form-blocked")}</Notice>;
-  }
+  const { pluginId, admin } = useDocument();
   const fields = fieldSpecs(node.fields);
-  if (fields.some(secret)) {
+  if (node.withheld === true || fields.some((field) => secret(field, admin))) {
     return (
       <Notice level="error" title={word("secret-title")}>
         {word("secret-body")}
       </Notice>
     );
+  }
+  const action = submission(pluginId, node.action, node.method === "GET");
+  if (action === null) {
+    return <Notice level="warning">{word("form-blocked")}</Notice>;
   }
   return <Fields node={node} action={action} fields={fields} />;
 }

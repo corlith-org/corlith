@@ -312,3 +312,47 @@ admin-plugins-ui-form-blocked-body = Ce formulaire d'extension demande un mot de
 admin-plugins-ui-select = - Choisir -
 admin-plugins-ui-submit = Envoyer
 admin-plugins-ui-unsupported = Cette page d'extension utilise un format de document que ce site ne peut pas afficher.
+
+## What plugins do to the whole site.
+admin-plugin-site-title = Ce que les extensions font au site
+admin-plugin-site-help = Ce que les extensions ferment, et leurs liens courts. Vous voyez toujours tout le site ; aucune extension ne peut fermer l’administration ni la connexion.
+admin-plugin-site-plugin = Extension
+admin-plugin-site-closed = Parties fermées
+admin-plugin-site-none-closed = Rien n’est fermé.
+admin-plugin-site-held = { $plugin } ne fonctionne pas, et ce qu’elle a fermé reste fermé
+admin-plugin-site-held-help = Les visiteurs ne le revoient que lorsque vous en décidez : sur la page de l’extension, lancez une autre version, désactivez l’extension ou supprimez-la.
+admin-plugin-site-what = Fermé
+admin-plugin-site-when = De – à
+admin-plugin-site-who = Qui passe
+admin-plugin-site-links = Liens privés
+admin-plugin-site-everything = Tout le site
+admin-plugin-site-path = { $path } et au-dessous
+admin-plugin-site-subtype = contenu de type { $subtype }
+admin-plugin-site-item = élément { $item }
+admin-plugin-site-administrators = qui peut ouvrir l’administration
+admin-plugin-site-role = rôle { $role }
+admin-plugin-site-password = qui connaît le mot de passe
+admin-plugin-site-link = qui a un lien privé
+admin-plugin-site-except = sauf { $what }
+admin-plugin-site-start = la page d’accueil
+admin-plugin-site-not-found = les visiteurs apprennent qu’il n’y a rien
+admin-plugin-site-stay = qui garde alors l’accès { $days ->
+    [one] { $days } jour
+   *[other] { $days } jours
+}
+admin-plugin-site-stay-browser = qui garde alors l’accès jusqu’à la fermeture du navigateur, un jour au plus
+admin-plugin-site-kept-out = jamais le rôle { $role }
+admin-plugin-site-unknown-roles = { $plugin }, règle { $rule } : ce site n’a pas de rôle { $roles }
+admin-plugin-site-unknown-roles-help = Le nom du rôle est peut-être mal écrit, ou le rôle a été renommé ou supprimé. Il n’écarte personne et ne laisse entrer personne. Corrigez-le là où l’extension fait ses règles.
+admin-plugin-site-links-of = Liens privés pour { $rule }
+admin-plugin-site-days = Valable (jours)
+admin-plugin-site-make = Créer un lien
+admin-plugin-site-end = Révoquer tous les liens
+admin-plugin-site-end-ask = Tous les liens privés créés jusqu’ici pour cette règle cessent aussitôt de fonctionner, même pour qui en a déjà utilisé un.
+admin-plugin-site-made = Lien privé
+admin-plugin-site-once = Qui ouvre cette adresse peut voir ce qui est fermé. Elle n’est montrée qu’une fois.
+admin-plugin-site-short = Liens courts
+admin-plugin-site-none = Aucun.
+admin-plugin-site-from = De
+admin-plugin-site-to = Vers
+admin-plugin-site-status = Code

@@ -29,7 +29,7 @@ use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Result};
 
 use crate::backend::Dialect;
-use crate::db::{Kind, TxInner};
+use crate::db::{Kind, Patience, SQLITE_WRITE_WAIT, TxInner};
 use crate::progress::{MySqlConn, MySqlPlaces, Progress};
 use crate::timestamp::Timestamp;
 use crate::{Db, DbResultExt, Tx};
@@ -79,7 +79,8 @@ pub(crate) fn build(statement: &impl Statement, dialect: Dialect) -> Result<(Sql
     Ok((trusted(sql), bind_values(values, dialect)?))
 }
 
-/// A statement as it is sent.
+/// A statement as it is sent: more than once where SQLite refused it as busy.
+#[derive(Clone)]
 struct Rendered {
     sql: SqlStr,
     values: SqlxValues,
@@ -124,29 +125,41 @@ impl<'r> From<&'r SqliteRow> for AnyRow<'r> {
 }
 
 /// Takes the rows of a statement one after the other, each as it comes.
-type Reader = Box<dyn FnMut(AnyRow<'_>) -> sqlx::Result<()> + Send>;
+trait Take: Send + Sync {
+    /// The statement begins, maybe once more: what came before does not count.
+    fn begin(&self);
+    fn row(&self, row: AnyRow<'_>) -> sqlx::Result<()>;
+}
+
+type Reader = Arc<dyn Take>;
 
 /// The rows a statement returned, decoded. Shared with the [`Reader`] that fills it, which on
 /// MySQL and MariaDB goes to another task ([`MySqlConn`]) and so owns what it uses.
 struct Rows<T>(Arc<Mutex<Vec<T>>>);
 
+impl<T: FromAnyRow> Take for Mutex<Vec<T>> {
+    fn begin(&self) {
+        self.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    fn row(&self, row: AnyRow<'_>) -> sqlx::Result<()> {
+        let row = match row {
+            AnyRow::Postgres(row) => T::from_row(row),
+            AnyRow::MySql(row) => T::from_row(row),
+            AnyRow::Sqlite(row) => T::from_row(row),
+        }?;
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(row);
+        Ok(())
+    }
+}
+
 impl<T: FromAnyRow> Rows<T> {
     fn new() -> (Self, Reader) {
         let rows = Arc::new(Mutex::new(Vec::new()));
-        let filled = Arc::clone(&rows);
-        let read = move |row: AnyRow<'_>| {
-            let row = match row {
-                AnyRow::Postgres(row) => T::from_row(row),
-                AnyRow::MySql(row) => T::from_row(row),
-                AnyRow::Sqlite(row) => T::from_row(row),
-            }?;
-            filled
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(row);
-            Ok(())
-        };
-        (Self(rows), Box::new(read))
+        let read: Reader = Arc::<Mutex<Vec<T>>>::clone(&rows);
+        (Self(rows), read)
     }
 
     fn taken(self) -> Vec<T> {
@@ -162,12 +175,12 @@ enum Wanted {
 }
 
 /// Hand every row to `read`.
-async fn feed<R>(mut rows: BoxStream<'_, sqlx::Result<R>>, mut read: Reader) -> sqlx::Result<()>
+async fn feed<R>(mut rows: BoxStream<'_, sqlx::Result<R>>, read: Reader) -> sqlx::Result<()>
 where
     for<'r> AnyRow<'r>: From<&'r R>,
 {
     while let Some(row) = rows.try_next().await? {
-        read(AnyRow::from(&row))?;
+        read.row(AnyRow::from(&row))?;
     }
     Ok(())
 }
@@ -334,8 +347,9 @@ impl<'a> Target<'a, '_> {
         self,
         Rendered { sql, values }: Rendered,
         wanted: Wanted,
-        mut read: Reader,
+        read: Reader,
     ) -> Result<()> {
+        read.begin();
         tally();
         match wanted {
             Wanted::All => per_backend!(self, exec => feed(
@@ -343,7 +357,7 @@ impl<'a> Target<'a, '_> {
             Wanted::First => per_backend!(self, exec => sqlx::query_with(sql, values)
                 .fetch_optional(exec)
                 .await
-                .and_then(|row| row.map_or(Ok(()), |row| read(AnyRow::from(&row))))),
+                .and_then(|row| row.map_or(Ok(()), |row| read.row(AnyRow::from(&row))))),
         }
     }
 
@@ -404,8 +418,19 @@ macro_rules! on_db {
                 outcome
             }
             kind => {
-                let $target = Target::pool(kind)?;
-                $call
+                // One statement is a transaction of its own: refused as busy, it did nothing.
+                let patience = Patience::new(SQLITE_WRITE_WAIT);
+                loop {
+                    let $target = Target::pool(kind)?;
+                    match $call {
+                        Ok(done) => break Ok(done),
+                        Err(error) => {
+                            if !patience.goes_on(&error).await {
+                                break Err(error);
+                            }
+                        }
+                    }
+                }
             }
         }
     };
@@ -441,12 +466,16 @@ impl Db {
 
     /// Boxed ([`corlith_core::boxed`]): every statement of the program goes through here.
     fn write(&self, statement: Rendered) -> Boxed<'_, Result<u64>> {
-        Box::pin(async move { on_db!(self, target => target.execute(statement).await) })
+        Box::pin(async move { on_db!(self, target => target.execute(statement.clone()).await) })
     }
 
     /// Boxed, as [`write`](Self::write).
     fn read(&self, statement: Rendered, wanted: Wanted, read: Reader) -> Boxed<'_, Result<()>> {
-        Box::pin(async move { on_db!(self, target => target.read(statement, wanted, read).await) })
+        Box::pin(async move {
+            {
+                on_db!(self, target => target.read(statement.clone(), wanted, Arc::clone(&read)).await)
+            }
+        })
     }
 
     /// Run an `INSERT`, `UPDATE` or `DELETE`; returns the number of rows it matched.

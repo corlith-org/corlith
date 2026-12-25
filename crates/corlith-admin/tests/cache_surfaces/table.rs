@@ -547,7 +547,7 @@ pub(crate) const SURFACES: &[Surface] = &[
         name: "the theme pages show",
         calls: &[
             ("themes/mod.rs", "&format!(\"logo:{id}\")"),
-            ("themes/mod.rs", "logo(&applied.settings)"),
+            ("themes/mod.rs", "public_picture(id)"),
         ],
         read: |env| Box::pin(env.shown("/", "/theme")),
         inputs: &[
@@ -584,6 +584,59 @@ pub(crate) const SURFACES: &[Surface] = &[
                 env.with_logo().await;
             })
         }),
+    },
+    Surface {
+        name: "the site's icon",
+        calls: &[
+            ("shared.rs", "public_picture(&icon.to_string())"),
+            ("context.rs", "public_picture(&icon.to_string())"),
+        ],
+        read: |env| Box::pin(env.shown("/", "/site")),
+        inputs: &[Input {
+            name: "the icon's file erased",
+            change: |env, _| Box::pin(env.purge_icon()),
+            expect: Expect::Hidden {
+                gone: |_| vec![format!("{}/", corlith_kernel::media::FILES_PATH)],
+                status: None,
+            },
+        }],
+        cached: Cached::In("kernel", "logo:"),
+        setup: Some(|env, _| Box::pin(env.with_icon())),
+    },
+    // Asked for by an old name, so that the answer is the current sheet and access to the item
+    // counts. The sheet of a preview (`design:draft:`) is made of nothing that changes: its
+    // name is random and what is under it is never written again.
+    Surface {
+        name: "designs' sheets",
+        calls: &[
+            ("design/serve.rs", "&format!(\"design:{name}\")"),
+            ("design/serve.rs", "compiled(design, &site.devices)"),
+            ("design/serve.rs", "compiled(&design, &devices)"),
+            ("design/serve.rs", "&format!(\"design:draft:{name}\")"),
+            ("design/serve.rs", "&format!(\"design:draft:{name}\")"),
+            ("design/serve.rs", "draft(name)"),
+        ],
+        read: |env| Box::pin(env.design_sheet()),
+        inputs: &[
+            Input {
+                name: "the site's screen sizes saved",
+                change: |env, round| Box::pin(phone_width(env.two(), 500 + round)),
+                expect: Expect::Changed {
+                    new: |round| format!("max-width:{}px", 500 + round),
+                    old: |_| "max-width:767px".to_owned(),
+                },
+            },
+            Input {
+                name: "the item unpublished",
+                change: |env, _| Box::pin(env.unpublish_designed()),
+                expect: Expect::Hidden {
+                    gone: |_| vec!["max-width".to_owned()],
+                    status: Some("404"),
+                },
+            },
+        ],
+        cached: Cached::In("kernel", "design:"),
+        setup: Some(|env, _| Box::pin(env.with_designed())),
     },
     Surface {
         name: "paths documents",
@@ -1046,6 +1099,10 @@ pub(crate) const SURFACES: &[Surface] = &[
             (
                 "paths/resolve.rs",
                 "cached_sitemap(ctx, &format!(\"total:{entity_type}:{code}\"))",
+            ),
+            (
+                "paths/resolve.rs",
+                "cached_sitemap(ctx, &format!(\"total:packages:{code}\"))",
             ),
         ],
         read: |env| {

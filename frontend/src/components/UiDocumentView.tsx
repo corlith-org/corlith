@@ -1,26 +1,35 @@
-import { createElement, useMemo, type ReactNode } from "react";
+import { createElement, Suspense, useMemo, type ComponentProps, type ReactNode } from "react";
 import { useMessages } from "../hooks/useMessages";
+import { useShared } from "../hooks/useShared";
+import { errorList } from "../lib/errors";
 import type { UiDocument } from "../types/ui-document";
 import { Badge, Notice, type NoticeLevel, type Tone } from "./display";
 import { CalendarView } from "./document/CalendarView";
 import { ChartView } from "./document/ChartView";
 import { DocumentContext, useDocument, useWord, wordOf, type ItemPicker, type Words } from "./document/context";
 import "./document/document.css";
-import { ConfirmView, FormView } from "./document/FormView";
+import { ConfirmView, FORM_ERROR_FIELD, FormView } from "./document/FormView";
 import { GridView } from "./document/GridView";
-import { AudioView, CompareView, FloatingView, MapView, PdfView, SlidesView } from "./document/larger";
+import { AudioView, MapView, PdfView } from "./document/larger";
+import { compare, countdown, floating, slides } from "./document/late";
 import { GalleryView, ImageView, VideoView } from "./document/media";
 import { BarView, PopupView } from "./document/over";
 import { Said } from "./document/moment";
+import { IconView } from "./document/icon";
+import { LinksView } from "./document/links";
+import { PersonView } from "./document/person";
 import { PluginLink } from "./document/PluginLink";
 import { QuoteView } from "./document/quote";
 import { AnswerView, RegionsOf, RegionView, UpdatesView } from "./document/regions";
 import { ScheduleView } from "./document/ScheduleView";
-import { CopyView, CountdownView, ProgressView, RatingView, TabsView, type Panel } from "./document/small";
+import { CopyView, ProgressView, RatingView, TabsView, type Panel } from "./document/small";
 import { ThreadView } from "./document/thread";
 import { TableView } from "./document/TableView";
 import { isRecord, list, number, records, text, type Untrusted } from "./document/values";
 import { FormattedText, isSafeHtml } from "./FormattedText";
+import { useChunk } from "./parts/basic/chunk";
+
+export { prepareDocuments } from "./document/late";
 
 export { FORM_ERROR_FIELD } from "./document/FormView";
 
@@ -48,6 +57,29 @@ function Heading({ level, children }: { level: unknown; children: string }) {
   const { level: base } = useDocument();
   return createElement(headingTag(level, base), null, children);
 }
+
+/** What only some documents have. Pages have the chunk before they are drawn (`prepareDocuments`); an answer that comes later waits for it. */
+function Slides(props: ComponentProps<NonNullable<typeof slides.loaded>["SlidesView"]>) {
+  const { SlidesView } = useChunk(slides);
+  return <SlidesView {...props} />;
+}
+
+function Compare(props: ComponentProps<NonNullable<typeof compare.loaded>["CompareView"]>) {
+  const { CompareView } = useChunk(compare);
+  return <CompareView {...props} />;
+}
+
+function Countdown(props: ComponentProps<NonNullable<typeof countdown.loaded>["CountdownView"]>) {
+  const { CountdownView } = useChunk(countdown);
+  return <CountdownView {...props} />;
+}
+
+function Floating(props: ComponentProps<NonNullable<typeof floating.loaded>["FloatingView"]>) {
+  const { FloatingView } = useChunk(floating);
+  return <FloatingView {...props} />;
+}
+
+const late = (shown: ReactNode) => <Suspense fallback={null}>{shown}</Suspense>;
 
 function Nodes({ nodes, depth }: { nodes: unknown; depth: number }) {
   if (depth > MAX_DEPTH) {
@@ -164,6 +196,10 @@ function NodeView({ node, depth }: { node: unknown; depth: number }): ReactNode 
           </PluginLink>
         </p>
       );
+    case "icon":
+      return <IconView node={node} />;
+    case "links":
+      return <LinksView node={node} />;
     case "map_link":
       return (
         <address className="ui-place">
@@ -185,12 +221,14 @@ function NodeView({ node, depth }: { node: unknown; depth: number }): ReactNode 
       return <RatingView node={node} />;
     case "quote":
       return <QuoteView node={node} />;
+    case "person":
+      return <PersonView node={node} />;
     case "thread":
       return <ThreadView node={node} draw={(nodes) => <Nodes nodes={nodes} depth={depth + 1} />} />;
     case "progress":
       return <ProgressView node={node} />;
     case "countdown":
-      return <CountdownView node={node} />;
+      return late(<Countdown node={node} />);
     case "copy":
       return <CopyView node={node} />;
     case "chart":
@@ -296,20 +334,20 @@ function NodeView({ node, depth }: { node: unknown; depth: number }): ReactNode 
         </BarView>
       );
     case "slides":
-      return <SlidesView node={node} draw={(nodes) => <Nodes nodes={nodes} depth={depth + 1} />} />;
+      return late(<Slides node={node} draw={(nodes) => <Nodes nodes={nodes} depth={depth + 1} />} />);
     case "pdf":
       return <PdfView node={node} />;
     case "audio":
       return <AudioView node={node} />;
     case "compare":
-      return <CompareView node={node} />;
+      return late(<Compare node={node} />);
     case "map":
       return <MapView node={node} />;
     case "floating":
-      return (
-        <FloatingView node={node}>
+      return late(
+        <Floating node={node}>
           <Nodes nodes={node.children} depth={depth + 1} />
-        </FloatingView>
+        </Floating>,
       );
     case "schedule":
       return <ScheduleView node={node} />;
@@ -351,6 +389,27 @@ export interface UiDocumentViewProps {
 
 const NO_WORDS: Words = {};
 
+/**
+ * Why nothing came of a button in the administration, where no form is there to say it: the
+ * host's refusal ("try again in a few seconds") is kept under the name of a form's own error.
+ */
+function Refused({ body }: { body: unknown }) {
+  const { errors, old } = useShared();
+  const refusals = errorList(errors, FORM_ERROR_FIELD);
+  const ofForm = isRecord(old) && typeof old._form === "string";
+  // Quotes in anybody's words are escaped: only a node is written like this.
+  if (refusals.length === 0 || ofForm || JSON.stringify(body).includes('"type":"form"')) {
+    return null;
+  }
+  return (
+    <Notice level="error">
+      {refusals.map((message) => (
+        <p key={message}>{message}</p>
+      ))}
+    </Notice>
+  );
+}
+
 /** Renders a plugin's declarative UI document (`body` only; the page shows `title`). */
 export function UiDocumentView({ pluginId, document, admin = false, level = 2, itemPicker }: UiDocumentViewProps) {
   const { lang } = useMessages();
@@ -363,6 +422,7 @@ export function UiDocumentView({ pluginId, document, admin = false, level = 2, i
   return (
     <DocumentContext value={context}>
       <div className="ui-document">
+        {admin && <Refused body={untrusted.body} />}
         <RegionsOf document={document}>
           <Nodes nodes={untrusted.body} depth={1} />
         </RegionsOf>

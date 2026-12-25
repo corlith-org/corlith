@@ -284,7 +284,7 @@ fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 }
 
 /// Whether an `If-None-Match` list matches `etag` (weak comparison, as RFC 9110 asks).
-fn etag_matches(list: &str, etag: &str) -> bool {
+pub fn etag_matches(list: &str, etag: &str) -> bool {
     let bare = etag.trim_start_matches("W/");
     list.split(',')
         .map(str::trim)

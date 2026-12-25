@@ -15,8 +15,10 @@
 #![recursion_limit = "512"]
 
 use corlith_plugin_sdk::prelude::*;
+use corlith_plugin_sdk::serde_json;
 use corlith_plugin_sdk::services::{Calendar, CalendarEvent, Feed, FeedEntry, FileReply};
 use corlith_plugin_sdk::ui::{Action, FormField};
+use corlith_plugin_sdk::visitors::PieceAsked;
 
 mod desk;
 mod showcase;
@@ -232,6 +234,15 @@ impl Plugin for Events {
                     UiDocument::new("").push(UiNode::text(page.to_string()))
                 ))
             }
+            _ if hook.ends_with(".piece") && payload["name"] == "contents" => {
+                let asked: PieceAsked = serde_json::from_value(payload)?;
+                let mut document = UiDocument::new("");
+                for heading in asked.page.outline {
+                    let text = format!("{} {}", heading.level, heading.text);
+                    document = document.push(UiNode::link(text, format!("#{}", heading.anchor)));
+                }
+                Ok(json!(document))
+            }
             _ if hook.ends_with(".piece") && payload["name"] == "again" => {
                 let known = if visitor::is_remembered("fair")? {
                     "remembered"
@@ -332,6 +343,33 @@ impl Plugin for Events {
                 media: path[6..].to_owned(),
                 name: None,
             }),
+            // One route that answers with a picture, and now and then with something else.
+            ("GET", _) if path.starts_with("picture/") => {
+                let picture = |how: &str| {
+                    Response::new(200, "image/png", b"\x89PNG\r\n\x1a\n".to_vec())
+                        .with_header("cache-control", how)
+                };
+                match &path[8..] {
+                    "stall" => Ok(Response::new(
+                        200,
+                        "image/png",
+                        b"\x89PNG\r\n\x1a\nstall".to_vec(),
+                    )),
+                    "hall" => Ok(picture("max-age=600")),
+                    "today" => Ok(picture("no-store")),
+                    "slow" => {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        Ok(picture("max-age=600"))
+                    }
+                    "page" => Response::ui(UiDocument::new("A page")),
+                    // The id of a file of the library.
+                    id if id.len() == 36 => Response::file(&FileReply {
+                        media: id.to_owned(),
+                        name: None,
+                    }),
+                    _ => Ok(Response::not_found()),
+                }
+            }
             ("GET", "larger") => Ok(Response::new(
                 200,
                 UI_CONTENT_TYPE,
@@ -342,6 +380,10 @@ impl Plugin for Events {
             }
             ("POST", _) if path.starts_with("desk/") || path.starts_with("office/") => {
                 let (place, what) = path.split_once('/').unwrap_or_default();
+                if kv::get("slow")?.is_some() {
+                    // Longer than any call may take.
+                    std::thread::sleep(std::time::Duration::from_secs(600));
+                }
                 Response::ui(desk::done(place, what, &request)?)
             }
             ("GET", "seats") => {
@@ -409,6 +451,10 @@ impl Plugin for Events {
                     .map(|(name, value)| format!("{name}={value}"))
                     .collect();
                 kv::set("last", &booked.join("&"))?;
+                // As a call that asks a slow service half way does.
+                if form_value(&form, "name") == "Slow" {
+                    std::thread::sleep(std::time::Duration::from_millis(1_500));
+                }
                 kv::set("drawn", request.drawn().unwrap_or("none"))?;
                 if form_value(&form, "email").ends_with("@blocked.example") {
                     return Err(Error::invalid("We cannot write to this address."));

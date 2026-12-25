@@ -94,6 +94,22 @@ pub const ENTRIES: &[Entry] = &[
         "plugin_",
         "one plugin's own data, which may hold what it was entrusted with",
     ),
+    refused(
+        "installations",
+        "which installation of a plugin this is, which decides whether it gets what was kept for it",
+    ),
+    refused(
+        "design_starters",
+        "what designers kept to put in again, read by the rules for designs (the Page Designer's list)",
+    ),
+    refused(
+        "design_prefs",
+        "how an account likes the Page Designer, by the account's id",
+    ),
+    refused(
+        "notifications_lost",
+        "what a plugin could not be told, by its id, which administrators are warned of",
+    ),
     open(
         "language",
         Keys::StartingWith("admin:"),
@@ -291,6 +307,12 @@ mod tests {
         ("corlith-admin/src/plugins.rs", 1, &["plugin_acme"]),
         ("corlith-kernel/src/app.rs", 1, &["kernel"]),
         ("corlith-kernel/src/deploy.rs", 1, &["kernel"]),
+        ("corlith-kernel/src/design/prefs.rs", 2, &["design_prefs"]),
+        (
+            "corlith-kernel/src/design/starters.rs",
+            1,
+            &["design_starters"],
+        ),
         ("corlith-kernel/src/file_uses.rs", 7, &["media"]),
         // The entry that pauses every agent, read for each request of one.
         ("corlith-kernel/src/governance/agents.rs", 1, &["kernel"]),
@@ -318,8 +340,13 @@ mod tests {
         ("corlith-kernel/src/host.rs", 1, &["plugin_acme"]),
         ("corlith-kernel/src/language/resolve.rs", 2, &["language"]),
         ("corlith-kernel/src/maintenance.rs", 1, &["kernel"]),
-        ("corlith-kernel/src/media.rs", 3, &["media"]),
+        ("corlith-kernel/src/media.rs", 4, &["media"]),
         ("corlith-kernel/src/paths/changes.rs", 3, &["paths"]),
+        (
+            "corlith-kernel/src/plugin_kept.rs",
+            4,
+            &["notifications_lost", "installations"],
+        ),
         (
             "corlith-kernel/src/plugin_outside/links.rs",
             1,

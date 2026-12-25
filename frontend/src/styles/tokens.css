@@ -1,4 +1,7 @@
 /* Design tokens. Colours meet WCAG AA contrast for text on their paired backgrounds. */
+@layer corlith-protect, corlith-look;
+
+@layer corlith-look {
 :root {
   color-scheme: light dark;
 
@@ -66,4 +69,5 @@
     --color-danger-bg: #3c1412;
     --color-danger-fg: #f6aea9;
   }
+}
 }

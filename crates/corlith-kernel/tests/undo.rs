@@ -13,7 +13,9 @@ use corlith_db::sea_query::{Order, Query};
 use corlith_display::{EntryForm, Presentation};
 use corlith_entity::{FieldDefinition, Subtype};
 use corlith_kernel::cards::{self, CardSettings, Pages};
+use corlith_kernel::design::site::{self, SiteStyles};
 use corlith_kernel::display::{self, Kind};
+use corlith_kernel::films::{self, Films, Service};
 use corlith_kernel::governance::undo::{self, Undo};
 use corlith_kernel::governance::{self, Actor, AuditEntry, AuditQuery, Bearer, Origin, Source};
 use corlith_kernel::language::{self, Direction, Language, LanguageSettings, configuration};
@@ -558,6 +560,16 @@ async fn every_kind_of_document_is_put_back_exactly(db: Db) {
         redirects_per_item,
         ..corlith_paths::PathSettings::default()
     };
+    let styles = |hex: &str| -> SiteStyles {
+        serde_json::from_value(json!({
+            "version": 1,
+            "colours": [{ "name": "brand", "title": "Brand", "colour": { "hex": hex } }],
+        }))
+        .expect("the site's styles")
+    };
+    let services = |all: &[Service]| Films {
+        services: all.iter().copied().collect(),
+    };
     // Each change once where nothing was stored and once over what was.
     let changes: Vec<ByHand<'_>> = vec![
         (
@@ -631,6 +643,30 @@ async fn every_kind_of_document_is_put_back_exactly(db: Db) {
                 "placements.hello.title",
                 "Deux",
             )),
+        ),
+        (
+            "design.site.update",
+            Box::pin(async {
+                site::save(ctx, by, SiteStyles::default(), styles("#123456"))
+                    .await
+                    .map(drop)
+            }),
+        ),
+        (
+            "design.site.update",
+            Box::pin(async {
+                site::save(ctx, by, styles("#123456"), styles("#654321"))
+                    .await
+                    .map(drop)
+            }),
+        ),
+        (
+            "media.films.update",
+            Box::pin(async { films::save(ctx, by, &services(&[Service::Youtube])).await }),
+        ),
+        (
+            "media.films.update",
+            Box::pin(async { films::save(ctx, by, &services(&Service::ALL)).await }),
         ),
         (
             "listing.update",

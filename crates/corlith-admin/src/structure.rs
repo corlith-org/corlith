@@ -123,6 +123,25 @@ pub async fn create(
     .await
 }
 
+/// `POST /admin/structure/designed-page`: the content type "Designed page" for a site that began
+/// without it.
+pub async fn add_designed_page(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    admin(&principal, STRUCTURE_ADMINISTER)?;
+    let created = corlith_kernel::system::add_designed_page(&ctx, &principal.actor()).await?;
+    done(
+        &inertia,
+        &session,
+        msg!("admin-structure-created", label = created.label),
+        INDEX,
+    )
+    .await
+}
+
 pub async fn update(
     State(ctx): State<AppContext>,
     principal: Principal,

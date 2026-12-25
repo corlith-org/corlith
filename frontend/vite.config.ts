@@ -51,5 +51,7 @@ export default defineConfig(({ isSsrBuild }) => ({
     cors: { origin: [/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/] },
     // The HMR client is loaded from this origin, so it connects back to it explicitly.
     ws: { host: "localhost", port: DEV_PORT, protocol: "ws" },
+    // The Page Designer's table of properties is shared with the server's compiler.
+    fs: { allow: [".", "../crates/corlith-design"] },
   },
 }));

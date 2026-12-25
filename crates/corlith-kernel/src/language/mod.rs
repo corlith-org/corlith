@@ -243,6 +243,22 @@ impl LanguageSettings {
         }
     }
 
+    /// `path` without the URL prefix of whichever language it has one of (`/fr/about` →
+    /// `/about`, `/fr` → `/`): the reverse of [`Self::localized_path`].
+    pub fn without_prefix<'a>(&self, path: &'a str) -> &'a str {
+        self.enabled()
+            .map(|language| self.prefix_of(language))
+            .filter(|prefix| !prefix.is_empty())
+            .find_map(|prefix| {
+                let rest = path.strip_prefix('/')?.strip_prefix(prefix)?;
+                match rest {
+                    "" => Some("/"),
+                    _ => rest.starts_with('/').then_some(rest),
+                }
+            })
+            .unwrap_or(path)
+    }
+
     /// The languages tried for `code`, in order: `code`, its configured fallbacks (enabled
     /// ones only). The item's original comes after these.
     pub fn chain(&self, code: &str) -> Vec<String> {
@@ -985,6 +1001,14 @@ mod tests {
         assert_eq!(settings.localized_path("fr", "/about"), "/fr/about");
         assert_eq!(settings.localized_path("en", "/about"), "/about");
         assert_eq!(settings.localized_path("xx", "/about"), "/about");
+        for (path, bare) in [
+            ("/fr", "/"),
+            ("/fr/about", "/about"),
+            ("/french", "/french"),
+            ("/about", "/about"),
+        ] {
+            assert_eq!(settings.without_prefix(path), bare);
+        }
         assert_eq!(settings.chain("fr"), ["fr"]);
     }
 

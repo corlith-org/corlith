@@ -152,6 +152,17 @@ export default tseslint.config(
     },
   },
   {
+    // Drawn in the Page Designer's frame: the global `document` and `window` are the editor's, and
+    // its DOM classes are not those of the frame's elements (docs/PAGES.md, "Designer").
+    files: ["src/design/canvas/{CanvasPart,Overlay,Shell,draw}.tsx", "src/design/canvas/geometry.ts", "src/design/move/WidthEdge.tsx", "src/components/{CompositionView,RunEditor}.tsx", "src/components/parts/**/*.{ts,tsx}"],
+    // Tests of them run in the one document there is.
+    ignores: ["**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-globals": ["error", ...["document", "window"].map((name) => ({ name, message: "Drawn in the designer's frame: use the element's ownerDocument and its defaultView." }))],
+      "no-restricted-syntax": ["error", ...UNESCAPED_HTML, ASSIGNED_HTML, { selector: "BinaryExpression[operator='instanceof'][right.name=/^(Node|Text|Element|HTML.*Element|SVG.*Element)$/]", message: "Drawn in the designer's frame, whose classes are its own: compare nodeType or tagName." }],
+    },
+  },
+  {
     files: ["**/*.test.{ts,tsx}", "src/test/**", "e2e/**"],
     rules: {
       "@typescript-eslint/no-non-null-assertion": "off",

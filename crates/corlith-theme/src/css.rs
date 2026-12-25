@@ -30,6 +30,10 @@
 //! * change Corlith's design tokens: custom properties named `--corlith-…` are the
 //!   settings' (contrast-checked at save) and cannot be declared;
 //! * collide with Corlith's own animations: `@keyframes` names start with `theme-`.
+//!
+//! The Page Designer's sheets are written by Corlith's own compiler from typed values, never by
+//! a person. [`check_design`] reads each with the same parser against a much shorter list
+//! before it is served, so a fault in the compiler cannot reach a visitor.
 
 use std::fmt::Write as _;
 
@@ -484,6 +488,144 @@ pub const FUNCTIONS: &[&str] = &[
     "translatey",
     "translatez",
     "var",
+];
+
+/// Properties a design's sheet may declare: those the Page Designer's table writes
+/// (`corlith-design`, whose tests hold the two to each other). Two are not for themes.
+pub const DESIGN_PROPERTIES: &[&str] = &[
+    "-webkit-text-stroke",
+    "align-content",
+    "align-items",
+    "align-self",
+    "aspect-ratio",
+    "backdrop-filter",
+    "background",
+    "background-clip",
+    "border-block-width",
+    "border-color",
+    "border-end-end-radius",
+    "border-end-start-radius",
+    "border-inline-width",
+    "border-radius",
+    "border-start-end-radius",
+    "border-start-start-radius",
+    "border-style",
+    "border-width",
+    "box-shadow",
+    "clip-path",
+    "color",
+    "column-count",
+    "display",
+    "filter",
+    "flex-basis",
+    "flex-direction",
+    "flex-grow",
+    "flex-shrink",
+    "flex-wrap",
+    "float",
+    "font",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "gap",
+    "grid-auto-flow",
+    "grid-column",
+    "grid-row",
+    "grid-template-columns",
+    "grid-template-rows",
+    "height",
+    "inset",
+    "inset-block",
+    "inset-inline",
+    "justify-content",
+    "justify-items",
+    "justify-self",
+    "letter-spacing",
+    "line-height",
+    "list-style-type",
+    "margin",
+    "margin-block",
+    "margin-inline",
+    "max-height",
+    "max-width",
+    "min-height",
+    "min-width",
+    "mix-blend-mode",
+    "object-fit",
+    "object-position",
+    "opacity",
+    "order",
+    "overflow",
+    "padding",
+    "padding-block",
+    "padding-inline",
+    "position",
+    "text-align",
+    "text-decoration-line",
+    "text-shadow",
+    "text-transform",
+    "text-wrap",
+    "transform",
+    "transform-origin",
+    "transition-delay",
+    "transition-duration",
+    "transition-property",
+    "transition-timing-function",
+    "width",
+    "word-spacing",
+    "writing-mode",
+    "z-index",
+];
+
+/// Functions a design's sheet may use. `url()` is in neither list, and loads nothing here.
+pub const DESIGN_FUNCTIONS: &[&str] = &[
+    "blur",
+    "brightness",
+    "circle",
+    "clamp",
+    "color-mix",
+    "contrast",
+    "ellipse",
+    "grayscale",
+    "hue-rotate",
+    "invert",
+    "linear-gradient",
+    "min",
+    "minmax",
+    "perspective",
+    "polygon",
+    "radial-gradient",
+    "repeat",
+    "rotate",
+    "rotatex",
+    "rotatey",
+    "saturate",
+    "scale",
+    "sepia",
+    "skew",
+    "translate",
+    "var",
+];
+
+/// Highest `z-index` of a design's sheet: Corlith's own layers (skip link, consent, dialogs)
+/// are above it.
+pub const DESIGN_MAX_STACK: u32 = 50;
+
+/// Most rules in a design's sheet. The shortest rule the compiler writes is 22 bytes, so a
+/// sheet of [`MAX_STYLESHEET_BYTES`] never has as many.
+const DESIGN_MAX_RULES: usize = 16_384;
+
+/// What may follow the class in a selector of a design's sheet.
+const DESIGN_STATES: &[&str] = &[
+    "",
+    ":hover",
+    ":focus-visible",
+    ":active",
+    "[aria-selected=\"true\"]",
+    "[aria-current=\"page\"]",
+    "[aria-expanded=\"true\"]",
+    "[aria-pressed=\"true\"]",
 ];
 
 /// Units a dimension may carry (lower case).
@@ -1143,7 +1285,17 @@ fn is_hex_colour(value: &str) -> bool {
     matches!(value.len(), 3 | 4 | 6 | 8) && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Whose sheet is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Author {
+    /// A person: a theme's stylesheet.
+    Theme,
+    /// The Page Designer's compiler ([`check_design`]).
+    Design,
+}
+
 struct Filter<'a> {
+    author: Author,
     resolve: &'a UrlResolver<'a>,
     problems: Vec<Problem>,
     rules: usize,
@@ -1156,6 +1308,21 @@ impl Filter<'_> {
                 line,
                 message: message.into(),
             });
+        }
+    }
+
+    fn max_rules(&self) -> usize {
+        match self.author {
+            Author::Theme => MAX_RULES,
+            Author::Design => DESIGN_MAX_RULES,
+        }
+    }
+
+    /// The properties and functions allowed.
+    fn allowed(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        match self.author {
+            Author::Theme => (PROPERTIES, FUNCTIONS),
+            Author::Design => (DESIGN_PROPERTIES, DESIGN_FUNCTIONS),
         }
     }
 
@@ -1215,7 +1382,7 @@ impl Filter<'_> {
                         None
                     }
                 }
-                Tok::Str(text) => Some(quote(text)),
+                Tok::Str(text) if self.author == Author::Theme => Some(quote(text)),
                 Tok::Url(raw) => self.url(raw, line),
                 Tok::Delim(c @ ('/' | '+' | '-' | '*')) => Some(c.to_string()),
                 Tok::Comma => Some(",".to_owned()),
@@ -1240,7 +1407,7 @@ impl Filter<'_> {
                         }
                     };
                 }
-                if !FUNCTIONS.contains(&name.as_str()) {
+                if !self.allowed().1.contains(&name.as_str()) {
                     self.refuse(line, format!("the function `{name}()` is not allowed"));
                     return None;
                 }
@@ -1340,6 +1507,13 @@ impl Filter<'_> {
         }
         let property = name.to_ascii_lowercase();
         let custom = name.starts_with("--");
+        if custom && self.author == Author::Design {
+            self.refuse(
+                line,
+                format!("`{name}`: a design declares no custom property"),
+            );
+            return None;
+        }
         if custom {
             if !plain_ident(name) || name.len() < 3 {
                 self.refuse(
@@ -1355,7 +1529,7 @@ impl Filter<'_> {
                 );
                 return None;
             }
-        } else if !PROPERTIES.contains(&property.as_str()) {
+        } else if !self.allowed().0.contains(&property.as_str()) {
             self.refuse(line, format!("the property `{name}` is not allowed"));
             return None;
         }
@@ -1400,6 +1574,10 @@ impl Filter<'_> {
             }
         }
         if important {
+            if self.author == Author::Design {
+                self.refuse(line, "`!important` is not allowed in a design");
+                return None;
+            }
             if keyframe {
                 self.refuse(line, "`!important` is not allowed in keyframes");
                 return None;
@@ -1419,6 +1597,15 @@ impl Filter<'_> {
             return None;
         }
         let text = self.value(&value, 0)?;
+        if self.author == Author::Design
+            && property == "z-index"
+            && !text
+                .parse::<u32>()
+                .is_ok_and(|stack| stack <= DESIGN_MAX_STACK)
+        {
+            self.refuse(line, format!("`z-index` is at most {DESIGN_MAX_STACK}"));
+            return None;
+        }
         let name = if custom { name.clone() } else { property };
         Some(if important {
             format!("{name}:{text}!important")
@@ -1430,7 +1617,17 @@ impl Filter<'_> {
     // ---- selectors ----
 
     /// A selector list at the top of a style rule: each selector scoped to the theme root.
+    /// In a design's sheet nothing is scoped: each is one class of the compiler's in one state.
     fn scoped_selectors(&mut self, cvs: &[Cv]) -> Option<String> {
+        if self.author == Author::Design {
+            let line = cvs.first().map_or(0, Cv::line);
+            let selectors = self.selector_list(cvs, false, false)?;
+            if !selectors.iter().all(|selector| design_selector(selector)) {
+                self.refuse(line, "a design's rule is for one class of its own");
+                return None;
+            }
+            return Some(selectors.join(","));
+        }
         let selectors = self.selector_list(cvs, false, true)?;
         Some(selectors.join(","))
     }
@@ -2065,7 +2262,7 @@ impl Filter<'_> {
                 }
                 Cv::Block('{', block, line) => {
                     self.rules += 1;
-                    if self.rules > MAX_RULES {
+                    if self.rules > self.max_rules() {
                         self.refuse(*line, "the stylesheet has too many rules");
                         return out;
                     }
@@ -2076,12 +2273,21 @@ impl Filter<'_> {
                         let lower = at.to_ascii_lowercase();
                         let rest = &head[1..];
                         match lower.as_str() {
+                            _ if self.author == Author::Design
+                                && (lower != "media" || at_depth > 0) =>
+                            {
+                                self.refuse(*at_line, format!("`@{at}` is not allowed here"));
+                            }
                             "media" | "supports" => {
                                 if at_depth >= MAX_AT_NESTING {
                                     self.refuse(*at_line, "`@media` and `@supports` are nested too deeply");
                                 } else if let Some(condition) = self.condition(rest, lower == "supports") {
                                     if condition.is_empty() {
                                         self.refuse(*at_line, format!("`@{lower}` needs a condition"));
+                                    } else if self.author == Author::Design
+                                        && !design_condition(&condition)
+                                    {
+                                        self.refuse(*at_line, "a design's rules differ by width alone");
                                     } else {
                                         let inner = self.rules(block, at_depth + 1);
                                         let _ = write!(out, "@{lower} {condition}{{{inner}}}");
@@ -2129,6 +2335,43 @@ impl Filter<'_> {
         }
         out
     }
+}
+
+/// Whether `selector` (as written out) is a class the compiler names (`.d-` and ten characters
+/// of base 32, `.s-` and a shared style's name) in one of its states, or the first letter of it.
+/// The title of what is open is chosen too, but only its parent says so: the one selector with a
+/// parent, which names nothing but that state, and only for the class as it is.
+fn design_selector(selector: &str) -> bool {
+    if let Some(title) = selector.strip_prefix("[open] > ") {
+        let class = title.strip_suffix("::first-letter").unwrap_or(title);
+        return !class.contains([':', '[', '>']) && design_selector(class);
+    }
+    let end = selector.find([':', '[']).unwrap_or(selector.len());
+    let (class, state) = selector.split_at(end);
+    let state = state.strip_suffix("::first-letter").unwrap_or(state);
+    let named = if let Some(look) = class.strip_prefix(".d-") {
+        look.len() == 10 && look.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
+    } else if let Some(shared) = class.strip_prefix(".s-") {
+        shared.starts_with(|c: char| c.is_ascii_lowercase())
+            && shared.len() <= 32
+            && shared
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    } else {
+        false
+    };
+    named && DESIGN_STATES.contains(&state)
+}
+
+/// Whether `condition` (as written out) is `all`, or limits of the window's width in pixels.
+fn design_condition(condition: &str) -> bool {
+    condition == "all"
+        || condition.split(" and ").all(|test| {
+            test.strip_prefix("(min-width:")
+                .or_else(|| test.strip_prefix("(max-width:"))
+                .and_then(|rest| rest.strip_suffix("px)"))
+                .is_some_and(|px| !px.is_empty() && px.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// Whether `compound` (as written out) is only what the theme's root carries: option classes
@@ -2189,25 +2432,49 @@ fn describe(tok: &Tok) -> String {
 /// Check `source` and write it out safely (see the module documentation). `resolve` turns a
 /// `url()` into the address of the package file it names, or refuses it.
 pub fn filter(source: &[u8], resolve: &UrlResolver<'_>) -> Result<String, Vec<Problem>> {
-    let one = |message: &str| {
-        vec![Problem {
-            line: 0,
-            message: message.to_owned(),
-        }]
-    };
+    read(Author::Theme, source, resolve)
+}
+
+/// Check a sheet of the Page Designer before it is served: a page's, or a site's shared styles.
+/// It may hold only rules for the compiler's own classes, by width and state, with
+/// [`DESIGN_PROPERTIES`] and [`DESIGN_FUNCTIONS`]: no address, no string, no custom property, no
+/// `!important`.
+///
+/// The sheet is served as it is, not as this module writes it, so it must also *be* what this
+/// module writes, byte for byte: nothing in it was read over (a comment, an escape, an empty
+/// rule) that a browser might read differently. A refusal is a fault in the compiler.
+pub fn check_design(sheet: &str) -> Result<(), Vec<Problem>> {
+    let nothing = |_: &str| Err("a design loads nothing".to_owned());
+    if read(Author::Design, sheet.as_bytes(), &nothing)? == sheet {
+        Ok(())
+    } else {
+        Err(whole("the sheet is not as the compiler writes it"))
+    }
+}
+
+/// A problem of the stylesheet as a whole.
+fn whole(message: &str) -> Vec<Problem> {
+    vec![Problem {
+        line: 0,
+        message: message.to_owned(),
+    }]
+}
+
+fn read(author: Author, source: &[u8], resolve: &UrlResolver<'_>) -> Result<String, Vec<Problem>> {
     if source.len() > MAX_STYLESHEET_BYTES {
-        return Err(one(&format!(
+        return Err(whole(&format!(
             "the stylesheet is larger than {} KiB",
             MAX_STYLESHEET_BYTES / 1024
         )));
     }
     let Ok(text) = std::str::from_utf8(source) else {
-        return Err(one("the stylesheet is not UTF-8"));
+        return Err(whole("the stylesheet is not UTF-8"));
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let tokens = tokenize(text).map_err(|problem| vec![problem])?;
     let cvs = nest(tokens).map_err(|problem| vec![problem])?;
     let mut filter = Filter {
+        author,
         resolve,
         problems: Vec::new(),
         rules: 0,
@@ -2222,7 +2489,7 @@ pub fn filter(source: &[u8], resolve: &UrlResolver<'_>) -> Result<String, Vec<Pr
         .iter()
         .any(|bad| lower.contains(bad))
     {
-        return Err(one("the stylesheet could not be written out safely"));
+        return Err(whole("the stylesheet could not be written out safely"));
     }
     Ok(out)
 }
@@ -2510,6 +2777,178 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    // ---- the Page Designer's sheets ----
+
+    fn design_refuses(sheet: &str) {
+        assert!(check_design(sheet).is_err(), "accepted {sheet:?}");
+    }
+
+    #[test]
+    fn a_design_sheet_as_the_compiler_writes_it_passes() {
+        for sheet in [
+            "",
+            ".d-abcdefg234{color:#112233;backdrop-filter:blur(4px);-webkit-text-stroke:1px #000000}",
+            "@media (min-width:768px) and (max-width:1024px){.d-abcdefg234{display:none}}",
+            "@media all{.d-abcdefg234{display:none}}",
+            ".d-abcdefg234:hover,.d-abcdefg234:focus-visible{color:var(--corlith-text,var(--color-text))}",
+            ".d-abcdefg234[aria-selected=\"true\"],.d-abcdefg234[aria-current=\"page\"]{z-index:50}",
+            "[open] > .d-abcdefg234{color:#112233}",
+            "[open] > .d-abcdefg234::first-letter{color:#112233}",
+            ".d-abcdefg234::first-letter{float:inline-start}",
+            ".d-abcdefg234:hover::first-letter,.d-abcdefg234:focus-visible::first-letter{color:#112233}",
+            ".s-main-button:active{background:linear-gradient(90deg,#112233 0%,#445566 100%)}",
+        ] {
+            assert_eq!(check_design(sheet), Ok(()), "{sheet}");
+        }
+    }
+
+    #[test]
+    fn a_design_sheet_loads_nothing() {
+        for value in [
+            "url(https://example.org/a)",
+            "url(\"a.png\")",
+            "image-set(\"a.png\" 1x)",
+            "u\\72l(a)",
+            "src(\"a\")",
+            "var(--x,url(a))",
+        ] {
+            design_refuses(&format!(".d-abcdefg234{{background:{value}}}"));
+        }
+        design_refuses("@import \"a.css\";");
+        design_refuses("@import url(a.css);.d-abcdefg234{color:#112233}");
+        design_refuses("@font-face{font-family:x;src:url(a)}");
+    }
+
+    #[test]
+    fn a_design_sheet_reaches_only_its_own_classes() {
+        for selector in [
+            "body",
+            "*",
+            ":root",
+            ".d-abcdefg234 a",
+            ".d-abcdefg234>a",
+            ".d-abcdefg234.x",
+            "a.d-abcdefg234",
+            ".d-abcdefg23",
+            ".d-abcdefg2345",
+            ".d-abcdefg231",
+            ".d-ABCDEFG234",
+            ".s-",
+            ".s-1",
+            ".s-A",
+            ".site-header",
+            ".corlith-focus-ring",
+            ".d-abcdefg234:has(a)",
+            ".d-abcdefg234:focus-within",
+            ".d-abcdefg234::before",
+            ".d-abcdefg234::first-line",
+            ".d-abcdefg234::first-letter::first-letter",
+            ".d-abcdefg234::first-letter:hover",
+            ".d-abcdefg234 a::first-letter",
+            "p::first-letter",
+            "::first-letter",
+            ".d-abcdefg234[lang=\"en\"]",
+            ".d-abcdefg234:hover:active",
+            ".d-abcdefg234,body",
+            "[open]",
+            "[open] > *",
+            "[open] > body",
+            "[open] .d-abcdefg234",
+            "[open] + .d-abcdefg234",
+            "[open=\"x\"] > .d-abcdefg234",
+            "[hidden] > .d-abcdefg234",
+            "details[open] > .d-abcdefg234",
+            "[open] > [open] > .d-abcdefg234",
+            "[open] > .d-abcdefg234 > a",
+            "[open] > .d-abcdefg234:hover",
+            "body > [open] > .d-abcdefg234",
+        ] {
+            design_refuses(&format!("{selector}{{color:#112233}}"));
+        }
+    }
+
+    #[test]
+    fn a_design_sheet_declares_only_what_the_table_writes() {
+        for declaration in [
+            "animation:x 1s",
+            "content:\"x\"",
+            "cursor:pointer",
+            "all:unset",
+            "--corlith-text:#112233",
+            "--x:1",
+            "color:#112233!important",
+            "font-family:\"x\"",
+            "width:calc(1px + 2px)",
+            "z-index:51",
+            "z-index:-1",
+            "z-index:auto",
+            "z-index:var(--x)",
+            "behavior:none",
+        ] {
+            design_refuses(&format!(".d-abcdefg234{{{declaration}}}"));
+        }
+        for sheet in [
+            "@supports (display:grid){.d-abcdefg234{color:#112233}}",
+            "@layer x{.d-abcdefg234{color:#112233}}",
+            "@keyframes theme-x{from{opacity:0}}",
+            "@media print{.d-abcdefg234{color:#112233}}",
+            "@media (prefers-reduced-motion:reduce){.d-abcdefg234{color:#112233}}",
+            "@media all{@media all{.d-abcdefg234{color:#112233}}}",
+            // What could hide the focus ring, in a rule about keyboard focus.
+            ".d-abcdefg234:focus-visible{opacity:0}",
+            ".d-abcdefg234:hover,.d-abcdefg234:focus-visible{transform:scale(0,0)}",
+        ] {
+            design_refuses(sheet);
+        }
+    }
+
+    #[test]
+    fn a_design_sheet_is_exactly_what_was_read() {
+        // Each means the same as a sheet that passes, and is not what the compiler writes.
+        for sheet in [
+            ".d-abcdefg234{color:#112233}/* x */",
+            ".d-abcdefg234 {color:#112233}",
+            ".d-abcdefg234{color:#112233;}",
+            ".d-abcdefg234{color:#AABBCC}",
+            ".d-abcdefg234{COLOR:#112233}",
+            ".d-abcdefg234{c\\6flor:#112233}",
+            ".d-abcdefg234{}",
+            "\u{feff}.d-abcdefg234{color:#112233}",
+            "@charset \"utf-8\";.d-abcdefg234{color:#112233}",
+            ".d-abcdefg234{color:#112233}\n",
+        ] {
+            design_refuses(sheet);
+        }
+    }
+
+    #[test]
+    fn a_design_sheet_may_have_more_rules_than_a_theme_and_no_more_bytes() {
+        let rule = ".d-abcdefg234{order:1}";
+        let most = MAX_STYLESHEET_BYTES / rule.len();
+        assert!(most > MAX_RULES && most < DESIGN_MAX_RULES);
+        assert_eq!(check_design(&rule.repeat(most)), Ok(()));
+        design_refuses(&rule.repeat(most + 1));
+    }
+
+    #[test]
+    fn what_designs_may_do_beyond_themes_is_still_refused_to_themes() {
+        refused(".d-abcdefg234{backdrop-filter:blur(4px)}");
+        refused(".d-abcdefg234{-webkit-text-stroke:1px #000000}");
+        refused(&"a{order:1}".repeat(MAX_RULES + 1));
+        ok(&"a{order:1}".repeat(MAX_RULES));
+        // Everything else a design may write, a theme may too.
+        for property in DESIGN_PROPERTIES {
+            assert_eq!(
+                PROPERTIES.contains(property),
+                !matches!(*property, "backdrop-filter" | "-webkit-text-stroke"),
+                "{property}"
+            );
+        }
+        for function in DESIGN_FUNCTIONS {
+            assert!(FUNCTIONS.contains(function), "{function}");
         }
     }
 }

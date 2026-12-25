@@ -352,11 +352,18 @@ async fn uploading_needs_the_permission_and_the_csrf_token(db: Db) {
     let library = page(&mut ed, "/admin/media", "Admin/Media/Index").await;
     assert_props(
         &library,
-        &["files", "upload", "all_files", "suggested_renditions"],
+        &[
+            "films",
+            "files",
+            "upload",
+            "all_files",
+            "suggested_renditions",
+        ],
     );
     assert_eq!(library.props["files"]["items"][0]["id"], json!(id));
     assert_eq!(library.props["upload"]["allowed"], true);
     assert_eq!(library.props["all_files"], false);
+    assert_eq!(library.props["films"], Value::Null, "not theirs to allow");
     let show = page(&mut ed, &format!("/admin/media/{id}"), "Admin/Media/Show").await;
     assert_props(
         &show,
@@ -1002,6 +1009,7 @@ async fn y9_the_usage_list_names_no_holder_its_reader_may_not_see(db: Db) {
         },
         "default",
         Some(album.revision_id),
+        None,
         corlith_kernel::editorial::working::Draft {
             title: "Secret plans".to_owned(),
             published: false,
@@ -1087,4 +1095,114 @@ async fn a_site_without_renditions_is_told_of_them(db: Db) {
             assert_eq!(told_of.is_some(), told, "{who}");
         }
     }
+}
+
+/// A film elsewhere is a link until its service is allowed; then a page of this site frames that
+/// service and nothing else, for films this site named only, and for as long as it is allowed.
+#[corlith_db::test]
+async fn films_of_outside_services_play_only_where_allowed(db: Db) {
+    use corlith_kernel::plugin_public::documents::{Shown, prepare};
+    const WATCH: &str = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
+    let app = app(db).await;
+    let ctx = app.context();
+    let film = |address: &str| {
+        let document = json!({
+            "version": corlith_plugin::ui::UI_VERSION, "title": "Films",
+            "body": [{ "type": "video", "title": "Talk", "src": address }],
+        });
+        async move {
+            let document = serde_json::from_value(document).expect("a document");
+            let ready = prepare(ctx, &name("films"), None, &document, Shown::ToVisitors).await;
+            ready.expect("prepared")["body"][0]["film"].clone()
+        }
+    };
+    assert_eq!(film(WATCH).await, Value::Null, "off until it is allowed");
+
+    // Who only uploads may not allow one, nor may a service be made up.
+    let allow = |services: Value| json!({ "services": services });
+    let films = "/admin/media/films";
+    let mut ed = editor(&app, "editor1").await;
+    let response = send(
+        &mut ed,
+        Method::PUT,
+        films,
+        allow(json!(["youtube"])),
+        "/admin/media",
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    assert_eq!(film(WATCH).await, Value::Null);
+    role(ctx, "librarian", &["admin.access", MEDIA_ADMINISTER]).await;
+    user(ctx, "librarian", &["librarian"]).await;
+    let mut librarian = login(&app, "librarian").await;
+    let evil = allow(json!(["evil.example"]));
+    send(&mut librarian, Method::PUT, films, evil, "/admin/media").await;
+    assert_eq!(film(WATCH).await, Value::Null);
+    let youtube = allow(json!(["youtube"]));
+    let response = send(&mut librarian, Method::PUT, films, youtube, "/admin/media").await;
+    assert_redirect(&response, 303, "/admin/media");
+
+    let shown = film(WATCH).await;
+    assert_eq!(shown["service"], "YouTube");
+    assert_eq!(
+        film("https://vimeo.com/76979871").await,
+        Value::Null,
+        "not this one"
+    );
+    let src = shown["src"].as_str().expect("an address").to_owned();
+    assert!(
+        src.starts_with("/files/films/youtube/aqz-KE-bpKQ?sig="),
+        "{src}"
+    );
+    let mut anyone = visitor(&app).await;
+    let framed = anyone.get(&src).await;
+    assert_eq!(framed.status, StatusCode::OK);
+    let policy = framed
+        .header("content-security-policy")
+        .expect("a policy")
+        .to_owned();
+    assert!(policy.starts_with("default-src 'none'; "), "{policy}");
+    assert!(policy.contains("frame-src https://www.youtube-nocookie.com; frame-ancestors 'self'"));
+    assert_eq!(framed.header("x-frame-options"), Some("SAMEORIGIN"));
+    assert_eq!(framed.header("cache-control"), Some("no-store"));
+    assert_eq!(framed.header("set-cookie"), None);
+    assert!(
+        framed
+            .text()
+            .contains("https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ?")
+    );
+    // The pages of the site name no other host.
+    let home = anyone.get("/login").await;
+    let policy = home.header("content-security-policy").expect("a policy");
+    assert!(!policy.contains("youtube"), "{policy}");
+    assert_eq!(home.header("x-frame-options"), Some("DENY"));
+
+    // Another film with this one's signature, none at all, and a service not allowed.
+    let signature = src.split_once('?').expect("signed").1;
+    for refused in [
+        format!("/files/films/youtube/dQw4w9WgXcQ?{signature}"),
+        "/files/films/youtube/aqz-KE-bpKQ".to_owned(),
+        format!("/files/films/vimeo/76979871?{signature}"),
+        format!("/files/films/youtube/%22%3E%3Cscript%3E?{signature}"),
+    ] {
+        assert_eq!(
+            anyone.get(&refused).await.status,
+            StatusCode::NOT_FOUND,
+            "{refused}"
+        );
+    }
+    send(
+        &mut librarian,
+        Method::PUT,
+        films,
+        allow(json!([])),
+        "/admin/media",
+    )
+    .await;
+    assert_eq!(film(WATCH).await, Value::Null);
+    assert_eq!(
+        anyone.get(&src).await.status,
+        StatusCode::NOT_FOUND,
+        "gone at once"
+    );
 }

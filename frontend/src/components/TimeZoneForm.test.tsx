@@ -29,6 +29,7 @@ describe("The site's time zone", () => {
     site_settings: { name: "Site", front_page_subtype: "", visitor_account_links: true, home_page: "" },
     home_item: null,
     home_listings: [],
+    images: [],
     export_available: false,
     import_preview: null,
     max_archive_bytes: 1,

@@ -42,6 +42,11 @@
 //! | `deleted` | notify | `E` | isolated | after commit, per removed entity |
 //! | `restrict_query` | collect | `{entity_type, subtype, query, context}` → `{"restrictions": [Restriction…]}` | veto (fail closed) | before a query runs |
 //!
+//! A pending version (a version under review) sends none of the notifications above, only
+//! `entity.<type>.pending_saved` and `entity.<type>.<subtype>.pending_saved` after its commit:
+//! `{entity_type, subtype, id}`, never its values. The broad `entity.pending_saved` carries them
+//! and is for the kernel alone ([`HOOK_PENDING_SAVED`](crate::HOOK_PENDING_SAVED)).
+//!
 //! | Hook | Style | Payload | Failure | When |
 //! |---|---|---|---|---|
 //! | `subtype.created` / `updated` / `deleted` | notify | `{"subtype": Subtype, "original": Subtype or null}` | isolated | after commit (also after a config import) |

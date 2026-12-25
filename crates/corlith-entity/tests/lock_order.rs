@@ -66,6 +66,14 @@ impl EntityStorage for Noting {
     async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>> {
         self.storage.query(query).await
     }
+    async fn count_referring(
+        &self,
+        query: &EntityQuery,
+        fields: &[(Identifier, Identifier)],
+        targets: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, u64>> {
+        self.storage.count_referring(query, fields, targets).await
+    }
     async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>> {
         self.storage.kinds(ids).await
     }

@@ -28,6 +28,7 @@ function indexProps(overrides: Partial<MediaIndexProps> = {}): MediaIndexProps {
     upload: uploadRules(),
     all_files: true,
     suggested_renditions: null,
+    films: null,
     ...overrides,
   };
 }
@@ -37,6 +38,23 @@ beforeEach(() => {
 });
 
 describe("Admin/Media/Index", () => {
+  it("allows films of outside services one by one", async () => {
+    const visits = spyVisits();
+    renderPage(
+      MediaIndex,
+      indexProps({
+        films: [
+          { id: "youtube", name: "YouTube", host: "www.youtube-nocookie.com", allowed: false },
+          { id: "vimeo", name: "Vimeo", host: "player.vimeo.com", allowed: true },
+        ],
+      }),
+    );
+    const form = screen.getByRole("form", { name: "Films of outside services" });
+    expect(within(form).getByRole("checkbox", { name: "Vimeo" })).toBeChecked();
+    await userEvent.click(within(form).getByRole("checkbox", { name: "YouTube" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Save" }));
+    expect(visit(visits)).toMatchObject({ method: "put", url: "/admin/media/films", data: { services: ["vimeo", "youtube"] } });
+  });
   it("suggests smaller copies of pictures where the site makes none", () => {
     renderPage(MediaIndex, indexProps({ suggested_renditions: "[media]\nrenditions = []" }));
     expect(screen.getByText("Visitors load every picture in full size")).toBeInTheDocument();

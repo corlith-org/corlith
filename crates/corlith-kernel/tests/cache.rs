@@ -60,9 +60,11 @@ async fn site_settings_are_cached_until_the_document_changes(db: Db) {
     assert_eq!(ctx.site().await.expect("site").name, default);
     // Saving through the context invalidates it, in the same transaction.
     ctx.save_site(SiteConfig {
+        slogan: String::new(),
         name: "Saved".into(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        icon: None,
         home_page: String::new(),
     })
     .await
@@ -109,9 +111,11 @@ async fn saved_site_settings_reach_another_instance(db: Db) {
     assert_eq!(two.context().site().await.expect("site").name, default);
     one.context()
         .save_site(SiteConfig {
+            slogan: String::new(),
             name: "From one".into(),
             front_page_subtype: String::new(),
             visitor_account_links: true,
+            icon: None,
             home_page: String::new(),
         })
         .await
@@ -121,9 +125,11 @@ async fn saved_site_settings_reach_another_instance(db: Db) {
     let refused = one
         .context()
         .save_site(SiteConfig {
+            slogan: String::new(),
             name: String::new(),
             front_page_subtype: String::new(),
             visitor_account_links: true,
+            icon: None,
             home_page: String::new(),
         })
         .await
@@ -413,9 +419,11 @@ async fn the_instance_that_changes_something_forgets_it_at_once(db: Db) {
     assert_eq!(ctx.site().await.expect("site").name, default);
     // Through the context.
     ctx.save_site(SiteConfig {
+        slogan: String::new(),
         name: "Saved".into(),
         front_page_subtype: String::new(),
         visitor_account_links: true,
+        icon: None,
         home_page: String::new(),
     })
     .await

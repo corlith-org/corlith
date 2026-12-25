@@ -21,6 +21,11 @@ use crate::scope::{Nested, Shared};
 
 /// How long a SQLite connection waits for the write lock before failing with `SQLITE_BUSY`.
 pub const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a write on SQLite waits in all for others: a statement of its own, and
+/// [`Db::begin_write`]. SQLite's own wait ([`SQLITE_BUSY_TIMEOUT`]) is no queue: whoever asks at the
+/// right moment is next, so in a rush one of them can miss its turn until its time is over. It then
+/// asks again, having given its connection back in between; nothing of it was done.
+pub const SQLITE_WRITE_WAIT: Duration = Duration::from_secs(15);
 /// How long [`Db::begin_locked`] keeps retrying SQLite's write lock.
 pub const SQLITE_LOCK_WAIT: Duration = Duration::from_secs(60);
 /// How many times in all [`Db::retry_transient`] runs a transaction that keeps losing lock
@@ -96,6 +101,29 @@ pub struct Tx {
     /// SQLite has then rolled everything back, and what came after it would stand alone: nothing
     /// more runs here, and nothing is committed.
     pub(crate) cut_off: bool,
+    pub(crate) after: After,
+}
+
+/// What is done once a transaction has committed ([`Tx::after_commit`]).
+#[derive(Default)]
+pub(crate) struct After(Vec<Box<dyn FnOnce() + Send + Sync>>);
+
+impl After {
+    pub(crate) fn append(&mut self, mut other: Self) {
+        self.0.append(&mut other.0);
+    }
+
+    pub(crate) fn run(self) {
+        for work in self.0 {
+            work();
+        }
+    }
+}
+
+impl std::fmt::Debug for After {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("After").field(&self.0.len()).finish()
+    }
 }
 
 /// What a transaction that was cut off answers.
@@ -494,30 +522,17 @@ impl Db {
             inner,
             guard: self.guard.clone(),
             cut_off: false,
+            after: After::default(),
         })
     }
 
     /// Start a transaction that will write. On SQLite this is `BEGIN IMMEDIATE`: it takes the
-    /// write lock up front (waiting up to [`SQLITE_BUSY_TIMEOUT`]), so a read followed by a
+    /// write lock up front (waiting up to [`SQLITE_WRITE_WAIT`]), so a read followed by a
     /// write cannot fail half way with `SQLITE_BUSY`. Elsewhere it is [`Db::begin`].
     ///
     /// Boxed ([`corlith_core::boxed`]).
     pub fn begin_write(&self) -> Boxed<'_, Result<Tx>> {
-        Box::pin(self.begin_write_now())
-    }
-
-    async fn begin_write_now(&self) -> Result<Tx> {
-        match &*self.kind {
-            Kind::Sqlite(pool) => Ok(Tx {
-                inner: TxInner::Base(BaseTx::Sqlite(
-                    pool.begin_with("BEGIN IMMEDIATE").await.storage()?,
-                    Progress::default(),
-                )),
-                guard: self.guard.clone(),
-                cut_off: false,
-            }),
-            _ => self.begin_now().await,
-        }
+        self.begin_locked_within(SQLITE_WRITE_WAIT)
     }
 
     /// [`Db::begin_write`] for long-held exclusive work (migrations, site-wide locks): on
@@ -539,8 +554,7 @@ impl Db {
         let Kind::Sqlite(pool) = &*self.kind else {
             return self.begin_now().await;
         };
-        let left = corlith_core::deadline::time_left();
-        let deadline = Instant::now() + left.map_or(limit, |left| left.min(limit));
+        let patience = Patience::new(limit);
         loop {
             match pool.begin_with("BEGIN IMMEDIATE").await {
                 Ok(tx) => {
@@ -548,12 +562,15 @@ impl Db {
                         inner: TxInner::Base(BaseTx::Sqlite(tx, Progress::default())),
                         guard: self.guard.clone(),
                         cut_off: false,
+                        after: After::default(),
                     });
                 }
-                Err(error) if is_busy(&error) && Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                Err(error) => {
+                    let error = crate::map_error(error);
+                    if !patience.goes_on(&error).await {
+                        return Err(error);
+                    }
                 }
-                Err(error) => return Err(crate::map_error(error)),
             }
         }
     }
@@ -731,9 +748,22 @@ impl Tx {
         // Dropped, and so rolled back, if it was cut off.
         self.check_time()?;
         match self.inner {
-            TxInner::Base(base) => base.commit().await,
-            TxInner::Nested(nested) => nested.release().await,
+            TxInner::Base(base) => {
+                base.commit().await?;
+                self.after.run();
+                Ok(())
+            }
+            TxInner::Nested(nested) => nested.release(self.after).await,
         }
+    }
+
+    /// Do `work` once what this transaction wrote can be read by others: after its commit, and
+    /// after that of the [`Scope`](crate::Scope) it is a savepoint of. Never when it is rolled
+    /// back; when only an enclosing savepoint is, it is still done, so `work` tells others to look
+    /// (it wakes who reads what was written) and decides nothing. A process that ends right after
+    /// the commit does not do it. It must not wait.
+    pub fn after_commit(&mut self, work: impl FnOnce() + Send + Sync + 'static) {
+        self.after.0.push(Box::new(work));
     }
 
     pub async fn rollback(self) -> Result<()> {
@@ -772,7 +802,7 @@ impl Tx {
     pub fn into_scope(self, db: &Db) -> Result<crate::Scope> {
         self.check_time()?;
         match self.inner {
-            TxInner::Base(base) => Ok(crate::Scope::new(db, base)),
+            TxInner::Base(base) => Ok(crate::Scope::new(db, base, self.after)),
             TxInner::Nested(_) => Err(Error::internal(
                 "a scope cannot be opened inside another scope's transaction",
             )),
@@ -780,14 +810,24 @@ impl Tx {
     }
 }
 
-/// `SQLITE_BUSY` or `SQLITE_LOCKED`, including their extended codes.
-pub(crate) fn is_busy(error: &sqlx::Error) -> bool {
-    match error {
-        sqlx::Error::Database(db) => db
-            .code()
-            .and_then(|code| code.parse::<i32>().ok())
-            .is_some_and(|code| matches!(code & 0xff, 5 | 6)),
-        _ => false,
+/// How long something that begins on SQLite, and has done nothing yet, asks for the write lock again.
+pub(crate) struct Patience(Instant);
+
+impl Patience {
+    /// For `limit`, and no longer than the work around it has.
+    pub(crate) fn new(limit: Duration) -> Self {
+        let left = corlith_core::deadline::time_left();
+        Self(Instant::now() + left.map_or(limit, |left| left.min(limit)))
+    }
+
+    /// Whether to try again after `error`, once a moment has passed in which others get the
+    /// connection.
+    pub(crate) async fn goes_on(&self, error: &Error) -> bool {
+        if !crate::error::is_locked(error) || Instant::now() >= self.0 {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        true
     }
 }
 
@@ -997,9 +1037,12 @@ mod tests {
         assert!(!folder.exists(), "nor is it made");
     }
 
-    #[test]
-    fn only_sqlite_busy_and_locked_are_busy() {
-        assert!(!is_busy(&sqlx::Error::RowNotFound));
+    /// Only "busy" is waited on: any other failure is answered at once.
+    #[tokio::test]
+    async fn only_a_busy_database_is_asked_again() {
+        let patience = Patience::new(Duration::from_secs(1));
+        assert!(!patience.goes_on(&Error::storage("another failure")).await);
+        assert!(!patience.goes_on(&crate::error::timed_out_for_tests()).await);
     }
 
     /// The server's clock may end a statement a moment before this process's has: the work around it

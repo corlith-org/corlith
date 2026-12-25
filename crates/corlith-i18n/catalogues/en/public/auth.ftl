@@ -68,3 +68,9 @@ auth-enrol-confirm = Confirm the authenticator
 auth-enrol-code-description = Enter the six-digit code the app shows now.
 auth-enrol-password = Your current password
 auth-enrol-password-description = Confirm it is you before the new authenticator is turned on.
+
+## The password of a page a plugin closed.
+auth-pass-title = This page has a password
+auth-pass-description = Enter the password you were given to go on.
+auth-pass-password = Password of the page
+auth-pass-continue = Continue

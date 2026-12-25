@@ -8,6 +8,8 @@ pub(super) const UPLOADS: &str = "plugin_uploads";
 pub(super) const SUBMISSIONS: &str = "plugin_submissions";
 pub(super) const SPENT: &str = "plugin_spent";
 pub(super) const GRANTS: &str = "plugin_file_grants";
+pub(super) const LINKS: &str = "plugin_short_links";
+pub(super) const RULES: &str = "plugin_site_rules";
 
 const fn text(max: u32) -> Type {
     Type::Text { max: Some(max) }
@@ -142,4 +144,47 @@ pub(crate) const HOLDERS_MIGRATION: Migration = Migration::new(
             &["holder"],
         )),
     ],
+);
+
+const LINKS_TABLE: Table = Table::new(LINKS)
+    .columns(&[
+        // Of the path, which is longer than a key may be.
+        Column::new("digest", text(64)),
+        PLUGIN,
+        Column::new("path", Type::Text { max: None }),
+        Column::new("target", Type::Text { max: None }),
+        Column::new("status", Type::BigInt),
+        Column::new("sponsored", Type::Bool),
+        Column::new("set_at", Type::Timestamp),
+    ])
+    .primary_key(&["digest"]);
+
+pub(crate) const LINKS_MIGRATION: Migration = Migration::new(
+    PLUGIN_SERVICES_MODULE,
+    "0017_short_links",
+    &[
+        Step::CreateTable(LINKS_TABLE),
+        Step::CreateIndex(Index::new(
+            "plugin_short_links_plugin_idx",
+            LINKS,
+            &["plugin"],
+        )),
+    ],
+);
+
+/// What each package set for the whole site, one document per kind: its gate rules.
+const RULES_TABLE: Table = Table::new(RULES)
+    .columns(&[
+        PLUGIN,
+        Column::new("kind", text(32)),
+        // JSON as text.
+        Column::new("value", Type::Text { max: None }),
+        Column::new("set_at", Type::Timestamp),
+    ])
+    .primary_key(&["plugin", "kind"]);
+
+pub const RULES_MIGRATION: Migration = Migration::new(
+    PLUGIN_SERVICES_MODULE,
+    "0018_site_rules",
+    &[Step::CreateTable(RULES_TABLE)],
 );

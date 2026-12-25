@@ -2,6 +2,7 @@ import type { InertiaAppSSRResponse, Page } from "@inertiajs/core";
 import { createInertiaApp } from "@inertiajs/react";
 import type { ComponentType } from "react";
 import { renderToString } from "react-dom/server";
+import "./components/parts/basic/atHand";
 import { appTree, pageTitle, resolveFor } from "./app";
 import { layoutFor } from "./layouts";
 import { fallbackMessages, isCatalogue, Messages } from "./lib/messages";

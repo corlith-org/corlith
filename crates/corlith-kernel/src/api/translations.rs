@@ -118,6 +118,14 @@ async fn shown(
         .fields
         .retain(|name, _| subtype.field(name).is_some_and(|field| field.per_language));
     if !editable {
+        crate::design::render::withhold(
+            &ctx.entities,
+            subtype,
+            stored.item_id(),
+            &mut restricted.fields,
+        )
+        .await
+        .map_err(framework_error)?;
         crate::composition::viewable_embeds(ctx, principal, subtype, &mut restricted.fields)
             .await
             .map_err(framework_error)?;

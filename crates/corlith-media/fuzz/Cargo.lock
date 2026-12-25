@@ -321,7 +321,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "corlith-cache"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "corlith-i18n",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "corlith-core",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-db-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-entity"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-i18n"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "corlith-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",

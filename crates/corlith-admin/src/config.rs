@@ -63,6 +63,8 @@ async fn render(
     principal: &Principal,
     preview: Option<ImportPreview>,
 ) -> Result<Response, HttpError> {
+    // Public raster images of the library, newest first, for the icon.
+    let images = crate::themes::public_images(ctx).await?;
     // The zone is set by whoever administers publishing, who alone is shown it here.
     let time_zone = if principal.can(PUBLISHING_ADMINISTER) {
         json!({ "chosen": editorial::chosen_zone(ctx).await? })
@@ -75,6 +77,7 @@ async fn render(
             Props::new()
                 // Not `site`: that shared prop belongs to the kernel (tenth review A17).
                 .value("site_settings", ctx.site().await?)
+                .value("images", images)
                 // What the home page can be chosen from, and the item chosen now.
                 .value("home_item", corlith_kernel::home::chosen_item(ctx).await?)
                 .value(

@@ -334,6 +334,9 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // The account card settings: written only under `governance.lock()`
         // (`cards::save_settings`).
         "corlith-kernel/src/cards.rs",
+        // The services films may play from: written only under `governance.lock()`
+        // (`films::save`).
+        "corlith-kernel/src/films.rs",
         // The languages: written only under `governance.lock()` (`language::save_settings`).
         "corlith-kernel/src/language/mod.rs",
         // Overrides of the interface's wording: `interface.overrides.*` through the authority
@@ -357,6 +360,12 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // `themes::placements::save`).
         "corlith-kernel/src/themes/changes.rs",
         "corlith-kernel/src/themes/placements.rs",
+        // The site's styles: `design.site.update` through the authority gate
+        // (`design::site::save`).
+        "corlith-kernel/src/design/site.rs",
+        // What a new site starts with: two markers, each written once before any module is
+        // installed (`media::made_with`). No decision reads them.
+        "corlith-kernel/src/media.rs",
     ];
     let root =
         std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).expect("root");

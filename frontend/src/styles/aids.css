@@ -1,0 +1,186 @@
+/* What helps with a long designed page (`components/PageAids.tsx`), linked by the pages that have it. */
+@layer corlith-look {
+  /* Beside the page: how far it is read, and the way back to its top. What a browser cannot tell from
+   * the scrolling is not shown (the line) or always there (the button). */
+  .reading-bar {
+    display: none;
+  }
+
+  .to-top {
+    position: fixed;
+    z-index: 40;
+    inset-block-end: 1rem;
+    inset-inline-end: 1rem;
+    display: grid;
+    place-content: center;
+    min-width: 3rem;
+    min-height: 3rem;
+    color: var(--corlith-accent-text, var(--color-on-primary));
+    background: var(--corlith-accent, var(--color-primary));
+    border-radius: 1.5rem;
+  }
+
+  .to-top--words {
+    padding-inline: 1.25rem;
+    text-decoration: none;
+  }
+
+  .to-top > svg {
+    width: 3rem;
+    height: 3rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* The browser's own: it comes to rest only near a beginning, and the wheel stays the reader's. */
+  @media screen and (prefers-reduced-motion: no-preference) {
+    html:has(.page-snaps) {
+      scroll-snap-type: y proximity;
+    }
+
+    :root:has(.page-snaps) main .composition--designed:not(.composition *) > .part-box {
+      scroll-snap-align: start;
+    }
+  }
+
+  .page-dots {
+    position: fixed;
+    z-index: 40;
+    inset-block-start: 50%;
+    inset-inline-end: 0.5rem;
+    translate: 0 -50%;
+  }
+
+  .page-dots > ul {
+    display: grid;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  .page-dots a {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 1.75rem;
+    min-height: 1.75rem;
+    font-size: 0.875rem;
+    color: var(--corlith-text, var(--color-text));
+    text-decoration: none;
+  }
+
+  /* Dark in light: seen on a picture and on any colour. */
+  .page-dots a::after {
+    content: "";
+    flex: none;
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-inline-end: 0.5rem;
+    background: var(--corlith-background, var(--color-bg));
+    border: 2px solid var(--corlith-text, var(--color-text));
+    border-radius: 50%;
+    outline: 1px solid var(--corlith-background, var(--color-bg));
+  }
+
+  .page-dots a[aria-current]::after {
+    background: var(--corlith-text, var(--color-text));
+    scale: 1.25;
+  }
+
+  .page-dots span {
+    padding: 0.125rem 0.5rem;
+    background: var(--corlith-background, var(--color-bg));
+    border-radius: 0.25rem;
+  }
+
+  /* For the ear until it is pointed at or used. */
+  .page-dots a:not(:hover, :focus-visible) > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  @media (max-width: 47.99rem), print {
+    .page-dots {
+      display: none;
+    }
+  }
+
+  @supports (animation-timeline: scroll()) {
+    /* On a page too short to scroll there is nothing to go back from. */
+    .to-top {
+      visibility: hidden;
+      animation: to-top linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0 60vh;
+    }
+
+    .to-top circle {
+      stroke-dasharray: 1 2;
+      animation: to-top-ring linear both;
+      animation-timeline: scroll(root);
+    }
+
+    @media screen and (prefers-reduced-motion: no-preference) {
+      .reading-bar {
+        position: fixed;
+        z-index: 41;
+        inset-block-start: 0;
+        inset-inline: 0;
+        display: block;
+        height: 4px;
+        background: var(--corlith-accent, var(--color-primary));
+        transform-origin: left;
+        animation: reading-bar linear both;
+        animation-timeline: scroll(root);
+      }
+
+      .reading-bar:dir(rtl) {
+        transform-origin: right;
+      }
+    }
+  }
+
+  @media print {
+    .to-top {
+      display: none;
+    }
+  }
+
+  @keyframes to-top {
+    from,
+    90% {
+      visibility: hidden;
+      opacity: 0;
+    }
+
+    to {
+      visibility: visible;
+      opacity: 1;
+    }
+  }
+
+  @keyframes to-top-ring {
+    from {
+      stroke-dashoffset: 1;
+    }
+
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes reading-bar {
+    from {
+      transform: scaleX(0);
+    }
+  }
+}

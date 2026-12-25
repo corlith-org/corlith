@@ -86,6 +86,14 @@ impl KvStore {
         }
     }
 
+    /// This store with other limits, for a namespace of the core's own.
+    pub fn limited(&self, limits: KvLimits) -> Self {
+        Self {
+            limits,
+            ..self.clone()
+        }
+    }
+
     pub fn limits(&self) -> KvLimits {
         self.limits
     }

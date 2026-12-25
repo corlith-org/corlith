@@ -49,6 +49,7 @@ use uuid::Uuid;
 
 use crate::context::AppContext;
 use crate::governance::{self, Actor};
+use crate::plugin_kept::KeptNotification;
 use crate::plugin_mail::MESSAGES;
 use crate::plugin_mail_jobs::PluginJob;
 use crate::plugin_outside::mail::MESSAGES as DELIVERIES;
@@ -82,7 +83,8 @@ pub struct PersonalMessage {
     pub text: Option<String>,
 }
 
-/// A plugin's job that says something of the person.
+/// A plugin's job, or a notification kept for it (`name`: its hook), that says something of the
+/// person.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PersonalJob {
     pub plugin: Identifier,
@@ -883,20 +885,29 @@ async fn queued(
 async fn jobs(ctx: &AppContext, person: &Person) -> Result<Vec<PersonalJob>> {
     let mut found = Vec::new();
     let about = |payload: &Value, beside| beside || person.is_named_by(payload);
-    for Found {
-        id, state, payload, ..
-    } in queued(ctx, PluginJob::TYPE, person, about).await?
-    {
-        let Some(payload) = payload else { continue };
-        let job: PluginJob = serde_json::from_value(payload)
-            .map_err(|error| Error::internal(format!("a queued job: {error}")))?;
-        found.push(PersonalJob {
-            plugin: job.plugin,
-            id,
-            state,
-            name: job.name,
-            payload: job.payload,
-        });
+    for kind in [PluginJob::TYPE, KeptNotification::TYPE] {
+        for Found {
+            id, state, payload, ..
+        } in queued(ctx, kind, person, about).await?
+        {
+            let Some(payload) = payload else { continue };
+            let read = if kind == PluginJob::TYPE {
+                serde_json::from_value(payload)
+                    .map(|job: PluginJob| (job.plugin, job.name, job.payload))
+            } else {
+                serde_json::from_value(payload)
+                    .map(|kept: KeptNotification| (kept.plugin, kept.hook, kept.payload))
+            };
+            let (plugin, name, payload) =
+                read.map_err(|error| Error::internal(format!("a queued job: {error}")))?;
+            found.push(PersonalJob {
+                plugin,
+                id,
+                state,
+                name,
+                payload,
+            });
+        }
     }
     Ok(found)
 }

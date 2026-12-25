@@ -189,6 +189,50 @@ async fn a_catalogue_is_made_from_pages_and_packages() {
     assert!(desk.catalogue().sequence > catalogue.sequence);
 }
 
+/// What a version needs of Corlith is said in its notes. A site with an older one is offered the
+/// newest that runs there, and is told what the plugin needs when none does.
+#[tokio::test]
+async fn an_older_corlith_is_offered_only_what_runs_there() {
+    let desk = Desk::new().await;
+    for id in ["fair", "gate", "plain"] {
+        desk.page(id);
+        desk.package(id, "1.0.0", 1_000);
+    }
+    desk.package("fair", "1.0.1", 2_000);
+    desk.write(
+        "pages/fair/page/versions.yml",
+        b"1.0.1: { corlith: '>=0.2.0' }\n1.0.0: { corlith: '>=0.1.0' }\n",
+    );
+    desk.write(
+        "pages/gate/page/versions.yml",
+        b"1.0.0: { corlith: '>=0.2.0' }\n",
+    );
+    desk.build().await;
+    let catalogue = desk.catalogue();
+    let of = |id: &str| {
+        let mut all = catalogue.plugins.iter();
+        all.find(|entry| entry.id.to_string() == id)
+            .expect("listed")
+    };
+    let offered = |id: &str, here: &str| {
+        let found = of(id).offered(&here.parse().expect("a version"), &[]);
+        found.map(|release| release.version.to_string())
+    };
+    let own = env!("CARGO_PKG_VERSION");
+    assert_eq!(offered("fair", own).as_deref(), Some("1.0.1"));
+    assert_eq!(offered("fair", "0.1.0").as_deref(), Some("1.0.0"));
+    assert_eq!(offered("gate", own).as_deref(), Some("1.0.0"));
+    assert_eq!(offered("gate", "0.1.0"), None);
+    let needs = of("gate").versions[0].misfit(&"0.1.0".parse().expect("a version"));
+    assert!(format!("{needs:?}").contains("0.2.0"), "{needs:?}");
+    // Nothing said: for the Corlith that made the list.
+    assert_eq!(
+        of("plain").versions[0].corlith.to_string(),
+        format!(">={own}")
+    );
+    assert_eq!(offered("plain", "0.1.0"), None);
+}
+
 #[tokio::test]
 async fn what_a_site_would_refuse_is_not_made() {
     let desk = Desk::new().await;

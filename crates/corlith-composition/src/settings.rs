@@ -10,6 +10,10 @@
 //!   text, and whose markup decides which marks and links runs may carry (default `basic`).
 //! * `kinds`: the part kinds offered, each with its settings ([`crate::kinds`]); absent:
 //!   every kind with its defaults.
+//! * `design` (default `false`): whether values may hold a design and the kinds only designs have
+//!   ([`PartKinds::designed`]). It raises the limits a field may set to
+//!   [`MAX_DESIGNED_DEPTH`] and [`MAX_DESIGNED_BYTES`], and makes the highest limits, every kind
+//!   and every heading level (0 included) the defaults.
 //! * `max_parts` (≤ [`MAX_PARTS`]), `max_depth` (≤ [`MAX_DEPTH`]), `max_bytes`
 //!   (≤ [`MAX_BYTES`]).
 //!
@@ -24,7 +28,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::kinds::{KindOptions, PartKinds};
-use crate::{MAX_BYTES, MAX_DEPTH, MAX_PARTS};
+use crate::{MAX_BYTES, MAX_DEPTH, MAX_DESIGNED_BYTES, MAX_DESIGNED_DEPTH, MAX_PARTS};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,23 +37,20 @@ struct Raw {
     format: Option<Identifier>,
     #[serde(default)]
     kinds: Option<BTreeMap<String, Value>>,
-    #[serde(default = "default_parts")]
-    max_parts: u32,
-    #[serde(default = "default_depth")]
-    max_depth: u8,
-    #[serde(default = "default_bytes")]
-    max_bytes: u32,
+    #[serde(default)]
+    design: bool,
+    #[serde(default)]
+    max_parts: Option<u32>,
+    #[serde(default)]
+    max_depth: Option<u8>,
+    #[serde(default)]
+    max_bytes: Option<u32>,
 }
 
-fn default_parts() -> u32 {
-    200
-}
-fn default_depth() -> u8 {
-    3
-}
-fn default_bytes() -> u32 {
-    256 * 1024
-}
+/// The defaults of a field without a design.
+const DEFAULT_PARTS: u32 = 200;
+const DEFAULT_DEPTH: u8 = 3;
+const DEFAULT_BYTES: u32 = 256 * 1024;
 
 /// Parsed and checked settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,8 @@ pub struct CompositionSettings {
     pub format: Identifier,
     /// The kinds offered, each with its settings.
     pub kinds: BTreeMap<String, KindOptions>,
+    /// Whether values may hold a design.
+    pub design: bool,
     pub max_parts: u32,
     pub max_depth: u8,
     pub max_bytes: u32,
@@ -77,8 +80,9 @@ impl CompositionSettings {
         let mut kinds = BTreeMap::new();
         match raw.kinds {
             None => {
-                for kind in registry.all() {
-                    if let Ok(options) = registry.options(kind.name, &Value::Null) {
+                let designed = registry.designed().iter().filter(|_| raw.design);
+                for kind in registry.all().iter().chain(designed) {
+                    if let Ok(options) = registry.options(kind.name, &Value::Null, raw.design) {
                         kinds.insert(kind.name.to_owned(), options);
                     }
                 }
@@ -88,7 +92,7 @@ impl CompositionSettings {
                     problems.push(msg!("composition-kinds-empty").into());
                 }
                 for (name, options) in chosen {
-                    match registry.options(&name, &options) {
+                    match registry.options(&name, &options, raw.design) {
                         Ok(options) => {
                             kinds.insert(name, options);
                         }
@@ -97,14 +101,25 @@ impl CompositionSettings {
                 }
             }
         }
-        if !(1..=MAX_PARTS).contains(&raw.max_parts) {
+        let (depth, bytes) = if raw.design {
+            (MAX_DESIGNED_DEPTH, MAX_DESIGNED_BYTES)
+        } else {
+            (MAX_DEPTH, MAX_BYTES)
+        };
+        let or = |ordinary: u32, designed: u32| if raw.design { designed } else { ordinary };
+        let max_parts = raw.max_parts.unwrap_or(or(DEFAULT_PARTS, MAX_PARTS));
+        let max_depth = raw
+            .max_depth
+            .unwrap_or(if raw.design { depth } else { DEFAULT_DEPTH });
+        let max_bytes = raw.max_bytes.unwrap_or(or(DEFAULT_BYTES, bytes));
+        if !(1..=MAX_PARTS).contains(&max_parts) {
             problems.push(msg!("composition-max-parts", max = MAX_PARTS).into());
         }
-        if !(1..=MAX_DEPTH).contains(&raw.max_depth) {
-            problems.push(msg!("composition-max-depth", max = MAX_DEPTH).into());
+        if !(1..=depth).contains(&max_depth) {
+            problems.push(msg!("composition-max-depth", max = depth).into());
         }
-        if !(1024..=MAX_BYTES).contains(&raw.max_bytes) {
-            problems.push(msg!("composition-max-bytes", max = MAX_BYTES).into());
+        if !(1024..=bytes).contains(&max_bytes) {
+            problems.push(msg!("composition-max-bytes", max = bytes).into());
         }
         let format = match raw.format {
             Some(format) => format,
@@ -118,9 +133,10 @@ impl CompositionSettings {
         Ok(Self {
             format,
             kinds,
-            max_parts: raw.max_parts,
-            max_depth: raw.max_depth,
-            max_bytes: raw.max_bytes,
+            design: raw.design,
+            max_parts,
+            max_depth,
+            max_bytes,
         })
     }
 
@@ -159,10 +175,47 @@ mod tests {
             json!({ "max_parts": 100_000 }),
             json!({ "max_depth": 9 }),
             json!({ "max_bytes": 10_000_000 }),
+            json!({ "max_parts": null, "max_depth": 5 }),
+            json!({ "max_bytes": 512 * 1024 + 1 }),
+            json!({ "kinds": { "box": {} } }),
+            json!({ "design": "yes" }),
+            json!({ "design": true, "max_parts": 1001 }),
+            json!({ "design": true, "max_depth": 9 }),
+            json!({ "design": true, "max_bytes": 768 * 1024 + 1 }),
+            json!({ "design": true, "kinds": { "script": {} } }),
+            json!({ "design": true, "kinds": { "box": { "class": "x" } } }),
+            json!({ "design": true, "kinds": { "heading": { "levels": [7] } } }),
             json!({ "format": "Not A Name" }),
             json!("basic"),
         ] {
             assert!(CompositionSettings::parse(&bad).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn a_design_adds_kinds_and_raises_the_limits() {
+        assert_eq!(
+            CompositionSettings::parse(&json!({ "max_depth": 4, "max_bytes": 512 * 1024 }))
+                .map(|settings| (settings.design, settings.max_depth, settings.max_bytes)),
+            Ok((false, 4, 512 * 1024))
+        );
+        let designed = CompositionSettings::parse(&json!({ "design": true })).expect("valid");
+        assert!(designed.design);
+        assert_eq!(
+            (designed.max_parts, designed.max_depth, designed.max_bytes),
+            (1000, 8, 768 * 1024)
+        );
+        assert_eq!(
+            designed.kinds.len(),
+            PartKinds.all().len() + PartKinds.designed().len()
+        );
+        let Some(KindOptions::Heading(heading)) = designed.kind("heading") else {
+            panic!("headings are offered")
+        };
+        assert!(heading.levels.iter().copied().eq(0..=6));
+        let off = json!({ "design": false });
+        assert_eq!(
+            CompositionSettings::parse(&off),
+            CompositionSettings::parse(&Value::Null)
+        );
     }
 }

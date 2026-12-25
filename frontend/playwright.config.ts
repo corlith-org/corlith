@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const DESIGNER_SPECS = /design(-(cover|proofs|editor|parts|active|tools|inspector|small|starters|starting))?\.spec\.ts/;
+
 /**
  * Browser end-to-end tests against a running server (the full stack, not a mock).
  * Base URL: `E2E_BASE_URL`, default http://127.0.0.1:8080.
@@ -19,8 +21,9 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    // What depends on the engine itself.
-    { name: "webkit", use: { ...devices["Desktop Safari"] }, testMatch: "hydration.spec.ts" },
-    { name: "firefox", use: { ...devices["Desktop Firefox"] }, testMatch: "hydration.spec.ts" },
+    // What depends on the engine itself, and what the Page Designer's canvas rests on; all of its specs but `design.spec.ts` bring their own server.
+    // Firefox without its own scrolling by the middle button, which takes the next click to end itself.
+    { name: "webkit", testMatch: ["hydration.spec.ts", DESIGNER_SPECS], use: { ...devices["Desktop Safari"] } },
+    { name: "firefox", testMatch: ["hydration.spec.ts", DESIGNER_SPECS], use: { ...devices["Desktop Firefox"], launchOptions: { firefoxUserPrefs: { "general.autoScroll": false } } } },
   ],
 });

@@ -31,7 +31,7 @@ use crate::themes::placements::piece_hook;
 /// How long a piece is kept at most.
 const TTL: Duration = Duration::from_secs(3600);
 /// Most pieces drawn inside the content of one page.
-const MAX_IN_CONTENT: usize = 20;
+pub(crate) const MAX_IN_CONTENT: usize = 20;
 
 /// A piece as placed.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -229,10 +229,6 @@ async fn ask(
     }
     let bytes = serde_json::to_vec(&reply).map_err(Error::internal)?;
     let document = parse_document(&bytes, &corlith_plugin::manifest::mount_for(plugin))?;
-    super::secrets::check_document(
-        plugin,
-        &serde_json::to_value(&document).map_err(Error::internal)?,
-    )?;
     Ok(Answer::Document(document))
 }
 
@@ -330,6 +326,22 @@ pub async fn draw(
     }
 }
 
+/// [`draw`] for what is placed as `id`, with `counted` when the plugin is told what visitors do
+/// with it.
+async fn draw_at(
+    ctx: &AppContext,
+    principal: &Principal,
+    page: &PageContext<'_>,
+    placed: &Placed,
+    id: &str,
+) -> Option<Map<String, Value>> {
+    let mut drawn = draw(ctx, principal, page, placed).await?;
+    let (plugin, name) = (&placed.plugin, &placed.name);
+    let counted = crate::plugin_events::counted_piece(ctx, principal, plugin, name, id).await;
+    drawn.extend(counted.map(|counted| ("counted".to_owned(), counted)));
+    Some(drawn)
+}
+
 async fn drawn(
     ctx: &AppContext,
     principal: &Principal,
@@ -353,6 +365,10 @@ async fn drawn(
     });
     if let Some(settings) = settings {
         payload["settings"] = Value::Object(settings);
+    }
+    // Of the page, like its item: one kept for others is found by all it was told.
+    if declared.is_some_and(|piece| piece.outline) {
+        payload["page"]["outline"] = json!(page.shows.map_or(&[][..], |shows| shows.outline));
     }
     let kept = declared.is_some_and(|piece| piece.cache == PieceCache::Page);
     let manifest = ctx.plugins.manager().running_manifest(&placed.plugin);
@@ -426,7 +442,10 @@ pub async fn fill(
                 continue;
             }
             let shown = match serde_json::from_value::<Placed>(piece.clone()) {
-                Ok(placed) => draw(ctx, principal, page, &placed).await,
+                Ok(placed) => {
+                    let id = piece.get("id").and_then(Value::as_str).unwrap_or_default();
+                    draw_at(ctx, principal, page, &placed, id).await
+                }
                 Err(_) => None,
             };
             match (shown, piece.as_object_mut()) {
@@ -448,6 +467,8 @@ fn placed_in(fields: &Value) -> Vec<(String, Placed)> {
     let mut waiting = vec![fields];
     while let Some(value) = waiting.pop() {
         match value {
+            // A designed one brings what its pieces show itself (`crate::design::pieces`).
+            Value::Object(map) if map.contains_key("design") && map.contains_key("parts") => {}
             Value::Object(map) => {
                 let id = map.get("id").and_then(Value::as_str);
                 if map.get("kind").and_then(Value::as_str) == Some("piece")
@@ -484,7 +505,7 @@ pub async fn in_content(
         return out;
     }
     for (id, placed) in placed_in(fields) {
-        if let Some(shown) = draw(ctx, principal, page, &placed).await {
+        if let Some(shown) = draw_at(ctx, principal, page, &placed, &id).await {
             out.insert(id, Value::Object(shown));
         }
     }
@@ -528,6 +549,9 @@ mod tests {
                 { "kind": "piece", "id": "c", "plugin": "Not An Id", "name": "x" },
             ]},
         ]}});
+        let mut designed = fields.clone();
+        designed["body"]["design"] = json!({ "version": 1 });
+        assert!(placed_in(&designed).is_empty());
         let found = placed_in(&fields);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "b");

@@ -214,6 +214,7 @@ async fn a_working_copy_is_its_authors_alone(db: Db) {
         &subject,
         "default",
         Some(item.revision_id),
+        None,
         smuggled,
     )
     .await
@@ -257,9 +258,17 @@ async fn a_working_copy_is_its_authors_alone(db: Db) {
             .is_err()
     );
     assert!(
-        working::save(ctx, &anonymous, &subject, "default", None, draft("x", "x"))
-            .await
-            .is_err()
+        working::save(
+            ctx,
+            &anonymous,
+            &subject,
+            "default",
+            None,
+            None,
+            draft("x", "x")
+        )
+        .await
+        .is_err()
     );
     // Alice's preview shows her unsaved values (never published).
     let (preview, _) = working::preview_item(ctx, &alice, &subject)
@@ -281,6 +290,7 @@ async fn a_working_copy_is_its_authors_alone(db: Db) {
             &subject,
             "default",
             Some(item.revision_id),
+            None,
             bad
         )
         .await,
@@ -298,6 +308,7 @@ async fn a_working_copy_is_its_authors_alone(db: Db) {
             &subject,
             "default",
             Some(item.revision_id),
+            None,
             bad
         )
         .await,
@@ -335,6 +346,7 @@ async fn a_newer_revision_is_reported_as_a_conflict(db: Db) {
         &subject,
         "default",
         Some(item.revision_id),
+        None,
         draft("A", "a"),
     )
     .await
@@ -364,6 +376,7 @@ async fn a_newer_revision_is_reported_as_a_conflict(db: Db) {
         &subject,
         "default",
         Some(item.revision_id),
+        Some(copy.updated_at),
         draft("A", "b"),
     )
     .await
@@ -407,6 +420,7 @@ async fn working_copies_are_bounded_per_account_and_pruned(db: Db) {
             &subject,
             "default",
             Some(item.revision_id),
+            None,
             draft("x", "y"),
         )
         .await
@@ -461,6 +475,9 @@ async fn working_copies_are_bounded_per_account_and_pruned(db: Db) {
         id: item.id,
     };
     let mut throttled = false;
+    let mut seen = working::last_saved(ctx, &alice, &subject)
+        .await
+        .expect("ok");
     for _ in 0..10 {
         match working::save(
             ctx,
@@ -468,11 +485,12 @@ async fn working_copies_are_bounded_per_account_and_pruned(db: Db) {
             &subject,
             "default",
             Some(item.revision_id),
+            seen,
             draft("x", "z"),
         )
         .await
         {
-            Ok(_) => {}
+            Ok(saved) => seen = Some(saved.saved_at),
             Err(Error::Validation(errors)) => {
                 assert!(!errors.get("working_copy").is_empty());
                 throttled = true;

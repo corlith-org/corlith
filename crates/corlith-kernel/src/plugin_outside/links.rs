@@ -531,7 +531,9 @@ pub(crate) async fn query(
             .await?;
         let mut items = Vec::new();
         for (entity_type, item) in uses {
-            if told_of(ctx, plugin, &visitor, &entity_type, item).await? {
+            // Whatever the visitor of this request passes.
+            let told = told_of(ctx, plugin, &visitor, &entity_type, item);
+            if crate::plugin_visitors::as_stranger(told).await? {
                 items.push(ItemRef::new(entity_type, item.to_string()));
             }
         }

@@ -34,6 +34,8 @@ ui-listing-feed = Feed
 
 ## The frame of every public page.
 ui-shell-skip = Skip to main content
+ui-shell-to-top = Back to top
+ui-shell-sections = On this page
 ui-shell-main-menu = Main
 ui-shell-footer-menu = Footer
 ui-shell-account = Account

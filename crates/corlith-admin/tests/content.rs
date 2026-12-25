@@ -53,7 +53,7 @@ async fn index_lists_filters_and_paginates(db: Db) {
         json!({ "subtype": "", "status": "", "stage": "", "q": "", "text": "" })
     );
     let subtypes = page.props["subtypes"].as_array().expect("subtypes");
-    assert_eq!(subtypes.len(), 2);
+    assert_eq!(subtypes.len(), 3);
     assert_keys(&subtypes[0], &SUBTYPE_KEYS);
     assert_keys(&subtypes[0]["fields"][0], &FIELD_KEYS);
     assert_keys(&page.props["items"], &PAGINATED_KEYS);
@@ -134,6 +134,7 @@ async fn create_form_create_and_validation(db: Db) {
             "menus",
             "menu_link",
             "working_copy",
+            "draft_saved_at",
             "translation",
             "composition",
         ],
@@ -263,6 +264,7 @@ async fn edit_update_and_stale_revision(db: Db) {
             "menus",
             "menu_link",
             "working_copy",
+            "draft_saved_at",
             "translation",
             "composition",
             "schedule",

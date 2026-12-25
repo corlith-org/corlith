@@ -28,6 +28,20 @@ describe("Dialog", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("stays open when a dialog inside it closes", () => {
+    const [outer, inner] = [vi.fn(), vi.fn()];
+    render(
+      <Dialog open title="Outer" onClose={outer} footer={null}>
+        <Dialog open title="Inner" onClose={inner} footer={null}>
+          Body
+        </Dialog>
+      </Dialog>,
+    );
+    fireEvent(screen.getByRole("dialog", { name: "Inner" }), new Event("close"));
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(outer).not.toHaveBeenCalled();
+  });
+
   it("reports Escape (the native close event)", () => {
     const onClose = vi.fn();
     render(

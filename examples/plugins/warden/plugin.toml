@@ -1,0 +1,40 @@
+# Test fixture: closes the site and makes short links as a request says, so the host's implementation is tested
+# through a real component. Never install it on a real site.
+id = "warden"
+name = "Warden fixture"
+version = "1.0.0"
+description = "Uses the gate and short links as told (test fixture)."
+author = "Corlith contributors"
+license = "Apache-2.0"
+api_version = "0.3"
+capabilities = ["site:gate", "links:short", "sitemap:pages"]
+
+[config.password]
+type = "secret"
+title = "Password"
+
+[[permissions]]
+id = "plugin.warden.manage"
+title = "Tell the warden what to do"
+
+[[routes]]
+method = "POST"
+path = "manage"
+permission = "plugin.warden.manage"
+
+[[routes]]
+method = "GET"
+path = "page"
+audience = "public"
+mount = "/privacy"
+
+[[routes]]
+method = "GET"
+path = "list/{name}"
+audience = "public"
+
+[[routes]]
+method = "GET"
+path = "mine"
+audience = "public"
+signed_in = true

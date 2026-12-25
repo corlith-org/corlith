@@ -132,6 +132,7 @@ kernel-language-permission-choose-description = Pick the language of the admin i
 ## Publishing
 
 kernel-editorial-throttled = Too many requests in a short time; wait a moment.
+kernel-editorial-copy-elsewhere = Another window has saved this draft since. Nothing was written over it. Reload this page to go on with that draft; what you changed here since is not in it.
 kernel-editorial-permission-schedule = Schedule publishing
 kernel-editorial-permission-schedule-description = Set when items one may edit are published or unpublished. The change is made with the scheduling account's own rights when it is due: an account that has lost them by then gets nothing done.
 kernel-editorial-permission-administer = Administer publishing
@@ -253,3 +254,4 @@ kernel-themes-not-placements = is not a placements document: { $error }
 kernel-themes-not-site-theme = is not a site theme document: { $error }
 kernel-themes-not-running = `{ $theme }` is not a theme running on this site
 kernel-themes-not-settings = is not theme settings: { $error }
+kernel-films-not-settings = The settings of films are malformed: { $error }

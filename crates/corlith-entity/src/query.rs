@@ -14,11 +14,15 @@
 //! [`Quantifier`] and [`SortKey`], and the `corlith_db::json` module for how numbers and
 //! text compare.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use corlith_core::{Error, Identifier, Result};
 use corlith_db::Db;
 use corlith_db::json::{self, Cmp, JsonDialect, Scalar, Test};
-use corlith_db::sea_query::{Asterisk, Expr, ExprTrait, Func, Order, Query, SelectStatement};
+use corlith_db::sea_query::{
+    Asterisk, Expr, ExprTrait, Func, JoinType, Order, Query, SelectStatement,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 use uuid::Uuid;
@@ -683,6 +687,50 @@ impl EntityQuery {
             limit: self.limit,
             offset: self.offset,
         })
+    }
+
+    /// How many rows pass the query for each of `targets` that one of `fields` (each a field of
+    /// a subtype) refers to: one statement, over the index of references. A target nothing refers
+    /// to is not in the answer.
+    pub(crate) async fn run_counts(
+        &self,
+        db: &Db,
+        fields: &[(Identifier, Identifier)],
+        targets: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, u64>> {
+        if fields.is_empty() || targets.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let json = json::for_backend(db.backend());
+        let any = fields
+            .iter()
+            .map(|(subtype, field)| {
+                col("subtype")
+                    .eq(subtype.as_str())
+                    .and(Expr::col(("r", "field_name")).eq(field.as_str()))
+            })
+            .reduce(|left, right| left.or(right))
+            .unwrap_or_else(|| constant(false));
+        let statement = Query::select()
+            .column(("r", "target_id"))
+            .expr(Func::count_distinct(Expr::col(("r", "source_id"))))
+            .from_as("entity_references", "r")
+            .join_as(
+                JoinType::InnerJoin,
+                "entities",
+                E,
+                Expr::col((E, "id")).equals(("r", "source_id")),
+            )
+            .and_where(Expr::col(("r", "target_id")).is_in(targets.iter().copied()))
+            .and_where(any)
+            .and_where(self.filter(json)?)
+            .group_by_col(("r", "target_id"))
+            .to_owned();
+        let rows: Vec<(Uuid, i64)> = db.fetch_all(&statement).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(target, count)| (target, u64::try_from(count).unwrap_or_default()))
+            .collect())
     }
 
     fn count_statement(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {

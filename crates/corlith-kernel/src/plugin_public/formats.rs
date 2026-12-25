@@ -240,45 +240,24 @@ pub(super) fn document(content_type: &'static str, body: String) -> Response {
 
 /// `Content-Disposition` for saving under `name`, whatever is in it (RFC 6266).
 fn attachment(name: &str) -> HeaderValue {
-    let plain: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || " ._-()".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let encoded: String = name
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"._-".contains(&b) {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect();
-    HeaderValue::from_str(&format!(
-        "attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}"
-    ))
-    .unwrap_or(HeaderValue::from_static("attachment"))
+    HeaderValue::from_str(&corlith_plugin::response::attachment(name))
+        .unwrap_or(HeaderValue::from_static("attachment"))
 }
 
 /// The library's file as a download, if `principal` may see it: a plugin names a file, it does not
-/// open one to anybody.
+/// open one to anybody. `held`: what the browser says of the copy it has ([`super::files`]).
 pub(super) async fn file(
     ctx: &AppContext,
     principal: &Principal,
     plugin: &Identifier,
     reply: &FileReply,
+    held: &HeaderMap,
 ) -> Result<Response> {
     let missing = || Error::not_found("file");
     let id = uuid::Uuid::parse_str(&reply.media).map_err(|_| missing())?;
     let served = ctx
         .media
-        .serve(ctx, principal, id, &Method::GET, &HeaderMap::new(), None)
+        .serve(ctx, principal, id, &Method::GET, held, None)
         .await;
     let mut response: Response<Body> = match served {
         Ok(response) => response,
@@ -295,6 +274,16 @@ pub(super) async fn file(
     response
         .headers_mut()
         .insert(CONTENT_DISPOSITION, attachment(&name));
+    // The package decided for this visitor: no shared cache keeps it, and a browser asks again.
+    let is_kept = response
+        .headers()
+        .get(CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| !value.contains("no-store"));
+    if is_kept {
+        let how = HeaderValue::from_static("private, no-cache");
+        response.headers_mut().insert(CACHE_CONTROL, how);
+    }
     Ok(response)
 }
 

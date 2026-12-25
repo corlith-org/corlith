@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Query as UrlQuery, State};
 use axum::response::Response;
 use corlith_auth::LoginOutcome;
 use corlith_core::{Error, Text, ValidationErrors, msg};
@@ -33,15 +33,38 @@ pub struct LoginInput {
     identifier: String,
     #[serde(default)]
     password: String,
+    /// The page of this site to go on to ([`onward`]).
+    #[serde(default)]
+    to: Option<String>,
 }
 
-pub async fn page(State(ctx): State<AppContext>, inertia: Inertia) -> Result<Response, HttpError> {
-    inertia
-        .render(
-            "Auth/Login",
-            json!({ "accounts": crate::account::login_links(&ctx) }),
-        )
-        .await
+#[derive(Debug, Deserialize)]
+pub struct Asked {
+    #[serde(default)]
+    to: Option<String>,
+}
+
+/// Longest address of a page to go on to.
+const MAX_ONWARD: usize = 2_000;
+
+/// `to`, if it is a page of this site and nowhere else, as a redirect can name it.
+fn onward(to: Option<&str>) -> Option<String> {
+    to.filter(|to| to.len() <= MAX_ONWARD)
+        .and_then(corlith_http::url::local_path)
+        .map(corlith_http::url::in_ascii)
+}
+
+/// The page to go on to stays in the form: a visitor who only looks gets no session for it.
+pub async fn page(
+    State(ctx): State<AppContext>,
+    inertia: Inertia,
+    UrlQuery(asked): UrlQuery<Asked>,
+) -> Result<Response, HttpError> {
+    let props = json!({
+        "accounts": crate::account::login_links(&ctx),
+        "to": onward(asked.to.as_deref()),
+    });
+    inertia.render("Auth/Login", props).await
 }
 
 pub async fn login(
@@ -90,7 +113,13 @@ pub async fn login(
     };
     // An account with two-step sign-in is not signed in yet: the session holds only a pending
     // sign-in (no user), and the second step's page completes it.
-    match corlith_kernel::two_step::after_password(&ctx, &session, user.id, epoch, ip).await? {
+    let after =
+        corlith_kernel::two_step::after_password(&ctx, &session, user.id, epoch, ip).await?;
+    // Kept only now, in the session the sign-in goes on with: an earlier one may have ended.
+    if let Some(to) = onward(input.to.as_deref()) {
+        session::set_intended(&session, &to).await?;
+    }
+    match after {
         AfterPassword::SignedIn => {}
         AfterPassword::Code => return Ok(inertia.redirect(crate::two_step::CODE)),
         AfterPassword::Setup => return Ok(inertia.redirect(crate::two_step::SETUP)),
@@ -115,12 +144,31 @@ pub(crate) async fn signed_in(
 
 pub async fn logout(inertia: Inertia, session: Session) -> Result<Response, HttpError> {
     session::sign_out(&session).await?;
+    // Whoever uses this browser next has not been let in anywhere.
+    corlith_kernel::plugin_visitors::gate::leave();
     Ok(inertia.redirect("/"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_goes_on_within_the_site_only() {
+        assert_eq!(onward(Some("/a?b=c")).as_deref(), Some("/a?b=c"));
+        let long = format!("/{}", "a".repeat(MAX_ONWARD));
+        for bad in [
+            "",
+            "a",
+            "//evil.example",
+            "/\\evil.example",
+            "https://evil.example",
+            "/a\r\nb",
+            &long,
+        ] {
+            assert_eq!(onward(Some(bad)), None, "{bad}");
+        }
+    }
 
     #[test]
     fn throttle_messages_round_up() {

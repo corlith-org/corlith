@@ -40,7 +40,30 @@
 
 use std::collections::BTreeSet;
 
-use crate::hook_policy::RestrictionHook;
+use crate::capability::Capability;
+use crate::hook_policy::{OnFailure, RestrictionHook};
+use crate::manifest::Manifest;
+
+/// What stands for the gate among restrictions: no hook, but closing parts of the site.
+const SITE_GATE: &str = "site:gate";
+
+/// Whether `new` in the place of `old` opens what `old` closed of the site: the host lets go of the
+/// rules of a package that runs without asking for `site:gate`. For an administrator to decide,
+/// like every restriction that goes.
+pub fn opens_site(old: &Manifest, new: &Manifest) -> bool {
+    let gate = &Capability::SiteGate;
+    old.capabilities.contains(gate) && !new.capabilities.contains(gate)
+}
+
+/// The restriction that goes with it, for a review to show.
+pub fn site_gate() -> RestrictionHook {
+    RestrictionHook {
+        hook: SITE_GATE.to_owned(),
+        priority: 0,
+        entity_type: None,
+        on_failure: OnFailure::Deny,
+    }
+}
 
 /// Whether `new` restricts at least what `old` does.
 pub fn covers(new: &RestrictionHook, old: &RestrictionHook) -> bool {
@@ -93,12 +116,18 @@ pub fn reasons(removed: &[RestrictionHook], drops_security_critical: bool) -> Ve
     let mut reasons: Vec<String> = removed
         .iter()
         .map(|restriction| {
+            if restriction.hook == SITE_GATE {
+                return format!(
+                    "no longer asks for `{SITE_GATE}`: what the running version closed of the site \
+                     would be open to everyone"
+                );
+            }
             format!(
                 "removes the restriction `{}` the running version supplies (its hook is \
                  gone, narrower, or no longer has the authority to {})",
                 restriction.hook,
                 match restriction.on_failure {
-                    crate::hook_policy::OnFailure::Veto => "veto",
+                    OnFailure::Veto => "veto",
                     _ => "deny",
                 }
             )

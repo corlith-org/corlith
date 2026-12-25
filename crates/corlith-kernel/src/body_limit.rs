@@ -52,24 +52,9 @@ impl BodyLimits {
 pub fn message(limit: usize) -> String {
     corlith_core::Text::from(corlith_core::msg!(
         "kernel-body-too-large",
-        limit = human_size(limit)
+        limit = corlith_media::human_size(limit as u64)
     ))
     .current()
-}
-
-/// `8 MB`, `512 KB`, `100 bytes` (powers of 1024, as browsers report file sizes).
-pub fn human_size(bytes: usize) -> String {
-    const KIB: usize = 1024;
-    const MIB: usize = 1024 * 1024;
-    if bytes >= MIB && bytes.is_multiple_of(MIB) {
-        format!("{} MB", bytes / MIB)
-    } else if bytes >= MIB {
-        format!("{:.1} MB", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{} KB", bytes / KIB)
-    } else {
-        format!("{bytes} bytes")
-    }
 }
 
 fn declared_length(request: &Request) -> Option<usize> {
@@ -157,11 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sizes_read_like_a_file_browser() {
-        assert_eq!(human_size(8 * 1024 * 1024), "8 MB");
-        assert_eq!(human_size(1536 * 1024), "1.5 MB");
-        assert_eq!(human_size(2048), "2 KB");
-        assert_eq!(human_size(100), "100 bytes");
+    fn the_message_names_the_limit() {
         assert!(message(1024).contains("(1 KB)"));
         assert_eq!(BodyLimits::new(10).drain_cap, 40);
     }

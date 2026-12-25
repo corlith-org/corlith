@@ -52,8 +52,11 @@ pub enum LayoutPage<'a> {
     /// The front page.
     Home,
     /// An item's page: its props (`Entity` of docs/PAGES.md) and whether it was reached
-    /// through its alias.
-    Entity { entity: &'a Value },
+    /// through its alias; and the headings of its body ([`crate::presented::finish_page`]).
+    Entity {
+        entity: &'a Value,
+        outline: &'a [Value],
+    },
     /// Another public page at `path` (canonical, internal), titled `title` (a term's page).
     Page { path: &'a str, title: &'a str },
     /// A listing's page at `path` (canonical, as the visitor reached it), with its own page
@@ -286,6 +289,13 @@ pub async fn resolved_menus(
     ctx: &AppContext,
     principal: &Principal,
 ) -> Result<BTreeMap<String, Vec<ResolvedLink>>> {
+    if crate::plugin_visitors::is_bare() {
+        // Every menu is there, so no theme meets one missing; none says what the site holds.
+        let menus = ctx.paths.menus().await?.into_iter();
+        return Ok(menus
+            .map(|menu| (menu.name.to_string(), Vec::new()))
+            .collect());
+    }
     let compute = || async {
         // Their labels and titles in the page's language (configuration translation).
         let mut menus = Vec::new();
@@ -403,8 +413,13 @@ async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Re
 }
 
 /// The crumb of the listing that says it is where `entity`'s content type is listed
-/// (`listings::breadcrumb_of`), titled in the page's language.
-async fn listing_crumb(ctx: &AppContext, entity: &Value) -> Result<Option<Value>> {
+/// (`listings::breadcrumb_of`), titled in the page's language; none where a plugin closes its page
+/// to `principal`.
+async fn listing_crumb(
+    ctx: &AppContext,
+    principal: &Principal,
+    entity: &Value,
+) -> Result<Option<Value>> {
     let Some(subtype) = entity.get("subtype").and_then(Value::as_str) else {
         return Ok(None);
     };
@@ -414,11 +429,23 @@ async fn listing_crumb(ctx: &AppContext, entity: &Value) -> Result<Option<Value>
     let at_home = crate::home::listing(ctx)
         .await?
         .is_some_and(|home| home.name == listing.name);
-    let document = format!("{}{}", corlith_listing::DOCUMENT_PREFIX, listing.name);
+    let name = listing.name.clone();
+    let document = format!("{}{name}", corlith_listing::DOCUMENT_PREFIX);
     let Some(page) = ctx.config_translations.shown(&document, listing).await.page else {
         return Ok(None);
     };
-    let path = if at_home { "/" } else { page.path.as_str() };
+    let path = if at_home {
+        super::HOME
+    } else {
+        page.path.as_str()
+    };
+    let internal = format!("{}{name}", crate::listings::INTERNAL_PREFIX);
+    let addresses = vec![path.to_owned(), page.path.clone(), internal];
+    let open =
+        crate::plugin_visitors::gate::open_addresses(ctx, principal, vec![(addresses, ())]).await?;
+    if open.is_empty() {
+        return Ok(None);
+    }
     let (code, languages) = language_now(ctx).await?;
     let href = languages.localized_path(&code, &corlith_paths::encode(path));
     Ok(Some(crumb(
@@ -464,6 +491,22 @@ async fn with_zones(
     Ok(layout)
 }
 
+/// The [`layout`] of `entity`'s page as a visitor who is not signed in has it, for the designer's
+/// canvas. Built anew: the item may not be public, so nothing of it is kept for visitors.
+pub async fn visitor_layout(ctx: &AppContext, entity: &Value) -> Result<Value> {
+    let visitor = super::resolve::anonymous(ctx).await?;
+    let page = LayoutPage::Entity {
+        entity,
+        outline: &[],
+    };
+    let mut layout = build_layout(ctx, &visitor, page).await?;
+    let shown = crate::themes::placements::for_layout(ctx, &visitor, page).await?;
+    if let Value::Object(layout) = &mut layout {
+        layout.insert("zones".to_owned(), shown.zones);
+    }
+    Ok(layout)
+}
+
 async fn layout_without_zones(
     ctx: &AppContext,
     principal: &Principal,
@@ -478,7 +521,7 @@ async fn layout_without_zones(
         LayoutPage::Page { .. } | LayoutPage::Listing { .. } | LayoutPage::Search { .. } => {
             return build_layout(ctx, principal, page).await;
         }
-        LayoutPage::Entity { entity } => (
+        LayoutPage::Entity { entity, .. } => (
             entity
                 .get("id")
                 .and_then(Value::as_str)
@@ -494,6 +537,7 @@ async fn layout_without_zones(
             Tag::new(ALIASES_TAG)?,
             Tag::new(META_TAG)?,
             Tag::config(crate::context::SITE_CONFIG)?,
+            Tag::config(crate::design::site::SITE_DOCUMENT)?,
             crate::pages::authority_tag()?,
         ];
         if let Some(subtype) = subtype {
@@ -564,7 +608,7 @@ async fn built_layout(
         LayoutPage::Page { path, .. }
         | LayoutPage::Listing { path, .. }
         | LayoutPage::Search { path, .. } => (path.to_owned(), None, None),
-        LayoutPage::Entity { entity } => {
+        LayoutPage::Entity { entity, .. } => {
             let id = entity
                 .get("id")
                 .and_then(Value::as_str)
@@ -603,7 +647,8 @@ async fn built_layout(
     // Breadcrumbs: Home, then the main menu's trail or the alias hierarchy, then the page.
     let home = languages.localized_path(&code, "/");
     let mut breadcrumbs = vec![crumb("Home", (path != "/").then_some(home.as_str()))];
-    if let Some(entity) = entity {
+    // The home page's item is at the start of its own trail.
+    if let Some(entity) = entity.filter(|_| path != super::HOME) {
         let main = trails.get("main").cloned().unwrap_or_default();
         if main.len() > 1 {
             for link in &main[..main.len() - 1] {
@@ -613,19 +658,15 @@ async fn built_layout(
             breadcrumbs.extend(path_crumbs(ctx, principal, &path).await?);
         }
         if entity_type == crate::CONTENT
-            && let Some(listed) = listing_crumb(ctx, entity).await?
+            && let Some(listed) = listing_crumb(ctx, principal, entity).await?
             && !breadcrumbs.iter().any(|one| one["href"] == listed["href"])
         {
             breadcrumbs.push(listed);
         }
         breadcrumbs.push(crumb(&clean_text(&title_of(entity), MAX_TITLE_CHARS), None));
-        // An item shown as the home page has nothing above it.
-        if path == "/" {
-            breadcrumbs.truncate(1);
-        }
     }
     if let Some(title) = &page_title
-        && path != "/"
+        && path != super::HOME
     {
         breadcrumbs.push(crumb(title, None));
     }
@@ -677,7 +718,11 @@ async fn built_layout(
             } else {
                 meta.description.clone()
             };
-            let kind = if path == "/" { "website" } else { "article" };
+            let kind = if path == super::HOME {
+                "website"
+            } else {
+                "article"
+            };
             (title, description, meta.noindex, kind)
         }
         _ => match page_title {
@@ -707,7 +752,7 @@ async fn built_layout(
         .into_iter()
         .map(|(name, links)| Ok((name, serde_json::to_value(links).map_err(Error::internal)?)))
         .collect::<Result<_>>()?;
-    Ok(json!({
+    let mut layout = json!({
         "canonical_url": canonical_url,
         "alternates": alternates,
         "languages": switcher,
@@ -725,7 +770,16 @@ async fn built_layout(
                 "site_name": site.name,
             },
         },
-    }))
+    });
+    // The site's button back to the top, for the pages whose own design does not say.
+    if let Some(to_top) = crate::design::site::sheet(ctx)
+        .await
+        .to_top
+        .and_then(corlith_composition::design::ToTop::shown)
+    {
+        layout["to_top"] = json!(to_top);
+    }
+    Ok(layout)
 }
 
 /// The `hreflang` alternates of a page at `path` (decoded, unprefixed) and the language

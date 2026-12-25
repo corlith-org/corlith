@@ -16,7 +16,7 @@ export function QuoteView({ node }: { node: Untrusted }) {
   // The link is on the first line of the detail; without a detail, on the name.
   const linked = (words: string, here: boolean) => (here && node.href !== undefined ? <PluginLink href={node.href}>{words}</PluginLink> : words);
   return (
-    <figure className="ui-quote">
+    <figure className="ui-card ui-quote">
       {text(node.title) !== "" && (
         <p className="ui-quote__title" dir="auto">
           {text(node.title)}

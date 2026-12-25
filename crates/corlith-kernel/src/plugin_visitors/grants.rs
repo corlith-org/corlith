@@ -18,7 +18,7 @@ use corlith_http::HttpError;
 use corlith_media::Visibility;
 use corlith_plugin::services::ServiceError;
 use corlith_plugin::visitors::{Batch, FileGrant, FileLink, FileServed, Holder};
-use corlith_plugin::{Capability, ServiceResult};
+use corlith_plugin::{Capability, MediaReach, ServiceResult};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -40,7 +40,7 @@ pub(super) async fn grant(
 ) -> ServiceResult<FileLink> {
     let unknown = || ServiceError::not_found("no private file of this package");
     let file = Uuid::parse_str(&grant.media).map_err(|_| unknown())?;
-    let known = crate::plugin_media::get(ctx, plugin, &grant.media)
+    let known = crate::plugin_media::get(ctx, plugin, &grant.media, MediaReach::Seen)
         .await?
         .ok_or_else(unknown)?;
     if !known.private {
@@ -157,7 +157,7 @@ async fn send(
         return Err(missing());
     }
     // Still the package's own, and still private.
-    let own = crate::plugin_media::get(ctx, &plugin, &file.to_string())
+    let own = crate::plugin_media::get(ctx, &plugin, &file.to_string(), MediaReach::Seen)
         .await
         .map_err(Error::from)?;
     if !own.is_some_and(|item| item.private) {

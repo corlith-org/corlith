@@ -288,7 +288,7 @@ async fn hostile_types_names_and_sizes_are_refused(db: Db) {
         )
         .await
         .expect_err("too large");
-    assert!(message(&error).contains("larger than the limit"));
+    assert!(message(&error).contains("larger than this site takes"));
     assert!(
         sent.load(Ordering::SeqCst) < 100_000 + 64 * 1024 + 16 * 1024,
         "stopped reading early"

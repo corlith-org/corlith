@@ -34,7 +34,18 @@ export function Dialog({ open, title, onClose, children, footer, className, desc
     }
   }, [open]);
   return (
-    <dialog ref={ref} className={cx("dialog", className)} aria-labelledby={titleId} aria-describedby={describedBy} onClose={onClose}>
+    <dialog
+      ref={ref}
+      className={cx("dialog", className)}
+      aria-labelledby={titleId}
+      aria-describedby={describedBy}
+      onClose={(event) => {
+        // React tells the dialogs around one that closed of it too.
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
       <h2 id={titleId} className="dialog__title">
         {title}
       </h2>

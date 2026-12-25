@@ -14,12 +14,14 @@
 //! it before the plugin hears of it. A visitor gets a session only when an answer has to be
 //! carried to the next page (a field to correct).
 //!
-//! Every way in is limited per client ([`VIEWS_PER_MINUTE`], [`REFRESHES_PER_MINUTE`], [`POSTS_PER_MINUTE`],
-//! [`WEBHOOKS_PER_MINUTE`]).
+//! Every way in is limited per client ([`VIEWS_PER_MINUTE`], [`FILES_PER_MINUTE`],
+//! [`REFRESHES_PER_MINUTE`], [`POSTS_PER_MINUTE`], [`WEBHOOKS_PER_MINUTE`]).
 
+pub mod account;
 pub mod addresses;
 pub mod bodies;
 pub mod documents;
+mod files;
 mod formats;
 mod forms;
 pub(crate) mod head;
@@ -29,6 +31,7 @@ pub mod secrets;
 pub mod tickets;
 mod words;
 
+pub use files::FILES_PER_MINUTE;
 pub use words::with_words;
 
 use std::sync::Arc;
@@ -48,11 +51,14 @@ use axum::response::{IntoResponse, Response};
 use corlith_api::limits::Buckets;
 use corlith_core::{Error, Identifier, Message, Result, ValidationErrors, msg};
 use corlith_http::csrf::HandlerChecks;
+use corlith_http::error::ErrorReport;
 use corlith_http::pace::Pace;
 use corlith_http::{HttpError, Inertia, Props, session};
 use corlith_media::ClientKey;
+use corlith_plugin::hook_policy::Failure;
 use corlith_plugin::manifest::{Method, Route, mount_for};
 use corlith_plugin::response::PluginResponse;
+use corlith_plugin::ui::UiDocument;
 use corlith_plugin::{Capability, PluginRequest, TypedReply};
 use corlith_theme::PageKind;
 use corlith_theme::placements::PageContext;
@@ -76,6 +82,8 @@ pub const VIEWS_PER_MINUTE: u32 = 120;
 pub const REFRESHES_PER_MINUTE: u32 = 240;
 /// Forms and actions one client may send in a minute.
 pub const POSTS_PER_MINUTE: u32 = 20;
+/// How often one client's pages may tell what they counted in a minute.
+pub const MEASURED_PER_MINUTE: u32 = 60;
 /// Webhook calls one client may make in a minute, to one plugin.
 pub const WEBHOOKS_PER_MINUTE: u32 = 300;
 /// Largest body of a webhook call.
@@ -112,6 +120,23 @@ pub(crate) fn shows_document(page: &corlith_http::inertia::Page) -> bool {
             .and_then(|layout| layout.get("parts"))
             .and_then(Value::as_object)
             .is_some_and(|parts| parts.values().any(holds))
+        || ["display", "displays"]
+            .iter()
+            .filter_map(|key| page.props.get(*key))
+            .any(designed_document)
+}
+
+/// Whether a designed page's parts have one of a plugin's document among them.
+fn designed_document(shown: &Value) -> bool {
+    match shown {
+        Value::Object(map) => {
+            (map.get("part").and_then(Value::as_str) == Some("piece")
+                && map.contains_key("document"))
+                || map.values().any(designed_document)
+        }
+        Value::Array(items) => items.iter().any(designed_document),
+        _ => false,
+    }
 }
 
 /// The state of this module in an application.
@@ -119,9 +144,11 @@ pub(crate) fn shows_document(page: &corlith_http::inertia::Page) -> bool {
 pub struct PluginPublic {
     in_use: addresses::InUseCache,
     views: Buckets<ClientKey>,
+    files: files::Files,
     refreshes: Buckets<ClientKey>,
     posts: Buckets<ClientKey>,
     webhooks: Buckets<(ClientKey, Identifier)>,
+    measured: Buckets<ClientKey>,
     bodies: bodies::Bodies,
 }
 
@@ -130,9 +157,11 @@ impl Default for PluginPublic {
         Self {
             in_use: addresses::InUseCache::default(),
             views: Buckets::per_minute(VIEWS_PER_MINUTE),
+            files: files::Files::default(),
             refreshes: Buckets::per_minute(REFRESHES_PER_MINUTE),
             posts: Buckets::per_minute(POSTS_PER_MINUTE),
             webhooks: Buckets::per_minute(WEBHOOKS_PER_MINUTE),
+            measured: Buckets::per_minute(MEASURED_PER_MINUTE),
             bodies: bodies::Bodies::default(),
         }
     }
@@ -186,6 +215,49 @@ fn client(ctx: &AppContext, parts: &Parts) -> ClientKey {
         &parts.extensions,
         &parts.headers,
     ))
+}
+
+/// Whether this client's pages may tell what they counted once more.
+pub(crate) fn may_measure(ctx: &AppContext, parts: &Parts) -> bool {
+    let (key, now) = (client(ctx, parts), ctx.clock.monotonic());
+    ctx.plugin_public.measured.admit(&key, now).is_ok()
+}
+
+/// What to say to whoever asked for something that `error` kept a plugin from doing or finishing:
+/// what became of it, and after how many seconds to try again. `None`: another failure. Nothing of
+/// a refused call was done; one that ran out of time may have done a part.
+fn hindered(error: &Error) -> Option<(Message, u64)> {
+    match Failure::of(error)? {
+        Failure::Busy => Some((msg!("kernel-plugin-busy"), 10)),
+        Failure::Suspended => Some((msg!("kernel-plugin-paused"), 60)),
+        Failure::Timeout | Failure::Behind => Some((msg!("kernel-plugin-unfinished"), 10)),
+        Failure::Trap | Failure::Denied => None,
+    }
+}
+
+/// The administration's answer in place of a server error when a plugin had no time for what was
+/// asked, or ran out of it: beside the form that was sent, with what was filled in, or a page of
+/// its own. `Err`: another failure.
+pub fn try_again(plugin: &Identifier, inertia: &Inertia, error: Error) -> Result<Response> {
+    let Some((message, wait)) = hindered(&error) else {
+        return Err(error);
+    };
+    tracing::warn!(%plugin, %error, "a request of the administration was not carried out");
+    let sends = inertia.parts().method == axum::http::Method::POST;
+    let report = ErrorReport {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: "busy",
+        message: corlith_i18n::Text::from(message.clone()).current(),
+        validation: sends.then(|| {
+            let mut errors = ValidationErrors::new();
+            errors.add(corlith_plugin::FORM_ERROR_FIELD, message);
+            errors
+        }),
+    };
+    let mut response = report.json_response();
+    response.headers_mut().insert(RETRY_AFTER, wait.into());
+    response.extensions_mut().insert(report);
+    Ok(response)
 }
 
 fn seconds(wait: Duration) -> u64 {
@@ -415,7 +487,32 @@ fn serve(page: Page<'_>, request: PluginRequest, incoming: Body) -> Boxed<'_, Re
     Box::pin(answered(page, request, incoming))
 }
 
-/// Answer `request` for a public route. `incoming` is its body, not read yet.
+/// The route a browser asks at for something to look at, by which its files are known
+/// ([`files`]). The app itself (Inertia) never asks for a file.
+fn looked_at(page: &Page<'_>, request: &PluginRequest) -> Option<files::RouteKey> {
+    let manifest = page
+        .ctx
+        .plugins
+        .manager()
+        .running_manifest(page.plugin)
+        .filter(|_| !page.inertia.is_inertia())?;
+    let route = serving(&manifest.routes, &request.method, &request.path, is_public)?;
+    Some((page.plugin.clone(), route.path.clone()))
+}
+
+/// The short answer in place of a file, or of what a route of files answered instead.
+fn too_often(wait: Duration) -> Response {
+    let mut response = answer(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too many requests".to_owned(),
+    );
+    let headers = response.headers_mut();
+    headers.insert(RETRY_AFTER, seconds(wait).into());
+    response
+}
+
+/// Answer `request` for a public route, within what its client may ask for. `incoming` is its
+/// body, not read yet.
 async fn answered(page: Page<'_>, mut request: PluginRequest, incoming: Body) -> Result<Response> {
     let ctx = page.ctx;
     let posts = !matches!(request.method.as_str(), "GET" | "HEAD");
@@ -425,14 +522,42 @@ async fn answered(page: Page<'_>, mut request: PluginRequest, incoming: Body) ->
     let key = client(ctx, page.inertia.parts());
     let public = &ctx.plugin_public;
     let parts = page.inertia.parts();
+    let refreshes = corlith_http::headers::is_refresh(&parts.method, &parts.headers);
+    let route = if posts || refreshes {
+        None
+    } else {
+        looked_at(&page, &request)
+    };
+    let now = || ctx.clock.monotonic();
+    if let Some(route) = route.as_ref().filter(|route| public.files.serves(route)) {
+        if let Err(wait) = public.files.attempt(&key, now()) {
+            return Ok(too_often(wait));
+        }
+        let done = handled(page, request, incoming, posts, key).await;
+        if done.as_ref().is_ok_and(files::is_file) {
+            public.files.hit(&key);
+            return done;
+        }
+        if done.as_ref().is_ok_and(files::never_ran) {
+            public.files.hit(&key);
+            return done;
+        }
+        if done.as_ref().is_ok_and(|other| other.status().is_success()) {
+            public.files.forget(route);
+        }
+        return match public.views.admit(&key, now()) {
+            Ok(()) => done,
+            Err(wait) => Ok(too_often(wait)),
+        };
+    }
     let buckets = if posts {
         &public.posts
-    } else if corlith_http::headers::is_refresh(&parts.method, &parts.headers) {
+    } else if refreshes {
         &public.refreshes
     } else {
         &public.views
     };
-    if let Err(wait) = buckets.admit(&key, ctx.clock.monotonic()) {
+    if let Err(wait) = buckets.admit(&key, now()) {
         let wait = seconds(wait);
         let mut response = page
             .say(
@@ -444,7 +569,38 @@ async fn answered(page: Page<'_>, mut request: PluginRequest, incoming: Body) ->
         response.headers_mut().insert(RETRY_AFTER, wait.into());
         return Ok(response);
     }
+    let done = handled(page, request, incoming, posts, key).await;
+    if let Some(route) = route
+        && done.as_ref().is_ok_and(files::is_file)
+    {
+        public.files.learn(route);
+        if public.files.admit(&key, now()).is_ok() {
+            public.views.give_back(&key);
+        }
+    }
+    done
+}
 
+/// [`handle`], on the heap ([`crate::boxed`]): [`answered`] has it in two places.
+fn handled(
+    page: Page<'_>,
+    request: PluginRequest,
+    incoming: Body,
+    posts: bool,
+    key: ClientKey,
+) -> Boxed<'_, Result<Response>> {
+    Box::pin(handle(page, request, incoming, posts, key))
+}
+
+/// Answer `request`, which was counted; `posts`: it sends something.
+async fn handle(
+    page: Page<'_>,
+    mut request: PluginRequest,
+    incoming: Body,
+    posts: bool,
+    key: ClientKey,
+) -> Result<Response> {
+    let ctx = page.ctx;
     ctx.plugins.admits_public(page.plugin, &request).await?;
     let is_ticket = {
         let (key, action) = (tickets::key(ctx).await?, asked(&request));
@@ -564,7 +720,11 @@ async fn answered(page: Page<'_>, mut request: PluginRequest, incoming: Body) ->
                 .await;
         }
         let holds = holds_uploads(ctx, page.plugin);
-        match accepted.take_files(ctx, page.plugin, &ticket, holds).await {
+        let from = uploads::From::Visitors;
+        match accepted
+            .take_files(ctx, page.plugin, &ticket, holds, from)
+            .await
+        {
             Ok(()) => {}
             Err(Error::Validation(errors)) => {
                 return page
@@ -593,7 +753,34 @@ async fn answered(page: Page<'_>, mut request: PluginRequest, incoming: Body) ->
                 .correct(&ticket, &values, forms::choose_again(errors, &with_files))
                 .await;
         }
-        (Err(error), _) => return Err(error),
+        (Err(error), form) => {
+            let Some((message, wait)) = hindered(&error) else {
+                return Err(error);
+            };
+            let never_ran = matches!(
+                Failure::of(&error),
+                Some(Failure::Busy | Failure::Suspended)
+            );
+            tracing::warn!(plugin = %page.plugin, %error, "a visitor's request was not carried out");
+            if let Some((ticket, values, with_files)) = form
+                && !ticket.key.is_empty()
+            {
+                let mut errors = ValidationErrors::new();
+                errors.add(FORM_ERROR, message);
+                return page
+                    .correct(&ticket, &values, forms::choose_again(errors, &with_files))
+                    .await;
+            }
+            let title = msg!("kernel-plugin-page-busy-title");
+            let mut response = page
+                .say(title, message, StatusCode::SERVICE_UNAVAILABLE)
+                .await?;
+            response.headers_mut().insert(RETRY_AFTER, wait.into());
+            if never_ran {
+                response.extensions_mut().insert(files::NeverRan);
+            }
+            return Ok(response);
+        }
     };
     if let Some(location) = &response.location {
         return leave(page, location).await;
@@ -602,11 +789,26 @@ async fn answered(page: Page<'_>, mut request: PluginRequest, incoming: Body) ->
         return Ok(alone(&page.inertia));
     }
     if let Some(reply) = response.typed {
-        return typed(ctx, &page.principal, page.plugin, reply).await;
+        let held = files::conditions(&page.inertia.parts().headers);
+        return typed(ctx, &page.principal, page.plugin, reply, &held).await;
     }
     let Some(document) = &response.ui else {
-        return Ok(raw(response));
+        return Ok(files::raw(response, &page.inertia.parts().headers));
     };
+    show(page, document, document_status(response.status)).await
+}
+
+/// `document` of the page's plugin, made ready for this visitor, as a page.
+fn show<'a>(
+    page: Page<'a>,
+    document: &'a UiDocument,
+    status: StatusCode,
+) -> Boxed<'a, Result<Response>> {
+    Box::pin(shown(page, document, status))
+}
+
+async fn shown(page: Page<'_>, document: &UiDocument, status: StatusCode) -> Result<Response> {
+    let ctx = page.ctx;
     let mut ready = documents::prepare(
         ctx,
         page.plugin,
@@ -636,8 +838,20 @@ async fn answered(page: Page<'_>, mut request: PluginRequest, incoming: Body) ->
     } else {
         document.title.clone()
     };
-    page.draw(&title, ready, document_status(response.status))
-        .await
+    page.draw(&title, ready, status).await
+}
+
+/// `document` of `plugin` in place of the page at `path` (`plugin_visitors::gate`).
+pub(crate) async fn show_as(
+    ctx: &AppContext,
+    plugin: &Identifier,
+    path: &str,
+    inertia: Inertia,
+    document: &UiDocument,
+    status: StatusCode,
+) -> Result<Response> {
+    let page = page(ctx, plugin, path.to_owned(), inertia).await?;
+    show(page, document, status).await
 }
 
 /// The answer when the app asks for what is no page (a file, a calendar): the browser is to ask
@@ -797,7 +1011,8 @@ pub async fn hold(
     accounts_may_be_named(ctx, &ticket, &sent, request).await?;
     let mut accepted = forms::accept(&ticket, sent, Shown::InAdministration)?;
     let holds = holds_uploads(ctx, id);
-    accepted.take_files(ctx, id, &ticket, holds).await?;
+    let from = uploads::From::Administration;
+    accepted.take_files(ctx, id, &ticket, holds, from).await?;
     let (kind, body) = accepted.passed();
     pass(request, kind, body);
     request.drawn = ticket.drawn;
@@ -920,6 +1135,15 @@ pub async fn respond(
         .map(Some)
 }
 
+/// Whether a public page of a plugin answers at `path`, whatever it says there.
+pub(crate) async fn answers_at(ctx: &AppContext, path: &str) -> Result<bool> {
+    let Some(found) = corlith_paths::canonical::resolve(path) else {
+        return Ok(false);
+    };
+    let in_use = addresses::current(ctx).await?;
+    Ok(in_use.addresses.at(&found.canonical).is_some())
+}
+
 /// The page of a plugin mounted at `path` (canonical), asked for with `GET`. `None`: the path is
 /// unknown.
 pub(crate) async fn mounted(
@@ -977,7 +1201,7 @@ pub async fn write(
             Err(error) => return Err(error),
         }
     }
-    typed(ctx, principal, id, reply).await
+    typed(ctx, principal, id, reply, &HeaderMap::new()).await
 }
 
 async fn typed(
@@ -985,6 +1209,7 @@ async fn typed(
     principal: &corlith_auth::Principal,
     id: &Identifier,
     reply: TypedReply,
+    held: &HeaderMap,
 ) -> Result<Response> {
     let origin = ctx.paths.origin();
     Ok(match reply {
@@ -999,7 +1224,7 @@ async fn typed(
                 formats::rss(&feed, origin, id.as_str(), &language),
             )
         }
-        TypedReply::File(file) => formats::file(ctx, principal, id, &file).await?,
+        TypedReply::File(file) => formats::file(ctx, principal, id, &file, held).await?,
     })
 }
 
@@ -1085,6 +1310,12 @@ pub(crate) async fn webhooks(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if request.uri().path() == crate::plugin_events::MEASURED {
+        // Sent by the site's own script as a page is left, without a token: that the browser says
+        // it comes from this site is asked instead, and it changes nothing.
+        request.extensions_mut().insert(HandlerChecks);
+        return next.run(request).await;
+    }
     let asked = request
         .uri()
         .path()
@@ -1125,6 +1356,25 @@ pub(crate) async fn webhooks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only what the host itself says of a call: a package's own error stays a failure, whatever
+    /// its words are.
+    #[test]
+    fn a_package_that_had_no_time_is_no_server_error() {
+        let key = |text: &str| hindered(&Error::plugin(text)).map(|(message, _)| message.id);
+        let is = |id: &str| Some(id.to_owned());
+        let busy = is("kernel-plugin-busy");
+        assert_eq!(key("busy: too many plugin calls"), busy);
+        assert_eq!(key("budget: plugin `a` used its 4000 ms"), busy);
+        assert_eq!(key("suspended: x"), is("kernel-plugin-paused"));
+        let unfinished = is("kernel-plugin-unfinished");
+        assert_eq!(key("deadline exceeded: x"), unfinished);
+        assert_eq!(key("behind: x"), unfinished);
+        for other in ["trap: x", "plugin returned an error: busy: x"] {
+            assert_eq!(key(other), None, "{other}");
+        }
+        assert!(hindered(&Error::storage("busy: x")).is_none());
+    }
 
     #[test]
     fn a_question_leads_back_to_a_page_that_can_be_looked_at() {

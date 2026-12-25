@@ -515,6 +515,40 @@ fn name(value: &str) -> Result<Identifier> {
     Identifier::new(value)
 }
 
+/// The content type whose items are made in the designer.
+pub const DESIGNED_PAGE: &str = "designed_page";
+
+fn designed_page() -> Result<Subtype> {
+    Ok(
+        Subtype::new(name(crate::CONTENT)?, name(DESIGNED_PAGE)?, "Designed page").with_field(
+            FieldDefinition::new(name("body")?, "Page", name("composition")?)
+                .per_language(true)
+                .settings(serde_json::json!({ "design": true })),
+        ),
+    )
+}
+
+/// Give the site the content type "Designed page", as a new site has it. A site that has a type
+/// of that name keeps it: a conflict.
+pub async fn add_designed_page(
+    ctx: &AppContext,
+    actor: &crate::governance::Actor,
+) -> Result<Subtype> {
+    add_subtype(ctx, actor, designed_page()?).await
+}
+
+/// Make `subtype` with the way a new site shows it.
+async fn add_subtype(
+    ctx: &AppContext,
+    actor: &crate::governance::Actor,
+    subtype: Subtype,
+) -> Result<Subtype> {
+    let page = first_presentation(&subtype, ctx.display.registry())?;
+    ctx.entity_access
+        .create_presented(actor, subtype, &page)
+        .await
+}
+
 /// The content types a new site begins with. Their body holds formatted text, so that what is
 /// written or imported keeps its headings, links and lists.
 fn default_subtypes(plain_bodies: bool) -> Result<Vec<Subtype>> {
@@ -531,6 +565,7 @@ fn default_subtypes(plain_bodies: bool) -> Result<Vec<Subtype>> {
         Subtype::new(content.clone(), name("article")?, "Article")
             .with_field(body()?.description("The text of the article.")),
         Subtype::new(content, name("page")?, "Basic page").with_field(body()?),
+        designed_page()?,
     ])
 }
 
@@ -676,13 +711,9 @@ impl Module for SystemModule {
     async fn install(&self, ctx: &AppContext) -> Result<()> {
         for subtype in default_subtypes(self.plain_bodies)? {
             let system = crate::governance::Actor::system();
-            match ctx.entity_access.create_subtype(&system, subtype).await {
-                // Only with the type itself: a site that has it keeps how it is shown.
-                Ok(created) => {
-                    let page = first_presentation(&created, ctx.display.registry())?;
-                    crate::display::save_presentation(ctx, &system, page).await?;
-                }
-                Err(Error::Conflict(_)) => {}
+            match add_subtype(ctx, &system, subtype).await {
+                // A site that has the type keeps how it is shown, too.
+                Ok(_) | Err(Error::Conflict(_)) => {}
                 Err(error) => return Err(error),
             }
         }

@@ -248,6 +248,10 @@ admin-browse-installed = { $name } { $version } récupérée. Voyez ce qu’elle
 admin-browse-looked = Cette liste est la plus récente.
 admin-browse-to-review = { $name } { $version } récupérée. Elle attend votre examen avant de remplacer la version active.
 admin-browse-waits = { $name } { $version } récupérée. Elle s’activera d’elle-même une fois assez ancienne, ou approuvez-la maintenant.
+admin-media-films-saved = Les films de services extérieurs ont été enregistrés.
+
+## What plugins do to the whole site.
+admin-plugin-site-links-ended = Les liens privés ne fonctionnent plus.
 
 # Agents.
 admin-agent-made = Agent { $name } créé. Donnez-lui maintenant un jeton.

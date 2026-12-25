@@ -132,6 +132,7 @@ kernel-language-permission-choose-description = Choisir la langue de l’interfa
 ## Publishing
 
 kernel-editorial-throttled = Trop de requêtes en peu de temps ; patientez un instant.
+kernel-editorial-copy-elsewhere = Une autre fenêtre a enregistré ce brouillon entre-temps. Rien n’a été écrasé. Rechargez cette page pour continuer avec ce brouillon ; ce que vous avez modifié ici depuis n’y figure pas.
 kernel-editorial-permission-schedule = Planifier la publication
 kernel-editorial-permission-schedule-description = Définir quand les éléments que l’on peut modifier sont publiés ou dépubliés. Le changement est effectué avec les droits propres du compte qui a planifié, à l’échéance : un compte qui les a perdus entre-temps n’obtient rien.
 kernel-editorial-permission-administer = Administrer la publication
@@ -253,3 +254,4 @@ kernel-themes-not-placements = n’est pas un document de placements : { $error 
 kernel-themes-not-site-theme = n’est pas un document de thème du site : { $error }
 kernel-themes-not-running = `{ $theme }` n’est pas un thème en service sur ce site
 kernel-themes-not-settings = n’est pas un réglage de thème : { $error }
+kernel-films-not-settings = Les réglages des films sont mal formés : { $error }

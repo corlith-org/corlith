@@ -476,6 +476,7 @@ async fn a_file_a_working_copy_names_is_kept(db: Db) {
         },
         "default",
         Some(item.revision_id),
+        None,
         Draft {
             title: "Note".to_owned(),
             published: true,
@@ -4029,6 +4030,7 @@ async fn the_backfill_records_every_place_and_marks_only_when_complete(db: Db) {
             id: revised.id,
         },
         "default",
+        None,
         None,
         Draft {
             title: "Note".to_owned(),

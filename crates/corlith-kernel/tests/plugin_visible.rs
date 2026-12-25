@@ -1053,3 +1053,105 @@ async fn attack_a_piece_drawn_during_a_write_is_not_kept(db: Db) {
         assert!(!draw().await.contains(&title), "{title} is still shown");
     }
 }
+
+/// An item by its address is what `get` shows, and an address says nothing more.
+#[corlith_db::test]
+async fn an_address_leads_to_what_may_be_seen_and_tells_of_nothing_else(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    let editor = person(ctx, "eddie", &EDITOR).await;
+    let reader = scribe("reader", "\"entity:read:content\"", "");
+    install_and_enable(ctx, "reader", &reader).await;
+    let shown = story(ctx, "Shown", true).await;
+    let draft = story(ctx, "Draft", false).await;
+    let place = |item: Uuid| format!("/content/{item}");
+    let at = |path: &str| json!({ "do": "at", "path": path, "options": {} });
+    for who in [None, Some(&editor)] {
+        let found = call(ctx, who, &at(&place(shown))).await;
+        assert_eq!(found["ok"]["title"], "Shown", "{found}");
+        for hidden in [place(draft), place(Uuid::now_v7()), "/nothing".to_owned()] {
+            let answer = call(ctx, who, &at(&hidden)).await;
+            assert_eq!(answer, json!({ "ok": null }), "{hidden}");
+        }
+    }
+    // With the right to read all of the type, a draft too; of another type nothing.
+    let own = call_as(ctx, "reader", None, "POST", &at(&place(draft))).await;
+    assert_eq!(own["ok"]["title"], "Draft");
+    let mut other = at(&place(shown));
+    other["type"] = json!("term");
+    let refused = call_as(ctx, "reader", None, "POST", &other).await;
+    assert_eq!(refused["error"], "capability_denied");
+    assert_eq!(call(ctx, None, &other).await, json!({ "ok": null }));
+    let elsewhere = call(ctx, None, &at("https://evil.example/")).await;
+    assert_eq!(elsewhere["error"], "invalid");
+}
+
+/// The address of a version nobody published leads a visitor's reading nowhere, as the site's page
+/// and the web API do: not to the published item it is a version of.
+#[corlith_db::test]
+async fn attack_the_address_of_a_hidden_version_says_nothing(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    site(ctx).await;
+    let reader = scribe("reader", "\"entity:read:content\"", "");
+    install_and_enable(ctx, "reader", &reader).await;
+    let editor = person(ctx, "eddie", &EDITOR).await;
+    let mut settings = LanguageSettings::default();
+    settings.languages.push(Language {
+        code: "fr".into(),
+        name: "Français".into(),
+        direction: Direction::Ltr,
+        enabled: true,
+        prefix: None,
+        domain: None,
+    });
+    language::save_settings(ctx, &Actor::testing_operator(), settings)
+        .await
+        .expect("languages");
+    let made = |title: &str, language: &str, published| {
+        let mut data = EntityData::new(title).published(published);
+        data.language = language.to_owned();
+        NewEntity::new(id("content"), id("story"), data)
+    };
+    let meta = RevisionMeta::default;
+    // Written in French and published; its version in the site's own language is a draft.
+    let french = ctx.entities.create(made("Bonjour", "fr", true), meta());
+    let french = french.await.expect("made").id;
+    let mut own = made("Secret merger", "en", false);
+    own.translation_of = Some(french);
+    ctx.entities.create(own, meta()).await.expect("made");
+    let mut tx = ctx.db.begin_write().await.expect("begins");
+    for (language, path) in [("en", "/secret-merger"), ("und", "/bonjour")] {
+        let request = corlith_paths::store::AliasRequest {
+            entity_type: "content".into(),
+            entity_id: french,
+            language: language.to_owned(),
+            path: path.into(),
+            manual: true,
+            sources: Vec::new(),
+            leave_redirect: false,
+            displace: false,
+            keep_redirects: 1,
+        };
+        corlith_paths::store::assign_alias(&mut tx, &request)
+            .await
+            .expect("an address");
+    }
+    tx.commit().await.expect("commits");
+    let at = |path: &str| json!({ "do": "at", "path": path, "options": {} });
+    let member = person(ctx, "mary", &["content.view_published"]).await;
+    for who in [None, Some(&member)] {
+        let found = call(ctx, who, &at("/bonjour")).await;
+        assert_eq!(found["ok"]["title"], "Bonjour", "{found}");
+        let hidden = call(ctx, who, &at("/secret-merger")).await;
+        assert_eq!(hidden, json!({ "ok": null }));
+    }
+    // Who may see the draft is led to the item, as on the site, and told only what is published.
+    let led = call(ctx, Some(&editor), &at("/secret-merger")).await;
+    assert_eq!(led["ok"]["title"], "Bonjour", "{led}");
+    assert!(!led.to_string().contains("Secret merger"), "{led}");
+    // A package that may read every item is led there.
+    let all = call_as(ctx, "reader", None, "POST", &at("/secret-merger")).await;
+    assert_eq!(all["ok"]["title"], "Bonjour", "{all}");
+}

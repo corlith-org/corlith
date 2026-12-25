@@ -5,7 +5,7 @@ members = ["crates/*", "xtask"]
 exclude = ["examples"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # The highest `rust-version` among the resolved dependencies (wasmtime 51: 1.97); check with
 # `cargo metadata` when updating them.
@@ -45,6 +45,7 @@ corlith-paths = { path = "crates/corlith-paths" }
 corlith-api = { path = "crates/corlith-api" }
 corlith-display = { path = "crates/corlith-display" }
 corlith-composition = { path = "crates/corlith-composition" }
+corlith-design = { path = "crates/corlith-design" }
 corlith-theme = { path = "crates/corlith-theme" }
 corlith-listing = { path = "crates/corlith-listing" }
 corlith-search = { path = "crates/corlith-search" }

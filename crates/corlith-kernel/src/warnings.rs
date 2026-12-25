@@ -41,6 +41,12 @@ pub async fn standing(ctx: &crate::AppContext) -> Vec<String> {
             tracing::warn!(%error, "the warnings about the record of file uses could not be read");
         }
     }
+    match crate::plugin_kept::standing_warnings(ctx).await {
+        Ok(stored) => warnings.extend(stored),
+        Err(error) => {
+            tracing::warn!(%error, "the plugins that missed notifications could not be read");
+        }
+    }
     warnings
 }
 

@@ -23,6 +23,8 @@ WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY frontend/ ./
+# The Page Designer's table of properties: one file for this compiler and the server's.
+COPY crates/corlith-design/properties.json /src/crates/corlith-design/properties.json
 RUN npm run build
 
 # --- Rust: dependencies are cooked in their own layer (cargo-chef) -------------------------

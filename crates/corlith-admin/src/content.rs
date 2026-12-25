@@ -33,7 +33,7 @@ pub fn stale() -> Text {
     msg!("admin-content-stale").into()
 }
 
-/// `{ title, published, fields, revision_id?, entry_form? }`.
+/// `{ title, published, fields, revision_id?, entry_form?, saved_at? }`.
 #[derive(Debug, Deserialize)]
 pub(crate) struct EntityInput {
     #[serde(default)]
@@ -58,6 +58,13 @@ pub(crate) struct EntityInput {
     stage_move: Option<String>,
     #[serde(default)]
     note: Option<String>,
+    /// The field to go on designing once a new item is saved.
+    #[serde(default)]
+    design: Option<String>,
+    /// When the account's working copy was saved that the form has seen last: that one is done
+    /// with by the save, one another window has saved since stays.
+    #[serde(default)]
+    saved_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl EntityInput {
@@ -502,6 +509,8 @@ pub async fn create(
         .await?;
     let form_name = input.form_name();
     let request = input.move_request();
+    let design = input.design.clone();
+    let seen = input.saved_at;
     let (mut edit, _) = input.edit();
     edit.fields = offered_fields(
         &ctx,
@@ -524,7 +533,23 @@ pub async fn create(
     .await
     .map_err(entity_errors)?;
     let address = crate::content_paths::apply(&ctx, &principal, &entity, paths).await?;
-    crate::editor::after_save(&ctx, &principal, &entity.entity_type, &entity.subtype, None).await;
+    crate::editor::after_save(
+        &ctx,
+        &principal,
+        &entity.entity_type,
+        &entity.subtype,
+        None,
+        seen,
+    )
+    .await;
+    let designed: Vec<String> = match design {
+        Some(_) => crate::design::designed_fields(&ctx, &principal, &entity)
+            .await?
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect(),
+        None => Vec::new(),
+    };
     done(
         &inertia,
         &session,
@@ -532,7 +557,15 @@ pub async fn create(
             msg!("admin-content-created", title = entity.title),
             address,
         ),
-        &index_path(&entity_type),
+        &match design {
+            Some(field) if designed.contains(&field) => {
+                format!(
+                    "/admin/content/{entity_type}/{}/design?field={field}",
+                    entity.id
+                )
+            }
+            _ => index_path(&entity_type),
+        },
     )
     .await
 }
@@ -597,6 +630,7 @@ pub async fn update(
     let form_name = input.form_name();
     let keep_outdated = input.keep_outdated;
     let request = input.move_request();
+    let seen = input.saved_at;
     // A published item in review keeps its address, metadata and menu place until a version is
     // published (sixteenth review G2).
     corlith_kernel::paths::check_held(&ctx, entity.id, &paths, request.as_ref()).await?;
@@ -656,6 +690,7 @@ pub async fn update(
         &saved.entity_type,
         &saved.subtype,
         Some(saved.id),
+        seen,
     )
     .await;
     // A pending unpublish still runs over this save (thirteenth review D13: said, not silent).
@@ -819,6 +854,30 @@ impl RevisionBy {
     }
 }
 
+/// The revisions of `entity` with their authors' names, the newest first, as far as `principal`,
+/// who may edit it, may see them: a pending version's only when they may view the item
+/// unpublished.
+pub(crate) async fn seen_revisions(
+    ctx: &AppContext,
+    principal: &Principal,
+    entity: &Entity,
+) -> Result<Vec<(corlith_entity::Revision, Option<String>)>, Error> {
+    let mut revisions = ctx.entities.revisions(entity.id).await?;
+    let hidden = ctx
+        .entity_access
+        .hidden_revisions(principal, entity, &revisions)
+        .await?;
+    revisions.retain(|revision| !hidden.contains(&revision.id));
+    let authors = usernames(ctx, revisions.iter().map(|r| r.author_id)).await?;
+    Ok(revisions
+        .into_iter()
+        .map(|revision| {
+            let author = revision.author_id.and_then(|id| authors.get(&id).cloned());
+            (revision, author)
+        })
+        .collect())
+}
+
 pub async fn revisions(
     State(ctx): State<AppContext>,
     principal: Principal,
@@ -827,24 +886,17 @@ pub async fn revisions(
 ) -> Result<Response, HttpError> {
     let entity_type = entity_type(&ctx, &kind)?;
     let entity = load(&ctx, &principal, &entity_type, &id, Operation::Update).await?;
-    let mut revisions = ctx.entities.revisions(entity.id).await?;
-    // A pending version's revisions only for those who may view the item unpublished.
-    let hidden = ctx
-        .entity_access
-        .hidden_revisions(&principal, &entity, &revisions)
-        .await?;
-    revisions.retain(|revision| !hidden.contains(&revision.id));
+    let revisions = seen_revisions(&ctx, &principal, &entity).await?;
     let pending = entity.pending.as_ref().map(|pending| pending.revision_id);
-    let authors = usernames(&ctx, revisions.iter().map(|r| r.author_id)).await?;
     let agents: Vec<Uuid> = revisions
         .iter()
-        .filter_map(|revision| revision.attribution.as_ref()?.agent)
+        .filter_map(|(revision, _)| revision.attribution.as_ref()?.agent)
         .collect();
     let agents = corlith_kernel::governance::agents::names(&ctx, &agents).await?;
     let sees_tokens = principal.can(AUDIT_VIEW);
     let revisions: Vec<RevisionView> = revisions
         .into_iter()
-        .map(|revision| RevisionView {
+        .map(|(revision, author)| RevisionView {
             by: revision
                 .attribution
                 .as_ref()
@@ -852,7 +904,7 @@ pub async fn revisions(
             pending: Some(revision.id) == pending,
             stage: revision.stage.clone(),
             current: revision.id == entity.revision_id,
-            author: revision.author_id.and_then(|id| authors.get(&id).cloned()),
+            author,
             id: revision.id,
             title: revision.title,
             message: revision.log,

@@ -774,9 +774,9 @@
     "admin-config-export-description": "Download structure and settings as YAML files, to import into another environment.",
     "admin-config-export-title": "Configuration export",
     "admin-config-front-page": "Front page content type",
-    "admin-config-front-page-description": "Key of the subtype whose published items are listed on the home page.",
+    "admin-config-front-page-description": "Key of the subtype whose published items the list on the home page shows; empty for all.",
     "admin-config-home": "Home page",
-    "admin-config-home-description": "What visitors see at the site’s address. An item or listing chosen here has no other address while it is the home page.",
+    "admin-config-home-description": "What visitors see at the site’s address. An item or listing chosen here has no other address while it is the home page. While the item is not published, the list is shown.",
     "admin-config-home-item": "One content item",
     "admin-config-home-item-choose": "Item shown on the home page",
     "admin-config-home-list": "The list of published items",
@@ -784,13 +784,18 @@
     "admin-config-home-listing-choose": "Listing shown on the home page",
     "admin-config-home-listing-description": "Listings with a page of their own that works without a value in its address.",
     "admin-config-home-none": "Choose one",
+    "admin-config-icon": "Icon in the browser tab",
+    "admin-config-icon-description": "A public image of the media library, best square and at least 48 pixels wide.",
     "admin-config-import": "Import configuration",
     "admin-config-import-description": "An import makes this site's configuration match the archive exactly: documents missing from it are deleted. Preview the changes first; nothing changes until you apply them.",
     "admin-config-no-changes": "Nothing would change: the configuration already matches this archive.",
+    "admin-config-no-icon": "No icon",
     "admin-config-password-description": "Importing replaces site configuration, and a preview compares it with what is stored; confirm it is you.",
     "admin-config-preview": "Preview import",
     "admin-config-save": "Save configuration",
     "admin-config-site-name": "Site name",
+    "admin-config-slogan": "Slogan",
+    "admin-config-slogan-description": "A few words shown where a page or the theme asks for them, such as “Bread since 1904”.",
     "admin-config-title": "Configuration",
     "admin-config-translation-actions": "Actions",
     "admin-config-translation-back": "All configuration",
@@ -1273,6 +1278,3906 @@
         "v": "zone"
       }
     ],
+    "admin-design-across": "Across",
+    "admin-design-add": "Add",
+    "admin-design-add-after": [
+      "Add after ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-add-at": [
+      "The next part goes ",
+      {
+        "v": "place"
+      },
+      "."
+    ],
+    "admin-design-add-colour": "Add a colour",
+    "admin-design-add-column": "Add a column",
+    "admin-design-add-elsewhere": "Choose another place",
+    "admin-design-add-film": "Add a film",
+    "admin-design-add-find": "Find a part",
+    "admin-design-add-found": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "No part is called that"
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " part found"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " parts found"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-add-gradient": "Add a gradient",
+    "admin-design-add-help": "Drag a part onto the page, or press it to add it after the selected one, or inside a selected box that is empty.",
+    "admin-design-add-here": "Add here",
+    "admin-design-add-item": "Add another",
+    "admin-design-add-large": "Add a large screen",
+    "admin-design-add-parts": "Parts",
+    "admin-design-add-picture": "Add a picture",
+    "admin-design-add-place": "Add a place",
+    "admin-design-add-radius": "Add a corner",
+    "admin-design-add-results": "Parts found",
+    "admin-design-add-row": "Add a row",
+    "admin-design-add-sections": "Sections",
+    "admin-design-add-shared": "Add a shared style",
+    "admin-design-add-site-colour": "Add a site colour",
+    "admin-design-add-size": "Add a space",
+    "admin-design-add-slideshow": "Add a slideshow",
+    "admin-design-add-small": "Add a small screen",
+    "admin-design-add-to": [
+      "Add: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-add-type": "Add a text style",
+    "admin-design-add-what": "What to add",
+    "admin-design-after": "After it",
+    "admin-design-anchor": "Name for links to this place",
+    "admin-design-anchor-help": "Small letters, digits and hyphens. A link to #name leads here.",
+    "admin-design-apart": "Each side on its own",
+    "admin-design-apart-corners": "Each corner on its own",
+    "admin-design-apart-corners-of": [
+      {
+        "v": "name"
+      },
+      ": each corner on its own"
+    ],
+    "admin-design-apart-of": [
+      {
+        "v": "name"
+      },
+      ": each side on its own"
+    ],
+    "admin-design-apart-pair": "Rows and columns apart",
+    "admin-design-apart-pair-of": [
+      {
+        "v": "name"
+      },
+      ": rows and columns apart"
+    ],
+    "admin-design-area": "Which piece",
+    "admin-design-area-about": "Date and author",
+    "admin-design-area-arrow": "Arrows",
+    "admin-design-area-back": "Back",
+    "admin-design-area-bar": "Bar",
+    "admin-design-area-bubble": "Bubble",
+    "admin-design-area-button": "Button",
+    "admin-design-area-caption": "Caption",
+    "admin-design-area-cell": "Cells",
+    "admin-design-area-column": "Columns",
+    "admin-design-area-dot": "Dots",
+    "admin-design-area-edge-bottom": "Lower edge",
+    "admin-design-area-edge-top": "Upper edge",
+    "admin-design-area-entry": "Entries",
+    "admin-design-area-field": "Field",
+    "admin-design-area-first-letter": "First letter",
+    "admin-design-area-front": "Front",
+    "admin-design-area-handle": "Handle",
+    "admin-design-area-head": "Heading row",
+    "admin-design-area-icon": "Icon",
+    "admin-design-area-label": "Name",
+    "admin-design-area-line": "Line",
+    "admin-design-area-link": "Links",
+    "admin-design-area-mark": "Marks",
+    "admin-design-area-more": "Links “Read more”",
+    "admin-design-area-number": "Numbers",
+    "admin-design-area-panel": "Panels",
+    "admin-design-area-picture": "Picture",
+    "admin-design-area-self": "All of it",
+    "admin-design-area-slide": "Slides",
+    "admin-design-area-source": "Source",
+    "admin-design-area-text": "Text",
+    "admin-design-area-title": "Titles",
+    "admin-design-area-titles": "Row of titles",
+    "admin-design-area-track": "Track",
+    "admin-design-area-word": "Changing words",
+    "admin-design-area-words": "Words",
+    "admin-design-ask-add": "Add to the page",
+    "admin-design-ask-missing": [
+      "Still needed: ",
+      {
+        "v": "what"
+      }
+    ],
+    "admin-design-ask-title": [
+      "New: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-automatic": "Automatic",
+    "admin-design-background": "Background",
+    "admin-design-before": "Before it",
+    "admin-design-between": "Grows with the window",
+    "admin-design-between-least": "At least",
+    "admin-design-between-most": "At most",
+    "admin-design-between-wanted": "Usually",
+    "admin-design-box-article": "Article",
+    "admin-design-box-aside": "Aside",
+    "admin-design-box-div": "Just a box",
+    "admin-design-box-footer": "Closing",
+    "admin-design-box-header": "Opening",
+    "admin-design-box-main": "Main content",
+    "admin-design-box-nav": "Navigation",
+    "admin-design-box-section": "Section",
+    "admin-design-boxes-help": "For the boxes that lie directly on the page; seen in the preview. A dot has the label of its box, or its first title; a box with neither has no dot.",
+    "admin-design-broken": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "One page has problems"
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " pages have problems"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-canvas": "Page canvas",
+    "admin-design-canvas-empty-selection": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "The page, ",
+              {
+                "v": "count"
+              },
+              " part. The down arrow chooses it."
+            ]
+          ],
+          [
+            "other",
+            [
+              "The page, ",
+              {
+                "v": "count"
+              },
+              " parts. The down arrow chooses the first."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-change-added": "added",
+    "admin-design-change-colour": [
+      "Change the colour of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-change-content": "content changed",
+    "admin-design-change-inside": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "how"
+              },
+              ", with ",
+              {
+                "v": "count"
+              },
+              " part inside"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "how"
+              },
+              ", with ",
+              {
+                "v": "count"
+              },
+              " parts inside"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-change-look": "look changed",
+    "admin-design-change-moved": "moved",
+    "admin-design-change-page": "Settings of the page changed",
+    "admin-design-change-removed": "removed",
+    "admin-design-change-settings": "settings changed",
+    "admin-design-changed": "Someone else has changed this page.",
+    "admin-design-changed-help": "Your draft is kept, but it cannot be published over theirs. Open the new version: you can then choose between it and your draft.",
+    "admin-design-changed-open": "Open the new version",
+    "admin-design-choice-around": "Space around",
+    "admin-design-choice-baseline": "On the line of the text",
+    "admin-design-choice-between": "Space between",
+    "admin-design-choice-blend-colour": "Its colour only",
+    "admin-design-choice-blend-colour-burn": "Deep shade",
+    "admin-design-choice-blend-colour-dodge": "Bright glow",
+    "admin-design-choice-blend-darken": "Only darker parts",
+    "admin-design-choice-blend-difference": "Difference",
+    "admin-design-choice-blend-exclusion": "Soft difference",
+    "admin-design-choice-blend-hard-light": "Hard light",
+    "admin-design-choice-blend-hue": "Its tint only",
+    "admin-design-choice-blend-lighten": "Only lighter parts",
+    "admin-design-choice-blend-luminosity": "Its brightness only",
+    "admin-design-choice-blend-multiply": "Darker, like ink",
+    "admin-design-choice-blend-overlay": "More contrast",
+    "admin-design-choice-blend-saturation": "Its strength only",
+    "admin-design-choice-blend-screen": "Lighter, like light",
+    "admin-design-choice-blend-soft-light": "Soft light",
+    "admin-design-choice-border-style-dashed": "Dashes",
+    "admin-design-choice-border-style-dotted": "Dots",
+    "admin-design-choice-border-style-double": "Double line",
+    "admin-design-choice-border-style-solid": "Line",
+    "admin-design-choice-centre": "Middle",
+    "admin-design-choice-draws-hover": "When it is pointed at",
+    "admin-design-choice-draws-load": "When the page opens",
+    "admin-design-choice-draws-scroll": "With the scrolling",
+    "admin-design-choice-draws-seen": "When it comes into view",
+    "admin-design-choice-easing-even": "Even",
+    "admin-design-choice-easing-soft": "Soft",
+    "admin-design-choice-easing-soft-both": "Slow start and end",
+    "admin-design-choice-easing-soft-end": "Slow end",
+    "admin-design-choice-easing-soft-start": "Slow start",
+    "admin-design-choice-edge-curve": "Curve",
+    "admin-design-choice-edge-slope": "Slope",
+    "admin-design-choice-edge-steps": "Steps",
+    "admin-design-choice-edge-triangle": "Triangle",
+    "admin-design-choice-edge-wave": "Wave",
+    "admin-design-choice-edge-zigzag": "Zigzag",
+    "admin-design-choice-end": "End",
+    "admin-design-choice-evenly": "Even space",
+    "admin-design-choice-filled-after": "Once its lines are drawn",
+    "admin-design-choice-filled-before": "From the start",
+    "admin-design-choice-fit-contain": "Whole picture",
+    "admin-design-choice-fit-cover": "Fill",
+    "admin-design-choice-fit-repeat": "Repeat",
+    "admin-design-choice-follows-faster": "Faster than the page",
+    "admin-design-choice-follows-grow": "Grow",
+    "admin-design-choice-follows-shrink": "Shrink",
+    "admin-design-choice-follows-slower": "Slower than the page",
+    "admin-design-choice-follows-to-end": "Towards the end side",
+    "admin-design-choice-follows-to-start": "Towards the start side",
+    "admin-design-choice-follows-turn": "Turn",
+    "admin-design-choice-font-style-italic": "Italic",
+    "admin-design-choice-font-style-upright": "Upright",
+    "admin-design-choice-form-bar": "Bar",
+    "admin-design-choice-form-bars": "Bars",
+    "admin-design-choice-form-half-ring": "Half ring",
+    "admin-design-choice-form-pie": "Pie",
+    "admin-design-choice-form-ring": "Ring",
+    "admin-design-choice-grid-flow-column": "Column by column",
+    "admin-design-choice-grid-flow-column-dense": "Column by column, filling holes",
+    "admin-design-choice-grid-flow-row": "Row by row",
+    "admin-design-choice-grid-flow-row-dense": "Row by row, filling holes",
+    "admin-design-choice-hover-brighten": "Brighten",
+    "admin-design-choice-hover-fade": "Fade",
+    "admin-design-choice-hover-grow": "Grow",
+    "admin-design-choice-hover-lean-left": "Lean left",
+    "admin-design-choice-hover-lean-right": "Lean right",
+    "admin-design-choice-hover-lift": "Lift",
+    "admin-design-choice-hover-nudge-left": "Move left",
+    "admin-design-choice-hover-nudge-right": "Move right",
+    "admin-design-choice-hover-shadow": "Shadow",
+    "admin-design-choice-hover-shrink": "Shrink",
+    "admin-design-choice-hover-sink": "Sink",
+    "admin-design-choice-hover-tilt": "Tilt",
+    "admin-design-choice-how-fade": "Fade",
+    "admin-design-choice-how-faded": "Fading",
+    "admin-design-choice-how-slid": "Sliding",
+    "admin-design-choice-how-slide": "Slide",
+    "admin-design-choice-how-typed": "Typed",
+    "admin-design-choice-layout-block": "One after another",
+    "admin-design-choice-layout-cards": "Cards",
+    "admin-design-choice-layout-column": "From top to bottom",
+    "admin-design-choice-layout-column-reverse": "From bottom to top",
+    "admin-design-choice-layout-grid": "Grid",
+    "admin-design-choice-layout-list": "One below another",
+    "admin-design-choice-layout-row": "Side by side",
+    "admin-design-choice-layout-row-reverse": "Side by side, last first",
+    "admin-design-choice-layout-ticker": "Moving past in one line",
+    "admin-design-choice-layout-timeline": "Along a line, by date",
+    "admin-design-choice-layout-usual": "As the listing shows them",
+    "admin-design-choice-leaves-blur": "Blur a little",
+    "admin-design-choice-leaves-fade": "Fade a little",
+    "admin-design-choice-leaves-shrink": "Shrink a little",
+    "admin-design-choice-letter-case-lower": "all small",
+    "admin-design-choice-letter-case-typed": "As typed",
+    "admin-design-choice-letter-case-upper": "ALL CAPITALS",
+    "admin-design-choice-letter-case-words": "First Letters",
+    "admin-design-choice-line-arc": "Arc",
+    "admin-design-choice-line-circle": "Circle",
+    "admin-design-choice-line-oval": "Oval",
+    "admin-design-choice-line-spiral": "Spiral",
+    "admin-design-choice-line-straight": "Straight",
+    "admin-design-choice-line-wave": "Wave",
+    "admin-design-choice-list-mark-circle": "Ring",
+    "admin-design-choice-list-mark-disc": "Dot",
+    "admin-design-choice-list-mark-number": "Numbers",
+    "admin-design-choice-list-mark-square": "Square",
+    "admin-design-choice-marked-filled": "Field of colour",
+    "admin-design-choice-marked-line": "Line below",
+    "admin-design-choice-marked-usual": "By their weight alone",
+    "admin-design-choice-motion-bounce": "Bounce",
+    "admin-design-choice-motion-drop": "Drop",
+    "admin-design-choice-motion-fade": "Appear",
+    "admin-design-choice-motion-focus": "Come into focus",
+    "admin-design-choice-motion-from-end": "From the end side",
+    "admin-design-choice-motion-from-start": "From the start side",
+    "admin-design-choice-motion-grow": "Grow",
+    "admin-design-choice-motion-lean": "Straighten up",
+    "admin-design-choice-motion-open": "Open from the middle",
+    "admin-design-choice-motion-rise": "Rise",
+    "admin-design-choice-motion-shrink": "Shrink into place",
+    "admin-design-choice-motion-stretch": "Stretch",
+    "admin-design-choice-motion-swing": "Swing in",
+    "admin-design-choice-motion-tilt": "Tilt forward",
+    "admin-design-choice-motion-unroll": "Unroll",
+    "admin-design-choice-motion-wipe": "Wipe across",
+    "admin-design-choice-no": "No",
+    "admin-design-choice-none": "None",
+    "admin-design-choice-normal": "Normal",
+    "admin-design-choice-overflow-hidden": "Cut off",
+    "admin-design-choice-overflow-scrolled": "Can be scrolled",
+    "admin-design-choice-overflow-shown": "Shown",
+    "admin-design-choice-pages-more": "“Show more” below them",
+    "admin-design-choice-pages-numbered": "Page after page",
+    "admin-design-choice-pages-usual": "Only the first entries",
+    "admin-design-choice-pattern-dots": "Dots",
+    "admin-design-choice-pattern-scallops": "Scallops",
+    "admin-design-choice-pattern-wave": "Waves",
+    "admin-design-choice-pattern-zigzag": "Zigzag",
+    "admin-design-choice-picture-fit-contain": "Whole picture",
+    "admin-design-choice-picture-fit-cover": "Fill",
+    "admin-design-choice-picture-fit-fill": "Stretch",
+    "admin-design-choice-picture-fit-none": "Own size",
+    "admin-design-choice-position-absolute": "Freely in what holds it",
+    "admin-design-choice-position-fixed": "Stays on the screen",
+    "admin-design-choice-position-relative": "Moved from its place",
+    "admin-design-choice-position-sticky": "Sticks while scrolling",
+    "admin-design-choice-shape-circle": "Circle",
+    "admin-design-choice-shape-diamond": "Diamond",
+    "admin-design-choice-shape-ellipse": "Oval",
+    "admin-design-choice-shape-hexagon": "Hexagon",
+    "admin-design-choice-shape-slope": "Sloping edge",
+    "admin-design-choice-shape-triangle": "Triangle",
+    "admin-design-choice-shows-author": "Author",
+    "admin-design-choice-shows-date": "Date",
+    "admin-design-choice-shows-logo": "Logo",
+    "admin-design-choice-shows-more": "Link “Read more”",
+    "admin-design-choice-shows-name": "Name",
+    "admin-design-choice-shows-picture": "Picture",
+    "admin-design-choice-shows-slogan": "Slogan",
+    "admin-design-choice-shows-text": "Text",
+    "admin-design-choice-shows-title": "Title",
+    "admin-design-choice-start": "Start",
+    "admin-design-choice-strength-1": "A little",
+    "admin-design-choice-strength-2": "Clearly",
+    "admin-design-choice-strength-3": "Much",
+    "admin-design-choice-stretch": "Full height or width",
+    "admin-design-choice-text-align-centre": "Centred",
+    "admin-design-choice-text-align-end": "End",
+    "admin-design-choice-text-align-justified": "Both edges",
+    "admin-design-choice-text-align-start": "Start",
+    "admin-design-choice-text-direction-across": "Across",
+    "admin-design-choice-text-direction-down": "Down, from the right",
+    "admin-design-choice-text-direction-down-start": "Down, from the left",
+    "admin-design-choice-text-line-over": "Over",
+    "admin-design-choice-text-line-through": "Through",
+    "admin-design-choice-text-line-under": "Under",
+    "admin-design-choice-text-wrap-balanced": "Even lines",
+    "admin-design-choice-text-wrap-pretty": "No lonely words",
+    "admin-design-choice-to-top-arrow": "An arrow",
+    "admin-design-choice-to-top-ring": "An arrow in a ring that fills",
+    "admin-design-choice-to-top-words": "Words",
+    "admin-design-choice-tone-error": "Problem",
+    "admin-design-choice-tone-information": "Information",
+    "admin-design-choice-tone-success": "Good news",
+    "admin-design-choice-tone-warning": "Warning",
+    "admin-design-choice-turns-sideways": "Sideways",
+    "admin-design-choice-turns-upwards": "Upwards",
+    "admin-design-choice-yes": "Yes",
+    "admin-design-choose": "Choose…",
+    "admin-design-choose-colour": [
+      "Choose: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-clear-look": "Put the whole look back",
+    "admin-design-close": "Close the designer",
+    "admin-design-close-all": "Close all",
+    "admin-design-close-dialog": "Close",
+    "admin-design-close-note": "Close this note",
+    "admin-design-colour-accent": "Accent",
+    "admin-design-colour-accent-text": "Text on accent",
+    "admin-design-colour-background": "Page",
+    "admin-design-colour-code": "Code",
+    "admin-design-colour-code-help": "A code is # and six digits, such as #2f6f4f.",
+    "admin-design-colour-field": "Strength and brightness",
+    "admin-design-colour-field-value": [
+      {
+        "v": "strength"
+      },
+      " % strong, ",
+      {
+        "v": "brightness"
+      },
+      " % bright"
+    ],
+    "admin-design-colour-link": "Links",
+    "admin-design-colour-muted": "Quiet text",
+    "admin-design-colour-now": [
+      {
+        "v": "name"
+      },
+      ": ",
+      {
+        "v": "colour"
+      }
+    ],
+    "admin-design-colour-number": [
+      "Colour ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-colour-shares": [
+      {
+        "v": "name"
+      },
+      ", ",
+      {
+        "v": "share"
+      },
+      " %"
+    ],
+    "admin-design-colour-surface": "Surface",
+    "admin-design-colour-text": "Text",
+    "admin-design-column": [
+      "Column ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-comes-from": "Value:",
+    "admin-design-compare-count": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "No differences"
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " difference"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " differences"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-compare-shown": "Shown on the page",
+    "admin-design-compare-with": "Compare with",
+    "admin-design-comparing": [
+      {
+        "v": "version"
+      },
+      ": to look at, not to change"
+    ],
+    "admin-design-content-none": "Nothing to set here. Change the text on the page itself.",
+    "admin-design-content-only": "You may change the words, pictures and links of this page, not its structure or its look.",
+    "admin-design-copy-conflict": "Someone else has changed the page since. Publishing your draft replaces their changes.",
+    "admin-design-copy-continue": "Continue with my draft",
+    "admin-design-copy-discard": "Discard it",
+    "admin-design-copy-from": "You have changes to this page that are not published, from",
+    "admin-design-copy-page": "Copy the whole page",
+    "admin-design-copy-title": "Continue with your draft?",
+    "admin-design-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " part"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " parts"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-count-set": [
+      {
+        "v": "count"
+      },
+      " set"
+    ],
+    "admin-design-degrees-help": "In degrees with decimals, as maps show them. South and west are below zero.",
+    "admin-design-device-none": "Never",
+    "admin-design-device-phone": "Phone",
+    "admin-design-device-tablet": "Tablet",
+    "admin-design-device-wide": "Wide screen",
+    "admin-design-devices": "Screen size",
+    "admin-design-devices-help": "The widths at which looks may change. Used once saved and the page is opened again.",
+    "admin-design-discard": "Discard my draft",
+    "admin-design-discard-confirm": "Discard it",
+    "admin-design-discard-message": "Your changes since the page was last saved for everyone will be gone. This cannot be undone.",
+    "admin-design-dots": "A list of the boxes at the side, a dot each",
+    "admin-design-down": "Down",
+    "admin-design-draws-again": "Again each time it comes into view",
+    "admin-design-draws-filled": "Tinted inside",
+    "admin-design-draws-not-filled": "No",
+    "admin-design-edge-bottom": "Shape of the lower edge",
+    "admin-design-edge-in-front": "Over what is in the box",
+    "admin-design-edge-inverted": "Filled where it would be open",
+    "admin-design-edge-none": "Straight",
+    "admin-design-edge-top": "Shape of the upper edge",
+    "admin-design-edge-turned": "Start and end changed over",
+    "admin-design-edit-look": "Change its look",
+    "admin-design-edit-look-of": [
+      "Change the look of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-element": "What",
+    "admin-design-element-button": "Buttons",
+    "admin-design-element-field": "Form fields",
+    "admin-design-element-heading": "Headings",
+    "admin-design-element-image": "Pictures",
+    "admin-design-element-link": "Links",
+    "admin-design-element-of-box": "What this box is",
+    "admin-design-element-text": "Text",
+    "admin-design-elements-help": "How these look everywhere, unless a part says otherwise. Seen on this page once saved and opened again.",
+    "admin-design-elsewhere": "Another window has saved a draft of this page since.",
+    "admin-design-elsewhere-help": "Both are still there: the other draft on the server, yours here. Load the other draft, and yours can be had back with Undo. Keep mine, and the other draft is replaced for good.",
+    "admin-design-elsewhere-keep": "Keep mine",
+    "admin-design-elsewhere-load": "Load the other draft",
+    "admin-design-elsewhere-unlike": "The other draft cannot be loaded in the place of yours, because only one of them follows the design of the original. Open the page in a new window to look at it.",
+    "admin-design-empty-page": "Empty the page",
+    "admin-design-example-a-break": "A break",
+    "admin-design-example-a-face-and-a": "A face and a first name make it easier to call.",
+    "admin-design-example-a-face-and-one": "A face and one sentence are enough to look forward to someone.",
+    "admin-design-example-a-heading-that-says": "A heading that says what comes",
+    "admin-design-example-a-person-to-call": "A person to call",
+    "admin-design-example-a-piece-of-your": "A piece of your story",
+    "admin-design-example-a-second-one": "A second one",
+    "admin-design-example-a-sentence-from-the": "A sentence from the text that is worth reading twice.",
+    "admin-design-example-a-sentence-that-sums": "A sentence that sums up how you work, said by you or by someone who knows you well.",
+    "admin-design-example-a-short-one-is": "A short one is read by more people.",
+    "admin-design-example-a-thing-you-care": "A thing you care about",
+    "admin-design-example-a-third-no-more": "A third, no more",
+    "admin-design-example-a-title-that-makes": "A title that makes someone want to know the rest",
+    "admin-design-example-a-title-that-says": "A title that says why you are here",
+    "admin-design-example-advice-before-anything-else": "Advice, before anything else",
+    "admin-design-example-all-of-the-small": "All of the small one",
+    "admin-design-example-all-of-the-usual": "All of the usual one",
+    "admin-design-example-an-example-is-worth": "An example is worth more than a fine word.",
+    "admin-design-example-and-how-someone-notices": "And how someone notices it when they work with you.",
+    "admin-design-example-and-one-thing-on": "And one thing on top",
+    "admin-design-example-and-what-you-do": "And what you do if something is not right.",
+    "admin-design-example-ask-for-the-one": "Ask for the one thing you want them to do",
+    "admin-design-example-ask-three-people-you": "Ask three people you worked for if you may quote them, by name.",
+    "admin-design-example-before-you-decide": "Before you decide",
+    "admin-design-example-begin-where-it-becomes": "Begin where it becomes interesting: a moment, a question, a mistake. What led up to it can come later.",
+    "admin-design-example-begin-with-the-moment": "Begin with the moment it started: a question no one answered, a shop that stood empty, a recipe from a grandmother.",
+    "admin-design-example-by-phone-or-at": "By phone or at your place: what is wanted, and by when.",
+    "admin-design-example-call": "Call",
+    "admin-design-example-can-i-see-something": "Can I see something first?",
+    "admin-design-example-changes-and-paying": "Changes and paying",
+    "admin-design-example-choose-this-one": "Choose this one",
+    "admin-design-example-come-by": "Come by",
+    "admin-design-example-contact": "Contact",
+    "admin-design-example-customers-visits-or-loaves": "customers, visits or loaves",
+    "admin-design-example-day": "Day",
+    "admin-design-example-doors-open": "Doors open",
+    "admin-design-example-end-when-all-is": "End when all is said. A last sentence that looks ahead is better than a summary.",
+    "admin-design-example-end-with-today-who": "End with today: who is with you, what a usual day looks like, and what you look forward to.",
+    "admin-design-example-example-picture-a-drawn": "Example picture: a drawn person",
+    "admin-design-example-example-picture-a-row": "Example picture: a row of houses with shops",
+    "admin-design-example-example-picture-a-vase": "Example picture: a vase, a bowl and a cup on a table",
+    "admin-design-example-example-picture-hills-in": "Example picture: hills in the morning",
+    "admin-design-example-example-picture-lamps-over": "Example picture: lamps over tables in the evening",
+    "admin-design-example-example-picture-leaves": "Example picture: leaves",
+    "admin-design-example-example-picture-stones-on": "Example picture: stones on one another",
+    "admin-design-example-find-out-more": "Find out more",
+    "admin-design-example-first-guest": "First guest",
+    "admin-design-example-first-name": "First name",
+    "admin-design-example-for-someone-who-tries": "For someone who tries it out.",
+    "admin-design-example-for-those-who-want": "For those who want it all done.",
+    "admin-design-example-for-whom": "For whom",
+    "admin-design-example-for-whom-and-what": "For whom, and what it was about",
+    "admin-design-example-four-good-ones-say": "Four good ones say more than twenty. Begin with the one you would like to do again.",
+    "admin-design-example-from-when-the-doors": "From when the doors are open, and when it is over.",
+    "admin-design-example-give-a-real-time": "Give a real time: this week, or in a month. It may change with the season, and you can say so.",
+    "admin-design-example-give-a-real-time-also": "Give a real time, also when it is long.",
+    "admin-design-example-go-on-with-an": "Go on with an example. What happened to one person says more than what happens to most.",
+    "admin-design-example-go-on-with-what": "Go on with what you learned on the way. Write as you would tell it to someone who sits across the table, and leave out what you would leave out there.",
+    "admin-design-example-have-the-question-you": "have the question you hear most",
+    "admin-design-example-how-a-first-talk": "How a first talk goes, and that it leads to nothing.",
+    "admin-design-example-how-can-i-pay": "How can I pay?",
+    "admin-design-example-how-it-began": "How it began",
+    "admin-design-example-how-it-goes": "How it goes",
+    "admin-design-example-how-soon-can-you": "How soon can you begin?",
+    "admin-design-example-how-to-get-there": "How to get there without a car.",
+    "admin-design-example-is-it-for-you": "Is it for you?",
+    "admin-design-example-it-is-done": "It is done",
+    "admin-design-example-keep-a-place": "Keep a place",
+    "admin-design-example-look-for-the-lowest": "look for the lowest price",
+    "admin-design-example-looked-at-closely": "Looked at closely",
+    "admin-design-example-many-readers-only-read": "Many readers only read the headings. Together they should tell the whole story in short.",
+    "admin-design-example-monday-to-friday": "Monday to Friday",
+    "admin-design-example-name-a-price-or": "Name a price, or what it depends on.",
+    "admin-design-example-name-and-their-work": "Name, and their work",
+    "admin-design-example-name-and-what-you": "Name, and what you did for them",
+    "admin-design-example-name-and-where-they": "Name, and where they are from",
+    "admin-design-example-name-every-way-you": "Name every way you take, and when the money is due.",
+    "admin-design-example-name-every-way-you-accept": "Name every way you accept, and when it is due.",
+    "admin-design-example-name-the-whole-range": "Name the whole range in a sentence. What each costs comes further down.",
+    "admin-design-example-name-what-matters-to": "Name what matters to your visitors, not what is new to you.",
+    "admin-design-example-name-who-does-it": "Name who does it, and what it is about.",
+    "admin-design-example-need-something-you-do": "need something you do not offer",
+    "admin-design-example-one-or-two-sentences": "One or two sentences on who it is for and what they get from it. The first thing a visitor reads.",
+    "admin-design-example-one-page-with-the": "One page with the price and the day, before work begins.",
+    "admin-design-example-one-piece-of-work": "One piece of work, from the question to the answer",
+    "admin-design-example-one-sentence-about-what": "One sentence about what it will be, and one about when.",
+    "admin-design-example-one-sentence-for-whom": "One sentence for whom it is, and one for what is better afterwards.",
+    "admin-design-example-one-that-comes-back": "One that comes back every month",
+    "admin-design-example-one-that-is-quite": "One that is quite different",
+    "admin-design-example-one-that-was-difficult": "One that was difficult",
+    "admin-design-example-one-that-you-do": "One that you do at their place",
+    "admin-design-example-one-thought-for-each": "One thought for each paragraph. Read it aloud: where you run out of breath, a sentence is too long.",
+    "admin-design-example-only-what-is-certain": "Only what is certain. What may still change can wait.",
+    "admin-design-example-open": "Open",
+    "admin-design-example-opening-soon": "Opening soon",
+    "admin-design-example-our-work": "Our work",
+    "admin-design-example-people-places-or-days": "people, places or days",
+    "admin-design-example-people-remember-three-things": "People remember three things, seldom four.",
+    "admin-design-example-put-here-what-someone": "Put here what someone told you, in their own words.",
+    "admin-design-example-put-the-best-where": "Put the best where people still have their strength.",
+    "admin-design-example-questions-and-answers": "Questions and answers",
+    "admin-design-example-rather-not-if-you": "Rather not, if you",
+    "admin-design-example-saturday": "Saturday",
+    "admin-design-example-say-how-far-you": "Say how far you travel, and what they should have ready.",
+    "admin-design-example-say-how-soon-you": "Say how soon you answer, and keep to it.",
+    "admin-design-example-say-how-to-use": "Say how to use this page, and whom to ask when the answer is not here.",
+    "admin-design-example-say-in-one-sentence": "Say in one sentence who should come, and what they take home.",
+    "admin-design-example-say-it-in-a": "Say it in a sentence or two. A fact convinces more than a promise.",
+    "admin-design-example-say-it-in-the": "Say it in the words of those who asked.",
+    "admin-design-example-say-it-in-two": "Say it in two words",
+    "admin-design-example-say-it-openly-those": "Say it openly. Those it does not suit thank you for it, and the others trust you more.",
+    "admin-design-example-say-until-when-it": "Say until when it is free, and what it costs afterwards.",
+    "admin-design-example-say-until-when-it-costs": "Say until when it costs nothing.",
+    "admin-design-example-say-what-happens-next": "Say what happens next: how soon you answer, and that it costs nothing to ask.",
+    "admin-design-example-say-what-is-coming": "Say what is coming, in a few words",
+    "admin-design-example-say-what-is-different": "Say what is different on holidays, and how someone finds the way from the station.",
+    "admin-design-example-say-what-kind-of": "Say what kind of work you do, and for whom",
+    "admin-design-example-say-what-people-may": "Say what people may come to you with, and that you like to hear from them.",
+    "admin-design-example-say-what-there-is": "Say what there is to do for those who are early.",
+    "admin-design-example-say-what-you-do": "Say what you do in one short line",
+    "admin-design-example-say-when-somebody-picks": "Say when somebody picks up, and what to do when nobody does.",
+    "admin-design-example-say-where-or-what": "Say where, or what you can send.",
+    "admin-design-example-say-whether-there-is": "Say whether there is something to eat, and what it costs.",
+    "admin-design-example-say-which-door-and": "Say which door, and where to leave a car or a bicycle.",
+    "admin-design-example-say-whom-to-call": "Say whom to call, and what you do about it.",
+    "admin-design-example-second-guest": "Second guest",
+    "admin-design-example-second-name": "Second name",
+    "admin-design-example-see-the-prices": "See the prices",
+    "admin-design-example-see-the-programme": "See the programme",
+    "admin-design-example-selected-work": "Selected work",
+    "admin-design-example-something-people-thank-you": "Something people thank you for",
+    "admin-design-example-something-that-can-be": "Something that can be seen or counted.",
+    "admin-design-example-something-they-may-worry": "Something they may worry about, and how you take care of it.",
+    "admin-design-example-something-you-are-known": "Something you are known for",
+    "admin-design-example-something-you-never-do": "Something you never do",
+    "admin-design-example-street-and-number-town": "Street and number, town",
+    "admin-design-example-sunday": "Sunday",
+    "admin-design-example-talk-to-us": "Talk to us",
+    "admin-design-example-tell-in-a-few": "Tell in a few sentences how you came to do this. Name a year, a place or a person: what is particular is remembered.",
+    "admin-design-example-the-best-say-what": "The best say what was different afterwards.",
+    "admin-design-example-the-day-it-appeared": "The day it appeared",
+    "admin-design-example-the-day-the-month": "The day, the month and the town",
+    "admin-design-example-the-first-reason": "The first reason",
+    "admin-design-example-the-first-thing-in": "The first thing in it",
+    "admin-design-example-the-first-thing-that": "The first thing that happens",
+    "admin-design-example-the-first-thing-to": "The first thing to remember",
+    "admin-design-example-the-house-the-street": "The house, the street, the town",
+    "admin-design-example-the-large-one": "The large one",
+    "admin-design-example-the-latest-one": "The latest one",
+    "admin-design-example-the-longer-story": "The longer story",
+    "admin-design-example-the-name-of-the": "The name of the day you are planning",
+    "admin-design-example-the-name-of-the-author": "The name of the author",
+    "admin-design-example-the-one-idea-that": "The one idea that made the difference.",
+    "admin-design-example-the-one-most-people": "The one most people want",
+    "admin-design-example-the-one-you-are": "The one you are proudest of",
+    "admin-design-example-the-people-behind-it": "The people behind it",
+    "admin-design-example-the-programme": "The programme",
+    "admin-design-example-the-second-if-there": "The second, if there is one",
+    "admin-design-example-the-second-reason": "The second reason",
+    "admin-design-example-the-second-thing-in": "The second thing in it",
+    "admin-design-example-the-small-one": "The small one",
+    "admin-design-example-the-third-reason": "The third reason",
+    "admin-design-example-the-usual-one": "The usual one",
+    "admin-design-example-then-say-what-has": "Then say what has stayed the same since, and what you do differently today.",
+    "admin-design-example-third-guest": "Third guest",
+    "admin-design-example-third-name": "Third name",
+    "admin-design-example-three-choices-are-easier": "Three choices are easier than ten. Show your own prices, taxes included.",
+    "admin-design-example-three-reasons-to-choose": "Three reasons to choose you",
+    "admin-design-example-two-sentences-on-what": "Two sentences on what connects the pieces below.",
+    "admin-design-example-two-sentences-that-say": "Two sentences that say what the reader will know at the end. They also appear in lists and search results.",
+    "admin-design-example-two-sentences-that-sum": "Two sentences that sum up the page, so that someone who reads no further still knows the main thing.",
+    "admin-design-example-until-then-you-reach": "Until then you reach us here:",
+    "admin-design-example-use-the-words-your": "Use the words your customers use when they ask for it.",
+    "admin-design-example-want-it-by-tomorrow": "want it by tomorrow",
+    "admin-design-example-want-what-you-do": "want what you do best",
+    "admin-design-example-weekday-day-and-month": "Weekday, day and month",
+    "admin-design-example-what-came-of-it": "What came of it",
+    "admin-design-example-what-does-it-cost": "What does it cost?",
+    "admin-design-example-what-happens-after-someone": "What happens after someone writes to you.",
+    "admin-design-example-what-if-i-change": "What if I change my mind?",
+    "admin-design-example-what-if-something-is": "What if something is wrong?",
+    "admin-design-example-what-is-done-each": "What is done each time, and how it can be ended.",
+    "admin-design-example-what-is-easier-faster": "What is easier, faster or better for the person who reads this?",
+    "admin-design-example-what-it-costs": "What it costs",
+    "admin-design-example-what-it-costs-them": "What it costs them to try: nothing, a minute, a phone call.",
+    "admin-design-example-what-it-is-about": "What it is about",
+    "admin-design-example-what-it-is-for": "What it is, for whom, and how long it takes.",
+    "admin-design-example-what-makes-it-worth": "What makes it worth more",
+    "admin-design-example-what-nobody-should-miss": "What nobody should miss",
+    "admin-design-example-what-only-you-can": "What only you can do",
+    "admin-design-example-what-others-say-about": "What others say about you",
+    "admin-design-example-what-people-ask-first": "What people ask first",
+    "admin-design-example-what-people-ask-us": "What people ask us",
+    "admin-design-example-what-someone-can-have": "What someone can have from you",
+    "admin-design-example-what-someone-gets-said": "What someone gets, said as they would say it",
+    "admin-design-example-what-someone-looks-for": "What someone looks for in a hurry. Answer it in the first sentence.",
+    "admin-design-example-what-someone-wants-to": "What someone wants to know before they decide.",
+    "admin-design-example-what-the-price-is-for": "what it is for",
+    "admin-design-example-what-they-do-and": "What they do, and what to ask them",
+    "admin-design-example-what-they-do-and-since": "What they do, and since when",
+    "admin-design-example-what-they-do-now": "What they do now",
+    "admin-design-example-what-they-do-when": "What they do when they are not here",
+    "admin-design-example-what-they-know-about": "What they know about this, and what else they do. One or two sentences.",
+    "admin-design-example-what-they-will-play": "What they will play",
+    "admin-design-example-what-they-will-show": "What they will show",
+    "admin-design-example-what-they-will-talk": "What they will talk about",
+    "admin-design-example-what-this-page-is": "What this page is about",
+    "admin-design-example-what-to-do-first": "What to do first",
+    "admin-design-example-what-to-do-next": "What to do next",
+    "admin-design-example-what-to-take-along": "What to take along",
+    "admin-design-example-what-was-asked": "What was asked",
+    "admin-design-example-what-was-done": "What was done",
+    "admin-design-example-what-was-in-the": "What was in the way",
+    "admin-design-example-what-you-are-and": "What you are, and where",
+    "admin-design-example-what-you-can-put": "What you can put in numbers",
+    "admin-design-example-what-you-do-today": "What you do today",
+    "admin-design-example-what-you-hold-on": "What you hold on to",
+    "admin-design-example-what-you-learned-with": "What you learned with it",
+    "admin-design-example-what-you-offer": "What you offer",
+    "admin-design-example-what-you-would-advise": "What you would advise a friend.",
+    "admin-design-example-when": "When",
+    "admin-design-example-when-we-are-open": "When we are open",
+    "admin-design-example-where": "Where",
+    "admin-design-example-whether-children-dogs-or": "Whether children, dogs or beginners are welcome.",
+    "admin-design-example-who-said-it": "Who said it",
+    "admin-design-example-who-will-enjoy-it": "Who will enjoy it most",
+    "admin-design-example-who-wrote-it": "Who wrote it",
+    "admin-design-example-who-you-will-meet": "Who you will meet",
+    "admin-design-example-why-us": "Why us",
+    "admin-design-example-would-rather-have-it": "would rather have it done well than soon",
+    "admin-design-example-write": "Write",
+    "admin-design-example-write-down-the-questions": "Write down the questions you hear most, in the words they come in.",
+    "admin-design-example-years-or-what-you": "years, or what you count",
+    "admin-design-example-yes-if-you": "Yes, if you",
+    "admin-design-example-you-agree": "You agree",
+    "admin-design-example-you-talk": "You talk",
+    "admin-design-example-your-email-address": "Your e-mail address",
+    "admin-design-example-your-telephone-number": "Your telephone number",
+    "admin-design-examples": "Examples left",
+    "admin-design-examples-claims": [
+      "Visitors would take these as true (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-examples-count": [
+      "Examples: ",
+      {
+        "v": "count"
+      }
+    ],
+    "admin-design-examples-drawing": "A drawing behind this part",
+    "admin-design-examples-go-on": "Go on editing",
+    "admin-design-examples-help": "These came with a ready-made section or page and were not changed. Press one to go to it.",
+    "admin-design-examples-in": [
+      {
+        "v": "name"
+      },
+      " in “",
+      {
+        "v": "section"
+      },
+      "”"
+    ],
+    "admin-design-examples-in-number": [
+      {
+        "v": "name"
+      },
+      " in section ",
+      {
+        "v": "number"
+      },
+      " of ",
+      {
+        "v": "count"
+      }
+    ],
+    "admin-design-examples-links": [
+      "Buttons that lead nowhere yet (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-examples-none": "No example words, numbers or pictures are left.",
+    "admin-design-examples-numbers": [
+      "Numbers to fill in (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-examples-pictures": [
+      "Example pictures (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-examples-publish": "Publish anyway",
+    "admin-design-examples-show": "Show the examples",
+    "admin-design-examples-title": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " example is still on this page"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " examples are still on this page"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-examples-words": [
+      "Example words (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-favourite": [
+      "Favourite: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-field-across": "Beside one another",
+    "admin-design-field-across-on": "Beside one another",
+    "admin-design-field-after": "After it",
+    "admin-design-field-alt": "Description for people who do not see it",
+    "admin-design-field-anchor-point-point": "Point it turns around",
+    "admin-design-field-angle": "Direction",
+    "admin-design-field-arrows": "Arrows",
+    "admin-design-field-at": "Place",
+    "admin-design-field-at-first": "Pictures shown at first",
+    "admin-design-field-at-side": "Titles at the side",
+    "admin-design-field-audio-file": "Sound",
+    "admin-design-field-before": "Before it",
+    "admin-design-field-behind-icon": "Behind an icon",
+    "admin-design-field-between": "Icon between the pages",
+    "admin-design-field-blur": "Blur",
+    "admin-design-field-brightness": "Brightness",
+    "admin-design-field-button": "Text of the button",
+    "admin-design-field-button-on": "Behind a button from this screen down",
+    "admin-design-field-captions": "Captions",
+    "admin-design-field-citation": "Source",
+    "admin-design-field-closes": "Can be closed",
+    "admin-design-field-code-text": "Code",
+    "admin-design-field-colour": "Colour",
+    "admin-design-field-compare-after": "Second picture",
+    "admin-design-field-compare-before": "First picture",
+    "admin-design-field-contrast": "Contrast",
+    "admin-design-field-copies": "Button that copies it",
+    "admin-design-field-corner": "Goes on in a corner of the window when scrolled past",
+    "admin-design-field-counts": "Show how many",
+    "admin-design-field-decimals": "Decimals",
+    "admin-design-field-delay": "Wait before",
+    "admin-design-field-depth": "Depth",
+    "admin-design-field-description": "Description",
+    "admin-design-field-dots": "Dots",
+    "admin-design-field-down": "One below another",
+    "admin-design-field-drawn": "Own shadow",
+    "admin-design-field-drawn-blur": "Softness",
+    "admin-design-field-draws": "Its lines are drawn",
+    "admin-design-field-easing": "Movement",
+    "admin-design-field-empty": "When there is nothing to show",
+    "admin-design-field-end": "End",
+    "admin-design-field-equal": "Equal",
+    "admin-design-field-file": "Picture",
+    "admin-design-field-file-file": "File",
+    "admin-design-field-file-name": "Name of the file",
+    "admin-design-field-film": "Film",
+    "admin-design-field-film-file": "The film",
+    "admin-design-field-film-loop": "Starts again at the end",
+    "admin-design-field-film-not-on": "Not on",
+    "admin-design-field-film-picture": "Picture shown in its place",
+    "admin-design-field-fit": "As many as fit",
+    "admin-design-field-folds-on": "Titles over their panels on",
+    "admin-design-field-form": "Form",
+    "admin-design-field-from": "From",
+    "admin-design-field-gradient": "Gradient",
+    "admin-design-field-grey": "Grey",
+    "admin-design-field-header": "First row is a heading",
+    "admin-design-field-height": "Height",
+    "admin-design-field-how": "How they change",
+    "admin-design-field-hue": "Shift of colours",
+    "admin-design-field-icon": "Icon",
+    "admin-design-field-icon-after": "Icon after the words",
+    "admin-design-field-icon-list-items": "Entries",
+    "admin-design-field-image-file": "Picture",
+    "admin-design-field-inside": "Inside the edge",
+    "admin-design-field-invert": "Reversed colours",
+    "admin-design-field-item": "Item shown",
+    "admin-design-field-item-field": "Field shown",
+    "admin-design-field-items": "Pictures",
+    "admin-design-field-label": "Name",
+    "admin-design-field-language": "Language of the code",
+    "admin-design-field-layout": "Arranged",
+    "admin-design-field-level": "Level",
+    "admin-design-field-limit": "At most",
+    "admin-design-field-line": "Shape of the line",
+    "admin-design-field-linear": "Straight",
+    "admin-design-field-link": "Link",
+    "admin-design-field-links-home": "Links to the home page",
+    "admin-design-field-listing": "Listing",
+    "admin-design-field-loop": "Starts again at the end",
+    "admin-design-field-marked": "Current page marked by",
+    "admin-design-field-menu": "Menu",
+    "admin-design-field-move": "Move",
+    "admin-design-field-muted": "Without sound",
+    "admin-design-field-numbers": "Numbered lines",
+    "admin-design-field-of": "Out of",
+    "admin-design-field-one-open": "Only one open at a time",
+    "admin-design-field-opens-large": "Opens large",
+    "admin-design-field-ordered": "Numbered",
+    "admin-design-field-pages": "Later entries",
+    "admin-design-field-picture": "Picture",
+    "admin-design-field-picture-fit": "Fitting the picture",
+    "admin-design-field-picture-point": "Point that stays in sight",
+    "admin-design-field-picture-point-point": "Point that stays in sight",
+    "admin-design-field-places": "Places",
+    "admin-design-field-plays-every": "Changes by itself after",
+    "admin-design-field-plays-itself": "Starts by itself, without sound",
+    "admin-design-field-point": "Centre",
+    "admin-design-field-questions": "These are questions and answers",
+    "admin-design-field-radial": "Round",
+    "admin-design-field-reversed": "The other way round",
+    "admin-design-field-ring": "Titles on a ring round the text, on larger screens",
+    "admin-design-field-rows": "Rows",
+    "admin-design-field-saturation": "Strength of colours",
+    "admin-design-field-scale": "Larger or smaller",
+    "admin-design-field-second-text": "Text when pointed at",
+    "admin-design-field-sepia": "Old photo",
+    "admin-design-field-shape": "Shape",
+    "admin-design-field-shares": "In shares",
+    "admin-design-field-shows": "Shows",
+    "admin-design-field-side": "Comes from",
+    "admin-design-field-size": "Ready shadow",
+    "admin-design-field-skew": "Slant",
+    "admin-design-field-slideshow": "Slideshow",
+    "admin-design-field-slideshow-every": "Time for each picture",
+    "admin-design-field-slideshow-files": "Pictures",
+    "admin-design-field-slideshow-how": "How they change",
+    "admin-design-field-slideshow-zooms": "Pictures grow slowly",
+    "admin-design-field-small": "Another picture on small screens",
+    "admin-design-field-source": "Video",
+    "admin-design-field-spread": "Larger or smaller",
+    "admin-design-field-start": "Start",
+    "admin-design-field-still": "Stays while the page scrolls",
+    "admin-design-field-stops": "Colours",
+    "admin-design-field-strips": "As strips beside one another, one of them wide",
+    "admin-design-field-text": "Text",
+    "admin-design-field-text-shadow-blur": "Softness",
+    "admin-design-field-then": "Afterwards",
+    "admin-design-field-time": "Time",
+    "admin-design-field-title": "Title",
+    "admin-design-field-to": "To",
+    "admin-design-field-tone": "Kind of notice",
+    "admin-design-field-turn": "Turn",
+    "admin-design-field-turn-x": "Tip over",
+    "admin-design-field-turn-y": "Turn like a door",
+    "admin-design-field-turns": "Turns",
+    "admin-design-field-units": "Shows",
+    "admin-design-field-until": "Counts down to",
+    "admin-design-field-value": "Value",
+    "admin-design-field-video-picture": "Picture before it starts",
+    "admin-design-field-vocabulary": "Set of terms",
+    "admin-design-field-width": "Width",
+    "admin-design-field-words": "Words that change",
+    "admin-design-field-x": "Across",
+    "admin-design-field-y": "Down",
+    "admin-design-field-zoom": "How close",
+    "admin-design-file-choose": "Choose a file",
+    "admin-design-file-now": "Open the chosen file",
+    "admin-design-find": "Find anything",
+    "admin-design-find-add": "Add",
+    "admin-design-find-add-one": [
+      "Add ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-find-admin": "Administration",
+    "admin-design-find-commands": "Commands",
+    "admin-design-find-content": "Other content",
+    "admin-design-find-content-failed": "Other content could not be searched.",
+    "admin-design-find-count": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "Nothing found"
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " result"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " results"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-find-device": [
+      "Screen size: ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-find-keys": [
+      "Find anything (",
+      {
+        "v": "keys"
+      },
+      ")"
+    ],
+    "admin-design-find-label": "Find a part, a command or a page",
+    "admin-design-find-parts": "On this page",
+    "admin-design-find-results": "What was found",
+    "admin-design-find-to-add": "Parts to add",
+    "admin-design-fix-anchor-twice": "Give one of the two another name.",
+    "admin-design-fix-captions": "Add a file with captions in its settings. People who cannot hear it need them.",
+    "admin-design-fix-contrast": "Make the words darker or the background lighter, or the other way round.",
+    "admin-design-fix-contrast-unknown": "Look whether they can be read everywhere, also on a phone. A plain colour behind them always helps.",
+    "admin-design-fix-empty-box": "Add a part inside, or remove it. For distance alone there is the part “Space”.",
+    "admin-design-fix-empty-panel": "Add a part inside, or remove it.",
+    "admin-design-fix-empty-words": "Write something, or remove the part.",
+    "admin-design-fix-film-picture": "Choose a picture to show in its place. It is seen while the film loads, without scripts, and by people who asked for less motion.",
+    "admin-design-fix-heading-empty": "Write the heading, or remove the part.",
+    "admin-design-fix-heading-first": [
+      "Give it level ",
+      {
+        "v": "wanted"
+      },
+      ": the title of the page itself is level 1."
+    ],
+    "admin-design-fix-heading-main": "Give it level 2.",
+    "admin-design-fix-heading-skipped": [
+      "Give it level ",
+      {
+        "v": "wanted"
+      },
+      ". How large it is can be set apart from its level."
+    ],
+    "admin-design-fix-hidden-device": "Make sure that nobody misses anything needed there.",
+    "admin-design-fix-hidden-everywhere": "Show it on one of the screens, or remove it.",
+    "admin-design-fix-icon-link": "Write in its settings where the link leads.",
+    "admin-design-fix-link-anchor": "Choose another target, or give the part it should lead to that anchor.",
+    "admin-design-fix-link-nowhere": "Choose in its settings where it leads.",
+    "admin-design-fix-link-wordless": "Write what happens when it is pressed.",
+    "admin-design-fix-loads-first": "Keep it for the one or two pictures that are seen first.",
+    "admin-design-fix-look-refused": "Reset its look from its menu, and set it anew.",
+    "admin-design-fix-order": "Move the part itself where it can be, instead of changing only where it is shown.",
+    "admin-design-fix-picture-words": "Write in its settings what the picture shows.",
+    "admin-design-fix-piece-gone": "Install the package again, or remove the part.",
+    "admin-design-fix-small-gone": "Choose another screen for it in its settings.",
+    "admin-design-fix-table-head": "Turn on the heading row in its settings, so that each value can be told apart when it is read out.",
+    "admin-design-fix-too-large": "Remove parts that are not needed, or make two pages of it.",
+    "admin-design-fix-too-many-counts": "Turn the numbers off here or in a list before it.",
+    "admin-design-fix-too-many-entries": "Show fewer entries here or in the listings before it, or lead to the listing’s own page.",
+    "admin-design-font-body": "Text font of the theme",
+    "admin-design-font-code": "Code font",
+    "admin-design-font-heading": "Heading font of the theme",
+    "admin-design-for": [
+      "Only for: ",
+      {
+        "v": "where"
+      },
+      ". What you leave alone stays as it was."
+    ],
+    "admin-design-frame": "Around the page",
+    "admin-design-frame-blank": "Nothing: no header or footer",
+    "admin-design-frame-full-width": "Full width",
+    "admin-design-frame-theme": "The site’s header and footer",
+    "admin-design-from": [
+      "From ",
+      {
+        "v": "where"
+      }
+    ],
+    "admin-design-from-mixed": "Not the same for all",
+    "admin-design-from-shared": [
+      "Shared style ",
+      {
+        "v": "name"
+      },
+      ", ",
+      {
+        "v": "where"
+      }
+    ],
+    "admin-design-from-theme": "Theme",
+    "admin-design-from-width": "In windows from",
+    "admin-design-from-width-of": [
+      {
+        "v": "name"
+      },
+      ": smallest window"
+    ],
+    "admin-design-gradient-form": "Form of the gradient",
+    "admin-design-group-common": "Common",
+    "admin-design-group-favourites": "Favourites",
+    "admin-design-group-inside": "With parts inside",
+    "admin-design-group-layout": "Layout",
+    "admin-design-group-media": "Pictures, sound and places",
+    "admin-design-group-packages": "From packages",
+    "admin-design-group-site": "From the site",
+    "admin-design-group-text": "Words",
+    "admin-design-group-values": "Numbers and time",
+    "admin-design-hard-to-read": [
+      "Hard to read: the contrast of the words with what is behind them is ",
+      {
+        "v": "ratio"
+      },
+      " to 1. It should be at least ",
+      {
+        "v": "needed"
+      },
+      " to 1."
+    ],
+    "admin-design-hidden-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " part is hidden here; visitors still see it."
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " parts are hidden here; visitors still see them."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-hidden-here": "hidden while editing",
+    "admin-design-hide-help": "A hidden part is still in the page: anyone can find it there.",
+    "admin-design-hide-here": "Hide while editing",
+    "admin-design-hide-on": "Hide on",
+    "admin-design-hide-or-show": "Hide or show while editing",
+    "admin-design-hide-title": "Hide the page title",
+    "admin-design-history": "History",
+    "admin-design-history-opened": "Opened the designer",
+    "admin-design-history-session": "This session",
+    "admin-design-history-undone": "undone",
+    "admin-design-hover-help": "Change its details under Style, for the state Pointed at.",
+    "admin-design-hover-movement": "Movement when pointed at",
+    "admin-design-hover-own": "Your own, set under Style",
+    "admin-design-hue": "Tint",
+    "admin-design-icon-arrow-down": "Arrow down",
+    "admin-design-icon-arrow-left": "Arrow left",
+    "admin-design-icon-arrow-right": "Arrow right",
+    "admin-design-icon-arrow-up": "Arrow up",
+    "admin-design-icon-bell": "Bell",
+    "admin-design-icon-book": "Book",
+    "admin-design-icon-calendar": "Calendar",
+    "admin-design-icon-camera": "Camera",
+    "admin-design-icon-cart": "Shopping cart",
+    "admin-design-icon-chat": "Speech balloon",
+    "admin-design-icon-check": "Tick",
+    "admin-design-icon-chevron-down": "Angle down",
+    "admin-design-icon-chevron-left": "Angle left",
+    "admin-design-icon-chevron-right": "Angle right",
+    "admin-design-icon-chevron-up": "Angle up",
+    "admin-design-icon-clock": "Clock",
+    "admin-design-icon-cross": "Cross",
+    "admin-design-icon-download": "Download",
+    "admin-design-icon-external": "Leaves the site",
+    "admin-design-icon-file": "Sheet of paper",
+    "admin-design-icon-gift": "Gift",
+    "admin-design-icon-globe": "Globe",
+    "admin-design-icon-heart": "Heart",
+    "admin-design-icon-home": "House",
+    "admin-design-icon-image": "Picture",
+    "admin-design-icon-information": "Information",
+    "admin-design-icon-leaf": "Leaf",
+    "admin-design-icon-link": "Chain",
+    "admin-design-icon-lock": "Lock",
+    "admin-design-icon-mail": "Envelope",
+    "admin-design-icon-menu": "Three lines",
+    "admin-design-icon-minus": "Minus",
+    "admin-design-icon-none": "No icon",
+    "admin-design-icon-of": [
+      "Icon of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-icon-pause": "Pause",
+    "admin-design-icon-phone": "Telephone",
+    "admin-design-icon-pin": "Pin on a map",
+    "admin-design-icon-play": "Play",
+    "admin-design-icon-plus": "Plus",
+    "admin-design-icon-quote": "Quotation mark",
+    "admin-design-icon-search": "Magnifying glass",
+    "admin-design-icon-shield": "Shield",
+    "admin-design-icon-star": "Star",
+    "admin-design-icon-sun": "Sun",
+    "admin-design-icon-tag": "Label",
+    "admin-design-icon-truck": "Van",
+    "admin-design-icon-user": "Person",
+    "admin-design-icon-users": "People",
+    "admin-design-icon-warning": "Warning triangle",
+    "admin-design-inner-space": "Inner space",
+    "admin-design-inside": "Inside it",
+    "admin-design-item-down": [
+      "Move ",
+      {
+        "v": "name"
+      },
+      " down"
+    ],
+    "admin-design-item-open": [
+      {
+        "v": "name"
+      },
+      " is open at first"
+    ],
+    "admin-design-item-up": [
+      "Move ",
+      {
+        "v": "name"
+      },
+      " up"
+    ],
+    "admin-design-key-delete": "Delete",
+    "admin-design-key-enter": "Enter",
+    "admin-design-keys-arrows": "Previous or next part of the page",
+    "admin-design-keys-clipboard": "Copy, cut and paste parts; with nothing selected, copy the page",
+    "admin-design-keys-delete": "Remove",
+    "admin-design-keys-duplicate": "Duplicate",
+    "admin-design-keys-edit": "Edit the text, or go to the settings",
+    "admin-design-keys-find": "Find a part, a command or a page",
+    "admin-design-keys-hide": "Hide the part while editing, or show it",
+    "admin-design-keys-in-out": "Around a part, or inside it",
+    "admin-design-keys-letters": "Single letters (M, W, H) are commands on the page and in the structure",
+    "admin-design-keys-menu": "Menu of the part",
+    "admin-design-keys-move": "Start moving: the arrows choose a place, Enter puts the part down, Esc returns it",
+    "admin-design-keys-nudge": "Move up, down, out of a box or into one",
+    "admin-design-keys-panels": "Next or previous panel",
+    "admin-design-keys-rename": "Rename the part, in the structure",
+    "admin-design-keys-several": "Select several parts beside one another; in the structure, Space does too",
+    "admin-design-keys-title": "Keyboard shortcuts",
+    "admin-design-keys-undo": "Undo and redo",
+    "admin-design-keys-up": "Leave the text, then select what is around the part",
+    "admin-design-keys-width": "Change the width with the arrows; with Shift, in larger steps",
+    "admin-design-kind-accordion": "Accordion",
+    "admin-design-kind-audio": "Sound",
+    "admin-design-kind-box": "Box",
+    "admin-design-kind-button": "Button",
+    "admin-design-kind-changing-text": "Changing text",
+    "admin-design-kind-chart": "Chart",
+    "admin-design-kind-code": "Code",
+    "admin-design-kind-columns": "Columns",
+    "admin-design-kind-compare": "Picture comparison",
+    "admin-design-kind-countdown": "Countdown",
+    "admin-design-kind-counter": "Counter",
+    "admin-design-kind-embed": "Embedded item",
+    "admin-design-kind-file": "File",
+    "admin-design-kind-flip": "Flip box",
+    "admin-design-kind-gallery": "Gallery",
+    "admin-design-kind-group": "Group",
+    "admin-design-kind-heading": "Heading",
+    "admin-design-kind-hint": "Hint",
+    "admin-design-kind-icon": "Icon",
+    "admin-design-kind-icon-list": "Icon list",
+    "admin-design-kind-image": "Picture",
+    "admin-design-kind-item": "Field of the item",
+    "admin-design-kind-list": "List",
+    "admin-design-kind-listing": "Listing",
+    "admin-design-kind-map": "Map",
+    "admin-design-kind-menu": "Menu",
+    "admin-design-kind-notice": "Notice",
+    "admin-design-kind-paragraph": "Paragraph",
+    "admin-design-kind-piece": "Piece",
+    "admin-design-kind-progress": "Progress",
+    "admin-design-kind-quote": "Quote",
+    "admin-design-kind-rating": "Rating",
+    "admin-design-kind-search": "Search",
+    "admin-design-kind-separator": "Line",
+    "admin-design-kind-shape-text": "Text on a line",
+    "admin-design-kind-side-panel": "Side panel",
+    "admin-design-kind-site": "Site identity",
+    "admin-design-kind-slides": "Slides",
+    "admin-design-kind-spacer": "Space",
+    "admin-design-kind-table": "Table",
+    "admin-design-kind-tabs": "Tabs",
+    "admin-design-kind-terms": "Terms",
+    "admin-design-kind-trail": "Trail",
+    "admin-design-kind-video": "Video",
+    "admin-design-latitude": "Latitude",
+    "admin-design-leave": "Leave without saving",
+    "admin-design-leave-message": "Your last changes could not be saved. If you leave now, they are gone.",
+    "admin-design-leave-title": "Leave without saving?",
+    "admin-design-left-characters": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " invisible character"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " invisible characters"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-columns": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " column of a table, beyond the 8 a table can have"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " columns of tables, beyond the 8 a table can have"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-cut": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " text shortened, because it was too long"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " texts shortened, because they were too long"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-deep": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " piece nested too deeply"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " pieces nested too deeply"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-embeds": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " embedded page or player"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " embedded pages or players"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-fields": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " form field or button"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " form fields or buttons"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-hidden": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " hidden text"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " hidden texts"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-levels": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " level of a list"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " levels of lists"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-links": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " link that cannot be used here"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " links that cannot be used here"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-looks": "colours, fonts and sizes",
+    "admin-design-left-marks": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " text style this page does not allow"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " text styles this page does not allow"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-parts": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " part this page cannot have"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " parts this page cannot have"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-pictures": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " picture (add it from your computer)"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " pictures (add them from your computer)"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-places": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " file or list of the other site (an empty box holds its place)"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " files or lists of the other site (empty boxes hold their places)"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-scripts": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " script or style"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " scripts or styles"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-left-settings": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " setting that does not exist here"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " settings that do not exist here"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-level": [
+      "Heading ",
+      {
+        "v": "level"
+      }
+    ],
+    "admin-design-level-none": "Looks like a heading only",
+    "admin-design-library-add": [
+      "Add the chosen (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-library-coming": "Being uploaded…",
+    "admin-design-library-failed": "The media library could not be read. Close this and try again.",
+    "admin-design-library-from": "Choose from the media library",
+    "admin-design-library-looking": "Looking…",
+    "admin-design-library-more": "Show more",
+    "admin-design-library-none": "Nothing that fits was found among the newest files.",
+    "admin-design-library-own": "Bring in from this computer",
+    "admin-design-library-refused": "You may not see the media library.",
+    "admin-design-library-title": "In the media library",
+    "admin-design-link-anchor": "Place on this page",
+    "admin-design-link-email": "Email address",
+    "admin-design-link-file": "File",
+    "admin-design-link-help-anchor": "The name of a part, as set under “More”.",
+    "admin-design-link-help-email": "Write it like name@example.org.",
+    "admin-design-link-help-path": "Begin with /, such as /shop.",
+    "admin-design-link-help-phone": "Digits, with + first for another country.",
+    "admin-design-link-help-web": "Begin with https://.",
+    "admin-design-link-item": "Item of the site",
+    "admin-design-link-new-tab": "Open in a new tab",
+    "admin-design-link-none": "Nowhere",
+    "admin-design-link-path": "Page of this site",
+    "admin-design-link-phone": "Telephone number",
+    "admin-design-link-to": "Leads to",
+    "admin-design-link-web": "Web address",
+    "admin-design-live-looking": "Being looked up…",
+    "admin-design-live-nothing": "Visitors see nothing here now.",
+    "admin-design-loads": "Loading of the picture",
+    "admin-design-loads-first": "Before others",
+    "admin-design-loads-help": "The first picture of a page is loaded at once and the others when they come near. Change it only for a picture that is seen first and is not the first.",
+    "admin-design-loads-itself": "As its place on the page asks",
+    "admin-design-loads-late": "When it comes near",
+    "admin-design-longitude": "Longitude",
+    "admin-design-looks-of": [
+      "Look of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-make": "Share",
+    "admin-design-make-shared": "Share this look as",
+    "admin-design-make-shared-help": "Other parts can then have the same look. It is saved for the whole site at once.",
+    "admin-design-make-shared-waits": "Save or undo your changes to the site styles first.",
+    "admin-design-menu-add-after": "Add a part after this",
+    "admin-design-menu-add-inside": "Add a part inside",
+    "admin-design-menu-around": [
+      "Select ",
+      {
+        "v": "name"
+      },
+      " around it"
+    ],
+    "admin-design-menu-copy": "Copy",
+    "admin-design-menu-copy-look": "Copy the look",
+    "admin-design-menu-cut": "Cut",
+    "admin-design-menu-down": "Move down",
+    "admin-design-menu-duplicate": "Duplicate",
+    "admin-design-menu-edit": "Edit text",
+    "admin-design-menu-move": "Move with the arrow keys",
+    "admin-design-menu-move-to": "Move to…",
+    "admin-design-menu-of": [
+      "Menu of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-menu-paste": "Paste after this",
+    "admin-design-menu-remove": "Remove",
+    "admin-design-menu-rename": "Rename",
+    "admin-design-menu-reset-look": "Reset the look",
+    "admin-design-menu-up": "Move up",
+    "admin-design-menu-width": "Change the width",
+    "admin-design-menu-wrap": "Wrap in a box",
+    "admin-design-more-only": "Show them",
+    "admin-design-more-settings": "More settings",
+    "admin-design-motion": "Movement on arriving",
+    "admin-design-motion-delay": "Wait before it",
+    "admin-design-motion-each": "Parts inside one after another",
+    "admin-design-motion-less": "Your computer asks for less movement, so nothing is played.",
+    "admin-design-motion-load": "When the page opens",
+    "admin-design-motion-none": "None",
+    "admin-design-motion-not-on": "Stand still on",
+    "admin-design-motion-play": "Play it once",
+    "admin-design-motion-seen": "When it comes into view",
+    "admin-design-motion-time": "How long it takes",
+    "admin-design-motion-when": "It begins",
+    "admin-design-move-by": "Beside or inside which part?",
+    "admin-design-move-here": "Move here",
+    "admin-design-move-part": [
+      "Move ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-move-to-title": [
+      "Move ",
+      {
+        "v": "name"
+      },
+      " to…"
+    ],
+    "admin-design-move-where": "Where?",
+    "admin-design-move-which": "Which one of them",
+    "admin-design-moving-help": "Arrows choose a place, Enter puts it down, Esc returns it.",
+    "admin-design-name-author": "Author",
+    "admin-design-name-date": "Date",
+    "admin-design-name-of": [
+      "Name of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-name-title": "Title",
+    "admin-design-name-typed": "The list cannot be shown to you. Type the name it has in the admin.",
+    "admin-design-name-with-words": [
+      {
+        "v": "name"
+      },
+      " “",
+      {
+        "v": "words"
+      },
+      "”"
+    ],
+    "admin-design-named-sizes": "Sizes of the site",
+    "admin-design-names-none": "There are none yet.",
+    "admin-design-new-before": "We make",
+    "admin-design-new-button": "Button",
+    "admin-design-new-colour": [
+      "My colour ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-new-heading": "New heading",
+    "admin-design-new-item": [
+      "Title ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-new-label": "Name",
+    "admin-design-new-large": "Large screen",
+    "admin-design-new-shared": [
+      "My style ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-new-side-after": "After",
+    "admin-design-new-side-before": "Before",
+    "admin-design-new-size": [
+      "My size ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-new-small": "Small phone",
+    "admin-design-new-text": "Write something here.",
+    "admin-design-new-type": [
+      "My text style ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-new-word": [
+      "word ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-no-captions": "Corlith does not accept files of captions yet.",
+    "admin-design-no-colour": "No colour",
+    "admin-design-no-films": "This site does not accept films yet. Whoever runs the server allows them: add the types, such as “video/mp4”, to “allowed_types” under “[media.upload]” in its settings file (CORLITH_MEDIA__UPLOAD__ALLOWED_TYPES), and start it again.",
+    "admin-design-no-shadow": "None",
+    "admin-design-no-sounds": "This site does not accept sounds yet. Whoever runs the server allows them: add the types, such as “audio/mpeg”, to “allowed_types” under “[media.upload]” in its settings file (CORLITH_MEDIA__UPLOAD__ALLOWED_TYPES), and start it again.",
+    "admin-design-not-a-picture": [
+      {
+        "v": "name"
+      },
+      " is not a picture that can be shown."
+    ],
+    "admin-design-not-a-sound": [
+      {
+        "v": "name"
+      },
+      " is not a sound that can be played."
+    ],
+    "admin-design-not-a-video": [
+      {
+        "v": "name"
+      },
+      " is not a video that can be played."
+    ],
+    "admin-design-not-captions": [
+      {
+        "v": "name"
+      },
+      " is not a file of captions (WebVTT)."
+    ],
+    "admin-design-not-set": "As the theme has it",
+    "admin-design-number-of": [
+      {
+        "v": "name"
+      },
+      ", number"
+    ],
+    "admin-design-numbered": [
+      {
+        "v": "name"
+      },
+      " ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-of": [
+      {
+        "v": "what"
+      },
+      " of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-off": "Show without design",
+    "admin-design-off-help": "Visitors get the words and pictures in the site’s own look. Your design is kept and comes back when you clear this.",
+    "admin-design-open-all": "Open all",
+    "admin-design-order": "Order",
+    "admin-design-overruled": [
+      "Not seen now: “",
+      {
+        "v": "name"
+      },
+      "” takes its place."
+    ],
+    "admin-design-own": "Kept here",
+    "admin-design-own-added": [
+      {
+        "v": "name"
+      },
+      " put in."
+    ],
+    "admin-design-own-again": "Try again",
+    "admin-design-own-category": "Category (may be left out)",
+    "admin-design-own-colour": "Another colour",
+    "admin-design-own-file-keep": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "Keep it"
+          ],
+          [
+            "other",
+            [
+              "Keep all ",
+              {
+                "v": "count"
+              }
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-own-file-large": "This file is too large.",
+    "admin-design-own-file-none": "This file holds no sections or pages of the designer.",
+    "admin-design-own-file-skipped": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "One entry cannot be used here."
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " entries cannot be used here."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-own-file-title": "What this file holds",
+    "admin-design-own-is-page": "(whole page)",
+    "admin-design-own-is-section": "(section)",
+    "admin-design-own-keep": "Keep for later…",
+    "admin-design-own-keep-do": "Keep",
+    "admin-design-own-keep-help": "Everybody who designs pages here can put it in. What is on this page stays as it is.",
+    "admin-design-own-keep-page": "Keep the page as a start for others…",
+    "admin-design-own-keep-page-help": "All of this page as it is now, with its look, to begin other pages with.",
+    "admin-design-own-kept": [
+      "“",
+      {
+        "v": "name"
+      },
+      "” is kept."
+    ],
+    "admin-design-own-look-forget": [
+      "New parts as the theme has them: ",
+      {
+        "v": "kind"
+      }
+    ],
+    "admin-design-own-look-gone": [
+      "New parts of this kind look as the theme has them again: ",
+      {
+        "v": "kind"
+      },
+      "."
+    ],
+    "admin-design-own-look-keep": [
+      "Use this look for every new part: ",
+      {
+        "v": "kind"
+      }
+    ],
+    "admin-design-own-look-kept": [
+      "New parts of this kind start with this look now: ",
+      {
+        "v": "kind"
+      },
+      "."
+    ],
+    "admin-design-own-name": "Name",
+    "admin-design-own-none": "Nothing is kept yet. “Keep for later” in the menu of a part keeps it here for every page.",
+    "admin-design-own-pages": "Kept pages",
+    "admin-design-own-remove": "Remove",
+    "admin-design-own-remove-help": "It can no longer be put in. Pages that have it keep it.",
+    "admin-design-own-remove-one": [
+      "Remove “",
+      {
+        "v": "name"
+      },
+      "”"
+    ],
+    "admin-design-own-removed": [
+      "“",
+      {
+        "v": "name"
+      },
+      "” is no longer kept."
+    ],
+    "admin-design-own-rename": "Rename",
+    "admin-design-own-rename-help": "Pages that have it already do not change.",
+    "admin-design-own-rename-one": [
+      "Rename “",
+      {
+        "v": "name"
+      },
+      "”"
+    ],
+    "admin-design-own-renamed": [
+      "It is called “",
+      {
+        "v": "name"
+      },
+      "” now."
+    ],
+    "admin-design-own-shadow": "My own",
+    "admin-design-own-styled": "With the look it was kept with",
+    "admin-design-own-take-in": "Bring in from a file",
+    "admin-design-own-take-out": "Save as file",
+    "admin-design-own-take-out-all": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "Save it as a file"
+          ],
+          [
+            "other",
+            [
+              "Save ",
+              {
+                "v": "count"
+              },
+              " in one file"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-own-take-out-one": [
+      "Save “",
+      {
+        "v": "name"
+      },
+      "” as a file"
+    ],
+    "admin-design-own-taken-in": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "It is kept here now."
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " are kept here now."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-own-taken-out": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "Saved as a file."
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " saved in one file."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-page-help": "Select a part on the page to change it.",
+    "admin-design-part-name": "Name in the structure",
+    "admin-design-parts-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " part"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " parts"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-parts-count-now": "Count where parts are used",
+    "admin-design-parts-counted": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "One page looked at."
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "pages"
+              },
+              " pages looked at."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "pages"
+        }
+      }
+    ],
+    "admin-design-parts-more": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "and one more page"
+          ],
+          [
+            "other",
+            [
+              "and ",
+              {
+                "v": "count"
+              },
+              " more pages"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-parts-off-do": "Take them off",
+    "admin-design-parts-off-help": "A part without a tick is no longer in the list of parts. Pages that have it keep it.",
+    "admin-design-parts-off-unused": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "Take the unused one off the list…"
+          ],
+          [
+            "other",
+            [
+              "Take ",
+              {
+                "v": "count"
+              },
+              " unused ones off the list…"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-parts-panel": "Parts and structure",
+    "admin-design-parts-to-add": "Parts to add",
+    "admin-design-parts-unused": "Not used",
+    "admin-design-parts-used": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "parts"
+              },
+              " on one page"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "parts"
+              },
+              " on ",
+              {
+                "v": "pages"
+              },
+              " pages"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "pages"
+        }
+      }
+    ],
+    "admin-design-paste-keep": "Keep headings, lists, bold and links",
+    "admin-design-paste-note": "What was pasted",
+    "admin-design-paste-plain": "Use plain text",
+    "admin-design-pattern": "Line drawn as",
+    "admin-design-pattern-height": "Height of the drawing",
+    "admin-design-pattern-none": "A plain line",
+    "admin-design-pattern-weight": "Thickness of the drawing",
+    "admin-design-percent": [
+      {
+        "v": "value"
+      },
+      " %"
+    ],
+    "admin-design-pick": "Pick from screen",
+    "admin-design-picture": "Picture",
+    "admin-design-picture-add": "Add the picture",
+    "admin-design-picture-alt": "What the picture shows",
+    "admin-design-picture-alt-help": "Read out to people who cannot see it, and shown when it does not load.",
+    "admin-design-picture-alt-needed": "Say in a few words what the picture shows.",
+    "admin-design-picture-caption": "Caption",
+    "admin-design-picture-change": "Choose another",
+    "admin-design-picture-choose": "Choose a picture file first.",
+    "admin-design-picture-coming": "The picture is being uploaded…",
+    "admin-design-picture-file": "Picture file",
+    "admin-design-picture-now": "The chosen picture",
+    "admin-design-picture-of": [
+      "Picture of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-picture-own": "Choose a picture from this computer",
+    "admin-design-picture-point": "Point that stays in sight",
+    "admin-design-picture-says": "What it shows",
+    "admin-design-picture-says-missing": "Say in a few words what the picture shows. The page cannot be published without it.",
+    "admin-design-picture-title": "Add a picture",
+    "admin-design-picture-use": [
+      "Use picture ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-pictures-add": "Add pictures",
+    "admin-design-pictures-here": "Already on this page",
+    "admin-design-place-after": [
+      "after ",
+      {
+        "v": "before"
+      },
+      ", in ",
+      {
+        "v": "holder"
+      },
+      ", ",
+      {
+        "v": "number"
+      },
+      " of ",
+      {
+        "v": "count"
+      }
+    ],
+    "admin-design-place-first": [
+      "first in ",
+      {
+        "v": "holder"
+      },
+      ", ",
+      {
+        "v": "number"
+      },
+      " of ",
+      {
+        "v": "count"
+      }
+    ],
+    "admin-design-place-name": "Name of the place",
+    "admin-design-place-number": [
+      "Place ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-place-of": [
+      "Place for ",
+      {
+        "v": "kind"
+      }
+    ],
+    "admin-design-place-of-words": [
+      "Place for ",
+      {
+        "v": "kind"
+      },
+      ": ",
+      {
+        "v": "words"
+      }
+    ],
+    "admin-design-place-text": "Text beside it",
+    "admin-design-point-value": [
+      {
+        "v": "x"
+      },
+      " % across, ",
+      {
+        "v": "y"
+      },
+      " % down"
+    ],
+    "admin-design-prefs": "Preferences",
+    "admin-design-prefs-faint": "Draw hidden parts faintly instead of not at all",
+    "admin-design-prefs-guides": "Show the outlines of boxes and columns",
+    "admin-design-prefs-keep": "Keep headings, lists, bold and links when pasting",
+    "admin-design-prefs-kept": "Kept for your account in this browser.",
+    "admin-design-prefs-reset": "Usual settings",
+    "admin-design-prefs-scheme": "Colours of the editor",
+    "admin-design-prefs-scheme-dark": "Dark",
+    "admin-design-prefs-scheme-light": "Light",
+    "admin-design-prefs-scheme-system": "As the computer",
+    "admin-design-prefs-side": "Parts and structure",
+    "admin-design-prefs-side-end": "After the page",
+    "admin-design-prefs-side-start": "Before the page",
+    "admin-design-prefs-width": "Width of that panel",
+    "admin-design-prefs-width-narrow": "Narrow",
+    "admin-design-prefs-width-usual": "Usual",
+    "admin-design-prefs-width-wide": "Wide",
+    "admin-design-prefs-work": "While editing",
+    "admin-design-problem-anchor-twice": [
+      "Another part has the anchor “",
+      {
+        "v": "name"
+      },
+      "” too."
+    ],
+    "admin-design-problem-captions": "This video has no captions.",
+    "admin-design-problem-contrast": [
+      "These words are hard to read: their contrast is ",
+      {
+        "v": "ratio"
+      },
+      " to 1, and ",
+      {
+        "v": "needed"
+      },
+      " is needed."
+    ],
+    "admin-design-problem-contrast-unknown": "These words are over a picture or an effect, so their contrast cannot be measured.",
+    "admin-design-problem-empty-box": "There is nothing in this part.",
+    "admin-design-problem-empty-panel": [
+      "“",
+      {
+        "v": "name"
+      },
+      "” has nothing inside."
+    ],
+    "admin-design-problem-empty-words": "There are no words here.",
+    "admin-design-problem-film-picture": "A film is behind this part, but no picture for people who see it standing still.",
+    "admin-design-problem-heading-empty": "This heading has no words.",
+    "admin-design-problem-heading-first": [
+      "The first heading of the page has level ",
+      {
+        "v": "level"
+      },
+      "."
+    ],
+    "admin-design-problem-heading-main": "This is a second main heading: the title of the page is one already.",
+    "admin-design-problem-heading-skipped": [
+      "This heading has level ",
+      {
+        "v": "level"
+      },
+      " after one of level ",
+      {
+        "v": "before"
+      },
+      ": a level is skipped."
+    ],
+    "admin-design-problem-hidden-device": "This part is hidden on some screens.",
+    "admin-design-problem-hidden-everywhere": "This part is hidden on every screen: nobody sees it.",
+    "admin-design-problem-icon-link": "This icon is a link, but nothing says where it leads.",
+    "admin-design-problem-link-anchor": [
+      "This link leads to “",
+      {
+        "v": "name"
+      },
+      "”, and no part of the page has that anchor."
+    ],
+    "admin-design-problem-link-nowhere": "This button or link leads nowhere.",
+    "admin-design-problem-link-wordless": "This button or link has no words.",
+    "admin-design-problem-loads-first": "More than two pictures are to be loaded before others. None of them comes sooner for it.",
+    "admin-design-problem-look-refused": "Something in the look of this part cannot be used, so the page cannot be saved.",
+    "admin-design-problem-nearly-large": [
+      {
+        "d": 2,
+        "k": [
+          [
+            "parts",
+            [
+              "The page has ",
+              {
+                "v": "share"
+              },
+              " % of the parts it can have."
+            ]
+          ],
+          [
+            "looks",
+            [
+              "The looks of the page have ",
+              {
+                "v": "share"
+              },
+              " % of the size they can have."
+            ]
+          ],
+          [
+            "bytes",
+            [
+              "The page has ",
+              {
+                "v": "share"
+              },
+              " % of the size it can have."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "what"
+        }
+      }
+    ],
+    "admin-design-problem-order": "This part is shown at another place than where it is read out.",
+    "admin-design-problem-picture-name": [
+      "The words for this picture are a file name: “",
+      {
+        "v": "words"
+      },
+      "”."
+    ],
+    "admin-design-problem-picture-words": "This picture has no words for people who cannot see it.",
+    "admin-design-problem-piece-gone": [
+      "This part is of the package “",
+      {
+        "v": "package"
+      },
+      "”, which is not on the site any more. Visitors do not see it."
+    ],
+    "admin-design-problem-small-gone": [
+      "The second picture is for the screen “",
+      {
+        "v": "name"
+      },
+      "”, which the site no longer has. It is never shown."
+    ],
+    "admin-design-problem-table-head": "This table has no heading row.",
+    "admin-design-problem-too-large": [
+      {
+        "d": 2,
+        "k": [
+          [
+            "parts",
+            "The page has too many parts to be saved."
+          ],
+          [
+            "looks",
+            "The looks of the page are too large to be saved."
+          ],
+          [
+            "bytes",
+            "The page is too large to be saved."
+          ]
+        ],
+        "sel": {
+          "v": "what"
+        }
+      }
+    ],
+    "admin-design-problem-too-many-counts": [
+      "One page counts the items of at most ",
+      {
+        "v": "most"
+      },
+      " terms. This list is shown without its numbers."
+    ],
+    "admin-design-problem-too-many-entries": [
+      "All listings of a page show at most ",
+      {
+        "v": "most"
+      },
+      " entries together. Of the ",
+      {
+        "v": "all"
+      },
+      " here visitors see ",
+      {
+        "v": "shown"
+      },
+      "."
+    ],
+    "admin-design-problems": "Problems",
+    "admin-design-problems-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            0.0,
+            "No problems"
+          ],
+          [
+            "other",
+            [
+              "Problems: ",
+              {
+                "v": "count"
+              }
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-problems-errors": [
+      "To put right (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-problems-help": "Press a problem to go to its part. Contrast is checked for the screen size that is shown.",
+    "admin-design-problems-none": "No problems found on this page.",
+    "admin-design-problems-notes": [
+      "Good to know (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-problems-warnings": [
+      "Better to change (",
+      {
+        "v": "count"
+      },
+      ")"
+    ],
+    "admin-design-prop-align": "Line up",
+    "admin-design-prop-align-self": "Line up this part",
+    "admin-design-prop-anchor-point": "Turns around",
+    "admin-design-prop-backdrop": "Effect on what is behind",
+    "admin-design-prop-background": "Background",
+    "admin-design-prop-basis": "Width to begin with",
+    "admin-design-prop-blend": "Mixing with what is behind",
+    "admin-design-prop-border-colour": "Border colour",
+    "admin-design-prop-border-style": "Border",
+    "admin-design-prop-border-width": "Border thickness",
+    "admin-design-prop-cells": "Place in each cell",
+    "admin-design-prop-column-span": "Columns wide",
+    "admin-design-prop-drop": "Beside the first lines",
+    "admin-design-prop-filter": "Colour and blur",
+    "admin-design-prop-font": "Font",
+    "admin-design-prop-font-size": "Letter size",
+    "admin-design-prop-font-style": "Slant",
+    "admin-design-prop-font-weight": "Thickness",
+    "admin-design-prop-gap": "Space between",
+    "admin-design-prop-grid-columns": "Columns",
+    "admin-design-prop-grid-flow": "Filling order",
+    "admin-design-prop-grid-rows": "Rows",
+    "admin-design-prop-grow": "Fill free space",
+    "admin-design-prop-height": "Height",
+    "admin-design-prop-inset": "Distance from the edges",
+    "admin-design-prop-layout": "Arrangement",
+    "admin-design-prop-letter-case": "Capitals",
+    "admin-design-prop-letter-spacing": "Space between letters",
+    "admin-design-prop-line-height": "Line height",
+    "admin-design-prop-lines": "Spread the lines",
+    "admin-design-prop-list-mark": "List marks",
+    "admin-design-prop-margin": "Outer space",
+    "admin-design-prop-max-height": "Largest height",
+    "admin-design-prop-max-width": "Largest width",
+    "admin-design-prop-min-height": "Smallest height",
+    "admin-design-prop-min-width": "Smallest width",
+    "admin-design-prop-opacity": "Visibility",
+    "admin-design-prop-order": "Order shown",
+    "admin-design-prop-overflow": "What does not fit",
+    "admin-design-prop-padding": "Inner space",
+    "admin-design-prop-picture-fit": "Fitting the picture",
+    "admin-design-prop-picture-point": "Point that stays in sight",
+    "admin-design-prop-position": "Way of placing",
+    "admin-design-prop-proportion": "Proportions",
+    "admin-design-prop-radius": "Rounded corners",
+    "admin-design-prop-row-span": "Rows high",
+    "admin-design-prop-shadow": "Shadow",
+    "admin-design-prop-shape": "Cut to a shape",
+    "admin-design-prop-shrink": "Give up space",
+    "admin-design-prop-speed": "Speed of changes",
+    "admin-design-prop-spread": "Spread out",
+    "admin-design-prop-spread-self": "Place in its cell",
+    "admin-design-prop-stack": "In front of others",
+    "admin-design-prop-text-align": "Alignment",
+    "admin-design-prop-text-colour": "Text colour",
+    "admin-design-prop-text-columns": "Text in columns",
+    "admin-design-prop-text-direction": "Writing direction",
+    "admin-design-prop-text-fill": "Gradient in the letters",
+    "admin-design-prop-text-line": "Line with the text",
+    "admin-design-prop-text-outline": "Outline of the letters",
+    "admin-design-prop-text-shadow": "Shadow of the letters",
+    "admin-design-prop-text-wrap": "Line breaks",
+    "admin-design-prop-transform": "Turn, move and scale",
+    "admin-design-prop-type": "Text style",
+    "admin-design-prop-width": "Width",
+    "admin-design-prop-word-spacing": "Space between words",
+    "admin-design-prop-wrap": "Go on to the next line",
+    "admin-design-publish": "Publish",
+    "admin-design-publish-more": "More ways to save",
+    "admin-design-put-back": [
+      "Put ",
+      {
+        "v": "name"
+      },
+      " back"
+    ],
+    "admin-design-put-back-short": "Put back",
+    "admin-design-quick": "The selected part",
+    "admin-design-quick-add": "Parts",
+    "admin-design-quick-done": "Done",
+    "admin-design-quick-down": "Down",
+    "admin-design-quick-settings": "Settings",
+    "admin-design-quick-up": "Up",
+    "admin-design-quick-write": "Write",
+    "admin-design-reading-bar": "A line at the top fills as the page is read",
+    "admin-design-reason-content-only": "You may change the content of this page, not its structure or its look.",
+    "admin-design-reason-follows": "This translation shows the design of the original, so its look is changed there.",
+    "admin-design-reason-holds-nothing": "That part cannot hold other parts.",
+    "admin-design-reason-holds-parts": "It still holds parts: move or remove them first.",
+    "admin-design-reason-id-taken": "A part with that id is already on the page.",
+    "admin-design-reason-inside-itself": "A part cannot go inside itself.",
+    "admin-design-reason-missing": "That part or place is no longer there.",
+    "admin-design-reason-other-part": "That is the content of another part.",
+    "admin-design-reason-too-deep": "Parts can be at most 8 levels deep.",
+    "admin-design-reason-too-many": "A page can have at most 1,000 parts.",
+    "admin-design-recent-colours": "Recent colours",
+    "admin-design-redo": "Redo",
+    "admin-design-redo-step": [
+      "Redo: ",
+      {
+        "v": "step"
+      }
+    ],
+    "admin-design-refused-help": "They are still here. Change what is named, and they are sent again.",
+    "admin-design-remove-gradient": "Remove the gradient",
+    "admin-design-remove-named": [
+      "Remove ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-restore": "Bring this version back",
+    "admin-design-restore-message": "It takes the place of your present work on the page. Undo brings your present work back, and visitors see nothing of it until you publish.",
+    "admin-design-restore-message-follows": "Its parts take the place of your present work; the look stays that of the original. Undo brings your present work back, and visitors see nothing of it until you publish.",
+    "admin-design-restore-title": "Bring this version back?",
+    "admin-design-row-label": "Name",
+    "admin-design-row-value": "Value",
+    "admin-design-row-value-of": [
+      "Value of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-said-add-here": [
+      "Choose a part to add ",
+      {
+        "v": "place"
+      }
+    ],
+    "admin-design-said-added": [
+      {
+        "v": "name"
+      },
+      " added ",
+      {
+        "v": "place"
+      }
+    ],
+    "admin-design-said-all-closed": "All parts are closed",
+    "admin-design-said-all-open": "All parts are open",
+    "admin-design-said-copied": [
+      {
+        "v": "name"
+      },
+      " copied"
+    ],
+    "admin-design-said-copied-page": "The whole page is copied",
+    "admin-design-said-copy-keys": "The browser did not allow copying from here. Press Ctrl or ⌘ and C.",
+    "admin-design-said-count": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "Nothing selected"
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " part selected"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " parts selected"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-said-cut": [
+      {
+        "v": "name"
+      },
+      " cut"
+    ],
+    "admin-design-said-duplicated": [
+      {
+        "v": "name"
+      },
+      " duplicated"
+    ],
+    "admin-design-said-emptied": "The page is empty. Undo brings its parts back.",
+    "admin-design-said-hidden": [
+      {
+        "v": "name"
+      },
+      " hidden while you edit. Visitors still see it."
+    ],
+    "admin-design-said-item-moved": [
+      {
+        "v": "name"
+      },
+      " is now ",
+      {
+        "v": "number"
+      },
+      " of ",
+      {
+        "v": "count"
+      }
+    ],
+    "admin-design-said-kept-mine": "Your draft is kept in the place of the other.",
+    "admin-design-said-left-out": [
+      "Left out: ",
+      {
+        "v": "what"
+      }
+    ],
+    "admin-design-said-loaded-other": "The other draft is loaded. Undo brings yours back.",
+    "admin-design-said-look-cleared": "The look is the theme’s again",
+    "admin-design-said-look-copied": [
+      "Look of ",
+      {
+        "v": "name"
+      },
+      " copied"
+    ],
+    "admin-design-said-look-none": "It has no look of its own.",
+    "admin-design-said-look-pasted": [
+      {
+        "v": "name"
+      },
+      " has the copied look, as far as it fits"
+    ],
+    "admin-design-said-look-reset": [
+      {
+        "v": "name"
+      },
+      " has the theme’s look again"
+    ],
+    "admin-design-said-look-where": "Select the part that is to have the look, then paste.",
+    "admin-design-said-moved": [
+      {
+        "v": "name"
+      },
+      " moved ",
+      {
+        "v": "place"
+      }
+    ],
+    "admin-design-said-moving": [
+      "Moving ",
+      {
+        "v": "name"
+      },
+      ", ",
+      {
+        "v": "place"
+      },
+      ". Arrows choose a place, Enter puts it down, Escape returns it."
+    ],
+    "admin-design-said-no-further": [
+      "No further place in that direction. ",
+      {
+        "v": "why"
+      }
+    ],
+    "admin-design-said-no-place": "There is no place in that direction",
+    "admin-design-said-nothing-to-redo": "Nothing to do again",
+    "admin-design-said-nothing-to-undo": "Nothing to undo",
+    "admin-design-said-off": "The page is shown without its design.",
+    "admin-design-said-on": "The page is shown with its design.",
+    "admin-design-said-page": "The page",
+    "admin-design-said-paste-empty": "There is nothing to paste.",
+    "admin-design-said-paste-keys": "The browser did not allow pasting from here. Press Ctrl or ⌘ and V.",
+    "admin-design-said-paste-large": "This is too much to paste in one go. Paste it in smaller pieces.",
+    "admin-design-said-paste-newer": "This was copied on a site with a newer Corlith, and cannot be read here.",
+    "admin-design-said-paste-nothing": "Nothing of this can be put on the page.",
+    "admin-design-said-pasted": [
+      {
+        "v": "name"
+      },
+      " pasted ",
+      {
+        "v": "place"
+      }
+    ],
+    "admin-design-said-pasted-plain": [
+      {
+        "v": "name"
+      },
+      " pasted as plain text ",
+      {
+        "v": "place"
+      }
+    ],
+    "admin-design-said-place": [
+      {
+        "v": "place"
+      }
+    ],
+    "admin-design-said-place-passed": [
+      {
+        "v": "place"
+      },
+      ". Passed over: ",
+      {
+        "v": "why"
+      }
+    ],
+    "admin-design-said-published": "Published",
+    "admin-design-said-put-back": [
+      {
+        "v": "name"
+      },
+      " is back where it was"
+    ],
+    "admin-design-said-put-value-back": [
+      {
+        "v": "name"
+      },
+      " put back. Now: ",
+      {
+        "v": "where"
+      }
+    ],
+    "admin-design-said-redone": [
+      "Done again: ",
+      {
+        "v": "step"
+      }
+    ],
+    "admin-design-said-removed": [
+      {
+        "v": "name"
+      },
+      " removed"
+    ],
+    "admin-design-said-removed-now": [
+      {
+        "v": "name"
+      },
+      " removed. Now on ",
+      {
+        "v": "next"
+      }
+    ],
+    "admin-design-said-renamed": [
+      "The part is now called ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-said-restored": [
+      {
+        "v": "version"
+      },
+      " is on the page. Undo brings your work back."
+    ],
+    "admin-design-said-saved": "Saved without publishing",
+    "admin-design-said-selected": [
+      {
+        "v": "name"
+      },
+      ", ",
+      {
+        "v": "where"
+      }
+    ],
+    "admin-design-said-shared": [
+      "This part now follows the shared style ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-said-shown": [
+      {
+        "v": "name"
+      },
+      " shown again"
+    ],
+    "admin-design-said-stays": [
+      {
+        "v": "name"
+      },
+      " stays where it is"
+    ],
+    "admin-design-said-undone": [
+      "Undone: ",
+      {
+        "v": "step"
+      }
+    ],
+    "admin-design-said-went": [
+      "Back at: ",
+      {
+        "v": "step"
+      }
+    ],
+    "admin-design-said-wrapped": [
+      {
+        "v": "name"
+      },
+      " put in a box"
+    ],
+    "admin-design-save-changed": "Not saved yet",
+    "admin-design-save-failed": "Your changes are not saved.",
+    "admin-design-save-kept": "Saved",
+    "admin-design-save-not": "Not saved",
+    "admin-design-save-publishing": "Publishing…",
+    "admin-design-save-saved": "Draft saved",
+    "admin-design-save-saving": "Saving…",
+    "admin-design-save-unpublished": "Save without publishing",
+    "admin-design-save-unreachable": "The server could not be reached.",
+    "admin-design-save-unreadable": "The server gave an answer that could not be read.",
+    "admin-design-scale-radius": "Rounded corners",
+    "admin-design-scale-size": "Spaces",
+    "admin-design-scroll-follows": "Movement with the scrolling",
+    "admin-design-scroll-help": "Seen on the page itself, not here. Browsers that cannot follow the scrolling show the part standing still.",
+    "admin-design-scroll-leaves": "On going out at the top",
+    "admin-design-scroll-not-on": "Not with the scrolling on",
+    "admin-design-scroll-strength": "How much",
+    "admin-design-section-article-opening": "Opening of an article",
+    "admin-design-section-believe": "Three things you believe in",
+    "admin-design-section-call": "A call in colour",
+    "admin-design-section-event-opening": "Opening for an event",
+    "admin-design-section-guests": "Three guests",
+    "admin-design-section-is-it-for-you": "For whom it is, and for whom not",
+    "admin-design-section-large-quote": "One large quote",
+    "admin-design-section-long-read": "Text of an article",
+    "admin-design-section-numbers": "Three numbers",
+    "admin-design-section-offer": "Four services",
+    "admin-design-section-offer-first": "Card on a wide picture",
+    "admin-design-section-one-offer": "One offer, and one button",
+    "admin-design-section-one-piece-of-work": "One piece of work, closely",
+    "admin-design-section-opening": "Words beside a picture",
+    "admin-design-section-opening-soon": "Opening soon",
+    "admin-design-section-others-say": "Three quotes",
+    "admin-design-section-people": "Three people",
+    "admin-design-section-picture-and-words": "Picture and words",
+    "admin-design-section-prices": "Three prices",
+    "admin-design-section-programme": "Programme with times",
+    "admin-design-section-questions": "Questions and answers",
+    "admin-design-section-questions-by-topic": "Questions by topic",
+    "admin-design-section-reasons": "Three reasons",
+    "admin-design-section-selected-work": "Four pieces of work",
+    "admin-design-section-steps": "Three steps",
+    "admin-design-section-title-in-the-middle": "Title in the middle",
+    "admin-design-section-way-there-and-hours": "Opening hours beside a picture",
+    "admin-design-section-ways-to-reach-us": "Address, telephone and e-mail",
+    "admin-design-section-when-and-where": "When, where and for whom",
+    "admin-design-section-who-wrote-it": "About the author",
+    "admin-design-section-wide-picture": "Wide picture and a longer text",
+    "admin-design-sections-find": "Find a section",
+    "admin-design-sections-found": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " section found"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " sections found"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-sections-help": "Press a section to put it below the selected one, or drag it to its place.",
+    "admin-design-set-for": "Set for",
+    "admin-design-settings": "Settings of the selected part",
+    "admin-design-settings-background": "Background",
+    "admin-design-settings-border": "Border and shadow",
+    "admin-design-settings-effects": "Effects",
+    "admin-design-settings-layout": "Arranging what is inside",
+    "admin-design-settings-picture": "Picture",
+    "admin-design-settings-place": "Position",
+    "admin-design-settings-size": "Size",
+    "admin-design-settings-space": "Space",
+    "admin-design-settings-text": "Text",
+    "admin-design-several-help": "Several parts are selected. They can be moved, duplicated and removed together.",
+    "admin-design-several-set": "What you set here is set for all of them.",
+    "admin-design-shared-help": "A look with a name, for many parts. Change it here and all of them change.",
+    "admin-design-show-all": "Show all",
+    "admin-design-show-here": "Show while editing",
+    "admin-design-shows": "Strength",
+    "admin-design-shows-earlier": [
+      {
+        "v": "name"
+      },
+      ": move up"
+    ],
+    "admin-design-shows-usual": "Nothing ticked: each entry shows what the listing shows.",
+    "admin-design-side-bottom": "Bottom",
+    "admin-design-side-bottom-left": "Bottom left",
+    "admin-design-side-bottom-right": "Bottom right",
+    "admin-design-side-close": [
+      "Close ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-side-columns": "Columns",
+    "admin-design-side-left": "Left",
+    "admin-design-side-right": "Right",
+    "admin-design-side-rows": "Rows",
+    "admin-design-side-top": "Top",
+    "admin-design-side-top-left": "Top left",
+    "admin-design-side-top-right": "Top right",
+    "admin-design-side-word": "Word on it",
+    "admin-design-sign-conditions": "Shown only to some visitors",
+    "admin-design-sign-device": "Hidden on some screens",
+    "admin-design-sign-in": "Sign in",
+    "admin-design-sign-motion": "Moves when it appears",
+    "admin-design-sign-position": "Placed freely",
+    "admin-design-signed-out": "You are signed out.",
+    "admin-design-signed-out-help": "Your changes are still here. Sign in in the new window, then come back: they are saved then.",
+    "admin-design-site": "Site styles",
+    "admin-design-site-changed": "Someone else has changed the site styles. Open this page again to see theirs.",
+    "admin-design-site-colours": "Site colours",
+    "admin-design-site-devices": "Screen sizes",
+    "admin-design-site-elements": "Usual looks",
+    "admin-design-site-help": "Changes here are seen on this page at once, and on every page after saving.",
+    "admin-design-site-leave": "Your changes to the site styles are not saved. If you leave now, they are gone.",
+    "admin-design-site-leave-title": "Leave without saving the site styles?",
+    "admin-design-site-not-saved": "Site styles are not saved",
+    "admin-design-site-parts": "Parts on offer",
+    "admin-design-site-problem": [
+      "Not saved. ",
+      {
+        "v": "problem"
+      }
+    ],
+    "admin-design-site-redo": "Redo in site styles",
+    "admin-design-site-remove": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "Nothing on this page uses it. Other pages may: what uses it there goes back to the theme’s look."
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "uses"
+              },
+              " part of this page uses it, and other pages may too. What uses it goes back to the theme’s look."
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "uses"
+              },
+              " parts of this page use it, and other pages may too. What uses it goes back to the theme’s look."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "uses"
+        }
+      }
+    ],
+    "admin-design-site-remove-title": [
+      "Remove ",
+      {
+        "v": "name"
+      },
+      "?"
+    ],
+    "admin-design-site-save": "Save for the whole site",
+    "admin-design-site-saved": "Site styles saved",
+    "admin-design-site-shared": "Shared styles",
+    "admin-design-site-sizes": "Sizes",
+    "admin-design-site-types": "Text styles",
+    "admin-design-site-undo": "Undo in site styles",
+    "admin-design-size-l": "Large",
+    "admin-design-size-m": "Medium",
+    "admin-design-size-round": "Fully round",
+    "admin-design-size-s": "Small",
+    "admin-design-size-space": "Size and space",
+    "admin-design-size-type-display": "Large title",
+    "admin-design-size-type-small": "Small text",
+    "admin-design-size-type-subtitle": "Subtitle",
+    "admin-design-size-type-text": "Text",
+    "admin-design-size-type-title": "Title",
+    "admin-design-size-xl": "Very large",
+    "admin-design-size-xs": "Very small",
+    "admin-design-size-xxl": "Huge",
+    "admin-design-slot-column": [
+      {
+        "v": "name"
+      },
+      ", column ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-slot-item": [
+      {
+        "v": "name"
+      },
+      ", ",
+      {
+        "v": "item"
+      }
+    ],
+    "admin-design-small-none": "The site has no smaller screens to choose.",
+    "admin-design-small-note": "On a small screen a part is pressed to add it after the selected one, and moved with Up and Down or its menu. Dragging out of this list needs a larger screen. A look you set is for the screen chosen above.",
+    "admin-design-small-on": "Shown on this screen and smaller ones",
+    "admin-design-snaps": "Scrolling comes to rest at the beginning of a box",
+    "admin-design-spoken-label": "Name for screen readers",
+    "admin-design-start-below": "Put it below",
+    "admin-design-start-help": "Each is shown as it looks on this site. Its words say what to write in their place, and all of it can be changed.",
+    "admin-design-start-ready": "Ready-made",
+    "admin-design-start-replace": "Replace everything",
+    "admin-design-start-there": "There is something on this page",
+    "admin-design-start-there-help": [
+      "Put “",
+      {
+        "v": "name"
+      },
+      "” below what is there, or in its place? Undo brings everything back either way."
+    ],
+    "admin-design-start-title": "Start from a page",
+    "admin-design-starter-about": "About you",
+    "admin-design-starter-added": [
+      {
+        "v": "name"
+      },
+      " put in. Its words and pictures are examples."
+    ],
+    "admin-design-starter-article": "Article",
+    "admin-design-starter-coming": "Bringing it in…",
+    "admin-design-starter-contact": "Contact",
+    "admin-design-starter-event": "Event",
+    "admin-design-starter-home": "Home page",
+    "admin-design-starter-landing": "One offer",
+    "admin-design-starter-no-pictures": [
+      "Its pictures could not be brought in: ",
+      {
+        "v": "why"
+      }
+    ],
+    "admin-design-starter-note": "What was put in",
+    "admin-design-starter-portfolio": "Our work",
+    "admin-design-starter-questions": "Questions and answers",
+    "admin-design-starter-services": "Services and prices",
+    "admin-design-starter-soon": "Opening soon",
+    "admin-design-starters-act": "Answers and next steps",
+    "admin-design-starters-offer": "What you offer",
+    "admin-design-starters-openings": "Openings",
+    "admin-design-starters-pages": "Whole pages",
+    "admin-design-starters-reading": "For reading",
+    "admin-design-starters-story": "Your story",
+    "admin-design-starters-trust": "What others say",
+    "admin-design-starters-visit": "Where and when",
+    "admin-design-state": "When",
+    "admin-design-state-active": "Pressed",
+    "admin-design-state-focus": "Reached by keyboard",
+    "admin-design-state-hover": "Pointed at",
+    "admin-design-state-plain": "Normally",
+    "admin-design-state-selected": "Chosen",
+    "admin-design-step-clear-look": "put the look back",
+    "admin-design-step-content": "change content",
+    "admin-design-step-cut": "cut",
+    "admin-design-step-duplicate": "duplicate",
+    "admin-design-step-follow-shared": "share the look",
+    "admin-design-step-insert": "add",
+    "admin-design-step-look": "paste look",
+    "admin-design-step-look-reset": "reset look",
+    "admin-design-step-move": "move",
+    "admin-design-step-of": [
+      {
+        "v": "step"
+      },
+      ": ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-step-off": "switch the design off or on",
+    "admin-design-step-other": "several changes",
+    "admin-design-step-other-draft": "Load the draft of another window",
+    "admin-design-step-page": "change page settings",
+    "admin-design-step-part": "change settings",
+    "admin-design-step-paste": "paste",
+    "admin-design-step-remove": "remove",
+    "admin-design-step-rename": "rename",
+    "admin-design-step-reorder": "change order",
+    "admin-design-step-restore": "bring back a version",
+    "admin-design-step-several-looks": "look of several parts",
+    "admin-design-step-starter": "Ready-made section or page",
+    "admin-design-step-style": "change look",
+    "admin-design-step-width": "change width",
+    "admin-design-step-wrap": "put in a box",
+    "admin-design-stop": [
+      "Place of colour ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-stops": "Colours of the gradient",
+    "admin-design-structure": "Structure",
+    "admin-design-structure-empty": "There is nothing on the page yet.",
+    "admin-design-structure-find": "Find in the structure",
+    "admin-design-structure-found": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "Nothing on the page has these words"
+          ],
+          [
+            "one",
+            [
+              {
+                "v": "count"
+              },
+              " part found"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " parts found"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-tab-content": "Content",
+    "admin-design-tab-more": "More",
+    "admin-design-tab-style": "Style",
+    "admin-design-table-columns": "Columns",
+    "admin-design-table-help": "Press a cell twice to write in it. Tab goes to the next cell, Enter to the one below.",
+    "admin-design-table-row": [
+      "Row ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-text-of": [
+      "Text of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-the-page": "Page",
+    "admin-design-theme-colours": "Colours of the theme",
+    "admin-design-theme-colours-help": "These come from the theme, and are changed in its settings.",
+    "admin-design-theme-value": [
+      "Theme (",
+      {
+        "v": "value"
+      },
+      ")"
+    ],
+    "admin-design-then-hide": "Hide the countdown",
+    "admin-design-then-link": "Show a link",
+    "admin-design-then-text": "Show a text",
+    "admin-design-then-words": "Text afterwards",
+    "admin-design-tilts": "Leans towards the mouse",
+    "admin-design-title": [
+      "Design ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-design-title-number": [
+      "Title ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-design-to-top": "Button back to the top",
+    "admin-design-to-top-help": "On every page of the site whose own design does not say otherwise.",
+    "admin-design-to-top-usual": "As the site has it",
+    "admin-design-together": "One for all",
+    "admin-design-trail": "Selected part",
+    "admin-design-try-again": "Try again",
+    "admin-design-undo": "Undo",
+    "admin-design-undo-step": [
+      "Undo: ",
+      {
+        "v": "step"
+      }
+    ],
+    "admin-design-unit-ch": "letters wide",
+    "admin-design-unit-days": "Days",
+    "admin-design-unit-em": "× own text",
+    "admin-design-unit-hours": "Hours",
+    "admin-design-unit-minutes": "Minutes",
+    "admin-design-unit-of": [
+      {
+        "v": "name"
+      },
+      ", unit"
+    ],
+    "admin-design-unit-percent": "%",
+    "admin-design-unit-px": "px",
+    "admin-design-unit-rem": "× page text",
+    "admin-design-unit-seconds": "Seconds",
+    "admin-design-unit-vh": "% of window height",
+    "admin-design-unit-vw": "% of window width",
+    "admin-design-unreachable-help": "They are still here, and are sent again by themselves.",
+    "admin-design-up-to-width": "In windows up to",
+    "admin-design-up-to-width-of": [
+      {
+        "v": "name"
+      },
+      ": largest window"
+    ],
+    "admin-design-used-here": [
+      {
+        "d": 2,
+        "k": [
+          [
+            0.0,
+            "Not used on this page"
+          ],
+          [
+            "one",
+            [
+              "Used by ",
+              {
+                "v": "count"
+              },
+              " part of this page"
+            ]
+          ],
+          [
+            "other",
+            [
+              "Used by ",
+              {
+                "v": "count"
+              },
+              " parts of this page"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-value-of": [
+      {
+        "v": "name"
+      },
+      ": ",
+      {
+        "v": "value"
+      }
+    ],
+    "admin-design-version-current": "Live",
+    "admin-design-version-nobody": "Unknown author",
+    "admin-design-version-of": [
+      "Version of ",
+      {
+        "v": "when"
+      }
+    ],
+    "admin-design-version-pending": "Waiting",
+    "admin-design-version-present": "Your present work",
+    "admin-design-versions": "Saved versions",
+    "admin-design-versions-all": "All versions",
+    "admin-design-versions-help": "Choose a version to look at it, to compare it and to bring it back.",
+    "admin-design-versions-loading": "Loading…",
+    "admin-design-versions-missing": "Saved versions cannot be shown here yet.",
+    "admin-design-versions-newer": "This version was made with a newer designer, and cannot be shown here.",
+    "admin-design-versions-none": "No version has been saved yet.",
+    "admin-design-versions-signed-out": "You are signed out. Sign in again to see the saved versions.",
+    "admin-design-versions-unreachable": "The saved versions could not be loaded.",
+    "admin-design-versions-unreadable": "This version cannot be read.",
+    "admin-design-video-address": "Address of the video",
+    "admin-design-video-from": "Where the video is",
+    "admin-design-video-help": "Copy it from your browser while you watch the video.",
+    "admin-design-video-outside": "YouTube, Vimeo or Dailymotion",
+    "admin-design-video-own": "A file of this site",
+    "admin-design-weight": [
+      "This page: ",
+      {
+        "v": "parts"
+      },
+      " of ",
+      {
+        "v": "most"
+      },
+      " parts, ",
+      {
+        "v": "size"
+      },
+      " of ",
+      {
+        "v": "limit"
+      },
+      " KB"
+    ],
+    "admin-design-weight-100": "Hairline",
+    "admin-design-weight-200": "Very thin",
+    "admin-design-weight-300": "Thin",
+    "admin-design-weight-400": "Normal",
+    "admin-design-weight-500": "A little bold",
+    "admin-design-weight-600": "Half bold",
+    "admin-design-weight-700": "Bold",
+    "admin-design-weight-800": "Very bold",
+    "admin-design-weight-900": "Heaviest",
+    "admin-design-weight-files": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              "One file, ",
+              {
+                "v": "size"
+              },
+              " KB in the library. Visitors get pictures in the size of their screen."
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "count"
+              },
+              " files, together ",
+              {
+                "v": "size"
+              },
+              " KB in the library. Visitors get pictures in the size of their screen."
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "admin-design-where": [
+      {
+        "v": "number"
+      },
+      " of ",
+      {
+        "v": "count"
+      },
+      " in ",
+      {
+        "v": "holder"
+      }
+    ],
+    "admin-design-where-state": [
+      {
+        "v": "device"
+      },
+      " · ",
+      {
+        "v": "state"
+      }
+    ],
+    "admin-design-which-to-add": [
+      {
+        "v": "name"
+      },
+      ": what to add"
+    ],
+    "admin-design-width": "Width",
+    "admin-design-width-of": [
+      "Width of ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-design-words-accordion": "questions answers toggle",
+    "admin-design-words-audio": "music podcast recording",
+    "admin-design-words-box": "container section frame",
+    "admin-design-words-button": "link call to action",
+    "admin-design-words-chart": "graph pie bars",
+    "admin-design-words-columns": "grid side by side",
+    "admin-design-words-compare": "before after slider",
+    "admin-design-words-file": "download pdf document",
+    "admin-design-words-gallery": "photos album pictures",
+    "admin-design-words-heading": "title headline",
+    "admin-design-words-help": "One on each line.",
+    "admin-design-words-hint": "tooltip",
+    "admin-design-words-icon-list": "bullets ticks features icons",
+    "admin-design-words-image": "image photo",
+    "admin-design-words-list": "bullets numbered points",
+    "admin-design-words-listing": "news posts overview",
+    "admin-design-words-map": "place address location",
+    "admin-design-words-menu": "navigation links",
+    "admin-design-words-notice": "alert message warning",
+    "admin-design-words-paragraph": "text words",
+    "admin-design-words-quote": "citation testimonial",
+    "admin-design-words-rating": "stars review",
+    "admin-design-words-separator": "divider rule separator",
+    "admin-design-words-side-panel": "drawer popup",
+    "admin-design-words-site": "logo name slogan",
+    "admin-design-words-slides": "carousel slider",
+    "admin-design-words-spacer": "gap distance",
+    "admin-design-words-terms": "tags categories",
+    "admin-design-words-trail": "breadcrumb",
+    "admin-design-words-video": "film movie youtube vimeo",
+    "admin-design-wrong-file": "A file it shows is gone.",
+    "admin-design-wrong-item": "An item it shows or links to is gone.",
+    "admin-design-wrong-newer": "It was designed with a newer version of Corlith.",
+    "admin-design-wrong-not-compiled": "Its design cannot be shown.",
+    "admin-design-wrong-piece": "A plugin whose part it has does not run.",
+    "admin-design-wrong-unreadable": "It cannot be read.",
     "admin-display-add-label": "Add a presentation or entry form",
     "admin-display-add-one": "Add one",
     "admin-display-add-section": "Add section",
@@ -1679,6 +5584,14 @@
         "v": "label"
       }
     ],
+    "admin-editor-design-after-saving": "Save once, and you can design this page.",
+    "admin-editor-design-copy-first": "First choose above what to do with your unsaved changes.",
+    "admin-editor-design-create-help": "Saves what is here as a new item and opens the page itself.",
+    "admin-editor-design-help": "Change the layout and look on the page itself. What you have typed here is kept.",
+    "admin-editor-design-not-kept": "Your changes here could not be kept yet, so the designer was not opened. Try again.",
+    "admin-editor-design-this-page": "Design this page",
+    "admin-editor-designed": "This page is designed.",
+    "admin-editor-designed-help": "Its words, pictures and look are changed on the page itself, so nothing of the design is lost.",
     "admin-editor-file-id": [
       "File ",
       {
@@ -2102,7 +6015,7 @@
     "admin-formats-more-than-basic": "More than basic HTML",
     "admin-formats-name-shown": "Name shown to authors",
     "admin-formats-no-image-hosts": "Images come only from this site (no other image hosts are allowed by the site's settings).",
-    "admin-formats-nofollow": "Tell search engines not to follow links",
+    "admin-formats-nofollow": "Tell search engines not to follow links to other sites",
     "admin-formats-raw-html": "HTML written inside Markdown",
     "admin-formats-raw-html-escape": "Shown as text",
     "admin-formats-raw-html-sanitise": "Kept where this format allows it",
@@ -2959,6 +6872,15 @@
       ")"
     ],
     "admin-media-file": "File",
+    "admin-media-films": "Films of outside services",
+    "admin-media-films-description": "Plugins may show films of these services. Allowed, a film plays on the page once a visitor presses play; the page says beforehand which service is contacted. Not allowed, it stays a link.",
+    "admin-media-films-host": [
+      "Contacts ",
+      {
+        "v": "host"
+      },
+      " after the press. The service learns the visitor’s address and that the film is on your site."
+    ],
     "admin-media-hidden-kept-use": "Something you may not see names the file (it does not stop deleting it)",
     "admin-media-hidden-live-use": "Something you may not see uses the file",
     "admin-media-in-use": "This file cannot be deleted while content uses it. Remove it from the items listed below first.",
@@ -4266,6 +8188,125 @@
     ],
     "admin-placements-title": "Pieces",
     "admin-placements-zone": "Zone",
+    "admin-plugin-site-administrators": "whoever may open the administration",
+    "admin-plugin-site-closed": "Closed parts",
+    "admin-plugin-site-days": "Valid for days",
+    "admin-plugin-site-end": "End all links",
+    "admin-plugin-site-end-ask": "Every private link made so far for this rule stops working at once, also for those who already used one.",
+    "admin-plugin-site-everything": "The whole site",
+    "admin-plugin-site-except": [
+      "except ",
+      {
+        "v": "what"
+      }
+    ],
+    "admin-plugin-site-from": "From",
+    "admin-plugin-site-held": [
+      {
+        "v": "plugin"
+      },
+      " does not run, and what it closed stays closed"
+    ],
+    "admin-plugin-site-held-help": "Visitors see it again only once you decide: on the plugin’s page, let another version run, or switch the plugin off or remove it.",
+    "admin-plugin-site-help": "What plugins close, and their short links. You always see the whole site; no plugin can close the administration or sign-in.",
+    "admin-plugin-site-item": [
+      "item ",
+      {
+        "v": "item"
+      }
+    ],
+    "admin-plugin-site-kept-out": [
+      "never role ",
+      {
+        "v": "role"
+      }
+    ],
+    "admin-plugin-site-link": "whoever has a private link",
+    "admin-plugin-site-links": "Private links",
+    "admin-plugin-site-links-of": [
+      "Private links for ",
+      {
+        "v": "rule"
+      }
+    ],
+    "admin-plugin-site-made": "Private link",
+    "admin-plugin-site-make": "Make a link",
+    "admin-plugin-site-none": "None.",
+    "admin-plugin-site-none-closed": "Nothing is closed.",
+    "admin-plugin-site-not-found": "visitors are told there is nothing",
+    "admin-plugin-site-once": "Whoever opens this address may see what is closed. It is shown only this once.",
+    "admin-plugin-site-password": "whoever knows the password",
+    "admin-plugin-site-path": [
+      {
+        "v": "path"
+      },
+      " and below"
+    ],
+    "admin-plugin-site-plugin": "Plugin",
+    "admin-plugin-site-role": [
+      "role ",
+      {
+        "v": "role"
+      }
+    ],
+    "admin-plugin-site-short": "Short links",
+    "admin-plugin-site-start": "the start page",
+    "admin-plugin-site-status": "Status",
+    "admin-plugin-site-stay": [
+      "who then stays let in for ",
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              {
+                "v": "days"
+              },
+              " day"
+            ]
+          ],
+          [
+            "other",
+            [
+              {
+                "v": "days"
+              },
+              " days"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "days"
+        }
+      }
+    ],
+    "admin-plugin-site-stay-browser": "who then stays let in until the browser closes, a day at most",
+    "admin-plugin-site-subtype": [
+      "content of type ",
+      {
+        "v": "subtype"
+      }
+    ],
+    "admin-plugin-site-title": "What plugins do to the site",
+    "admin-plugin-site-to": "To",
+    "admin-plugin-site-unknown-roles": [
+      {
+        "v": "plugin"
+      },
+      ", rule ",
+      {
+        "v": "rule"
+      },
+      ": this site has no role ",
+      {
+        "v": "roles"
+      }
+    ],
+    "admin-plugin-site-unknown-roles-help": "The role may be mistyped, renamed or removed. It keeps nobody out and lets nobody in. Correct it where the plugin makes its rules.",
+    "admin-plugin-site-what": "Closed",
+    "admin-plugin-site-when": "From – until",
+    "admin-plugin-site-who": "Who passes",
     "admin-plugins-acknowledge-help": "Tick each one to acknowledge it. All are required.",
     "admin-plugins-acknowledge-legend": "Restrictions this change removes:",
     "admin-plugins-activate": "Activate",
@@ -5749,6 +9790,8 @@
       },
       " subtype"
     ],
+    "admin-structure-add-designed-page": "Add “Designed page”",
+    "admin-structure-add-designed-page-help": "No content type here can be designed yet. This adds one whose pages are laid out on the page itself.",
     "admin-structure-add-field": "Add field",
     "admin-structure-add-subtype": [
       "Add ",
@@ -5789,6 +9832,9 @@
     ],
     "admin-structure-description": "Description",
     "admin-structure-description-page": "Entity types, their subtypes and fields.",
+    "admin-structure-design": "Pages can be designed",
+    "admin-structure-design-help": "Adds “Design this page” to the form of each item, for a field with one value. Off for a new field. Who may change more than words and pictures needs the permission “Design pages”.",
+    "admin-structure-design-who": "Choose who may design (opens in a new tab)",
     "admin-structure-display-of": [
       "Display of ",
       {
@@ -6126,6 +10172,10 @@
     "auth-login-identifier": "Username or email",
     "auth-login-title": "Log in",
     "auth-new-password": "New password",
+    "auth-pass-continue": "Continue",
+    "auth-pass-description": "Enter the password you were given to go on.",
+    "auth-pass-password": "Password of the page",
+    "auth-pass-title": "This page has a password",
     "auth-password": "Password",
     "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
     "auth-repeat-password": "Repeat the password",
@@ -6806,6 +10856,244 @@
     "common-unpublished": "Unpublished",
     "common-view": "View",
     "common-yes": "Yes",
+    "parts-carousel": "carousel",
+    "parts-close-video": "Pause the video and put it back",
+    "parts-compare": [
+      "Share of “",
+      {
+        "v": "label"
+      },
+      "” shown"
+    ],
+    "parts-copied": "Copied",
+    "parts-copy": "Copy",
+    "parts-days": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "day"
+          ],
+          [
+            "other",
+            "days"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-download": [
+      "Download ",
+      {
+        "v": "name"
+      }
+    ],
+    "parts-entry-next": "Next entry",
+    "parts-entry-previous": "Previous entry",
+    "parts-go-on": "Continue",
+    "parts-hours": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "hour"
+          ],
+          [
+            "other",
+            "hours"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-larger": "Show larger",
+    "parts-map": "Open the map",
+    "parts-marked": "Marked. Copy it with the keyboard or the menu.",
+    "parts-menu": "Menu",
+    "parts-menu-below": [
+      "More under “",
+      {
+        "v": "title"
+      },
+      "”"
+    ],
+    "parts-minutes": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "minute"
+          ],
+          [
+            "other",
+            "minutes"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-more": "Show more",
+    "parts-new-tab": "(opens in a new tab)",
+    "parts-pause": "Pause",
+    "parts-picture-of": [
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "at"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      }
+    ],
+    "parts-play": "Play",
+    "parts-rating": [
+      {
+        "v": "value"
+      },
+      " out of ",
+      {
+        "v": "of"
+      }
+    ],
+    "parts-read-more": "Read more",
+    "parts-seconds": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            "second"
+          ],
+          [
+            "other",
+            "seconds"
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-slide": "slide",
+    "parts-slide-at": [
+      {
+        "v": "title"
+      },
+      " (",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "at"
+          }
+        ]
+      },
+      " of ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "total"
+          }
+        ]
+      },
+      ")"
+    ],
+    "parts-term-count": [
+      {
+        "d": 1,
+        "k": [
+          [
+            "one",
+            [
+              ", ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " item"
+            ]
+          ],
+          [
+            "other",
+            [
+              ", ",
+              {
+                "f": "NUMBER",
+                "o": {
+                  "useGrouping": {
+                    "s": "false"
+                  }
+                },
+                "p": [
+                  {
+                    "v": "count"
+                  }
+                ]
+              },
+              " items"
+            ]
+          ]
+        ],
+        "sel": {
+          "v": "count"
+        }
+      }
+    ],
+    "parts-turn": "Turn over",
+    "parts-watch": [
+      "Watch on ",
+      {
+        "v": "name"
+      }
+    ],
     "setup-administrator": "Administrator",
     "setup-administrator-email": "Email address",
     "setup-administrator-password-description": "Long is better than complicated: a few words that do not belong together are good.",
@@ -6880,6 +11168,15 @@
     "setup-username": "Username",
     "setup-working": "The site is being set up. This can take a minute.",
     "setup-working-elsewhere": "This page goes on by itself.",
+    "site-account-description": [
+      "Your own pages on ",
+      {
+        "v": "site"
+      },
+      "."
+    ],
+    "site-account-empty": "There is nothing for you here yet.",
+    "site-account-title": "Your account",
     "site-by": [
       "By ",
       {
@@ -6895,6 +11192,10 @@
         "v": "site"
       }
     ],
+    "site-closed-body": "You cannot see this page at the moment.",
+    "site-closed-password": "Enter the password",
+    "site-closed-sign-in": "Sign in",
+    "site-closed-title": "This page is not open to everyone",
     "site-entity-description": [
       {
         "v": "subtype"
@@ -7239,7 +11540,9 @@
       },
       ". Only you see it, in this session."
     ],
+    "ui-shell-sections": "On this page",
     "ui-shell-skip": "Skip to main content",
+    "ui-shell-to-top": "Back to top",
     "ui-shell-zone-after-content": "After content",
     "ui-shell-zone-announcement": "Announcement",
     "ui-shell-zone-before-content": "Before content",

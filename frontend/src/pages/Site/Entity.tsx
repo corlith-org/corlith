@@ -1,5 +1,4 @@
-import { Breadcrumbs } from "../../components/Breadcrumbs";
-import { Time } from "../../components/display";
+import { ItemFacts, ItemHeader } from "../../components/ItemHeader";
 import { PageHead } from "../../components/PageHead";
 import { RenderTreeView } from "../../components/RenderTree";
 import { useT } from "../../hooks/useMessages";
@@ -25,16 +24,9 @@ export default function SiteEntity({ subtype, entity, display, byline = true, ma
           ogType: "article",
         }}
       />
-      <Breadcrumbs crumbs={layout?.breadcrumbs ?? []} />
-      <header className="entity__header">
-        <h1>{entity.title}</h1>
-        {byline && (
-          <p className="teaser__meta">
-            {subtype.label}
-            {entity.owner !== null && <> · {entity.owner_url === undefined ? t("site-by", { owner: entity.owner }) : <a href={entity.owner_url}>{t("site-by", { owner: entity.owner })}</a>}</>} · <Time value={entity.created_at} />
-          </p>
-        )}
-      </header>
+      <ItemHeader crumbs={layout?.breadcrumbs ?? []} title={entity.title}>
+        {byline && <ItemFacts subtype={subtype.label} owner={entity.owner} ownerUrl={entity.owner_url} at={entity.created_at} />}
+      </ItemHeader>
       <RenderTreeView tree={display} context={{ markup, urls, media }} />
     </article>
   );

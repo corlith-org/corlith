@@ -350,3 +350,43 @@ async fn t9_concurrent_instances_perform_each_effect_once(db: Db) {
     let per_job = per_job.lock().expect("not poisoned").clone();
     assert!(per_job.values().all(|&times| times == 1), "{per_job:?}");
 }
+
+/// A producer may have a queue of its own and a limit on what its jobs hold together; pushing its
+/// jobs back leaves those of others where they are.
+#[corlith_db::test]
+async fn a_producers_own_queue_bytes_and_postponement(db: Db) {
+    let f = fixture(db).await;
+    let (loud, quiet) = (package(&f, "loud"), package(&f, "quiet"));
+    let quota = Quota {
+        queue: Some("aside"),
+        max_pending_bytes: 1_000,
+        ..Quota::default()
+    };
+    f.jobs.set_quota(&loud, quota);
+    f.jobs.set_quota(&quiet, quota);
+    let task = |producer: &Producer, n: u32| {
+        let task = Task {
+            n,
+            secret: "y".repeat(350),
+            action: Action::Succeed,
+        };
+        NewJob::new(producer, &task).expect("serializes")
+    };
+    for n in 0..2 {
+        f.jobs.enqueue(task(&loud, n)).await.expect("fits");
+    }
+    let error = f.jobs.enqueue(task(&loud, 2)).await.expect_err("too much");
+    assert!(matches!(error, Error::Validation(ref e) if !e.get("producer").is_empty()));
+    f.jobs
+        .enqueue(task(&quiet, 3))
+        .await
+        .expect("its own share");
+    let wait = Duration::from_secs(30);
+    assert_eq!(f.jobs.push_back(&loud, wait).await.expect("pushes"), 2);
+    assert_eq!(f.jobs.push_back(&loud, wait).await.expect("pushes"), 0);
+    let run = async || f.runner.run_queue("aside").await.expect("runs").succeeded;
+    assert_eq!(run().await, 1, "the quiet one's");
+    f.clock.advance(wait);
+    assert_eq!(run().await, 2);
+    f.jobs.enqueue(task(&loud, 4)).await.expect("room again");
+}

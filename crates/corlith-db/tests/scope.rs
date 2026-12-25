@@ -367,3 +367,46 @@ async fn a_deadlock_victim_never_commits_half(db: Db) {
         commit_tells_the_truth(&db, victim, earlier, later).await;
     }
 }
+
+/// What is to be done after a commit waits for the commit others can see, that of the scope for a
+/// transaction in one, and is not done after a rollback.
+#[corlith_db::test]
+async fn what_follows_a_commit_waits_for_it(db: Db) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    db.migrate(&[ITEMS]).await.expect("migrates");
+    let done = Arc::new(AtomicU32::new(0));
+    let count = || {
+        let done = Arc::clone(&done);
+        move || {
+            done.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    let so_far = || done.load(Ordering::SeqCst);
+
+    let mut tx = db.begin_write().await.expect("begins");
+    tx.after_commit(count());
+    tx.rollback().await.expect("rolls back");
+    let mut tx = db.begin_write().await.expect("begins");
+    tx.after_commit(count());
+    assert_eq!(so_far(), 0);
+    tx.commit().await.expect("commits");
+    assert_eq!(so_far(), 1);
+
+    for commits in [false, true] {
+        let scope = Scope::begin(&db).await.expect("a scope");
+        let mut inner = scope.db().begin_write().await.expect("a savepoint");
+        inner.after_commit(count());
+        inner.commit().await.expect("released");
+        let mut undone = scope.db().begin_write().await.expect("a savepoint");
+        undone.after_commit(count());
+        undone.rollback().await.expect("undone");
+        assert_eq!(so_far(), 1, "nobody else sees it yet");
+        if commits {
+            scope.commit().await.expect("commits");
+        } else {
+            scope.rollback().await.expect("rolls back");
+        }
+    }
+    assert_eq!(so_far(), 2);
+}

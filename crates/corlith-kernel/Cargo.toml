@@ -37,6 +37,7 @@ corlith-tools.workspace = true
 schemars.workspace = true
 corlith-display.workspace = true
 corlith-composition.workspace = true
+corlith-design.workspace = true
 corlith-theme.workspace = true
 corlith-listing.workspace = true
 corlith-search.workspace = true

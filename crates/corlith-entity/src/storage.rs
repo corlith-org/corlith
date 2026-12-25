@@ -52,6 +52,14 @@ pub trait EntityStorage: Send + Sync + Debug {
     async fn revision(&self, revision_id: Uuid) -> Result<Option<Revision>>;
     /// Run a query exactly as given (restrictions included).
     async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>>;
+    /// How many rows pass `query` for each of `targets` that one of `fields` (subtype, field)
+    /// refers to.
+    async fn count_referring(
+        &self,
+        query: &EntityQuery,
+        fields: &[(Identifier, Identifier)],
+        targets: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, u64>>;
     /// Type and subtype of those of `ids` that exist.
     async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
     /// Index rows pointing at any of `ids`, ordered by target, source, field and delta.
@@ -420,6 +428,15 @@ impl EntityStorage for DbEntityStorage {
 
     async fn query(&self, query: &EntityQuery) -> Result<Page<Entity>> {
         query.run(&self.db).await
+    }
+
+    async fn count_referring(
+        &self,
+        query: &EntityQuery,
+        fields: &[(Identifier, Identifier)],
+        targets: &[Uuid],
+    ) -> Result<BTreeMap<Uuid, u64>> {
+        query.run_counts(&self.db, fields, targets).await
     }
 
     async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>> {

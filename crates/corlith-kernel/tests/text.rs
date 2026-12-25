@@ -715,6 +715,77 @@ async fn rendered_text_is_cached_by_cache_key_and_read_back_only_through_restore
     assert!(after.as_str().contains("fresh text"), "{}", after.as_str());
 }
 
+/// Only links that leave the site are kept from search engines, and what a visitor wrote says so
+/// whatever the format does. No text rendered for one is served for another.
+#[corlith_db::test]
+async fn links_to_the_site_itself_may_be_followed(db: Db) {
+    let app = AppBuilder::testing(db)
+        .settings(|settings| settings.app.base_url = "https://site.example".into())
+        .build()
+        .await
+        .expect("builds");
+    let ctx = app.context();
+    let text = FormattedText {
+        value: "<p><a href=\"/a\">a</a> <a href=\"HTTPS://Site.Example:443/b\">b</a> \
+                <a href=\"https://other.example/\">c</a></p>"
+            .into(),
+        format: name("basic"),
+    };
+    let rels = |html: &str| -> Vec<String> {
+        let parts = html.split("rel=\"noopener noreferrer").skip(1);
+        let ends = parts.filter_map(|part| part.split('"').next());
+        ends.map(|end| end.trim().to_owned()).collect()
+    };
+    let strict = ctx.text.render(&text).await;
+    assert_eq!(rels(strict.as_str()), ["", "", "nofollow"]);
+    let visitors = ctx.text.render_of_visitor(&text).await;
+    assert_eq!(rels(visitors.as_str()), ["", "", "nofollow ugc"]);
+    // Again, from where rendered text is kept.
+    assert_eq!(ctx.text.render(&text).await, strict);
+    assert_eq!(ctx.text.render_of_visitor(&text).await, visitors);
+    let teaser = ctx.text.summary(&text, 3).await;
+    assert_eq!(rels(teaser.as_str()), ["", ""]);
+
+    // In a package's page: its own text, and what is said in a thread.
+    let said = json!({ "type": "rich_text", "text": text.value });
+    let entry = json!({ "name": "Ada", "children": [{ "type": "section", "title": "S", "children": [said] }] });
+    let document: corlith_plugin::ui::UiDocument = serde_json::from_value(json!({
+        "version": 1, "title": "T",
+        "body": [said, { "type": "thread", "label": "Comments",
+                         "entries": [{ "name": "Bo", "children": [said], "answers": [entry] }] }],
+    }))
+    .expect("a document");
+    let shown = corlith_kernel::plugin_public::documents::prepare(
+        ctx,
+        &name("shop"),
+        None,
+        &document,
+        corlith_kernel::plugin_public::documents::Shown::ToVisitors,
+    )
+    .await
+    .expect("drawn");
+    let html = |at: &str| {
+        let at = shown
+            .pointer(at)
+            .and_then(|node| node.pointer("/html/safe_html"));
+        rels(at.and_then(Value::as_str).expect("rendered"))
+    };
+    assert_eq!(html("/body/0"), ["", "", "nofollow"]);
+    for at in ["/children/0", "/answers/0/children/0/children/0"] {
+        let at = format!("/body/1/entries/0{at}");
+        assert_eq!(html(&at), ["", "", "nofollow ugc"], "{at}");
+    }
+
+    let mut lax = TextFormat::basic().expect("built in");
+    lax.policy.links.nofollow = false;
+    text::save_format(ctx, &Actor::testing_operator(), lax)
+        .await
+        .expect("saved");
+    assert_eq!(rels(ctx.text.render(&text).await.as_str()), ["", "", ""]);
+    let visitors = ctx.text.render_of_visitor(&text).await;
+    assert_eq!(rels(visitors.as_str()), ["", "", "nofollow ugc"]);
+}
+
 #[corlith_db::test]
 async fn format_changes_go_through_the_gate_and_widening_needs_full_authority(db: Db) {
     let app = app(db).await;

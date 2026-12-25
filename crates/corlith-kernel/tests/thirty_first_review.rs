@@ -212,6 +212,11 @@ fn listing_work_never_leaves_its_task() {
             "handing counted visits to plugins, a moment after the page was sent",
         ),
         (
+            "corlith-kernel/src/plugin_events.rs",
+            1,
+            "handing missing addresses, searches and followed links to plugins, a moment after",
+        ),
+        (
             "corlith-kernel/src/plugin_personal.rs",
             1,
             "asking each plugin's personal hooks, all at once and each for a bounded time",

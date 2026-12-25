@@ -1,6 +1,6 @@
 import { Link, router, usePoll } from "@inertiajs/react";
-import { Breadcrumbs } from "../../components/Breadcrumbs";
 import { Notice, Time } from "../../components/display";
+import { ItemHeader } from "../../components/ItemHeader";
 import { PageHead } from "../../components/PageHead";
 import { RenderTreeView } from "../../components/RenderTree";
 import { Select } from "../../components/inputs";
@@ -18,7 +18,7 @@ export const PREVIEW_POLL_MS = 4000;
  */
 export default function SitePreview({ subtype, entity, display, byline = true, markup, urls, media, layout, preview }: SitePreviewProps) {
   const t = useT();
-  usePoll(PREVIEW_POLL_MS, { only: ["entity", "display", "byline", "markup", "urls", "media"] });
+  usePoll(PREVIEW_POLL_MS, { only: ["entity", "display", "byline", "markup", "urls", "media", "page_styles"] });
   return (
     <article className="entity entity--preview">
       <PageHead layout={layout} fallback={{ title: t("admin-content-preview-title", { title: entity.title }), description: "", ogTitle: entity.title, ogType: "article" }} />
@@ -38,16 +38,14 @@ export default function SitePreview({ subtype, entity, display, byline = true, m
           />
         )}
       </Notice>
-      <Breadcrumbs crumbs={layout?.breadcrumbs ?? []} />
-      <header className="entity__header">
-        <h1>{entity.title}</h1>
+      <ItemHeader crumbs={layout?.breadcrumbs ?? []} title={entity.title}>
         {byline && (
-          <p className="teaser__meta">
+          <>
             {subtype.label}
             {entity.owner !== null && <> · {t("admin-content-by", { owner: entity.owner })}</>} · <Time value={entity.updated_at} />
-          </p>
+          </>
         )}
-      </header>
+      </ItemHeader>
       <RenderTreeView tree={display} context={{ markup, urls, media }} />
     </article>
   );

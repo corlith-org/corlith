@@ -14,7 +14,7 @@ use corlith_plugin::services::ServiceError;
 use serde_json::{Map, Value};
 
 use super::person::{known_language, no_stages, published_already};
-use super::{dates, format_of, item_id, json, no_item, stored, written_fields};
+use super::{Texts, dates, format_of, item_id, json, no_item, stored, texts_of, written_fields};
 use crate::context::AppContext;
 use crate::governance::Actor;
 use crate::language::translation;
@@ -45,7 +45,7 @@ async fn fields_of(
     plugin: &Identifier,
     subtype: &Subtype,
     fields: BTreeMap<String, Value>,
-    texts: BTreeMap<String, corlith_plugin::content::FormattedValue>,
+    texts: Texts,
 ) -> ServiceResult<(Map<String, Value>, Option<String>)> {
     let format = if texts.is_empty() {
         None
@@ -124,7 +124,8 @@ async fn create(
         Some(code) => known_language(ctx, code).await?,
         None => ctx.languages.settings().await?.default,
     };
-    let (fields, format) = fields_of(ctx, plugin, &subtype, item.fields, item.texts).await?;
+    let texts = texts_of(item.texts, item.text_lists);
+    let (fields, format) = fields_of(ctx, plugin, &subtype, item.fields, texts).await?;
     let data = EntityData {
         title: item.title.unwrap_or_default(),
         status: item.status.unwrap_or(false),
@@ -179,11 +180,13 @@ async fn change(
         && item.language.is_none()
         && item.fields.is_empty()
         && item.texts.is_empty()
+        && item.text_lists.is_empty()
     {
         return Ok(raw);
     }
     let subtype = ctx.subtypes.get(&raw.entity_type, &raw.subtype).await?;
-    let (given, format) = fields_of(ctx, plugin, &subtype, item.fields, item.texts).await?;
+    let texts = texts_of(item.texts, item.text_lists);
+    let (given, format) = fields_of(ctx, plugin, &subtype, item.fields, texts).await?;
     let mut data = base.data();
     data.fields = corlith_api::input::merge(&base.fields, given);
     data.status = item.status.unwrap_or(raw.status);
@@ -263,7 +266,8 @@ pub(crate) async fn translate(
         .subtypes
         .get(&original.entity_type, &original.subtype)
         .await?;
-    let (given, format) = fields_of(ctx, plugin, &subtype, wanted.fields, wanted.texts).await?;
+    let texts = texts_of(wanted.texts, wanted.text_lists);
+    let (given, format) = fields_of(ctx, plugin, &subtype, wanted.fields, texts).await?;
     let set = ctx.entity_access.stage_set_of(&original).await?;
     if set.is_some() && wanted.publish {
         return Err(Error::invalid("publish", crate::stages::needs_a_move()).into());

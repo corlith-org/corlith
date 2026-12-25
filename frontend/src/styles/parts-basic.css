@@ -1,0 +1,1033 @@
+/* The parts of designed pages as they look before their owner styles anything (docs/design/
+ * page-designer.md, section 5). Linked by the pages that have such parts, not by others.
+ *
+ * It is in the layer Corlith's stylesheet and the themes share, so a design's own sheet, which is
+ * in none, always wins. Colours are the theme's, by name, with the built-in look's behind them. */
+@layer corlith-look {
+  .composition--designed {
+    --part-text: var(--corlith-text, var(--color-text));
+    --part-muted: var(--corlith-muted, var(--color-muted));
+    --part-page: var(--corlith-background, var(--color-bg));
+    --part-surface: var(--corlith-surface, var(--color-surface));
+    --part-accent: var(--corlith-accent, var(--color-primary));
+    --part-on-accent: var(--corlith-accent-text, var(--color-on-primary));
+    --part-line: color-mix(in srgb, currentColor 18%, transparent);
+    --part-radius: var(--corlith-radius-m, 8px);
+    --part-gap: var(--corlith-size-m, 1rem);
+
+    grid-template-columns: minmax(0, 1fr);
+    /* Its rows are as high as the parts anyway. Said, it saves WebKit from laying out all parts again when one
+     * changes: a key press on a page of 1,000 parts took 75 ms, not 5. */
+    align-content: start;
+    gap: var(--corlith-size-l, 1.5rem);
+    line-height: 1.6;
+    overflow-wrap: break-word;
+  }
+
+  /* The sections of a page over the whole width meet: each has room of its own inside. */
+  .site-body--full .composition--designed > section.part-box + section.part-box {
+    margin-block-start: calc(-1 * var(--corlith-size-l, 1.5rem));
+  }
+
+  /* Spacing comes from the gaps of what holds the parts, never from the parts. */
+  .composition--designed :is(h1, h2, h3, h4, h5, h6, p, ul, ol, figure, blockquote, pre, hr) {
+    margin: 0;
+  }
+
+  /* The type scale: each step about a fifth larger, the large ones smaller on narrow screens. */
+  .composition--designed .composition__heading {
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.3;
+    text-wrap: balance;
+  }
+
+  .composition--designed :is(h1.composition__heading, [data-level="0"]) {
+    font-size: clamp(2.25rem, 1.75rem + 2.2vw, 3.25rem);
+    line-height: 1.1;
+    letter-spacing: -0.015em;
+  }
+
+  .composition--designed h2.composition__heading {
+    font-size: clamp(1.625rem, 1.4rem + 1vw, 2.125rem);
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+  }
+
+  .composition--designed h3.composition__heading {
+    font-size: 1.375rem;
+  }
+
+  .composition--designed h4.composition__heading {
+    font-size: 1.125rem;
+  }
+
+  .composition--designed h6.composition__heading {
+    font-size: 0.875rem;
+  }
+
+  /* A heading begins something: more room before it than after, but at the top. */
+  .composition--designed > :is(h2, h3).composition__heading:not(:first-child) {
+    margin-block-start: var(--part-gap);
+  }
+
+  .composition--designed .composition__paragraph {
+    text-wrap: pretty;
+  }
+
+  .composition--designed .composition__list {
+    display: grid;
+    gap: 0.375rem;
+    padding-inline-start: 1.5rem;
+  }
+
+  .composition--designed .composition__quote {
+    display: grid;
+    gap: 0.5rem;
+    font-size: 1.125rem;
+  }
+
+  .composition--designed .composition__quote blockquote {
+    padding-inline-start: 1.25rem;
+    border-inline-start: 4px solid var(--part-accent);
+  }
+
+  .composition--designed figcaption {
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+
+  .composition--designed .composition__quote figcaption {
+    padding-inline-start: calc(1.25rem + 4px);
+  }
+
+  /* With a largest height the picture gives way, not what comes after it: it is cut, and its caption stays. */
+  .composition--designed .composition__media {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    justify-items: start;
+    gap: 0.5rem;
+  }
+
+  .composition--designed .composition__media > .part-picture-link {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+  }
+
+  .composition--designed .composition__media .entity-image {
+    min-height: 0;
+    max-height: 100%;
+    object-fit: cover;
+  }
+
+  .composition--designed .entity-image {
+    display: block;
+    border-radius: var(--part-radius);
+  }
+
+  .part-picture-link {
+    display: block;
+    max-width: 100%;
+  }
+
+  a.part-picture-link:hover .entity-image {
+    filter: brightness(0.92);
+  }
+
+  .composition--designed .composition__separator {
+    width: 100%;
+    border: 0;
+    border-block-start: 1px solid var(--part-line);
+  }
+
+  .part-divider {
+    display: flex;
+    gap: var(--part-gap);
+    align-items: center;
+    width: 100%;
+  }
+
+  .part-divider__line {
+    flex: 1;
+    min-width: 1rem;
+    border-block-start: 1px solid var(--part-line);
+  }
+
+  .part-divider__line--drawn {
+    border: 0;
+    color: var(--part-muted);
+  }
+
+  .part-divider__pattern {
+    display: block;
+    width: 100%;
+  }
+
+  .part-divider__words {
+    display: inline-flex;
+    gap: 0.5em;
+    align-items: center;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .composition--designed .composition__columns {
+    grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+    gap: var(--corlith-size-l, 1.5rem);
+  }
+
+  .composition--designed :is(.composition__column, .composition__group) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--part-gap);
+    min-width: 0;
+  }
+
+  .composition--designed .composition__group-label {
+    font-weight: 700;
+  }
+
+  .composition--designed .composition__embed {
+    padding: var(--part-gap);
+    border: 1px solid var(--part-line);
+    border-radius: var(--part-radius);
+  }
+
+  .composition--designed .composition__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .composition--designed .composition__table :is(th, td) {
+    padding: 0.625rem 0.75rem;
+    text-align: start;
+    vertical-align: top;
+    border-block-end: 1px solid var(--part-line);
+  }
+
+  .composition--designed .composition__table th {
+    border-block-end-width: 2px;
+  }
+
+  /* Words in a colour of the theme. */
+  .run-text {
+    color: var(--corlith-text, var(--color-text));
+  }
+
+  .run-muted {
+    color: var(--corlith-muted, var(--color-muted));
+  }
+
+  .run-background {
+    color: var(--corlith-background, var(--color-bg));
+  }
+
+  .run-surface {
+    color: var(--corlith-surface, var(--color-surface));
+  }
+
+  .run-accent {
+    color: var(--corlith-accent, var(--color-primary));
+  }
+
+  .run-accent_text {
+    color: var(--corlith-accent-text, var(--color-on-primary));
+  }
+
+  .run-link {
+    color: var(--corlith-link, var(--color-link));
+  }
+
+  /* Box and spacer */
+  .part-box {
+    display: flex;
+    flex-direction: column;
+    gap: var(--part-gap);
+    min-width: 0;
+  }
+
+  .part-box > * {
+    min-width: 0;
+  }
+
+  .part-box--link {
+    contain: layout;
+  }
+
+  .part-box__link {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: inherit;
+  }
+
+  .part-box--link:has(> .part-box__link:hover) :is(.composition__heading, .part-button) {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .part-box--link :is(a, button, input, select, textarea, summary, audio, video):not(.part-box__link) {
+    position: relative;
+    z-index: 2;
+  }
+
+  .part-spacer {
+    height: var(--corlith-size-xl, 2.5rem);
+  }
+
+  /* The picture in it stands where one without a second would. */
+  .part-picture {
+    display: contents;
+  }
+
+  /* Pictures behind a part. It holds them, and they lie under all it has. */
+  .part-backed {
+    contain: layout;
+  }
+
+  .part-box.part-backed {
+    padding: var(--corlith-size-xl, 2.5rem) var(--corlith-size-l, 1.5rem);
+    border-radius: var(--part-radius);
+  }
+
+  .part-backed:has(> .part-behind--still) {
+    contain: none;
+    position: relative;
+    isolation: isolate;
+  }
+
+  .part-behind {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .composition--designed .part-behind__picture {
+    display: block;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    border-radius: 0;
+    object-fit: cover;
+    object-position: var(--x, 50%) var(--y, 50%);
+  }
+
+  .composition--designed .part-behind__picture--whole {
+    object-fit: contain;
+  }
+
+  .part-behind--still {
+    clip-path: inset(0);
+  }
+
+  .composition--designed .part-behind--still .part-behind__picture {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  .part-slides__one {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+  }
+
+  /* The one before stays under the next until that has come. */
+  .part-slides__one--before {
+    visibility: visible;
+  }
+
+  .part-slides__one--now {
+    z-index: 1;
+    visibility: visible;
+    animation: part-slide-in 1s ease both;
+  }
+
+  /* The first picture is there from the beginning. */
+  .part-slides__one--now:only-child,
+  .part-slides:not(:has(> .part-slides__one--before)) .part-slides__one {
+    animation: none;
+  }
+
+  .part-slides--slide .part-slides__one--now {
+    animation-name: part-slide-over;
+  }
+
+  .part-slides--slide .part-slides__one--before {
+    animation: part-slide-away 1s ease both;
+  }
+
+  .part-slides:dir(rtl) {
+    --way: -100%;
+  }
+
+  .part-slides--zooms :is(.part-slides__one--now, .part-slides__one--before) .part-behind__picture {
+    animation: part-zoom calc(var(--every, 6s) + 1s) linear both;
+  }
+
+  .part-slides--still :is(.part-slides__one, .part-behind__picture) {
+    animation-play-state: paused;
+  }
+
+  @keyframes part-slide-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes part-slide-over {
+    from {
+      transform: translateX(var(--way, 100%));
+    }
+  }
+
+  @keyframes part-slide-away {
+    to {
+      transform: translateX(calc(-1 * var(--way, 100%)));
+    }
+  }
+
+  @keyframes part-zoom {
+    to {
+      transform: scale(1.1);
+    }
+  }
+
+  /* Asked for all the same, the pictures change without moving. */
+  @media (prefers-reduced-motion: reduce) {
+    .part-slides .part-slides__one,
+    .part-slides .part-slides__one .part-behind__picture {
+      animation: none;
+    }
+  }
+
+  /* A film lies over the picture in its place. */
+  .part-behind > video {
+    position: absolute;
+    inset: 0;
+  }
+
+  .composition--designed .part-backed > .part-moving__switch {
+    position: absolute;
+    z-index: 3;
+    inset-block-end: 0.5rem;
+    inset-inline-end: 0.5rem;
+    color: #fff;
+    background: #000000b3;
+  }
+
+  /* Shapes over a part's upper and lower edge, in the page's colour unless the part's look says another. */
+  .part-edged {
+    contain: layout;
+  }
+
+  .part-edge {
+    position: absolute;
+    left: 50%;
+    z-index: -1;
+    display: block;
+    width: 100%;
+    max-width: none;
+    height: 3rem;
+    color: var(--part-page);
+    pointer-events: none;
+    translate: -50%;
+  }
+
+  .part-edge--top {
+    top: 0;
+  }
+
+  .part-edge--bottom {
+    bottom: 0;
+  }
+
+  .part-edge--front {
+    z-index: 3;
+  }
+
+  .part-x-0 {
+    --x: 0%;
+  }
+
+  .part-x-5 {
+    --x: 5%;
+  }
+
+  .part-x-10 {
+    --x: 10%;
+  }
+
+  .part-x-15 {
+    --x: 15%;
+  }
+
+  .part-x-20 {
+    --x: 20%;
+  }
+
+  .part-x-25 {
+    --x: 25%;
+  }
+
+  .part-x-30 {
+    --x: 30%;
+  }
+
+  .part-x-35 {
+    --x: 35%;
+  }
+
+  .part-x-40 {
+    --x: 40%;
+  }
+
+  .part-x-45 {
+    --x: 45%;
+  }
+
+  .part-x-55 {
+    --x: 55%;
+  }
+
+  .part-x-60 {
+    --x: 60%;
+  }
+
+  .part-x-65 {
+    --x: 65%;
+  }
+
+  .part-x-70 {
+    --x: 70%;
+  }
+
+  .part-x-75 {
+    --x: 75%;
+  }
+
+  .part-x-80 {
+    --x: 80%;
+  }
+
+  .part-x-85 {
+    --x: 85%;
+  }
+
+  .part-x-90 {
+    --x: 90%;
+  }
+
+  .part-x-95 {
+    --x: 95%;
+  }
+
+  .part-x-100 {
+    --x: 100%;
+  }
+
+  .part-y-0 {
+    --y: 0%;
+  }
+
+  .part-y-5 {
+    --y: 5%;
+  }
+
+  .part-y-10 {
+    --y: 10%;
+  }
+
+  .part-y-15 {
+    --y: 15%;
+  }
+
+  .part-y-20 {
+    --y: 20%;
+  }
+
+  .part-y-25 {
+    --y: 25%;
+  }
+
+  .part-y-30 {
+    --y: 30%;
+  }
+
+  .part-y-35 {
+    --y: 35%;
+  }
+
+  .part-y-40 {
+    --y: 40%;
+  }
+
+  .part-y-45 {
+    --y: 45%;
+  }
+
+  .part-y-55 {
+    --y: 55%;
+  }
+
+  .part-y-60 {
+    --y: 60%;
+  }
+
+  .part-y-65 {
+    --y: 65%;
+  }
+
+  .part-y-70 {
+    --y: 70%;
+  }
+
+  .part-y-75 {
+    --y: 75%;
+  }
+
+  .part-y-80 {
+    --y: 80%;
+  }
+
+  .part-y-85 {
+    --y: 85%;
+  }
+
+  .part-y-90 {
+    --y: 90%;
+  }
+
+  .part-y-95 {
+    --y: 95%;
+  }
+
+  .part-y-100 {
+    --y: 100%;
+  }
+
+  /* Button. Two classes, so that a theme's colour for links does not reach its words. */
+  .composition--designed .part-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5em;
+    width: fit-content;
+    max-width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 1.25rem;
+    font-weight: 600;
+    line-height: 1.3;
+    text-align: center;
+    text-decoration: none;
+    color: var(--part-on-accent);
+    background-color: var(--part-accent);
+    border-radius: var(--part-radius);
+    transition: background-color 0.15s;
+  }
+
+  .composition--designed a.part-button:hover {
+    background-color: color-mix(in srgb, var(--part-accent) 86%, var(--part-text));
+  }
+
+  .part-button__texts {
+    display: inline-grid;
+  }
+
+  .part-button__texts > * {
+    grid-area: 1 / 1;
+    transition: opacity 0.15s;
+  }
+
+  .part-button__texts > :last-child,
+  a:is(:hover, :focus-visible) > .part-button__texts > :first-child {
+    opacity: 0;
+  }
+
+  a:is(:hover, :focus-visible) > .part-button__texts > :last-child {
+    opacity: 1;
+  }
+
+  /* Icon */
+  .part-drawing {
+    display: inline-block;
+    flex: none;
+    width: 1.25em;
+    height: 1.25em;
+  }
+
+  .part-drawing > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .part-drawing__turns:dir(rtl) {
+    transform: scaleX(-1);
+  }
+
+  .composition--designed .part-icon {
+    display: inline-flex;
+    width: fit-content;
+    font-size: 2rem;
+    line-height: 1;
+    color: var(--part-accent);
+  }
+
+  /* Icon list, and a list with a mark of its own */
+  .composition--designed .part-icon_list {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  .part-icon_list > li {
+    display: flex;
+    gap: 0.625em;
+  }
+
+  .composition--designed .part-marked {
+    list-style: none;
+  }
+
+  .part-marked > li {
+    position: relative;
+  }
+
+  .part-marked > li > .part-drawing {
+    position: absolute;
+    inset-block-start: 0.175em;
+    inset-inline-start: -1.75em;
+  }
+
+  :is(.part-icon_list, .part-marked) .part-drawing {
+    color: var(--part-accent);
+  }
+
+  .part-icon_list .part-drawing {
+    margin-block-start: 0.175em;
+  }
+
+  /* Notice */
+  .composition--designed .part-notice {
+    display: flex;
+    gap: 0.75rem;
+    justify-content: space-between;
+    margin: 0;
+    border-inline: 4px solid currentColor;
+    border-inline-end: 0;
+    border-radius: var(--part-radius);
+  }
+
+  .part-notice__text {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
+  .composition--designed .part-notice a {
+    color: inherit;
+  }
+
+  /* Its padding and ground are those of any code: a look on it changes them. */
+  .composition--designed .part-code {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--corlith-size-s, 0.5rem) var(--part-gap);
+    align-items: center;
+    overflow: visible;
+  }
+
+  .part-code--copies {
+    grid-template-rows: minmax(2.75rem, auto);
+  }
+
+  .part-code__name {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .part-code__text {
+    display: flex;
+    grid-column: 1 / -1;
+    gap: var(--part-gap);
+    align-items: start;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+  }
+
+  /* As its numbers, whatever a theme says of code within a line: they stand side by side. */
+  .composition--designed .part-code__text > code {
+    padding: 0;
+    font: inherit;
+  }
+
+  /* Not copied with the code. */
+  .part-code__numbers {
+    flex: none;
+    color: var(--part-muted);
+    text-align: end;
+    user-select: none;
+  }
+
+  .composition--designed .part-code__copy {
+    grid-row: 1;
+    grid-column: 2;
+    min-height: 2.75rem;
+    padding: 0 0.75rem;
+    font: inherit;
+    font-size: 0.875em;
+    font-weight: 600;
+    color: inherit;
+    background: none;
+    border: 1px solid var(--part-line);
+    border-radius: var(--part-radius);
+    cursor: pointer;
+  }
+
+  .part-code__copy:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+
+  .part-code__said {
+    grid-column: 1 / -1;
+    font-size: 0.875em;
+  }
+
+  .part-code__said:empty {
+    position: absolute;
+  }
+
+  .composition--designed .part-tool {
+    display: grid;
+    flex: none;
+    place-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    border-radius: var(--part-radius);
+    cursor: pointer;
+  }
+
+  .composition--designed .part-notice__close {
+    margin: -0.5rem;
+  }
+
+  .part-notice__close:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+
+  /* Video and sound */
+  .part-video {
+    position: relative;
+    max-width: 100%;
+  }
+
+  .part-video__player {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: var(--part-radius);
+    background: #000;
+  }
+
+  .part-video__player:not([width]) {
+    aspect-ratio: 16 / 9;
+  }
+
+  .composition--designed .part-video__pause {
+    position: absolute;
+    inset-block-start: 0.75rem;
+    inset-inline-end: 0.75rem;
+    color: #fff;
+    background: #000000b3;
+  }
+
+  .part-video__box:popover-open {
+    position: fixed;
+    inset: auto;
+    inset-block-end: 1rem;
+    inset-inline-start: 1rem;
+    width: min(22rem, 100vw - 2rem);
+    padding: 0;
+    margin: 0;
+    overflow: visible;
+    background: none;
+    border: 0;
+  }
+
+  .composition--designed .part-video__close {
+    position: absolute;
+    inset-block-start: 0.25rem;
+    inset-inline-end: 0.25rem;
+    color: #fff;
+    background: #000000b3;
+  }
+
+  .part-video__box:popover-open .part-video__pause {
+    display: none;
+  }
+
+  .composition--designed .part-video__front {
+    display: grid;
+    overflow: hidden;
+    color: var(--part-text);
+    text-decoration: none;
+    background: var(--part-surface);
+    border-radius: var(--part-radius);
+  }
+
+  .composition--designed .part-video__front .entity-image {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 0;
+  }
+
+  .part-video__words {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.75rem 1rem;
+  }
+
+  .part-video__words > :last-child > :last-child {
+    display: block;
+    font-size: 0.875rem;
+  }
+
+  .part-video__front:hover strong {
+    text-decoration: underline;
+  }
+
+  .part-video__play {
+    padding: 0.625rem;
+    width: 2.75rem;
+    height: 2.75rem;
+    color: var(--part-on-accent);
+    background: var(--part-accent);
+    border-radius: 50%;
+  }
+
+  .part-audio {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .part-audio audio {
+    width: 100%;
+  }
+
+  .composition--designed .part-audio figcaption {
+    font-size: 1rem;
+    font-weight: 600;
+  }
+
+  /* Words on a line */
+  .composition--designed .part-shape_text {
+    width: 100%;
+    max-width: 32rem;
+    font-size: 1.5rem;
+    font-weight: 600;
+  }
+
+  .part-shape_text svg {
+    display: block;
+    width: 100%;
+    overflow: visible;
+  }
+
+  .part-shape_text text {
+    fill: currentColor;
+  }
+
+  /* Gallery */
+  .composition--designed .part-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(13rem, 100%), 1fr));
+    gap: var(--part-gap);
+    padding: 0;
+    list-style: none;
+  }
+
+  .part-gallery figure {
+    display: grid;
+    gap: 0.5rem;
+  }
+
+  .composition--designed .part-gallery .entity-image {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+  }
+
+  .part-more {
+    margin-block-start: var(--part-gap);
+  }
+
+  .part-more > summary {
+    width: fit-content;
+    padding-block: 0.5rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .part-more[open] > summary {
+    margin-block-end: 0.5rem;
+  }
+
+  /* Places */
+  .composition--designed .part-map > ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+    gap: var(--part-gap);
+    padding: 0;
+    list-style: none;
+  }
+
+  .part-map strong {
+    display: block;
+  }
+
+  .part-map li {
+    display: flex;
+    gap: 0.75rem;
+  }
+
+  .part-map .part-drawing {
+    margin-block-start: 0.125em;
+    color: var(--part-accent);
+  }
+
+  @media print {
+    .composition--designed :is(.part-notice__close, .part-video__pause, .part-moving__switch) {
+      display: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .composition--designed .part-button {
+      border: 1px solid;
+    }
+  }
+}

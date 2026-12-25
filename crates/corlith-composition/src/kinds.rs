@@ -3,7 +3,7 @@
 //!
 //! The registry is fixed: each kind has one frontend component, so a kind can only be added
 //! together with its component. What plugins contribute is one kind, `piece`: a document of the
-//! host's own components.
+//! host's own components. The kinds in [`DESIGNED`] are only for fields that allow a design.
 
 use std::collections::BTreeSet;
 
@@ -17,7 +17,7 @@ use serde_json::Value;
 pub struct PartKind {
     pub name: &'static str,
     pub label: &'static str,
-    /// Holds other parts (`columns`, `group`).
+    /// Holds other parts (`columns`, `group`, `box`, `tabs`…).
     pub container: bool,
     /// Holds inline text (runs).
     pub inline: bool,
@@ -40,6 +40,41 @@ pub const KINDS: &[PartKind] = &[
     kind("piece", "From a plugin", false, false),
 ];
 
+/// The kinds only a designed field may hold, in the order an inserter offers them.
+pub const DESIGNED: &[PartKind] = &[
+    kind("box", "Box", true, false),
+    kind("spacer", "Spacer", false, false),
+    kind("button", "Button", false, false),
+    kind("icon", "Icon", false, false),
+    kind("icon_list", "Icon list", false, true),
+    kind("video", "Video", false, false),
+    kind("audio", "Audio", false, false),
+    kind("shape_text", "Text on a line", false, false),
+    kind("notice", "Notice", false, true),
+    kind("tabs", "Tabs", true, false),
+    kind("accordion", "Accordion", true, false),
+    kind("slides", "Slides", true, false),
+    kind("flip", "Flip box", true, false),
+    kind("side_panel", "Side panel", true, false),
+    kind("hint", "Hint", true, false),
+    kind("counter", "Counter", false, false),
+    kind("progress", "Progress", false, false),
+    kind("rating", "Rating", false, false),
+    kind("countdown", "Countdown", false, true),
+    kind("chart", "Chart", false, false),
+    kind("gallery", "Gallery", false, true),
+    kind("compare", "Picture comparison", false, false),
+    kind("map", "Map", false, false),
+    kind("listing", "Listing", false, false),
+    kind("menu", "Menu", false, false),
+    kind("terms", "Terms", false, false),
+    kind("search", "Search", false, false),
+    kind("trail", "Trail", false, false),
+    kind("site", "Site identity", false, false),
+    kind("item", "Field of the item", false, false),
+    kind("changing_text", "Changing text", false, false),
+];
+
 const fn kind(name: &'static str, label: &'static str, container: bool, inline: bool) -> PartKind {
     PartKind {
         name,
@@ -54,25 +89,45 @@ const fn kind(name: &'static str, label: &'static str, container: bool, inline: 
 pub struct PartKinds;
 
 impl PartKinds {
+    /// The kinds of every field.
     pub fn all(self) -> &'static [PartKind] {
         KINDS
     }
 
-    pub fn get(self, name: &str) -> Option<&'static PartKind> {
-        KINDS.iter().find(|kind| kind.name == name)
+    /// The kinds only a designed field may hold.
+    pub fn designed(self) -> &'static [PartKind] {
+        DESIGNED
     }
 
-    /// The settings of `kind` from a field's settings (`null`: the defaults), or why they are
-    /// not valid.
-    pub fn options(self, kind: &str, settings: &Value) -> Result<KindOptions, Vec<Text>> {
+    /// The kind called `name`, whichever fields may hold it.
+    pub fn get(self, name: &str) -> Option<&'static PartKind> {
+        KINDS.iter().chain(DESIGNED).find(|kind| kind.name == name)
+    }
+
+    /// The settings of `kind` from the settings of a field (`null`: the defaults) that allows a
+    /// design or does not, or why they are not valid.
+    pub fn options(
+        self,
+        kind: &str,
+        settings: &Value,
+        design: bool,
+    ) -> Result<KindOptions, Vec<Text>> {
         let options = match kind {
+            "heading" if design && settings.get("levels").is_none() => {
+                let HeadingOptions { .. } = parse_options(kind, settings)?;
+                KindOptions::Heading(HeadingOptions {
+                    levels: (0..=6).collect(),
+                })
+            }
             "heading" => KindOptions::Heading(parse_options(kind, settings)?),
             "code" => KindOptions::Code(parse_options(kind, settings)?),
             "columns" => KindOptions::Columns(parse_options(kind, settings)?),
             "table" => KindOptions::Table(parse_options(kind, settings)?),
             "embed" => KindOptions::Embed(parse_options(kind, settings)?),
             "list" => KindOptions::List(parse_options(kind, settings)?),
-            name if self.get(name).is_some() => {
+            name if design && self.get(name).is_some()
+                || KINDS.iter().any(|known| known.name == name) =>
+            {
                 let NoSettings {} = parse_options(kind, settings)?;
                 KindOptions::Plain
             }
@@ -80,7 +135,7 @@ impl PartKinds {
                 return Err(vec![msg!("composition-kind-unknown", name = other).into()]);
             }
         };
-        let problems = options.problems(kind);
+        let problems = options.problems(kind, design);
         if problems.is_empty() {
             Ok(options)
         } else {
@@ -127,14 +182,19 @@ pub enum KindOptions {
 }
 
 impl KindOptions {
-    fn problems(&self, name: &str) -> Vec<Text> {
+    fn problems(&self, name: &str, design: bool) -> Vec<Text> {
         let mut problems = Vec::new();
         match self {
             Self::Heading(options) => {
                 if options.levels.is_empty() {
                     problems.push(msg!("composition-kind-heading-empty", name = name).into());
                 }
-                if options.levels.iter().any(|level| !(1..=6).contains(level)) {
+                let least = u8::from(!design);
+                if options
+                    .levels
+                    .iter()
+                    .any(|level| !(least..=6).contains(level))
+                {
                     problems.push(msg!("composition-kind-heading-range", name = name).into());
                 }
             }
@@ -305,19 +365,21 @@ mod tests {
         for kind in kinds.all() {
             assert!(Identifier::new(kind.name).is_ok());
             assert!(
-                kinds.options(kind.name, &Value::Null).is_ok(),
+                kinds.options(kind.name, &Value::Null, false).is_ok(),
                 "{}",
                 kind.name
             );
             assert!(
-                kinds.options(kind.name, &json!({ "bogus": 1 })).is_err(),
+                kinds
+                    .options(kind.name, &json!({ "bogus": 1 }), false)
+                    .is_err(),
                 "{}",
                 kind.name
             );
         }
-        assert!(kinds.options("script", &Value::Null).is_err());
+        assert!(kinds.options("script", &Value::Null, true).is_err());
         assert_eq!(
-            kinds.options("heading", &json!({ "levels": [2] })),
+            kinds.options("heading", &json!({ "levels": [2] }), false),
             Ok(KindOptions::Heading(HeadingOptions {
                 levels: BTreeSet::from([2])
             }))
@@ -334,7 +396,46 @@ mod tests {
             ("code", json!({ "languages": ["<script>"] })),
             ("list", json!({ "max_items": 501 })),
         ] {
-            assert!(kinds.options(bad.0, &bad.1).is_err(), "{bad:?}");
+            assert!(kinds.options(bad.0, &bad.1, false).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_kinds_of_designs_are_the_tables_and_only_for_designs() {
+        let kinds = PartKinds;
+        let mut names: Vec<&str> = kinds
+            .all()
+            .iter()
+            .chain(kinds.designed())
+            .map(|kind| kind.name)
+            .collect();
+        names.sort_unstable();
+        let table = corlith_design::Table::core();
+        // `page` is the page itself, not a part.
+        let of_table: Vec<_> = table.kinds.keys().filter(|kind| *kind != "page").collect();
+        assert_eq!(names, of_table);
+        assert!(kinds.options("page", &Value::Null, true).is_err());
+        for kind in kinds.designed() {
+            assert!(kinds.options(kind.name, &Value::Null, false).is_err());
+            assert!(kinds.options(kind.name, &Value::Null, true).is_ok());
+            assert!(
+                kinds
+                    .options(kind.name, &json!({ "bogus": 1 }), true)
+                    .is_err()
+            );
+        }
+        for (levels, design, fine) in [
+            (json!([0]), false, false),
+            (json!([0]), true, true),
+            (json!([6]), true, true),
+            (json!([7]), true, false),
+        ] {
+            let settings = json!({ "levels": levels });
+            assert_eq!(
+                kinds.options("heading", &settings, design).is_ok(),
+                fine,
+                "{settings} {design}"
+            );
         }
     }
 }

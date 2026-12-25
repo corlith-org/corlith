@@ -1,11 +1,14 @@
 import { Link, router } from "@inertiajs/react";
-import { ButtonLink } from "../../../components/Button";
+import { Button, ButtonLink } from "../../../components/Button";
 import { DataTable } from "../../../components/DataTable";
 import { ConfirmAction } from "../../../components/Dialog";
 import { PageHeader } from "../../../components/PageHeader";
 import { useT } from "../../../hooks/useMessages";
-import { displayUrl, structureUrl } from "../../../lib/routes";
+import { ADD_DESIGNED_PAGE_URL, displayUrl, structureUrl } from "../../../lib/routes";
 import type { Subtype, StructureIndexProps } from "../../../types/contract";
+
+/** Whether items of `type` can be made in the designer. */
+const isDesignable = (type: Subtype) => type.name === "designed_page" || type.fields.some((field) => field.field_type === "composition" && field.settings.design === true);
 
 export default function StructureIndex({ entity_types }: StructureIndexProps) {
   const t = useT();
@@ -19,6 +22,19 @@ export default function StructureIndex({ entity_types }: StructureIndexProps) {
             {/* The visible text is the whole name (WCAG 2.5.3: label in name). */}
             <ButtonLink href={structureUrl(type.name, "new")}>{t("admin-structure-add-subtype", { type: type.label })}</ButtonLink>
           </div>
+          {type.name === "content" && !type.subtypes.some(isDesignable) && (
+            <div className="designed-field__way">
+              <Button
+                aria-describedby="designed-page-help"
+                onClick={() => {
+                  router.post(ADD_DESIGNED_PAGE_URL, {}, { preserveScroll: true });
+                }}
+              >
+                {t("admin-structure-add-designed-page")}
+              </Button>
+              <p id="designed-page-help" className="field__description">{t("admin-structure-add-designed-page-help")}</p>
+            </div>
+          )}
           <DataTable<Subtype>
             caption={t("admin-structure-caption", { type: type.label })}
             rows={type.subtypes}

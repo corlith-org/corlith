@@ -63,14 +63,16 @@ pub use crate::named::{
 pub use crate::rendition::{Anchor, ImageRendition, Operation};
 pub use crate::scan::{HOOK_SCAN, ScanSubject, ScanVerdict, Scanner};
 pub use crate::schema::SCHEMA;
-pub use crate::serve::{DEFAULT_PUBLIC_MAX_AGE, FileServer, ServeOptions, Telling};
+pub use crate::serve::{DEFAULT_PUBLIC_MAX_AGE, FileServer, ServeOptions, Telling, etag_matches};
 pub use crate::settings::{MIN_GC_GRACE_SECS, Media, MediaSettings};
 pub use crate::signing::{Signature, UrlSigner};
 pub use crate::storage::{
     ByteRange, ByteReader, LocalStorage, ObjectMeta, S3Settings, S3Storage, Storage,
     StorageRegistry,
 };
-pub use crate::upload::{DuplicatePolicy, MediaService, Upload, UploadPolicy, UploadRequest};
+pub use crate::upload::{
+    DuplicatePolicy, MediaService, Upload, UploadPolicy, UploadRequest, human_size,
+};
 pub use crate::work::{ClientKey, ImageWork, ImageWorkLimits, Requester, WATCHDOG_GRACE};
 
 /// Provider name for this crate's migrations and hook registrations.

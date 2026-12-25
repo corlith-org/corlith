@@ -1,0 +1,753 @@
+[
+  {
+    "about": "an empty design",
+    "design": {
+      "version": 1
+    },
+    "css": [],
+    "page": null,
+    "classes": {},
+    "fingerprint": "e3b0c44298fc1c14"
+  },
+  {
+    "about": "the example of the design document",
+    "design": {
+      "version": 1,
+      "page": {
+        "frame": "full_width",
+        "hide_title": true
+      },
+      "parts": {
+        "hero": {
+          "name": "Opening",
+          "element": "section",
+          "styles": {
+            "self": {
+              "base": {
+                "layout": "column",
+                "gap": [
+                  {
+                    "size": "l"
+                  }
+                ],
+                "padding": [
+                  {
+                    "size": "xl"
+                  }
+                ],
+                "background": [
+                  {
+                    "colour": {
+                      "token": "surface"
+                    }
+                  }
+                ]
+              },
+              "at": {
+                "phone": {
+                  "padding": [
+                    {
+                      "size": "m"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "b1": {
+          "shared": [
+            "main_button"
+          ],
+          "styles": {
+            "self": {
+              "hover": {
+                "shadow": [
+                  {
+                    "size": "m"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "css": [
+      ".d-foszyuuof5:hover,.d-foszyuuof5:focus-visible{box-shadow:var(--corlith-shadow-m)}",
+      ".d-vi4eb35rii{display:flex;flex-direction:column;gap:var(--corlith-size-l);padding:var(--corlith-size-xl);background:var(--corlith-surface,var(--color-surface))}",
+      "@media (max-width:767px){.d-vi4eb35rii{padding:var(--corlith-size-m)}}"
+    ],
+    "page": null,
+    "classes": {
+      "hero": {
+        "self": [
+          "d-vi4eb35rii"
+        ]
+      },
+      "b1": {
+        "self": [
+          "s-main-button",
+          "d-foszyuuof5"
+        ]
+      }
+    },
+    "fingerprint": "3a9128f78879f602"
+  },
+  {
+    "about": "one class for one look, whatever the order of its keys, and none for no look",
+    "design": {
+      "version": 1,
+      "parts": {
+        "a": {
+          "styles": {
+            "self": {
+              "base": {
+                "opacity": 500,
+                "order": 1
+              }
+            }
+          }
+        },
+        "b": {
+          "styles": {
+            "self": {
+              "base": {
+                "order": 1,
+                "opacity": 500
+              }
+            }
+          }
+        },
+        "c": {
+          "styles": {
+            "self": {
+              "base": {}
+            },
+            "caption": {}
+          }
+        },
+        "d": {
+          "name": "Only a name"
+        }
+      }
+    },
+    "css": [
+      ".d-likje6vhqi{order:1;opacity:0.5}"
+    ],
+    "page": null,
+    "classes": {
+      "a": {
+        "self": [
+          "d-likje6vhqi"
+        ]
+      },
+      "b": {
+        "self": [
+          "d-likje6vhqi"
+        ]
+      }
+    },
+    "fingerprint": "5a23d83419a83568"
+  },
+  {
+    "about": "every state, in its fixed order; keyboard focus gets no look that could hide its ring",
+    "design": {
+      "version": 1,
+      "parts": {
+        "t": {
+          "styles": {
+            "title": {
+              "selected": {
+                "text_colour": {
+                  "token": "accent"
+                }
+              },
+              "active": {
+                "opacity": 700
+              },
+              "focus": {
+                "text_line": "under"
+              },
+              "hover": {
+                "text_colour": {
+                  "token": "link"
+                },
+                "transform": [
+                  {
+                    "scale": {
+                      "x": 1050,
+                      "y": 1050
+                    }
+                  }
+                ],
+                "at": {
+                  "phone": {
+                    "transform": [
+                      {
+                        "turn": 0
+                      }
+                    ]
+                  }
+                }
+              },
+              "at": {
+                "tablet": {
+                  "font_weight": 500
+                }
+              },
+              "base": {
+                "font_weight": 400
+              }
+            }
+          }
+        }
+      }
+    },
+    "css": [
+      ".d-bla6uga4xy{font-weight:400}",
+      "@media (max-width:1024px){.d-bla6uga4xy{font-weight:500}}",
+      ".d-bla6uga4xy:hover{color:var(--corlith-link,var(--color-link));transform:scale(1.05,1.05)}.d-bla6uga4xy:focus-visible{color:var(--corlith-link,var(--color-link))}",
+      "@media (max-width:767px){.d-bla6uga4xy:hover{transform:rotate(0deg)}}",
+      ".d-bla6uga4xy:focus-visible{text-decoration-line:underline}",
+      ".d-bla6uga4xy:active{opacity:0.7}",
+      ".d-bla6uga4xy[aria-selected=\"true\"],.d-bla6uga4xy[aria-current=\"page\"],.d-bla6uga4xy[aria-expanded=\"true\"],.d-bla6uga4xy[aria-pressed=\"true\"],[open] > .d-bla6uga4xy{color:var(--corlith-accent,var(--color-primary))}"
+    ],
+    "page": null,
+    "classes": {
+      "t": {
+        "title": [
+          "d-bla6uga4xy"
+        ]
+      }
+    },
+    "fingerprint": "4b868163f2c635b2"
+  },
+  {
+    "about": "a first letter, which is no element of its own: every rule is for it alone",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "base": {
+                "padding": [
+                  {
+                    "size": "m"
+                  }
+                ]
+              }
+            },
+            "first_letter": {
+              "base": {
+                "drop": "yes",
+                "font_size": {
+                  "length": 3000,
+                  "unit": "em"
+                }
+              },
+              "at": {
+                "phone": {
+                  "drop": "no"
+                }
+              },
+              "hover": {
+                "text_colour": {
+                  "token": "link"
+                }
+              },
+              "selected": {
+                "text_colour": {
+                  "token": "text"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "css": [
+      ".d-ghuneqn6wj{padding:var(--corlith-size-m)}",
+      ".d-to6g22bqdc::first-letter{float:inline-start;line-height:.9;font-size:3em}",
+      "@media (max-width:767px){.d-to6g22bqdc::first-letter{float:none}}",
+      ".d-to6g22bqdc:hover::first-letter,.d-to6g22bqdc:focus-visible::first-letter{color:var(--corlith-link,var(--color-link))}",
+      ".d-to6g22bqdc[aria-selected=\"true\"]::first-letter,.d-to6g22bqdc[aria-current=\"page\"]::first-letter,.d-to6g22bqdc[aria-expanded=\"true\"]::first-letter,.d-to6g22bqdc[aria-pressed=\"true\"]::first-letter,[open] > .d-to6g22bqdc::first-letter{color:var(--corlith-text,var(--color-text))}"
+    ],
+    "page": null,
+    "classes": {
+      "p": {
+        "self": [
+          "d-ghuneqn6wj"
+        ],
+        "first_letter": [
+          "d-to6g22bqdc"
+        ]
+      }
+    },
+    "fingerprint": "b9e01c5457bf7029"
+  },
+  {
+    "about": "devices of the site, wider ones upwards and narrower ones downwards; one it no longer has is left out",
+    "devices": [
+      {
+        "name": "phone",
+        "max": 600
+      },
+      {
+        "name": "cinema",
+        "min": 2400
+      },
+      {
+        "name": "laptop",
+        "max": 1200
+      },
+      {
+        "name": "large",
+        "min": 1600
+      }
+    ],
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "at": {
+                "phone": {
+                  "order": 4
+                },
+                "cinema": {
+                  "order": 2
+                },
+                "gone": {
+                  "order": 9
+                },
+                "laptop": {
+                  "order": 3
+                },
+                "large": {
+                  "order": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "css": [
+      "@media (min-width:1600px){.d-44k7gbxwxs{order:1}}",
+      "@media (min-width:2400px){.d-44k7gbxwxs{order:2}}",
+      "@media (max-width:1200px){.d-44k7gbxwxs{order:3}}",
+      "@media (max-width:600px){.d-44k7gbxwxs{order:4}}"
+    ],
+    "page": null,
+    "classes": {
+      "p": {
+        "self": [
+          "d-44k7gbxwxs"
+        ]
+      }
+    },
+    "fingerprint": "c433ae4dc63fe5d9"
+  },
+  {
+    "about": "hidden on a device means on that device alone",
+    "design": {
+      "version": 1,
+      "parts": {
+        "w": {
+          "hide_on": [
+            "wide"
+          ]
+        },
+        "t": {
+          "hide_on": [
+            "tablet"
+          ]
+        },
+        "p": {
+          "hide_on": [
+            "phone",
+            "wide"
+          ],
+          "styles": {
+            "self": {
+              "base": {
+                "layout": "row"
+              }
+            }
+          }
+        },
+        "n": {
+          "hide_on": []
+        },
+        "g": {
+          "hide_on": [
+            "gone"
+          ]
+        }
+      }
+    },
+    "css": [
+      ".d-qhsaslznly{display:flex;flex-direction:row}",
+      "@media (max-width:767px){.d-qhsaslznly{display:none}}",
+      "@media (min-width:1025px){.d-qhsaslznly{display:none}}",
+      "@media (min-width:1025px){.d-tfp55izl6k{display:none}}",
+      "@media (min-width:768px) and (max-width:1024px){.d-wsrmqqdfqw{display:none}}"
+    ],
+    "page": null,
+    "classes": {
+      "w": {
+        "self": [
+          "d-tfp55izl6k"
+        ]
+      },
+      "t": {
+        "self": [
+          "d-wsrmqqdfqw"
+        ]
+      },
+      "p": {
+        "self": [
+          "d-qhsaslznly"
+        ]
+      }
+    },
+    "fingerprint": "1bc08c04e497c309"
+  },
+  {
+    "about": "hidden on a wider device",
+    "devices": [
+      {
+        "name": "phone",
+        "max": 600
+      },
+      {
+        "name": "large",
+        "min": 1600
+      }
+    ],
+    "design": {
+      "version": 1,
+      "parts": {
+        "w": {
+          "hide_on": [
+            "wide"
+          ]
+        },
+        "l": {
+          "hide_on": [
+            "large"
+          ]
+        }
+      }
+    },
+    "css": [
+      "@media (min-width:1600px){.d-2iyifiewib{display:none}}",
+      "@media (min-width:601px) and (max-width:1599px){.d-r65zh3i3si{display:none}}"
+    ],
+    "page": null,
+    "classes": {
+      "w": {
+        "self": [
+          "d-r65zh3i3si"
+        ]
+      },
+      "l": {
+        "self": [
+          "d-2iyifiewib"
+        ]
+      }
+    },
+    "fingerprint": "c3a59f6a591c3527"
+  },
+  {
+    "about": "a site with one size",
+    "devices": [],
+    "design": {
+      "version": 1,
+      "parts": {
+        "w": {
+          "hide_on": [
+            "wide",
+            "phone"
+          ]
+        }
+      }
+    },
+    "css": [
+      "@media all{.d-75c3fm6sg6{display:none}}"
+    ],
+    "page": null,
+    "classes": {
+      "w": {
+        "self": [
+          "d-75c3fm6sg6"
+        ]
+      }
+    },
+    "fingerprint": "0b1f554c663e2652"
+  },
+  {
+    "about": "the page itself",
+    "design": {
+      "version": 1,
+      "page": {
+        "styles": {
+          "base": {
+            "background": [
+              {
+                "colour": {
+                  "hex": "#fbfbf8"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "css": [
+      ".d-baeuyrppyz{background:#fbfbf8}"
+    ],
+    "page": "d-baeuyrppyz",
+    "classes": {},
+    "fingerprint": "ccc782a71e5dc28a"
+  },
+  {
+    "about": "ids and areas named like what every JavaScript object inherits",
+    "design": {
+      "version": 1,
+      "parts": {
+        "__proto__": {
+          "styles": {
+            "self": {
+              "base": {
+                "opacity": 500,
+                "order": 1
+              }
+            },
+            "constructor": {
+              "base": {
+                "opacity": 500,
+                "order": 1
+              }
+            }
+          }
+        },
+        "constructor": {
+          "shared": [
+            "main_button"
+          ]
+        }
+      }
+    },
+    "css": [
+      ".d-likje6vhqi{order:1;opacity:0.5}"
+    ],
+    "page": null,
+    "classes": {
+      "__proto__": {
+        "self": [
+          "d-likje6vhqi"
+        ],
+        "constructor": [
+          "d-likje6vhqi"
+        ]
+      },
+      "constructor": {
+        "self": [
+          "s-main-button"
+        ]
+      }
+    },
+    "fingerprint": "5a23d83419a83568"
+  },
+  {
+    "about": "a property the table does not have",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "base": {
+                "behaviour": "x"
+              }
+            }
+          }
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "a state that does not exist",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "visited": {}
+            }
+          }
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "a property that does not differ by state",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "hover": {
+                "layout": "row"
+              }
+            }
+          }
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "a look for keyboard focus that could hide its ring",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "focus": {
+                "opacity": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "a refused value on a device the site no longer has",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "at": {
+                "gone": {
+                  "order": "x"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "`at` among the plain values",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": {
+            "self": {
+              "base": {
+                "at": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "a shared style with a hostile name",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "shared": [
+            "a b"
+          ]
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "styles that are not an object",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": []
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "styles that are `null`: what is not set is left out",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "styles": null
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "devices to hide on that are `null`: what is not set is left out",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "hide_on": null
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "shared styles that are `null`: what is not set is left out",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "shared": null
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "a device list that is not a list",
+    "design": {
+      "version": 1,
+      "parts": {
+        "p": {
+          "hide_on": "phone"
+        }
+      }
+    },
+    "refused": true
+  },
+  {
+    "about": "a design that is not an object",
+    "design": [],
+    "refused": true
+  }
+]

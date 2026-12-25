@@ -34,7 +34,8 @@ mod changes;
 mod follow_ups;
 mod generated;
 mod layout;
-mod resolve;
+pub(crate) mod resolve;
+pub(crate) use resolve::anonymous;
 pub mod routed;
 mod sources;
 
@@ -108,9 +109,9 @@ pub(crate) async fn start_follow_ups(ctx: &AppContext, runner: bool) {
         ctx.paths.follow_ups().wake();
     }
 }
-pub use layout::{LayoutPage, home_urls, layout, resolved_menus};
-pub(crate) use resolve::fallback;
+pub use layout::{LayoutPage, home_urls, layout, resolved_menus, visitor_layout};
 pub(crate) use resolve::{AliasFound, alias_for_visit, redirect_location, redirect_status};
+pub(crate) use resolve::{Closed, fallback};
 pub use resolve::{Resolved, Via, found, internal_redirect, moved_to, old_number};
 pub use routed::{RoutedType, RoutedTypes};
 pub(crate) use sources::shown as address_shown;
@@ -254,6 +255,8 @@ pub(crate) fn reserved_prefixes(modules: &[Arc<dyn Module>]) -> Reserved {
     // Theme files are mounted beside the routes too.
     reserved.add(corlith_theme::ASSETS_MOUNT.trim_end_matches('/'));
     reserved.add(crate::themes::TOKENS_MOUNT.trim_end_matches('/'));
+    // So are the sheets of designs.
+    reserved.add(crate::design::serve::MOUNT);
     // Where the host unsubscribes readers of plugins' mail.
     reserved.add(crate::plugin_mail::UNSUBSCRIBE);
     reserved.add(crate::plugin_outside::senders::CONFIRM);
@@ -1792,7 +1795,16 @@ pub(crate) async fn check_address(ctx: &AppContext, text: &str, field: &str) -> 
     Ok(cleaned)
 }
 
-/// The address of each of `ids` (items of `entity_type`) for a link: its alias, unless that
+/// The address of the site's home page, which an item may be ([`AppContext::home_item`]).
+pub const HOME: &str = "/";
+
+/// Whether item `id` is the site's home page.
+pub(crate) async fn is_home(ctx: &AppContext, entity_type: &str, id: Uuid) -> Result<bool> {
+    Ok(entity_type == crate::CONTENT && ctx.home_item().await? == Some(id))
+}
+
+/// The address of each of `ids` (items of `entity_type`) for a link: `/` of the home page, else
+/// its alias, unless that
 /// names a title that may no longer be named publicly ([`sources`]), else its internal path
 /// (`/<prefix>/<id>`) — spelled for a link. Nothing for a type that is not routed.
 pub async fn addresses(
@@ -1808,9 +1820,14 @@ pub async fn addresses(
         .store()
         .aliases_with_sources(entity_type, ids, NO_LANGUAGE)
         .await?;
+    let home = match entity_type {
+        crate::CONTENT => ctx.home_item().await?,
+        _ => None,
+    };
     let mut found = HashMap::new();
     for id in ids {
         let path = match aliases.get(id) {
+            _ if home == Some(*id) => HOME.to_owned(),
             Some((path, sources))
                 if sources::shown(ctx, entity_type, *id, NO_LANGUAGE, sources).await? =>
             {

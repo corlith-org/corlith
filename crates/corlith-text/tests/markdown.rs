@@ -79,6 +79,8 @@ fn markdown_vectors_are_safe() {
 
 #[test]
 fn script_urls_lose_their_href() {
+    // Without an address it leads nowhere.
+    let none = "rel=\"noopener noreferrer\"";
     let rel = "rel=\"noopener noreferrer nofollow\"";
     let img = "loading=\"lazy\" referrerpolicy=\"no-referrer\"";
     // Images from x.test are allowed for this test (by default only the site's own are).
@@ -95,19 +97,19 @@ fn script_urls_lose_their_href() {
     };
     assert_eq!(
         render("[x](javascript:alert(1))"),
-        format!("<p><a {rel}>x</a></p>")
+        format!("<p><a {none}>x</a></p>")
     );
     assert_eq!(
         render("[x][r]\n\n[r]: javascript:alert(1)"),
-        format!("<p><a {rel}>x</a></p>")
+        format!("<p><a {none}>x</a></p>")
     );
     assert_eq!(
         render("[x](&#106;avascript:alert(1))"),
-        format!("<p><a {rel}>x</a></p>")
+        format!("<p><a {none}>x</a></p>")
     );
     assert_eq!(
         render("<JAVASCRIPT:alert(1)>"),
-        format!("<p><a {rel}>JAVASCRIPT:alert(1)</a></p>")
+        format!("<p><a {none}>JAVASCRIPT:alert(1)</a></p>")
     );
     assert_eq!(
         render("![x](javascript:alert(1))"),

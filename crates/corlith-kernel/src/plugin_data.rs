@@ -16,7 +16,7 @@ use corlith_core::Identifier;
 use corlith_plugin::services::{
     MediaItem, MediaPage, MediaPatch, MediaQuery, Meta, MetaPatch, NewMedia,
 };
-use corlith_plugin::{DataService, ServiceResult};
+use corlith_plugin::{DataService, MediaReach, ServiceResult};
 
 use crate::context::AppContext;
 use crate::host::Site;
@@ -32,16 +32,22 @@ struct Data {
 
 #[async_trait]
 impl DataService for Data {
-    async fn media_get(&self, plugin: &Identifier, id: &str) -> ServiceResult<Option<MediaItem>> {
-        crate::plugin_media::get(&self.site.context()?, plugin, id).await
+    async fn media_get(
+        &self,
+        plugin: &Identifier,
+        id: &str,
+        reach: MediaReach,
+    ) -> ServiceResult<Option<MediaItem>> {
+        crate::plugin_media::get(&self.site.context()?, plugin, id, reach).await
     }
 
     async fn media_query(
         &self,
         plugin: &Identifier,
         query: MediaQuery,
+        reach: MediaReach,
     ) -> ServiceResult<MediaPage> {
-        crate::plugin_media::query(&self.site.context()?, plugin, &query).await
+        crate::plugin_media::query(&self.site.context()?, plugin, &query, reach).await
     }
 
     async fn media_save(
@@ -58,8 +64,9 @@ impl DataService for Data {
         plugin: &Identifier,
         id: &str,
         patch: MediaPatch,
+        reach: MediaReach,
     ) -> ServiceResult<MediaItem> {
-        crate::plugin_media::update(&self.site.context()?, plugin, id, patch).await
+        crate::plugin_media::update(&self.site.context()?, plugin, id, patch, reach).await
     }
 
     async fn meta_get(
@@ -102,11 +109,12 @@ impl DataService for Data {
 }
 
 /// Sees every request of the site's own routes and its answer, inside the session: where the
-/// page views of `page.viewed` are counted ([`crate::plugin_visits`]). It changes neither.
+/// page views of `page.viewed` are counted ([`crate::plugin_visits`]), and addresses nothing
+/// answers ([`crate::plugin_events`]). It changes neither.
 pub(crate) async fn observe(
     State(ctx): State<AppContext>,
     request: Request,
     next: Next,
 ) -> Response {
-    crate::plugin_visits::observe(ctx, request, next).await
+    crate::plugin_events::observe(ctx, request, next).await
 }

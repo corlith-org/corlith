@@ -226,13 +226,19 @@ async fn a_theme_is_installed_reviewed_enabled_and_used(db: Db) {
         Some("public, max-age=31536000, immutable")
     );
     assert!(css.header("set-cookie").is_none());
-    assert!(css.text().starts_with(".corlith-themed{"), "{}", css.text());
+    // In the cascade layer after Corlith's protections (docs/design/page-designer.md, 4.3).
+    const LAYER: &str = "@layer corlith-protect,corlith-look;@layer corlith-look{";
+    assert!(
+        css.text().starts_with(&format!("{LAYER}.corlith-themed{{")),
+        "{}",
+        css.text()
+    );
     let token_css = visitor.get(&tokens).await;
     assert_eq!(token_css.status, StatusCode::OK);
     assert!(
         token_css
             .text()
-            .starts_with(".corlith-site{--corlith-text:#1c2430;")
+            .starts_with(&format!("{LAYER}.corlith-site{{--corlith-text:#1c2430;"))
     );
     for bad in [
         sheet.replace("/theme.css", "/../plugin.toml"),

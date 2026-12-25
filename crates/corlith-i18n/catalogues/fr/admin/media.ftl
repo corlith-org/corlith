@@ -98,3 +98,9 @@ admin-media-same-content = Fichiers identiques
 admin-media-same-content-description = Ces fichiers que vous pouvez gérer ont exactement le même contenu. Effacer celui-ci les laisse : effacez chacun depuis sa propre page.
 admin-media-renditions-title = Les visiteurs chargent chaque image en taille réelle
 admin-media-renditions = Ce site ne crée pas de copies réduites de ses images : les pages sont donc lentes sur un téléphone. La personne qui gère le site peut ajouter les lignes ci-dessous à son fichier de réglages, puis le redémarrer. Les images déjà présentes reçoivent leurs copies réduites la première fois que quelqu’un les regarde.
+
+## Films of outside services
+
+admin-media-films = Films de services extérieurs
+admin-media-films-description = Les extensions peuvent montrer des films de ces services. Autorisé, un film se lit dans la page quand le visiteur appuie sur lecture ; la page dit auparavant quel service est contacté. Sinon, il reste un lien.
+admin-media-films-host = Contacte { $host } une fois le bouton pressé. Le service apprend l’adresse du visiteur et que le film est sur votre site.

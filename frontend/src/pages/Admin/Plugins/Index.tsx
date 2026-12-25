@@ -1,3 +1,4 @@
+import { Link } from "@inertiajs/react";
 import { useEffect, useState, type SubmitEvent } from "react";
 import { Button, ButtonLink } from "../../../components/Button";
 import { Notice } from "../../../components/display";
@@ -13,7 +14,7 @@ import { useT } from "../../../hooks/useMessages";
 import { BROWSE_URL, reviewUrl } from "../../../lib/browse";
 import { formatBytes, tooLargeMessage } from "../../../lib/format";
 import { messageId } from "../../../lib/messages";
-import { pluginAdminUrl } from "../../../lib/routes";
+import { PLUGIN_SITE_URL, pluginAdminUrl } from "../../../lib/routes";
 import { forgetInterrupted, goOnAfterStepUp } from "../../../lib/stepUp";
 import { resolvePluginHref } from "../../../lib/url";
 import type { PluginNeed, PluginRow, PluginsIndexProps } from "../../../types/contract";
@@ -233,6 +234,9 @@ export default function PluginsIndex({
         description={t("admin-plugins-description")}
         actions={browse ? <ButtonLink variant="primary" href={BROWSE_URL}>{t("browse-title")}</ButtonLink> : undefined}
       />
+      <p>
+        <Link href={PLUGIN_SITE_URL}>{t("admin-plugin-site-title")}</Link>
+      </p>
       {ledger_adoption_pending && (
         <Notice level="warning" title={t("admin-plugins-ledger-pending-title")}>
           {t("admin-plugins-ledger-pending-1")} <code>{LEDGER_KEY}</code> {t("admin-plugins-ledger-pending-2")}{" "}

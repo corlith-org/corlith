@@ -66,7 +66,8 @@ pub struct Limits {
     pub breaker_threshold: u32,
     pub breaker_cooldown: Duration,
     /// Wall-clock time one plugin's calls may run in total per `call_budget_interval`, without
-    /// what they wait for the host in a waiting place (concurrent calls add up, calls in flight count), split between the principal
+    /// what they wait for the host in a waiting place or at the site's content and library
+    /// (concurrent calls add up, calls in flight count), split between the principal
     /// partitions (anonymous 40 %, unattributed, authenticated and privileged 20 % each).
     /// Beyond its share a partition's calls are refused (`budget`) until the interval
     /// ends: a plugin that always answers just under the timeout is still bounded, and
@@ -85,7 +86,8 @@ pub struct Limits {
     /// key/value, record, settings, mail and job calls. What else a plugin asks for (entities,
     /// content, media, other packages) also uses connections, bounded by its running slots.
     pub max_database_calls: usize,
-    /// Time one plugin's calls in one principal partition may be at work at the database per
+    /// Time one plugin's calls in one principal partition may be at work at the database, and at
+    /// the site's content and library, per
     /// `database_budget_interval`, for each turn the partition may hold: far more than a rush
     /// takes. Beyond it the plugin's own calls are refused (`budget`), nobody else's.
     pub database_budget: Duration,
@@ -93,12 +95,13 @@ pub struct Limits {
     /// Deliveries whose reply cannot change anything (notifications, read-only
     /// deliveries) run off the caller's path, each plugin in a lane of its own of at most
     /// `max_background_calls_per_plugin` (and never more than this) deliveries at once;
-    /// more are dropped, logged and counted for that plugin, never queued without bound.
+    /// more are given to the host to keep ([`crate::Host::keep_notification`]) or, for counts
+    /// and read-only deliveries, dropped, logged and counted for that plugin.
     /// Each runs with `background_timeout` (or `timeout`, if shorter).
     pub max_background_calls: usize,
     pub background_timeout: Duration,
     /// Background deliveries of any one plugin running or waiting at once (its own lane,
-    /// at most `max_background_calls`); beyond that its deliveries are dropped and counted
+    /// at most `max_background_calls`); beyond that its deliveries are kept or dropped, and those counted
     /// for that plugin alone ([`crate::AdmissionStats::dropped_background`]).
     pub max_background_calls_per_plugin: usize,
     /// How long a restriction-class decision (`access`, `restrict_query`, `validate`,

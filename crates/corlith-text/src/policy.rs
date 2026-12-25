@@ -221,7 +221,8 @@ pub fn is_image_host(host: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinkPolicy {
-    /// Add `nofollow` to every link's `rel` (it always carries `noopener noreferrer`).
+    /// Add `nofollow` to the `rel` of links that leave the site (every link carries
+    /// `noopener noreferrer`). What visitors wrote has it whatever is chosen here.
     pub nofollow: bool,
     /// Keep `target="_blank"` (the only `target` ever kept).
     pub allow_target_blank: bool,
@@ -241,19 +242,66 @@ impl Default for LinkPolicy {
 }
 
 impl LinkPolicy {
-    /// The `rel` every link carries that may lead elsewhere.
+    /// The `rel` a link that leaves the site carries; any other has [`REL`].
     pub fn rel(&self) -> &'static str {
-        self.rel_of(false)
-    }
-
-    /// The `rel` of a link: a link within the site is never `nofollow`.
-    fn rel_of(&self, same_site: bool) -> &'static str {
-        if self.nofollow && !same_site {
+        if self.nofollow {
             "noopener noreferrer nofollow"
         } else {
-            "noopener noreferrer"
+            REL
         }
     }
+}
+
+/// The `rel` of every link.
+pub const REL: &str = "noopener noreferrer";
+/// The `rel` of a link that leaves the site in what a visitor wrote.
+pub const VISITOR_REL: &str = "noopener noreferrer nofollow ugc";
+
+/// Where a text is shown and whose it is, which decide the `rel` of its links and nothing else:
+/// neither changes what a policy keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LinkPlace {
+    /// The site's own origin, as [`origin_of`] writes it.
+    pub(crate) origin: Option<String>,
+    /// A visitor wrote it.
+    pub(crate) by_visitor: bool,
+}
+
+impl LinkPlace {
+    /// Whether a link to `href` (cleaned) leaves the site. What cannot be told does.
+    fn is_left_by(&self, href: &str) -> bool {
+        if is_network_path(href) {
+            return true;
+        }
+        has_scheme(href) && (self.origin.is_none() || origin_of(href) != self.origin)
+    }
+
+    fn rel(&self, links: &LinkPolicy, href: Option<&str>) -> &'static str {
+        if !href.is_some_and(|href| self.is_left_by(href)) {
+            REL
+        } else if self.by_visitor {
+            VISITOR_REL
+        } else {
+            links.rel()
+        }
+    }
+}
+
+/// The origin of an absolute `http` or `https` URL, however its host is capitalised and with or
+/// without the usual port, as browsers write it. `None` for anything else, and with user
+/// information in it.
+pub(crate) fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let usual = match scheme.as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    let authority = authority.to_ascii_lowercase();
+    let authority = authority.strip_suffix(usual).unwrap_or(&authority);
+    (!authority.is_empty() && !authority.contains('@')).then(|| format!("{scheme}://{authority}"))
 }
 
 /// The markup a format keeps; everything else is removed by the sanitiser.
@@ -513,7 +561,7 @@ impl Policy {
             }
         }
         if !self.links.nofollow && before.links.nofollow {
-            wider.push("links no longer carry `nofollow`".to_owned());
+            wider.push("links to other sites no longer carry `nofollow`".to_owned());
         }
         if self.links.allow_target_blank && !before.links.allow_target_blank {
             wider.push("links may open a new window".to_owned());
@@ -547,8 +595,13 @@ impl Policy {
     }
 
     /// The attributes element `local` keeps of `attrs`, cleaned, in their original order,
-    /// followed by the attributes this policy forces (`rel` on links).
-    pub(crate) fn clean_attributes(&self, local: &str, attrs: &[Attribute]) -> Vec<Attribute> {
+    /// followed by the attributes this policy forces (`rel` on links, for the `place` they are in).
+    pub(crate) fn clean_attributes(
+        &self,
+        place: &LinkPlace,
+        local: &str,
+        attrs: &[Attribute],
+    ) -> Vec<Attribute> {
         let mut kept = Vec::new();
         let allowed = self.elements.get(local);
         let is_link = local == "a";
@@ -579,11 +632,9 @@ impl Policy {
             }
         }
         if is_link {
-            let same_site = kept
-                .iter()
-                .find(|a| &*a.name.local == "href")
-                .is_some_and(|a| is_same_site(&a.value));
-            kept.push(attribute("rel", self.links.rel_of(same_site)));
+            let href = kept.iter().find(|a| &*a.name.local == "href");
+            let rel = place.rel(&self.links, href.map(|a| &*a.value));
+            kept.push(attribute("rel", rel));
         }
         if is_image {
             kept.push(attribute("loading", "lazy"));
@@ -607,12 +658,7 @@ impl Policy {
             }
             return self.images.hosts.contains(&authority.to_ascii_lowercase());
         }
-        let mut chars = url.chars();
-        let network_path = matches!(
-            (chars.next(), chars.next()),
-            (Some('/' | '\\'), Some('/' | '\\'))
-        );
-        !network_path && self.links.allow_relative
+        !is_network_path(url) && self.links.allow_relative
     }
 
     fn clean_classes(&self, local: &str, value: &str) -> Option<String> {
@@ -704,18 +750,16 @@ impl Policy {
     }
 }
 
-/// Whether a cleaned URL certainly stays on this site: relative, and not a network-path
-/// reference (`//host`, `\\host`), which browsers resolve to another host.
-fn is_same_site(url: &str) -> bool {
+/// Whether a cleaned URL starts with a scheme.
+/// Whether `url` names another host without a scheme: `//host/x` or `\\\\host/x`.
+fn is_network_path(url: &str) -> bool {
     let mut chars = url.chars();
-    !has_scheme(url)
-        && !matches!(
-            (chars.next(), chars.next()),
-            (Some('/' | '\\'), Some('/' | '\\'))
-        )
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('/' | '\\'), Some('/' | '\\'))
+    )
 }
 
-/// Whether a cleaned URL starts with a scheme.
 fn has_scheme(url: &str) -> bool {
     url.find([':', '/', '?', '#'])
         .is_some_and(|at| url[at..].starts_with(':'))
@@ -889,6 +933,7 @@ mod tests {
         };
         assert_eq!(
             names(policy.clean_attributes(
+                &LinkPlace::default(),
                 "a",
                 &attrs(&[
                     ("href", "https://x.test"),
@@ -905,6 +950,7 @@ mod tests {
         );
         assert_eq!(
             names(policy.clean_attributes(
+                &LinkPlace::default(),
                 "td",
                 &attrs(&[
                     ("colspan", " 02 "),
@@ -921,16 +967,25 @@ mod tests {
             ]
         );
         assert_eq!(
-            names(policy.clean_attributes("h2", &attrs(&[("id", "Intro Part")]))),
+            names(policy.clean_attributes(
+                &LinkPlace::default(),
+                "h2",
+                &attrs(&[("id", "Intro Part")])
+            )),
             vec![("id".into(), "text-intro-part".into())]
         );
         assert_eq!(
-            names(policy.clean_attributes("h2", &attrs(&[("id", "text-intro")]))),
+            names(policy.clean_attributes(
+                &LinkPlace::default(),
+                "h2",
+                &attrs(&[("id", "text-intro")])
+            )),
             vec![("id".into(), "text-intro".into())]
         );
         assert!(
             policy
                 .clean_attributes(
+                    &LinkPlace::default(),
                     "p",
                     &attrs(&[("id", "location"), ("name", "x"), ("style", "x")])
                 )
@@ -938,11 +993,12 @@ mod tests {
         );
         assert!(
             policy
-                .clean_attributes("h2", &attrs(&[("id", "!!!")]))
+                .clean_attributes(&LinkPlace::default(), "h2", &attrs(&[("id", "!!!")]))
                 .is_empty()
         );
         assert_eq!(
             names(policy.clean_attributes(
+                &LinkPlace::default(),
                 "ol",
                 &attrs(&[("start", "-3"), ("reversed", "yes"), ("type", "x")])
             )),
@@ -953,6 +1009,7 @@ mod tests {
         );
         assert_eq!(
             names(policy.clean_attributes(
+                &LinkPlace::default(),
                 "time",
                 &attrs(&[("datetime", "2026-01-01T10:00Z"), ("title", "<b>\"")])
             )),
@@ -963,12 +1020,20 @@ mod tests {
         );
         assert!(
             policy
-                .clean_attributes("time", &attrs(&[("datetime", "<x>")]))
+                .clean_attributes(
+                    &LinkPlace::default(),
+                    "time",
+                    &attrs(&[("datetime", "<x>")])
+                )
                 .is_empty()
         );
         // Only what every image is given whatever its author wrote (eighth review Y13).
         assert_eq!(
-            names(policy.clean_attributes("img", &attrs(&[("loading", "soon"), ("width", "1e3")]))),
+            names(policy.clean_attributes(
+                &LinkPlace::default(),
+                "img",
+                &attrs(&[("loading", "soon"), ("width", "1e3")])
+            )),
             vec![
                 ("loading".into(), "lazy".into()),
                 ("referrerpolicy".into(), "no-referrer".into()),
@@ -984,18 +1049,19 @@ mod tests {
             .insert("code".into(), set(&["language-rust", "hl"]));
         assert_eq!(policy.validate(), Ok(()));
         let cleaned = policy.clean_attributes(
+            &LinkPlace::default(),
             "code",
             &[attribute("class", "evil language-rust  hl language-rust")],
         );
         assert_eq!(&*cleaned[0].value, "language-rust hl");
         assert!(
             policy
-                .clean_attributes("pre", &[attribute("class", "hl")])
+                .clean_attributes(&LinkPlace::default(), "pre", &[attribute("class", "hl")])
                 .is_empty()
         );
         assert!(
             policy
-                .clean_attributes("code", &[attribute("class", "evil")])
+                .clean_attributes(&LinkPlace::default(), "code", &[attribute("class", "evil")])
                 .is_empty()
         );
     }
@@ -1009,6 +1075,7 @@ mod tests {
             allow_relative: false,
         };
         let cleaned = policy.clean_attributes(
+            &LinkPlace::default(),
             "a",
             &[
                 attribute("href", "/relative"),
@@ -1023,13 +1090,78 @@ mod tests {
         let has_srcset =
             |cleaned: Vec<Attribute>| cleaned.iter().any(|a| &*a.name.local == "srcset");
         assert!(!has_srcset(rich.clean_attributes(
+            &LinkPlace::default(),
             "img",
             &[attribute("srcset", "https://a.test/a 1x, b 2x")]
         )));
         assert!(has_srcset(rich.clean_attributes(
+            &LinkPlace::default(),
             "img",
             &[attribute("srcset", "https://a.test/a 1x")]
         )));
+    }
+
+    #[test]
+    fn only_links_that_leave_the_site_are_not_to_be_followed() {
+        let place = |by_visitor| LinkPlace {
+            origin: origin_of("https://site.example"),
+            by_visitor,
+        };
+        let mut lax = Policy::rich();
+        lax.links.nofollow = false;
+        let rel = |policy: &Policy, place: &LinkPlace, href: &str| {
+            let cleaned = policy.clean_attributes(place, "a", &[attribute("href", href)]);
+            assert!(cleaned.iter().any(|a| &*a.name.local == "href"), "{href}");
+            cleaned.last().map(|a| a.value.to_string())
+        };
+        for own in [
+            "/about",
+            "about.html",
+            "?page=2",
+            "#top",
+            "https://site.example",
+            "https://site.example/a?b=//other.example",
+            "HTTPS://SITE.Example:443/a",
+            "https://site.example\\a",
+        ] {
+            for by_visitor in [false, true] {
+                let rel = rel(&Policy::rich(), &place(by_visitor), own);
+                assert_eq!(rel.as_deref(), Some(REL), "{own}");
+            }
+        }
+        for away in [
+            "https://other.example/",
+            "http://site.example/",
+            "https://site.example:444/",
+            "https://site.example.other.example/",
+            "https://site.example@other.example/",
+            "https:/other.example",
+            "https:other.example",
+            "//other.example/a",
+            "//site.example/a",
+            "/\\other.example/a",
+            "\\\\other.example/a",
+            " /\t/other.example",
+        ] {
+            let of = |policy: &Policy, by_visitor| rel(policy, &place(by_visitor), away);
+            let strict = of(&Policy::rich(), false);
+            assert_eq!(
+                strict.as_deref(),
+                Some("noopener noreferrer nofollow"),
+                "{away}"
+            );
+            assert_eq!(of(&lax, false).as_deref(), Some(REL), "{away}");
+            for policy in [&Policy::rich(), &lax] {
+                assert_eq!(of(policy, true).as_deref(), Some(VISITOR_REL), "{away}");
+            }
+        }
+        // Where the site's own address is not known, no full address is its.
+        let unknown = rel(
+            &Policy::rich(),
+            &LinkPlace::default(),
+            "https://site.example/",
+        );
+        assert_eq!(unknown.as_deref(), Some("noopener noreferrer nofollow"));
     }
 
     #[test]
@@ -1040,7 +1172,7 @@ mod tests {
         assert_eq!(policy.validate(), Ok(()));
         let src = |value: &str| -> Option<String> {
             policy
-                .clean_attributes("img", &[attribute("src", value)])
+                .clean_attributes(&LinkPlace::default(), "img", &[attribute("src", value)])
                 .into_iter()
                 .find(|a| &*a.name.local == "src")
                 .map(|a| a.value.to_string())
@@ -1077,7 +1209,7 @@ mod tests {
         }
         let srcset = |value: &str| {
             policy
-                .clean_attributes("img", &[attribute("srcset", value)])
+                .clean_attributes(&LinkPlace::default(), "img", &[attribute("srcset", value)])
                 .into_iter()
                 .any(|a| &*a.name.local == "srcset")
         };
@@ -1087,9 +1219,13 @@ mod tests {
         // Without hosts: the site's own images only.
         let rich = Policy::rich();
         assert!(
-            rich.clean_attributes("img", &[attribute("src", "https://img.example.org/a.png")])
-                .iter()
-                .all(|a| &*a.name.local != "src")
+            rich.clean_attributes(
+                &LinkPlace::default(),
+                "img",
+                &[attribute("src", "https://img.example.org/a.png")]
+            )
+            .iter()
+            .all(|a| &*a.name.local != "src")
         );
     }
 
@@ -1097,6 +1233,7 @@ mod tests {
     fn images_are_lazy_without_referrer_and_bounded() {
         let policy = Policy::rich();
         let cleaned = policy.clean_attributes(
+            &LinkPlace::default(),
             "img",
             &[
                 attribute("src", "a.png"),
@@ -1123,7 +1260,7 @@ mod tests {
         small.images.max_dimension = 100;
         assert!(
             small
-                .clean_attributes("img", &[attribute("width", "101")])
+                .clean_attributes(&LinkPlace::default(), "img", &[attribute("width", "101")])
                 .iter()
                 .all(|a| &*a.name.local != "width")
         );

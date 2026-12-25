@@ -14,6 +14,7 @@ mod backup;
 pub mod catalogue;
 mod completion;
 pub mod db;
+pub mod design;
 pub mod files;
 pub mod jobs;
 pub mod log;
@@ -155,6 +156,9 @@ pub enum Command {
     /// Site search: rebuild the index, show its status.
     #[command(subcommand)]
     Search(SearchCommand),
+    /// Designed pages: find those with problems.
+    #[command(subcommand)]
+    Design(DesignCommand),
     /// Themes: check a theme, list installed ones, choose the site's, change its settings.
     /// Theme packages are installed, reviewed, enabled and rolled back with `plugin …`.
     #[command(subcommand)]
@@ -460,6 +464,14 @@ pub enum SearchCommand {
     /// `search status` (a tool).
     #[command(flatten)]
     Tool(tool::SearchTools),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DesignCommand {
+    /// Look at every designed page as it is stored: which kinds of parts are used and how
+    /// often, and the pages with something missing or unreadable. Fails if there are any.
+    /// Changes nothing.
+    Check,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1186,6 +1198,7 @@ pub async fn run(
         Command::Api(command) => boxed(|| api::run(command, env, io, operator)).await,
         Command::Theme(command) => boxed(|| theme::run(command, env, io, operator)).await,
         Command::Search(command) => boxed(|| search::run(command, env, io, operator)).await,
+        Command::Design(DesignCommand::Check) => boxed(|| design::check(env, io)).await,
         Command::Ai(AiCommands::Assistant(command)) => boxed(|| ai::run(command, env, io)).await,
         Command::Ai(AiCommands::Build {
             dir,
@@ -1454,7 +1467,7 @@ mod tests {
         // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(4: create, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(6: work, list, run-due,
         // retry, cancel, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
-        // theme(4: check, list, use, settings), search(2: rebuild, status), state(4: list, get, set, delete), log(4: list, show, follow, undo),
+        // theme(4: check, list, use, settings), search(2: rebuild, status), design(check), state(4: list, get, set, delete), log(4: list, show, follow, undo),
         // media(renditions: flush, build), translations(3: status, export, import),
         // content(17: types, describe, sample, list,
         // show, create, update, publish, unpublish, delete, revisions, revert, rekey,
@@ -1492,6 +1505,7 @@ mod tests {
                 + (1 + (1 + 3))
                 + (1 + 5)
                 + (1 + 2)
+                + (1 + 1)
                 + (1 + 17)
                 + (1 + 12)
                 + (1 + 5)

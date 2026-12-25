@@ -33,7 +33,7 @@ use crate::services::{
 };
 use crate::visitors::{
     CardFilter, CardPage, ClientSignals, Consent, ConsentCategory, Contact, FileGrant, FileLink,
-    GateRule, RedirectRule, ShortLink, Upload,
+    GateRule, RedirectRule, ShortLink, SitemapPage, Upload,
 };
 
 pub type ServiceResult<T> = Result<T, ServiceError>;
@@ -230,10 +230,24 @@ pub trait MailJobsService: Send + Sync + 'static {
     }
 }
 
+/// How much of the media library a plugin sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaReach {
+    /// `media:read`: the public files, and the private ones it saved itself.
+    Seen,
+    /// `media:public`: the public files. Not even a private one it saved itself.
+    Public,
+}
+
 /// Media, content metadata and accounts.
 #[async_trait]
 pub trait DataService: Send + Sync + 'static {
-    async fn media_get(&self, _plugin: &Identifier, _id: &str) -> ServiceResult<Option<MediaItem>> {
+    async fn media_get(
+        &self,
+        _plugin: &Identifier,
+        _id: &str,
+        _reach: MediaReach,
+    ) -> ServiceResult<Option<MediaItem>> {
         unavailable()
     }
 
@@ -241,6 +255,7 @@ pub trait DataService: Send + Sync + 'static {
         &self,
         _plugin: &Identifier,
         _query: MediaQuery,
+        _reach: MediaReach,
     ) -> ServiceResult<MediaPage> {
         unavailable()
     }
@@ -261,6 +276,7 @@ pub trait DataService: Send + Sync + 'static {
         _plugin: &Identifier,
         _id: &str,
         _patch: MediaPatch,
+        _reach: MediaReach,
     ) -> ServiceResult<MediaItem> {
         unavailable()
     }
@@ -353,6 +369,19 @@ pub trait ContentService: Send + Sync + 'static {
         _entity_type: &Identifier,
         _id: &str,
     ) -> ServiceResult<Option<Value>> {
+        unavailable()
+    }
+
+    /// The id of the item of this type at an address, as a visit in the name of `acting` finds
+    /// it: for a person, the address of a version they may not see leads nowhere. Whether they
+    /// may see the item itself is not said: the caller asks [`Self::get`] for what may be told.
+    async fn locate(
+        &self,
+        _plugin: &Identifier,
+        _acting: &Acting,
+        _entity_type: &Identifier,
+        _path: &str,
+    ) -> ServiceResult<Option<String>> {
         unavailable()
     }
 
@@ -646,6 +675,15 @@ pub trait VisitorsService: Send + Sync + 'static {
         unavailable()
     }
 
+    /// What a visitor who is not signed in cannot open is left out of the sitemap.
+    async fn set_sitemap(
+        &self,
+        _plugin: &Identifier,
+        _pages: Vec<SitemapPage>,
+    ) -> ServiceResult<()> {
+        unavailable()
+    }
+
     /// Decided for the visitor of `scope` by each person's own audience choices.
     async fn cards(
         &self,
@@ -697,6 +735,7 @@ pub trait OutsideService: Send + Sync + 'static {
         _plugin: &Identifier,
         _id: &str,
         _width: u32,
+        _reach: MediaReach,
     ) -> ServiceResult<Vec<u8>> {
         unavailable()
     }

@@ -2227,7 +2227,8 @@ impl PluginManager {
         // An upgrade: what would the administrator have to see?
         let mut reasons: Vec<String> = Vec::new();
         let requested = package.manifest.requested();
-        review.added_capabilities = requested.difference(&previous.granted).cloned().collect();
+        let covered = Capability::covered(&requested, &previous.granted);
+        review.added_capabilities = requested.difference(&covered).cloned().collect();
         let granted: BTreeSet<Capability> = if let Some(change) = &publisher_change {
             reasons.push(self.change_reason(&id, change));
             BTreeSet::new()
@@ -2246,13 +2247,11 @@ impl PluginManager {
                 ),
                 Err(error) => reasons.push(format!("the running manifest is unreadable: {error}")),
             }
-            previous.granted.intersection(&requested).cloned().collect()
+            covered.clone()
         };
         // The restriction set never shrinks without review, whatever the gate says, and
         // the upgrade is security-critical if the old or the new version is.
-        let carried: BTreeSet<Capability> =
-            previous.granted.intersection(&requested).cloned().collect();
-        let weakening = self.weakening(&previous, &package.manifest, &carried);
+        let weakening = self.weakening(&previous, &package.manifest, &covered);
         reasons.extend(weakening.reasons());
         review.security_critical |= weakening.critical;
         let (new_restrictions, new_critical) = self.restrictions_with(&package.manifest, &granted);
@@ -2518,10 +2517,12 @@ impl PluginManager {
         if running.manifest.version == version {
             return;
         }
-        // Restored only if it restricts at least what the new version does.
+        // Restored only if it restricts at least what the new version does, and what the new
+        // version closes of the site would stay closed.
         let revertible =
             restriction::removed(&prepared.restrictions, &self.restrictions_of(previous))
-                .is_empty();
+                .is_empty()
+                && !restriction::opens_site(&prepared.active.manifest, &running.manifest);
         let probation = Arc::new(Probation::new(
             version,
             running.manifest.version.clone(),
@@ -3409,12 +3410,18 @@ impl PluginManager {
         }
         let manifest = self.read_manifest_at(&self.version_dir(id, version))?;
         let (own, _) = self.restrictions_with(&manifest, &granted);
-        let removed = restriction::names(&restriction::removed(&self.stub_material(record), &own));
+        let mut removed = restriction::removed(&self.stub_material(record), &own);
+        // A version whose manifest cannot be read may have closed something of the site.
+        let opens = self.read_manifest(record).map_or_else(
+            |_| !manifest.capabilities.contains(&Capability::SiteGate),
+            |current| restriction::opens_site(&current, &manifest),
+        );
+        removed.extend(opens.then(restriction::site_gate));
         Ok(RecoveryPlan {
             verification,
             contents,
             restrictions: restriction::names(&own),
-            removed,
+            removed: restriction::names(&removed),
         })
     }
 
@@ -4211,6 +4218,19 @@ impl PluginManager {
         crate::services::check_job(name, payload, &crate::services::JobOptions::default())
             .map_err(Error::from)?;
         plugin.invoker.job(name, payload).await
+    }
+
+    /// Deliver a notification that was kept ([`Host::keep_notification`]), as the plugin's grant
+    /// allows now, and wait for it. An error that says the plugin has no place
+    /// ([`Failure::Busy`](crate::hook_policy::Failure::Busy), `Suspended`) came before it ran.
+    pub async fn deliver_kept(&self, id: &Identifier, hook: &str, payload: Value) -> Result<()> {
+        let plugin = self.active_plugin(id)?;
+        if !plugin.manifest.hooks.iter().any(|h| h.name == hook) {
+            return Err(Error::access_denied(format!(
+                "plugin `{id}` does not subscribe to `{hook}` any more"
+            )));
+        }
+        plugin.invoker.kept(hook, &payload).await
     }
 
     /// Whether [`handle_request`](Self::handle_request) would pass `request` on, by all but its
@@ -5628,9 +5648,15 @@ impl PluginManager {
             .map(|old| old.security_critical)
             .unwrap_or(current.security_critical);
         let in_force = current.status == PluginStatus::Enabled || current.hold.is_some();
+        let opens = self
+            .read_manifest(current)
+            .is_ok_and(|old| restriction::opens_site(&old, manifest));
         Weakening {
             removed: if in_force {
-                restriction::removed(&old, &new)
+                let gate = opens.then(restriction::site_gate);
+                let mut removed = restriction::removed(&old, &new);
+                removed.extend(gate);
+                removed
             } else {
                 Vec::new()
             },

@@ -16,7 +16,7 @@
 //! | Elements made again, with their attributes | reconstruction, adoption | `max_elements`; the number and the bytes of attributes; steps |
 //! | Nodes of the tree, of every kind | sink | nodes, four for each of `max_elements`; those that are no elements take two bytes of the text or more on average |
 //! | Ancestors climbed, children and texts moved | [`Tree::append`](crate::dom::Tree::append), `reparent_children` | steps |
-//! | Text of headings within headings, read for each | `heading_ids`, `SafeHtml::toc` | steps of their own |
+//! | Text of headings within headings, read for each | `heading_ids`, `Anchors::place`, `SafeHtml::toc` | steps of their own |
 //!
 //! The other passes (cleaning, serializing, links, plain text, summaries) visit each node a fixed
 //! number of times.

@@ -41,3 +41,14 @@ site-error-none = Aucune réponse du serveur
 site-error-status = Erreur { NUMBER($status, useGrouping: "false") }
 site-error-home = Aller à la page d’accueil
 site-card-description = { $name } sur { $site }
+
+## L’espace d’une personne connectée.
+site-account-title = Votre compte
+site-account-description = Vos pages sur { $site }.
+site-account-empty = Il n’y a encore rien pour vous ici.
+
+## A page a plugin closed.
+site-closed-title = Cette page n’est pas ouverte à tous
+site-closed-body = Vous ne pouvez pas voir cette page pour le moment.
+site-closed-password = Saisir le mot de passe
+site-closed-sign-in = Se connecter

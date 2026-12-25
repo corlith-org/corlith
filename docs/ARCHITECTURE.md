@@ -551,7 +551,11 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   once and hands their jobs back (`Worker::cancel`) only once each aborted handler has stopped
   (AL11; one that does not stop keeps its lease until that runs out, AN7), so no handler works on after its application's hooks are gone and none runs beside
   another instance's claim of the same job; the command line's `serve` and `jobs work` shut the
-  workers down gracefully before that.
+  workers down gracefully before that. Requests that may change something run on a task of their
+  own (`corlith_http::finish`, the outermost layer of `App::serve_with_shutdown`): a client that
+  leaves loses the answer, never half of the change; at most 256 go on like that at once,
+  16 of one client address, under the limits they had, and a server that stops waits up to 20
+  seconds for them.
 - **Stages and pending revisions** (migration `0003_stages`). A row and each revision may carry
   a `stage` label (opaque to the entity crate), a revision names the revision it was made from
   (`parent_id`), and a row may record one **pending revision** (`pending_revision_id`,
@@ -1243,8 +1247,9 @@ REST layer for the UI.
     `CacheMetadata::uncacheable()` and is never stored or served to another visitor (but for a
     card's page, which holds no signed address).
   - *Jobs.* `media.derive` (one per configured rendition after an image upload, within the image
-    limits), the hourly `media.collect_garbage` schedule and `media.remove_objects` every five
-    minutes (below).
+    limits), `media.prepare` every five minutes (the renditions of public pictures that were
+    there before a rendition was configured), the hourly `media.collect_garbage` schedule and
+    `media.remove_objects` every five minutes (below).
   - *Removing stored objects* (thirty-third review Z2). Every deletion of a file's row — an
     erasure, a deletion through the library, a garbage collection — records, in the same
     transaction, each stored object it had (the original and every rendition, on whichever
@@ -1496,7 +1501,7 @@ SQLite or several instances against one server behave the same.
     jobs system lives inside the services). Two handlers for one type, or a schedule
     without a handler, fail the build and name the module.
   - *Workers.* `corlith serve` starts workers for `[jobs.queues]` (default `default`,
-    `mail`, `mail_resets`, `packages`), the scheduler and lease recovery (`jobs.workers = false` leaves
+    `mail`, `mail_resets`, `packages`, `notifications`), the scheduler and lease recovery (`jobs.workers = false` leaves
     that to `corlith jobs work` processes), and shuts them down after the server has
     drained its requests: running jobs finish within `jobs.shutdown_grace_secs`, the rest are
     handed back with the attempt uncounted. Several instances on one database are safe
@@ -1643,8 +1648,9 @@ SQLite or several instances against one server behave the same.
   HTML-namespace elements (SVG, MathML, scripts, styles, frames, embeds, forms, templates,
   `base`/`meta`/`link` are removed with their content, other elements unwrapped), allowed
   attributes with validated values, URLs (each `srcset` candidate too) whose scheme is
-  allowed after removing what a browser ignores, `rel="noopener noreferrer"` (and
-  `nofollow`) forced on links, `target` only `_blank`, `class` only from a per-element
+  allowed after removing what a browser ignores, `rel="noopener noreferrer"` forced on
+  links (and `nofollow` on those that leave the site, by the policy; `nofollow ugc` on them in what
+  a visitor wrote; the site's origin is given with `CompiledFormat::on_site`), `target` only `_blank`, `class` only from a per-element
   list, `id` only on headings and only with a prefix ending in `-`. Output is accepted at a
   fixed point only (it parses and cleans back to the same bytes), which refuses mutation
   attacks and makes sanitising idempotent. A policy can only select from a reviewed
@@ -2268,7 +2274,8 @@ frontend's `Composer` are the editor.
 - **What a pending version names counts** (sixteenth review G3, G15): its references are indexed
   apart (`entity_pending_references`), so `restrict`, `set_null` and `cascade` deletes refuse to
   remove an item a pending version names; its files are in use by the item from the pending save
-  (`entity.pending_saved`, an in-process notification no plugin may subscribe to), so they stay
+  (`entity.pending_saved`, an in-process notification no plugin may subscribe to; plugins have
+  `entity.<type>.pending_saved`, which names the item and none of its values), so they stay
   permanent, pass the writer rule for whoever moves the version, and are released when the
   version is promoted or replaced. **Item settings** (manual alias, page metadata, menu place) of
   a published staged item change only in a save that publishes it (sixteenth review G2,
@@ -3622,6 +3629,8 @@ it commits with the change or not at all — and carried into the audit log unde
 for records only) by this process's follow-up runner, at every start and every minute by the
 scheduled job: never by the request that made the change, so a client that goes away, a crash
 or a busy gate after the commit loses nothing, and no content request waits for the gate. The
+change wakes the runner once it has committed (`corlith_db::Tx::after_commit`), never before: a
+runner that looked earlier found nothing and left the record to the scheduled job. The
 check counts a record still waiting as recorded.
 
 A tool that saves content declares that its change is recorded as a revision

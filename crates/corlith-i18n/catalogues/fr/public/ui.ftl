@@ -35,6 +35,8 @@ ui-listing-feed = Flux
 
 ## The frame of every public page.
 ui-shell-skip = Aller au contenu principal
+ui-shell-to-top = Retour en haut
+ui-shell-sections = Sur cette page
 ui-shell-main-menu = Principal
 ui-shell-footer-menu = Pied de page
 ui-shell-account = Compte

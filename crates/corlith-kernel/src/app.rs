@@ -148,6 +148,11 @@ pub struct App {
     _plugin_dir: Option<tempfile::TempDir>,
 }
 
+/// How long a server that stops waits for changes whose clients left. With
+/// `jobs.shutdown_grace_secs` after it, it stays well below the 90 seconds that
+/// `docs/guide/self-hosting.md` has process managers wait.
+const FINISHING: std::time::Duration = std::time::Duration::from_secs(20);
+
 impl App {
     pub fn builder(settings: Settings) -> AppBuilder {
         AppBuilder::new(settings)
@@ -184,15 +189,39 @@ impl App {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        // Around everything else: what was begun is carried out when its client leaves.
+        let trusted = self.ctx.settings.http.trusted_proxy_networks();
+        let unfinished = corlith_http::finish::Unfinished::new(move |request| {
+            let axum::extract::ConnectInfo(peer) = request
+                .extensions()
+                .get::<axum::extract::ConnectInfo<SocketAddr>>(
+            )?;
+            let client = crate::client::client_ip(&trusted, peer.ip(), request.headers());
+            // Of an IPv6 address its /64, which is one customer's.
+            match corlith_media::ClientKey::from_ip(client) {
+                corlith_media::ClientKey::Ip(client) => Some(client),
+                corlith_media::ClientKey::Unknown => None,
+            }
+        });
         let served = axum::serve(
             listener,
             self.router
                 .clone()
+                .layer(axum::middleware::from_fn_with_state(
+                    unfinished.clone(),
+                    corlith_http::finish::run_to_end,
+                ))
                 .into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(shutdown)
         .await
         .map_err(|error| Error::internal(format!("server: {error}")));
+        if tokio::time::timeout(FINISHING, unfinished.finished())
+            .await
+            .is_err()
+        {
+            tracing::warn!("requests whose clients left were still running at the stop; cut off");
+        }
         // Requests are done: running jobs finish (up to the grace period) or are handed back.
         self.shutdown_workers().await;
         served
@@ -628,6 +657,11 @@ impl AppBuilder {
                 ctx.clone(),
                 crate::plugin_data::observe,
             ))
+            // What a plugin closed is answered before any page is made.
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                crate::plugin_visitors::gate::guard,
+            ))
             // Inside the session: what plugins may ask about the visitor of this request.
             .layer(axum::middleware::from_fn_with_state(
                 ctx.clone(),
@@ -721,6 +755,11 @@ impl AppBuilder {
             crate::themes::serve::router(ctx.clone()),
             security.clone(),
         );
+        // The sheets of designs, likewise.
+        let design_sheets = corlith_http::security::apply(
+            crate::design::serve::router(ctx.clone()),
+            security.clone(),
+        );
         // Where mail programs unsubscribe a reader, and a new sender is confirmed: outside the session and the CSRF check.
         let unsubscribe = corlith_http::security::apply(
             crate::plugin_mail::router(ctx.clone())
@@ -756,6 +795,7 @@ impl AppBuilder {
             .merge(api)
             .nest_service(ASSET_PATH, assets)
             .merge(theme_files)
+            .merge(design_sheets)
             .merge(catalogues)
             .merge(unsubscribe)
             .merge(health)
@@ -1051,7 +1091,9 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::stages::StageSetSchema));
         config.register_schema(Arc::new(crate::search::SettingsSchema));
         config.register_schema(Arc::new(crate::cards::SettingsSchema));
+        config.register_schema(Arc::new(crate::films::FilmsSchema));
         crate::media::start_renditions(&config, &settings, &mut media_settings).await?;
+        crate::media::start_films(&config, &settings, &mut media_settings).await?;
         let subtypes = SubtypeStore::new(
             config.clone(),
             Arc::clone(&entity_types),
@@ -1220,6 +1262,7 @@ impl AppBuilder {
             pages.kernel_bin().clone(),
         );
         config.register_schema(Arc::new(crate::themes::DocumentSchema::new(&plugins)));
+        config.register_schema(Arc::new(crate::design::site::DocumentSchema));
         // Text formats: checked on every entity save (`entity.validate`), compiled from
         // configuration once the modules are installed.
         let text = crate::text::TextService::new(crate::text::TextWiring {
@@ -1230,6 +1273,7 @@ impl AppBuilder {
             document_cache: pages.kernel_bin().clone(),
             cache: cache.clone(),
             clock: Arc::clone(&clock),
+            origin: BaseUrl::parse(&settings.app.base_url)?.origin().to_string(),
             translations: crate::language::configuration::ConfigTranslations::new(
                 config.clone(),
                 pages.kernel_bin().clone(),
@@ -1364,6 +1408,7 @@ impl AppBuilder {
             settings: settings.clone(),
         })?;
         crate::plugin_mail_jobs::declare(&mut kernel_jobs);
+        crate::plugin_kept::declare(&mut kernel_jobs);
         declared_jobs.insert(0, (KERNEL_PRODUCER, kernel_jobs));
         let job_system = JobSystem::build(
             &settings.jobs,
@@ -1438,6 +1483,7 @@ impl AppBuilder {
         );
         let ctx = AppContext::new(
             Services {
+                happenings: crate::plugin_events::Happenings::default(),
                 visits: crate::plugin_visits::VisitLog::default(),
                 browse: crate::browse::Memory::default(),
                 visitors: crate::plugin_visitors::Visiting::default(),
@@ -1501,6 +1547,7 @@ impl AppBuilder {
         ctx.jobs
             .register(&ctx.downgrade(), declared_jobs, &ctx.settings.preview)?;
         crate::plugins::invalidate_decisions_on_changes(&ctx);
+        crate::plugin_visitors::gate::watch(&ctx);
         ctx.entity_access.attach_plugins(&ctx.plugins);
         // Generated aliases follow every save of an item with a public page.
         crate::paths::register_hooks(&ctx)?;
@@ -1664,6 +1711,7 @@ fn built_in(
         Arc::new(crate::display::DisplayModule),
         Arc::new(crate::terms::TermsModule),
         Arc::new(crate::composition::CompositionModule),
+        Arc::new(crate::design::DesignModule),
         Arc::new(crate::editorial::EditorialModule),
         Arc::new(crate::language::LanguageModule),
         Arc::new(crate::themes::ThemesModule),

@@ -5,6 +5,7 @@
 //! canonical string form (`entity:read:article`, `http:fetch:api.example.com`) is what
 //! manifests, the state store and the consent screen use.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -49,6 +50,8 @@ pub enum Capability {
     PagePieces,
     /// `media:read`: the media library, private files included.
     MediaRead,
+    /// `media:public`: the public files of the media library, and nothing else of it.
+    MediaPublic,
     /// `media:write`: adding to and describing the media library.
     MediaWrite,
     /// `content:meta`: addresses, search metadata and redirects of content.
@@ -95,6 +98,8 @@ pub enum Capability {
     LinksShort,
     /// `site:files`: the text files of the site.
     SiteFiles,
+    /// `sitemap:pages`: its public pages in the sitemap.
+    SitemapPages,
     /// `cards:visible`: cards a visitor may see.
     CardsVisible,
     /// `accounts:observe`: when accounts are made and used.
@@ -135,6 +140,7 @@ impl Capability {
             | Self::VisitorRead
             | Self::VisitsRead
             | Self::MediaRead
+            | Self::MediaPublic
             | Self::MediaWrite
             | Self::ContentMeta
             | Self::ContentDates
@@ -166,6 +172,7 @@ impl Capability {
             | Self::LinksShort
             | Self::PageHead
             | Self::SiteFiles
+            | Self::SitemapPages
             | Self::SiteGate => Weight::Reach,
             Self::Log
             | Self::Kv
@@ -174,6 +181,20 @@ impl Capability {
             | Self::Jobs
             | Self::PagePieces => Weight::Own,
         }
+    }
+
+    /// Whether whoever granted `self` let the plugin do everything `other` lets it do: `other`
+    /// is then no new right of an upgrade. It says nothing of what the broker allows: there each
+    /// import names the capabilities it takes.
+    pub fn includes(&self, other: &Self) -> bool {
+        self == other || matches!((self, other), (Self::MediaRead, Self::MediaPublic))
+    }
+
+    /// Those of `requested` that `granted` covers, itself or by a right that
+    /// [`includes`](Self::includes) it.
+    pub fn covered(requested: &BTreeSet<Self>, granted: &BTreeSet<Self>) -> BTreeSet<Self> {
+        let given = |asked: &&Self| granted.iter().any(|held| held.includes(asked));
+        requested.iter().filter(given).cloned().collect()
     }
 
     /// The first interface version that has it.
@@ -193,6 +214,7 @@ impl Capability {
             | Self::PageHead
             | Self::PagePieces
             | Self::MediaRead
+            | Self::MediaPublic
             | Self::MediaWrite
             | Self::ContentMeta
             | Self::Redirect(_)
@@ -215,6 +237,7 @@ impl Capability {
             | Self::RedirectsRules
             | Self::LinksShort
             | Self::SiteFiles
+            | Self::SitemapPages
             | Self::CardsVisible
             | Self::AccountsObserve
             | Self::AccountsAsk
@@ -252,6 +275,7 @@ impl Capability {
             Self::PageHead => msg!("plugin-capability-page-head"),
             Self::PagePieces => msg!("plugin-capability-page-pieces"),
             Self::MediaRead => msg!("plugin-capability-media-read"),
+            Self::MediaPublic => msg!("plugin-capability-media-public"),
             Self::MediaWrite => msg!("plugin-capability-media-write"),
             Self::ContentMeta => msg!("plugin-capability-content-meta"),
             Self::Redirect(host) => msg!("plugin-capability-redirect", host = host.to_string()),
@@ -274,6 +298,7 @@ impl Capability {
             Self::RedirectsRules => msg!("plugin-capability-redirects-rules"),
             Self::LinksShort => msg!("plugin-capability-links-short"),
             Self::SiteFiles => msg!("plugin-capability-site-files"),
+            Self::SitemapPages => msg!("plugin-capability-sitemap-pages"),
             Self::CardsVisible => msg!("plugin-capability-cards-visible"),
             Self::AccountsObserve => msg!("plugin-capability-accounts-observe"),
             Self::AccountsAsk => msg!("plugin-capability-accounts-ask"),
@@ -298,6 +323,7 @@ impl Capability {
                 | Self::VisitsRead
                 | Self::PageHead
                 | Self::MediaRead
+                | Self::MediaPublic
                 | Self::MediaWrite
                 | Self::ContentMeta
                 | Self::Redirect(_)
@@ -316,6 +342,7 @@ impl Capability {
                 | Self::RedirectsRules
                 | Self::LinksShort
                 | Self::SiteFiles
+                | Self::SitemapPages
                 | Self::CardsVisible
                 | Self::AccountsObserve
                 | Self::AccountsAsk
@@ -343,6 +370,7 @@ impl fmt::Display for Capability {
             Self::PageHead => f.write_str("page:head"),
             Self::PagePieces => f.write_str("page:pieces"),
             Self::MediaRead => f.write_str("media:read"),
+            Self::MediaPublic => f.write_str("media:public"),
             Self::MediaWrite => f.write_str("media:write"),
             Self::ContentMeta => f.write_str("content:meta"),
             Self::Redirect(host) => write!(f, "redirect:{host}"),
@@ -365,6 +393,7 @@ impl fmt::Display for Capability {
             Self::RedirectsRules => f.write_str("redirects:rules"),
             Self::LinksShort => f.write_str("links:short"),
             Self::SiteFiles => f.write_str("site:files"),
+            Self::SitemapPages => f.write_str("sitemap:pages"),
             Self::CardsVisible => f.write_str("cards:visible"),
             Self::AccountsObserve => f.write_str("accounts:observe"),
             Self::AccountsAsk => f.write_str("accounts:ask"),
@@ -399,6 +428,7 @@ impl FromStr for Capability {
             (Some("page"), Some("head"), None) => Self::PageHead,
             (Some("page"), Some("pieces"), None) => Self::PagePieces,
             (Some("media"), Some("read"), None) => Self::MediaRead,
+            (Some("media"), Some("public"), None) => Self::MediaPublic,
             (Some("media"), Some("write"), None) => Self::MediaWrite,
             (Some("content"), Some("meta"), None) => Self::ContentMeta,
             (Some("accounts"), Some("sign_in"), None) => Self::AccountsSignIn,
@@ -420,6 +450,7 @@ impl FromStr for Capability {
             (Some("redirects"), Some("rules"), None) => Self::RedirectsRules,
             (Some("links"), Some("short"), None) => Self::LinksShort,
             (Some("site"), Some("files"), None) => Self::SiteFiles,
+            (Some("sitemap"), Some("pages"), None) => Self::SitemapPages,
             (Some("cards"), Some("visible"), None) => Self::CardsVisible,
             (Some("accounts"), Some("observe"), None) => Self::AccountsObserve,
             (Some("accounts"), Some("ask"), None) => Self::AccountsAsk,
@@ -571,6 +602,7 @@ mod tests {
             "page:head",
             "page:pieces",
             "media:read",
+            "media:public",
             "media:write",
             "content:meta",
             "redirect:pay.example.com",
@@ -593,6 +625,7 @@ mod tests {
             "redirects:rules",
             "links:short",
             "site:files",
+            "sitemap:pages",
             "cards:visible",
             "accounts:observe",
             "accounts:ask",
@@ -668,6 +701,7 @@ mod tests {
             "page:head:x",
             "media",
             "media:delete",
+            "media:public:x",
             "content",
             "content:meta:article",
             "accounts",
@@ -702,6 +736,8 @@ mod tests {
             "links",
             "links:short:x",
             "site:files:x",
+            "sitemap",
+            "sitemap:pages:x",
             "cards",
             "cards:read",
             "accounts:observe:x",
@@ -716,6 +752,22 @@ mod tests {
             assert!(text.parse::<Capability>().is_err(), "{text:?} should fail");
         }
         assert!(serde_json::from_str::<Capability>("\"entity:read:*\"").is_err());
+    }
+
+    #[test]
+    fn only_the_whole_library_includes_its_public_files() {
+        let set = |all: &[&str]| -> BTreeSet<Capability> {
+            all.iter()
+                .map(|text| text.parse().expect("valid"))
+                .collect()
+        };
+        let covered = |asked: &[&str], held: &[&str]| Capability::covered(&set(asked), &set(held));
+        assert_eq!(
+            covered(&["media:public", "log"], &["media:read", "kv"]),
+            set(&["media:public"])
+        );
+        assert!(covered(&["media:read"], &["media:public", "media:write"]).is_empty());
+        assert!(covered(&["media:public"], &["media:write"]).is_empty());
     }
 
     #[test]
@@ -744,6 +796,7 @@ mod tests {
             ("visits:read", true),
             ("page:head", true),
             ("media:read", true),
+            ("media:public", true),
             ("media:write", true),
             ("content:meta", true),
             ("redirect:pay.example.com", true),

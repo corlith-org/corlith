@@ -121,6 +121,9 @@ promised):
 </div>
 ```
 
+The messages of the site come first in `main`. On a page with a look of its own, everything after
+them is in one more element, `<div class="site-page">`.
+
 Pieces are `<section class="piece" data-piece="text|terms|content|listing|plugin">` with an
 `<h2 class="piece-title">` when they have a heading; menus are `<nav class="piece--menu">`.
 

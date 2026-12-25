@@ -333,6 +333,15 @@ impl KernelHost {
 
 #[async_trait]
 impl Host for KernelHost {
+    async fn keep_notification(
+        &self,
+        plugin: &Identifier,
+        hook: &str,
+        payload: &Value,
+    ) -> Result<()> {
+        crate::plugin_kept::keep(&self.site.context()?, plugin, hook, payload).await
+    }
+
     /// Sanitized ([`sanitize_log_line`]), rate-limited per plugin (excess lines are
     /// dropped and counted), and passed as a structured field, never as a format string.
     async fn log(&self, plugin: &Identifier, level: LogLevel, message: &str) {

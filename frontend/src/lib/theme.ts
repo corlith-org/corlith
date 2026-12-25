@@ -1,3 +1,4 @@
+import type { PageStyles } from "../types/design";
 import type { Arrangement, PageKind, ThemeProp, ZoneName } from "../types/contract";
 
 /** The look when the server sends no theme (the admin) or the site uses none. */
@@ -33,7 +34,7 @@ export function pageKind(component: string): PageKind | null {
   if (component === "Site/Home") {
     return "home";
   }
-  if (component === "Site/Entity" || component === "Site/Preview" || component === "Site/Card" || component === "Site/Plugin") {
+  if (component === "Site/Entity" || component === "Site/Preview" || component === "Site/Card" || component === "Site/Plugin" || component === "Site/Account") {
     return "item";
   }
   if (component === "Site/Term") {
@@ -45,7 +46,7 @@ export function pageKind(component: string): PageKind | null {
   if (component === "Site/Search") {
     return "search";
   }
-  if (component === "Error") {
+  if (component === "Error" || component === "Site/Closed") {
     return "error";
   }
   if (component.startsWith("Auth/")) {
@@ -62,9 +63,10 @@ export function isThemeStyle(href: string): boolean {
 /**
  * The stylesheets a page of `kind` links: the token stylesheet on every themed page — on account
  * pages the colours-only one, nothing else — and the theme's own stylesheets only on pages that take
- * no credentials, nothing in the admin.
+ * no credentials, nothing in the admin. The sheets of the page's designs (`pageStyles`) come last, on
+ * the same pages as the theme's.
  */
-export function wantedStyles(theme: ThemeProp | undefined, kind: PageKind | null): string[] {
+export function wantedStyles(theme: ThemeProp | undefined, kind: PageKind | null, pageStyles?: unknown): string[] {
   if (theme === undefined || kind === null) {
     return [];
   }
@@ -72,8 +74,77 @@ export function wantedStyles(theme: ThemeProp | undefined, kind: PageKind | null
     return typeof theme.account_tokens === "string" ? [theme.account_tokens].filter(isThemeStyle) : [];
   }
   const hrefs = theme.tokens === null ? [] : [theme.tokens];
-  hrefs.push(...theme.stylesheets);
+  hrefs.push(...theme.stylesheets, ...sheetsOf(pageStyles));
   return hrefs.filter(isThemeStyle);
+}
+
+/** The sheets of a `page_styles` prop; none for anything else. */
+function sheetsOf(pageStyles: unknown): string[] {
+  const sheets: unknown = typeof pageStyles === "object" && pageStyles !== null && "sheets" in pageStyles ? pageStyles.sheets : null;
+  return Array.isArray(sheets) ? sheets.filter((href) => typeof href === "string") : [];
+}
+
+/** What a page's own design says of the page itself (`PageStyles`), for pages whose kind shows designs. */
+export interface PageFrame {
+  frame: "theme" | "full_width" | "blank";
+  hideTitle: boolean;
+  /** The class of the page itself. */
+  look: string | undefined;
+  readingBar: boolean;
+  snaps: boolean;
+  dots: boolean;
+  toTop: Exclude<PageStyles["to_top"], "none">;
+}
+
+/** {@link PageFrame} of a `page_styles` prop; the site's own for anything else, and on account pages. `usual`: the site's button to the top. */
+export function pageFrame(kind: PageKind, pageStyles: unknown, usual?: unknown): PageFrame {
+  const { frame, hide_title, class: look, reading_bar, snaps, dots, to_top: own } = (typeof pageStyles === "object" && pageStyles !== null && kind !== "account" ? pageStyles : {}) as Record<string, unknown>;
+  const to_top = own ?? (kind === "account" ? undefined : usual);
+  return {
+    frame: frame === "full_width" || frame === "blank" ? frame : "theme",
+    hideTitle: hide_title === true,
+    look: typeof look === "string" && /^d-[a-z0-9]+$/.test(look) ? look : undefined,
+    readingBar: reading_bar === true,
+    snaps: snaps === true,
+    dots: dots === true,
+    toTop: to_top === "arrow" || to_top === "words" || to_top === "ring" ? to_top : undefined,
+  };
+}
+
+/** How long a new page waits for the sheets of its designs. */
+const SHEET_WAIT = 500;
+
+/**
+ * Fetch the sheets of the designs of the page about to be shown, so that it is not seen without
+ * them; resolved once they are here, have failed or half a second has gone.
+ */
+export async function awaitSheets(doc: Document, component: string, props: Record<string, unknown> | undefined): Promise<void> {
+  const kind = pageKind(component);
+  if (kind === null || kind === "account") {
+    return;
+  }
+  const linked = Array.from(doc.head.querySelectorAll("link[data-theme-style]")).map((link) => link.getAttribute("href"));
+  const missing = sheetsOf(props?.page_styles).filter((href) => isThemeStyle(href) && !linked.includes(href));
+  if (missing.length === 0) {
+    return;
+  }
+  const arrivals = missing.map(
+    (href) =>
+      new Promise<void>((resolve) => {
+        const link = doc.createElement("link");
+        link.rel = "preload";
+        link.setAttribute("as", "style");
+        link.setAttribute("href", href);
+        const arrived = () => {
+          link.remove();
+          resolve();
+        };
+        link.addEventListener("load", arrived);
+        link.addEventListener("error", arrived);
+        doc.head.appendChild(link);
+      }),
+  );
+  await Promise.race([Promise.all(arrivals), new Promise((resolve) => setTimeout(resolve, SHEET_WAIT))]);
 }
 
 /** Make the theme stylesheet links of `doc` exactly `hrefs`, in order, after the frontend's own. */
@@ -84,13 +155,16 @@ export function syncStyles(doc: Document, hrefs: readonly string[]): void {
       link.remove();
     }
   }
-  for (const href of hrefs) {
-    if (!present.some((link) => link.isConnected && link.getAttribute("href") === href)) {
+  const kept = present.filter((link) => link.isConnected);
+  for (const [at, href] of hrefs.entries()) {
+    if (!kept.some((link) => link.getAttribute("href") === href)) {
       const link = doc.createElement("link");
       link.rel = "stylesheet";
       link.setAttribute("href", href);
       link.setAttribute("data-theme-style", "");
-      doc.head.appendChild(link);
+      // Before the first kept one that comes later: which sheet wins is decided by their order.
+      const later = hrefs.slice(at + 1);
+      doc.head.insertBefore(link, kept.find((other) => later.includes(other.getAttribute("href") ?? "")) ?? null);
     }
   }
 }

@@ -332,7 +332,16 @@ async fn c1_a_working_copy_passes_the_same_author_checks_as_a_save(db: Db) {
         json!({ "image": { "file_id": private.id, "alt": "A picture" } }),
         json!({ "body": image_part(private.id) }),
     ] {
-        let saved = working::save(ctx, &author, &new_story(), "default", None, draft(value)).await;
+        let saved = working::save(
+            ctx,
+            &author,
+            &new_story(),
+            "default",
+            None,
+            None,
+            draft(value),
+        )
+        .await;
         assert!(
             matches!(&saved, Err(Error::Validation(_))),
             "C1: a draft newly referenced a file its author may not use: {saved:?}"
@@ -344,6 +353,7 @@ async fn c1_a_working_copy_passes_the_same_author_checks_as_a_save(db: Db) {
         &author,
         &new_story(),
         "default",
+        None,
         None,
         draft(json!({ "note": { "value": "<p>rich</p>", "format": "rich" } })),
     )
@@ -358,6 +368,7 @@ async fn c1_a_working_copy_passes_the_same_author_checks_as_a_save(db: Db) {
         &author,
         &new_story(),
         "default",
+        None,
         None,
         Draft {
             title: String::new(),
@@ -1282,6 +1293,7 @@ async fn c9_working_copies_go_with_their_account(db: Db) {
             who,
             &new_story(),
             "default",
+            None,
             None,
             draft(json!({ "secret": "draft" })),
         )

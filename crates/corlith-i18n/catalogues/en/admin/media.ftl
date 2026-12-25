@@ -97,3 +97,9 @@ admin-media-same-content = Identical files
 admin-media-same-content-description = These files you may manage have exactly the same content. Erasing this one leaves them: erase each one from its own page.
 admin-media-renditions-title = Visitors load every picture in full size
 admin-media-renditions = This site makes no smaller copies of its pictures, so pages load slowly on a phone. Whoever runs the site can add the lines below to its settings file and start it again. Pictures that are here already get their smaller copies when somebody first looks at them.
+
+## Films of outside services
+
+admin-media-films = Films of outside services
+admin-media-films-description = Plugins may show films of these services. Allowed, a film plays on the page once a visitor presses play; the page says beforehand which service is contacted. Not allowed, it stays a link.
+admin-media-films-host = Contacts { $host } after the press. The service learns the visitor’s address and that the film is on your site.

@@ -31,7 +31,8 @@ struct Page {
     proposed: String,
     /// What was chosen, else what is proposed; empty: at its own address only.
     address: String,
-    /// Whether it answers at `address` now. (Another page may have the address.)
+    /// Whether it answers at `address` now. (Another plugin's page, or one of the site, may have
+    /// the address.)
     in_use: bool,
 }
 
@@ -46,7 +47,7 @@ pub async fn index(
     let mut plugins: Vec<Value> = Vec::new();
     for plugin in ctx.plugins.list().await?.iter().filter(|p| p.active) {
         let choices = chosen.plugins.get(&plugin.id);
-        let pages: Vec<Page> = addresses::pages(&plugin.manifest)
+        let mut pages: Vec<Page> = addresses::pages(&plugin.manifest)
             .map(|route| {
                 let proposed = route.mount.clone().unwrap_or_default();
                 let address = choices
@@ -66,6 +67,9 @@ pub async fn index(
                 }
             })
             .collect();
+        for page in pages.iter_mut().filter(|page| page.in_use) {
+            page.in_use = ctx.paths.alias_at(&page.address).await?.is_none();
+        }
         if !pages.is_empty() {
             plugins.push(json!({
                 "id": plugin.id,

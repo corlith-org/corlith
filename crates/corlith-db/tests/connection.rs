@@ -266,6 +266,43 @@ async fn sqlite_writers_queue_behind_begin_write(db: Db) {
     assert_eq!(count(&db).await, 3);
 }
 
+/// A write that misses its turn for longer than SQLite itself waits is asked for again instead of
+/// failing ("database is locked", which visitors saw as a server error under load): one statement,
+/// and a transaction that begins.
+#[corlith_db::test]
+async fn sqlite_writes_outwait_a_rush(db: Db) {
+    db.migrate(&[NOTES]).await.expect("migrates");
+    if db.backend() != Backend::Sqlite {
+        return;
+    }
+    let mut busy = db.begin_write().await.expect("a long write");
+    busy.execute(&insert(1)).await.expect("written");
+    let (one, other) = (db.clone(), db.clone());
+    let alone = tokio::spawn(async move { one.execute(&insert(2)).await });
+    let begun = tokio::spawn(async move {
+        let mut tx = other.begin_write().await?;
+        tx.execute(&insert(3)).await?;
+        tx.commit().await
+    });
+    // Whoever has less time than that is told in time.
+    let short = std::time::Duration::from_millis(300);
+    let started = Instant::now();
+    let deadline = Instant::now() + short;
+    let refused = corlith_core::deadline::within(deadline, async { db.execute(&insert(4)).await });
+    refused.await.expect_err("no time to wait");
+    assert!(started.elapsed() < SQLITE_BUSY_TIMEOUT / 2);
+
+    tokio::time::sleep(SQLITE_BUSY_TIMEOUT + short).await;
+    busy.commit().await.expect("committed");
+    let written = alone.await.expect("joined").expect("the statement waited");
+    assert_eq!(written, 1, "once");
+    begun
+        .await
+        .expect("joined")
+        .expect("the transaction waited");
+    assert_eq!(count(&db).await, 3);
+}
+
 #[tokio::test]
 async fn connect_refuses_unknown_schemes_and_bad_urls() {
     let settings = |url: &str| DatabaseSettings {

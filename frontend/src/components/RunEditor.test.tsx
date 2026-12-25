@@ -48,6 +48,9 @@ describe("RunEditor", () => {
     render(<Harness seen={seen} />);
     expect(fireEvent.keyDown(box(), { key: "u", ctrlKey: true })).toBe(false);
     expect(fireEvent.keyDown(box(), { key: "x", ctrlKey: true })).toBe(true);
+    const input = (inputType: string) => box().dispatchEvent(new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true }));
+    expect(["formatBold", "insertFromDrop", "insertFromPaste", "insertParagraph"].map(input)).toEqual([false, false, false, false]);
+    expect(input("insertText")).toBe(true);
     expect(seen).not.toHaveBeenCalled();
   });
 
@@ -137,6 +140,14 @@ describe("RunEditor", () => {
     expect(seen).toHaveBeenLastCalledWith([{ text: "hello<b>X</b> world" }]);
     fireEvent.drop(box(), { dataTransfer: { getData: () => "!" } });
     expect(seen.mock.calls.at(-1)?.[0]).toEqual([{ text: expect.stringContaining("!") as string }]);
+  });
+
+  it("pastes nothing the server would refuse: no tabs, control characters or foreign line ends", () => {
+    const seen = vi.fn();
+    render(<Harness seen={seen} />);
+    select(box(), 5);
+    fireEvent.paste(box(), { clipboardData: { getData: () => "\ta\u0007b\r\nc" } });
+    expect(seen).toHaveBeenLastCalledWith([{ text: "hello ab\nc world" }]);
   });
 
   it("reads typed text back as runs on input and on blur only when it changed", () => {

@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useMessages } from "../../hooks/useMessages";
 import { cx } from "../../lib/cx";
 import { Button } from "../Button";
-import { Time, useHydrated } from "../display";
+import { useHydrated } from "../display";
 import { useWord } from "./context";
 import { number, text, whole, type Untrusted } from "./values";
 import { writeNumber } from "../../lib/written";
@@ -48,52 +48,6 @@ export function ProgressView({ node }: { node: Untrusted }) {
         {percent}
       </progress>
     </div>
-  );
-}
-
-const pad = (value: number) => String(value).padStart(2, "0");
-
-/** The date without scripts; the time left with them. Not announced as it changes. */
-export function CountdownView({ node }: { node: Untrusted }) {
-  const word = useWord();
-  const hydrated = useHydrated();
-  const until = Date.parse(text(node.until));
-  const [now, setNow] = useState(() => Date.now());
-  const over = now >= until;
-  useEffect(() => {
-    if (over || Number.isNaN(until)) {
-      return undefined;
-    }
-    const timer = setInterval(() => {
-      setNow(Date.now());
-    }, 1000);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [over, until]);
-  if (Number.isNaN(until)) {
-    return null;
-  }
-  if (hydrated && over) {
-    return <p className="ui-countdown">{text(node.after)}</p>;
-  }
-  const seconds = Math.max(0, Math.floor((until - now) / 1000));
-  return (
-    <p className="ui-countdown">
-      {hydrated && (
-        <span role="timer" className="ui-countdown__left">
-          {word("countdown", {
-            days: Math.floor(seconds / 86_400),
-            hours: pad(Math.floor(seconds / 3600) % 24),
-            minutes: pad(Math.floor(seconds / 60) % 60),
-            seconds: pad(seconds % 60),
-          })}
-        </span>
-      )}{" "}
-      <span className="ui-muted">
-        {word("until")} <Time value={text(node.until)} />
-      </span>
-    </p>
   );
 }
 

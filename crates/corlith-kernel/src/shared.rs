@@ -105,11 +105,12 @@ impl KernelSharedProps {
 #[async_trait]
 impl SharedProps for KernelSharedProps {
     async fn shared(&self, parts: &Parts) -> Result<Map<String, Value>> {
-        self.build(parts, None).await
+        crate::plugin_visitors::around(&self.ctx, parts, self.build(parts, None)).await
     }
 
     async fn shared_for(&self, parts: &Parts, component: &str) -> Result<Map<String, Value>> {
-        self.build(parts, Some(component)).await
+        let props = self.build(parts, Some(component));
+        crate::plugin_visitors::around(&self.ctx, parts, props).await
     }
 
     fn owned_keys(&self) -> &'static [&'static str] {
@@ -152,6 +153,24 @@ impl KernelSharedProps {
         // visitor. Shared props are built for every response, never cached with a page.
         if !site.visitor_account_links {
             shown["account_links"] = Value::Bool(false);
+        }
+        // The icon of the browser tab, while its file is there and public.
+        if let Some(icon) = site.icon {
+            match self
+                .ctx
+                .themes
+                .public_picture(&self.ctx.media, &icon.to_string())
+                .await
+            {
+                Ok(picture) => {
+                    if let Some(url) = picture.get("url") {
+                        shown["icon"] = url.clone();
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the site's icon could not be read; none is shown");
+                }
+            }
         }
         // Every page of the administration says so (`crate::preview`).
         if let Some(name) = &self.ctx.settings.preview.name {
@@ -205,6 +224,7 @@ impl KernelSharedProps {
             .get::<crate::plugin_public::PublicPage>()
             .is_some();
         if public_page || crate::themes::themed_path(&path) {
+            let measured = path.clone();
             // Both boxed: every page waits for this, and they are deep (the compiler's depth limit).
             let mut theme = Box::pin(crate::themes::prop(&self.ctx, parts, &principal)).await;
             // Sign-in and error pages have no `layout`: their zones' pieces come with the theme.
@@ -234,7 +254,21 @@ impl KernelSharedProps {
                     .await,
                 );
             }
+            if let Some(measures) =
+                crate::plugin_events::measures(&self.ctx, &principal, &measured).await
+                && let Value::Object(theme) = &mut theme
+            {
+                theme.insert("measures".to_owned(), measures);
+            }
             props.insert("theme".to_owned(), theme);
+            // The way to the pages packages have for this person. Said with who they are, which
+            // no handler sees.
+            let way = crate::plugin_public::account::way(&self.ctx, &principal);
+            if let Some(way) = Box::pin(way).await?
+                && let Some(Value::Object(auth)) = props.get_mut("auth")
+            {
+                auth.insert("account".to_owned(), Value::String(way));
+            }
         } else {
             props.remove("theme");
             // The administration's: its menu leads to the plugins' pages too. Read from what runs

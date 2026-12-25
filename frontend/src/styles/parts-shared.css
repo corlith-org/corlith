@@ -1,0 +1,413 @@
+/* What the parts of designed pages and the documents of packages both show: slides, the large
+ * view, two pictures compared and a countdown. Linked where one of them is, by nothing else. In
+ * the shared layer, in the theme's colours. Where no scripts run, everything there is is shown. */
+
+@layer corlith-look {
+  .ui-parts {
+    --part-text: var(--corlith-text, var(--color-text));
+    --part-muted: var(--corlith-muted, var(--color-muted));
+    --part-page: var(--corlith-background, var(--color-bg));
+    --part-surface: var(--corlith-surface, var(--color-surface));
+    --part-accent: var(--corlith-accent, var(--color-primary));
+    --part-on-accent: var(--corlith-accent-text, var(--color-on-primary));
+    --part-line: color-mix(in srgb, currentColor 18%, transparent);
+    --part-radius: var(--corlith-radius-m, 8px);
+    --part-gap: var(--corlith-size-m, 1rem);
+  }
+
+  .part-drawing {
+    display: inline-block;
+    flex: none;
+    width: 1.25em;
+    height: 1.25em;
+  }
+
+  .part-drawing > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .part-drawing__turns:dir(rtl) {
+    transform: scaleX(-1);
+  }
+
+  :is(.composition--designed, .ui-parts) .part-tool {
+    display: grid;
+    flex: none;
+    place-content: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    border-radius: var(--part-radius);
+    cursor: pointer;
+  }
+
+  /* Slides */
+  .part-carousel {
+    --across: 1;
+
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+
+  .part-carousel__frame {
+    position: relative;
+    min-width: 0;
+  }
+
+  .part-carousel__row {
+    display: flex;
+    gap: calc(min(var(--across) - 1, 1) * var(--part-gap));
+    overflow: auto hidden;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  .part-carousel__row--bar {
+    scrollbar-width: thin;
+  }
+
+  .part-carousel__row:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .part-carousel__slide {
+    display: flex;
+    flex: 0 0 calc((100% - (var(--across) - 1) * var(--part-gap)) / var(--across));
+    flex-direction: column;
+    gap: var(--part-gap);
+    min-width: 0;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+  }
+
+  /* Beside the dots, where they cover no words; over the slides when these are pictures alone. */
+  .part-carousel__frame:not(:has(> .part-carousel__row > .part-carousel__slide > :not(.composition__media))) {
+    --arrows-at: calc(50% - 1.375rem);
+  }
+
+  .part-carousel__frame:has(> .part-carousel__arrow):last-of-type {
+    margin-block-end: 3.25rem;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-carousel__arrow {
+    position: absolute;
+    inset-block-start: var(--arrows-at, calc(100% + 0.5rem));
+    color: #fff;
+    background: #000000b3;
+    border-radius: 50%;
+  }
+
+  .part-carousel__arrow--previous {
+    inset-inline-start: 0.5rem;
+  }
+
+  .part-carousel__arrow--next {
+    inset-inline-end: 0.5rem;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-carousel__arrow[aria-disabled="true"] {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .part-carousel__bar {
+    padding-inline: 3.75rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-carousel__dot {
+    width: 0.75rem;
+    height: 0.75rem;
+    padding: 0;
+    background: none;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    cursor: pointer;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-carousel__dot[aria-pressed="true"] {
+    background: currentColor;
+  }
+
+  .part-carousel--across-2 {
+    --across: 2;
+  }
+
+  .part-carousel--across-3 {
+    --across: 3;
+  }
+
+  .part-carousel--across-4 {
+    --across: 4;
+  }
+
+  .part-carousel--across-5 {
+    --across: 5;
+  }
+
+  .part-carousel--across-6 {
+    --across: 6;
+  }
+
+  .part-carousel__dot[hidden],
+  .part-carousel__picture[hidden] {
+    display: none;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-carousel__picture {
+    padding: 0;
+    overflow: hidden;
+    background: none;
+    border: 2px solid transparent;
+    border-radius: var(--part-radius);
+    cursor: pointer;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-carousel__picture[aria-pressed="true"] {
+    border-color: currentColor;
+  }
+
+  /* Two pictures compared: one over the other, and where no scripts run beside each other. */
+  .part-compare {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    direction: ltr;
+    overflow: hidden;
+    border-radius: var(--part-radius);
+  }
+
+  .part-compare > figure {
+    position: relative;
+    display: grid;
+    grid-area: 1 / 1;
+    margin: 0;
+  }
+
+  .part-compare > figure:first-child {
+    z-index: 1;
+    clip-path: inset(0 calc(100% - var(--at, 50%)) 0 0);
+  }
+
+  :is(.composition--designed, .ui-parts) .part-compare .entity-image {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 0;
+  }
+
+  .part-compare figcaption {
+    position: absolute;
+    inset-block-end: 0.75rem;
+    right: 0.75rem;
+    padding: 0.125rem 0.5rem;
+    color: #fff;
+    background: #000000b3;
+    border-radius: 4px;
+  }
+
+  .part-compare > figure:first-child figcaption {
+    right: auto;
+    left: 0.75rem;
+  }
+
+  .part-compare__handle {
+    position: absolute;
+    inset-block: 0;
+    left: var(--at, 50%);
+    z-index: 2;
+    width: 4px;
+    background: #fff;
+    box-shadow: 0 0 0 1px #0006;
+    translate: -50%;
+    pointer-events: none;
+  }
+
+  .part-compare > input {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: ew-resize;
+  }
+
+  @media (scripting: none) {
+    .part-compare {
+      grid-template-columns: 1fr 1fr;
+      gap: var(--part-gap);
+    }
+
+    .part-compare > figure:nth-child(n) {
+      grid-area: auto;
+      clip-path: none;
+    }
+
+    .part-compare > :is(.part-compare__handle, input) {
+      display: none;
+    }
+  }
+
+  .part-compare__handle::after {
+    position: absolute;
+    inset: calc(50% - 1.25rem) auto auto calc(50% - 1.25rem);
+    width: 2.5rem;
+    height: 2.5rem;
+    background: #fff;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px #0006, 0 2px 8px #0005;
+    content: "";
+  }
+
+  .part-compare:has(> input:focus-visible) {
+    outline: 3px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  .part-compare--upright > figure:first-child {
+    clip-path: inset(0 0 calc(100% - var(--at, 50%)) 0);
+  }
+
+  .part-compare--upright > figure:first-child figcaption {
+    inset-block: 0.75rem auto;
+  }
+
+  .part-compare--upright > .part-compare__handle {
+    inset: var(--at, 50%) 0 auto;
+    width: auto;
+    height: 4px;
+    translate: 0 -50%;
+  }
+
+  .part-compare--upright > input {
+    writing-mode: vertical-lr;
+    cursor: ns-resize;
+  }
+
+  /* The large view */
+  .part-viewer {
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: 0.5rem;
+    color: #fff;
+    background: #101214;
+    border: 0;
+  }
+
+  .part-viewer[open] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .part-viewer__bar {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+  }
+
+  .part-viewer__bar > p {
+    flex: 1;
+    padding-inline: 0.75rem;
+  }
+
+  .part-viewer__bar button:hover {
+    background: #ffffff2e;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-viewer__item {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 0.75rem;
+    justify-items: center;
+    min-height: 0;
+    padding-block-end: 0.5rem;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-viewer__item > :is(.entity-image, img, video) {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
+    margin: auto;
+    border-radius: 0;
+  }
+
+  :is(.composition--designed, .ui-parts) .part-viewer a {
+    color: inherit;
+  }
+
+  /* Countdown */
+  .part-countdown {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--part-gap);
+  }
+
+  .part-countdown__moment {
+    display: none;
+  }
+
+  .part-countdown__unit {
+    display: grid;
+    min-width: 4.5rem;
+    text-align: center;
+  }
+
+  .part-countdown__number {
+    font-size: 2.5rem;
+    font-weight: 700;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .part-countdown__label {
+    font-size: 0.875rem;
+  }
+
+  @media (forced-colors: active) {
+    .part-carousel__dot {
+      forced-color-adjust: none;
+    }
+  }
+
+  @media (scripting: none) {
+    .part-carousel :is(.part-carousel__arrow, .part-carousel__bar),
+    .part-countdown > :is(.part-countdown__unit, .part-moving__switch) {
+      display: none;
+    }
+
+    .part-countdown__moment {
+      display: block;
+    }
+
+    .part-carousel__row {
+      scrollbar-width: thin;
+    }
+
+    .part-carousel > .part-carousel__frame {
+      margin-block-end: 0;
+    }
+  }
+}

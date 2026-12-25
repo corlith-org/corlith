@@ -20,7 +20,7 @@ use crate::clock;
 use crate::hooks;
 use crate::job::{EFFECTS_TABLE, Job, JobState, Producer, UniqueKey};
 use crate::metrics::Counter;
-use crate::queue::{Jobs, TABLE};
+use crate::queue::{Jobs, TABLE, bounded_delay};
 
 /// Jobs in one state of one queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -501,6 +501,23 @@ impl Jobs {
             .await?;
         }
         Ok(deleted)
+    }
+
+    /// Let no waiting job of `producer` start within `after`: whoever is to take them cannot now,
+    /// and they would only hold up those of others. How many were pushed back.
+    pub async fn push_back(&self, producer: &Producer, after: Duration) -> Result<u64> {
+        let until = clock::after(self.now().await?, bounded_delay(after));
+        self.db()
+            .execute(
+                &Query::update()
+                    .table(TABLE)
+                    .value("run_at", until)
+                    .and_where(Expr::col("producer").eq(producer.key()))
+                    .and_where(Expr::col("state").eq(JobState::Pending.as_str()))
+                    .and_where(Expr::col("run_at").lt(until))
+                    .to_owned(),
+            )
+            .await
     }
 
     /// Give job `id`, unless it runs, another payload, and forget what its last failure said,

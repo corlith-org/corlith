@@ -86,13 +86,25 @@ function HomeFields({
   );
 }
 
-function SiteForm({ site, homeItem, homeListings }: { site: ConfigProps["site_settings"]; homeItem: string | null; homeListings: ConfigProps["home_listings"] }) {
+function SiteForm({
+  site,
+  images,
+  homeItem,
+  homeListings,
+}: {
+  site: ConfigProps["site_settings"];
+  images: ConfigProps["images"];
+  homeItem: string | null;
+  homeListings: ConfigProps["home_listings"];
+}) {
   const t = useT();
   const form = useAppForm<ConfigPayload>({
     name: site.name,
+    slogan: site.slogan ?? "",
     front_page_subtype: site.front_page_subtype,
     visitor_account_links: site.visitor_account_links,
     home_page: site.home_page,
+    icon: site.icon ?? null,
   });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -107,6 +119,17 @@ function SiteForm({ site, homeItem, homeListings }: { site: ConfigProps["site_se
             value={form.data.name}
             onValueChange={(name) => {
               form.set("name", name);
+            }}
+          />
+        )}
+      </Field>
+      <Field id="slogan" label={t("admin-config-slogan")} description={t("admin-config-slogan-description")} errors={form.error("slogan")}>
+        {(control) => (
+          <TextInput
+            {...control}
+            value={form.data.slogan}
+            onValueChange={(slogan) => {
+              form.set("slogan", slogan);
             }}
           />
         )}
@@ -138,6 +161,19 @@ function SiteForm({ site, homeItem, homeListings }: { site: ConfigProps["site_se
           form.set("home_page", value);
         }}
       />
+      <Field id="icon" label={t("admin-config-icon")} description={t("admin-config-icon-description")} errors={form.error("icon")}>
+        {(control) => (
+          <Select
+            {...control}
+            value={form.data.icon ?? ""}
+            placeholder={t("admin-config-no-icon")}
+            options={images.map((image) => ({ value: image.id, label: image.filename }))}
+            onValueChange={(next) => {
+              form.set("icon", next === "" ? null : next);
+            }}
+          />
+        )}
+      </Field>
       <CheckboxField
         id="visitor_account_links"
         label={t("admin-config-account-links")}
@@ -317,12 +353,12 @@ function ImportForm({ maxBytes }: { maxBytes: number }) {
   );
 }
 
-export default function ConfigIndex({ site_settings, home_item, home_listings, time_zone, export_available, max_archive_bytes }: ConfigProps) {
+export default function ConfigIndex({ site_settings, images, home_item, home_listings, time_zone, export_available, max_archive_bytes }: ConfigProps) {
   const t = useT();
   return (
     <>
       <PageHeader title={t("admin-config-title")} actions={<TranslateLink document="system.site" />} />
-      <SiteForm site={site_settings} homeItem={home_item} homeListings={home_listings} />
+      <SiteForm site={site_settings} images={images} homeItem={home_item} homeListings={home_listings} />
       {time_zone && <TimeZoneForm chosen={time_zone.chosen} />}
       {export_available && (
         <>

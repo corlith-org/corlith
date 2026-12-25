@@ -7,18 +7,18 @@
 //! can no longer be met by (an item deleted or unpublished, a listing without a page) leaves
 //! the list.
 //!
-//! **One page, one address.** While `/` shows an item to a viewer, `/` is that item's address
-//! for them ([`is_item`], asked by `language::translation::path_for` and `addresses_for`,
-//! through which every link, canonical address and the sitemap are made), and its other
-//! addresses redirect there; the same for the listing's own page path.
+//! **One page, one address.** While an item stands at `/`, that is its address ([`item`], asked
+//! through `crate::paths::is_home` wherever an address of an item is made: every link, canonical
+//! address, redirect and the sitemap), and its other addresses redirect there; the same for the
+//! listing's own page path. What a plugin closes at any of them it closes at `/`
+//! (`crate::plugin_visitors::gate`).
 
-use corlith_auth::Principal;
+use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Identifier, Message, Result, msg};
 use corlith_listing::{AddressParameter, Listing};
 use uuid::Uuid;
 
-use crate::access::Target;
-use crate::{AppContext, CONTENT, Operation};
+use crate::{AppContext, CONTENT};
 
 const ITEM_PREFIX: &str = "item:";
 const LISTING_PREFIX: &str = "listing:";
@@ -80,48 +80,30 @@ pub async fn chosen_item(ctx: &AppContext) -> Result<Option<Uuid>> {
     }
 }
 
-/// Whether `/` shows item `id` to `principal`: it is the item chosen, a published original of
-/// the content type, and they may view it. Cheap for any other item.
-pub async fn is_item(ctx: &AppContext, principal: &Principal, id: Uuid) -> Result<bool> {
-    Ok(chosen_item(ctx).await? == Some(id) && shown(ctx, principal, id).await?)
-}
-
-/// The item `/` shows to `principal`, if it shows one.
-pub async fn item(ctx: &AppContext, principal: &Principal) -> Result<Option<Uuid>> {
-    Ok(match chosen_item(ctx).await? {
-        Some(id) if shown(ctx, principal, id).await? => Some(id),
-        _ => None,
+/// Whether item `id` can stand at `/`: a published original of the content type.
+///
+/// Boxed ([`corlith_core::boxed`]): every address made of an item asks this, deep inside the work
+/// around it.
+fn is_published(ctx: &AppContext, id: Uuid) -> Boxed<'_, Result<bool>> {
+    Box::pin(async move {
+        match ctx.entities.get_raw(id).await {
+            Ok(stored) => Ok(stored.entity_type.as_str() == CONTENT
+                && !stored.is_translation()
+                && stored.status),
+            Err(Error::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     })
 }
 
-/// Boxed ([`crate::boxed`]): every address made of an item asks this, deep inside the work around
-/// it.
-fn shown<'a>(
-    ctx: &'a AppContext,
-    principal: &'a Principal,
-    id: Uuid,
-) -> crate::boxed::Boxed<'a, Result<bool>> {
-    Box::pin(shown_now(ctx, principal, id))
-}
-
-async fn shown_now(ctx: &AppContext, principal: &Principal, id: Uuid) -> Result<bool> {
-    let stored = match ctx.entities.get_raw(id).await {
-        Ok(stored) => stored,
-        Err(Error::NotFound(_)) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if stored.entity_type.as_str() != CONTENT || stored.is_translation() || !stored.status {
-        return Ok(false);
-    }
-    match ctx
-        .entity_access
-        .authorize(principal, Operation::View, &Target::entity(&stored))
-        .await
-    {
-        Ok(()) => Ok(true),
-        Err(Error::NotFound(_) | Error::AccessDenied(_) | Error::Unauthenticated) => Ok(false),
-        Err(error) => Err(error),
-    }
+/// The item whose one address `/` is now, if there is one: the item chosen, while it is there and
+/// published. Whether a visitor may see it is not asked here: whoever may not gets the list, and is
+/// named no address of it.
+pub async fn item(ctx: &AppContext) -> Result<Option<Uuid>> {
+    Ok(match chosen_item(ctx).await? {
+        Some(id) if is_published(ctx, id).await? => Some(id),
+        _ => None,
+    })
 }
 
 /// Whether `listing` can be the home page: it has a page that needs nothing from its address.
@@ -164,15 +146,7 @@ pub async fn problem(ctx: &AppContext, text: &str) -> Result<Option<Message>> {
         Named::List => None,
         Named::Item(_) | Named::Key(..) => {
             let published = match item_named(ctx, &named).await? {
-                Some(id) => match ctx.entities.get_raw(id).await {
-                    Ok(stored) => {
-                        stored.entity_type.as_str() == CONTENT
-                            && !stored.is_translation()
-                            && stored.status
-                    }
-                    Err(Error::NotFound(_)) => false,
-                    Err(error) => return Err(error),
-                },
+                Some(id) => is_published(ctx, id).await?,
                 None => false,
             };
             (!published).then(|| msg!("kernel-site-home-page-item"))

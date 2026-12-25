@@ -193,6 +193,8 @@ pub const MIGRATIONS: &[Migration] = &[
     crate::browse::MIGRATION,
     NAMES_READ_MIGRATION,
     STORE_LIFE_MIGRATION,
+    crate::plugin_visitors::schema::LINKS_MIGRATION,
+    crate::plugin_visitors::schema::RULES_MIGRATION,
 ];
 
 /// Delete plugins' records past their collection's `retain_days`, and the messages whose keys
@@ -272,10 +274,18 @@ impl Module for PluginServicesModule {
     }
 
     fn routes(&self) -> Routes {
-        Routes::new().get(
-            crate::plugin_visitors::grants::ROUTE,
-            crate::plugin_visitors::grants::serve,
-        )
+        use crate::plugin_visitors::{gate, grants};
+        Routes::new()
+            .get(grants::ROUTE, grants::serve)
+            .get(gate::PASS_ROUTE, gate::ask)
+            .post(gate::PASS_ROUTE, gate::check)
+            .no_store(gate::PASS_ROUTE)
+            .get(gate::LINK_ROUTE, gate::follow)
+            .no_store(gate::LINK_ROUTE)
+            .post(
+                crate::plugin_events::MEASURED,
+                crate::plugin_events::measured,
+            )
     }
 
     fn register(&self, registrar: &mut Registrar) {
@@ -326,13 +336,14 @@ pub(crate) async fn forget(ctx: &AppContext, db: &Db, plugin: &Identifier) -> Re
     tx.commit().await?;
     let producer = ctx.jobs.package_producer(plugin)?;
     let jobs = ctx.jobs.jobs().forget_producer(db, &producer).await?;
+    let kept = crate::plugin_kept::forget(ctx, db, plugin).await?;
     let messages = crate::plugin_mail::forget(db, plugin).await?;
     let media = crate::plugin_media::forget(ctx, db, plugin).await?;
     let visitors = crate::plugin_visitors::forget(db, plugin).await?;
     let records = crate::plugin_records::forget(ctx, db, plugin).await?;
     let content = crate::plugin_content::forget(db, plugin).await?;
     let outside = crate::plugin_outside::forget(db, plugin).await?;
-    Ok(jobs + messages + media + visitors + records + content + outside)
+    Ok(jobs + kept + messages + media + visitors + records + content + outside)
 }
 
 /// Why a service's transaction ended without a result: the plugin asked for something it

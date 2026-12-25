@@ -182,6 +182,7 @@ const WAYS: &[(AuditAction, Way)] = &[
     (actions::THEME_ACTIVATE, Way::Never(OwnPage)),
     (actions::THEME_SETTINGS_UPDATE, Document),
     (actions::THEME_PLACEMENTS_UPDATE, Document),
+    (actions::DESIGN_SITE_UPDATE, Document),
     (actions::PLACEMENTS_TRANSLATION_UPDATE, Document),
     (actions::LISTING_UPDATE, Document),
     (actions::LISTING_DELETE, Document),
@@ -248,6 +249,7 @@ const WAYS: &[(AuditAction, Way)] = &[
     (actions::MAIL_SENDER_CONFIRM, Way::Never(OwnPage)),
     (actions::MAIL_SENDER_REMOVE, Way::Never(OwnPage)),
     (actions::MEDIA_UPLOAD, Way::Never(OwnPage)),
+    (actions::MEDIA_FILMS_UPDATE, Document),
     (actions::MEDIA_RENDITIONS_FLUSH, Way::Never(Event)),
     (actions::MEDIA_RENDITIONS_BUILD, Way::Never(Event)),
     (actions::FAILURE_DETAIL, Way::Never(Event)),
@@ -821,5 +823,23 @@ mod tests {
             );
         }
         assert_eq!(listed.len(), actions::ALL.len());
+    }
+
+    /// Nothing about a plugin is undone from the log, and no token may ask a person for it: what a
+    /// plugin may do, what is kept of it and how it is set are decided on its own page, where all
+    /// it asks for is confirmed.
+    #[test]
+    fn what_a_plugin_may_do_is_changed_on_its_own_page_alone() {
+        let of_plugins: Vec<_> = WAYS
+            .iter()
+            .filter(|(action, _)| action.name().starts_with("plugin."))
+            .collect();
+        assert!(of_plugins.len() > 10);
+        for (action, way) in of_plugins {
+            assert!(matches!(way, Way::Never(_)), "{}", action.name());
+        }
+        for tool in super::super::approvals::ASKABLE {
+            assert!(!tool.starts_with("plugin."), "{tool}");
+        }
     }
 }

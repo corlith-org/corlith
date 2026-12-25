@@ -73,7 +73,7 @@ fn f3_the_focus_indicator_is_outside_the_themes_reach() {
     ] {
         assert!(focus.contains(declaration), "F3: {declaration} missing");
     }
-    let layer = &css[css.find("@layer corlith-protect").expect("the layer")..];
+    let layer = &css[css.find("@layer corlith-protect {").expect("the layer")..];
     let root = rule(layer, ".corlith-site");
     assert!(root.contains("isolation: isolate !important"), "{root}");
     assert!(root.contains("z-index: 0 !important"), "{root}");

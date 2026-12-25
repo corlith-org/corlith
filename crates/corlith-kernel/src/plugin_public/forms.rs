@@ -279,9 +279,10 @@ impl Accepted {
         plugin: &Identifier,
         ticket: &Ticket,
         holds: bool,
+        from: uploads::From,
     ) -> Result<()> {
         if holds {
-            return self.hold(ctx, plugin, ticket).await;
+            return self.hold(ctx, plugin, ticket, from).await;
         }
         for file in &mut self.files {
             let sent = uploads::Sent {
@@ -296,7 +297,7 @@ impl Accepted {
                     _ => None,
                 })
                 .ok_or_else(|| Error::internal("a file for no field was accepted"))?;
-            let (sent, _) = uploads::examine(ctx, &file.field, sent, max_bytes).await?;
+            let (sent, _) = uploads::examine(ctx, &file.field, sent, max_bytes, from).await?;
             (file.name, file.bytes) = (sent.name, sent.bytes);
         }
         Ok(())
@@ -304,7 +305,13 @@ impl Accepted {
 
     /// Put the files into the package's holding area, all through the checks of the site: what it
     /// gets is the id of each as a value of the field. Nothing serves them.
-    async fn hold(&mut self, ctx: &AppContext, plugin: &Identifier, ticket: &Ticket) -> Result<()> {
+    async fn hold(
+        &mut self,
+        ctx: &AppContext,
+        plugin: &Identifier,
+        ticket: &Ticket,
+        from: uploads::From,
+    ) -> Result<()> {
         for field in ticket.form.iter().flat_map(|form| &form.fields) {
             let (files, rest) = std::mem::take(&mut self.files)
                 .into_iter()
@@ -320,7 +327,7 @@ impl Accepted {
                     bytes: file.bytes,
                 })
                 .collect();
-            let held = uploads::hold(ctx, plugin, &field.name, &field.input, files).await?;
+            let held = uploads::hold(ctx, plugin, &field.name, &field.input, files, from).await?;
             let ids = held.into_iter().map(|held| (field.name.clone(), held.id));
             self.values.extend(ids);
         }

@@ -752,7 +752,7 @@ async fn embedded_items_are_indexed_protected_and_resolved_per_viewer(db: Db) {
         .collect();
     assert_eq!(items, [(public.id, "Public one".to_owned())]);
     let composition = tree.nodes().find_map(|node| match node {
-        Node::Composition { parts } => Some(parts.clone()),
+        Node::Composition { parts, .. } => Some(parts.clone()),
         _ => None,
     });
     let Some(parts) = composition else {

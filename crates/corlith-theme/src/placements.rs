@@ -170,6 +170,8 @@ pub struct Shows<'a> {
     pub entity_type: &'a str,
     pub id: &'a str,
     pub subtype: &'a str,
+    /// The headings of its body as this visitor sees them: `level`, `text` and `anchor` of each.
+    pub outline: &'a [serde_json::Value],
 }
 
 /// Whether `pattern` is a plain path pattern: `/`, or `/`-separated segments of

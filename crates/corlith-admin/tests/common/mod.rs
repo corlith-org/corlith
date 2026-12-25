@@ -169,11 +169,16 @@ pub fn assert_shared_props_own(page: &Page, component: &str) {
             own == BTreeSet::from(["name".to_owned()])
         }),
         ("auth", |auth| {
-            keys(auth)
-                == ["user", "roles", "permissions", "is_admin"]
-                    .map(str::to_owned)
-                    .into_iter()
-                    .collect()
+            // `account` only for somebody signed in for whom packages have pages.
+            let mut own = keys(auth);
+            let way = auth.get("account");
+            own.remove("account");
+            way.is_none_or(|way| way.is_string() && !auth["user"].is_null())
+                && own
+                    == ["user", "roles", "permissions", "is_admin"]
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect()
         }),
         ("menu", serde_json::Value::is_array),
         ("errors", serde_json::Value::is_object),

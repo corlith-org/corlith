@@ -19,6 +19,7 @@ updates:
       - /examples/plugins
       - /sdk/corlith-plugin-sdk
       - /crates/corlith-plugin/fuzz
+      - /crates/corlith-design/fuzz
       - /crates/corlith-import/fuzz
       - /crates/corlith-media/fuzz
       - /crates/corlith-text/fuzz

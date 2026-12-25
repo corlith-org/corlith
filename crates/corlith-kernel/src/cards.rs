@@ -804,6 +804,7 @@ pub async fn shows_file(
     principal: &Principal,
     holder: Uuid,
     field: &str,
+    file: Uuid,
 ) -> Result<bool> {
     let Some(raw) = raw_card(ctx, holder).await? else {
         return Ok(false);
@@ -814,7 +815,17 @@ pub async fn shows_file(
     let Some(reached) = Box::pin(reached(ctx, principal, &card, &consent)).await? else {
         return Ok(false);
     };
-    if !reached.fields.contains(field) {
+    // Nor through a part the design of the field keeps back.
+    if !reached.fields.contains(field)
+        || !crate::design::render::shows_file(&ctx.entities, &reached.subtype, &raw, field, file)
+            .await?
+    {
+        return Ok(false);
+    }
+    // Nor of a card a plugin closed: the picture's own address is behind no gate.
+    if reached.reach == Audience::Public
+        && !crate::plugin_visitors::gate::admits_card(ctx, principal, card.id).await?
+    {
         return Ok(false);
     }
     if !raw.is_translation() {
@@ -903,6 +914,8 @@ async fn seen_card(
     };
     let (mut shown, language) = version_in(ctx, &card, &reached.subtype, None).await?;
     shown.fields.retain(|name, _| reached.fields.contains(name));
+    let (subtype, item) = (&reached.subtype, card.item_id());
+    crate::design::render::withhold(&ctx.entities, subtype, item, &mut shown.fields).await?;
     Ok(Some(Seen {
         card: shown,
         language,
@@ -1138,6 +1151,8 @@ struct SaveStep {
     consent: Option<String>,
     /// A first save: link the card to the account (refused unless the account is active).
     link: bool,
+    /// Tells who carries the record of a trim into the audit log.
+    wake: crate::paths::FollowUpWake,
 }
 
 #[async_trait]
@@ -1163,7 +1178,10 @@ impl corlith_entity::BeforeCommit for SaveStep {
             )
             .await?;
         }
-        prune_revisions(tx, card).await
+        if prune_revisions(tx, card).await? {
+            self.wake.wake_after(tx);
+        }
+        Ok(())
     }
 }
 
@@ -1343,6 +1361,7 @@ async fn write(
         account: account.id,
         consent: (current.is_none() || consent != before).then_some(recorded),
         link: current.is_none(),
+        wake: ctx.paths.follow_ups().clone(),
     };
     let entities = ctx
         .cards
@@ -1537,6 +1556,7 @@ async fn write_translation(
         account: account.id,
         consent: None,
         link: false,
+        wake: ctx.paths.follow_ups().clone(),
     };
     let entities = ctx.cards.entities(public, Some(Arc::new(step)));
     let saved = match existing {
@@ -1685,8 +1705,8 @@ async fn link(
 /// (nineteenth review K5): **never the revision the card shows** (`card.revision_id`), and the
 /// others by their place in the card's chain (forty-third review AJ14: never by an id an
 /// instance's clock made, nor by a stored clock time; revisions written before places existed
-/// are the oldest, by id).
-async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written) -> Result<()> {
+/// are the oldest, by id). Whether any went, which was then recorded.
+async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written) -> Result<bool> {
     let others: Vec<(Uuid,)> = tx
         .fetch_all(
             &Query::select()
@@ -1708,7 +1728,8 @@ async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written
         .skip(KEPT_REVISIONS.saturating_sub(1))
         .map(|(revision,)| revision)
         .collect();
-    if !old.is_empty() {
+    let trims = !old.is_empty();
+    if trims {
         crate::revisions::destroying(tx, card.entity_id, &old, crate::revisions::Cause::Trimmed)
             .await?;
         tx.execute(
@@ -1721,7 +1742,7 @@ async fn prune_revisions(tx: &mut corlith_db::Tx, card: &corlith_entity::Written
         )
         .await?;
     }
-    Ok(())
+    Ok(trims)
 }
 
 /// Inside the gate's transaction that deletes `account` (`db` is its handle): remove the

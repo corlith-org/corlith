@@ -52,6 +52,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ),
     (
         "kernel/access.rs",
+        "EntityAccess::create_presented",
+        Exempt(CONTENT),
+    ),
+    (
+        "kernel/access.rs",
         "EntityAccess::update_subtype",
         Exempt(CONTENT),
     ),
@@ -76,6 +81,9 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/display.rs", "save_entry_form", Exempt(CONTENT)),
     ("kernel/display.rs", "reset_document", Exempt(CONTENT)),
     ("kernel/terms.rs", "create_set", Exempt(CONTENT)),
+    // One content type and how it is shown, by `change_subtype`.
+    ("kernel/system.rs", "add_designed_page", Exempt(CONTENT)),
+    ("kernel/system.rs", "add_subtype", Exempt(CONTENT)),
     // A format that allowed active markup would be authority over every page; formats
     // cannot (seventeenth review, part 3), so a format is content.
     ("kernel/text.rs", "save_format", Exempt(CONTENT)),
@@ -87,6 +95,8 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     // A card's translation is written and deleted by the same rules as the card.
     ("kernel/cards.rs", "save_translation", Exempt(CONTENT)),
     ("kernel/cards.rs", "delete_translation", Exempt(CONTENT)),
+    // Which of the known outside services films play from: site configuration, off at once.
+    ("kernel/films.rs", "save", Exempt(CONTENT)),
     // Configuration transfer.
     (
         "kernel/config_transfer.rs",
@@ -746,6 +756,7 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/stages/config.rs", "save", Exempt(CONTENT)),
     ("kernel/stages/config.rs", "delete", Exempt(CONTENT)),
     ("kernel/stages/config.rs", "after_import", Exempt(CONTENT)),
+    ("kernel/design/site.rs", "save", Exempt(CONTENT)),
     ("kernel/themes/changes.rs", "use_theme", Exempt(CONTENT)),
     ("kernel/themes/changes.rs", "save_settings", Exempt(CONTENT)),
     ("kernel/themes/placements.rs", "save", Exempt(CONTENT)),

@@ -53,7 +53,7 @@ describe("a thread", () => {
     const { container } = renderWithPage(view(full));
     const who = container.querySelector(".ui-post__who");
     expect(who).toHaveTextContent("Team");
-    expect(who?.querySelector("strong a")).toHaveAttribute("rel", "noopener noreferrer nofollow");
+    expect(who?.querySelector("strong a")).toHaveAttribute("rel", "noopener noreferrer nofollow ugc");
     const time = who?.querySelector('a[href="/plugins/shop/at/1"] time');
     expect(time).toHaveAttribute("datetime", "2027-01-02T03:04:05Z");
     const img = who?.querySelector("img");
