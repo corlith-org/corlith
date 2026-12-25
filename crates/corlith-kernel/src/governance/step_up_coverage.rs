@@ -1260,11 +1260,6 @@ impl Collector<'_> {
 /// recorded with it instead (`author_of`, `Recorded`).
 const FROM_AN_ACCOUNT: &[(&str, &str, &str)] = &[
     (
-        "backup/schedule_tests.rs",
-        "only_an_administrator_who_confirmed_it_may_ask",
-        "a test's own people, who ask by name: there is no token or agent to lose",
-    ),
-    (
         "kernel/editorial/schedule.rs",
         "perform",
         "a schedule's run, at its time: no agent sets one (`set` is reached from a page or a \
