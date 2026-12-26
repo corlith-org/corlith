@@ -339,6 +339,9 @@ async fn maintain(jobs: Jobs, config: WorkerConfig, mut stop: watch::Receiver<bo
                 if let Err(error) = jobs.recover_expired().await {
                     tracing::warn!(%error, "recovering expired leases failed");
                 }
+                if let Err(error) = jobs.enter_producers().await {
+                    tracing::warn!(%error, "entering the producers of waiting jobs failed");
+                }
             }
             () = tick(&mut schedules) => {
                 if let Err(error) = jobs.run_schedules().await {

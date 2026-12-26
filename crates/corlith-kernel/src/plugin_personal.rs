@@ -6,7 +6,10 @@
 //! * jobs and messages in the queue, dead ones too, that say anything of the person. A message
 //!   *from* their address is its readers': it is theirs only if it is to them as well;
 //! * what they sent and hold ([`crate::plugin_visitors::personal`]);
-//! * their address, where the site's mail may be from it ([`crate::plugin_outside::senders`]).
+//! * their address, where the site's mail may be from it ([`crate::plugin_outside::senders`]);
+//! * an address their account asked to change to, or theirs that an account asked for, while it
+//!   waits to be confirmed ([`governance::address`]): the site's own, and the one thing here that
+//!   is about an account.
 //!
 //! An erasure also deletes what the queue holds for the site itself: its own mail to the person and
 //! jobs that carry the address ([`site_jobs`]), and what the site remembers of the account beside it
@@ -151,6 +154,13 @@ pub struct NoMail {
     pub since: DateTime<Utc>,
 }
 
+/// An address that waits to be confirmed for the person's account, or is theirs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonalAddress {
+    pub address: String,
+    pub expires_at: DateTime<Utc>,
+}
+
 /// What plugins keep about one person.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct PersonalData {
@@ -161,6 +171,8 @@ pub struct PersonalData {
     pub grants: Vec<PersonalGrant>,
     pub submissions: Vec<PersonalSubmission>,
     pub values: Vec<PersonalValue>,
+    /// Addresses that wait to be confirmed.
+    pub addresses: Vec<PersonalAddress>,
     pub no_mail: Option<NoMail>,
     /// Their address as one the site's mail may be from.
     pub sender: Option<Sender>,
@@ -181,6 +193,8 @@ pub struct Erased {
     pub submissions: u64,
     /// What plugins said they deleted of their key/value stores.
     pub values: u64,
+    /// Addresses that waited to be confirmed.
+    pub addresses: u64,
     /// Messages and jobs that were running at that moment: asked to stop, still in the queue.
     /// Erase again to delete them.
     pub running: u64,
@@ -389,6 +403,16 @@ async fn gather(ctx: &AppContext, person: &Person) -> Result<Gathered> {
             files: visitors::files(ctx, &holders).await?,
             grants: visitors::grants(ctx, &holders).await?,
             submissions: visitors::submissions(ctx, &holders).await?,
+            addresses: ctx
+                .users
+                .awaited_addresses_about(&person.accounts, &person.address)
+                .await?
+                .into_iter()
+                .map(|waiting| PersonalAddress {
+                    address: waiting.address,
+                    expires_at: waiting.expires_at,
+                })
+                .collect(),
             no_mail: no_mail(ctx, person).await?,
             sender: senders::list(ctx)
                 .await?
@@ -467,6 +491,7 @@ pub async fn export(ctx: &AppContext, actor: &Actor, address: &str) -> Result<Pe
                 "grants": found.grants.len(),
                 "submissions": found.submissions.len(),
                 "values": found.values.len(),
+                "addresses": found.addresses.len(),
                 "sender": found.sender.is_some(),
                 "unreached": found.unreached,
             })
@@ -512,6 +537,9 @@ pub async fn erase_within(
             forget_mentions(ctx, &person).await?;
             links::forget_mentions(ctx, &person).await?;
             connections::forget_accounts(ctx, &person.accounts).await?;
+            // After the jobs, one of which may be about to make a link.
+            let addresses =
+                governance::address::forget(ctx, &person.accounts, &person.address).await?;
             let sender = senders::remove(ctx, &person.address).await?;
             let in_their_name = send_as_site(ctx, &person).await?;
             let records = crate::plugin_records::erase_personal(ctx, &person).await?;
@@ -571,6 +599,7 @@ pub async fn erase_within(
                     .said
                     .values()
                     .fold(0, |sum: u64, answer| sum.saturating_add(answer.erased)),
+                addresses,
                 running: running + more + unchanged + in_their_name,
                 sender,
                 no_mail_kept: data.no_mail.is_some(),
@@ -587,6 +616,7 @@ pub async fn erase_within(
                 "grants": erased.grants,
                 "submissions": erased.submissions,
                 "values": erased.values,
+                "addresses": erased.addresses,
                 "running": erased.running,
                 "no_mail_kept": erased.no_mail_kept,
                 // Never the words, which may say the address.

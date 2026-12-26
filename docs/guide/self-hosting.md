@@ -382,8 +382,8 @@ messages about a bad value never show the value.
 | `per_recipient_per_hour` | `CORLITH_MAIL__PER_RECIPIENT_PER_HOUR` | `20` | Messages one address may receive per hour, per class of mail. |
 | `global_per_minute` | `CORLITH_MAIL__GLOBAL_PER_MINUTE` | `600` | Module mail sent per minute, all recipients together. |
 | `reset_per_minute` | `CORLITH_MAIL__RESET_PER_MINUTE` | `120` | Password-reset mail per minute. |
-| `verification_per_minute` | `CORLITH_MAIL__VERIFICATION_PER_MINUTE` | `120` | Sign-up mail per minute. |
-| `admission_per_client` | `CORLITH_MAIL__ADMISSION_PER_CLIENT` | `20` | Sign-up or reset requests one client may make per window. |
+| `verification_per_minute` | `CORLITH_MAIL__VERIFICATION_PER_MINUTE` | `120` | Sign-up mail per minute. As much again for links to the address an account has, and for links to a new one. |
+| `admission_per_client` | `CORLITH_MAIL__ADMISSION_PER_CLIENT` | `20` | Sign-up or reset requests one client may make per window, and requests one account may make to confirm or change its address. |
 | `admission_per_network` | `CORLITH_MAIL__ADMISSION_PER_NETWORK` | `200` | Requests all clients of one network (IPv4 /24, IPv6 /48) may make per window. |
 | `admission_global` | `CORLITH_MAIL__ADMISSION_GLOBAL` | `2000` | Requests all clients together may make per window. |
 | `admission_window_secs` | `CORLITH_MAIL__ADMISSION_WINDOW_SECS` | `3600` | Length of that window in seconds. |
@@ -941,8 +941,11 @@ their own. To stop them, limit slow requests or those addresses in the reverse p
 
 ## Set up mail
 
-Mail is needed for password reset and for sign-up. The default `log` transport sends nothing:
-it only logs. With `log`, sign-up and password-reset pages do not exist.
+Mail is needed for password reset, for sign-up, and for people to confirm or change their own email
+address (`/account/address`). The default `log` transport sends nothing: it only logs. With `log`, none
+of these pages exist. The page for one's own address has no setting of its own: it exists wherever mail
+is sent. Its links work for 24 hours, and its mail counts against the same limits per address and per
+client as sign-up mail.
 
 A typical SMTP set-up:
 
@@ -1013,13 +1016,56 @@ Look at and manage jobs:
 
 ```sh
 corlith jobs list --state dead
+corlith jobs show <JOB_ID>
 corlith jobs retry <JOB_ID>
 corlith jobs cancel <JOB_ID>
 corlith jobs prune
 ```
 
-The admin has a Jobs page for the same (permission `jobs.administer`). Listings never show a
-job's payload.
+The admin has a Jobs page for the same (permission `jobs.administer`), and a page for each job.
+They say why each failed attempt failed. They never show a job's payload, and mail addresses are taken
+out of what they say. An account mail, for example, says that the mail server refused it, but not whose
+address it was. This finds addresses in the usual spellings, also encoded ones and `ann (at) example.com`.
+It does not find one put into words, such as "mailbox ann.lee of example.com".
+
+A job that you cancel while it runs stops at its server's next look, or ends as cancelled if it fails
+or its server goes away. It does not run again unless you retry it. If it finishes its work first, it
+has succeeded.
+
+Plugins share the queue `packages` and take turns in it: a plugin with a thousand due jobs does not
+hold up the others. Within one plugin, jobs go by priority, then by when they are due.
+
+On a site without workers, `corlith jobs run-due` runs the jobs of Corlith and its modules first, mail
+among them, and one job of a plugin after every three. So a plugin's job gets its turn even if every run
+stops at its `--limit`.
+
+### Pausing a queue
+
+```sh
+corlith jobs pause packages
+corlith jobs resume packages
+```
+
+The Jobs page has the same buttons. Both ask you to confirm who you are, both are in the audit log
+(`job.queue.pause`, `job.queue.resume`). Every server and every `corlith jobs work` obeys the next time
+it looks for a job, which is within `jobs.poll_interval_ms`. Jobs that run go on to their end. The Jobs
+page, `corlith doctor` and `corlith status` say which queues are paused.
+
+A pause never holds back what security or the law needs:
+
+| Queue | While it is paused |
+|---|---|
+| `packages` | All jobs of plugins wait, and their schedules. |
+| `backups` | The scheduled backup waits. No backup is made until you resume. |
+| `default` | Only this waits: making smaller versions of images, preparing them ahead, building the search index anew, and making addresses anew. Everything else runs on: ending old sessions and lent roles, publishing at a set time, deleting files, trimming logs. |
+| `mail`, `mail_resets` | Cannot be paused. Password resets, confirmations of an address and security notices go through them. |
+| `notifications` | Cannot be paused. Plugins learn here that an item or a person was deleted, so that they delete their part. |
+
+Ending a session, blocking an account, revoking a token and erasing personal data do not wait for a
+queue at all: they are done when you ask for them.
+
+A schedule that came due during a pause runs at most once after it, however often it was missed. A plugin whose
+jobs wait can queue only as many as its quota allows.
 
 ## Authenticate the plugin ledger
 

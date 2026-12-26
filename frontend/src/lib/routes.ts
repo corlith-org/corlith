@@ -74,8 +74,12 @@ export const JOBS_PURGE_URL = "/admin/jobs/purge";
 export const CACHES_URL = "/admin/caches";
 export const CACHES_CLEAR_URL = "/admin/caches/clear";
 
-export function jobUrl(id: string, action: "retry" | "cancel"): string {
-  return `/admin/jobs/${seg(id)}/${action}`;
+export function jobUrl(id: string, action?: "retry" | "cancel"): string {
+  return action === undefined ? `${JOBS_URL}/${seg(id)}` : `${JOBS_URL}/${seg(id)}/${action}`;
+}
+
+export function jobQueueUrl(queue: string, action: "pause" | "resume"): string {
+  return `${JOBS_URL}/queues/${seg(queue)}/${action}`;
 }
 export const CONFIG_URL = "/admin/config";
 export const CONFIG_EXPORT_URL = "/admin/config/export";
@@ -88,8 +92,10 @@ export const FORGOT_PASSWORD_URL = "/forgot-password";
 export const RESET_PASSWORD_URL = "/reset-password";
 export const LOGIN_URL = "/login";
 export const SIGN_IN_LINK_URL = "/sign-in-link";
-/** The server's one message for a link that cannot be used (`docs/PAGES.md`, `Auth/Verify`). */
-export const INVALID_TOKEN = "is invalid or has expired";
+export const ACCOUNT_URL = "/account";
+export const ACCOUNT_ADDRESS_URL = "/account/address";
+export const ACCOUNT_ADDRESS_LINK_URL = "/account/address/link";
+export const ACCOUNT_ADDRESS_CONFIRM_URL = "/account/address/confirm";
 export const TWO_STEP_URL = "/login/two-step";
 export const TWO_STEP_CANCEL_URL = "/login/two-step/cancel";
 export const TWO_STEP_SETUP_URL = "/login/two-step/setup";

@@ -92,7 +92,7 @@ async fn the_menu_leads_to_the_plugins_one_may_open_and_changes_at_once(db: Db) 
     assert_eq!(
         plugins_in(&seen),
         [
-            ("Greetings", "/plugins/greeter/list"),
+            ("Greetings (greeter)", "/plugins/greeter/list"),
             ("Polls", "/plugins/polls/"),
             ("Sign-in security (trap)", "/plugins/trap/"),
         ]

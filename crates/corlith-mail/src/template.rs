@@ -70,14 +70,17 @@ const FUEL: u64 = 50_000;
 
 /// Template names of the account notices (see the `auth` feature's `MailNotifier`):
 /// verification link, sign-up attempt for a registered address, password reset link,
-/// password changed, address changed (to the old one), the enrolment code of two-step sign-in,
+/// password changed, address changed (to the old one), the link that confirms an account's address,
+/// an address asked for that has an account, the enrolment code of two-step sign-in,
 /// and a change of two-step sign-in.
-pub const ACCOUNT_TEMPLATES: [&str; 7] = [
+pub const ACCOUNT_TEMPLATES: [&str; 9] = [
     VERIFY_EMAIL,
     ALREADY_REGISTERED,
     PASSWORD_RESET,
     PASSWORD_CHANGED,
     ADDRESS_CHANGED,
+    CONFIRM_ADDRESS,
+    ADDRESS_IN_USE,
     TWO_STEP_ENROLMENT,
     TWO_STEP_CHANGED,
 ];
@@ -91,6 +94,11 @@ pub const PASSWORD_RESET: &str = "account.password_reset";
 pub const PASSWORD_CHANGED: &str = "account.password_changed";
 /// Goes to the address the account had. Variables: `site_name`.
 pub const ADDRESS_CHANGED: &str = "account.address_changed";
+/// Goes to an address that may be a stranger's: says nothing of the account. Variables:
+/// `site_name`, `link`, `expires_at`.
+pub const CONFIRM_ADDRESS: &str = "account.confirm_address";
+/// Goes to the account that has the address another one asked for. Variables: `site_name`.
+pub const ADDRESS_IN_USE: &str = "account.address_in_use";
 /// Variables: `site_name`, `code`, `expires_at`.
 pub const TWO_STEP_ENROLMENT: &str = "account.two_step_enrolment";
 /// Variables: `site_name`, `change` (one sentence), `reset_link`.
@@ -451,6 +459,34 @@ fn default_template(name: &str) -> Option<MailTemplate> {
     let hello = || (text(msg!("mail-greeting")), html(msg!("mail-greeting")));
     let (hello_text, hello_html) = hello();
     Some(match name {
+        CONFIRM_ADDRESS => {
+            let intro = || msg!("mail-confirm-address-intro", site_name = site());
+            let outro = || msg!("mail-confirm-address-outro", expires_at = var("expires_at"));
+            MailTemplate::new(
+                text(msg!("mail-confirm-address-subject", site_name = site())),
+                text_body(&[
+                    hello_text,
+                    text(intro()),
+                    "{{ link }}".to_owned(),
+                    text(outro()),
+                ]),
+            )
+            .html(html_body(&[
+                hello_html,
+                html(intro()),
+                link("link", msg!("mail-confirm-address-link-label")),
+                html(outro()),
+            ]))
+        }
+        ADDRESS_IN_USE => {
+            let intro = || msg!("mail-address-in-use-intro", site_name = site());
+            let ignore = || msg!("mail-address-in-use-ignore");
+            MailTemplate::new(
+                text(msg!("mail-address-in-use-subject", site_name = site())),
+                text_body(&[hello_text, text(intro()), text(ignore())]),
+            )
+            .html(html_body(&[hello_html, html(intro()), html(ignore())]))
+        }
         VERIFY_EMAIL => {
             let intro = || msg!("mail-verify-intro", site_name = site());
             let outro = || msg!("mail-verify-outro", expires_at = var("expires_at"));

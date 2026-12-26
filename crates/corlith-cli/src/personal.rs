@@ -45,6 +45,12 @@ pub async fn run(
                 io.line("Their conversation with the site assistant would be deleted too.")?;
             }
             io.line("The site's own queued mail to the address, not counted here, would go too.")?;
+            if !found.addresses.is_empty() {
+                io.line(format!(
+                    "Addresses that wait to be confirmed, which would go with their links: {}.",
+                    found.addresses.len()
+                ))?;
+            }
             if found.sender.is_some() {
                 io.line("The site's mail may be from the address; that would end.")?;
             }
@@ -65,6 +71,12 @@ pub async fn run(
             ))?;
             if conversation {
                 io.line("Their conversation with the site assistant was deleted.")?;
+            }
+            if erased.addresses > 0 {
+                io.line(format!(
+                    "Addresses that waited to be confirmed, deleted with their links: {}.",
+                    erased.addresses
+                ))?;
             }
             if erased.sender {
                 io.line("The site's mail can no longer be from the address.")?;

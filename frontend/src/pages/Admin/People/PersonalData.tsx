@@ -72,6 +72,17 @@ function Found({ email, found }: { email: string; found: PersonalData }) {
       kind: t("admin-personal-value"),
       content: <code>{JSON.stringify(entry.key === null ? entry.value : { [entry.key]: entry.value })}</code>,
     })),
+    // The site's own, not a plugin's.
+    ...found.addresses.map((waiting, at) => ({
+      id: String(at),
+      plugin: t("admin-personal-site-itself"),
+      kind: t("admin-personal-waiting-address"),
+      content: (
+        <>
+          <bdi>{waiting.address}</bdi> <Time value={waiting.expires_at} />
+        </>
+      ),
+    })),
   ];
   const nothing = found.records.length === 0 && found.messages.length === 0 && others.length === 0 && found.sender === null && found.site_assistant === undefined;
   return (

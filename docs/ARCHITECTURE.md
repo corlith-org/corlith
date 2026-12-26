@@ -1434,6 +1434,36 @@ SQLite or several instances against one server behave the same.
   lease_token = ? AND state = 'running'` (compare-and-swap), so a worker that lost its
   lease cannot overwrite anything. Transitions and self-contained enqueues are retried on
   storage errors (InnoDB deadlocks between claims and completions do happen on MariaDB).
+- **Turns** (`corlith_jobs::claim`). In a queue that packages share (`JobsConfig::package_queue` and
+  `shared_queues`: `packages` and `notifications`) producers take turns, in the order of their
+  names, after the one that `job_queues.turn` names; a claim of several takes one of each before a
+  second of any. Within a producer the order is priority, then due time. The producers with a due
+  job are found by one probe of `jobs_turn_idx (producer, state, queue, run_at)` per row of
+  `job_producers`, which took the place of the index on `(producer, state)`, so there is no index
+  more to keep. Candidates are read without a lock and then locked by id with `SKIP LOCKED` and
+  their state asked again, so no job is taken twice; the turn is moved last, by compare-and-swap:
+  two claims at one moment may give one producer a turn too many, never a job. A claim in a shared
+  queue costs about four statements more when it finds something and two when it does not; the
+  other queues pay only the read of `job_queues`. Workers enter producers that are missing from
+  `job_producers` (a restored backup has none) as they recover leases.
+- **Any queue.** `corlith jobs run-due` (the tool `jobs.run_due`) is the only caller that claims over
+  all queues (`Jobs::run_due`); workers claim queue by queue. After every three jobs of the modules'
+  queues it takes one of a shared queue, if one is due, the shared queues in turn; otherwise the
+  modules' come first. So neither can starve the other, and packages get at most every fourth place
+  while a module has work, whatever their number and priority. The count is in the row `*` of
+  `job_queues`, moved by compare-and-swap in the claim's transaction, because each run of the command
+  is a process of its own.
+- **Cancelling.** `cancel` locks the job's row and answers for the state it finds: ended at once,
+  asked of its worker, or finished already. `cancel_requested` is set only on a running job and
+  cleared only by `retry`. Every transition of a running job but success has the flag in its `WHERE`
+  (a retry, a deferral, an unknown type, a release at shutdown, a recovered lease), and ends the job
+  cancelled where it is set. A claim that meets the flag on a waiting job, which an older version put
+  back, ends it instead of running it.
+- **Pauses** (`corlith_jobs::pause`). A paused queue is a row of `job_queues` that every claim reads, so
+  each process obeys at its next one. It holds back only the types that say
+  `Job::WAITS_WHILE_PAUSED` and those of packages: a type nobody thought about runs on. Queues in
+  `never_paused` (`mail`, `mail_resets`, `notifications`) are refused, and a row for one, written
+  past the gate, is not believed. A schedule whose job is held does not fire; its tick stays due.
 - **Workers** claim only as many jobs as a queue has free slots, run each handler in its
   own task (a panic fails that attempt only), enforce the timeout, renew leases by
   heartbeat, and abort the handler when the lease is lost or cancellation is requested.
@@ -1444,8 +1474,8 @@ SQLite or several instances against one server behave the same.
   exponential backoff and equal jitter (handler-chosen `RetryAfter`/`Defer` delays are
   kept between 1 s and 24 h, so no handler can spin a worker); exhausted or permanently
   failed jobs move to `dead` with an error that is redacted (the type's hook, which may
-  not panic the worker, then every payload string and number removed), stripped of
-  control characters and bounded to 1000 characters. Delivery is at least once: an
+  not panic the worker, then every payload string and number and every mail address removed),
+  stripped of control characters and only then cut to 1000 characters. Delivery is at least once: an
   expired lease is recovered by any instance (`recover_expired`). Side effects that must
   not repeat use `JobContext::claim_effect(name)`: a row in `job_effects`, inserted in a
   transaction that first locks the job row and checks this attempt's lease token and that
@@ -1473,6 +1503,16 @@ SQLite or several instances against one server behave the same.
   `job_producers`, so it is exact under concurrency and across instances. Retention keeps
   succeeded jobs at most `max_succeeded_per_type` per type, and types declaring
   `Job::SUCCEEDED_RETENTION` (mail: one hour) for less.
+- **Failed attempts** (`job_attempts`): each attempt that failed, timed out, panicked or was lost with
+  its worker leaves a row, written in the transaction that records the failure, with the redacted
+  error, mail addresses taken out. One that succeeds writes nothing. The rows go with their job, and
+  when its payload is rewritten. The job's `last_error` is the same text, and has its addresses taken
+  out again as it is read, for those an older version stored. The promise is of addresses in the usual
+  spellings (`corlith_jobs::redact`): plain, with a quoted name, percent-encoded, as character
+  references, as escapes of JSON, `=40`, `(at)`, each also encoded more than once, up to a fixed depth
+  below which everything encoded is taken for an address. "Mailbox ann.lee of example.com" stays.
+- **Whose work it is.** Handlers and the `job.*` hooks run as the class `system`
+  (`corlith_core::hooks::acting_as`), as do the commands of the command line.
 - **Operations.** Counts per queue and state, list/get (never the payload), retry, cancel
   (running jobs stop at the next heartbeat), purge, retention pruning in batches, in-process
   `Metrics`, and notifications `job.started|succeeded|failed|dead|cancelled|recovered` and
@@ -1518,10 +1558,12 @@ SQLite or several instances against one server behave the same.
     pending cache invalidations.
     A run of plugin maintenance, or of the prune of sign-ups, that finds nothing to do commits
     nothing: a commit under the authority gate forgets every cached page of the site.
-  - *Operations.* The admin's jobs page and `corlith jobs list|retry|cancel|prune` show
+  - *Operations.* The admin's jobs pages and `corlith jobs list|show|retry|cancel|pause|resume|prune` show
     counts, a filterable list (summaries, never payloads) and the schedules, and retry,
     cancel and purge; each change is an audit record (`job.retry`, `job.cancel`,
-    `job.purge`) written under the authority gate's lock. The `job.*` and `schedule.fired`
+    `job.purge`) written under the authority gate's lock. Pausing and resuming a queue take the
+    step-up, and the change and its record (`job.queue.pause`, `job.queue.resume`) are one
+    transaction. The `job.*` and `schedule.fired`
     hooks are refused to plugins by the hook policy (their namespaces are reserved).
 
 ## Mail (`corlith-mail`)
@@ -1544,16 +1586,16 @@ SQLite or several instances against one server behave the same.
   (deduplicated by message id). The handler skips message ids already recorded as sent,
   drops suppressed recipients (`mail_suppressions`), defers (without spending an attempt)
   when a fixed-window rate limit of the message's `MailClass` (notice, reset,
-  verification) is full — per recipient per hour, per class per minute (counting
+  verification, own address, new address) is full — per recipient per hour, per class per minute (counting
   recipients) — so one class can never use up another's budget, claims the send through the job's lease (`claim_effect`, so a re-delivered
   or lease-lost job never sends twice), then sends. Suppression and per-recipient limits
   key on `Mailbox::canonical` (lower case, no `+tag`, IDNA domain), so sub-addresses and
   case variants of one mailbox share one entry.
 - **Account mail** (feature `auth`): the self-service routes use `AccountRequests`, whose
-  `request_password_reset`/`request_registration` check the input's shape, then in one
+  `request_password_reset`/`request_registration`/`request_address` check the input's shape, then in one
   transaction admit the request — the client's own fixed window (`ClientKey`: IPv4
   address or IPv6 /64) and the class's global ceiling (at least four clients' worth),
-  keyed by client and class, never by address — and enqueue one sensitive
+  keyed by client and class, never by address; `request_address` by the account alone — and enqueue one sensitive
   `AccountRequest` job (deduplicated per folded mailbox and purpose while waiting); over a
   limit nothing is written and the answer is `Throttled`. The same writes whether or not
   the address has an account (fourth review F4). Past the client, network and global
@@ -1615,6 +1657,48 @@ SQLite or several instances against one server behave the same.
   say for the notice, the confirmation and the sessions (`corlith_auth::same_address`, seventy-seventh review
   BR5): the same letters in another case are the same address. The pages exist only when enabled (`accounts.registration`, `accounts.password_reset`, a configured
   transport); the mail administration (suppression list, queue counts) is audited under `mail.*`.
+- **An account's own address** (`corlith_auth`'s `address.rs`, `governance::address`, the page
+  `/account/address`): confirming the one it has, when an administrator changed it, and changing it. Both
+  are requests of `AccountRequests` like sign-up (`RequestKind::Address`; the job
+  is sensitive), and there is no second store: the link is a row of `user_tokens` with the purpose
+  `confirm_address`, the address that waits and the credential epoch it was asked with.
+  - *Asking* is for a person in a session and for their own account; an agent, a token, a narrowed actor
+    and the operator are refused by the gate. Changing takes the password and, with an authenticator, a
+    code in the same request; sending the link to the address in use again takes none.
+  - *Nothing tells whether an address has an account.* The request queues the same job. The job writes a
+    token in either case, so that what the page shows to wait is the same, and `user.address_link` in the
+    audit log names no address. For an address of another account the token is thrown away and that
+    account's owner is told (`AccountNotice::AddressInUse`).
+  - *Limits* (eighty-second review BW1). The account that asks is known, so it is counted and not its
+    client: no visitor, and nobody behind the same proxy, uses up what it needs. A request for the address
+    the account *has* counts against that account alone, at every step: on the way in, in the flow (3 an
+    hour), when mail goes out (`MailClass::OwnAddress`, a class nobody else causes mail of) and when the
+    link is tried. A request to *change* (`MailClass::NewAddress`) counts three times: 3 an hour for an
+    account and an address, 6 for an account whatever it asks for, 6 for an address whoever asks. The
+    last bounds what one inbox gets, the notice to an owner too: `+tags` of a mailbox count together (BW9). The notice has no limit of its own:
+    a request that is dropped for an address with an account and not for one without could be told apart
+    by what the page says waits.
+  - *Decided:* several accounts together can use up the limit of an address somebody wants to change to,
+    and so delay that change; one account cannot, and no visitor. Whoever reads the address asked for
+    nothing and comes first, and until a link is used nothing tells which of the accounts is theirs. The
+    old address stays in force meanwhile, and `user.address_link` names the accounts that asked.
+  - *In the queue* a request is told from others by a digest under a key of the site's
+    (derived from `listings/continuation_key`, BW5), as sign-up and reset requests are. No page, tool or command shows a
+    job's unique key.
+  - *Using the link* takes the session of the account that asked: the message may have gone to a stranger
+    by a slip of the keyboard. Opening it only shows a button. The link ends when it is used, after
+    `verification_ttl` (24 h), when another is asked for, and with the credential epoch (a new password,
+    address, status or role, ended sessions, a changed second step); the epoch is compared, not only the
+    row deleted.
+  - *Races.* An address is nobody's until a link to it is used: the first of two accounts has it, and the
+    other's link then says what every unusable link says, as does one whose address was taken since. An
+    unconfirmed sign-up that has the address is deleted, for the link proves more than the sign-up did.
+  - *Afterwards.* Another address ends every session but the browser's that used the link, API tokens, other
+    links and enrolment codes, and the old address is told if it was confirmed. Confirming the address in
+    use ends nothing. Audited as `user.address`.
+  - *Personal data.* The address that waits is in the export, goes with an erasure (by the account or by the
+    address, with the queued request), is deleted with its link by the hourly prune, and is in no backup,
+    for `user_tokens` is in none.
 - **Language of account mail** (`corlith_kernel::mail::MailLanguages`): the account's own
   language choice when the mail is about an account that made one, else the language of the
   request that caused it, else the site language — each only while it is one of the site's
@@ -3391,7 +3475,7 @@ the token, would be the way to lift this for scripts (ROADMAP open items).
 - **Command line** (`corlith_cli::tool`). A tool's command, arguments and help are generated
   from its definition and input schema (clap subcommands added to the existing groups:
   `user create|block|unblock`, `role create|list`, `config export|import`, `cache clear`,
-  `search status`, `jobs list|run-due`, `state …`, `log list|show`, `media renditions …`,
+  `search status`, `jobs list|show|run-due`, `state …`, `log list|show`, `media renditions …`,
   `translations …`, and `status`, `routes` at the top). Every tool command takes the
   conventions, implemented once: `--format text|table|json|yaml` (`text`, the tool's own lines,
   keeps each command's earlier output), `--fields a,b`, `--filter field=text` for one that lists
@@ -3586,7 +3670,7 @@ written, awaiting independent verification).
 | `role.delete` (`role.administer`) | the role pages' rules (`GRANTS_KEEP`) |
 | `state.list`, `state.get`, `state.set`, `state.delete` | the operator only. `corlith_kernel::state::ENTRIES` says of every namespace of the key/value store what it holds and which keys may be read and written by hand; the site's keys, plugins' data and the media library's records are refused, to read as to write, and so is a namespace it does not know. A test reads the source of every crate for uses of the store and fails when one is not in the list |
 | `log.list`, `log.show` | the application log under its page's permission, the audit log under `audit.view`, each record as far as the reader may read it (`audit_log`'s own redaction) |
-| `jobs.run_due` | the operator's command, in its process: fires due schedules, then claims and runs due jobs one after another as a worker does, so it may run beside workers |
+| `jobs.run_due` | the operator's command, in its process: fires due schedules, then claims and runs due jobs one after another as a worker does, so it may run beside workers; the modules' first, with one of the plugins' after every three |
 | `media.flush_renditions`, `media.build_renditions` | removes made renditions (each is made again on demand), or queues the missing ones as jobs: one waits per file and rendition, so asking again adds nothing |
 | `translations.status`, `translations.export`, `translations.import` (`interface.override`) | the interface's wording in one language as one Fluent file, each message under its English text. An import is a change of authority (the wording of warnings and confirmations matters) and stores only what differs from the installed catalogues, as overrides, through the interface pages' checks; a site holds at most 2000 overrides per language, so a whole new language is a catalogue in a package or in Corlith, not an import |
 
@@ -3816,7 +3900,15 @@ stored one only in its line ends is no change (AL13). Its commit saves through t
 revision naming the operator, the command line and `content.import`, a key is written in the
 save's own transaction (first key only: an import never re-keys, and a retired key is refused),
 and a publication is recorded at the sink. The saves are made one by one, each in its own
-transaction: a save refused part way (a change made meanwhile) leaves the earlier ones made. The
+transaction: a save refused part way (a change made meanwhile) names its file and leaves the
+earlier ones made (why not all in one transaction: ROADMAP). While an item is saved, the addresses
+the files give to the *other* items count as taken for whatever address is generated in that task
+(`paths::keeping_off`, `store::assign_alias_unless`; eighty-first review BV5), so a typed address
+is free when its turn comes, in every order. Saving the typed ones first would not do: a new item
+has none before it is made, its references decide when that is, and the address its own title
+makes for a moment stays behind as a redirect. Refusing the files would refuse honest exports: a site
+where `/story/omega` was typed for one item and another titled Omega has `/story/omega-2` is
+exported with the first address only. The
 run is recorded through the gate as `content.import` twice, with one run id (AL3): `started`
 before anything is written (so a run cut short, a crash included, leaves a `started` record with
 no `completed` one) with the number of files and a digest of the plan, and `completed` after the

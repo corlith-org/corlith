@@ -45,6 +45,8 @@ site-card-description = { $name } sur { $site }
 ## L’espace d’une personne connectée.
 site-account-title = Votre compte
 site-account-description = Vos pages sur { $site }.
+site-account-address = Votre adresse e-mail :
+site-account-address-manage = Confirmer ou changer votre adresse
 site-account-empty = Il n’y a encore rien pour vous ici.
 
 ## A page a plugin closed.

@@ -80,6 +80,10 @@ have to sign in again. A changed address also has to be confirmed again, and if 
 confirmed, a mail there says that it was changed, also when the account is blocked. Writing the same
 address with other capital letters changes none of this.
 
+The new address is used at once, but not confirmed: a link to choose a new password is not sent there
+until the person confirms it. They do so themselves, on their page [Your email
+address](#your-own-email-address).
+
 You cannot block or delete your own account, and you cannot remove your own administrator
 access. The site never goes from having an active administrator to having none.
 
@@ -1184,12 +1188,19 @@ corlith content prune ./content --yes --expect <digest>
   address the file says, and the old one redirects. It is refused when another item, a redirect
   or a page of the site has it. An item's own address answers in every language, a translation's
   only in its own: translations of two items into different languages may have the same address, and
-  so may an item and its own translation. The dry run says the same as the import.
+  so may an item and its own translation. The dry run says the same as the import. An address a file
+  gives comes before one a pattern makes: when the title of another item of the same import would
+  make the same address, that item gets it with a number behind (`/story/omega-2`), in whatever order
+  the files are imported.
 - **Review stages.** `stage` is the stage the written version is in. An import gets it there by the
   moves of the stage set, each recorded as a move of the operator with the note that content files
   made it. It never makes a move that needs somebody else than the author, and never passes
-  through a published stage on the way to another: such a file is refused, and you import it
-  without `stage` and have it moved by whoever may. A published item needs `stage` in its file,
+  through a published stage on the way to another. So not every export can be imported on another
+  site as it is: the file of a new item in a stage that is reached only through a published stage (an
+  archive, say) or only by somebody else's move (an approval) is refused, and with it the whole
+  import, because nothing is written when a file is refused. Take `stage` out of that file (and set
+  `published: false`, if it was published): the item then begins in the first stage, and whoever may
+  moves it from there. A published item needs `stage` in its file,
   since only a move publishes it.
 - A file without these, such as one an older version wrote, leaves what the item has of them, and
   names it under `left`.
@@ -1212,9 +1223,11 @@ corlith content prune ./content --yes --expect <digest>
   (also one naming an item the same import creates) — and writes nothing if any file fails; the
   errors name the file and the field. Then it creates or updates each item by its key, one save at
   a time, as the operator through the command line, so each save is a revision naming
-  `content.import`; a save refused part way (something changed meanwhile) leaves the earlier ones
-  made. The run is recorded when it starts and when it ends, the second record naming every
-  revision written. **A file changes only what it gives**: a field it does not give, or marks
+  `content.import`; a save refused part way (something changed meanwhile, a required value is
+  missing) stops the import, names its file, and leaves the earlier ones made; run it again once
+  that is put right, and it goes on from there. The run is recorded when it starts and when it
+  ends, the second record naming every revision written. **A file changes only what it gives**: a
+  field it does not give, or marks
   `kept`, is left as it is; to empty a field, give it empty under `values` (`rating: null`; for the body, `body: null`
   and no text — a file that merely has no text leaves the body as it is). **Taking a value out of
   a file does not take it off the site**: the item is reported with what it holds that its file
@@ -1325,6 +1338,29 @@ after they were created. This also happens while sign-up is closed.
 
 Links are single-use, and are tried only a limited number of times. A link that is invalid,
 expired or used shows one message that does not say which.
+
+### Your own email address
+
+Everybody who can sign in finds **Your email address** at `/account/address`, wherever the site sends
+mail. The way there is under **Your account** on the site, and on **Sign-in security** in the
+administration.
+
+- **Confirm the address you have.** An address that an administrator gave or changed is *not
+  confirmed*. Press **Send me the link**, and open the link in the message.
+- **Change your address.** Enter the new one with your current password, and a code if you use two-step
+  sign-in. The site mails a link to the new address. Nothing changes until you open that link and press
+  **Confirm the address**: until then the old address stays in use. Afterwards the old address gets a
+  mail that says it was changed, you stay signed in where you are and are signed out everywhere else,
+  and your API tokens end.
+
+Open the link while you are signed in to the account that asked for it. It works once, for 24 hours. It
+ends sooner when you ask for another one, or when your password, address, status or roles change.
+
+The page does not tell whether another account has the address you enter. If one has it, its owner gets a
+mail that somebody asked for it, and you get none.
+
+If no message comes, wait an hour before you ask again: only a few are sent in an hour. For the address
+you have, only your own requests count. For a new address the requests of other accounts for it count too.
 
 ## The Mail page
 
@@ -1494,7 +1530,8 @@ a form with a password, token or card-number field.
 
 Some plugins have pages for each signed-in person, such as their tickets or their courses. People
 find them under **Your account** (`/account`), which public pages show beside **Log out** while there
-is anything in it for them. The address `/account` is the site's own: no page can have it.
+is anything in it for them: also [their email address](#your-own-email-address), where the site sends
+mail. The address `/account` is the site's own: no page can have it.
 
 For writing plugins, see [docs/plugins/authoring.md](../plugins/authoring.md).
 
@@ -1511,7 +1548,10 @@ Without a model configured, the page says the assistant is not configured. See
 
 - **Jobs** (`/admin/jobs`, needs `jobs.administer`) shows background jobs by state and queue,
   and the schedules. You can retry a dead or cancelled job, cancel a pending or running one,
-  and delete finished jobs. Payloads are never shown.
+  and delete finished jobs. Choose a job's type to see its own page: its times, and why each failed
+  attempt failed. Payloads are never shown. You can also pause a queue, for example `packages` while
+  you find out what a plugin does, and resume it. The page says what waits meanwhile; mail cannot be
+  paused. See [Pausing a queue](self-hosting.md#pausing-a-queue).
 - **Caches** (`/admin/caches`, needs `cache.administer`) shows what the page cache did and lets
   you clear every cache on every server. The site is slower until it warms up again.
 

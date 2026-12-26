@@ -444,7 +444,7 @@ async fn backups(ctx: &AppContext) -> Result<Vec<Check>> {
     }])
 }
 
-/// Jobs that gave up, and password resets nobody sends.
+/// Queues that are paused, jobs that gave up, and password resets nobody sends.
 async fn jobs(ctx: &AppContext) -> Result<Vec<Check>> {
     let jobs = ctx.jobs.jobs();
     let mut checks = Vec::new();
@@ -463,9 +463,28 @@ async fn jobs(ctx: &AppContext) -> Result<Vec<Check>> {
             ),
         ));
     }
-    let dead: u64 = jobs
-        .counts()
-        .await?
+    let counts = jobs.counts().await?;
+    for paused in jobs.paused().await? {
+        let pending: u64 = counts
+            .iter()
+            .filter(|count| count.queue == paused.queue)
+            .filter(|count| count.state == corlith_jobs::JobState::Pending)
+            .map(|count| count.count)
+            .sum();
+        checks.push(Check::new(
+            "jobs",
+            Outcome::Warning,
+            format!(
+                "the queue `{queue}` is paused since {since}, {pending} of its jobs are not done: \
+                 `corlith jobs resume {queue}` lets them run",
+                queue = paused.queue,
+                since = paused
+                    .paused_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ),
+        ));
+    }
+    let dead: u64 = counts
         .iter()
         .filter(|count| count.state == corlith_jobs::JobState::Dead)
         .map(|count| count.count)

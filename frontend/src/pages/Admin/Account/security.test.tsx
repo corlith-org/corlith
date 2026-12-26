@@ -12,6 +12,7 @@ function props(overrides: Partial<AccountSecurityProps> = {}, two_step: Partial<
     two_step: { enrolled: false, enrolled_at: null, recovery_codes_left: 0, required: false, setup_in_progress: false, ...two_step },
     enrolment: null,
     recovery_codes: null,
+    address: null,
     ...overrides,
   };
 }
@@ -54,6 +55,16 @@ describe("Admin/Account/Security", () => {
     await userEvent.type(within(form).getByLabelText(/Code from your authenticator app/), "123456");
     await userEvent.click(button);
     expect(visit(visits)).toMatchObject({ url: "/admin/account/security/two-step", method: "post", data: { password: "pw", otp: "123456" } });
+  });
+
+  it("leads to the account's address where the site sends mail", () => {
+    const { unmount } = renderPage(AccountSecurity, props());
+    expect(screen.queryByRole("heading", { name: "Your email address" })).not.toBeInTheDocument();
+    unmount();
+    renderPage(AccountSecurity, props({ address: { href: "/account/address", email: "ann@example.com", confirmed: false } }));
+    expect(screen.getByText("ann@example.com")).toBeInTheDocument();
+    expect(screen.getByText("not confirmed")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Confirm or change your address" })).toHaveAttribute("href", "/account/address");
   });
 
   it("shows when the role requires it", () => {

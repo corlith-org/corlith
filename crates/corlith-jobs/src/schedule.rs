@@ -436,6 +436,13 @@ impl Jobs {
         if now < due {
             return Ok(false);
         }
+        let mut tx = db.begin_write().await?;
+        let (_, held) = self.queues_in(&mut tx).await?;
+        if held.holds(&self.queue_of(&schedule.job), schedule.job.job_type) {
+            // Its tick stays due: one job follows when the queue is resumed.
+            tx.rollback().await?;
+            return Ok(false);
+        }
         let fire = match schedule.missed {
             MissedRuns::RunOnce => true,
             MissedRuns::Skip => (now - due).to_std().unwrap_or(Duration::ZERO) <= schedule.grace,
@@ -453,7 +460,6 @@ impl Jobs {
         if fire {
             advance.value("last_fired_at", next_at);
         }
-        let mut tx = db.begin_write().await?;
         if tx.execute(&advance).await? == 0 {
             // Another instance fired (or skipped) this tick.
             tx.rollback().await?;

@@ -6,7 +6,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
 import { useT } from "../../hooks/useMessages";
 import { useTokenFreeAddress } from "../../hooks/useTokenFreeAddress";
-import { INVALID_TOKEN, LOGIN_URL, SIGN_IN_LINK_URL } from "../../lib/routes";
+import { LOGIN_URL, SIGN_IN_LINK_URL } from "../../lib/routes";
 import type { SignInLinkPayload, TokenPageProps } from "../../types/contract";
 
 /**
@@ -18,7 +18,7 @@ export default function SignInLink({ token }: TokenPageProps) {
   const form = useAppForm<SignInLinkPayload>({ token });
   useTokenFreeAddress(SIGN_IN_LINK_URL);
   const errors = form.error("token");
-  const unusable = token === "" || errors.includes(INVALID_TOKEN);
+  const unusable = token === "" || errors.includes(t("auth-link-invalid"));
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", SIGN_IN_LINK_URL);

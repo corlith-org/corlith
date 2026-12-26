@@ -1505,6 +1505,16 @@ async fn insert_redirect(
 /// [`AliasRequest::leave_redirect`] is unset). A path at or under a language's URL prefix is
 /// refused, keyed `path.alias`: no suffix makes it reachable.
 pub async fn assign_alias(tx: &mut Tx, request: &AliasRequest) -> Result<AliasChange> {
+    assign_alias_unless(tx, request, &|_| false).await
+}
+
+/// [`assign_alias`] with every path that `promised` names taken as well: one that another item is
+/// about to be given, and that the store does not hold yet.
+pub async fn assign_alias_unless(
+    tx: &mut Tx,
+    request: &AliasRequest,
+    promised: &(dyn Fn(&str) -> bool + Send + Sync),
+) -> Result<AliasChange> {
     lock_writes(tx).await?;
     if let Some(prefix) = under_language(tx, &request.path).await? {
         return Err(language_problem("path.alias", &prefix));
@@ -1574,7 +1584,9 @@ pub async fn assign_alias(tx: &mut Tx, request: &AliasRequest) -> Result<AliasCh
             &candidates,
         )
         .await?;
-        chosen = candidates.into_iter().find(|path| !taken.contains(path));
+        chosen = candidates
+            .into_iter()
+            .find(|path| !taken.contains(path) && !promised(path));
         start = end + 1;
     }
     let Some(path) = chosen else {
@@ -1632,7 +1644,9 @@ pub async fn assign_alias(tx: &mut Tx, request: &AliasRequest) -> Result<AliasCh
                     .to_owned(),
             )
             .await?;
-            if request.leave_redirect {
+            // Not where it stays: an item with a number behind its address is given the same again
+            // at each save, which would redirect to itself and push an old address out.
+            if request.leave_redirect && old.path != path {
                 evicted = insert_automatic_redirect(
                     tx,
                     &request.language,

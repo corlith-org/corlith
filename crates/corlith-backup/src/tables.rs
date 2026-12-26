@@ -283,6 +283,15 @@ pub const TABLES: &[(&str, Table)] = &[
         Anew("entered again by the server when it starts"),
     ),
     (
+        // What somebody paused, to stop a plugin perhaps, stays paused in a copy too.
+        "job_queues",
+        Copied(&[("queue", Keep), ("paused_at", Keep), ("turn", Keep)]),
+    ),
+    (
+        "job_attempts",
+        Emptied("why jobs failed, in the words of whatever refused them"),
+    ),
+    (
         "job_schedules",
         Anew("entered again by the server when it starts"),
     ),

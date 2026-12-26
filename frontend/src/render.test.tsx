@@ -39,7 +39,7 @@ describe("renderPage (the render service)", () => {
   it("renders the front page with its title and meta tags, in the shape the server accepts", async () => {
     const items = { items: [entity({ title: "Hello <world>", owner: "ann" })], total: 1, limit: 10, offset: 0 };
     const { head, body } = await renderPage(page("Site/Home", { items, urls: {}, displays: {}, markup: {}, media: {} }));
-    expect(head).toContain('<title data-inertia="">Acme &#60;News&#62;</title>');
+    expect(head).toContain('<title data-inertia="">Acme &lt;News&gt;</title>');
     expect(head.some((element) => element.startsWith('<meta name="description" content="The latest content from Acme &lt;News&gt;."'))).toBe(true);
     const markup = rootMarkup(body);
     expect(markup).toContain("Hello &lt;world&gt;");
@@ -51,6 +51,17 @@ describe("renderPage (the render service)", () => {
     expect(head.join("")).toContain("&quot;Jan 1, 2026, 12:00 AM&quot;");
     expect(markup.toLowerCase()).not.toContain("<script");
     expect(markup).not.toContain("style=");
+  });
+
+  it("keeps a site name of markup and entities as text in the title, escaped once", async () => {
+    const items = { items: [], total: 0, limit: 10, offset: 0 };
+    const hostile = page("Site/Home", { items, urls: {}, displays: {}, markup: {}, media: {} });
+    (hostile.props as Record<string, unknown>).site = { name: "</title><meta http-equiv=\"refresh\"> &amp; 'co'" };
+    const { head } = await renderPage(hostile);
+    expect(head.filter((element) => element.startsWith("<title"))).toEqual([
+      '<title data-inertia="">&lt;/title&gt;&lt;meta http-equiv=&quot;refresh&quot;&gt; &amp;amp; &#39;co&#39;</title>',
+    ]);
+    expect(head.some((element) => element.startsWith("<meta http-equiv"))).toBe(false);
   });
 
   it("draws no log-in link when the site hides account links from visitors", async () => {
@@ -66,7 +77,7 @@ describe("renderPage (the render service)", () => {
     const { head, body } = await renderPage(
       page("Site/Entity", { subtype: subtype(), entity: entity({ title: 'Quote "this"' }), display: renderTree(), markup: {}, urls: {}, media: {} }, `/content/${summary().id}`),
     );
-    expect(head).toContain('<title data-inertia="">Quote &quot;this&quot; · Acme &#60;News&#62;</title>');
+    expect(head).toContain('<title data-inertia="">Quote &quot;this&quot; · Acme &lt;News&gt;</title>');
     expect(head.some((element) => element.includes('property="og:title" content="Quote &quot;this&quot;"'))).toBe(true);
     expect(head.some((element) => element.includes('content="Article by admin on Acme &lt;News&gt;: Quote &quot;this&quot;"'))).toBe(true);
     expect(rootMarkup(body)).toContain("<h1>Quote &quot;this&quot;</h1>");

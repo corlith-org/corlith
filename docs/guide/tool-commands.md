@@ -1346,6 +1346,27 @@ Fire the schedules that are due and run the jobs that are due, one after another
 |---|---|
 | `--limit` | Run at most this many jobs (1000 unless given). |
 
+## `corlith jobs show`
+
+Show one background job: its state, its times and why its attempts failed (never its payload).
+
+| | |
+|---|---|
+| Tool | `jobs.show` |
+| Needs | `jobs.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `ID` (required) | The job's id, as `jobs.list` gives it. |
+
 ## `corlith listing create`
 
 Make a listing of content items: which types, under which conditions, in which order, and the page that shows it. Each reader sees only the items they may view. Refused when the name or the address is in use.

@@ -3,13 +3,14 @@
 //!
 //! **Claim protocol.** One transaction per claim:
 //!
-//! 1. `SELECT id … WHERE state = 'pending' AND queue = ? AND run_at <= now ORDER BY
-//!    priority DESC, run_at, id LIMIT n FOR UPDATE SKIP LOCKED` — Postgres, MySQL 8.4 and
+//! 1. Choose and lock up to `n` due jobs (`state = 'pending' AND queue = ? AND run_at <= now`)
+//!    with `FOR UPDATE SKIP LOCKED`: by priority, due time and id, in a queue packages share the
+//!    producers in turn (the `claim` module). Postgres, MySQL 8.4 and
 //!    MariaDB 11.4 skip rows another claimer has locked, so concurrent workers never wait on
 //!    each other or take the same row. SQLite has no row locks (sea-query renders no
 //!    locking clause there); the transaction is `BEGIN IMMEDIATE`, which holds the
 //!    database's single write lock, so claims are serial and the busy timeout makes a
-//!    second claimer wait instead of failing.
+//!    second claimer wait instead of failing. What a paused queue holds back is not chosen.
 //! 2. `UPDATE … SET state = 'running', lease_token = <new>, lease_expires_at = now + lease,
 //!    attempts = attempts + 1 WHERE id IN (…) AND state = 'pending'` — the state guard is
 //!    a compare-and-swap, so even without row locks a row is claimed once.
@@ -21,18 +22,24 @@
 //! therefore at least once, never concurrently twice while leases are honoured: a lease is
 //! renewed by heartbeats every [`WorkerConfig::heartbeat`](crate::WorkerConfig) and a
 //! worker that fails to renew aborts its handler.
+//!
+//! **A cancellation that was acknowledged holds.** `cancel_requested` is only ever set on a running
+//! job, and only [`Jobs::retry`] clears it. Every transition but success asks for it in its own
+//! `WHERE`: a job somebody asked to cancel is not put back, whoever puts it back and why, but ends
+//! cancelled ([`Jobs::give_up`], [`Jobs::recover_expired`]). One that waits with the flag (an older
+//! version put it back) ends cancelled when it is claimed.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::future::pending;
+use std::future::{Future, pending};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use corlith_core::hooks::{acting_as, acting_class};
 use corlith_core::{Error, HookBus, Result};
 use corlith_db::sea_query::{
-    Asterisk, Expr, ExprTrait, Func, LockBehavior, LockType, Nullable, Order, Query,
-    UpdateStatement, Value as SqlValue,
+    Asterisk, Expr, ExprTrait, Func, Nullable, Order, Query, UpdateStatement, Value as SqlValue,
 };
 use corlith_db::sqlx::types::Json;
 use corlith_db::{Db, Timestamp, Tx, insert_ignore};
@@ -40,6 +47,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
+use crate::attempts::{self, AttemptOutcome, Failure};
 use crate::backoff::Backoff;
 use crate::clock::{self, Clock, SystemClock, TimeSource};
 use crate::hooks;
@@ -76,6 +84,11 @@ pub struct JobsConfig {
     /// never fill or outrank a core queue (`mail`). Workers must serve it for package jobs
     /// to run.
     pub package_queue: String,
+    /// Other queues packages share ([`Quota::queue`]), whose producers take turns as in
+    /// `package_queue`.
+    pub shared_queues: Vec<String>,
+    /// Queues nobody may pause.
+    pub never_paused: Vec<String>,
 }
 
 impl Default for JobsConfig {
@@ -88,6 +101,8 @@ impl Default for JobsConfig {
             package_quota: Quota::default(),
             module_quota: Quota::MODULE,
             package_queue: PACKAGE_QUEUE.to_owned(),
+            shared_queues: Vec::new(),
+            never_paused: Vec::new(),
         }
     }
 }
@@ -216,6 +231,9 @@ struct Registered {
     /// Registered with [`Jobs::register_package_type`]: packages granted the type may
     /// enqueue it. Otherwise it is a core type, enqueued only by modules.
     packages: bool,
+    /// Its jobs wait while their queue is paused, and the queue they go to by default.
+    waits: bool,
+    queue: &'static str,
 }
 
 /// A job a worker has claimed: what it needs to run it and to report back.
@@ -232,6 +250,9 @@ pub(crate) struct Claimed {
     pub sensitive: bool,
     pub producer: String,
     pub token: Uuid,
+    /// Who claimed it, and when by the database's clock.
+    pub worker: String,
+    pub started_at: Timestamp,
     /// This process's monotonic time just before the claim was sent: the lease cannot have
     /// started earlier, so `claimed_at + lease` is never later than the stored expiry.
     pub claimed_at: tokio::time::Instant,
@@ -258,6 +279,20 @@ struct ClaimRow {
     timeout_ms: i64,
     sensitive: bool,
     producer: String,
+    cancel_requested: bool,
+}
+
+/// A running job whose lease ran out.
+#[derive(sqlx::FromRow)]
+struct ExpiredRow {
+    id: Uuid,
+    lease_token: Option<Uuid>,
+    locked_by: Option<String>,
+    attempts: i32,
+    max_attempts: i32,
+    cancel_requested: bool,
+    sensitive: bool,
+    started_at: Option<Timestamp>,
 }
 
 /// How an attempt ended.
@@ -300,6 +335,10 @@ const CANCEL_GRACE: Duration = Duration::from_secs(5);
 /// When this instance has no handler for a claimed job's type (a rolling deploy), the job is
 /// put back for this long without counting the attempt.
 const UNKNOWN_TYPE_DEFER: Duration = Duration::from_secs(60);
+/// The principal class of what a job does ([`acting_as`]).
+const SYSTEM: &str = "system";
+/// How many jobs whose lease ran out are read at a time.
+const RECOVERY_BATCH: u64 = 200;
 const LEASE_EXPIRED: &str = "the worker stopped renewing its lease (crashed or stalled)";
 
 impl Jobs {
@@ -346,6 +385,10 @@ impl Jobs {
         Ok(Timestamp::saturating(self.now().await?))
     }
 
+    pub(crate) async fn stamp_in(&self, tx: &mut Tx) -> Result<Timestamp> {
+        Ok(Timestamp::saturating(self.inner.time.now_in(tx).await?))
+    }
+
     pub(crate) fn schedules(&self) -> &RwLock<Vec<Arc<Schedule>>> {
         &self.inner.schedules
     }
@@ -376,6 +419,8 @@ impl Jobs {
             Registered {
                 handler: Arc::new(Typed::<J, H>::new(handler)),
                 packages,
+                waits: packages || J::WAITS_WHILE_PAUSED,
+                queue: J::QUEUE,
             },
         );
         Ok(())
@@ -390,6 +435,34 @@ impl Jobs {
         read(&self.inner.handlers)
             .get(job_type)
             .map(|registered| Arc::clone(&registered.handler))
+    }
+
+    /// The registered job types that wait while their queue is paused.
+    pub(crate) fn held_types(&self) -> Vec<&'static str> {
+        read(&self.inner.handlers)
+            .iter()
+            .filter(|(_, registered)| registered.waits)
+            .map(|(job_type, _)| *job_type)
+            .collect()
+    }
+
+    /// The registered job types that a pause of `queue` holds back, of those that go there unless
+    /// told otherwise, by name.
+    pub fn held_in(&self, queue: &str) -> Vec<&'static str> {
+        let mut types: Vec<&'static str> = read(&self.inner.handlers)
+            .iter()
+            .filter(|(_, registered)| {
+                let own = if registered.packages {
+                    self.inner.config.package_queue.as_str()
+                } else {
+                    registered.queue
+                };
+                registered.waits && own == queue
+            })
+            .map(|(job_type, _)| *job_type)
+            .collect();
+        types.sort_unstable();
+        types
     }
 
     /// Registered job types that keep succeeded jobs for less than the general retention,
@@ -461,6 +534,18 @@ impl Jobs {
         }
     }
 
+    /// The queue `job` goes to: a package's to that of its quota or of all packages, whatever it
+    /// asks for.
+    pub(crate) fn queue_of(&self, job: &NewJob) -> String {
+        if !job.producer.is_package() {
+            return job.queue.clone();
+        }
+        self.quota(&job.producer)
+            .queue
+            .unwrap_or(&self.inner.config.package_queue)
+            .to_owned()
+    }
+
     /// Wake idle workers of this process (after an enqueue they cannot see yet, e.g. one
     /// committed in the caller's transaction).
     pub fn wake(&self) {
@@ -472,29 +557,34 @@ impl Jobs {
         self.inner.wake.notified()
     }
 
+    /// Do `write`, which is whole in itself and may be done again, until it does not fail for the
+    /// storage's sake (a deadlock, a busy database), [`STORAGE_ATTEMPTS`] times at most.
+    pub(crate) async fn insist<T, Fut>(&self, mut write: impl FnMut() -> Fut) -> Result<T>
+    where
+        Fut: Future<Output = Result<T>>,
+    {
+        let mut delay = RETRY_DELAY;
+        for attempt in 1..STORAGE_ATTEMPTS {
+            match write().await {
+                Err(Error::Storage(error)) => {
+                    tracing::debug!(%error, attempt, "a write of the queue failed; trying again");
+                    tokio::time::sleep(delay).await;
+                    delay *= 2;
+                }
+                result => return result,
+            }
+        }
+        write().await
+    }
+
     /// Enqueue `job` in its own transaction and wake this process's workers.
     ///
     /// A storage failure (a deadlock or busy database) rolls the transaction back, so the
     /// whole enqueue is retried a few times before the error is returned.
     pub async fn enqueue(&self, job: NewJob) -> Result<Enqueued> {
-        let mut delay = RETRY_DELAY;
-        let mut attempt = 1;
-        loop {
-            match self.try_enqueue(job.clone()).await {
-                Err(Error::Storage(error)) if attempt < STORAGE_ATTEMPTS => {
-                    tracing::debug!(%error, attempt, "enqueueing failed; retrying");
-                    tokio::time::sleep(delay).await;
-                    delay *= 2;
-                    attempt += 1;
-                }
-                result => {
-                    if result.is_ok() {
-                        self.wake();
-                    }
-                    return result;
-                }
-            }
-        }
+        let enqueued = self.insist(|| self.try_enqueue(job.clone())).await?;
+        self.wake();
+        Ok(enqueued)
     }
 
     async fn try_enqueue(&self, job: NewJob) -> Result<Enqueued> {
@@ -520,11 +610,8 @@ impl Jobs {
         job.validate()?;
         let config = &self.inner.config;
         let quota = self.quota(&job.producer);
+        job.queue = self.queue_of(&job);
         if job.producer.is_package() {
-            quota
-                .queue
-                .unwrap_or(&config.package_queue)
-                .clone_into(&mut job.queue);
             job.priority = Ord::min(job.priority, quota.max_priority);
             job.max_attempts = Some(Ord::min(
                 job.max_attempts.unwrap_or(config.max_attempts),
@@ -755,28 +842,40 @@ impl Jobs {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        loop {
+            // Again when the storage gave it up: on MariaDB two claims can deadlock over the index
+            // both move their jobs in, and `run-due` would end there (eighty-second review BW12).
+            let (claimed, cancelled) = self
+                .insist(|| self.try_claim(worker, queue, limit, lease))
+                .await?;
+            for id in &cancelled {
+                self.inner.metrics.bump(Counter::Cancelled);
+                self.notify(hooks::CANCELLED, json!({ "id": id })).await;
+            }
+            // Nothing to run though something was due: look again. Each round ends at least one job,
+            // so there is an end to it.
+            if !claimed.is_empty() || cancelled.is_empty() {
+                return Ok(claimed);
+            }
+        }
+    }
+
+    /// One claim: the jobs to run, and those it ended because somebody had asked to cancel them.
+    async fn try_claim(
+        &self,
+        worker: &str,
+        queue: Option<&str>,
+        limit: usize,
+        lease: Duration,
+    ) -> Result<(Vec<Claimed>, Vec<Uuid>)> {
         let claimed_at = tokio::time::Instant::now();
         let mut tx = self.inner.db.begin_write().await?;
         let now = self.inner.time.now_in(&mut tx).await?;
         let stamp = Timestamp::saturating(now);
-        let mut select = Query::select();
-        select
-            .column("id")
-            .from(TABLE)
-            .and_where(Expr::col("state").eq(JobState::Pending.as_str()))
-            .and_where(Expr::col("run_at").lte(stamp))
-            .order_by("priority", Order::Desc)
-            .order_by("run_at", Order::Asc)
-            .order_by("id", Order::Asc)
-            .limit(u64::try_from(limit).unwrap_or(u64::MAX))
-            .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
-        if let Some(queue) = queue {
-            select.and_where(Expr::col("queue").eq(queue));
-        }
-        let ids: Vec<(Uuid,)> = tx.fetch_all(&select).await?;
-        if ids.is_empty() {
+        let taken = self.take(&mut tx, queue, limit, stamp).await?;
+        if taken.ids.is_empty() {
             tx.commit().await?;
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let token = Uuid::now_v7();
         tx.execute(
@@ -789,10 +888,9 @@ impl Jobs {
                     ("lease_expires_at", clock::after(now, lease).into()),
                     ("started_at", stamp.into()),
                     ("updated_at", stamp.into()),
-                    ("cancel_requested", false.into()),
                 ])
                 .value("attempts", Expr::col("attempts").add(1))
-                .and_where(Expr::col("id").is_in(ids.into_iter().map(|(id,)| id)))
+                .and_where(Expr::col("id").is_in(taken.ids))
                 .and_where(Expr::col("state").eq(JobState::Pending.as_str()))
                 .to_owned(),
         )
@@ -810,6 +908,7 @@ impl Jobs {
                         "timeout_ms",
                         "sensitive",
                         "producer",
+                        "cancel_requested",
                     ])
                     .from(TABLE)
                     .and_where(Expr::col("lease_token").eq(token))
@@ -820,9 +919,24 @@ impl Jobs {
                     .to_owned(),
             )
             .await?;
+        let (cancelled, rows): (Vec<ClaimRow>, Vec<ClaimRow>) =
+            rows.into_iter().partition(|row| row.cancel_requested);
+        for row in &cancelled {
+            let mut update = Query::update();
+            update
+                .table(TABLE)
+                .value("state", JobState::Cancelled.as_str())
+                .value("attempts", Expr::col("attempts").sub(1))
+                .and_where(Expr::col("id").eq(row.id));
+            Self::finalize(&mut update, stamp, row.sensitive);
+            tx.execute(&update).await?;
+        }
+        for turn in taken.turns {
+            Self::end_turn(&mut tx, turn).await?;
+        }
         tx.commit().await?;
         self.inner.metrics.add(Counter::Claimed, rows.len() as u64);
-        Ok(rows
+        let claimed = rows
             .into_iter()
             .map(|row| Claimed {
                 id: row.id,
@@ -835,9 +949,12 @@ impl Jobs {
                 sensitive: row.sensitive,
                 producer: row.producer,
                 token,
+                worker: worker.to_owned(),
+                started_at: stamp,
                 claimed_at,
             })
-            .collect())
+            .collect();
+        Ok((claimed, cancelled.into_iter().map(|row| row.id).collect()))
     }
 
     /// An update of `job` that applies only while this claim still holds it.
@@ -861,7 +978,7 @@ impl Jobs {
     }
 
     /// Columns every final state sets.
-    fn finalize(update: &mut UpdateStatement, stamp: Timestamp, sensitive: bool) {
+    pub(crate) fn finalize(update: &mut UpdateStatement, stamp: Timestamp, sensitive: bool) {
         Self::unlease(update, stamp);
         update.values([
             ("finished_at", stamp.into()),
@@ -904,7 +1021,8 @@ impl Jobs {
 
     /// Run one claimed job: its handler in a task of its own (so a panic fails only this
     /// job), under its timeout, with heartbeats and release as `supervision` says; then
-    /// record the outcome. Returns the outcome.
+    /// record the outcome. Returns the outcome, [`Outcome::Cancelled`] of one that was not put back
+    /// because somebody had asked to cancel it.
     pub(crate) async fn execute(&self, job: Claimed, supervision: Supervision) -> Outcome {
         let Some(handler) = self.handler(&job.job_type) else {
             tracing::warn!(
@@ -912,8 +1030,7 @@ impl Jobs {
                 "no handler registered here for a claimed job; putting it back"
             );
             let outcome = Outcome::Failed(JobError::Defer(UNKNOWN_TYPE_DEFER));
-            self.record(&job, outcome.clone(), None).await;
-            return outcome;
+            return self.record(&job, outcome, None).await;
         };
         self.notify(hooks::STARTED, self.event(&job)).await;
         let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -932,7 +1049,11 @@ impl Jobs {
         };
         let runner = Arc::clone(&handler);
         let payload = job.payload.clone();
-        let mut task = tokio::spawn(async move { runner.run(payload, ctx).await });
+        // Nobody asked for what a job does now: the hooks it fires are the system's.
+        let mut task = tokio::spawn(acting_as(
+            SYSTEM,
+            async move { runner.run(payload, ctx).await },
+        ));
         let deadline = tokio::time::sleep(job.timeout);
         tokio::pin!(deadline);
         let mut beats = supervision.heartbeat.map(|(every, lease)| {
@@ -1039,9 +1160,7 @@ impl Jobs {
                 }
             }
         };
-        self.record(&job, outcome.clone(), Some(handler.as_ref()))
-            .await;
-        outcome
+        self.record(&job, outcome, Some(handler.as_ref())).await
     }
 }
 
@@ -1144,9 +1263,14 @@ pub(crate) fn lease_deadline(start: tokio::time::Instant, lease: Duration) -> to
 }
 
 impl Jobs {
-    /// Store the outcome of an attempt, update metrics and fire hooks. Storage failures
-    /// are logged: the lease then expires and the job is recovered.
-    async fn record(&self, job: &Claimed, outcome: Outcome, handler: Option<&dyn ErasedHandler>) {
+    /// Store the outcome of an attempt, update metrics and fire hooks; what became of it. Storage
+    /// failures are logged: the lease then expires and the job is recovered.
+    async fn record(
+        &self,
+        job: &Claimed,
+        outcome: Outcome,
+        handler: Option<&dyn ErasedHandler>,
+    ) -> Outcome {
         match outcome {
             Outcome::Panicked => self.inner.metrics.bump(Counter::Panicked),
             Outcome::TimedOut => self.inner.metrics.bump(Counter::TimedOut),
@@ -1154,29 +1278,26 @@ impl Jobs {
         }
         // Transitions are compare-and-swaps on the lease token, so retrying one that failed
         // (an InnoDB deadlock against concurrent claims, a busy SQLite) is safe.
-        let mut delay = RETRY_DELAY;
-        for attempt in 1..=STORAGE_ATTEMPTS {
-            match self.try_record(job, &outcome, handler).await {
-                Ok(()) => return,
-                Err(Error::Storage(error)) if attempt < STORAGE_ATTEMPTS => {
-                    tracing::debug!(%error, job_id = %job.id, attempt, "recording a job outcome failed; retrying");
-                    tokio::time::sleep(delay).await;
-                    delay *= 2;
-                }
-                Err(error) => {
-                    tracing::error!(%error, job_id = %job.id, "recording a job outcome failed");
-                    return;
-                }
+        let recorded = self
+            .insist(|| self.try_record(job, &outcome, handler))
+            .await;
+        match recorded {
+            Ok(true) => Outcome::Cancelled,
+            Ok(false) => outcome,
+            Err(error) => {
+                tracing::error!(%error, job_id = %job.id, "recording a job outcome failed");
+                outcome
             }
         }
     }
 
+    /// Whether the job was cancelled instead of what `outcome` asked for.
     async fn try_record(
         &self,
         job: &Claimed,
         outcome: &Outcome,
         handler: Option<&dyn ErasedHandler>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let metrics = &self.inner.metrics;
         let now = self.now().await?;
         let stamp = Timestamp::saturating(now);
@@ -1186,22 +1307,21 @@ impl Jobs {
                 update.value("state", JobState::Succeeded.as_str());
                 update.value("last_error", SqlValue::String(None));
                 Self::finalize(&mut update, stamp, job.sensitive);
-                return self
-                    .apply(job, update, Counter::Succeeded, hooks::SUCCEEDED, None)
+                let held = self.inner.db.execute(&update).await? > 0;
+                self.tell(job, held, Counter::Succeeded, Some(hooks::SUCCEEDED), None)
                     .await;
+                return Ok(false);
             }
             Outcome::Cancelled => {
-                let mut update = Self::owned(job);
-                update.value("state", JobState::Cancelled.as_str());
-                Self::finalize(&mut update, stamp, job.sensitive);
-                return self
-                    .apply(job, update, Counter::Cancelled, hooks::CANCELLED, None)
+                let held = self.inner.db.execute(&Self::cancelled(job, stamp)).await? > 0;
+                self.tell(job, held, Counter::Cancelled, Some(hooks::CANCELLED), None)
                     .await;
+                return Ok(false);
             }
             Outcome::LeaseLost => {
                 metrics.bump(Counter::LeaseLost);
                 tracing::warn!(job_id = %job.id, "lease lost; the attempt's result is dropped");
-                return Ok(());
+                return Ok(false);
             }
             Outcome::Released => {
                 let mut update = Self::owned(job);
@@ -1209,10 +1329,9 @@ impl Jobs {
                 update.value("run_at", stamp);
                 update.value("attempts", Expr::col("attempts").sub(1));
                 Self::unlease(&mut update, stamp);
-                if self.inner.db.execute(&update).await? > 0 {
-                    metrics.bump(Counter::Released);
-                }
-                return Ok(());
+                return self
+                    .give_up(job, update, None, stamp, Counter::Released, None, None)
+                    .await;
             }
             Outcome::Failed(JobError::Defer(after)) => {
                 let mut update = Self::owned(job);
@@ -1220,10 +1339,9 @@ impl Jobs {
                 update.value("run_at", clock::after(now, bounded_delay(*after)));
                 update.value("attempts", Expr::col("attempts").sub(1));
                 Self::unlease(&mut update, stamp);
-                if self.inner.db.execute(&update).await? > 0 {
-                    metrics.bump(Counter::Deferred);
-                }
-                return Ok(());
+                return self
+                    .give_up(job, update, None, stamp, Counter::Deferred, None, None)
+                    .await;
             }
             Outcome::Panicked => JobError::Retry("the handler panicked".to_owned()),
             Outcome::TimedOut => JobError::Retry(format!(
@@ -1237,6 +1355,20 @@ impl Jobs {
             None => error.to_string(),
         };
         let message = bound_error(&message, Some(&job.payload), job.sensitive);
+        let failed = match outcome {
+            Outcome::Panicked => AttemptOutcome::Panicked,
+            Outcome::TimedOut => AttemptOutcome::TimedOut,
+            _ => AttemptOutcome::Failed,
+        };
+        let failure = Failure {
+            job: job.id,
+            attempt: job.attempt,
+            outcome: failed,
+            error: &message,
+            worker: Some(&job.worker),
+            started_at: job.started_at,
+            ended_at: stamp,
+        };
         let retry_after = match &error {
             JobError::Retry(_) if job.attempt < job.max_attempts => {
                 Some(self.inner.config.backoff.delay(job.attempt))
@@ -1254,11 +1386,13 @@ impl Jobs {
                 update.value("state", JobState::Pending.as_str());
                 update.value("run_at", retry_at);
                 Self::unlease(&mut update, stamp);
-                self.apply(
+                self.give_up(
                     job,
                     update,
+                    Some(failure),
+                    stamp,
                     Counter::Retried,
-                    hooks::FAILED,
+                    Some(hooks::FAILED),
                     Some(json!({ "error": message, "retry_at": retry_at.to_string() })),
                 )
                 .await
@@ -1273,11 +1407,13 @@ impl Jobs {
                     error = %message,
                     "job is dead"
                 );
-                self.apply(
+                self.give_up(
                     job,
                     update,
+                    Some(failure),
+                    stamp,
                     Counter::Dead,
-                    hooks::DEAD,
+                    Some(hooks::DEAD),
                     Some(json!({ "error": message })),
                 )
                 .await
@@ -1285,26 +1421,80 @@ impl Jobs {
         }
     }
 
-    /// Run a transition; if this claim still held the job, count it and fire `hook`.
-    async fn apply(
+    /// The end of `job` as cancelled, while this claim still holds it.
+    fn cancelled(job: &Claimed, stamp: Timestamp) -> UpdateStatement {
+        let mut update = Self::owned(job);
+        update.value("state", JobState::Cancelled.as_str());
+        Self::finalize(&mut update, stamp, job.sensitive);
+        update
+    }
+
+    /// Run `update`, which puts `job` back or ends it unfinished, unless somebody asked to cancel
+    /// it: then it ends cancelled, and `true` is returned. Either way with `failure` written down.
+    /// The flag is asked for by each statement itself, so no request comes between; it is never
+    /// taken back while the job runs, so of the two statements one applies while the claim holds.
+    #[allow(clippy::too_many_arguments)]
+    async fn give_up(
         &self,
         job: &Claimed,
-        update: UpdateStatement,
+        mut update: UpdateStatement,
+        failure: Option<Failure<'_>>,
+        stamp: Timestamp,
         counter: Counter,
-        hook: &str,
+        hook: Option<&str>,
         extra: Option<Value>,
-    ) -> Result<()> {
-        if self.inner.db.execute(&update).await? == 0 {
+    ) -> Result<bool> {
+        update.and_where(Expr::col("cancel_requested").eq(false));
+        if self.fail(&update, failure.as_ref()).await? {
+            self.tell(job, true, counter, hook, extra).await;
+            return Ok(false);
+        }
+        let mut cancelled = Self::cancelled(job, stamp);
+        cancelled.and_where(Expr::col("cancel_requested").eq(true));
+        let held = self.fail(&cancelled, failure.as_ref()).await?;
+        self.tell(job, held, Counter::Cancelled, Some(hooks::CANCELLED), None)
+            .await;
+        Ok(held)
+    }
+
+    /// Count a transition of `job` and fire its `hook`, if this claim still `held` the job.
+    async fn tell(
+        &self,
+        job: &Claimed,
+        held: bool,
+        counter: Counter,
+        hook: Option<&str>,
+        extra: Option<Value>,
+    ) {
+        if !held {
             self.inner.metrics.bump(Counter::LeaseLost);
-            return Ok(());
+            return;
         }
         self.inner.metrics.bump(counter);
+        let Some(hook) = hook else {
+            return;
+        };
         let mut event = self.event(job);
         if let (Some(Value::Object(fields)), Value::Object(target)) = (extra, &mut event) {
             target.extend(fields);
         }
         self.notify(hook, event).await;
-        Ok(())
+    }
+
+    /// Run `update` of a job whose attempt failed and write `failure` down, both or neither;
+    /// whether the update still found the job.
+    async fn fail(&self, update: &UpdateStatement, failure: Option<&Failure<'_>>) -> Result<bool> {
+        let Some(failure) = failure else {
+            return Ok(self.inner.db.execute(update).await? > 0);
+        };
+        let mut tx = self.inner.db.begin_write().await?;
+        if tx.execute(update).await? == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        attempts::note(&mut tx, failure).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     fn event(&self, job: &Claimed) -> Value {
@@ -1319,7 +1509,12 @@ impl Jobs {
 
     pub(crate) async fn notify(&self, hook: &str, payload: Value) {
         if let Some(bus) = &self.inner.hooks {
-            bus.dispatch(hook, &payload).await;
+            let told = bus.dispatch(hook, &payload);
+            if acting_class().is_some() {
+                told.await;
+            } else {
+                acting_as(SYSTEM, told).await;
+            }
         }
     }
 
@@ -1327,36 +1522,20 @@ impl Jobs {
     /// cancellation was requested, dead if that was their last attempt, otherwise due again
     /// now. Safe to run from every instance at once. Returns how many were recovered.
     pub async fn recover_expired(&self) -> Result<u64> {
-        let now = self.now().await?;
-        let stamp = Timestamp::saturating(now);
-        let expired = || {
-            let mut update = Query::update();
-            update
-                .table(TABLE)
-                .and_where(Expr::col("state").eq(JobState::Running.as_str()))
-                .and_where(Expr::col("lease_expires_at").lt(stamp));
-            update
-        };
-        let db = &self.inner.db;
-        let mut cancelled = expired();
-        cancelled
-            .and_where(Expr::col("cancel_requested").eq(true))
-            .value("state", JobState::Cancelled.as_str());
-        Self::finalize(&mut cancelled, stamp, false);
-        let mut count = db.execute(&cancelled).await?;
-        let mut dead = expired();
-        dead.and_where(Expr::col("attempts").gte(Expr::col("max_attempts")))
-            .value("state", JobState::Dead.as_str())
-            .value("last_error", LEASE_EXPIRED);
-        Self::finalize(&mut dead, stamp, false);
-        count += db.execute(&dead).await?;
-        let mut retry = expired();
-        retry
-            .value("state", JobState::Pending.as_str())
-            .value("run_at", stamp)
-            .value("last_error", LEASE_EXPIRED);
-        Self::unlease(&mut retry, stamp);
-        count += db.execute(&retry).await?;
+        let mut count = 0;
+        loop {
+            let stamp = self.stamp().await?;
+            let expired = self.expired(stamp).await?;
+            let mut recovered = 0;
+            for job in &expired {
+                recovered += u64::from(self.recover(job, stamp).await?);
+            }
+            count += recovered;
+            // Another instance at the same work takes those this one does not.
+            if recovered == 0 || (expired.len() as u64) < RECOVERY_BATCH {
+                break;
+            }
+        }
         if count > 0 {
             self.scrub().await?;
             self.inner.metrics.add(Counter::Recovered, count);
@@ -1365,6 +1544,93 @@ impl Jobs {
                 .await;
         }
         Ok(count)
+    }
+
+    /// The running jobs whose lease ran out before `stamp`, at most [`RECOVERY_BATCH`].
+    async fn expired(&self, stamp: Timestamp) -> Result<Vec<ExpiredRow>> {
+        self.inner
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns([
+                        "id",
+                        "lease_token",
+                        "locked_by",
+                        "attempts",
+                        "max_attempts",
+                        "cancel_requested",
+                        "sensitive",
+                        "started_at",
+                    ])
+                    .from(TABLE)
+                    .and_where(Expr::col("state").eq(JobState::Running.as_str()))
+                    .and_where(Expr::col("lease_expires_at").lt(stamp))
+                    .order_by("lease_expires_at", Order::Asc)
+                    .limit(RECOVERY_BATCH)
+                    .to_owned(),
+            )
+            .await
+    }
+
+    /// Take the attempt of `job` for lost, if its lease has not been renewed or ended since it was
+    /// read. When somebody asked to cancel it since, it is cancelled: a request is never taken
+    /// back while the lease is the same, so there is no third case.
+    async fn recover(&self, job: &ExpiredRow, stamp: Timestamp) -> Result<bool> {
+        if !job.cancel_requested && self.recover_as(job, false, stamp).await? {
+            return Ok(true);
+        }
+        self.recover_as(job, true, stamp).await
+    }
+
+    /// [`recover`](Self::recover), if whether it is to be `cancelled` is what the job itself says.
+    async fn recover_as(
+        &self,
+        job: &ExpiredRow,
+        cancelled: bool,
+        stamp: Timestamp,
+    ) -> Result<bool> {
+        let same = match job.lease_token {
+            Some(token) => Expr::col("lease_token").eq(token),
+            None => Expr::col("lease_token").is_null(),
+        };
+        let mut update = Query::update();
+        update
+            .table(TABLE)
+            .and_where(Expr::col("id").eq(job.id))
+            .and_where(same)
+            .and_where(Expr::col("state").eq(JobState::Running.as_str()))
+            .and_where(Expr::col("lease_expires_at").lt(stamp))
+            .and_where(Expr::col("cancel_requested").eq(cancelled));
+        let state = if cancelled {
+            JobState::Cancelled
+        } else if job.attempts >= job.max_attempts {
+            JobState::Dead
+        } else {
+            JobState::Pending
+        };
+        update.value("state", state.as_str());
+        if state != JobState::Cancelled {
+            update.value("last_error", LEASE_EXPIRED);
+        }
+        if state.is_final() {
+            Self::finalize(&mut update, stamp, job.sensitive);
+        } else {
+            update.value("run_at", stamp);
+            Self::unlease(&mut update, stamp);
+        }
+        self.fail(
+            &update,
+            Some(&Failure {
+                job: job.id,
+                attempt: u32::try_from(job.attempts).unwrap_or(0),
+                outcome: AttemptOutcome::Lost,
+                error: LEASE_EXPIRED,
+                worker: job.locked_by.as_deref(),
+                started_at: job.started_at.unwrap_or(stamp),
+                ended_at: stamp,
+            }),
+        )
+        .await
     }
 
     /// Erase the payloads of finished sensitive jobs (after bulk transitions, which cannot
@@ -1388,6 +1654,10 @@ impl Jobs {
             .await
     }
 }
+
+#[cfg(test)]
+#[path = "queue_tests.rs"]
+mod stale;
 
 #[cfg(test)]
 mod tests {

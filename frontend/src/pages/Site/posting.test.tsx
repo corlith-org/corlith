@@ -79,7 +79,10 @@ function layout(zones: ZoneName[]): Layout {
 
 /** Every page with everything it can show. */
 const PAGES = {
-  "Site/Account": { pages: [{ title: "My tickets", href: "/plugins/desk/mine" }] } satisfies SiteAccountProps,
+  "Site/Account": {
+    pages: [{ title: "My tickets", href: "/plugins/desk/mine" }],
+    address: { href: "/account/address", email: "ann@example.com", confirmed: false },
+  } satisfies SiteAccountProps,
   "Site/Card": { ...context, card: { id: "c", title: "Ada", fields: {} }, display: renderTree() } satisfies SiteCardProps,
   "Site/Closed": {
     message: "For members.",

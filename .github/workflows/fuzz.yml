@@ -62,6 +62,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+        with:
+          # Said, not left to the pinned commit: an update proposal may put the commit of
+          # another of the action's branches here, whose default is another toolchain.
+          toolchain: nightly
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-fuzz

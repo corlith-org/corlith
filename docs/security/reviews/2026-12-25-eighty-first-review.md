@@ -236,4 +236,18 @@ Part 1 was made by reading alone. The two attempts it names were run as tests af
 not moved below its own child, as expected. A move out of the published stage is refused, other than expected: the next version
 of a published item begins in the starting stage, and a move from there leaves the item up. BV4 was refused already. See the open items of `docs/ROADMAP.md`.
 
-Part 2 ran its attacks. BV6 is fixed: `removes_payload_strings_and_bounds_the_text`. BV5, BV7, BV8, BV9 and the guards without a test are open items.
+Part 2 ran its attacks. BV6 is fixed: `removes_payload_strings_and_bounds_the_text`. Fixes are written for the others, awaiting independent verification:
+
+- BV5: `an_import_keeps_the_addresses_its_files_give_for_their_items` and
+  `a_save_that_stops_an_import_names_its_file`. The import gives typed addresses the first right
+  instead of refusing the files, because an export of a site where one item has `/story/omega` and
+  another therefore `/story/omega-2` must import elsewhere.
+- BV7: said in the site-builders guide.
+- BV8: `a_takedown_by_a_stage_move_is_asked_for`.
+- BV9: `attack_a_plugin_does_not_pass_for_a_heading_or_for_another_plugin`.
+- Guards without a test: `what_an_import_may_not_give_refuses_it_whole`,
+  `translations_are_imported_by_the_rules_whatever_is_there` (the import matrix, for translations),
+  `a_translation_into_a_language_that_is_gone_is_refused`,
+  `an_import_is_held_to_the_versions_of_translations`,
+  `translations_come_back_with_what_they_translate` and
+  `a_failed_backup_is_told_to_somebody_whatever_was_turned_off`.

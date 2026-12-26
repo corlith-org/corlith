@@ -37,6 +37,12 @@
 //! * mail a module sends on a client's behalf draws from the class's *reserve*,
 //!   [`RESERVE_PER_WINDOW`] admissions per window in all.
 //!
+//! **A signed-in account that asks to confirm an address** ([`MailClass::OwnAddress`],
+//! [`MailClass::NewAddress`]) is not counted by its client but by itself: at most
+//! [`AdmissionLimits::per_client`] requests per window, and nothing else is charged. So neither
+//! visitors, who are not known, nor other accounts can use up what it needs (eighty-second review
+//! BW1), and it cannot grow the queue by more than that.
+//!
 //! What reaches a recipient is still bounded by the delivery budgets (per recipient, per
 //! class and minute), and the auth flow's own per-address budget (in the job).
 //!
@@ -89,16 +95,29 @@ pub enum MailClass {
     Reset,
     /// Sign-up mail: confirmation links and the notices a sign-up attempt raises.
     Verification,
+    /// Links that confirm the address an account has. A class of its own, for nobody but that
+    /// account causes such mail to that address (eighty-second review BW1).
+    OwnAddress,
+    /// Links to an address an account wants to change to, and the notice to who has it already.
+    NewAddress,
 }
 
 impl MailClass {
-    pub const ALL: [Self; 3] = [Self::Notice, Self::Reset, Self::Verification];
+    pub const ALL: [Self; 5] = [
+        Self::Notice,
+        Self::Reset,
+        Self::Verification,
+        Self::OwnAddress,
+        Self::NewAddress,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Notice => "notice",
             Self::Reset => "reset",
             Self::Verification => "verification",
+            Self::OwnAddress => "own_address",
+            Self::NewAddress => "new_address",
         }
     }
 
@@ -108,6 +127,8 @@ impl MailClass {
             Self::Notice => 'n',
             Self::Reset => 'r',
             Self::Verification => 'v',
+            Self::OwnAddress => 'o',
+            Self::NewAddress => 'c',
         }
     }
 }

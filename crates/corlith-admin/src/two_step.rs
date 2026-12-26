@@ -347,7 +347,8 @@ async fn security(
                         }),
                     )
                     .value("enrolment", enrolment)
-                    .value("recovery_codes", codes.map(RecoveryCodes::shown)),
+                    .value("recovery_codes", codes.map(RecoveryCodes::shown))
+                    .value("address", crate::address::summary(ctx, principal).await?),
             )
             .await?,
     ))

@@ -1,7 +1,9 @@
 //! `Admin/Jobs/Index`: the background job queue — counts per queue and state, a filterable
 //! list (never a payload: each job shows its own redacted summary), the registered
 //! schedules, and retry, cancel and purge, which are audited (`job.retry`, `job.cancel`,
-//! `job.purge`). Gated by the restricted `jobs.administer`.
+//! `job.purge`), and the pauses of its queues (`job.queue.pause`, `job.queue.resume`).
+//! `Admin/Jobs/Show`: one job and why its attempts failed. Gated by the restricted
+//! `jobs.administer`.
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
@@ -52,6 +54,31 @@ async fn schedules(ctx: &AppContext) -> corlith_core::Result<Vec<Value>> {
     Ok(rows)
 }
 
+/// Each of `queues`: since when it is paused, and the types of job that wait while it is (none:
+/// it cannot be paused).
+async fn pauses(ctx: &AppContext, queues: &[String]) -> corlith_core::Result<Vec<Value>> {
+    let jobs = ctx.jobs.jobs();
+    let paused = jobs.paused().await?;
+    Ok(queues
+        .iter()
+        .map(|queue| {
+            let waits = if jobs.may_be_paused(queue) {
+                jobs.held_in(queue)
+            } else {
+                Vec::new()
+            };
+            json!({
+                "queue": queue,
+                "paused_at": paused
+                    .iter()
+                    .find(|paused| paused.queue == *queue)
+                    .map(|paused| paused.paused_at),
+                "waits": waits,
+            })
+        })
+        .collect())
+}
+
 /// The state named in a filter; anything else is no filter.
 fn state_filter(value: &str) -> Option<JobState> {
     JobState::parse(value)
@@ -80,10 +107,8 @@ pub async fn index(
     let jobs = system.jobs().list(&filter).await?;
     let total = system.matching(&filter).await?;
     let counts = system.jobs().counts().await?;
-    let mut queues: Vec<String> = system.settings().queues.keys().cloned().collect();
-    queues.extend(counts.iter().map(|count| count.queue.clone()));
-    queues.sort();
-    queues.dedup();
+    let queues = system.queue_names().await?;
+    let pauses = pauses(&ctx, &queues).await?;
     let metrics = system.jobs().metrics().snapshot();
     inertia
         .render(
@@ -91,6 +116,7 @@ pub async fn index(
             Props::new()
                 .value("counts", counts)
                 .value("queues", queues)
+                .value("pauses", pauses)
                 .value("states", JobState::ALL)
                 .value(
                     "jobs",
@@ -113,6 +139,70 @@ pub async fn index(
                 ),
         )
         .await
+}
+
+/// `GET /admin/jobs/{id}`: one job.
+pub async fn show(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    inertia: Inertia,
+) -> Result<Response, HttpError> {
+    admin(&principal, JOBS_ADMINISTER)?;
+    let id = parse_id(&id)?;
+    let jobs = ctx.jobs.jobs();
+    let info = jobs.get(id).await?.ok_or_else(|| Error::not_found("job"))?;
+    let attempts = jobs.attempts(id).await?;
+    let queue_paused = jobs
+        .paused()
+        .await?
+        .iter()
+        .any(|paused| paused.queue == info.queue);
+    inertia
+        .render(
+            "Admin/Jobs/Show",
+            Props::new()
+                .value("job", &info)
+                .value("attempts", attempts)
+                .value("queue_paused", queue_paused)
+                .value("can_retry", info.can_retry())
+                .value("can_cancel", info.can_cancel()),
+        )
+        .await
+}
+
+/// `POST /admin/jobs/queues/{queue}/pause`: the gate decides who may, and asks for the step-up.
+pub async fn pause(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(queue): Path<String>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    admin(&principal, JOBS_ADMINISTER)?;
+    let message = if governance::operations::pause_queue(&ctx, &principal.actor(), &queue).await? {
+        msg!("admin-jobs-queue-paused", queue = queue)
+    } else {
+        msg!("admin-jobs-queue-was-paused", queue = queue)
+    };
+    done(&inertia, &session, message, INDEX).await
+}
+
+/// `POST /admin/jobs/queues/{queue}/resume`.
+pub async fn resume(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(queue): Path<String>,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    admin(&principal, JOBS_ADMINISTER)?;
+    let message = if governance::operations::resume_queue(&ctx, &principal.actor(), &queue).await? {
+        msg!("admin-jobs-queue-resumed", queue = queue)
+    } else {
+        msg!("admin-jobs-queue-not-paused", queue = queue)
+    };
+    done(&inertia, &session, message, INDEX).await
 }
 
 pub async fn retry(

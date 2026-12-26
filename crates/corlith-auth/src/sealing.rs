@@ -51,6 +51,13 @@ impl SealingKey {
         hmac::sign(&key, label).as_ref().to_vec()
     }
 
+    /// A digest of `text` under the key of `label`, in hex: the same for the same text, and nobody
+    /// without the key can tell of a text they guess whether it is the one.
+    pub fn digest(&self, label: &[u8], text: &[u8]) -> String {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.derive(label));
+        hex::encode(hmac::sign(&key, text))
+    }
+
     fn aead(&self, label: &[u8]) -> Result<RandomizedNonceKey> {
         RandomizedNonceKey::new(&AES_256_GCM, &self.derive(label))
             .map_err(|_| Error::internal("a sealing key could not be made"))
@@ -121,5 +128,20 @@ mod tests {
         );
         assert!(SealingKey::from_hex("zz").is_none());
         assert!(!format!("{key:?}").contains(&key.to_hex()));
+    }
+
+    #[test]
+    fn digests_are_of_their_key_label_and_text() {
+        let key = SealingKey::generate();
+        let digest = key.digest(b"purpose", b"text");
+        assert_eq!(digest, key.digest(b"purpose", b"text"));
+        assert_eq!(digest.len(), 64);
+        for other in [
+            key.digest(b"other", b"text"),
+            key.digest(b"purpose", b"texts"),
+            SealingKey::generate().digest(b"purpose", b"text"),
+        ] {
+            assert_ne!(digest, other);
+        }
     }
 }

@@ -176,3 +176,27 @@ async fn suppressing_lists_and_unsuppressing_are_audited(db: Db) {
     let (result, _) = exec(&env, &["mail", "suppress", "nope"]).await;
     assert!(result.is_err());
 }
+
+/// Notes for whom it is asked to send.
+#[derive(Debug, Default)]
+struct ForWhom(std::sync::Mutex<Vec<Option<&'static str>>>);
+
+#[async_trait::async_trait]
+impl corlith_mail::Transport for ForWhom {
+    async fn send(&self, _: &corlith_mail::Email) -> std::result::Result<(), SendError> {
+        let class = corlith_core::hooks::acting_class();
+        self.0.lock().expect("not poisoned").push(class);
+        Ok(())
+    }
+}
+
+/// What a command does, and the hooks it fires, is the system's work, not nobody's.
+#[corlith_db::test]
+async fn a_command_acts_as_the_system(db: Db) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let transport = Arc::new(ForWhom::default());
+    let mut env = environment(&db, dir.path(), None);
+    env.mail_transport = Some(transport.clone());
+    ok(&env, &["mail", "test", "ops@example.com"]).await;
+    assert_eq!(*transport.0.lock().expect("not poisoned"), [Some("system")]);
+}

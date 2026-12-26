@@ -72,17 +72,25 @@ pub const SIGN_IN_LINK_TTL: Duration = Duration::from_secs(10 * 60);
 /// Limits and lifetimes of the self-service flows.
 #[derive(Debug, Clone)]
 pub struct SelfServiceConfig {
-    /// How long a sign-up confirmation link stays valid. An unconfirmed sign-up is deleted
-    /// once its link has expired.
+    /// How long a link that confirms an address stays valid, of a sign-up or of an account that
+    /// is there already. An unconfirmed sign-up is deleted once its link has expired.
     pub verification_ttl: Duration,
     /// The longest an unconfirmed sign-up exists, however many fresh links it is sent: it is
     /// deleted this long after it was created (seventh review X4).
     pub pending_lifetime: Duration,
     /// How long a password-reset link stays valid.
     pub reset_ttl: Duration,
-    /// Requests per address (as typed, lowercased) per window, for each of sign-up and
-    /// reset. Bounds how many messages anyone can make the site send to one inbox.
+    /// Requests per address (as typed, lowercased) per window, for each of sign-up and reset.
+    /// Bounds how many messages anyone can make the site send to one inbox. Also how often one
+    /// account may ask for a link to one address: its own, or one to change to.
     pub max_requests_per_email: i64,
+    /// Requests of one account per window to change its address, whatever addresses it names.
+    pub max_address_requests_per_account: i64,
+    /// Requests per window to change to one address, whichever accounts make them. So many
+    /// messages at most does whoever reads it get by them, be it links or notices that somebody
+    /// asked for the address. Above `max_requests_per_email`, so that no single account can keep
+    /// others from an address. What the owner asks for the address they have is not counted.
+    pub max_requests_for_address: i64,
     /// Requests per client IP per window, for each of sign-up and reset.
     pub max_requests_per_ip: i64,
     /// The sliding window both request limits count over.
@@ -102,6 +110,8 @@ impl Default for SelfServiceConfig {
             pending_lifetime: Duration::from_secs(3 * 24 * 60 * 60),
             reset_ttl: Duration::from_secs(60 * 60),
             max_requests_per_email: 3,
+            max_address_requests_per_account: 6,
+            max_requests_for_address: 6,
             max_requests_per_ip: 20,
             request_window: Duration::from_secs(60 * 60),
             max_redemptions_per_token: 10,
@@ -223,6 +233,24 @@ struct TokenRow {
     purpose: String,
     token_hash: String,
     expires_at: Timestamp,
+    address: Option<String>,
+    credential_epoch: Option<i64>,
+}
+
+/// A token found by [`found_token`]: it is whole, of the purpose asked for and not over.
+pub(crate) struct FoundToken {
+    pub id: Uuid,
+    pub user: User,
+    /// What it is bound to besides ([`Bound`]).
+    pub address: Option<String>,
+    pub credential_epoch: Option<i64>,
+}
+
+/// What a link that confirms an address is bound to besides its account.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bound<'a> {
+    pub address: &'a str,
+    pub credential_epoch: i64,
 }
 
 impl UserService {
@@ -400,7 +428,11 @@ impl UserService {
     /// anything else; refused past either budget. A token that is not even shaped like one
     /// is refused at once, with nothing looked up or recorded. Returns the attempt, which a
     /// redemption that never hashed forgets ([`claim_and_hash`](Self::claim_and_hash)).
-    async fn admit_redemption(&self, token: &str, client_ip: Option<IpAddr>) -> Result<Uuid> {
+    pub(crate) async fn admit_redemption(
+        &self,
+        token: &str,
+        client_ip: Option<IpAddr>,
+    ) -> Result<Uuid> {
         let (token_id, _) = token::parse(token).ok_or_else(invalid_token)?;
         let config = &self.self_service;
         let limit = Limit {
@@ -585,7 +617,7 @@ impl UserService {
         {
             let expires_at = expiry(now, self.self_service.reset_ttl);
             let token = self
-                .issue_token(user_id, TokenPurpose::PasswordReset, now, expires_at)
+                .issue_token(user_id, TokenPurpose::PasswordReset, now, expires_at, None)
                 .await?;
             let notice = AccountNotice::PasswordReset {
                 user_id,
@@ -705,7 +737,7 @@ impl UserService {
             .await?;
         let now = Utc::now();
         let expires_at = expiry(now, SIGN_IN_LINK_TTL);
-        let token = self.issue_token(id, purpose, now, expires_at).await?;
+        let token = self.issue_token(id, purpose, now, expires_at, None).await?;
         Ok((token, expires_at))
     }
 
@@ -768,13 +800,13 @@ impl UserService {
         self.prune_pending(Utc::now()).await
     }
 
-    fn notifier(&self) -> Result<std::sync::Arc<dyn AccountNotifier>> {
+    pub(crate) fn notifier(&self) -> Result<std::sync::Arc<dyn AccountNotifier>> {
         self.notifier.clone().ok_or_else(|| {
             Error::config("self-service account flows need a notifier (`with_self_service`)")
         })
     }
 
-    fn request_limit(&self, action: &'static str) -> Limit {
+    pub(crate) fn request_limit(&self, action: &'static str) -> Limit {
         Limit {
             action,
             max_per_key: self.self_service.max_requests_per_email,
@@ -785,7 +817,7 @@ impl UserService {
 
     /// `Some(throttled)` when over the limit; requests are counted whether or not they
     /// lead anywhere, keyed by the address as typed so the count says nothing either.
-    async fn admit_request(
+    pub(crate) async fn admit_request(
         &self,
         limit: &Limit,
         email: &str,
@@ -882,7 +914,7 @@ impl UserService {
     ) -> Result<AccountNotice> {
         let expires_at = expiry(now, self.self_service.verification_ttl);
         let token = self
-            .issue_token(user_id, TokenPurpose::VerifyEmail, now, expires_at)
+            .issue_token(user_id, TokenPurpose::VerifyEmail, now, expires_at, None)
             .await?;
         Ok(AccountNotice::VerifyEmail {
             user_id,
@@ -893,12 +925,13 @@ impl UserService {
     }
 
     /// Issue a token, replacing the user's previous one for the same purpose.
-    async fn issue_token(
+    pub(crate) async fn issue_token(
         &self,
         user_id: Uuid,
         purpose: TokenPurpose,
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
+        bound: Option<Bound<'_>>,
     ) -> Result<SecretToken> {
         let issued = token::generate();
         let mut tx = self.db.begin_write().await?;
@@ -935,6 +968,9 @@ impl UserService {
                     "token_hash",
                     "created_at",
                     "expires_at",
+                    "address",
+                    "address_folded",
+                    "credential_epoch",
                 ])
                 .values([
                     issued.id.into(),
@@ -943,6 +979,9 @@ impl UserService {
                     issued.digest.as_str().into(),
                     stamp(now).into(),
                     stamp(expires_at).into(),
+                    bound.map(|bound| bound.address.to_owned()).into(),
+                    bound.map(|bound| fold(bound.address)).into(),
+                    bound.map(|bound| bound.credential_epoch).into(),
                 ])
                 .map_err(built)?
                 .to_owned(),
@@ -953,19 +992,37 @@ impl UserService {
     }
 }
 
-/// Look up a presented token and its user without consuming it. Every way of failing
-/// gives the same error.
+/// The id and user of a presented token, as [`found_token`].
 async fn redeemable(
     tx: &mut Tx,
     token: &str,
     purpose: TokenPurpose,
     now: Timestamp,
 ) -> Result<(Uuid, User)> {
+    let found = found_token(tx, token, purpose, now).await?;
+    Ok((found.id, found.user))
+}
+
+/// Look up a presented token and its user without consuming it. Every way of failing
+/// gives the same error.
+pub(crate) async fn found_token(
+    tx: &mut Tx,
+    token: &str,
+    purpose: TokenPurpose,
+    now: Timestamp,
+) -> Result<FoundToken> {
     let (id, digest) = token::parse(token).ok_or_else(invalid_token)?;
     let row: Option<TokenRow> = tx
         .fetch_optional(
             &Query::select()
-                .columns(["user_id", "purpose", "token_hash", "expires_at"])
+                .columns([
+                    "user_id",
+                    "purpose",
+                    "token_hash",
+                    "expires_at",
+                    "address",
+                    "credential_epoch",
+                ])
                 .from("user_tokens")
                 .and_where(Expr::col("id").eq(id))
                 .to_owned(),
@@ -976,13 +1033,17 @@ async fn redeemable(
     if !matches || row.purpose != purpose.as_str() || row.expires_at <= now {
         return Err(invalid_token());
     }
-    let user = fetch_user(tx, row.user_id).await?;
-    Ok((id, user))
+    Ok(FoundToken {
+        id,
+        user: fetch_user(tx, row.user_id).await?,
+        address: row.address,
+        credential_epoch: row.credential_epoch,
+    })
 }
 
 /// Delete the token; only one of several concurrent redemptions sees it go (the others
 /// wait for its row lock, or on SQLite for the write lock, and then delete nothing).
-async fn consume(tx: &mut Tx, token_id: Uuid) -> Result<()> {
+pub(crate) async fn consume(tx: &mut Tx, token_id: Uuid) -> Result<()> {
     let deleted = tx
         .execute(
             &Query::delete()
@@ -1017,13 +1078,13 @@ fn username_taken() -> Error {
     Error::invalid("username", msg!("auth-already-taken"))
 }
 
-fn invalid_token() -> Error {
+pub(crate) fn invalid_token() -> Error {
     Error::invalid("token", msg!("auth-token-invalid"))
 }
 
 /// `now + ttl` as it will be stored (so the notice states the stored expiry), saturating
 /// at the end of the storable range.
-fn expiry(now: DateTime<Utc>, ttl: Duration) -> DateTime<Utc> {
+pub(crate) fn expiry(now: DateTime<Utc>, ttl: Duration) -> DateTime<Utc> {
     let at = TimeDelta::from_std(ttl)
         .ok()
         .and_then(|ttl| now.checked_add_signed(ttl))
@@ -1033,7 +1094,7 @@ fn expiry(now: DateTime<Utc>, ttl: Duration) -> DateTime<Utc> {
 
 /// Hand a notice to the notifier. A failure is logged, never returned: only some
 /// requests notify, so an error would tell known addresses from unknown ones.
-async fn deliver(notifier: &dyn AccountNotifier, notice: AccountNotice) {
+pub(crate) async fn deliver(notifier: &dyn AccountNotifier, notice: AccountNotice) {
     if let Err(error) = notifier.notify(notice).await {
         tracing::error!(%error, "account notice could not be delivered");
     }

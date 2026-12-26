@@ -116,6 +116,11 @@ async fn aliases_are_unique_with_suffixes(db: Db) {
             .map(|x| x.entity_id),
         Some(a)
     );
+    // Nor is asking again for the one another item has: the number stays, and nothing redirects.
+    let again = assign(&store, b, "/about", false).await;
+    assert_eq!(again.current.path, "/about-2");
+    let itself = store.redirect_at(NO_LANGUAGE, "/about-2").await;
+    assert_eq!(itself.expect("read"), None);
     let of = store
         .aliases_of("content", &[a, b, c, Uuid::now_v7()], NO_LANGUAGE)
         .await
@@ -917,4 +922,26 @@ async fn joining_two_chains_is_refused_when_they_are_too_long_together(db: Db) {
         .expect_err("one too many");
     let message = field_error(&error, "target");
     assert!(message.contains("/a0"), "{message}");
+}
+
+/// A path promised to another item is passed over as a taken one is, and no longer than it is
+/// promised; what an item has already stays its own.
+#[corlith_db::test]
+async fn a_promised_path_is_taken(db: Db) {
+    let store = store(db).await;
+    let id = Uuid::now_v7();
+    let assigned = async |path: &str, promised: &[&str]| {
+        let mut tx = store.db().begin_write().await.expect("tx");
+        let promised: Vec<String> = promised.iter().map(|path| (*path).to_owned()).collect();
+        let change = store::assign_alias_unless(&mut tx, &request(id, path, false), &|path| {
+            promised.iter().any(|one| one == path)
+        })
+        .await
+        .expect("assigned");
+        tx.commit().await.expect("commit");
+        change.current.path
+    };
+    assert_eq!(assigned("/a", &["/a", "/a-2"]).await, "/a-3");
+    assert_eq!(assigned("/a", &[]).await, "/a");
+    assert_eq!(assigned("/a", &["/a"]).await, "/a");
 }

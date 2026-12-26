@@ -22,12 +22,15 @@
 //! * **Claiming** takes `SELECT … FOR UPDATE SKIP LOCKED` on Postgres, MySQL and MariaDB,
 //!   and the database write lock (`BEGIN IMMEDIATE`) on SQLite; every later transition is
 //!   a compare-and-swap on the claim's lease token (see `docs/ARCHITECTURE.md`,
-//!   "Background jobs").
+//!   "Background jobs"). In a queue packages share, producers take turns, so none delays the
+//!   others.
+//! * **Pausing** a queue ([`Jobs::pause_in`]) holds back the jobs that may wait
+//!   ([`Job::WAITS_WHILE_PAUSED`]), in every process, until it is resumed.
 //! * **Schedules** ([`Schedule`]) fire a job by cron expression (in a time zone) or fixed
 //!   interval. Every instance runs the scheduler; a compare-and-swap on the schedule's
 //!   next tick makes exactly one of them fire each tick, with no leader.
 //! * **Administration**: counts, listing and inspection (payloads never shown, only the
-//!   job's own redacted [`Job::summary`]), retry, cancel, purge and retention pruning;
+//!   job's own redacted [`Job::summary`]), why each attempt failed ([`Jobs::attempts`]), retry, cancel, purge and retention pruning;
 //!   in-process [`Metrics`]; lifecycle hooks on the [`HookBus`](corlith_core::HookBus)
 //!   ([`hooks`]).
 //! * Time comes from the database server's clock for everything instances compare
@@ -36,12 +39,15 @@
 //!   `JobsBuilder::manual_time`, and `testing::InlineRunner`).
 
 mod admin;
+mod attempts;
 mod backoff;
+mod claim;
 mod clock;
 mod due;
 pub mod hooks;
 mod job;
 mod metrics;
+mod pause;
 mod queue;
 mod redact;
 mod schedule;
@@ -51,6 +57,7 @@ pub mod testing;
 mod worker;
 
 pub use crate::admin::{CancelOutcome, JobCount, JobFilter, JobInfo, Purge, Retention};
+pub use crate::attempts::{AttemptOutcome, JobAttempt};
 pub use crate::backoff::Backoff;
 pub use crate::clock::{Clock, SystemClock};
 pub use crate::due::DueReport;
@@ -59,6 +66,7 @@ pub use crate::job::{
     JobError, JobState, NewJob, Producer, ProducerMint, Quota,
 };
 pub use crate::metrics::{Metrics, MetricsSnapshot};
+pub use crate::pause::PausedQueue;
 pub use crate::queue::{
     Jobs, JobsBuilder, JobsConfig, MAX_ATTEMPTS_LIMIT, MAX_RETRY_DELAY, MIN_RETRY_DELAY,
     PACKAGE_QUEUE,

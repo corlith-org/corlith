@@ -1,5 +1,5 @@
-//! `jobs work|retry|cancel|prune`: the background job queue from the command line (`jobs list`
-//! is a tool: [`crate::tool`]). Commands are thin: the kernel's jobs system does the work, and
+//! `jobs work|retry|cancel|pause|resume|prune`: the background job queue from the command line
+//! (`jobs list` and `jobs show` are tools: [`crate::tool`]). Commands are thin: the kernel's jobs system does the work, and
 //! every change is audited (as the command-line operator).
 
 use std::future::Future;
@@ -69,6 +69,27 @@ pub async fn run(
             )
             .await?;
             io.line(format!("Job {id}: {outcome:?}."))
+        }
+        JobsCommand::Pause { queue } => {
+            let setup = env.setup().await?;
+            let ctx = setup.context();
+            let actor = Actor::operator(operator);
+            if !governance::operations::pause_queue(ctx, &actor, &queue).await? {
+                return io.line(format!("The queue {queue} was paused already."));
+            }
+            io.line(format!(
+                "The queue {queue} is paused. These wait in it: {}. Everything else runs on.",
+                ctx.jobs.jobs().held_in(&queue).join(", ")
+            ))
+        }
+        JobsCommand::Resume { queue } => {
+            let setup = env.setup().await?;
+            let actor = Actor::operator(operator);
+            if governance::operations::resume_queue(setup.context(), &actor, &queue).await? {
+                io.line(format!("The jobs of the queue {queue} run again."))
+            } else {
+                io.line(format!("The queue {queue} was not paused."))
+            }
         }
         JobsCommand::Prune {
             state,

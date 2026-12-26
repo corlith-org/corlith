@@ -9,6 +9,37 @@
     "app-page-failed-body": "Part of it did not arrive, or could not be shown. Often loading it again is enough.",
     "app-page-failed-retry": "Load the page again",
     "app-page-failed-title": "This page did not load completely",
+    "auth-address-change-description": "We will mail a link to the new address. The address you have stays in use until you open that link. You are then signed out everywhere else, and your API tokens end.",
+    "auth-address-change-heading": "Change your address",
+    "auth-address-confirm-description": [
+      "We will mail a link to ",
+      {
+        "v": "address"
+      },
+      ". Until the address is confirmed, we cannot send a link there to choose a new password."
+    ],
+    "auth-address-confirm-heading": "Confirm this address",
+    "auth-address-confirm-submit": "Send me the link",
+    "auth-address-confirmed": "confirmed",
+    "auth-address-link-description": "Confirm that you can read mail at this address, and use it for your account.",
+    "auth-address-link-other-account": "It works once, and only for the account that asked for it.",
+    "auth-address-link-submit": "Confirm the address",
+    "auth-address-link-title": "Confirm your email address",
+    "auth-address-new": "New email address",
+    "auth-address-password-description": "Confirm it is you.",
+    "auth-address-sign-in": "Sign in to the account you want to use this address for, then open the link in the message again.",
+    "auth-address-sign-in-title": "Sign in first",
+    "auth-address-title": "Your email address",
+    "auth-address-unconfirmed": "not confirmed",
+    "auth-address-waiting": [
+      "We were asked to confirm ",
+      {
+        "v": "address"
+      },
+      ". Open the link in our message there while you are signed in here. If no message arrives, check the address and ask again."
+    ],
+    "auth-address-waiting-title": "Waiting for the link to be opened",
+    "auth-address-waiting-until": "The link works until",
     "auth-back-to-login": "Back to log in",
     "auth-cancel-start-over": "Cancel and start over",
     "auth-code": "Code",
@@ -38,6 +69,7 @@
     "auth-enrol-scan": "Open an authenticator app on your phone or computer and add an account by scanning this code.",
     "auth-forgot-description": "Enter the email address of your account and we will mail you a link to choose a new password.",
     "auth-forgot-title": "Forgot your password?",
+    "auth-link-invalid": "is invalid or has expired",
     "auth-link-new": "Ask for a new one",
     "auth-link-not-now": [
       "This link ",
@@ -409,6 +441,8 @@
         "v": "name"
       }
     ],
+    "site-account-address": "Your email address:",
+    "site-account-address-manage": "Confirm or change your address",
     "site-account-description": [
       "Your own pages on ",
       {

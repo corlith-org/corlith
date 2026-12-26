@@ -385,6 +385,11 @@ main:focus {
   border-radius: var(--radius);
 }
 
+/* An address has no place to break, and a telephone is narrow. */
+.account-address {
+  overflow-wrap: anywhere;
+}
+
 /* `corlith setup`: one column, before the site has a look of its own. */
 .setup {
   width: min(38rem, 100vw - 2rem);
@@ -666,8 +671,9 @@ body .corlith-site a:where(.btn--danger) {
 
 .account-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-1) var(--space-3);
   margin-left: auto;
 }
 

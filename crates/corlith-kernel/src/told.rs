@@ -211,10 +211,14 @@ pub(crate) async fn unpublished(
         }
     }
     facts.extend(menus(ctx, &ids).await?);
-    facts.push(fact(
-        msg!("kernel-told-then"),
-        say(msg!("kernel-told-unpublished")),
-    ));
+    // A newer version in review outlives the takedown, and can be published later (eighty-first
+    // review BV8).
+    let then = if stored.pending.is_some() {
+        msg!("kernel-told-unpublished-review")
+    } else {
+        msg!("kernel-told-unpublished")
+    };
+    facts.push(fact(msg!("kernel-told-then"), say(then)));
     // As for a deletion: who may not see all of what goes does not decide it (BR2).
     let unseen = (hidden > 0)
         .then(|| say(msg!("kernel-told-unseen-hides", count = hidden)))

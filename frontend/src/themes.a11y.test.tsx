@@ -119,6 +119,7 @@ describe("the default theme's pages have no automated accessibility violations",
       two_step: { enrolled: true, enrolled_at: "2026-03-01T10:00:00Z", recovery_codes_left: 7, required: true, setup_in_progress: true },
       enrolment: enrolment(),
       recovery_codes: ["AAAA-BBBB-CCCC-DDDD"],
+      address: { href: "/account/address", email: "ann@example.com", confirmed: false },
     };
     expect(await violations(<AdminLayout><AccountSecurity {...props} /></AdminLayout>, { ...props, auth: ADMIN })).toEqual([]);
   });

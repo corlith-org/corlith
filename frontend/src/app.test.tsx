@@ -12,7 +12,7 @@ vi.mock("@inertiajs/react", async (importOriginal) => {
 
 vi.mock("./lib/history-key", { spy: true });
 
-const { boot, escapeHtml, handleHttpException, handleNetworkError, NO_RESPONSE, pageTitle, resolveOrSay, resolvePage } = await import("./app");
+const { boot, handleHttpException, handleNetworkError, NO_RESPONSE, pageTitle, resolveOrSay, resolvePage } = await import("./app");
 
 const pageWith = (props: Record<string, unknown>): Page => ({ props } as unknown as Page);
 
@@ -121,12 +121,12 @@ describe("pageTitle", () => {
     expect(pageTitle("Not-Acme", page)).toBe("Not-Acme · Acme");
   });
 
-  it("escapes the site name: the head manager parses the title as HTML", () => {
-    const page = pageWith({ site: { name: "</title><meta http-equiv=\"refresh\"> & 'co'" } });
-    const escaped = "&#60;/title&#62;&#60;meta http-equiv=&#34;refresh&#34;&#62; &#38; &#39;co&#39;";
-    expect(pageTitle("", page)).toBe(escaped);
-    expect(pageTitle("News &amp; views", page)).toBe(`News &amp; views · ${escaped}`);
-    expect(escapeHtml("plain")).toBe("plain");
+  it("answers plain text: the head manager does the escaping", () => {
+    const name = "Tom & Jerry's <shop>";
+    const page = pageWith({ site: { name } });
+    expect(pageTitle("", page)).toBe(name);
+    expect(pageTitle("People", page)).toBe(`People · ${name}`);
+    expect(pageTitle(`People | ${name}`, page)).toBe(`People | ${name}`);
   });
 
   it("copes with a missing site prop", () => {

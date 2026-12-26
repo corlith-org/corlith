@@ -145,3 +145,17 @@ fn ids_are_found_after_their_markers() {
     );
     assert_eq!(without_tests("code\n#[cfg(test)]\nmod tests {}"), "code\n");
 }
+
+/// The page a mailed link leads to knows an unusable link by the server's words for it.
+#[test]
+fn the_browser_has_the_servers_words_for_an_unusable_link() {
+    for language in ["en", "fr"] {
+        let server = framework().source_of(language, "auth-token-invalid");
+        assert!(server.is_some(), "{language}");
+        assert_eq!(
+            framework().source_of(language, "auth-link-invalid"),
+            server,
+            "{language}"
+        );
+    }
+}

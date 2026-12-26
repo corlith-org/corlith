@@ -17,6 +17,8 @@
 //!   supplied by the builder) and `accounts.password_reset`; registration additionally needs
 //!   `accounts.registration = "open"`, and a site that opens it without a transport does not
 //!   start.
+//! * **Confirming an account's address** ([`crate::governance::address`]) needs a configured
+//!   transport and nothing else: whoever has an account may have a confirmed address.
 //! * **Client addresses** passed to the mail crate come from the proxy-aware resolution of
 //!   [`crate::client`], never from a header the site does not control.
 //! * **The language of account mail** ([`MailLanguages`]): the account's own language choice
@@ -32,7 +34,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use corlith_auth::{
-    AccountNotice, AccountNotifier, RequestOutcome, SelfServiceConfig, SignUp, User, UserService,
+    AccountNotice, AccountNotifier, AddressAsk, RequestOutcome, SealingKey, SelfServiceConfig,
+    SignUp, User, UserService,
 };
 use corlith_core::settings::{Registration, Settings};
 use corlith_core::{Error, Message, Result, Text};
@@ -53,6 +56,10 @@ pub const REGISTER_PATH: &str = "/register";
 pub const VERIFY_PATH: &str = "/verify";
 pub const FORGOT_PATH: &str = "/forgot-password";
 pub const RESET_PATH: &str = "/reset-password";
+/// An account's own address: what it is, confirming it and changing it.
+pub const ADDRESS_PATH: &str = "/account/address";
+/// Where the link in a message that confirms such an address leads.
+pub const ADDRESS_LINK_PATH: &str = "/account/address/confirm";
 pub const LOGIN_PATH: &str = "/login";
 
 /// The mail tables, applied like any module's schema (after the jobs tables they use).
@@ -239,6 +246,8 @@ fn notice_account(notice: &AccountNotice) -> Option<uuid::Uuid> {
         AccountNotice::VerifyEmail { user_id, .. }
         | AccountNotice::AlreadyRegistered { user_id, .. }
         | AccountNotice::PasswordReset { user_id, .. }
+        | AccountNotice::ConfirmAddress { user_id, .. }
+        | AccountNotice::AddressInUse { user_id, .. }
         | AccountNotice::PasswordChanged { user_id, .. } => Some(*user_id),
         _ => None,
     }
@@ -263,6 +272,7 @@ struct GateFlows {
     governance: crate::governance::Governance,
     registration: bool,
     password_reset: bool,
+    addresses: bool,
     languages: MailLanguages,
 }
 
@@ -282,6 +292,29 @@ impl AccountFlows for GateFlows {
             return Ok(RequestOutcome::Accepted);
         }
         crate::governance::start_registration(&self.governance, sign_up).await
+    }
+
+    async fn request_address(&self, ask: AddressAsk) -> Result<RequestOutcome> {
+        if !self.addresses {
+            tracing::info!("a queued request to confirm an address was dropped: no mail is sent");
+            return Ok(RequestOutcome::Accepted);
+        }
+        crate::governance::address::start(&self.governance, ask).await
+    }
+
+    /// Under a key derived from the one of listing continuations, which an operator may replace
+    /// without losing anything that lasts: a request that waits then may be queued once more.
+    async fn digest(&self, text: &str) -> Result<String> {
+        let key = crate::governance::site_key_in(
+            &self.languages.kv,
+            &self.governance,
+            (crate::listings::KEY_NAMESPACE, crate::listings::KEY_NAME),
+            SealingKey::from_hex,
+            SealingKey::generate,
+            SealingKey::to_hex,
+        )
+        .await?;
+        Ok(key.digest(b"account-request", text.as_bytes()))
     }
 
     async fn messages(
@@ -326,6 +359,7 @@ impl MailService {
         let mut links = AccountLinks::new(settings.app.base_url.clone());
         links.verify_path = VERIFY_PATH.to_owned();
         links.reset_path = RESET_PATH.to_owned();
+        links.address_path = ADDRESS_LINK_PATH.to_owned();
         links.forgot_path = FORGOT_PATH.to_owned();
         links.login_path = LOGIN_PATH.to_owned();
         links.signup_path = REGISTER_PATH.to_owned();
@@ -338,6 +372,7 @@ impl MailService {
             governance: wiring.governance,
             registration,
             password_reset,
+            addresses: configured,
             languages: wiring.languages.clone(),
         });
         let requests = AccountRequests::new(
@@ -383,6 +418,27 @@ impl MailService {
         (self.registration || self.password_reset)
             .then_some(&self.requests)
             .ok_or_else(|| Error::not_found("page"))
+    }
+
+    /// Send `address` a link that confirms it for `account`, which asked with the credential epoch
+    /// `credential_epoch`: queued, whoever has the address. There are such links wherever mail
+    /// leaves the site ([`is_configured`](Self::is_configured)); elsewhere the answer is the one
+    /// of an unknown page. For [`crate::governance::address`], which checks who asks.
+    pub(crate) async fn request_address(
+        &self,
+        account: &User,
+        credential_epoch: i64,
+        address: &str,
+    ) -> Result<RequestOutcome> {
+        if !self.configured {
+            return Err(Error::not_found("page"));
+        }
+        let ask = AddressAsk {
+            account: account.id,
+            credential_epoch,
+            address: address.to_owned(),
+        };
+        self.requests.request_address(ask, &account.email).await
     }
 
     /// The transport messages are delivered through (the operator's test message goes

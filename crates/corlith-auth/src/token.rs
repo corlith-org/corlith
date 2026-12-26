@@ -1,4 +1,4 @@
-//! Single-use account tokens (email verification, password reset).
+//! Single-use account tokens (email verification, password reset, confirming an address).
 //!
 //! A token is `<id>.<secret>`: the id (a UUID, 32 hex digits) selects the stored row, the
 //! secret (32 random bytes, 64 hex digits) proves possession. Only the SHA-256 of the
@@ -22,6 +22,9 @@ pub enum TokenPurpose {
     VerifyEmail,
     /// Sets a new password ([`UserService::reset_password`](crate::UserService::reset_password)).
     PasswordReset,
+    /// Confirms the address of an account that is there already
+    /// ([`UserService::confirm_address`](crate::UserService::confirm_address)).
+    ConfirmAddress,
     /// Signs in once ([`UserService::redeem_sign_in`](crate::UserService::redeem_sign_in)).
     SignIn,
     /// As [`SignIn`](Self::SignIn), issued to recover an account that uses two-step sign-in:
@@ -34,6 +37,7 @@ impl TokenPurpose {
         match self {
             Self::VerifyEmail => "verify_email",
             Self::PasswordReset => "password_reset",
+            Self::ConfirmAddress => "confirm_address",
             Self::SignIn => "sign_in",
             Self::SignInRecovery => "sign_in_recovery",
         }
@@ -144,6 +148,7 @@ mod tests {
         assert!(!debug.contains(issued.token.expose()), "{debug}");
         assert_eq!(TokenPurpose::VerifyEmail.as_str(), "verify_email");
         assert_eq!(TokenPurpose::PasswordReset.as_str(), "password_reset");
+        assert_eq!(TokenPurpose::ConfirmAddress.as_str(), "confirm_address");
         assert_eq!(
             serde_json::to_string(&TokenPurpose::PasswordReset).expect("serializes"),
             "\"password_reset\""

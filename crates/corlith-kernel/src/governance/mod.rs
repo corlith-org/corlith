@@ -110,6 +110,7 @@ use uuid::Uuid;
 use crate::context::AppContext;
 
 pub mod accounts;
+pub mod address;
 pub mod agents;
 pub mod api_tokens;
 pub mod approval_notices;
@@ -413,6 +414,7 @@ pub const WRITERS: &[&str] = &[
     "governance::reset_site_key (the operator: a site key that cannot be read)",
     "governance::operations::{maintenance_on, maintenance_off, begin_deploy, end_deploy, step_done, step_undone} (maintenance mode and deploys: audit records)",
     "governance::operations::start_backup (a backup asked for: audit record)",
+    "governance::operations::{pause_queue, resume_queue} (the job queues: audit records)",
     "governance::update_role_with (two-step requirement of a role)",
     "corlith_backup::restore (the operator, on the schema owner's connection while no server runs: every table at once)",
     "editorial::save_settings (configuration: audit records)",
@@ -498,6 +500,19 @@ pub(crate) async fn site_key<K>(
     generate: fn() -> K,
     to_hex: fn(&K) -> String,
 ) -> Result<K> {
+    let key = (namespace, name);
+    site_key_in(&ctx.kv, &ctx.governance, key, parse, generate, to_hex).await
+}
+
+/// [`site_key`] for what is built before there is a context: the key (namespace, name) of `kv`.
+pub(crate) async fn site_key_in<K>(
+    kv: &corlith_entity::KvStore,
+    governance: &Governance,
+    (namespace, name): (&str, &str),
+    parse: fn(&str) -> Option<K>,
+    generate: fn() -> K,
+    to_hex: fn(&K) -> String,
+) -> Result<K> {
     let namespace = Identifier::new(namespace)?;
     let unreadable = || {
         tracing::error!(
@@ -506,13 +521,13 @@ pub(crate) async fn site_key<K>(
         );
         Error::config(unreadable_key(namespace.as_str(), name))
     };
-    match ctx.kv.namespace(namespace.clone()).get(name).await? {
+    match kv.namespace(namespace.clone()).get(name).await? {
         Some(Value::String(text)) => return parse(&text).ok_or_else(unreadable),
         Some(_) => return Err(unreadable()),
         None => {}
     }
-    let lock = ctx.governance.lock().await?;
-    let stored = ctx.kv.on(lock.db()).namespace(namespace.clone());
+    let lock = governance.lock().await?;
+    let stored = kv.on(lock.db()).namespace(namespace.clone());
     let key = match stored.get(name).await? {
         Some(Value::String(text)) => parse(&text).ok_or_else(unreadable)?,
         Some(_) => return Err(unreadable()),
@@ -4657,6 +4672,10 @@ async fn record_request(
             user_id,
             purpose: TokenPurpose::VerifyEmail,
         } => (user_id, actions::USER_VERIFICATION_LINK),
+        RequestEffect::LinkIssued {
+            user_id,
+            purpose: TokenPurpose::ConfirmAddress,
+        } => (user_id, actions::USER_ADDRESS_LINK),
         RequestEffect::LinkIssued { user_id, .. } => (user_id, actions::USER_RESET_LINK),
         _ => return Ok(()),
     };
@@ -4682,12 +4701,15 @@ async fn record_request(
     .await
 }
 
-/// Delete the unconfirmed sign-ups that are over ([`UserService::prune_sign_ups`]) through the
+/// Delete the unconfirmed sign-ups that are over ([`UserService::prune_sign_ups`]), and mailed
+/// links that are ([`UserService::prune_links`]), through the
 /// gate, on the mail module's schedule whether or not sign-up is open (seventh review X10).
 /// Audited as the system when anything was deleted (`user.sign_ups_pruned`).
 pub async fn prune_sign_ups(ctx: &AppContext) -> Result<u64> {
     let lock = ctx.governance.lock().await?;
     let pruned = lock.users.prune_sign_ups(&lock.witness()).await?;
+    // Links whose time is over, with the addresses that waited for them.
+    let links = lock.users.prune_links(&lock.witness()).await?;
     record_pruned(&lock, pruned).await?;
     // The self-service requests only counted so far (eighth review Y9).
     let uncounted = ctx
@@ -4696,7 +4718,7 @@ pub async fn prune_sign_ups(ctx: &AppContext) -> Result<u64> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
-    if pruned == 0 && uncounted.is_none() {
+    if pruned == 0 && links == 0 && uncounted.is_none() {
         // Nothing to commit: a commit would forget every cached page of the site.
         drop(lock);
         return Ok(0);

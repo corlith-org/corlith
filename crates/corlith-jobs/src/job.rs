@@ -59,6 +59,12 @@ pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// [`Jobs::prune`](crate::Jobs::prune) of a jobs system that registered the type.
     const SUCCEEDED_RETENTION: Option<Duration> = None;
 
+    /// Whether jobs of this type wait while their queue is paused. A type that does not say so
+    /// runs on, so that a pause never silently stops what security or the law needs: say it of
+    /// work that may come late, such as making a smaller version of an image. (Types packages
+    /// enqueue always wait: [`Jobs::register_package_type`](crate::Jobs::register_package_type).)
+    const WAITS_WHILE_PAUSED: bool = false;
+
     /// What administrators may see of this job. The payload itself is never shown or
     /// logged; the default shows nothing.
     fn summary(&self) -> Value {

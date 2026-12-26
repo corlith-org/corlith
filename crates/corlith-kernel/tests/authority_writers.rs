@@ -50,6 +50,10 @@ const DISTINCTIVE: &[&str] = &[
     "end_sessions",
     "prune_unknown",
     "verify_email",
+    "start_address_confirmation",
+    "confirm_address",
+    "forget_awaited_addresses",
+    "prune_links",
     "reset_password",
     // The self-service requests write accounts and tokens (seventh review X8): the mail
     // worker's jobs run them through the gate only.

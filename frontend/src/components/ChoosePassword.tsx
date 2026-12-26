@@ -3,7 +3,7 @@ import type { SubmitEvent } from "react";
 import { useAppForm } from "../hooks/useAppForm";
 import { useT } from "../hooks/useMessages";
 import { useTokenFreeAddress } from "../hooks/useTokenFreeAddress";
-import { FORGOT_PASSWORD_URL, INVALID_TOKEN, REGISTER_URL } from "../lib/routes";
+import { FORGOT_PASSWORD_URL, REGISTER_URL } from "../lib/routes";
 import type { TokenPayload } from "../types/contract";
 import { Button } from "./Button";
 import { Notice } from "./display";
@@ -54,7 +54,7 @@ export function ChoosePassword({
   };
   // A link that cannot be used at all, or one that can, but not right now (tried too often, or
   // being redeemed by another request): then the form stays, with the reason.
-  const unusable = token === "" || tokenErrors.includes(INVALID_TOKEN);
+  const unusable = token === "" || tokenErrors.includes(t("auth-link-invalid"));
   const notNow = unusable ? [] : tokenErrors;
   return (
     <>

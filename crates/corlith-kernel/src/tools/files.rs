@@ -47,6 +47,7 @@
 //!   files' text and the versions it would change; `expect` holds the run to it (AN13).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use corlith_core::{Error, Identifier, KeyName, Result, ValidationErrors};
@@ -68,6 +69,7 @@ use crate::content_files::{
 use crate::context::AppContext;
 use crate::governance::actions;
 use crate::items::Gone;
+use crate::paths::GivenAddresses;
 use crate::stages::items::{MoveRequest, Version};
 
 /// Why the file tools are the command line's only.
@@ -726,6 +728,19 @@ struct PlannedItem {
     /// The address to give it.
     address: Option<String>,
     translations: Vec<PlannedTranslation>,
+}
+
+impl PlannedItem {
+    /// The addresses its file gives it and its translations, each with its slot.
+    fn addresses(&self) -> impl Iterator<Item = (&str, &str)> {
+        let translated = self
+            .translations
+            .iter()
+            .map(|one| (one.language.as_str(), one.address.as_deref()));
+        std::iter::once((NO_LANGUAGE, self.address.as_deref()))
+            .chain(translated)
+            .filter_map(|(slot, address)| Some((slot, address?)))
+    }
 }
 
 /// One translation of an item file, planned as the item is.
@@ -1579,20 +1594,49 @@ fn dated(text: &str) -> Result<chrono::DateTime<chrono::Utc>> {
     })
 }
 
+/// The addresses the files of a plan give.
+fn addresses_given(items: &[PlannedItem]) -> GivenAddresses {
+    let mut given = GivenAddresses::default();
+    for item in items {
+        for (slot, address) in item.addresses() {
+            given.add(address, slot, &item.path);
+        }
+    }
+    given
+}
+
+/// `error` of a save of the file at `path`, with the file named: a refused value as the plan's
+/// errors name it, any other in its message. What kind of error it is stays.
+fn of_file(path: &str, error: Error) -> Error {
+    let named = |why: String| format!("{path}: {why}");
+    match error {
+        Error::Validation(_) => {
+            let mut problems = ValidationErrors::new();
+            file_problem(&mut problems, path, error);
+            Error::Validation(problems)
+        }
+        Error::NotFound(what) => Error::NotFound(named(what)),
+        Error::AccessDenied(why) => Error::AccessDenied(named(why)),
+        Error::Conflict(why) => Error::Conflict(named(why)),
+        Error::RateLimited {
+            message,
+            retry_after,
+        } => Error::rate_limited(named(message), retry_after),
+        Error::Config(why) => Error::Config(named(why)),
+        Error::Plugin(why) => Error::Plugin(named(why)),
+        Error::Storage(why) => Error::Storage(named(why)),
+        Error::Internal(why) => Error::Internal(named(why)),
+        Error::Unauthenticated => Error::Unauthenticated,
+    }
+}
+
 /// Refuse a second item of the import that is given an address another one is given, as the store
 /// would: an item's own address answers in every language, a translation's in its language alone.
 /// An item and its own translations may share one.
 fn shared_addresses(items: &[PlannedItem], problems: &mut ValidationErrors) {
     let mut given: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for item in items {
-        let translated = item
-            .translations
-            .iter()
-            .map(|one| (one.language.as_str(), one.address.as_ref()));
-        for (slot, address) in
-            std::iter::once((NO_LANGUAGE, item.address.as_ref())).chain(translated)
-        {
-            let Some(address) = address else { continue };
+        for (slot, address) in item.addresses() {
             let others = given.entry(address).or_default();
             let clash = others
                 .iter()
@@ -1986,10 +2030,16 @@ struct Done {
 // depth (`cargo xtask ci` builds the release binary before the tests for this reason).
 impl ContentImport {
     /// Save each planned item in the plan's order, each decided again as it is saved; what is
-    /// done is added to `done` as it is made.
+    /// done is added to `done` as it is made. The addresses made from a pattern meanwhile keep off
+    /// those the files give to other items, so that each is free when its turn comes. An error names
+    /// its file.
     async fn save_items(site: &Writes<'_>, plan: &ImportPlan, done: &mut Done) -> Result<()> {
+        let given = Arc::new(addresses_given(&plan.items));
         for item in &plan.items {
-            Box::pin(Self::save_item(site, item, done)).await?;
+            let saved = Box::pin(Self::save_item(site, item, done));
+            crate::paths::keeping_off(&given, &item.path, saved)
+                .await
+                .map_err(|error| of_file(&item.path, error))?;
         }
         Ok(())
     }
@@ -2097,7 +2147,8 @@ impl ContentImport {
                 translation,
                 done,
             ))
-            .await?;
+            .await
+            .map_err(|error| in_translation(&translation.language, error))?;
         }
         Ok(())
     }
@@ -2187,7 +2238,9 @@ impl ContentImport {
             if menu.changes.is_empty() {
                 continue;
             }
-            Box::pin(Self::save_menu(site, menu)).await?;
+            Box::pin(Self::save_menu(site, menu))
+                .await
+                .map_err(|error| of_file(&menu.path, error))?;
             done.menus.push(menu.menu.clone());
         }
         Ok(())

@@ -40,6 +40,18 @@ pub enum AccountNotice {
     /// The password of an account was changed: tell its owner where to go if it was not them.
     /// No token is issued. The application raises it after the change, not a flow.
     PasswordChanged { user_id: Uuid, email: String },
+    /// Confirm this address for account `user_id`: link to a page that calls
+    /// [`UserService::confirm_address`](crate::UserService::confirm_address) with `token`.
+    /// **The address may be a stranger's** (mistyped, or meant to annoy), so the message says
+    /// nothing of the account.
+    ConfirmAddress {
+        user_id: Uuid,
+        email: String,
+        token: SecretToken,
+        expires_at: DateTime<Utc>,
+    },
+    /// Another account asked to use the address of account `user_id`. No token is sent.
+    AddressInUse { user_id: Uuid, email: String },
 }
 
 impl AccountNotice {
@@ -49,7 +61,9 @@ impl AccountNotice {
             Self::VerifyEmail { email, .. }
             | Self::AlreadyRegistered { email, .. }
             | Self::PasswordReset { email, .. }
-            | Self::PasswordChanged { email, .. } => email,
+            | Self::PasswordChanged { email, .. }
+            | Self::ConfirmAddress { email, .. }
+            | Self::AddressInUse { email, .. } => email,
         }
     }
 
@@ -58,7 +72,10 @@ impl AccountNotice {
         match self {
             Self::VerifyEmail { token, .. } => Some((TokenPurpose::VerifyEmail, token)),
             Self::PasswordReset { token, .. } => Some((TokenPurpose::PasswordReset, token)),
-            Self::AlreadyRegistered { .. } | Self::PasswordChanged { .. } => None,
+            Self::ConfirmAddress { token, .. } => Some((TokenPurpose::ConfirmAddress, token)),
+            Self::AlreadyRegistered { .. }
+            | Self::PasswordChanged { .. }
+            | Self::AddressInUse { .. } => None,
         }
     }
 }

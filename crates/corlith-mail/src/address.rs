@@ -102,11 +102,7 @@ impl Mailbox {
     /// ASCII (IDNA) form. So `Victim+promo@Example.com` and `victim@example.com` share one
     /// suppression entry and one rate-limit bucket.
     pub fn canonical(&self) -> String {
-        let folded = self.folded();
-        let (local, domain) = folded.rsplit_once('@').unwrap_or((folded.as_str(), ""));
-        let local = local.split_once('+').map_or(local, |(base, _)| base);
-        let domain = idna::domain_to_ascii(domain).unwrap_or_else(|_| domain.to_owned());
-        format!("{local}@{domain}")
+        corlith_core::mailbox_key(&self.folded())
     }
 
     pub(crate) fn to_lettre(&self) -> Result<lettre::message::Mailbox> {

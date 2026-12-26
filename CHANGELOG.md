@@ -43,6 +43,16 @@ things work; read its entry before you upgrade. Releases are made as
 - A notice to everybody whose authenticator is removed because the site's two-step key was replaced.
 - The filter of the content list by review stage, the refusal of a move, and the choice of a listing for
   the home page or a zone show translated labels where configuration translation has them.
+- Each background job has a page (**Jobs**, then its type) and `corlith jobs show <ID>`: its state, queue
+  and times, why each failed attempt failed, and what you can do with it. Never its payload.
+- Pause and resume a queue of background jobs on every server, on the Jobs page or with
+  `corlith jobs pause|resume <QUEUE>`. The queues of mail and of notifications cannot be paused, and in
+  the others only what may wait does. `corlith doctor` and `corlith status` say what is paused.
+- Everybody who can sign in can confirm their email address and change it (`/account/address`), wherever
+  the site sends mail. A new address takes the old one's place when the link mailed to it is used, and not
+  before. So an account whose address an administrator changed can get password-reset links again.
+- `corlith personal export` and `erase`, and the page **Personal data**, include an address that waits to
+  be confirmed.
 
 ### Changed
 
@@ -71,9 +81,33 @@ things work; read its entry before you upgrade. Releases are made as
 - A key that is not free is refused without saying that a hidden item has it.
 - A search whose words the database cannot read finds nothing, and is logged, instead of failing.
   A database that does not answer is still an error.
+- Plugins take turns in the queue of background jobs they share: one with many due jobs no longer delays
+  the others. `corlith jobs run-due` runs one job of a plugin after every three of Corlith and its
+  modules, whatever its priority.
+- Hooks fired by background jobs and by the command line are attributed to the system, no longer to
+  nobody.
+- The last error of a background job names no mail address in any of the usual spellings, encoded ones
+  among them.
+- The browser side runs on Inertia 3.12.
 
 ### Fixed
 
+- A background job that you cancel while it runs no longer runs again when its attempt fails, its server
+  stops or goes away, or a plugin puts it off. `corlith jobs cancel` and the Jobs page no longer say that a
+  job had finished when it had just been put back to wait.
+- An import of content files no longer stops half way because one of its items got, from the pattern
+  of its type, the address that another file gives. The address a file gives comes first; the other
+  item gets a number behind its own. When a save does stop an import, the error names the file.
+- Whoever approves that an item is taken down is told when a newer version of it is in review, which
+  stays there.
+- A plugin's page stands in the administration's menu with the plugin's id beside its name, unless the
+  name says just that, so no plugin passes for another or for a page of Corlith.
+- An item whose address has a number behind it no longer gets a redirect from that address to itself
+  at each save.
+- In French, the pages of a used or expired link (sign-up, password reset, one-time sign-in) say that the
+  link cannot be used and where to get another, instead of showing the form again.
+- On a narrow screen the links of a signed-in person at the top of the site go onto a second line instead of
+  past the edge.
 - The error kept of a failed mail about an account no longer shows an address that the mail server
   repeated in other letter case.
 - A request for a backup that the job queue refused, or that another came before, is no longer

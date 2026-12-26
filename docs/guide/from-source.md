@@ -191,7 +191,8 @@ job (also while sign-up is closed). Redeeming a link is budgeted per client and 
 the number of processor cores at once. Opening registration needs
 `mail.transport = "smtp"` (the site does not start otherwise). `accounts.password_reset` (default `true`) adds `/forgot-password`
 and `/reset-password`, available whenever mail is sent; a reset ends every session of the account and mails the owner a notice,
-as does a password change made by an administrator. With registration closed or no mail transport the pages answer like any
+as does a password change made by an administrator. Wherever mail is sent, `/account/address` lets a signed-in person confirm
+their address, or change it by a link mailed to the new one. With registration closed or no mail transport the pages answer like any
 unknown URL and the login page shows no link. Behind a reverse proxy set `http.trusted_proxies`: the mail budgets count the
 resolved client address.
 

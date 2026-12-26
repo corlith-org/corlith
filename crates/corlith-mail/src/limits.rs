@@ -82,6 +82,12 @@ impl ClientKey {
         }
     }
 
+    /// The key of a signed-in account, where that is counted instead of where it asks from.
+    #[cfg(feature = "auth")]
+    pub(crate) fn of_account(id: uuid::Uuid) -> Self {
+        Self(format!("account:{id}"))
+    }
+
     /// Every caller whose address is not known shares this one key (and so one client's
     /// allowance): pass the peer address whenever there is one.
     pub fn unknown() -> Self {

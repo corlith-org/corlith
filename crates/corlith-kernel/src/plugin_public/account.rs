@@ -1,4 +1,5 @@
-//! The pages of packages in a signed-in person's own area of the site (`[[account_pages]]`).
+//! The way to a signed-in person's own area of the site, and the pages of packages in it
+//! (`[[account_pages]]`).
 
 use corlith_auth::Principal;
 use corlith_core::{Identifier, Message, Result, Text};
@@ -93,9 +94,11 @@ pub async fn pages(ctx: &AppContext, principal: &Principal) -> Result<Vec<Accoun
     Ok(found.into_iter().map(named).collect())
 }
 
-/// [`PATH`] in the language of the request, if there is anything there for `principal`.
+/// [`PATH`] in the language of the request, if there is anything there for `principal`: pages of
+/// packages, or their own address, wherever the site sends mail to confirm it.
 pub(crate) async fn way(ctx: &AppContext, principal: &Principal) -> Result<Option<String>> {
-    if pages(ctx, principal).await?.is_empty() {
+    let address = principal.is_authenticated() && ctx.mail.is_configured();
+    if !address && pages(ctx, principal).await?.is_empty() {
         return Ok(None);
     }
     let (language, languages) = crate::language::translation::now(ctx).await?;

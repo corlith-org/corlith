@@ -121,6 +121,8 @@ pub struct Rebuild {}
 
 impl Job for Rebuild {
     const TYPE: &'static str = "search.rebuild";
+    /// It may come late: a pause of its queue holds it back.
+    const WAITS_WHILE_PAUSED: bool = true;
 }
 
 /// The module: permission, schema, jobs.

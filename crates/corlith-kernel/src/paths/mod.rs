@@ -408,6 +408,52 @@ pub async fn by_form<F: Future>(work: F) -> F::Output {
     FORM_SAVE.scope(hook_depth(), work).await
 }
 
+/// The addresses an import gives, by path: in which slot, and to the item of which file.
+#[derive(Debug, Default)]
+pub(crate) struct GivenAddresses(BTreeMap<String, Vec<(String, String)>>);
+
+impl GivenAddresses {
+    /// The item of `file` is given `path` in `slot`.
+    pub(crate) fn add(&mut self, path: &str, slot: &str, file: &str) {
+        let given = self.0.entry(path.to_owned()).or_default();
+        given.push((slot.to_owned(), file.to_owned()));
+    }
+
+    /// Whether an item of another file than `file` is given `path` where one in `slot` would meet it.
+    fn to_another(&self, path: &str, slot: &str, file: &str) -> bool {
+        self.0.get(path).is_some_and(|given| {
+            given
+                .iter()
+                .any(|(other, of)| of != file && store::slots_meet(slot, other))
+        })
+    }
+}
+
+tokio::task_local! {
+    /// What the import running in this task gives, and the file whose item it saves.
+    static GIVEN: (Arc<GivenAddresses>, String);
+}
+
+/// Run `work`, the save of the item of `file`, so that every address generated in it keeps off the
+/// ones `given` to the items of other files: they are free when their turn comes (eighty-first
+/// review BV5).
+pub(crate) async fn keeping_off<F: Future>(
+    given: &Arc<GivenAddresses>,
+    file: &str,
+    work: F,
+) -> F::Output {
+    GIVEN
+        .scope((Arc::clone(given), file.to_owned()), work)
+        .await
+}
+
+/// Whether the import running in this task gives `path` to another item than the one it saves.
+fn given_to_another(path: &str, slot: &str) -> bool {
+    GIVEN
+        .try_with(|(given, file)| given.to_another(path, slot, file))
+        .unwrap_or(false)
+}
+
 fn saved_by_form() -> bool {
     FORM_SAVE
         .try_with(|depth| hook_depth() == depth + 1)
@@ -1117,18 +1163,23 @@ impl PathsService {
                 return Ok(Attempt::Stale);
             }
             let (wrote, evicted, unchanged) = match write {
-                AliasWrite::Assign(request) => match store::assign_alias(&mut tx, request).await {
-                    Ok(change) => {
-                        let unchanged = change.previous.as_ref() == Some(&change.current);
-                        let evicted = change.evicted.clone();
-                        (Wrote::Assigned(Box::new(change)), evicted, unchanged)
+                AliasWrite::Assign(request) => {
+                    let promised = |path: &str| given_to_another(path, &request.language);
+                    match store::assign_alias_unless(&mut tx, request, &promised).await {
+                        Ok(change) => {
+                            let unchanged = change.previous.as_ref() == Some(&change.current);
+                            let evicted = change.evicted.clone();
+                            (Wrote::Assigned(Box::new(change)), evicted, unchanged)
+                        }
+                        Err(error)
+                            if tries < 3 && corlith_db::unique_violation(&error).is_some() =>
+                        {
+                            tx.rollback().await?;
+                            continue;
+                        }
+                        Err(error) => return Err(error),
                     }
-                    Err(error) if tries < 3 && corlith_db::unique_violation(&error).is_some() => {
-                        tx.rollback().await?;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                },
+                }
                 AliasWrite::Remove {
                     entity_type,
                     id,
@@ -1508,6 +1559,8 @@ impl ConfigSchema for MenuSchema {
 
 impl Job for RegenerateAliases {
     const TYPE: &'static str = "paths.regenerate";
+    /// It may come late: a pause of its queue holds it back.
+    const WAITS_WHILE_PAUSED: bool = true;
 
     fn summary(&self) -> Value {
         json!({ "entity_type": self.entity_type, "subtype": self.subtype })

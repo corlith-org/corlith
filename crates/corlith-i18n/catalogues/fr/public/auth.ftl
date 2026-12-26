@@ -32,10 +32,32 @@ auth-repeat-password = Répétez le mot de passe
 auth-link-unusable-title = Ce lien ne peut pas être utilisé
 auth-link-unusable = Le lien est invalide ou a expiré.
 auth-link-new = En demander un nouveau
+# Must be the same as auth-token-invalid of the server's messages: the page knows it by this.
+auth-link-invalid = est invalide ou a expiré
 auth-link-not-now-title = Pas maintenant
 auth-link-not-now = Ce lien { $reason }.
 
 ## A one-time sign-in link from the site's operator.
+auth-address-title = Votre adresse e-mail
+auth-address-confirmed = confirmée
+auth-address-unconfirmed = non confirmée
+auth-address-waiting-title = En attente de l’ouverture du lien
+auth-address-waiting = Il nous a été demandé de confirmer { $address }. Ouvrez le lien de notre message envoyé à cette adresse en restant connecté ici. Si aucun message n’arrive, vérifiez l’adresse et refaites la demande.
+auth-address-waiting-until = Le lien fonctionne jusqu’au
+auth-address-confirm-heading = Confirmer cette adresse
+auth-address-confirm-description = Nous enverrons un lien à { $address }. Tant que l’adresse n’est pas confirmée, nous ne pouvons pas y envoyer de lien pour choisir un nouveau mot de passe.
+auth-address-confirm-submit = M’envoyer le lien
+auth-address-change-heading = Changer d’adresse
+auth-address-change-description = Nous enverrons un lien à la nouvelle adresse. L’adresse actuelle reste en usage jusqu’à l’ouverture de ce lien. Vous serez alors déconnecté partout ailleurs et vos jetons d’API prendront fin.
+auth-address-new = Nouvelle adresse e-mail
+auth-address-password-description = Confirmez que c’est vous.
+auth-address-link-title = Confirmer votre adresse e-mail
+auth-address-link-description = Confirmez que vous pouvez lire les messages envoyés à cette adresse, et utilisez-la pour votre compte.
+auth-address-link-submit = Confirmer l’adresse
+auth-address-link-other-account = Il ne fonctionne qu’une fois, et seulement pour le compte qui l’a demandé.
+auth-address-sign-in-title = Connectez-vous d’abord
+auth-address-sign-in = Connectez-vous au compte pour lequel vous voulez utiliser cette adresse, puis ouvrez de nouveau le lien du message.
+
 auth-signin-link-title = Se connecter avec un lien
 auth-signin-link-description = Ce lien vous connecte une seule fois, sans votre mot de passe.
 auth-signin-link-submit = Se connecter

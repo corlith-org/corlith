@@ -25,7 +25,7 @@ use crate::governance::{
 };
 use crate::governance::{agents, approvals, undo};
 use crate::items::{self, Save};
-use crate::jobs::{DueReport, JobCount, JobFilter, JobInfo};
+use crate::jobs::{DueReport, JobAttempt, JobCount, JobFilter, JobInfo, PausedQueue};
 use crate::language::exchange;
 use crate::stages::items::{MoveRequest, Version};
 
@@ -186,6 +186,20 @@ impl Reads<'_> {
     /// The background jobs `filter` selects, newest first.
     pub async fn jobs(&self, filter: &JobFilter) -> Result<Vec<JobInfo>> {
         self.ctx.jobs.jobs().list(filter).await
+    }
+
+    /// The background job `id`, and why its attempts failed.
+    pub async fn job(&self, id: Uuid) -> Result<Option<(JobInfo, Vec<JobAttempt>)>> {
+        let jobs = self.ctx.jobs.jobs();
+        match jobs.get(id).await? {
+            Some(info) => Ok(Some((info, jobs.attempts(id).await?))),
+            None => Ok(None),
+        }
+    }
+
+    /// The queues that are paused.
+    pub async fn paused_queues(&self) -> Result<Vec<PausedQueue>> {
+        self.ctx.jobs.jobs().paused().await
     }
 
     /// How many jobs there are, by queue and state.

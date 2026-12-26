@@ -19,6 +19,14 @@ admin-account-reset-throttled = If an account uses that address, we have sent a 
 admin-account-verified = Your address is confirmed and your password is set. You can log in.
 admin-account-password-reset = Your password was changed. Log in with the new password.
 admin-account-mismatch = does not match the password
+admin-address-change-requested = If that address can be used, we have sent a message to it. Your address changes when you open the link in it; until then the one you have stays in use.
+admin-address-link-requested = We have sent a message to your address. Open the link in it to confirm the address.
+admin-address-throttled = You have made many requests: wait about { $minutes ->
+    [one] { $minutes } minute
+   *[other] { $minutes } minutes
+} before asking again.
+admin-address-confirmed = Your address is confirmed.
+admin-address-changed = Your address is changed and confirmed. You were signed out everywhere else, and your API tokens have ended.
 admin-login-failed = These credentials do not match our records.
 admin-login-throttled-seconds = Too many attempts. Try again in { $count ->
     [one] { $count } second
@@ -116,6 +124,10 @@ admin-jobs-retried = The job will run again.
 admin-jobs-cancelled = The job was cancelled.
 admin-jobs-cancel-requested = The job is running; its worker was asked to stop it.
 admin-jobs-already-finished = The job had already finished.
+admin-jobs-queue-paused = The queue { $queue } is paused. Jobs that run go on to their end.
+admin-jobs-queue-was-paused = The queue { $queue } was paused already.
+admin-jobs-queue-resumed = The jobs of the queue { $queue } run again.
+admin-jobs-queue-not-paused = The queue { $queue } was not paused.
 admin-jobs-purge-state = choose succeeded, dead or cancelled jobs to delete
 admin-jobs-purged = Deleted { $count } { $state } { $count ->
     [one] job

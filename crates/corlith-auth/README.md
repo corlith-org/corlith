@@ -56,8 +56,11 @@ Nothing a public caller sees may depend on whether an account exists.
   the same username whether the first address had an account), and only a link's holder
   learns whether a username is taken. A pending account carries a placeholder
   (`pending_username`) until then.
-- **The request methods are raw writers.** `start_registration`, `start_password_reset` and
-  `prune_sign_ups` take the authority gate's witness: the application runs them through its
+- **Confirming an account's address** (`start_address_confirmation`, `confirm_address`) writes a token
+  whatever the address is, also when it is another account's, whose owner gets the notice then. The
+  link is bound to the account, the address and the credential epoch.
+- **The request methods are raw writers.** `start_registration`, `start_password_reset`,
+  `start_address_confirmation`, `prune_links` and `prune_sign_ups` take the authority gate's witness: the application runs them through its
   gate, which audits what they write (seventh review X8).
 
 ## Throttling

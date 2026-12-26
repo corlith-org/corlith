@@ -136,14 +136,14 @@ pub async fn two_step_key(ctx: &AppContext) -> Result<TwoStepKey> {
 }
 
 /// The client address an actor's request came from, when known.
-fn client_ip(actor: &Actor) -> Option<IpAddr> {
+pub(super) fn client_ip(actor: &Actor) -> Option<IpAddr> {
     actor.origin().ip.as_deref().and_then(|ip| ip.parse().ok())
 }
 
 /// The account `actor` acts on when it changes its own two-step sign-in: itself, active — and
 /// only for an actor that stands for its whole account (thirty-eighth review AE2): no scope
 /// grants changing an account's two-step sign-in, so an actor narrowed to one never does.
-async fn own_account(g: &GovernanceLock, actor: &Actor) -> Result<User> {
+pub(super) async fn own_account(g: &GovernanceLock, actor: &Actor) -> Result<User> {
     let Some(id) = actor.user_id().filter(|id| actor.is_unnarrowed_self(*id)) else {
         return Err(Error::access_denied(said(no_authority())));
     };

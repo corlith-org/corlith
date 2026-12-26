@@ -1270,6 +1270,8 @@ export interface PersonalData {
   submissions: { plugin: string; id: string; sent_at: string }[];
   /** Of key/value stores; `key` where the host found it because the plugin did not answer. */
   values: { plugin: string; key: string | null; value: unknown }[];
+  /** Addresses that wait to be confirmed for their account, or theirs that an account asked for. */
+  addresses: { address: string; expires_at: string }[];
   /** Their entry in the list of addresses that get no mail, which an erasure keeps. */
   no_mail: { reason: "bounce" | "complaint" | "manual"; since: string } | null;
   /** Their address as one the site's mail may be from. */
@@ -1296,6 +1298,7 @@ export interface PersonalErased {
   grants: number;
   submissions: number;
   values: number;
+  addresses: number;
   /** Messages and jobs that were running: erase again to delete them. */
   running: number;
   no_mail_kept: boolean;
@@ -1542,6 +1545,7 @@ export interface AccountSecurityProps {
   enrolment: TwoStepEnrolment | null;
   /** New recovery codes, in the one response that made them. */
   recovery_codes: string[] | null;
+  address: AddressSummary;
 }
 
 /** `Site/Closed`: what a visitor sees of a page a plugin closed without a page of its own for them. */
@@ -1611,6 +1615,37 @@ export interface ForgotPasswordPayload {
 export interface TokenPageProps {
   token: string;
 }
+
+/** `Auth/Address`: the signed-in account's own address. */
+export interface AddressPageProps {
+  email: string;
+  confirmed: boolean;
+  /** A new address (or this one) whose link was sent and not used yet. */
+  waiting: { address: string; expires_at: string } | null;
+  /** The account has an authenticator: a code of it is asked for with the password. */
+  second_step: boolean;
+}
+
+/** `POST /account/address`. */
+export interface AddressPayload {
+  email: string;
+  password: string;
+  otp?: string;
+}
+
+/** `Auth/ConfirmAddress`: the page the link that confirms an address leads to. */
+export interface ConfirmAddressProps extends TokenPageProps {
+  /** Whether somebody is signed in here: only the account that asked can use the link. */
+  signed_in: boolean;
+}
+
+/** `POST /account/address/confirm`. */
+export interface ConfirmAddressPayload {
+  token: string;
+}
+
+/** The way to `Auth/Address`, `null` on a site that sends no mail. */
+export type AddressSummary = { href: string; email: string; confirmed: boolean } | null;
 
 /** `POST /sign-in-link`. */
 export interface SignInLinkPayload {
@@ -1936,12 +1971,13 @@ export interface JobRow {
   finished_at: string | null;
   lease_expires_at: string | null;
   locked_by: string | null;
-  unique_key: string | null;
   producer: string;
   /** Redacted and bounded. */
   last_error: string | null;
   cancel_requested: boolean;
   summary: unknown;
+  /** Its payload holds secrets or says who somebody is. */
+  sensitive: boolean;
   /** The payload was erased when the job finished (a sensitive job): it cannot be retried. */
   payload_erased: boolean;
   payload_bytes: number;
@@ -1961,15 +1997,46 @@ export interface ScheduleRow {
   package: string | null;
 }
 
+/** Whether a queue is paused, and what waits while it is. */
+export interface QueuePause {
+  queue: string;
+  paused_at: string | null;
+  /** The types of job that wait; none: the queue cannot be paused. */
+  waits: string[];
+}
+
 export interface JobsIndexProps {
   counts: JobCount[];
   queues: string[];
+  pauses: QueuePause[];
   states: JobState[];
   jobs: Paginated<JobRow>;
   filters: { state: string; queue: string; type: string };
   schedules: ScheduleRow[];
   /** What this server process has done since it started. */
   metrics: { succeeded: number; retried: number; dead: number; recovered: number; schedules_fired: number };
+}
+
+/** An attempt that failed. */
+export interface JobAttempt {
+  /** From 1, and from 1 again when somebody has the job tried again. */
+  attempt: number;
+  outcome: "failed" | "timed_out" | "panicked" | "lost";
+  /** Redacted and bounded. */
+  error: string;
+  worker: string | null;
+  started_at: string;
+  ended_at: string;
+}
+
+/** `Admin/Jobs/Show`. */
+export interface JobShowProps {
+  job: JobRow;
+  /** Oldest first. */
+  attempts: JobAttempt[];
+  queue_paused: boolean;
+  can_retry: boolean;
+  can_cancel: boolean;
 }
 
 export interface CachesIndexProps {
@@ -3619,6 +3686,7 @@ export interface CardSettingsProps {
 export interface SiteAccountProps {
   /** The pages of plugins this person may open. */
   pages: { title: string; href: string }[];
+  address: AddressSummary;
   layout?: Layout;
 }
 

@@ -500,7 +500,7 @@ pub async fn remove(
 /// Re-sign this browser after a change that moved the account's epoch (which ended every
 /// session of the account, this one included). Not when the person signed out in another request
 /// meanwhile: that stands (forty-eighth review AO1).
-async fn stay_signed_in(ctx: &AppContext, session: &Session, user: Uuid) -> Result<()> {
+pub(crate) async fn stay_signed_in(ctx: &AppContext, session: &Session, user: Uuid) -> Result<()> {
     if !session::end_replaced(session).await? {
         session.clear().await;
         return Ok(());

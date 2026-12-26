@@ -2,8 +2,9 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
-import type { JobRow, JobsIndexProps } from "../../../types/contract";
+import type { JobRow, JobShowProps, JobsIndexProps } from "../../../types/contract";
 import JobsIndex from "./Index";
+import JobShow from "./Show";
 
 const JOB: JobRow = {
   id: "0190a000-0000-7000-8000-0000000000a1",
@@ -20,11 +21,11 @@ const JOB: JobRow = {
   finished_at: "2026-12-13T10:01:00Z",
   lease_expires_at: null,
   locked_by: null,
-  unique_key: null,
   producer: "module:demo",
   last_error: "the endpoint refused",
   cancel_requested: false,
   summary: { to: "a***@example.com" },
+  sensitive: false,
   payload_erased: false,
   payload_bytes: 42,
 };
@@ -36,6 +37,11 @@ function props(overrides: Partial<JobsIndexProps> = {}): JobsIndexProps {
       { queue: "default", state: "pending", count: 3 },
     ],
     queues: ["default", "mail"],
+    pauses: [
+      { queue: "default", paused_at: null, waits: ["media.derive", "search.rebuild"] },
+      { queue: "mail", paused_at: null, waits: [] },
+      { queue: "packages", paused_at: "2026-12-13T09:00:00Z", waits: ["plugin.job"] },
+    ],
     states: ["pending", "running", "succeeded", "dead", "cancelled"],
     jobs: { items: [JOB], total: 1, limit: 50, offset: 0 },
     filters: { state: "", queue: "", type: "" },
@@ -158,5 +164,86 @@ describe("Admin/Jobs/Index purge form", () => {
     const form = screen.getByRole("form", { name: "Delete finished jobs" });
     await userEvent.type(within(form).getByRole("spinbutton"), "{Enter}");
     expect(visits).not.toHaveBeenCalled();
+  });
+});
+
+describe("Admin/Jobs/Index pauses", () => {
+  it("says which queues are paused, what waits in each and which cannot be paused", () => {
+    renderPage(JobsIndex, props());
+    const pauses = screen.getByRole("table", { name: "Pausing" });
+    expect(within(pauses).getByRole("row", { name: /^default Runs media\.derive, search\.rebuild/ })).toBeInTheDocument();
+    expect(within(pauses).getByRole("row", { name: /^mail Runs Cannot be paused/ })).toBeInTheDocument();
+    expect(within(pauses).getByRole("row", { name: /^packages Paused since .* plugin\.job/ })).toBeInTheDocument();
+    expect(within(pauses).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Pause the queue default",
+      "Resume the queue packages",
+    ]);
+  });
+
+  it("pauses after confirming, naming what will wait, and resumes at once", async () => {
+    const visits = spyVisits();
+    renderPage(JobsIndex, props());
+    await userEvent.click(screen.getByRole("button", { name: "Pause the queue default" }));
+    expect(visits).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/media\.derive, search\.rebuild/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/jobs/queues/default/pause", method: "post" });
+    visits.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Resume the queue packages" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/jobs/queues/packages/resume", method: "post" });
+  });
+
+  it("leads to the page of each job", () => {
+    renderPage(JobsIndex, props());
+    expect(screen.getByRole("link", { name: "Show the job demo.work" })).toHaveAttribute("href", `/admin/jobs/${JOB.id}`);
+  });
+});
+
+describe("Admin/Jobs/Show", () => {
+  const job: JobShowProps["job"] = JOB;
+  const show = (overrides: Partial<JobShowProps> = {}): JobShowProps => ({
+    job,
+    attempts: [
+      { attempt: 1, outcome: "timed_out", error: "took longer than 60 s", worker: "w-1", started_at: "2026-12-13T10:00:01Z", ended_at: "2026-12-13T10:01:01Z" },
+      { attempt: 2, outcome: "lost", error: "its lease ran out", worker: null, started_at: "2026-12-13T10:02:00Z", ended_at: "2026-12-13T10:03:00Z" },
+    ],
+    queue_paused: false,
+    can_retry: true,
+    can_cancel: false,
+    ...overrides,
+  });
+
+  it("shows how a job stands and why each attempt failed, and retries it", async () => {
+    const visits = spyVisits();
+    renderPage(JobShow, show());
+    expect(document.title).toBe("Job demo.work");
+    expect(screen.getByText("dead")).toBeInTheDocument();
+    expect(screen.getByText("the endpoint refused")).toBeInTheDocument();
+    const attempts = screen.getByRole("table", { name: "Failed attempts" });
+    expect(within(attempts).getByRole("row", { name: /^1 took too long took longer than 60 s .*w-1$/ })).toBeInTheDocument();
+    expect(within(attempts).getByRole("row", { name: /^2 its worker stopped its lease ran out/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Cancel/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry demo.work job" }));
+    expect(visit(visits)).toMatchObject({ url: `/admin/jobs/${JOB.id}/retry`, method: "post" });
+  });
+
+  it("says that a payload is private, and that nothing can be done once it is erased", () => {
+    renderPage(JobShow, show({ job: { ...job, sensitive: true, payload_erased: true }, attempts: [], can_retry: false }));
+    expect(screen.getByText(/payload is private/)).toBeInTheDocument();
+    expect(screen.getByText("erased when the job finished")).toBeInTheDocument();
+    expect(screen.getByText("No attempt of this job failed.")).toBeInTheDocument();
+    expect(screen.getByText(/^Nothing:/)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("says that a job waits for its paused queue, and that a running one was asked to stop", () => {
+    const { unmount } = renderPage(JobShow, show({ job: { ...job, state: "pending" }, queue_paused: true, can_retry: false, can_cancel: true }));
+    expect(screen.getByText(/The queue of this job is paused/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel demo.work job" })).toBeInTheDocument();
+    unmount();
+    renderPage(JobShow, show({ job: { ...job, state: "running", cancel_requested: true, locked_by: "w-9" }, can_cancel: true }));
+    expect(screen.getByText("asked to stop")).toBeInTheDocument();
+    expect(screen.getByText("w-9")).toBeInTheDocument();
   });
 });

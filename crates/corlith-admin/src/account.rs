@@ -61,7 +61,7 @@ const RESET: &str = "/reset-password";
 const LOGIN: &str = "/login";
 const SIGN_IN: &str = governance::accounts::SIGN_IN_LINK_PATH;
 
-fn not_found() -> HttpError {
+pub(crate) fn not_found() -> HttpError {
     Error::not_found("page").into()
 }
 
@@ -97,7 +97,7 @@ fn client_ip(ctx: &AppContext, inertia: &Inertia) -> Option<IpAddr> {
 
 /// A page or redirect that carries a one-time token: never stored by any cache, and the
 /// browser sends no `Referer` from it.
-fn token_page(mut response: Response) -> Response {
+pub(crate) fn token_page(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -105,7 +105,7 @@ fn token_page(mut response: Response) -> Response {
 }
 
 /// The wait a throttled request is told to expect, in whole minutes.
-fn wait_minutes(retry_after: Duration) -> u64 {
+pub(crate) fn wait_minutes(retry_after: Duration) -> u64 {
     retry_after.as_secs().div_ceil(60).max(1)
 }
 
@@ -219,19 +219,23 @@ fn token_shape(token: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-' || byte == b'.')
 }
 
+/// The token in the address of the page a link leads to: empty if there is none.
+pub(crate) fn token_in(params: &Params) -> String {
+    params
+        .get("token")
+        .map(|token| token.trim())
+        .filter(|token| token_shape(token))
+        .unwrap_or_default()
+        .to_owned()
+}
+
 async fn token_form(
     inertia: Inertia,
     params: &Params,
     component: &str,
 ) -> Result<Response, HttpError> {
-    let token = params
-        .get("token")
-        .map(|token| token.trim())
-        .filter(|token| token_shape(token))
-        .unwrap_or_default()
-        .to_owned();
     let response = inertia
-        .render(component, Props::new().value("token", token))
+        .render(component, Props::new().value("token", token_in(params)))
         .await?;
     Ok(token_page(response))
 }
@@ -270,7 +274,7 @@ pub struct TokenInput {
 
 /// Show `errors` on the page `path` again, with the token so the person can try another
 /// password. The token pages send no `Referer`, so the usual "back" redirect cannot be used.
-async fn again(
+pub(crate) async fn again(
     inertia: &Inertia,
     session: &Session,
     path: &str,
@@ -382,7 +386,7 @@ pub async fn sign_in_link_page(
 #[derive(Debug, Deserialize)]
 pub struct LinkInput {
     #[serde(default)]
-    token: String,
+    pub(crate) token: String,
 }
 
 /// Use the link up: signed in, or the page again with the one error.

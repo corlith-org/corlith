@@ -1,4 +1,4 @@
-import { router } from "@inertiajs/react";
+import { Link, router } from "@inertiajs/react";
 import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { ConfirmDialog } from "../../../components/Dialog";
@@ -113,13 +113,23 @@ function StepUpForm({ id, heading, description, submitLabel, method, url, varian
 }
 
 /** The signed-in account's sign-in security: its authenticator app and recovery codes. */
-export default function AccountSecurity({ two_step, enrolment, recovery_codes }: AccountSecurityProps) {
+export default function AccountSecurity({ two_step, enrolment, recovery_codes, address }: AccountSecurityProps) {
   const t = useT();
   const { enrolled, enrolled_at, recovery_codes_left, required, setup_in_progress } = two_step;
   return (
     <>
       <PageHeader title={t("admin-account-security-title")} description={t("admin-account-security-description")} />
       {recovery_codes !== null && <RecoveryCodes codes={recovery_codes} />}
+      {address !== null && (
+        <>
+          <h2>{t("auth-address-title")}</h2>
+          <p className="account-address">
+            <bdi>{address.email}</bdi>{" "}
+            <Badge tone={address.confirmed ? "success" : "warning"}>{address.confirmed ? t("auth-address-confirmed") : t("auth-address-unconfirmed")}</Badge>{" "}
+            <Link href={address.href}>{t("site-account-address-manage")}</Link>
+          </p>
+        </>
+      )}
       <h2>{t("admin-account-two-step")}</h2>
       <p>
         {t("admin-account-status")} <Badge tone={enrolled ? "success" : "neutral"}>{enrolled ? t("admin-account-on") : t("admin-account-off")}</Badge>

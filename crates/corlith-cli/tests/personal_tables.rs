@@ -101,6 +101,14 @@ const STANCES: &[(&str, Stance)] = &[
     ),
     ("jobs", Reached(PLUGINS)),
     ("job_producers", Nobody),
+    ("job_queues", Nobody),
+    (
+        "job_attempts",
+        Outside(
+            "why a job failed, without its payload's words and without mail addresses in the usual \
+             spellings; goes with the job, also when that is erased",
+        ),
+    ),
     ("job_schedules", Nobody),
     ("job_effects", Nobody),
     ("mail_deliveries", Nobody),
@@ -257,6 +265,7 @@ fn class(name: &str) -> Option<Table> {
 
 const ANN: &str = "ann@example.com";
 const BOB: &str = "bob@example.com";
+const LATER: &str = "ann.later@example.com";
 
 /// A job of the site's own, `kind` in `state`, that carries `payload`.
 fn job(kind: &str, state: &str, payload: serde_json::Value) -> Vec<(&'static str, Cell)> {
@@ -430,6 +439,28 @@ async fn nothing_names_a_person_but_what_the_list_says(db: Db) {
             vec![("user_id", id(ann)), ("role", text("authenticated"))],
         ),
         ("user_tokens", vec![("user_id", id(ann))]),
+        // The address she asked to change to: an erasure takes this one of the account's links.
+        (
+            "user_tokens",
+            vec![
+                ("user_id", id(ann)),
+                ("purpose", text("confirm_address")),
+                ("address", text(LATER)),
+                ("address_folded", text(LATER)),
+            ],
+        ),
+        // Her request for it, not run yet: found by the address the account has.
+        (
+            "jobs",
+            job(
+                "mail.account_request",
+                "pending",
+                json!({ "kind": {
+                    "kind": "address", "account": ann, "credential_epoch": 0,
+                    "email": LATER, "of": ANN,
+                } }),
+            ),
+        ),
         ("two_step_methods", vec![("user_id", id(ann))]),
         ("two_step_recovery_codes", vec![("user_id", id(ann))]),
         ("two_step_enrolment_codes", vec![("user_id", id(ann))]),
@@ -487,22 +518,29 @@ async fn nothing_names_a_person_but_what_the_list_says(db: Db) {
         .await
         .expect("exports");
     let export = serde_json::to_value(export).expect("JSON");
-    for part in ["submissions", "grants"] {
+    for part in ["submissions", "grants", "addresses"] {
         assert_eq!(export[part].as_array().map(Vec::len), Some(1), "{export}");
     }
+    assert_eq!(export["addresses"][0]["address"], json!(LATER));
     for part in ["site_assistant", "sender", "no_mail"] {
         assert!(export[part].is_object(), "{part}: {export}");
     }
 
     let (erased, conversation) = personal::erase(ctx, &operator, ANN).await.expect("erases");
     assert!(erased.is_complete() && conversation, "{erased:?}");
-    assert_eq!((erased.messages, erased.jobs), (3, 1), "{erased:?}");
+    assert_eq!(
+        (erased.messages, erased.jobs, erased.addresses),
+        (3, 2, 1),
+        "{erased:?}"
+    );
     for others in [BOB, "search.rebuild"] {
         assert!(naming(&db, others).await.contains("jobs"), "{others}");
     }
     for (namespace, there) in remembered(ctx, ann).await {
         assert!(!there, "{namespace}: left after an erasure");
     }
+    let later = naming(&db, LATER).await;
+    assert!(later.is_empty(), "the address that waited: {later:?}");
     let named = |found: BTreeSet<&'static str>| found.into_iter().map(|name| (name, stance(name)));
     let link = naming(&db, "\"l\"").await;
     assert!(

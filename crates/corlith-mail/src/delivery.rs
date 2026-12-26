@@ -55,7 +55,8 @@ pub struct MailerConfig {
     /// Recipients per minute of [`MailClass::Reset`] mail: its own budget, which no other
     /// class can use up.
     pub reset_per_minute: u32,
-    /// Recipients per minute of [`MailClass::Verification`] (sign-up) mail.
+    /// Recipients per minute of [`MailClass::Verification`] (sign-up) mail; as many again of each
+    /// of [`MailClass::OwnAddress`] and [`MailClass::NewAddress`], counted apart.
     pub verification_per_minute: u32,
     /// Admission of requests made on a client's behalf, per class (see
     /// [`admission`](crate::admission)).
@@ -386,6 +387,43 @@ impl Mailer {
         }
     }
 
+    /// Charge one request of `class` to `account` alone, then enqueue `job`, in one transaction:
+    /// throttled (nothing written) past [`AdmissionLimits::per_client`] of them per window or when
+    /// the producer's quota of waiting jobs is full.
+    #[cfg(feature = "auth")]
+    pub(crate) async fn admit_account_and_enqueue(
+        &self,
+        class: MailClass,
+        account: uuid::Uuid,
+        job: NewJob,
+    ) -> Result<Admitted> {
+        let limits = &self.delivery.config.admission;
+        // An account's key has no network, so this is its one bucket.
+        let buckets = limits.client_buckets(class, &ClientKey::of_account(account));
+        let mut attempt = 1;
+        loop {
+            match self.try_admit_account(&buckets, job.clone()).await {
+                Err(Error::Storage(error)) if attempt < ADMIT_ATTEMPTS => {
+                    tracing::debug!(%error, attempt, "admitting a mail request failed; retrying");
+                    tokio::time::sleep(Duration::from_millis(10 << attempt)).await;
+                    attempt += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    #[cfg(feature = "auth")]
+    async fn try_admit_account(&self, buckets: &[Bucket], job: NewJob) -> Result<Admitted> {
+        let now = self.jobs.now().await?;
+        let mut tx = self.delivery.db.begin_write().await?;
+        if let Some(retry_after) = limits::charge(&mut tx, buckets.to_vec(), now).await? {
+            tx.rollback().await?;
+            return Ok(Admitted::Throttled { retry_after });
+        }
+        self.enqueue_admitted(tx, job).await
+    }
+
     async fn try_admit(
         &self,
         plan: &AdmissionPlan,
@@ -444,6 +482,12 @@ impl Mailer {
                 });
             }
         }
+        self.enqueue_admitted(tx, job).await
+    }
+
+    /// Enqueue `job` in `tx`, where its request was charged, and commit; roll back when it cannot
+    /// be.
+    async fn enqueue_admitted(&self, mut tx: Tx, job: NewJob) -> Result<Admitted> {
         match self.jobs.enqueue_in(&mut tx, job).await {
             Ok(enqueued) => {
                 tx.commit().await?;
@@ -722,7 +766,9 @@ impl Delivery {
         match class {
             MailClass::Notice => self.config.global_per_minute,
             MailClass::Reset => self.config.reset_per_minute,
-            MailClass::Verification => self.config.verification_per_minute,
+            MailClass::Verification | MailClass::OwnAddress | MailClass::NewAddress => {
+                self.config.verification_per_minute
+            }
         }
     }
 

@@ -62,6 +62,21 @@ impl MenuGroup {
     }
 }
 
+/// Whether `name` says the plugin's id and no more: its letters and digits, whatever their case and
+/// what stands between them. Then the id beside it would say the same twice; every other name is
+/// shown with the id. Which names could be taken for another's is not decided here: a list of
+/// brackets, and a rule of what plain words are, were each got round (eighty-second review BW6,
+/// BW13).
+fn is_its_id(name: &str, id: &str) -> bool {
+    let said = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_'))
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    said(name) == said(id)
+}
+
 /// A registered menu entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -225,9 +240,10 @@ impl MenuRegistry {
     /// then every group with something in it under its heading. Those of `pages`, the main pages
     /// of the running plugins, that `principal` may open are in the plugins' group.
     ///
-    /// A plugin names its page itself. Under that heading it is a plugin's whatever it is called;
-    /// one that is called like a page of Corlith, or like another plugin's, has its id beside its
-    /// name as well.
+    /// A plugin names its page itself. Under that heading it is a plugin's whatever it is called,
+    /// and its id stands beside the name, unless the name says just that ([`is_its_id`]) and is not
+    /// also that of a page or a heading of Corlith or of another plugin's page. What is not seen of
+    /// a name is shown.
     pub fn grouped(&self, principal: &Principal, pages: Vec<MainPage>) -> Vec<MenuLink> {
         let items = self.seen_by(principal);
         let mut plugins = self.plugin_links(principal, pages);
@@ -265,7 +281,9 @@ impl MenuRegistry {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .map(|(_, item)| corlith_i18n::letters(&item.label.current()))
+            .map(|(_, item)| item.label.current())
+            .chain(MenuGroup::HEADED.map(|group| group.heading().current()))
+            .map(|label| corlith_i18n::letters(&label))
             .collect();
         pages.sort_by(|(a, one), (b, two)| (a, &one.plugin).cmp(&(b, &two.plugin)));
         let like_another: Vec<bool> = pages
@@ -278,10 +296,12 @@ impl MenuRegistry {
             .into_iter()
             .zip(like_another)
             .map(|((_, page), like_another)| MenuLink {
-                label: if like_another {
-                    format!("{} ({})", page.label, page.plugin)
-                } else {
+                label: if is_its_id(&page.label, page.plugin.as_str()) && !like_another {
                     page.label
+                } else {
+                    // A character that turns the text would turn the id with it.
+                    let shown = corlith_i18n::reveal_invisible(&page.label);
+                    format!("{shown} ({})", page.plugin)
                 },
                 group: None,
                 href: Some(page.href),
@@ -384,7 +404,7 @@ mod tests {
         assert!(tree[2].href.is_none() && tree[3].label == "Structure");
         let both = Principal::anonymous(["plugin.forms.view", "plugin.faq.view"]);
         let tree = menu.grouped(&both, pages());
-        assert_eq!(labels(&tree[2].children), ["Answers", "Forms"]);
+        assert_eq!(labels(&tree[2].children), ["Answers (faq)", "Forms"]);
     }
 
     #[test]
@@ -466,6 +486,7 @@ mod tests {
             let tree = menu.grouped(&reader, vec![page("trap", name)]);
             assert_eq!(tree.len(), 1, "only under the plugins' heading");
             let shown = &tree[0].children[0];
+            let name = corlith_i18n::reveal_invisible(name);
             assert_eq!(shown.label, format!("{name} (trap)"));
             assert_eq!(shown.href.as_deref(), Some("/plugins/trap/"));
         }
@@ -473,6 +494,122 @@ mod tests {
         let tree = menu.grouped(&reader, twins);
         let labels: Vec<&str> = tree[0].children.iter().map(|l| l.label.as_str()).collect();
         assert_eq!(labels, ["forms (other)", "Forms (trap)"]);
+    }
+
+    /// Nor for a heading of the menu, nor for another plugin whose id it writes behind its name
+    /// (eighty-first review BV9).
+    #[test]
+    fn attack_a_plugin_does_not_pass_for_a_heading_or_for_another_plugin() {
+        let menu = MenuRegistry::default();
+        let reader = Principal::anonymous(["plugin.trap.view", "plugin.other.view"]);
+        let shown = |name: &str| -> String {
+            let tree = menu.grouped(&reader, vec![page("trap", name)]);
+            tree[0].children[0].label.clone()
+        };
+        let headings = MenuGroup::HEADED.map(|group| group.heading().current());
+        for name in headings.iter().map(String::as_str).chain([
+            "SYSTEM.",
+            "Configuration (corlith)",
+            "Configuration（corlith）",
+            "Configuration (corlith)\u{200b}.",
+            "Configuration [corlith",
+        ]) {
+            let visible = corlith_i18n::reveal_invisible(name);
+            assert_eq!(shown(name), format!("{visible} (trap)"));
+        }
+    }
+
+    /// Whatever the brackets are, and whatever turns the text or is not seen (eighty-second review
+    /// BW6): the id is beside the name, and nothing of the name changes how that reads.
+    #[test]
+    fn attack_a_plugin_does_not_pass_for_another_by_any_brackets() {
+        let menu = MenuRegistry::default();
+        let reader = Principal::anonymous(["plugin.trap.view"]);
+        let shown = |name: &str| -> String {
+            let tree = menu.grouped(&reader, vec![page("trap", name)]);
+            tree[0].children[0].label.clone()
+        };
+        for name in [
+            "Forms <other>",
+            "Forms ‹other›",
+            "Forms «other»",
+            "Forms 〖other〗",
+            "Forms ❲other❳",
+            "Forms 「other」",
+            "Forms \u{2329}other\u{232A}",
+            "Forms ⟦other⟧",
+            "Forms ＜other＞",
+            "Forms ⁽other⁾",
+            "Forms ⒪ther",
+            "Forms ❨other❩",
+            // Letters, marks and bars that look like them.
+            "Forms ᐸotherᐳ",
+            "Ｆｏｒｍｓ ᐸｏｔｈｅｒᐳ",
+            "Forms ǀotherǀ",
+            "Forms ʿotherʾ",
+            "Forms ｢other｣",
+            "Forms |other|",
+            "Forms \"other\"",
+            "Forms “other”",
+            "Forms 'other'",
+            "Forms -other-",
+            "Forms /other/",
+            "Forms \u{1abb}other",
+            "Forms\nother",
+        ] {
+            assert_eq!(shown(name), format!("{name} (trap)"));
+        }
+        for hidden in [
+            '\u{202E}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{200F}',
+            '\u{061C}',
+            '\u{200B}',
+            '\u{200D}',
+            '\u{00AD}',
+            '\u{034F}',
+            '\u{2028}',
+            '\u{3164}',
+            '\u{2800}',
+            '\u{FE0F}',
+            '\u{E0041}',
+        ] {
+            let label = shown(&format!("Forms{hidden}rehto"));
+            assert!(!label.contains(hidden), "{label:?}");
+            assert_eq!(
+                label,
+                format!("Forms⟨U+{:04X}⟩rehto (trap)", u32::from(hidden))
+            );
+        }
+        // Letters and digits that look like others (BW13), and names that say nothing amiss.
+        for name in [
+            "Forrns",
+            "RoIes",
+            "F\u{0966}rms",
+            "Forms ١other١",
+            "Forms ʗotherƆ",
+            "Forms, other",
+            "Forms",
+            "Ｔrap",
+            "trap.",
+            "お問い合わせ",
+        ] {
+            assert_eq!(shown(name), format!("{name} (trap)"));
+        }
+        // A name that is the id says whose it is already, unless something of Corlith is called so.
+        for name in ["Trap", "trap", "T-rap"] {
+            assert_eq!(shown(name), name);
+        }
+        menu.add("a", MenuItem::new("trap", "Trap", "/admin/trap"));
+        let tree = menu.grouped(&reader, vec![page("trap", "Trap")]);
+        let last = tree.last().expect("the plugins' heading");
+        let labels: Vec<&str> = last.children.iter().map(|l| l.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Trap", "Trap (trap)"],
+            "the page of Corlith and the plugin's"
+        );
     }
 
     #[test]

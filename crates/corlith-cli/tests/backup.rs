@@ -756,6 +756,7 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
     let [one, two] = ["one", "two"].map(|name| dir.path().join(name));
     let env = environment(&db, &one);
     let lived = live(&env, &db, &one).await;
+    ok(&env, &["jobs", "pause", "packages"]).await;
     let [full, copy] = ["full", "copy"].map(|name| dir.path().join(name));
     let (full, copy) = (path(&full), path(&copy));
     ok(&env, &["backup", "create", full]).await;
@@ -805,6 +806,15 @@ async fn a_sanitised_copy_has_no_personal_data(db: Db) {
     for table in ["plugin_records", "api_tokens", "two_step_methods"] {
         assert!(after[table].is_empty(), "{table}");
     }
+    // Eighty-second review BW8: what was paused is still.
+    assert_eq!(
+        only(&target_db, "job_queues", "queue").await,
+        text("packages")
+    );
+    assert_ne!(
+        only(&target_db, "job_queues", "paused_at").await,
+        Cell::Null
+    );
     // What a package closed stays closed, without what its private links are signed with.
     assert_eq!(after["plugin_site_rules"].len(), 1);
     assert!(after["plugin_site_rules"][0].contains("inside"));

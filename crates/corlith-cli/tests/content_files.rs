@@ -2030,6 +2030,12 @@ async fn languages_and_stages(ctx: &AppContext) {
             .await
             .expect("a type");
     }
+    save_stages(ctx, false, true).await;
+}
+
+/// The review stages of reports ([`languages_and_stages`]), `direct` made only by somebody else than
+/// the author when `by_another`; `create`d or changed.
+async fn save_stages(ctx: &AppContext, by_another: bool, create: bool) {
     corlith_kernel::stages::config::save(
         ctx,
         &Actor::testing_operator(),
@@ -2047,13 +2053,13 @@ async fn languages_and_stages(ctx: &AppContext) {
             "moves": [
                 { "name": "submit", "label": "Submit", "from": ["draft"], "to": "review" },
                 { "name": "approve", "label": "Approve", "from": ["review"], "to": "approved", "not_by_author": true },
-                { "name": "direct", "label": "Publish", "from": ["review"], "to": "published" },
+                { "name": "direct", "label": "Publish", "from": ["review"], "to": "published", "not_by_author": by_another },
                 { "name": "archive", "label": "Archive", "from": ["published"], "to": "archived" }
             ],
             "subtypes": ["report"]
         }))
         .expect("a stage set"),
-        true,
+        create,
     )
     .await
     .expect("saved");
@@ -2407,6 +2413,16 @@ async fn what_an_import_may_not_give_refuses_it_whole(db: Db) {
             "is a published stage",
         ),
         (
+            "published without its stage",
+            vec![(
+                report,
+                plain
+                    .replace("stage: review\n", "")
+                    .replace("published: false", "published: true"),
+            )],
+            "with a move",
+        ),
+        (
             "a type without stages",
             vec![(
                 story,
@@ -2445,4 +2461,577 @@ async fn what_an_import_may_not_give_refuses_it_whole(db: Db) {
     let files = with_manifest(&[(story, &free), (report, plain)]);
     let made = run(ctx, "content.import", json!({ "files": files })).await;
     assert_eq!(made["created"], 2, "{made}");
+}
+
+/// The address of the story with key `key` in `slot`, and whether somebody typed it.
+async fn address_of(ctx: &AppContext, key: &str, slot: &str) -> Option<(String, bool)> {
+    let item = keyed(ctx, "story", key).await.expect("made");
+    let alias = ctx.paths.store().alias_of("content", item.id, slot).await;
+    alias.expect("read").map(|alias| (alias.path, alias.manual))
+}
+
+/// The import of `files`, held to what its dry run lists.
+async fn import_as_listed(ctx: &AppContext, files: Value) -> Result<Value> {
+    let dry = dry_import(ctx, files.clone()).await?;
+    let input = json!({ "files": files, "expect": dry["digest"] });
+    tools::run(ctx, &operator(), "content.import", input, CONFIRMED)
+        .await
+        .map(|ran| ran.output)
+}
+
+/// Exploit (eighty-first review BV5): an item of the import got from its type's pattern the address
+/// a later file gives, so an import whose dry run agreed stopped half way. What a pattern makes
+/// keeps off every address the files give to other items, whatever the order: for a new item, a
+/// retitled one and a translation. An item given what its own title makes gets just that.
+#[corlith_db::test]
+async fn an_import_keeps_the_addresses_its_files_give_for_their_items(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    let pattern = ("content", "story", "/story/{title}");
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::testing_operator(),
+        pattern.0,
+        pattern.1,
+        pattern.2,
+        "",
+        "",
+    )
+    .await
+    .expect("a pattern");
+    // A story and its French translation, each a title and the address its file gives, if any.
+    type Said<'a> = (&'a str, Option<&'a str>);
+    let story = |key: &str, (title, address): Said<'_>, french: Option<Said<'_>>| {
+        let typed = |indent: &str, address: Option<&str>| {
+            address.map_or(String::new(), |path| format!("{indent}address: {path}\n"))
+        };
+        let french = french.map_or(String::new(), |(title, address)| {
+            format!(
+                "translations:\n  fr:\n    title: {title}\n    published: true\n{}",
+                typed("    ", address)
+            )
+        });
+        let text = format!(
+            "---\ntype: story\nkey: {key}\ntitle: {title}\npublished: true\n{}{french}---\n",
+            typed("", address)
+        );
+        (format!("content/story/{key}.md"), text)
+    };
+    let files = |stories: &[(String, String)]| {
+        let stories: Vec<(&str, &str)> = stories
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        with_manifest(&stories)
+    };
+    let made = |path: &str| Some((path.to_owned(), false));
+    let given = |path: &str| Some((path.to_owned(), true));
+
+    let first = files(&[
+        story("aa", ("Omega", None), None),
+        story("mm", ("Middle", Some("/story/omega")), None),
+        story("zz", ("Plain", None), None),
+    ]);
+    let ran = import_as_listed(ctx, first.clone()).await.expect("whole");
+    assert_eq!(ran["created"], 3, "{ran}");
+    assert_eq!(address_of(ctx, "aa", "und").await, made("/story/omega-2"));
+    assert_eq!(address_of(ctx, "mm", "und").await, given("/story/omega"));
+    assert_eq!(address_of(ctx, "zz", "und").await, made("/story/plain"));
+    let again = import_as_listed(ctx, first).await.expect("again");
+    assert_eq!(again["unchanged"], 3, "{again}");
+
+    // Retitled, and by translations: into the same language, and against an item's own address.
+    let second = files(&[
+        story("aa", ("Sigma", None), Some(("Tau", None))),
+        story("bb", ("Plenty", None), Some(("Upsilon", None))),
+        story("nn", ("Own", Some("/story/own")), Some(("Own", None))),
+        story(
+            "pp",
+            ("Phi", Some("/story/sigma")),
+            Some(("Rho", Some("/story/tau"))),
+        ),
+        story("zz", ("Plain", Some("/story/upsilon")), None),
+    ]);
+    let ran = import_as_listed(ctx, second).await.expect("whole");
+    assert_eq!(
+        (&ran["created"], &ran["updated"]),
+        (&json!(3), &json!(2)),
+        "{ran}"
+    );
+    for (key, slot, address) in [
+        ("aa", "und", made("/story/sigma-2")),
+        ("aa", "fr", made("/story/tau-2")),
+        ("bb", "fr", made("/story/upsilon-2")),
+        ("nn", "und", given("/story/own")),
+        ("nn", "fr", made("/story/own")),
+        ("pp", "und", given("/story/sigma")),
+        ("pp", "fr", given("/story/tau")),
+        ("zz", "und", given("/story/upsilon")),
+    ] {
+        assert_eq!(address_of(ctx, key, slot).await, address, "{key} {slot}");
+    }
+    let numbered = ctx.paths.store().redirect_at("und", "/story/own-2").await;
+    assert!(
+        numbered.expect("read").is_none(),
+        "its own address is no other's"
+    );
+    // The import over, an address nobody took is free for whoever comes.
+    let next = run(
+        ctx,
+        "content.create",
+        json!({ "type": "story", "title": "Middle", "key": "later" }),
+    )
+    .await;
+    run(
+        ctx,
+        "content.publish",
+        json!({ "type": "story", "id": next["id"] }),
+    )
+    .await;
+    assert_eq!(
+        address_of(ctx, "later", "und").await,
+        made("/story/middle-2")
+    );
+}
+
+/// An import that a save stops names the file it stopped at, as its plan does (eighty-first review
+/// BV5): the item's own save, and that of its translation.
+#[corlith_db::test]
+async fn a_save_that_stops_an_import_names_its_file(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    // Only a save asks the handlers that may change what it writes.
+    ctx.hooks.register(
+        "entity.content.story.before_save",
+        "test",
+        corlith_core::HookBus::DEFAULT_PRIORITY,
+        corlith_core::handler_fn(|payload: Value| async move {
+            match payload["title"].as_str() {
+                Some("Refused") => Err(Error::invalid("title", "not this one")),
+                Some("Stale") => Err(Error::conflict("not now")),
+                _ => Ok(payload),
+            }
+        }),
+    );
+    let files = |key: &str, title: &str, french: &str| {
+        let text = STORY
+            .replace("key: hello", &format!("key: {key}"))
+            .replace("title: Hello", &format!("title: {title}"))
+            .replace("title: Bonjour", &format!("title: {french}"))
+            .replace("/greetings/hello", &format!("/greetings/{key}"))
+            .replace("/salutations/bonjour", &format!("/salutations/{key}"));
+        with_manifest(&[(&format!("content/story/{key}.md"), &text)])
+    };
+    for (key, title, french, says) in [
+        ("one", "Refused", "Oui", "files.content/story/one.md: title"),
+        (
+            "two",
+            "Yes",
+            "Refused",
+            "files.content/story/two.md: translations.fr.title",
+        ),
+        (
+            "three",
+            "Stale",
+            "Oui",
+            "conflict: content/story/three.md: ",
+        ),
+    ] {
+        let refused = refusal(import_as_listed(ctx, files(key, title, french)).await);
+        assert!(refused.contains(says), "{key}: {refused}");
+    }
+}
+
+/// A translation the item has in a language that the site has no longer is not changed by a file,
+/// and the import is refused before anything of it is written.
+#[corlith_db::test]
+async fn a_translation_into_a_language_that_is_gone_is_refused(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    let files = |text: &str| with_manifest(&[("content/story/hello.md", text)]);
+    run(ctx, "content.import", json!({ "files": files(STORY) })).await;
+    // The settings refuse to give up a language with content: past them, as another program would.
+    let none = corlith_kernel::language::LanguageSettings::default();
+    ctx.config
+        .set_as(corlith_kernel::language::SETTINGS_DOCUMENT, &none)
+        .await
+        .expect("written");
+    for text in [STORY.to_owned(), STORY.replace("Mots", "Paroles")] {
+        let refused = refusal(dry_import(ctx, files(&text)).await);
+        assert!(refused.contains("translations.fr.language"), "{refused}");
+    }
+}
+
+/// An import held to its dry run is held to the versions of the translations too: one saved
+/// meanwhile, whose file would change the same as before, is not written over.
+#[corlith_db::test]
+async fn an_import_is_held_to_the_versions_of_translations(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    let files = |title: &str| {
+        let text = STORY.replace("title: Bonjour", &format!("title: {title}"));
+        with_manifest(&[("content/story/hello.md", &text)])
+    };
+    run(ctx, "content.import", json!({ "files": files("Bonjour") })).await;
+    let dry = dry_import(ctx, files("Salut")).await.expect("a dry run");
+    run(ctx, "content.import", json!({ "files": files("Bonsoir") })).await;
+    let after = dry_import(ctx, files("Salut")).await.expect("a dry run");
+    assert_eq!(after["files"], dry["files"], "the same is listed");
+    let input = json!({ "files": files("Salut"), "expect": dry["digest"] });
+    let ran = tools::run(ctx, &operator(), "content.import", input, CONFIRMED).await;
+    assert!(matches!(ran, Err(Error::Conflict(_))), "{ran:?}");
+    let story = keyed(ctx, "story", "hello").await.expect("there");
+    assert_eq!(translations(ctx, &story).await[0].title, "Bonsoir");
+}
+
+/// What there is of a translation before an import: none, one not published in a stage, one
+/// published, or one published with a next version in a stage.
+const HELD: [&str; 7] = [
+    "absent",
+    "draft",
+    "review",
+    "published",
+    "next draft",
+    "next review",
+    "archived",
+];
+
+/// One case of the matrix: an item and what is held of its French translation, and what the file
+/// says of that.
+#[derive(Debug, Clone)]
+struct Case {
+    key: String,
+    subtype: &'static str,
+    /// The item itself is published.
+    item_live: bool,
+    held: &'static str,
+    /// The file changes the translation's content.
+    changed: bool,
+    published: bool,
+    stage: Option<&'static str>,
+}
+
+/// Whether a translation is published, the title visitors read, and the title and the stage of its
+/// newest version.
+type Stands = (bool, Option<String>, Option<(String, Option<String>)>);
+
+impl Case {
+    fn path(&self) -> String {
+        format!("content/{}/{}.md", self.subtype, self.key)
+    }
+
+    fn staged(&self) -> bool {
+        self.subtype == "report"
+    }
+
+    /// The file of the item with `french`: its title, whether it is published, and its stage.
+    fn file(&self, french: Option<(&str, bool, Option<&str>)>) -> (String, String) {
+        let stage = |indent: &str, stage: Option<&str>| {
+            stage.map_or(String::new(), |stage| format!("{indent}stage: {stage}\n"))
+        };
+        let own = match (self.staged(), self.item_live) {
+            (false, _) => None,
+            (true, true) => Some("published"),
+            (true, false) => Some("draft"),
+        };
+        let french = french.map_or(String::new(), |(title, published, at)| {
+            format!(
+                "translations:\n  fr:\n    title: {title}\n    published: {published}\n{}",
+                stage("    ", at)
+            )
+        });
+        let text = format!(
+            "---\ntype: {}\nkey: {}\ntitle: Figures\npublished: {}\n{}{french}---\n",
+            self.subtype,
+            self.key,
+            self.item_live,
+            stage("", own)
+        );
+        (self.path(), text)
+    }
+
+    fn live(&self) -> bool {
+        matches!(self.held, "published" | "next draft" | "next review")
+    }
+
+    /// The title of the newest version held.
+    fn title(&self) -> &'static str {
+        if self.held.starts_with("next") {
+            "Suite"
+        } else {
+            "Chiffres"
+        }
+    }
+
+    /// The file the import is asked for.
+    fn asked(&self) -> (String, String) {
+        let title = if self.changed { "Autre" } else { self.title() };
+        self.file(Some((title, self.published, self.stage)))
+    }
+
+    /// How the translation stands after an import of its file, by the rules as the guide says them
+    /// (`None`: the file is refused), and what the file says that is not done. `direct`: the
+    /// importer may publish from review themselves.
+    fn after(&self, direct: bool) -> Option<(Stands, Vec<&'static str>)> {
+        let title = if self.changed { "Autre" } else { self.title() };
+        let before = self.live().then_some("Chiffres");
+        // Nothing published goes down.
+        if self.live() && !self.published {
+            return None;
+        }
+        let stands = |live: Option<&str>, stage: Option<&str>| -> Stands {
+            (
+                live.is_some(),
+                live.map(str::to_owned),
+                Some((title.to_owned(), stage.map(str::to_owned))),
+            )
+        };
+        if !self.staged() {
+            return Some((stands(self.published.then_some(title), None), Vec::new()));
+        }
+        let untouched = self.held == "published" && !self.changed;
+        // The stage the version the file is about is in, once it is saved.
+        let from = match self.held {
+            "review" | "next review" => "review",
+            "archived" => "archived",
+            "published" if untouched => "published",
+            _ => "draft",
+        };
+        let Some(stage) = self.stage else {
+            // Only a move publishes.
+            let refused = self.published && !self.live();
+            let live = if untouched { Some(title) } else { before };
+            return (!refused).then(|| (stands(live, Some(from)), Vec::new()));
+        };
+        if stage == "published" {
+            let there = from == "published" || (direct && from != "archived");
+            return (self.published && there)
+                .then(|| (stands(Some(title), Some("published")), Vec::new()));
+        }
+        if untouched {
+            return Some((stands(Some(title), Some("published")), vec!["stage"]));
+        }
+        let there = from == stage || (from == "draft" && stage == "review");
+        let left = if self.published && !self.live() {
+            vec!["published"]
+        } else {
+            Vec::new()
+        };
+        there.then(|| (stands(before, Some(stage)), left))
+    }
+}
+
+async fn stands(ctx: &AppContext, case: &Case, ids: &BTreeMap<String, Uuid>) -> Stands {
+    let item = ctx.entities.get_raw(ids[&case.key]).await.expect("an item");
+    assert_eq!(
+        item.status, case.item_live,
+        "{case:?}: the item itself stays"
+    );
+    let Some(french) = translations(ctx, &item).await.pop() else {
+        return (false, None, None);
+    };
+    let newest = match &french.pending {
+        None => (french.title.clone(), french.stage.clone()),
+        Some(pending) => {
+            let revision = ctx.entities.get_revision(pending.revision_id).await;
+            let title = revision.expect("a version").title;
+            (title, Some(pending.stage.clone()))
+        }
+    };
+    let live = french.status.then(|| french.title.clone());
+    (french.status, live, Some(newest))
+}
+
+/// The items made for `cases`, by key.
+async fn ids_of(ctx: &AppContext) -> BTreeMap<String, Uuid> {
+    let rows: Vec<(String, Uuid)> = ctx
+        .db
+        .fetch_all(
+            &Query::select()
+                .columns(["key", "entity_id"])
+                .from("entity_keys")
+                .to_owned(),
+        )
+        .await
+        .expect("keys");
+    rows.into_iter().collect()
+}
+
+fn files_from(files: Vec<(String, String)>) -> Value {
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    with_manifest(&files)
+}
+
+/// Bring the translations of `cases` to what they hold before the import.
+async fn hold(ctx: &AppContext, cases: &[Case]) {
+    let first = cases.iter().map(|case| {
+        let french = match case.held {
+            "absent" => None,
+            "draft" | "review" if case.staged() => Some((case.title(), false, Some(case.held))),
+            "draft" => Some((case.title(), false, None)),
+            _ => Some(("Chiffres", true, case.staged().then_some("published"))),
+        };
+        case.file(french)
+    });
+    run(
+        ctx,
+        "content.import",
+        json!({ "files": files_from(first.collect()) }),
+    )
+    .await;
+    let next = cases
+        .iter()
+        .filter_map(|case| Some((case, case.held.strip_prefix("next ")?)))
+        .map(|(case, stage)| case.file(Some((case.title(), true, Some(stage)))));
+    run(
+        ctx,
+        "content.import",
+        json!({ "files": files_from(next.collect()) }),
+    )
+    .await;
+    let ids = ids_of(ctx).await;
+    let archive = corlith_kernel::stages::items::MoveRequest::new("archive", "");
+    for case in cases.iter().filter(|case| case.held == "archived") {
+        let item = ctx.entities.get_raw(ids[&case.key]).await.expect("made");
+        let french = translations(ctx, &item).await.pop().expect("French");
+        ctx.entity_access
+            .make_move(
+                operator().principal(),
+                french.id,
+                french.revision_id,
+                corlith_kernel::stages::items::Version::Live,
+                &archive,
+            )
+            .await
+            .expect("archived");
+    }
+}
+
+/// Import the files of `cases`, dry and for good, and hold each to what the rules say.
+async fn hold_to_the_rules(ctx: &AppContext, cases: &[Case], direct: bool) {
+    let ids = ids_of(ctx).await;
+    let mut before = BTreeMap::new();
+    for case in cases {
+        before.insert(&case.key, stands(ctx, case, &ids).await);
+    }
+    // All together: the refusal names every file that is refused, and no other.
+    let all = files_from(cases.iter().map(Case::asked).collect());
+    let written = revision_ids(ctx).await;
+    let dry = refusal(dry_import(ctx, all.clone()).await);
+    let input = json!({ "files": all });
+    let ran = tools::run(ctx, &operator(), "content.import", input, CONFIRMED).await;
+    assert_eq!(refusal(ran.map(|ran| ran.output)), dry);
+    assert_eq!(revision_ids(ctx).await, written, "nothing is written");
+    let mut taken = Vec::new();
+    for case in cases {
+        let refused = dry.contains(&format!("files.{}: translations.fr.", case.path()));
+        let after = case.after(direct);
+        assert_eq!(refused, after.is_none(), "{case:?}: {dry}");
+        taken.extend(after.map(|after| (case, after)));
+    }
+    // The others alone: the run does what its dry run lists.
+    let files = files_from(taken.iter().map(|(case, _)| case.asked()).collect());
+    let dry = dry_import(ctx, files.clone()).await.expect("a dry run");
+    assert_eq!(revision_ids(ctx).await, written, "a dry run writes nothing");
+    let input = json!({ "files": files, "expect": dry["digest"] });
+    let ran = run(ctx, "content.import", input).await;
+    assert_eq!(ran["files"], dry["files"]);
+    let listed: BTreeMap<&str, &Value> = ran["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .filter_map(|file| Some((file["path"].as_str()?, file)))
+        .collect();
+    for (case, (wanted, left)) in &taken {
+        let now = stands(ctx, case, &ids).await;
+        assert_eq!(now, *wanted, "{case:?}");
+        let told = listed[case.path().as_str()];
+        let named: Vec<String> = left
+            .iter()
+            .map(|what| format!("translations.fr.{what}"))
+            .collect();
+        assert_eq!(told["left"], json!(named), "{case:?}: {told}");
+        let held = &before[&case.key];
+        assert_eq!(
+            told["outcome"] == "unchanged",
+            *held == now,
+            "{case:?}: {told}"
+        );
+        assert!(now.0 || !held.0, "{case:?}: taken down");
+        let went_live = now.0 && !held.0;
+        assert_eq!(
+            told["changes"]
+                .to_string()
+                .contains("translations.fr.published"),
+            went_live,
+            "{case:?}: {told}"
+        );
+    }
+    let again = dry_import(ctx, files).await.expect("again");
+    assert_eq!(again["unchanged"], json!(taken.len()), "{again}");
+}
+
+/// The review's matrix of imports (eighty-first review, part 2), for translations: every state one
+/// can be in, by what its file can say of it, with the content changed or not, for a type with
+/// review stages and one without, every other one below a published item. (Every case below both,
+/// with the stages an import reaches from nowhere, takes over a minute; it was run on 2026-12-25.)
+/// The dry run and the run agree in each case, nothing is taken down, nothing is published but what
+/// the file says and the importer may publish, and the same files again change nothing. Then the
+/// files that would publish once more where only somebody else than the author publishes: nothing
+/// goes live.
+#[corlith_db::test]
+async fn translations_are_imported_by_the_rules_whatever_is_there(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    languages_and_stages(ctx).await;
+    let cases = |of: &str, publishing_only: bool| {
+        let mut cases: Vec<Case> = Vec::new();
+        for (subtype, held, stages) in [
+            (
+                "report",
+                &HELD[..],
+                &[None, Some("draft"), Some("review"), Some("published")][..],
+            ),
+            ("story", &["absent", "draft", "published"][..], &[None][..]),
+        ] {
+            for number in 0..held.len() * stages.len() * 4 {
+                let (rest, flags) = (number / 4, number % 4);
+                let case = Case {
+                    key: format!("{of}{}", cases.len()),
+                    subtype,
+                    held: held[rest / stages.len()],
+                    stage: stages[rest % stages.len()],
+                    // Every other case, whatever else it is.
+                    item_live: (rest + flags.count_ones() as usize) % 2 == 0,
+                    published: flags & 1 != 0,
+                    changed: flags & 2 != 0,
+                };
+                // Nothing is changed where nothing is, and a file that takes down is refused
+                // whatever else it says.
+                let told_apart = if case.held == "absent" {
+                    !case.changed
+                } else {
+                    !case.live() || case.published || case.changed
+                };
+                let may_go_live = case.published && !matches!(case.stage, Some("draft" | "review"));
+                if told_apart && (may_go_live || !publishing_only) {
+                    cases.push(case);
+                }
+            }
+        }
+        cases
+    };
+    let (open, closed) = (cases("open", false), cases("closed", true));
+    hold(ctx, &open).await;
+    hold(ctx, &closed).await;
+    hold_to_the_rules(ctx, &open, true).await;
+    save_stages(ctx, true, false).await;
+    hold_to_the_rules(ctx, &closed, false).await;
 }

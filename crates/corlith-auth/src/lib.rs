@@ -22,6 +22,7 @@
 
 mod access;
 mod account;
+mod address;
 mod db;
 mod fair;
 mod gate;
@@ -45,6 +46,7 @@ pub use crate::account::{
     RequestEffect, RequestOutcome, Requested, SelfServiceConfig, SignUp, TOKEN_BUSY,
     TOKEN_THROTTLED, pending_username, token_busy, token_throttled, validate_sign_up_email,
 };
+pub use crate::address::{AddressAsk, AddressConfirmed, AwaitedAddress};
 pub use crate::fair::{FAIR_SHARE_WINDOW, FairShare, HashClaim};
 pub use crate::gate::{Authorized, GateMint};
 pub use crate::loan::RoleLoan;

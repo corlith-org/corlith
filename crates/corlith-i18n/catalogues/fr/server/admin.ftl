@@ -20,6 +20,14 @@ admin-account-reset-throttled = Si un compte utilise cette adresse, nous lui avo
 admin-account-verified = Votre adresse est confirmée et votre mot de passe est défini. Vous pouvez vous connecter.
 admin-account-password-reset = Votre mot de passe a été modifié. Connectez-vous avec le nouveau mot de passe.
 admin-account-mismatch = ne correspond pas au mot de passe
+admin-address-change-requested = Si cette adresse peut être utilisée, nous y avons envoyé un message. Votre adresse change quand vous ouvrez le lien qu’il contient ; d’ici là, l’adresse actuelle reste en usage.
+admin-address-link-requested = Nous avons envoyé un message à votre adresse. Ouvrez le lien qu’il contient pour confirmer l’adresse.
+admin-address-throttled = Vous avez fait beaucoup de demandes : attendez environ { $minutes ->
+    [one] { $minutes } minute
+   *[other] { $minutes } minutes
+} avant d’en faire une autre.
+admin-address-confirmed = Votre adresse est confirmée.
+admin-address-changed = Votre adresse est modifiée et confirmée. Vous avez été déconnecté partout ailleurs, et vos jetons d’API ont pris fin.
 admin-login-failed = Ces identifiants ne correspondent pas à nos enregistrements.
 admin-login-throttled-seconds = Trop de tentatives. Réessayez dans { $count ->
     [one] { $count } seconde
@@ -117,6 +125,10 @@ admin-jobs-retried = La tâche sera relancée.
 admin-jobs-cancelled = La tâche a été annulée.
 admin-jobs-cancel-requested = La tâche est en cours ; son exécutant a reçu l’ordre de l’arrêter.
 admin-jobs-already-finished = La tâche était déjà terminée.
+admin-jobs-queue-paused = La file { $queue } est suspendue. Les tâches en cours vont à leur terme.
+admin-jobs-queue-was-paused = La file { $queue } était déjà suspendue.
+admin-jobs-queue-resumed = Les tâches de la file { $queue } s’exécutent de nouveau.
+admin-jobs-queue-not-paused = La file { $queue } n’était pas suspendue.
 admin-jobs-purge-state = choisissez les tâches réussies, mortes ou annulées à supprimer
 admin-jobs-purged = { $count -> 
     [one] { $count } tâche { $state } supprimée.

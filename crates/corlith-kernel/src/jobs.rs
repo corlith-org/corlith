@@ -43,9 +43,9 @@ use corlith_jobs::{
 use serde::{Deserialize, Serialize};
 
 pub use corlith_jobs::{
-    CancelOutcome, DEFAULT_QUEUE, DueReport, Enqueued, Every, Job, JobContext, JobCount, JobError,
-    JobFilter, JobInfo, JobState, MetricsSnapshot, MissedRuns, NewJob, Producer, Purge,
-    ShutdownReport,
+    AttemptOutcome, CancelOutcome, DEFAULT_QUEUE, DueReport, Enqueued, Every, Job, JobAttempt,
+    JobContext, JobCount, JobError, JobFilter, JobInfo, JobState, MetricsSnapshot, MissedRuns,
+    NewJob, PausedQueue, Producer, Purge, ShutdownReport,
 };
 
 use crate::context::{AppContext, WeakContext};
@@ -84,6 +84,16 @@ pub const SCHEDULES: [(&str, &str, &str); 5] = [
         "delete stale mail rate counters and delivery records, and unconfirmed sign-ups that are over",
         "every hour",
     ),
+];
+
+/// The queues nobody may pause. Password resets, sign-ups and what accounts are told of their own
+/// security wait in the first two; in the third, what plugins are told of items and accounts that
+/// were deleted, which is given up after a while. What must not wait in the other queues runs on
+/// while they are paused ([`Job::WAITS_WHILE_PAUSED`]).
+pub const NEVER_PAUSED: [&str; 3] = [
+    corlith_mail::QUEUE,
+    corlith_mail::RESET_QUEUE,
+    crate::plugin_kept::QUEUE,
 ];
 
 /// How long the mail module's rate counters are kept at least (the mailer keeps every counter
@@ -129,6 +139,8 @@ pub fn config_from(settings: &JobsSettings) -> JobsConfig {
             max_pending: settings.quotas.module_max_pending,
             ..Quota::MODULE
         },
+        shared_queues: vec![crate::plugin_kept::QUEUE.to_owned()],
+        never_paused: NEVER_PAUSED.map(str::to_owned).to_vec(),
         ..defaults
     }
 }
@@ -487,6 +499,20 @@ impl JobSystem {
         self.producers.get(module).cloned()
     }
 
+    /// The queues of this site, by name: those its workers serve and those that hold jobs.
+    pub async fn queue_names(&self) -> Result<Vec<String>> {
+        let mut names: std::collections::BTreeSet<String> =
+            self.settings.queues.keys().cloned().collect();
+        names.extend(
+            self.jobs
+                .counts()
+                .await?
+                .into_iter()
+                .map(|count| count.queue),
+        );
+        Ok(names.into_iter().collect())
+    }
+
     /// How many jobs match `filter` (its paging is ignored).
     pub async fn matching(&self, filter: &JobFilter) -> Result<u64> {
         let mut select = Query::select();
@@ -804,6 +830,10 @@ mod tests {
                 .any(|q| q.name == "slow" && q.concurrency == 1)
         );
         assert!(worker.prune_interval.is_none(), "pruning is a schedule");
+        for queue in ["mail", "mail_resets", "notifications"] {
+            assert!(config.never_paused.iter().any(|never| never == queue));
+        }
+        assert_eq!(config.shared_queues, ["notifications"]);
         assert_eq!(worker.schedule_interval, Some(Duration::from_secs(5)));
         let retention = retention_from(&settings);
         assert_eq!(retention.dead, Duration::from_secs(30 * 24 * 3600));

@@ -51,6 +51,7 @@ pub(super) fn registry() -> Result<Tools> {
         .with_preview(ConfigImport)?
         .with(SearchStatus)?
         .with(JobsList)?
+        .with(JobsShow)?
         .with(SiteStatus)?
         .with(RoutesList)
         .and_then(super::content::register)
@@ -1324,6 +1325,193 @@ impl Tool<AppContext, Invoker> for JobsList {
     }
 }
 
+const JOBS_SHOW_TOOL: Definition = Definition {
+    name: "jobs.show",
+    summary: "Show one background job: its state, its times and why its attempts failed (never its payload).",
+    permissions: &[JOBS_ADMINISTER],
+    authority: false,
+    effect: Effect::Read,
+    idempotent: true,
+    audit: None,
+    revisions: false,
+    stability: Stability::Experimental,
+    cli: CliShape {
+        positional: &["id"],
+        rows: Some("failed_attempts"),
+        ..CliShape::words(&["jobs", "show"])
+    },
+    not_on: &[],
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct JobQuery {
+    /// The job's id, as `jobs.list` gives it.
+    id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct AttemptRow {
+    /// Counted from 1, and from 1 again when somebody has the job tried again.
+    attempt: u32,
+    /// `failed`, `timed_out`, `panicked`, or `lost`: its worker stopped.
+    outcome: String,
+    /// Why (redacted and bounded).
+    error: String,
+    worker: Option<String>,
+    started_at: String,
+    ended_at: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct JobShown {
+    id: String,
+    state: String,
+    queue: String,
+    /// Whether that queue is paused.
+    queue_paused: bool,
+    job_type: String,
+    /// Who queued it.
+    producer: String,
+    priority: i32,
+    attempts: u32,
+    max_attempts: u32,
+    created_at: String,
+    /// When it is due, or was.
+    run_at: String,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    /// The worker that runs it.
+    worker: Option<String>,
+    /// Somebody asked for it to stop.
+    cancel_requested: bool,
+    /// Its payload holds secrets or says who somebody is.
+    sensitive: bool,
+    /// What its type says of it.
+    summary: Value,
+    last_error: Option<String>,
+    /// Its failed attempts, oldest first.
+    failed_attempts: Vec<AttemptRow>,
+    /// What may be done with it: `retry`, `cancel`.
+    actions: Vec<String>,
+}
+
+struct JobsShow;
+
+#[async_trait]
+impl Tool<AppContext, Invoker> for JobsShow {
+    type Input = JobQuery;
+    type Output = JobShown;
+    type Plan = JobShown;
+
+    fn definition(&self) -> &'static Definition {
+        &JOBS_SHOW_TOOL
+    }
+
+    async fn commit(&self, _: &Writes<'_>, job: JobShown) -> Result<JobShown> {
+        Ok(job)
+    }
+
+    async fn plan(&self, site: &Reads<'_>, input: JobQuery) -> Result<JobShown> {
+        let id = Uuid::parse_str(input.id.trim())
+            .map_err(|_| Error::invalid("id", "this is not a job's id"))?;
+        let (job, attempts) = site.job(id).await?.ok_or_else(|| Error::not_found("job"))?;
+        let at = |at: chrono::DateTime<chrono::Utc>| {
+            at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        let paused = site.paused_queues().await?;
+        let mut actions = Vec::new();
+        if job.can_retry() {
+            actions.push("retry".to_owned());
+        }
+        if job.can_cancel() {
+            actions.push("cancel".to_owned());
+        }
+        Ok(JobShown {
+            id: job.id.to_string(),
+            state: job.state.as_str().to_owned(),
+            queue_paused: paused.iter().any(|paused| paused.queue == job.queue),
+            queue: job.queue,
+            job_type: job.job_type,
+            producer: job.producer,
+            priority: job.priority,
+            attempts: job.attempts,
+            max_attempts: job.max_attempts,
+            created_at: at(job.created_at),
+            run_at: at(job.run_at),
+            started_at: job.started_at.map(at),
+            finished_at: job.finished_at.map(at),
+            worker: job.locked_by,
+            cancel_requested: job.cancel_requested,
+            sensitive: job.sensitive,
+            summary: job.summary,
+            last_error: job.last_error,
+            failed_attempts: attempts
+                .into_iter()
+                .map(|attempt| AttemptRow {
+                    attempt: attempt.attempt,
+                    outcome: attempt.outcome.as_str().to_owned(),
+                    error: attempt.error,
+                    worker: attempt.worker,
+                    started_at: at(attempt.started_at),
+                    ended_at: at(attempt.ended_at),
+                })
+                .collect(),
+            actions,
+        })
+    }
+
+    fn text(&self, job: &JobShown) -> Vec<String> {
+        let mut lines = vec![
+            format!("Job {}", job.id),
+            format!("Type: {} (queued by {})", job.job_type, job.producer),
+            format!(
+                "State: {}{}",
+                job.state,
+                if job.cancel_requested && job.state == "running" {
+                    ", asked to stop"
+                } else {
+                    ""
+                }
+            ),
+            format!(
+                "Queue: {}{}, priority {}",
+                job.queue,
+                if job.queue_paused { " (paused)" } else { "" },
+                job.priority
+            ),
+            format!("Attempts: {} of {}", job.attempts, job.max_attempts),
+            format!("Queued: {}", job.created_at),
+            format!("Due: {}", job.run_at),
+        ];
+        for (name, value) in [
+            ("Started", &job.started_at),
+            ("Finished", &job.finished_at),
+            ("Worker", &job.worker),
+            ("Last error", &job.last_error),
+        ] {
+            if let Some(value) = value {
+                lines.push(format!("{name}: {value}"));
+            }
+        }
+        if job.sensitive {
+            lines.push("Its payload is private and not shown.".to_owned());
+        } else if !job.summary.is_null() {
+            lines.push(format!("About: {}", job.summary));
+        }
+        for attempt in &job.failed_attempts {
+            lines.push(format!(
+                "Attempt {} {} at {}: {}",
+                attempt.attempt, attempt.outcome, attempt.ended_at, attempt.error
+            ));
+        }
+        for action in &job.actions {
+            lines.push(format!("Possible: corlith jobs {action} {}", job.id));
+        }
+        lines
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // site.status, routes.list
 // ---------------------------------------------------------------------------------------
@@ -1383,6 +1571,8 @@ pub(super) struct Status {
     storage: StorageStatus,
     mail: MailStatus,
     jobs: Vec<JobCountRow>,
+    /// The job queues somebody paused.
+    paused_queues: Vec<String>,
     search: IndexStatus,
     /// The cache backend: `none`, `memory`, `database` or `chain`.
     cache: String,
@@ -1446,6 +1636,12 @@ impl Tool<AppContext, Invoker> for SiteStatus {
                     count: count.count,
                 })
                 .collect(),
+            paused_queues: site
+                .paused_queues()
+                .await?
+                .into_iter()
+                .map(|paused| paused.queue)
+                .collect(),
             search: index_status(site).await?,
             cache: site
                 .cache_backend()?
@@ -1493,7 +1689,11 @@ impl Tool<AppContext, Invoker> for SiteStatus {
                     " (not configured)"
                 }
             ),
-            format!("Jobs: {jobs}"),
+            if output.paused_queues.is_empty() {
+                format!("Jobs: {jobs}")
+            } else {
+                format!("Jobs: {jobs}; paused: {}", output.paused_queues.join(", "))
+            },
             format!(
                 "Search: {} ({} documents)",
                 output.search.index, output.search.documents

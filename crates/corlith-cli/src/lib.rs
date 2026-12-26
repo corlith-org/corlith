@@ -317,13 +317,25 @@ pub enum JobsCommand {
     /// `jobs.workers = false` there). Running jobs finish within the grace period, the rest
     /// are handed back.
     Work,
-    /// `jobs list` (a tool).
+    /// `jobs list`, `jobs show`, `jobs run-due` (tools).
     #[command(flatten)]
     Tool(tool::JobsTools),
     /// Run a dead or cancelled job again, from its first attempt.
     Retry { id: String },
     /// Cancel a pending job at once, or ask the worker of a running one to stop it.
     Cancel { id: String },
+    /// Pause a queue on every server: what may wait in it waits until `jobs resume`. Jobs that
+    /// run go on, and what must not wait runs all the same. The queues of the site's mail and of
+    /// notifications cannot be paused.
+    Pause {
+        /// The queue's name, such as `packages` (what plugins do), `backups` or `default`.
+        queue: String,
+    },
+    /// Let the jobs of a paused queue run again.
+    Resume {
+        /// The queue's name.
+        queue: String,
+    },
     /// Delete finished jobs: past their retention (`[jobs.retention]`), or with `--state`,
     /// those in that final state that finished at least `--older-than-hours` ago.
     Prune {
@@ -1195,6 +1207,17 @@ pub async fn run(
     io: &mut Io<'_>,
     operator: &corlith_kernel::tools::OperatorKey,
 ) -> Result<()> {
+    // Hooks that a command fires are the system's; the requests `serve` answers, and what comes
+    // of them, say whose they are themselves.
+    corlith_core::hooks::acting_as("system", boxed(|| dispatch(command, env, io, operator))).await
+}
+
+async fn dispatch(
+    command: Command,
+    env: &Environment,
+    io: &mut Io<'_>,
+    operator: &corlith_kernel::tools::OperatorKey,
+) -> Result<()> {
     match command {
         Command::Serve => boxed(|| serve::run(env, serve::shutdown_signal())).await,
         Command::Setup(args) => boxed(|| setup::run(args, env, io, operator)).await,
@@ -1513,8 +1536,8 @@ mod tests {
         walk(&mut command, &mut Vec::new(), &mut seen);
         // corlith, serve, setup, healthcheck, migrate, completion, status, routes, doctor, deploy(2: status, mark), maintenance(3: on, off, status), user(14: with list,
         // show, delete, assign-role, remove-role, sessions, end-sessions, sign-in-link), personal(2: export, erase), backup(6: create, now, list, verify, show, sanitise), restore, role(6: create, list, permissions, grant, revoke, delete), plugin(23, with `ledger-key` and its `generate`, `catalogue` and its build, renew, check, appoint), config(7: export, import, status, diff, get, set, delete),
-        // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(6: work, list, run-due,
-        // retry, cancel, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
+        // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(9: work, list, show, run-due,
+        // retry, cancel, pause, resume, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status), design(check), state(4: list, get, set, delete), log(4: list, show, follow, undo),
         // media(renditions: flush, build), translations(3: status, export, import),
         // content(18: types, describe, sample, list,
@@ -1544,7 +1567,7 @@ mod tests {
                 + (1 + 3)
                 + (1 + 2)
                 + (1 + 5)
-                + (1 + 6)
+                + (1 + 9)
                 + (1 + 4)
                 + (1 + 4)
                 + (1 + 3)

@@ -671,6 +671,11 @@ const READS: &[(&str, &str)] = &[
         "the search index's document count and rebuild state",
     ),
     ("jobs", "the job queue's rows"),
+    (
+        "job",
+        "one row of the job queue, and those of its failed attempts",
+    ),
+    ("paused_queues", "which queues are paused"),
     ("job_counts", "the job queue's counts"),
     ("applied_steps", "the migration ledger"),
     ("facts", "what the application was built from, in memory"),

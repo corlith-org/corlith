@@ -238,7 +238,28 @@ const TWO_STEP_ENROLMENT_CODES: Table = Table::new(crate::two_step::ENROLMENT_TA
     .on_delete(OnDelete::Cascade)]);
 
 /// The auth schema, for [`corlith_db::Db::migrate`].
-pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP, ENROLMENT_CODES, LOANS];
+pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP, ENROLMENT_CODES, LOANS, ADDRESSES];
+
+/// What a link that confirms an address is bound to: the address that waits, its folded form
+/// (what personal data is found by), and the account's credential epoch. `NULL` for other links.
+const ADDRESSES: Migration = Migration::new(
+    PROVIDER,
+    "0005_token_addresses",
+    &[
+        Step::AddColumn {
+            table: "user_tokens",
+            column: Column::new("address", EMAIL).nullable(),
+        },
+        Step::AddColumn {
+            table: "user_tokens",
+            column: Column::new("address_folded", EMAIL_FOLDED).nullable(),
+        },
+        Step::AddColumn {
+            table: "user_tokens",
+            column: Column::new("credential_epoch", Type::BigInt).nullable(),
+        },
+    ],
+);
 
 /// Roles with an end.
 const LOANS: Migration = Migration::new(

@@ -3,33 +3,18 @@ import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { DataTable } from "../../../components/DataTable";
 import { ConfirmAction } from "../../../components/Dialog";
-import { Badge, Time, type Tone } from "../../../components/display";
+import { Badge, Time } from "../../../components/display";
 import { Field } from "../../../components/Field";
 import { NumberInput, Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
 import { useT } from "../../../hooks/useMessages";
-import { messageId } from "../../../lib/messages";
-import { JOBS_PURGE_URL, JOBS_URL, jobUrl } from "../../../lib/routes";
+import { JOBS_PURGE_URL, JOBS_URL, jobQueueUrl, jobUrl } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
-import type { JobRow, JobState, JobsIndexProps, ScheduleRow } from "../../../types/contract";
+import type { JobRow, JobState, JobsIndexProps, QueuePause, ScheduleRow } from "../../../types/contract";
 import { TableWrap } from "../../../components/TableWrap";
-
-const TONES: Record<JobState, Tone> = {
-  pending: "info",
-  running: "info",
-  succeeded: "success",
-  dead: "danger",
-  cancelled: "neutral",
-};
-
-const STATE_LABELS: Record<JobState, string> = {
-  pending: messageId("admin-jobs-state-pending"),
-  running: messageId("admin-jobs-state-running"),
-  succeeded: messageId("admin-jobs-state-succeeded"),
-  dead: messageId("admin-jobs-state-dead"),
-  cancelled: messageId("admin-jobs-state-cancelled"),
-};
+import { JobActions } from "./JobActions";
+import { STATE_LABELS, STATE_TONES } from "./states";
 
 const FINISHED: JobState[] = ["succeeded", "dead", "cancelled"];
 
@@ -64,6 +49,70 @@ function Counts({ counts, queues, states }: Pick<JobsIndexProps, "counts" | "que
         </tbody>
       </table>
     </TableWrap>
+  );
+}
+
+/** Which queues are paused, and what a pause of each would hold back. */
+function Pauses({ pauses }: { pauses: QueuePause[] }) {
+  const t = useT();
+  const waits = (row: QueuePause) => row.waits.join(", ");
+  return (
+    <DataTable<QueuePause>
+      caption={t("admin-jobs-pauses")}
+      rows={pauses}
+      rowKey={(row) => row.queue}
+      empty="—"
+      columns={[
+        { key: "queue", header: t("admin-jobs-queue"), rowHeader: true, render: (row) => row.queue },
+        {
+          key: "state",
+          header: t("common-status"),
+          render: (row) =>
+            row.paused_at === null ? (
+              <Badge tone="success">{t("admin-jobs-runs")}</Badge>
+            ) : (
+              <>
+                <Badge tone="warning">{t("admin-jobs-paused")}</Badge> {t("admin-jobs-paused-since")} <Time value={row.paused_at} />
+              </>
+            ),
+        },
+        {
+          key: "waits",
+          header: t("admin-jobs-waits"),
+          render: (row) => (row.waits.length === 0 ? t("admin-jobs-never-paused") : <code>{waits(row)}</code>),
+        },
+        {
+          key: "actions",
+          header: <span className="visually-hidden">{t("common-actions")}</span>,
+          className: "table__actions",
+          render: (row) => {
+            if (row.paused_at !== null) {
+              return (
+                <Button
+                  aria-label={t("admin-jobs-resume-label", { queue: row.queue })}
+                  onClick={() => {
+                    router.post(jobQueueUrl(row.queue, "resume"), {}, { preserveScroll: true });
+                  }}
+                >
+                  {t("admin-jobs-resume")}
+                </Button>
+              );
+            }
+            return row.waits.length === 0 ? null : (
+              <ConfirmAction
+                label={t("admin-jobs-pause")}
+                ariaLabel={t("admin-jobs-pause-label", { queue: row.queue })}
+                title={t("admin-jobs-pause-title", { queue: row.queue })}
+                message={t("admin-jobs-pause-message", { types: waits(row) })}
+                onConfirm={() => {
+                  router.post(jobQueueUrl(row.queue, "pause"), {}, { preserveScroll: true });
+                }}
+              />
+            );
+          },
+        },
+      ]}
+    />
   );
 }
 
@@ -167,7 +216,7 @@ function Schedules({ schedules }: { schedules: ScheduleRow[] }) {
 }
 
 /** The background job queue: counts, the list (summaries only), schedules and actions. */
-export default function JobsIndex({ counts, queues, states, jobs, filters, schedules, metrics }: JobsIndexProps) {
+export default function JobsIndex({ counts, queues, pauses, states, jobs, filters, schedules, metrics }: JobsIndexProps) {
   const t = useT();
   const [state, setState] = useState(filters.state);
   const [queue, setQueue] = useState(filters.queue);
@@ -190,6 +239,9 @@ export default function JobsIndex({ counts, queues, states, jobs, filters, sched
       />
       <h2>{t("admin-jobs-queues")}</h2>
       <Counts counts={counts} queues={queues} states={states} />
+      <h2>{t("admin-jobs-pauses")}</h2>
+      <p>{t("admin-jobs-pauses-note")}</p>
+      <Pauses pauses={pauses} />
       <h2>{t("admin-jobs-schedules")}</h2>
       <Schedules schedules={schedules} />
       <h2>{t("admin-jobs-jobs")}</h2>
@@ -235,9 +287,13 @@ export default function JobsIndex({ counts, queues, states, jobs, filters, sched
         empty={filtered ? t("admin-jobs-no-match") : t("admin-jobs-empty")}
         columns={[
           { key: "created", header: t("admin-jobs-created"), rowHeader: true, render: (row) => <Time value={row.created_at} /> },
-          { key: "type", header: t("common-type"), render: (row) => <code>{row.job_type}</code> },
+          { key: "type", header: t("common-type"), render: (row) => (
+              <Link href={jobUrl(row.id)} aria-label={t("admin-jobs-show-label", { type: row.job_type })}>
+                <code>{row.job_type}</code>
+              </Link>
+            ) },
           { key: "queue", header: t("admin-jobs-queue"), render: (row) => row.queue },
-          { key: "state", header: t("admin-jobs-state"), render: (row) => <Badge tone={TONES[row.state]}>{t(STATE_LABELS[row.state])}</Badge> },
+          { key: "state", header: t("admin-jobs-state"), render: (row) => <Badge tone={STATE_TONES[row.state]}>{t(STATE_LABELS[row.state])}</Badge> },
           { key: "attempts", header: t("admin-jobs-attempts"), render: (row) => `${row.attempts} / ${row.max_attempts}` },
           {
             key: "details",
@@ -264,34 +320,11 @@ export default function JobsIndex({ counts, queues, states, jobs, filters, sched
             header: <span className="visually-hidden">{t("common-actions")}</span>,
             className: "table__actions",
             render: (row) => (
-              <>
-                {(row.state === "dead" || row.state === "cancelled") && !row.payload_erased && (
-                  <Button
-                    onClick={() => {
-                      router.post(jobUrl(row.id, "retry"), {}, { preserveScroll: true });
-                    }}
-                    aria-label={t("admin-jobs-retry-label", { type: row.job_type })}
-                  >
-                    {t("admin-jobs-retry")}
-                  </Button>
-                )}
-                {(row.state === "pending" || row.state === "running") && (
-                  <ConfirmAction
-                    label={t("common-cancel")}
-                    confirmLabel={t("admin-jobs-cancel-confirm")}
-                    ariaLabel={t("admin-jobs-cancel-label", { type: row.job_type })}
-                    title={t("admin-jobs-cancel-title")}
-                    message={
-                      row.state === "running"
-                        ? t("admin-jobs-cancel-running")
-                        : t("admin-jobs-cancel-pending")
-                    }
-                    onConfirm={() => {
-                      router.post(jobUrl(row.id, "cancel"), {}, { preserveScroll: true });
-                    }}
-                  />
-                )}
-              </>
+              <JobActions
+                job={row}
+                canRetry={(row.state === "dead" || row.state === "cancelled") && !row.payload_erased}
+                canCancel={row.state === "pending" || row.state === "running"}
+              />
             ),
           },
         ]}

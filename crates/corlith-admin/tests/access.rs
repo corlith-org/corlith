@@ -166,7 +166,7 @@ async fn every_admin_page_is_gated(db: Db) {
     }
 
     // Mutations are gated the same way.
-    let mutations: [(Method, String); 12] = [
+    let mutations: [(Method, String); 14] = [
         (Method::PUT, "/admin/config".into()),
         (Method::PUT, "/admin/people/permissions".into()),
         (Method::POST, "/admin/people".into()),
@@ -177,6 +177,8 @@ async fn every_admin_page_is_gated(db: Db) {
         (Method::POST, "/admin/browse-plugins/once-a-day".into()),
         (Method::POST, "/admin/browse-plugins/hello/install".into()),
         (Method::POST, "/admin/jobs/purge".into()),
+        (Method::POST, "/admin/jobs/queues/packages/pause".into()),
+        (Method::POST, "/admin/jobs/queues/packages/resume".into()),
         (
             Method::POST,
             "/admin/jobs/0190a000-0000-7000-8000-0000000000a1/retry".into(),

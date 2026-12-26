@@ -116,6 +116,23 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/editorial/schedule.rs", "set", Exempt(CONTENT)),
     ("kernel/editorial/schedule.rs", "record", Exempt(AUDIT)),
     ("kernel/editorial/schedule.rs", "record_with", Exempt(AUDIT)),
+    // One's own address.
+    ("kernel/governance/address.rs", "own", Exempt(CHECK)),
+    ("kernel/governance/address.rs", "awaited", Exempt(READ)),
+    (
+        "kernel/governance/address.rs",
+        "ask_to_confirm",
+        Exempt("sends a link to the account's own address; changes no authority or credential"),
+    ),
+    ("kernel/governance/address.rs", "ask_to_change", Held),
+    (
+        "kernel/governance/address.rs",
+        "confirm",
+        Exempt(
+            "the link is made by `ask_to_change`, which is held, and ends when the credentials \
+             change; or it confirms the address the account has",
+        ),
+    ),
     // API tokens.
     ("kernel/governance/api_tokens.rs", "create", Held),
     ("kernel/governance/api_tokens.rs", "create_for_agent", Held),
@@ -345,6 +362,16 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/governance/mod.rs", "forget_site_keys", Held),
     ("kernel/governance/mod.rs", "replace_site_key", Held),
     ("kernel/governance/operations.rs", "start_backup", Held),
+    ("kernel/governance/operations.rs", "pause_queue", Held),
+    ("kernel/governance/operations.rs", "resume_queue", Held),
+    (
+        "kernel/governance/operations.rs",
+        "set_paused",
+        After(&[
+            "kernel/governance/operations.rs::pause_queue",
+            "kernel/governance/operations.rs::resume_queue",
+        ]),
+    ),
     (
         "kernel/governance/two_step.rs",
         "tell_key_reset",

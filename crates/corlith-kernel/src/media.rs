@@ -337,6 +337,8 @@ impl MediaDerive {
 
 impl Job for MediaDerive {
     const TYPE: &'static str = "media.derive";
+    /// It may come late: a pause of its queue holds it back.
+    const WAITS_WHILE_PAUSED: bool = true;
 
     fn summary(&self) -> Value {
         json!({ "file": self.file_id, "rendition": self.rendition })
@@ -375,6 +377,8 @@ pub struct MediaPrepare {}
 
 impl Job for MediaPrepare {
     const TYPE: &'static str = "media.prepare";
+    /// It may come late: a pause of its queue holds it back.
+    const WAITS_WHILE_PAUSED: bool = true;
 
     fn summary(&self) -> Value {
         json!({ "job": Self::TYPE })

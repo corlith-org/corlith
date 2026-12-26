@@ -230,6 +230,82 @@ test.describe("account self-service", () => {
     expect(await flash(page)).toContain("If that address can be used, we have sent a message to it");
   });
 
+  test("changing one's address: the new one counts when its link is used, in the account that asked", async ({ page, request, browser }) => {
+    const mover = unique("mover");
+    const old = `${mover}@example.com`;
+    const next = `${mover}-next@example.com`;
+    await page.goto("/register");
+    await page.getByLabel("Email").fill(old);
+    await page.getByRole("button", { name: "Send the link" }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    await page.goto(linkTo((await mailTo(request, old)).text, "/verify"));
+    await page.getByLabel("Username", { exact: true }).fill(mover);
+    await page.getByLabel("New password").fill(PASSWORD);
+    await page.getByLabel("Repeat the password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Confirm and set password" }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    await login(page, mover, PASSWORD);
+    const other = await logsInAs(browser, mover, PASSWORD);
+
+    // By the keyboard alone, on a telephone's width.
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto("/account");
+    await page.getByRole("link", { name: "Confirm or change your address" }).press("Enter");
+    await expect(page.getByRole("heading", { level: 1, name: "Your email address" })).toBeVisible();
+    const asks = async (address: string) => {
+      const email = page.getByLabel("New email address");
+      await email.focus();
+      await page.keyboard.type(address);
+      await page.keyboard.press("Tab");
+      await expect(page.getByLabel("Your current password")).toBeFocused();
+      await page.keyboard.type(PASSWORD);
+      await page.keyboard.press("Enter");
+      await expect(page.locator(".flash__message")).toBeVisible();
+      return flash(page);
+    };
+    const answer = await asks(next);
+    expect(answer).toContain("If that address can be used, we have sent a message to it");
+    const { text } = await mailTo(request, next);
+    const link = linkTo(text, "/account/address/confirm");
+    await page.reload();
+    await expect(page.getByText(`We were asked to confirm ${next}.`)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // An address with an account is answered alike, and its owner is told.
+    await page.goto("/account/address");
+    expect(await asks(email)).toBe(answer);
+
+    // That was the last request, so the first link is over: ask again.
+    await page.goto(link);
+    await page.getByRole("button", { name: "Confirm the address" }).click();
+    await expect(page.getByRole("alert")).toContainText("The link is invalid or has expired");
+    await page.getByRole("link", { name: "Ask for a new one" }).click();
+    await asks(next);
+    const again = linkTo((await mailTo(request, next, 1)).text, "/account/address/confirm");
+
+    // Whoever reads that mailbox and is not signed in gets no further.
+    const stranger = await browser.newContext();
+    const strange = await stranger.newPage();
+    const opened = await strange.goto(again);
+    expect(opened?.headers()["referrer-policy"]).toBe("no-referrer");
+    expect(opened?.headers()["cache-control"]).toBe("no-store");
+    await expect(strange.getByText("Sign in first")).toBeVisible();
+    await expect(strange.getByRole("button", { name: "Confirm the address" })).toHaveCount(0);
+    await stranger.close();
+
+    await page.goto(again);
+    await expect(page).toHaveURL(`${BASE_URL}/account/address/confirm`);
+    await page.getByRole("button", { name: "Confirm the address" }).press("Enter");
+    await expect(page).toHaveURL(/\/account\/address$/);
+    expect(await flash(page)).toContain("Your address is changed and confirmed");
+    await expect(page.getByText(next, { exact: true })).toBeVisible();
+
+    // The old address is told, and the other browser is signed out.
+    expect((await mailTo(request, old, 1)).text).not.toContain(next);
+    await other.page.goto("/");
+    await expect(other.page.getByRole("link", { name: "Log in" })).toBeVisible();
+    await other.context.close();
+  });
+
   test("a link that was never issued says so in one message", async ({ page }) => {
     for (const path of ["/verify", "/reset-password"]) {
       await page.goto(`${path}?token=0190b1c2-3d4e-7f50-8a6b-7c8d9e0f1a2b.${"0".repeat(64)}`);

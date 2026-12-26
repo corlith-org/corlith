@@ -1085,6 +1085,14 @@ async fn a_failed_backup_is_told_to_somebody_whatever_was_turned_off(db: Db) {
         sent
     };
     assert_eq!(told().await, ["ada@example.org", "bea@example.org"]);
+    // Sensitive jobs, as every mail to an account: once sent, no address is left in the queue.
+    let filter = corlith_kernel::jobs::JobFilter {
+        queue: Some("mail".to_owned()),
+        ..Default::default()
+    };
+    let jobs = ctx.jobs.jobs().list(&filter).await.expect("lists");
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|job| job.payload_erased), "{jobs:?}");
     records::choose_mail(ctx, admins[0], false)
         .await
         .expect("chosen");

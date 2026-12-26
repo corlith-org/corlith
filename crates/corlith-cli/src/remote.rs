@@ -465,7 +465,10 @@ fn weigh(command: &Command) -> Option<&'static str> {
         Command::Jobs(command) => match command {
             JobsCommand::Work => Some(STARTS),
             JobsCommand::Prune { .. } | JobsCommand::Cancel { .. } => Some(LOSES),
-            JobsCommand::Retry { .. } | JobsCommand::Tool(_) => None,
+            JobsCommand::Pause { .. } => {
+                Some("holds back the site's work until somebody resumes it")
+            }
+            JobsCommand::Retry { .. } | JobsCommand::Resume { .. } | JobsCommand::Tool(_) => None,
         },
         Command::Mail(command) => match command {
             MailCommand::Test { .. }

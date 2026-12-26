@@ -3,8 +3,8 @@ import { useT } from "../../hooks/useMessages";
 import { useShared } from "../../hooks/useShared";
 import type { SiteAccountProps } from "../../types/contract";
 
-/** A signed-in person's own area of the site: the pages plugins have for them. */
-export default function SiteAccount({ pages, layout }: SiteAccountProps) {
+/** A signed-in person's own area of the site: their address and the pages plugins have for them. */
+export default function SiteAccount({ pages, address, layout }: SiteAccountProps) {
   const t = useT();
   const { site } = useShared();
   const title = t("site-account-title");
@@ -12,8 +12,14 @@ export default function SiteAccount({ pages, layout }: SiteAccountProps) {
     <article className="account-area">
       <PageHead layout={layout} fallback={{ title, description: t("site-account-description", { site: site.name }), ogTitle: title, ogType: "website" }} />
       <h1>{title}</h1>
+      {address !== null && (
+        <p className="account-address">
+          {t("site-account-address")} <bdi>{address.email}</bdi>
+          {address.confirmed ? "" : ` (${t("auth-address-unconfirmed")})`}. <a href={address.href}>{t("site-account-address-manage")}</a>
+        </p>
+      )}
       {pages.length === 0 ? (
-        <p>{t("site-account-empty")}</p>
+        address === null && <p>{t("site-account-empty")}</p>
       ) : (
         <ul>
           {pages.map((page) => (

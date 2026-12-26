@@ -31,8 +31,31 @@ auth-repeat-password = Repeat the password
 auth-link-unusable-title = This link cannot be used
 auth-link-unusable = The link is invalid or has expired.
 auth-link-new = Ask for a new one
+# Must be the same as auth-token-invalid of the server's messages: the page knows it by this.
+auth-link-invalid = is invalid or has expired
 auth-link-not-now-title = Not right now
 auth-link-not-now = This link { $reason }.
+
+## The address of one's own account.
+auth-address-title = Your email address
+auth-address-confirmed = confirmed
+auth-address-unconfirmed = not confirmed
+auth-address-waiting-title = Waiting for the link to be opened
+auth-address-waiting = We were asked to confirm { $address }. Open the link in our message there while you are signed in here. If no message arrives, check the address and ask again.
+auth-address-waiting-until = The link works until
+auth-address-confirm-heading = Confirm this address
+auth-address-confirm-description = We will mail a link to { $address }. Until the address is confirmed, we cannot send a link there to choose a new password.
+auth-address-confirm-submit = Send me the link
+auth-address-change-heading = Change your address
+auth-address-change-description = We will mail a link to the new address. The address you have stays in use until you open that link. You are then signed out everywhere else, and your API tokens end.
+auth-address-new = New email address
+auth-address-password-description = Confirm it is you.
+auth-address-link-title = Confirm your email address
+auth-address-link-description = Confirm that you can read mail at this address, and use it for your account.
+auth-address-link-submit = Confirm the address
+auth-address-link-other-account = It works once, and only for the account that asked for it.
+auth-address-sign-in-title = Sign in first
+auth-address-sign-in = Sign in to the account you want to use this address for, then open the link in the message again.
 
 ## A one-time sign-in link from the site's operator.
 auth-signin-link-title = Sign in with a link

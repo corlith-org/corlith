@@ -12,6 +12,7 @@ const NOTHING: PersonalData = {
   files: [],
   grants: [],
   submissions: [],
+  addresses: [],
   values: [],
   no_mail: null,
   sender: null,
@@ -57,7 +58,7 @@ describe("Admin/People/PersonalData", () => {
 
   it("says when nothing is kept", () => {
     renderPage(PersonalDataPage, { email: "bob@example.com", found: NOTHING, erased: null });
-    expect(screen.getByRole("status")).toHaveTextContent("Plugins keep nothing about this address.");
+    expect(screen.getByRole("status")).toHaveTextContent("Nothing is kept about this address.");
     expect(screen.queryByRole("button", { name: "Erase" })).not.toBeInTheDocument();
   });
 
@@ -102,7 +103,7 @@ describe("Admin/People/PersonalData", () => {
   });
 
   it("never takes an erasure for done that left something", () => {
-    const counts = { records: 4, messages: 0, jobs: 0, files: 0, grants: 0, submissions: 0, values: 0 };
+    const counts = { records: 4, messages: 0, jobs: 0, files: 0, grants: 0, submissions: 0, values: 0, addresses: 0 };
     renderPage(PersonalDataPage, {
       email: "ann@example.com",
       found: null,

@@ -47,6 +47,8 @@ impl Job for MakeBackup {
     const TYPE: &'static str = JOB;
     /// Its own (`jobs.queues`): one may take hours, which no other job waits for.
     const QUEUE: &'static str = "backups";
+    /// It may come late: a pause of its queue holds it back.
+    const WAITS_WHILE_PAUSED: bool = true;
 }
 /// The runs.
 pub const RUNS_TABLE: &str = "scheduled_backups";

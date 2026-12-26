@@ -30,9 +30,12 @@ pub struct DueReport {
 
 impl Jobs {
     /// Fire every registered schedule that is due and recover jobs whose worker went away, then
-    /// run due jobs one after another until none is due or `limit` have run.
+    /// run due jobs one after another until none is due or `limit` have run: the modules' first,
+    /// with one of the packages' among them now and then, also across calls of other processes
+    /// (the `claim` module), then the packages' in turn. What a paused queue holds back is left.
     pub async fn run_due(&self, limit: u64) -> Result<DueReport> {
         self.recover_expired().await?;
+        self.enter_producers().await?;
         let mut report = DueReport {
             schedules: u64::try_from(self.run_schedules().await?).unwrap_or(u64::MAX),
             ..DueReport::default()

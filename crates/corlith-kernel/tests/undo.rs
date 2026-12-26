@@ -395,6 +395,25 @@ async fn translations_come_back_with_what_they_translate(db: Db) {
         json!(["config_translation.de.menu.extra"])
     );
 
+    // One that is there again since is not written over.
+    paths::delete_menu(ctx, by.actor(), "extra")
+        .await
+        .expect("deleted");
+    let mut since = french.clone().expect("a translation");
+    since["texts"]["label"] = json!("Autrement");
+    ctx.config
+        .set("config_translation.fr.menu.extra", &since)
+        .await
+        .expect("written");
+    let done = undone(ctx, &by, "menu.delete").await.expect("undone");
+    assert_eq!(done.translations, Vec::<String>::new());
+    assert_eq!(done.left.len(), 1, "{:?}", done.left);
+    assert_eq!(overlay("fr").await, Some(since));
+    let texts = BTreeMap::from([("label".to_owned(), "Plus".to_owned())]);
+    configuration::save(ctx, by.actor(), "fr", "menu.extra", texts)
+        .await
+        .expect("translated");
+
     // A language the site no longer has stays out for everybody, and nothing else is held up.
     let german_texts = BTreeMap::from([("label".to_owned(), "Mehr".to_owned())]);
     configuration::save(ctx, by.actor(), "de", "menu.extra", german_texts)

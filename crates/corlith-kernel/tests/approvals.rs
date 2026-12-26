@@ -2166,9 +2166,26 @@ async fn a_takedown_by_a_stage_move_is_asked_for(db: Db) {
         told.contains("withdraw") && told.contains("Out of date"),
         "{told}"
     );
+    // A newer version begun meanwhile is told, for the takedown leaves it where it is.
+    let stays = "its newer version in review stays there";
+    assert!(!told.contains(stays), "{told}");
+    let edit = EntityEdit {
+        title: "Newer".to_owned(),
+        published: true,
+        fields: note.fields.clone(),
+    };
+    let by = operator();
+    let current = ctx.entities.get_raw(note.id).await.expect("note");
+    ctx.entity_access
+        .update(by.principal(), note.id, current.revision_id, edit)
+        .await
+        .expect("a next version");
+    let told = site.told(&operator(), id).await.lines().join("\n");
+    assert!(told.contains(stays), "{told}");
     site.approve(&operator(), id).await.expect("approved");
     let now = ctx.entities.get_raw(note.id).await.expect("note");
     assert_eq!((now.status, now.stage.as_deref()), (false, Some("draft")));
+    assert!(now.pending.is_some(), "it stays");
     let moves = site.records("content.stage.move").await;
     assert_eq!(moves[0].summary["approval"], json!(id), "{moves:?}");
 }

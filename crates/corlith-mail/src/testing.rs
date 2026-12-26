@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+#[cfg(feature = "auth")]
+use sha2::{Digest, Sha256};
 
 use crate::message::Email;
 use crate::transport::{SendError, Transport};
@@ -106,5 +108,21 @@ impl crate::AccountFlows for UngatedFlows {
             .start_registration(&corlith_auth::testing::authorized(), sign_up, None)
             .await
             .map(|requested| requested.outcome)
+    }
+
+    async fn request_address(
+        &self,
+        ask: corlith_auth::AddressAsk,
+    ) -> corlith_core::Result<corlith_auth::RequestOutcome> {
+        self.0
+            .start_address_confirmation(&corlith_auth::testing::authorized(), ask)
+            .await
+            .map(|requested| requested.outcome)
+    }
+
+    /// Under a key everybody knows: tests have no site.
+    async fn digest(&self, text: &str) -> corlith_core::Result<String> {
+        let digest = Sha256::digest(format!("corlith-mail testing\0{text}").as_bytes());
+        Ok(hex::encode(digest))
     }
 }

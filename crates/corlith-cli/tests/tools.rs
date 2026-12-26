@@ -176,6 +176,8 @@ const CLI_NOT_TOOLS: &[(&str, &str)] = &[
     ("jobs retry", "not yet a tool (Phase 3)"),
     ("jobs cancel", "not yet a tool (Phase 3)"),
     ("jobs prune", "not yet a tool (Phase 3)"),
+    ("jobs pause", "not yet a tool (Phase 3)"),
+    ("jobs resume", "not yet a tool (Phase 3)"),
     ("mail test", "not yet a tool (Phase 3)"),
     ("mail suppress", "not yet a tool (Phase 3)"),
     ("mail unsuppress", "not yet a tool (Phase 3)"),
@@ -278,6 +280,9 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
         "POST /sign-in-link",
         "a person uses up the link the tool `user.sign_in_link` made; their own sign-in",
     ),
+    ("POST /account/address", OWN_ACCOUNT),
+    ("POST /account/address/confirm", OWN_ACCOUNT),
+    ("POST /account/address/link", OWN_ACCOUNT),
     ("ANY /plugins/{id}/", PLUGIN_PAGES),
     ("ANY /plugins/{id}/{*path}", PLUGIN_PAGES),
     ("DELETE /admin/account/card", OWN_ACCOUNT),
@@ -391,6 +396,8 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/design/starters/{id}", ADMIN_FORMS),
     ("POST /admin/design/starters/{id}/delete", ADMIN_FORMS),
     ("POST /admin/jobs/purge", ADMIN_FORMS),
+    ("POST /admin/jobs/queues/{queue}/pause", ADMIN_FORMS),
+    ("POST /admin/jobs/queues/{queue}/resume", ADMIN_FORMS),
     ("POST /admin/jobs/{id}/cancel", ADMIN_FORMS),
     ("POST /admin/jobs/{id}/retry", ADMIN_FORMS),
     ("POST /admin/listings", ADMIN_FORMS),
@@ -1244,6 +1251,7 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         ),
         ("search.status", json!({})),
         ("jobs.list", json!({ "limit": 5 })),
+        ("jobs.show", json!({ "id": content.job })),
         ("site.status", json!({})),
         ("routes.list", json!({})),
         ("content.types", json!({})),
@@ -1515,6 +1523,8 @@ struct Samples {
     record: Uuid,
     /// An import that ran.
     import: String,
+    /// A job that waits.
+    job: Uuid,
 }
 
 /// The input of an import of one entry of `site`, of type `entry_type`.
@@ -1714,6 +1724,12 @@ impl Samples {
         Self {
             agent_token: token.output["prefix"].as_str().expect("prefix").to_owned(),
             import: import.output["run"].as_str().expect("a run").to_owned(),
+            job: ctx
+                .jobs
+                .enqueue_kernel_job(&corlith_kernel::jobs::JobsPrune {})
+                .await
+                .expect("queued")
+                .id,
             record,
             article: article.id,
             first_revision: first.revision_id,
@@ -3562,6 +3578,8 @@ async fn a_tools_input_is_read_strictly_through_each_web_front(db: Db) {
     let token = site.token(&site.root, None).await;
     for (name, input) in [
         ("cache.clear", json!({ "scope": "all" })),
+        ("jobs.show", json!({})),
+        ("jobs.show", json!({ "id": 7 })),
         ("jobs.list", json!({ "limit": "ten" })),
         ("jobs.list", json!({ "limit": -1 })),
         ("jobs.list", json!({ "state": 1 })),

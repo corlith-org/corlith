@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod account_area;
+pub mod address;
 pub mod agents;
 pub mod api_tokens;
 pub mod approvals;
@@ -397,6 +398,15 @@ impl Module for AdminModule {
             // A signed-in person's own area.
             .page(account_area::PATH, account_area::page)
             .no_store(account_area::PATH)
+            // Their address: confirming and changing it.
+            .get(corlith_kernel::mail::ADDRESS_PATH, address::page)
+            .post(corlith_kernel::mail::ADDRESS_PATH, address::change)
+            .post(address::LINK_AGAIN, address::send_link)
+            .get(corlith_kernel::mail::ADDRESS_LINK_PATH, address::link_page)
+            .post(corlith_kernel::mail::ADDRESS_LINK_PATH, address::use_link)
+            .no_store(corlith_kernel::mail::ADDRESS_PATH)
+            .no_store(address::LINK_AGAIN)
+            .no_store(corlith_kernel::mail::ADDRESS_LINK_PATH)
             // Account cards: public pages (only for public cards), the card form of one's
             // own account and of others', and the site's card settings.
             .page("/cards/{id}", cards::page)
@@ -636,6 +646,9 @@ impl Module for AdminModule {
             .post(audit::UNDO, audit::undo)
             .get("/admin/jobs", jobs::index)
             .post("/admin/jobs/purge", jobs::purge)
+            .post("/admin/jobs/queues/{queue}/pause", jobs::pause)
+            .post("/admin/jobs/queues/{queue}/resume", jobs::resume)
+            .get("/admin/jobs/{id}", jobs::show)
             .post("/admin/jobs/{id}/retry", jobs::retry)
             .post("/admin/jobs/{id}/cancel", jobs::cancel)
             .get("/admin/mail", mail::index)

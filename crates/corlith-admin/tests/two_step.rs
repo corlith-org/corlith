@@ -615,7 +615,10 @@ async fn the_security_page_sets_up_replaces_and_removes_an_authenticator(db: Db)
     let mut other_session = login(&app, "root").await;
 
     let shown = page(&mut client, SECURITY, "Admin/Account/Security").await;
-    assert_props(&shown, &["two_step", "enrolment", "recovery_codes"]);
+    assert_props(
+        &shown,
+        &["two_step", "enrolment", "recovery_codes", "address"],
+    );
     assert_eq!(shown.props["two_step"]["enrolled"], json!(false));
     assert_eq!(shown.props["enrolment"], Value::Null);
 

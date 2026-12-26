@@ -16,11 +16,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::attempts::ATTEMPTS_TABLE;
 use crate::clock;
 use crate::hooks;
 use crate::job::{EFFECTS_TABLE, Job, JobState, Producer, UniqueKey};
 use crate::metrics::Counter;
 use crate::queue::{Jobs, TABLE, bounded_delay};
+use crate::redact::without_addresses;
 
 /// Jobs in one state of one queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,6 +66,8 @@ pub struct JobInfo {
     pub finished_at: Option<DateTime<Utc>>,
     pub lease_expires_at: Option<DateTime<Utc>>,
     pub locked_by: Option<String>,
+    /// Never shown: whoever queued it chose it, and may have put a name in it.
+    #[serde(skip)]
     pub unique_key: Option<String>,
     pub producer: String,
     /// Redacted and bounded.
@@ -71,9 +75,23 @@ pub struct JobInfo {
     pub cancel_requested: bool,
     /// The job type's [`Job::summary`](crate::Job::summary).
     pub summary: Value,
+    /// Its payload holds secrets or says who somebody is.
+    pub sensitive: bool,
     /// The payload was erased (a finished sensitive job); it cannot be retried.
     pub payload_erased: bool,
     pub payload_bytes: u64,
+}
+
+impl JobInfo {
+    /// Whether [`Jobs::retry`] takes it.
+    pub fn can_retry(&self) -> bool {
+        matches!(self.state, JobState::Dead | JobState::Cancelled) && !self.payload_erased
+    }
+
+    /// Whether [`Jobs::cancel`] does something to it.
+    pub fn can_cancel(&self) -> bool {
+        !self.state.is_final()
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -145,7 +163,9 @@ impl InfoRow {
             locked_by: self.locked_by,
             unique_key: self.unique_key,
             producer: self.producer,
-            last_error: self.last_error,
+            // As it is written, and here for those an older version stored.
+            last_error: self.last_error.as_deref().map(without_addresses),
+            sensitive: self.sensitive,
             cancel_requested: self.cancel_requested,
             summary: self.summary.map_or(Value::Null, |json| json.0),
             payload_erased: self.sensitive && self.payload_missing == 1,
@@ -347,52 +367,56 @@ impl Jobs {
     }
 
     /// Cancel a job: a pending one at once; a running one is stopped by its worker at the
-    /// next heartbeat (or recovered as cancelled if its worker is gone).
+    /// next heartbeat (or recovered as cancelled if its worker is gone). From then on it is never
+    /// run again unless somebody has it tried again ([`Jobs::retry`]); one that succeeds before it
+    /// is told has succeeded.
     pub async fn cancel(&self, id: Uuid) -> Result<CancelOutcome> {
-        let stamp = self.stamp().await?;
-        let pending = self
-            .db()
-            .execute(
-                &Query::update()
-                    .table(TABLE)
-                    .values([
-                        ("state", Expr::val(JobState::Cancelled.as_str())),
-                        ("finished_at", Expr::val(stamp)),
-                        ("updated_at", Expr::val(stamp)),
-                        ("unique_key", Expr::val(SqlValue::String(None))),
-                    ])
-                    .and_where(Expr::col("id").eq(id))
-                    .and_where(Expr::col("state").eq(JobState::Pending.as_str()))
-                    .to_owned(),
-            )
-            .await?;
-        if pending > 0 {
-            self.scrub().await?;
+        let outcome = self.insist(|| self.try_cancel(id)).await?;
+        if outcome == CancelOutcome::Cancelled {
             self.metrics().bump(Counter::Cancelled);
             self.notify(hooks::CANCELLED, json!({ "id": id })).await;
-            return Ok(CancelOutcome::Cancelled);
         }
-        let running = self
-            .db()
-            .execute(
-                &Query::update()
-                    .table(TABLE)
-                    .values([
-                        ("cancel_requested", Expr::val(true)),
-                        ("updated_at", Expr::val(stamp)),
-                    ])
+        Ok(outcome)
+    }
+
+    /// The job's row is locked before its state is read, so the answer is true of the job as it
+    /// is, not of one that is claimed, put back or recovered meanwhile.
+    async fn try_cancel(&self, id: Uuid) -> Result<CancelOutcome> {
+        let mut tx = self.db().begin_write().await?;
+        let row: Option<(String, bool)> = tx
+            .fetch_optional(
+                &Query::select()
+                    .columns(["state", "sensitive"])
+                    .from(TABLE)
                     .and_where(Expr::col("id").eq(id))
-                    .and_where(Expr::col("state").eq(JobState::Running.as_str()))
+                    .lock_exclusive()
                     .to_owned(),
             )
             .await?;
-        if running > 0 {
-            return Ok(CancelOutcome::Requested);
-        }
-        match self.get(id).await? {
-            Some(_) => Ok(CancelOutcome::AlreadyFinished),
-            None => Err(Error::not_found("job")),
-        }
+        let (state, sensitive) = row.ok_or_else(|| Error::not_found("job"))?;
+        let stamp = self.stamp_in(&mut tx).await?;
+        let mut update = Query::update();
+        update.table(TABLE).and_where(Expr::col("id").eq(id));
+        let outcome = match JobState::parse(&state) {
+            Some(JobState::Pending) => {
+                update.value("state", JobState::Cancelled.as_str());
+                Self::finalize(&mut update, stamp, sensitive);
+                CancelOutcome::Cancelled
+            }
+            Some(JobState::Running) => {
+                update
+                    .value("cancel_requested", true)
+                    .value("updated_at", stamp);
+                CancelOutcome::Requested
+            }
+            Some(JobState::Succeeded | JobState::Dead | JobState::Cancelled) => {
+                return Ok(CancelOutcome::AlreadyFinished);
+            }
+            None => return Err(Error::storage(format!("unknown job state `{state}`"))),
+        };
+        tx.execute(&update).await?;
+        tx.commit().await?;
+        Ok(outcome)
     }
 
     /// Cancel the pending job of `producer` and type `J` that holds the unique key `key`, if
@@ -435,13 +459,15 @@ impl Jobs {
                 .and_where(Expr::col("state").ne(JobState::Running.as_str()))
                 .to_owned()
         };
-        db.execute(
-            &Query::delete()
-                .from_table(EFFECTS_TABLE)
-                .and_where(Expr::col("job_id").in_subquery(jobs()))
-                .to_owned(),
-        )
-        .await?;
+        for table in [EFFECTS_TABLE, ATTEMPTS_TABLE] {
+            db.execute(
+                &Query::delete()
+                    .from_table(table)
+                    .and_where(Expr::col("job_id").in_subquery(jobs()))
+                    .to_owned(),
+            )
+            .await?;
+        }
         let deleted = db
             .execute(
                 &Query::delete()
@@ -488,17 +514,20 @@ impl Jobs {
                         .to_owned(),
                 )
                 .await?;
-            db.execute(
-                &Query::delete()
-                    .from_table(EFFECTS_TABLE)
-                    .and_where(Expr::col("job_id").is_in(ids.iter().copied()))
-                    .and_where(
-                        Expr::col("job_id")
-                            .not_in_subquery(Query::select().column("id").from(TABLE).to_owned()),
-                    )
-                    .to_owned(),
-            )
-            .await?;
+            for table in [EFFECTS_TABLE, ATTEMPTS_TABLE] {
+                db.execute(
+                    &Query::delete()
+                        .from_table(table)
+                        .and_where(Expr::col("job_id").is_in(ids.iter().copied()))
+                        .and_where(
+                            Expr::col("job_id").not_in_subquery(
+                                Query::select().column("id").from(TABLE).to_owned(),
+                            ),
+                        )
+                        .to_owned(),
+                )
+                .await?;
+            }
         }
         Ok(deleted)
     }
@@ -520,8 +549,8 @@ impl Jobs {
             .await
     }
 
-    /// Give job `id`, unless it runs, another payload, and forget what its last failure said,
-    /// with `forget_key` also its unique key. Whether it was changed.
+    /// Give job `id`, unless it runs, another payload, and forget what its failures said, with
+    /// `forget_key` also its unique key. Whether it was changed.
     pub async fn rewrite_job(
         &self,
         db: &Db,
@@ -540,6 +569,15 @@ impl Jobs {
             update.value("unique_key", Option::<String>::None);
         }
         let changed = db.execute(&update).await?;
+        if changed > 0 {
+            db.execute(
+                &Query::delete()
+                    .from_table(ATTEMPTS_TABLE)
+                    .and_where(Expr::col("job_id").eq(id))
+                    .to_owned(),
+            )
+            .await?;
+        }
         Ok(changed > 0)
     }
 
@@ -666,14 +704,16 @@ impl Jobs {
             }
             let ids: Vec<Uuid> = ids.into_iter().map(|(id,)| id).collect();
             // The jobs are final, so no attempt can claim an effect of theirs any more.
-            self.db()
-                .execute(
-                    &Query::delete()
-                        .from_table(EFFECTS_TABLE)
-                        .and_where(Expr::col("job_id").is_in(ids.iter().copied()))
-                        .to_owned(),
-                )
-                .await?;
+            for table in [EFFECTS_TABLE, ATTEMPTS_TABLE] {
+                self.db()
+                    .execute(
+                        &Query::delete()
+                            .from_table(table)
+                            .and_where(Expr::col("job_id").is_in(ids.iter().copied()))
+                            .to_owned(),
+                    )
+                    .await?;
+            }
             total += self
                 .db()
                 .execute(

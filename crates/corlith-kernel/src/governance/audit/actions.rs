@@ -90,6 +90,10 @@ audit_actions! {
     USER_PASSWORD_RESET = "user.password_reset", Auditors;
     USER_VERIFICATION_LINK = "user.verification_link", Auditors;
     USER_RESET_LINK = "user.reset_link", Auditors;
+    /// An account asked for a link that confirms an address.
+    USER_ADDRESS_LINK = "user.address_link", Auditors;
+    /// An account used such a link: its address is confirmed, or another one.
+    USER_ADDRESS = "user.address", Auditors;
     /// Sessions of an account ended by whoever administers accounts.
     USER_SESSIONS_END = "user.sessions.end", Auditors;
     /// The operator issued a link that signs an account in once.
@@ -275,6 +279,8 @@ audit_actions! {
     JOB_PURGE = "job.purge", Auditors;
     /// Due jobs run at once from the command line.
     JOB_RUN_DUE = "job.run_due", Auditors;
+    JOB_QUEUE_PAUSE = "job.queue.pause", Auditors;
+    JOB_QUEUE_RESUME = "job.queue.resume", Auditors;
     CACHE_CLEAR = "cache.clear", Auditors;
     CACHE_INVALIDATE = "cache.invalidate", Auditors;
     CACHE_WARM = "cache.warm", Auditors;
@@ -493,6 +499,14 @@ mod tests {
         ("user.password_reset", "only that the password changed"),
         ("user.verification_link", "the pending account's status"),
         ("user.reset_link", "the account's status"),
+        (
+            "user.address_link",
+            "the account's status; never the address asked for, nor whether somebody has it",
+        ),
+        (
+            "user.address",
+            "the account's address before and after, as user.update, and the id of a sign-up it ended",
+        ),
         ("user.sessions.end", "whether one session or every one"),
         (
             "agent.create",
@@ -746,6 +760,8 @@ mod tests {
         ),
         ("job.cancel", "the same"),
         ("job.purge", "which jobs, and how many"),
+        ("job.queue.pause", "a queue's name"),
+        ("job.queue.resume", "the same"),
         ("cache.clear", "its scope, and a failure's kind"),
         (
             "cache.invalidate",

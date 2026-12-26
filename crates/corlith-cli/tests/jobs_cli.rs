@@ -278,3 +278,82 @@ async fn clearing_the_cache_is_audited_as_the_operator(db: Db) {
     assert_eq!(records[0].actor_name, "operator");
     assert_eq!(records[0].source, "cli");
 }
+
+/// `jobs show`, in words and as JSON.
+#[corlith_db::test]
+async fn one_job_is_shown(db: Db) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let env = environment(&db, dir.path());
+    let id = enqueue_prune(&env).await.to_string();
+    let shown = ok(&env, &["jobs", "show", &id]).await;
+    for expected in [
+        "Type: kernel.jobs_prune (queued by module:kernel)",
+        "State: pending",
+        "Queue: default, priority",
+        &format!("Possible: corlith jobs cancel {id}"),
+    ] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+    let json = ok(&env, &["jobs", "show", &id, "--format", "json"]).await;
+    let json: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+    assert_eq!(json["id"], id.as_str());
+    assert_eq!(json["actions"], serde_json::json!(["cancel"]));
+    assert_eq!(json["failed_attempts"], serde_json::json!([]));
+    for other in ["0190a000-0000-7000-8000-0000000000ff", "nope"] {
+        assert!(exec(&env, &["jobs", "show", other]).await.0.is_err());
+    }
+}
+
+/// A pause holds only what may wait, is refused where nothing may, and is told by `doctor` and
+/// `status`.
+#[corlith_db::test]
+async fn a_queue_is_paused_and_resumed_from_the_command_line(db: Db) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let env = environment(&db, dir.path());
+    let out = ok(&env, &["jobs", "pause", "default"]).await;
+    // The guide says the same (docs/guide/self-hosting.md): a type joins this list only when
+    // nothing that security or the law needs waits with it.
+    assert_eq!(
+        out.trim(),
+        "The queue default is paused. These wait in it: media.derive, media.prepare, \
+         paths.regenerate, search.rebuild. Everything else runs on."
+    );
+    let again = ok(&env, &["jobs", "pause", "default"]).await;
+    assert!(again.contains("was paused already"), "{again}");
+    let doctor = exec(&env, &["doctor"]).await.1;
+    assert!(
+        doctor.contains("the queue `default` is paused since"),
+        "{doctor}"
+    );
+    let status = ok(&env, &["status"]).await;
+    assert!(status.contains("paused: default"), "{status}");
+    // What is not among them runs.
+    let id = enqueue_prune(&env).await;
+    let shown = ok(&env, &["jobs", "show", &id.to_string()]).await;
+    assert!(shown.contains("Queue: default (paused)"), "{shown}");
+    ok(&env, &["jobs", "run-due"]).await;
+    let setup = env.setup().await.expect("setup");
+    let job = setup.context().jobs.jobs().get(id).await.expect("reads");
+    assert_eq!(job.expect("exists").state, JobState::Succeeded);
+
+    for (queue, why) in [
+        ("mail", "what must not wait"),
+        ("mail_resets", "what must not wait"),
+        ("notifications", "what must not wait"),
+        ("elsewhere", "There is no queue"),
+    ] {
+        let (result, _) = exec(&env, &["jobs", "pause", queue]).await;
+        let refused = result.expect_err("refused");
+        assert!(matches!(refused, corlith_core::Error::Validation(_)));
+        assert!(format!("{refused:?}").contains(why), "{queue}: {refused:?}");
+    }
+    let resumed = ok(&env, &["jobs", "resume", "default"]).await;
+    assert!(resumed.contains("run again"), "{resumed}");
+    let idle = ok(&env, &["jobs", "resume", "default"]).await;
+    assert!(idle.contains("was not paused"), "{idle}");
+    for family in ["job.queue.pause", "job.queue.resume"] {
+        let records = audited(&env, family).await;
+        assert_eq!(records.len(), 1, "{family}");
+        assert_eq!(records[0].actor_name, "operator");
+    }
+}

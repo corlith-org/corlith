@@ -168,5 +168,6 @@ export async function arrange(page: Page): Promise<Arranged> {
     await stranger.dispose();
   }
   const event = await firstOf(page, "/admin/events", "/admin/events");
-  return { type, item, french, set: madeSet, term, listing, file, account, card, agent, request: idIn(/"request":"[^"]+"/.exec(wanted)?.[0] ?? ""), imported, audit, event };
+  const job = await firstOf(page, "/admin/jobs", "/admin/jobs");
+  return { type, item, french, set: madeSet, term, listing, file, account, card, agent, request: idIn(/"request":"[^"]+"/.exec(wanted)?.[0] ?? ""), imported, audit, event, job };
 }

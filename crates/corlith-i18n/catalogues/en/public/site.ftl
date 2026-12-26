@@ -44,6 +44,8 @@ site-card-description = { $name } on { $site }
 ## A signed-in person's own area.
 site-account-title = Your account
 site-account-description = Your own pages on { $site }.
+site-account-address = Your email address:
+site-account-address-manage = Confirm or change your address
 site-account-empty = There is nothing for you here yet.
 
 ## A page a plugin closed.

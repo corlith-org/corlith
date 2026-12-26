@@ -18,6 +18,13 @@
 //! issues a fresh token, which replaces the earlier one; a job that claimed its send is
 //! never repeated, so a reset link is mailed at most once per request.
 //!
+//! **Confirming an address** of an account that is there already
+//! ([`AccountRequests::request_address`]) is such a request too: whether the address belongs to
+//! somebody else is found out in the job, whose answer nobody sees. Whoever asks is signed in, so
+//! the account is counted, not its client, and the mail has classes of its own
+//! ([`MailClass::OwnAddress`], [`MailClass::NewAddress`]): no visitor's or other account's requests
+//! stand in the way of an account that confirms the address it has (eighty-second review BW1).
+//!
 //! **Past the admission buckets** (seventh review X2, eighth review Y1, Y2): a request that
 //! the client's, its network's or the class's bucket blocks is still admitted once per address
 //! asked about and window, as an *overflow* job of its own type ([`ResetOverflow`],
@@ -55,14 +62,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use corlith_auth::{
-    AccountNotice, AccountNotifier, RequestOutcome, SecretToken, SignUp, validate_email,
-    validate_sign_up_email,
+    AccountNotice, AccountNotifier, AddressAsk, RequestOutcome, SecretToken, SignUp,
+    fold_identifier, same_address, validate_email, validate_sign_up_email,
 };
 use corlith_core::{Error, Result};
 use corlith_jobs::{EffectClaim, Job, JobContext, JobError, NewJob, Producer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::address::Mailbox;
 use crate::admission::MailClass;
@@ -82,6 +89,8 @@ pub struct AccountLinks {
     pub verify_path: String,
     /// Sets a new password; gets `?token=`.
     pub reset_path: String,
+    /// Confirms the address of an account that is there already; gets `?token=`.
+    pub address_path: String,
     /// Asks for a reset link (no token).
     pub forgot_path: String,
     pub login_path: String,
@@ -95,6 +104,7 @@ impl AccountLinks {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             verify_path: "/account/verify".to_owned(),
             reset_path: "/account/reset".to_owned(),
+            address_path: "/account/address/confirm".to_owned(),
             forgot_path: "/account/forgot".to_owned(),
             login_path: "/login".to_owned(),
             signup_path: "/account/register".to_owned(),
@@ -154,6 +164,13 @@ pub trait AccountFlows: Send + Sync {
     async fn request_password_reset(&self, email: &str) -> Result<RequestOutcome>;
     /// `UserService::start_registration`, through the gate.
     async fn request_registration(&self, sign_up: SignUp) -> Result<RequestOutcome>;
+    /// `UserService::start_address_confirmation`, through the gate.
+    async fn request_address(&self, ask: AddressAsk) -> Result<RequestOutcome>;
+
+    /// A digest of `text`, which names an address, under a key of the site's: the same for the same
+    /// text. Requests are told apart by it. Who sees it, in the queue or a copy of it, cannot try
+    /// addresses against it (eighty-second review BW5).
+    async fn digest(&self, text: &str) -> Result<String>;
 
     /// The messages `notice` is composed in, given the language its request was made in
     /// (`requested`, checked for shape only: the application must accept only its own enabled
@@ -217,8 +234,22 @@ impl AccountRequest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RequestKind {
-    PasswordReset { email: String },
-    Registration { email: String },
+    PasswordReset {
+        email: String,
+    },
+    Registration {
+        email: String,
+    },
+    /// Account `account` asks to confirm `email`: its own address, or one to change to.
+    Address {
+        account: Uuid,
+        credential_epoch: i64,
+        email: String,
+        /// The address the account has. It tells whether the request is for that one, and whoever
+        /// erases what is kept about a person finds the request by it, for the new address says
+        /// nothing of whose it is.
+        of: String,
+    },
 }
 
 /// Shows the kind only.
@@ -227,6 +258,7 @@ impl fmt::Debug for RequestKind {
         f.write_str(match self {
             Self::PasswordReset { .. } => "PasswordReset",
             Self::Registration { .. } => "Registration",
+            Self::Address { .. } => "Address",
         })
     }
 }
@@ -244,20 +276,27 @@ impl AccountRequest {
         match self.kind {
             RequestKind::PasswordReset { .. } => "password_reset",
             RequestKind::Registration { .. } => "registration",
+            RequestKind::Address { .. } => "address",
         }
     }
 
     /// The class of mail the request may cause, whose admission and send budgets it uses.
     fn class(&self) -> MailClass {
-        match self.kind {
+        match &self.kind {
             RequestKind::PasswordReset { .. } => MailClass::Reset,
             RequestKind::Registration { .. } => MailClass::Verification,
+            RequestKind::Address { email, of, .. } if same_address(email, of) => {
+                MailClass::OwnAddress
+            }
+            RequestKind::Address { .. } => MailClass::NewAddress,
         }
     }
 
     fn email(&self) -> &str {
         match &self.kind {
-            RequestKind::PasswordReset { email } | RequestKind::Registration { email } => email,
+            RequestKind::PasswordReset { email }
+            | RequestKind::Registration { email }
+            | RequestKind::Address { email, .. } => email,
         }
     }
 }
@@ -433,6 +472,39 @@ impl AccountRequests {
         .await
     }
 
+    /// Send `ask.address` a link that confirms it for an account whose address is `of`: a shape
+    /// error is reported; otherwise the request is queued and [`RequestOutcome::Accepted`]
+    /// returned, whether or not another account has the address. The job decides what is sent.
+    /// Counted by the account (see the module documentation).
+    pub async fn request_address(&self, ask: AddressAsk, of: &str) -> Result<RequestOutcome> {
+        let email = ask.address.trim();
+        validate_email(email).into_result()?;
+        let request = AccountRequest::new(
+            RequestKind::Address {
+                account: ask.account,
+                credential_epoch: ask.credential_epoch,
+                email: email.to_owned(),
+                of: of.to_owned(),
+            },
+            None,
+        );
+        let key = self.key(&request).await?;
+        let job = NewJob::new(&self.inner.producer, &request)?.unique_key(key);
+        self.inner
+            .mailer
+            .admit_account_and_enqueue(request.class(), ask.account, job)
+            .await
+            .map(outcome)
+    }
+
+    /// The deduplication key of a request: its kind and a digest of whom it is about
+    /// ([`told_apart_by`]), so a flood of requests for one address holds one waiting job, and the
+    /// key shows no address.
+    async fn key(&self, request: &AccountRequest) -> Result<String> {
+        let digest = self.inner.flows.digest(&told_apart_by(request)).await?;
+        Ok(format!("{}:{digest}", request.kind_name()))
+    }
+
     /// The same statements for every request whatever the address: the client's admission
     /// for the request's class (its own limit and the class's global ceiling, keyed by the
     /// client, never the address), then one insert, deduplicated while an earlier request
@@ -441,7 +513,7 @@ impl AccountRequests {
     async fn enqueue(&self, request: AccountRequest) -> Result<RequestOutcome> {
         let client = ClientKey::from(request.client_ip);
         let class = request.class();
-        let key = request_key(&request);
+        let key = self.key(&request).await?;
         let recipient = recipients_digest([canonical_address(request.email())]);
         let producer = &self.inner.producer;
         let job = NewJob::new(producer, &request)?.unique_key(key.clone());
@@ -460,17 +532,11 @@ impl AccountRequests {
                 },
             ),
         };
-        Ok(
-            match self
-                .inner
-                .mailer
-                .admit_and_enqueue(class, &client, &recipient, job, Some(overflow))
-                .await?
-            {
-                Admitted::Queued(_) => RequestOutcome::Accepted,
-                Admitted::Throttled { retry_after } => RequestOutcome::Throttled { retry_after },
-            },
-        )
+        self.inner
+            .mailer
+            .admit_and_enqueue(class, &client, &recipient, job, Some(overflow))
+            .await
+            .map(outcome)
     }
 
     /// The job: claim the request once, run the auth flow capturing its notices, then send
@@ -494,6 +560,19 @@ impl AccountRequests {
                     }
                     RequestKind::Registration { email } => {
                         flows.request_registration(SignUp::new(email.clone())).await
+                    }
+                    RequestKind::Address {
+                        account,
+                        credential_epoch,
+                        email,
+                        ..
+                    } => {
+                        let ask = AddressAsk {
+                            account: *account,
+                            credential_epoch: *credential_epoch,
+                            address: email.clone(),
+                        };
+                        flows.request_address(ask).await
                     }
                 };
                 (outcome, CAPTURED.with(RefCell::take))
@@ -573,6 +652,19 @@ impl AccountRequests {
                     "reset_link": links.page(&links.forgot_path),
                 }),
             ),
+            AccountNotice::ConfirmAddress {
+                token, expires_at, ..
+            } => (
+                template::CONFIRM_ADDRESS,
+                json!({
+                    "site_name": site,
+                    "link": links.with_token(&links.address_path, token),
+                    "expires_at": expiry(expires_at),
+                }),
+            ),
+            AccountNotice::AddressInUse { .. } => {
+                (template::ADDRESS_IN_USE, json!({ "site_name": site }))
+            }
             _ => {
                 return Err(Error::internal(
                     "an account notice without a mail template was not sent",
@@ -613,16 +705,27 @@ fn canonical_address(email: &str) -> String {
     Mailbox::parse(email).map_or_else(|_| email.to_lowercase(), |mailbox| mailbox.canonical())
 }
 
-/// The deduplication key of a request: its kind and a digest of the canonical address, so
-/// a flood of requests for one address holds one waiting job (and the key shows no
-/// address).
-fn request_key(request: &AccountRequest) -> String {
-    let address = canonical_address(request.email());
-    format!(
-        "{}:{}",
-        request.kind_name(),
-        hex::encode(Sha256::digest(address.as_bytes()))
-    )
+/// What tells a request from others of its kind: the canonical address, one per mailbox. Of
+/// accounts that ask to confirm one address each has its own: a request that is dropped for another
+/// account's would show the second that there is a first. There the address counts as it is written,
+/// letter case aside: an account that corrects a `+tag` asks for something else.
+fn told_apart_by(request: &AccountRequest) -> String {
+    match &request.kind {
+        RequestKind::Address {
+            account,
+            credential_epoch,
+            email,
+            ..
+        } => format!("{account}/{credential_epoch}/{}", fold_identifier(email)),
+        _ => canonical_address(request.email()),
+    }
+}
+
+fn outcome(admitted: Admitted) -> RequestOutcome {
+    match admitted {
+        Admitted::Queued(_) => RequestOutcome::Accepted,
+        Admitted::Throttled { retry_after } => RequestOutcome::Throttled { retry_after },
+    }
 }
 
 fn expiry(at: &DateTime<Utc>) -> String {
@@ -664,8 +767,7 @@ mod tests {
             SignUpOverflow(request.clone()).summary(),
             json!({ "kind": "registration" })
         );
-        let key = request_key(&request);
-        assert!(key.starts_with("registration:") && !key.contains("alice"));
+        let key = told_apart_by(&request);
         let same = AccountRequest {
             kind: RequestKind::Registration {
                 email: "alice@example.com".into(),
@@ -673,7 +775,7 @@ mod tests {
             client_ip: None,
             language: None,
         };
-        assert_eq!(request_key(&same), key, "one key per mailbox");
+        assert_eq!(told_apart_by(&same), key, "one key per mailbox");
         let unparsable = AccountRequest {
             kind: RequestKind::PasswordReset {
                 email: "not an address".into(),
@@ -681,7 +783,31 @@ mod tests {
             client_ip: None,
             language: None,
         };
-        assert!(request_key(&unparsable).starts_with("password_reset:"));
+        assert_eq!(told_apart_by(&unparsable), "not an address");
+        // Each account that asks to confirm an address has a request of its own.
+        let ask = |account: u128, epoch, email: &str| AccountRequest {
+            kind: RequestKind::Address {
+                account: Uuid::from_u128(account),
+                credential_epoch: epoch,
+                email: email.into(),
+                of: "Alice@example.com".into(),
+            },
+            client_ip: None,
+            language: None,
+        };
+        let own = ask(1, 0, "alice@example.com");
+        let key = told_apart_by(&own);
+        assert_eq!(key, told_apart_by(&ask(1, 0, "ALICE@example.com")));
+        assert_ne!(key, told_apart_by(&ask(2, 0, "alice@example.com")));
+        assert_ne!(key, told_apart_by(&ask(1, 1, "alice@example.com")));
+        assert_ne!(key, told_apart_by(&ask(1, 0, "alice+x@example.com")));
+        assert_eq!(own.class(), MailClass::OwnAddress);
+        assert_eq!(
+            ask(1, 0, "alice+x@example.com").class(),
+            MailClass::NewAddress
+        );
+        assert_eq!(format!("{:?}", own.kind), "Address");
+        assert_eq!(own.summary(), json!({ "kind": "address" }));
         // A sign-up queued by an earlier version (with a username) is still read.
         let old: AccountRequest = serde_json::from_value(json!({
             "kind": { "kind": "registration", "username": "bob", "email": "b@example.com" },
@@ -752,7 +878,7 @@ mod tests {
             language: Some("en".into()),
             ..request.clone()
         };
-        assert_eq!(request_key(&request), request_key(&english));
+        assert_eq!(told_apart_by(&request), told_apart_by(&english));
     }
 
     #[tokio::test]

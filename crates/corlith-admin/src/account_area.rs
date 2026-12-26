@@ -1,5 +1,5 @@
-//! `Site/Account` at `/account`: a signed-in person's own area of the site, with the pages
-//! packages have for them. Never stored by any cache.
+//! `Site/Account` at `/account`: a signed-in person's own area of the site, with the way to their
+//! address and the pages packages have for them. Never stored by any cache.
 
 use axum::extract::State;
 use axum::response::Response;
@@ -31,6 +31,9 @@ pub async fn page(
     if let Some(meta) = layout.get_mut("meta").and_then(Value::as_object_mut) {
         meta.insert("noindex".to_owned(), Value::Bool(true));
     }
-    let props = Props::new().value("layout", layout).value("pages", pages);
+    let props = Props::new()
+        .value("layout", layout)
+        .value("pages", pages)
+        .value("address", crate::address::summary(&ctx, &principal).await?);
     inertia.without_forms().render("Site/Account", props).await
 }

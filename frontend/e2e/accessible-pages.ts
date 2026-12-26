@@ -20,6 +20,7 @@ export interface Arranged {
   imported: string;
   audit: string;
   event: string;
+  job: string;
 }
 
 type Address = (site: Arranged) => string;
@@ -83,6 +84,7 @@ export const PAGES: Readonly<Record<string, Opened | Elsewhere>> = {
   "Admin/Imports/Show": admin((site) => `/admin/imports/${site.imported}`),
   "Admin/Interface/Index": admin("/admin/interface?language=fr"),
   "Admin/Jobs/Index": admin("/admin/jobs", "/admin/jobs?state=failed"),
+  "Admin/Jobs/Show": admin((site) => `/admin/jobs/${site.job}`),
   "Admin/Languages/Index": admin("/admin/languages"),
   "Admin/Listings/Form": admin("/admin/listings/new", (site) => `/admin/listings/${site.listing}`),
   "Admin/Listings/Index": admin("/admin/listings"),
@@ -125,6 +127,8 @@ export const PAGES: Readonly<Record<string, Opened | Elsewhere>> = {
   "Admin/TextFormats/Index": admin("/admin/text-formats"),
   "Admin/Themes/Index": admin("/admin/themes"),
   "Admin/Themes/Settings": during("themes.spec.ts", 'expectAccessible(page, "Admin/Themes/Settings")'),
+  "Auth/Address": admin("/account/address"),
+  "Auth/ConfirmAddress": admin("/account/address/confirm?token=none", "/account/address/confirm?token=0190b1c2-3d4e-7f50-8a6b-7c8d9e0f1a2b.0123"),
   "Auth/ForgotPassword": visitor("/forgot-password"),
   "Auth/Login": visitor("/login"),
   "Auth/Register": visitor("/register"),
@@ -154,4 +158,4 @@ export const UNCHECKED: Readonly<Record<string, string>> = {
 };
 
 /** Files below `src/pages` that are parts of pages. */
-export const PARTS = ["Admin/Agents/BudgetFields", "Admin/Approvals/Asker", "Admin/ConfigTranslation/shared"];
+export const PARTS = ["Admin/Agents/BudgetFields", "Admin/Approvals/Asker", "Admin/ConfigTranslation/shared", "Admin/Jobs/JobActions"];

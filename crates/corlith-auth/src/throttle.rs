@@ -37,6 +37,16 @@ pub(crate) const LOGIN_NETWORK: &str = "login_network";
 pub(crate) const REGISTRATION: &str = "registration";
 /// The `action` of password-reset requests.
 pub(crate) const PASSWORD_RESET: &str = "password_reset";
+/// The `action` of requests to confirm the address an account has, by the account.
+pub(crate) const OWN_ADDRESS: &str = "own_address";
+/// The `action` of requests to change to an address, by the account and the address.
+pub(crate) const ADDRESS: &str = "address";
+/// The same requests, by the account: whatever addresses it asks for.
+pub(crate) const ADDRESS_ASKER: &str = "address_asker";
+/// The same requests, by the address: whichever accounts ask for it.
+pub(crate) const ADDRESS_ASKED: &str = "address_asked";
+/// The `action` of attempts to use a link that confirms an address, by the account.
+pub(crate) const ADDRESS_LINK: &str = "address_link";
 /// The `action` of token redemptions (confirming a sign-up, resetting a password).
 pub(crate) const REDEMPTION: &str = "token_redemption";
 /// The `action` of step-up re-authentication attempts.
@@ -204,6 +214,35 @@ pub(crate) async fn admit(
         ));
     }
     Ok(Admission::Throttled(whole_seconds(wait)))
+}
+
+/// Admit one attempt under every one of `limits`, each with the key it counts by, or under none:
+/// a refusal leaves nothing recorded. The keys alone are counted, never a client address.
+pub(crate) async fn admit_under_all(
+    db: &Db,
+    limits: &[(Limit, String)],
+    now: DateTime<Utc>,
+) -> Result<Option<Duration>> {
+    let mut admitted = Vec::with_capacity(limits.len());
+    let mut refused = None;
+    for (limit, key) in limits {
+        match admit(db, limit, key, None, now).await? {
+            Admission::Admitted(id) => admitted.push(id),
+            Admission::Throttled(retry_after) => {
+                refused = Some(retry_after);
+                break;
+            }
+        }
+    }
+    if refused.is_some() {
+        for id in admitted {
+            forget(db, id).await?;
+        }
+    }
+    for (limit, _) in limits {
+        prune(db, limit, now).await?;
+    }
+    Ok(refused)
 }
 
 /// An attempt admitted by [`admit_client`]: recorded against its key (and client address) and

@@ -76,7 +76,7 @@ test.describe("every page is accessible", () => {
           await expectAccessible(page, address, { exclude: FORMATTED });
         });
         // The site's own pages have their language in the address, the administration's from the account.
-        const there = check.as === "visitor" || name.startsWith("Site/") ? `/fr${address}` : address;
+        const there = check.as === "visitor" || /^(Site|Auth)\//.test(name) ? `/fr${address}` : address;
         await opened(check.as === "visitor" ? visitor : french, there, async (page) => {
           expect(await component(page), there).toBe(name);
           await expect(page.locator("html")).toHaveAttribute("lang", "fr");

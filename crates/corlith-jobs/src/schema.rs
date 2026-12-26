@@ -7,8 +7,12 @@
 //! * `lease_token` is set by each claim; every later transition of a running job is a
 //!   compare-and-swap on it, so a worker that lost its lease cannot overwrite the result
 //!   of the worker that recovered the job.
-//! * `job_producers` exists only to be row-locked while a quota-limited producer enqueues,
-//!   so its pending-job count is checked exactly under concurrency.
+//! * `job_producers` has a row for every producer that ever enqueued. It is row-locked while one
+//!   enqueues, so its pending-job count is checked exactly under concurrency, and says whose turn
+//!   can come in a queue packages share (the `claim` module). Its rows stay.
+//! * `job_queues` holds what is kept of a queue: since when it is paused, and whose turn was last;
+//!   and in the row `*` the turn of claims over all queues.
+//! * `job_attempts` says why attempts failed, one row each, and goes with the job.
 //! * `job_schedules` holds each schedule's next tick; firing is a compare-and-swap on it.
 //! * `job_effects` records side effects claimed by attempts, so a job delivered twice performs
 //!   each claimed effect at most once.
@@ -18,6 +22,8 @@
 use corlith_db::schema::{Check, Column, Index, Migration, Step, Table, Type, Unique};
 
 use crate::PROVIDER;
+use crate::attempts::ATTEMPTS_TABLE;
+use crate::pause::QUEUES_TABLE;
 
 const fn text(max: u32) -> Type {
     Type::Text { max: Some(max) }
@@ -104,8 +110,31 @@ const SCHEDULES: Table = Table::new("job_schedules")
     ])
     .primary_key(&["name"]);
 
+const QUEUES: Table = Table::new(QUEUES_TABLE)
+    .columns(&[
+        Column::new("queue", text(QUEUE_MAX as u32)),
+        Column::new("paused_at", Type::Timestamp).nullable(),
+        Column::new("turn", text(PRODUCER_MAX as u32)).nullable(),
+    ])
+    .primary_key(&["queue"]);
+
+const ATTEMPTS: Table = Table::new(ATTEMPTS_TABLE)
+    .columns(&[
+        Column::new("id", Type::Uuid),
+        Column::new("job_id", Type::Uuid),
+        Column::new("attempt", Type::Int),
+        Column::new("outcome", text(16)),
+        Column::new("error", text(crate::redact::MAX_ERROR_CHARS as u32)),
+        Column::new("worker", text(WORKER_MAX as u32)).nullable(),
+        Column::new("started_at", Type::Timestamp),
+        Column::new("ended_at", Type::Timestamp),
+    ])
+    .primary_key(&["id"]);
+
 /// The jobs schema. Apply with `Db::migrate`.
-pub const SCHEMA: &[Migration] = &[Migration::new(
+pub const SCHEMA: &[Migration] = &[CREATE, QUEUES_AND_ATTEMPTS];
+
+const CREATE: Migration = Migration::new(
     PROVIDER,
     "0001_create_jobs",
     &[
@@ -138,7 +167,32 @@ pub const SCHEMA: &[Migration] = &[Migration::new(
         Step::CreateTable(SCHEDULES),
         Step::CreateTable(EFFECTS),
     ],
-)];
+);
+
+const QUEUES_AND_ATTEMPTS: Migration = Migration::new(
+    PROVIDER,
+    "0002_queues_and_attempts",
+    &[
+        Step::CreateTable(QUEUES),
+        Step::CreateTable(ATTEMPTS),
+        Step::CreateIndex(Index::new(
+            "job_attempts_job_idx",
+            ATTEMPTS_TABLE,
+            &["job_id", "ended_at"],
+        )),
+        // Whether a producer has something due in a queue, by one probe; and, as the index it
+        // replaces, its unfinished jobs.
+        Step::CreateIndex(Index::new(
+            "jobs_turn_idx",
+            "jobs",
+            &["producer", "state", "queue", "run_at"],
+        )),
+        Step::DropIndex {
+            table: "jobs",
+            name: "jobs_producer_idx",
+        },
+    ],
+);
 
 #[cfg(test)]
 mod tests {
@@ -151,7 +205,7 @@ mod tests {
     fn schema_renders_on_every_dialect() {
         for dialect in [Dialect::Postgres, Dialect::MySql, Dialect::Sqlite] {
             let statements = render(SCHEMA, dialect).expect("valid schema");
-            assert_eq!(statements.len(), 8, "{dialect:?}");
+            assert_eq!(statements.len(), 13, "{dialect:?}");
             assert!(statements[0].contains("jobs_unique_key_key"));
         }
         assert!(SCHEMA.iter().all(|m| m.provider == PROVIDER));

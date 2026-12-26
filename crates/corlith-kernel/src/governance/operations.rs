@@ -12,10 +12,14 @@ use corlith_entity::KvStore;
 use corlith_jobs::Enqueued;
 use serde_json::{Value, json};
 
-use super::{Actor, Authority, Governance, RecordLock, Target, actions, require_step_up, said};
+use super::{
+    Actor, Authority, Governance, JOBS_ADMINISTER, RecordLock, Target, actions, require_step_up,
+    said,
+};
 use crate::backup::schedule;
 use crate::context::AppContext;
 use crate::deploy::{self, Begin, Deploy, Phase, SITE_DEPLOY, State};
+use crate::jobs::NEVER_PAUSED;
 use crate::maintenance::{self, MAX_RETRY_AFTER, Maintenance, SITE_MAINTENANCE};
 use crate::tools::SITE_STATUS;
 
@@ -162,6 +166,76 @@ pub async fn start_backup(ctx: &AppContext, actor: &Actor) -> Result<Enqueued> {
     let queued = settle(lock, asked).await?;
     ctx.jobs.jobs().wake();
     Ok(queued)
+}
+
+/// Pause `queue` for every worker of the site: what may wait in it waits, jobs that run go on.
+/// `false` when it was paused already, which is not recorded again. Refused for the queues of
+/// [`NEVER_PAUSED`], for one the site does not have, and for one in which nothing may wait: its
+/// jobs would all run on.
+pub async fn pause_queue(ctx: &AppContext, actor: &Actor, queue: &str) -> Result<bool> {
+    require_step_up(actor)?;
+    if NEVER_PAUSED.contains(&queue) {
+        return Err(Error::invalid(
+            "queue",
+            msg!("kernel-jobs-never-paused", queue = queue),
+        ));
+    }
+    if !ctx
+        .jobs
+        .queue_names()
+        .await?
+        .iter()
+        .any(|name| name == queue)
+    {
+        return Err(Error::invalid(
+            "queue",
+            msg!("kernel-jobs-no-such-queue", queue = queue),
+        ));
+    }
+    if ctx.jobs.jobs().held_in(queue).is_empty() {
+        return Err(Error::invalid(
+            "queue",
+            msg!("kernel-jobs-nothing-waits", queue = queue),
+        ));
+    }
+    set_paused(ctx, actor, queue, true).await
+}
+
+/// Let the jobs of `queue` run again; `false` when it was not paused.
+pub async fn resume_queue(ctx: &AppContext, actor: &Actor, queue: &str) -> Result<bool> {
+    require_step_up(actor)?;
+    let changed = set_paused(ctx, actor, queue, false).await?;
+    ctx.jobs.jobs().wake();
+    Ok(changed)
+}
+
+/// The change and its record, in one transaction.
+async fn set_paused(ctx: &AppContext, actor: &Actor, queue: &str, paused: bool) -> Result<bool> {
+    let lock = ctx.governance.lock_for_records().await?;
+    let changed = async {
+        lock.0.require(actor, JOBS_ADMINISTER).await?;
+        let jobs = ctx.jobs.jobs();
+        let mut tx = lock.begin_write().await?;
+        let (action, changed) = if paused {
+            (
+                actions::JOB_QUEUE_PAUSE,
+                jobs.pause_in(&mut tx, queue).await?,
+            )
+        } else {
+            (
+                actions::JOB_QUEUE_RESUME,
+                jobs.resume_in(&mut tx, queue).await?,
+            )
+        };
+        tx.commit().await?;
+        if changed {
+            lock.record(actor, action, Target::job(queue), json!({ "queue": queue }))
+                .await?;
+        }
+        Ok(changed)
+    }
+    .await;
+    settle(lock, changed).await
 }
 
 fn waits() -> Error {

@@ -59,18 +59,6 @@ export async function resolveOrSay(name: string, page?: Page, resolve: typeof re
   }
 }
 
-/** `text` with the HTML special characters escaped. */
-export function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (char) => `&#${String(char.charCodeAt(0))};`);
-}
-
-/**
- * `<title>`: "Page · Site name", or just the site name when the page sets none.
- *
- * Inertia's head manager hands `title` over already HTML-escaped and parses the result as HTML
- * (in the browser, and verbatim into server-rendered `<head>`), so the site name is escaped too:
- * a name like `</title><meta …>` must stay text.
- */
 /** Whether `title` already begins or ends with the site's name (a `{title} | {site}` pattern). */
 function namesSite(title: string, name: string): boolean {
   // What a pattern puts between the two: a spaced bar, dot, dash or hyphen, or a colon.
@@ -80,12 +68,16 @@ function namesSite(title: string, name: string): boolean {
   );
 }
 
+/**
+ * `<title>`: "Page · Site name", or just the site name when the page sets none.
+ *
+ * Plain text in and out: Inertia's head manager hands `title` over decoded and escapes what this
+ * returns before it parses it as HTML (in the browser, and in the server-rendered `<head>`), so a
+ * name like `</title><meta …>` stays text. Escaping here as well would show the entities.
+ */
 export function pageTitle(title: string, page: Page): string {
   const site: unknown = page.props.site;
-  const name =
-    typeof site === "object" && site !== null && "name" in site && typeof site.name === "string"
-      ? escapeHtml(site.name)
-      : "";
+  const name = typeof site === "object" && site !== null && "name" in site && typeof site.name === "string" ? site.name : "";
   if (title === "" || title === name) {
     return name;
   }

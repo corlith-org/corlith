@@ -159,6 +159,7 @@ whether it can be undone, its audit action — and offered through three fronts 
 checks: the `corlith` command, the web API and the agent interface. Today's tools: `cache.clear`,
 `user.create`, `user.block`, `user.unblock`, `role.list`, `role.create`, `role.permissions`,
 `role.grant`, `role.revoke`, `config.export`, `config.import`, `search.status`, `jobs.list`,
+`jobs.show`,
 `site.status`, `site.doctor`, `routes.list`, `config.status`, `config.diff`, `config.get`,
 `config.set`, `config.delete`, `cache.invalidate`, `cache.bins`, `cache.warm`, `maintenance.on`,
 `maintenance.off`, `maintenance.status`, `deploy.run` (command line only), `deploy.status`,
