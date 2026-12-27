@@ -33,8 +33,8 @@ function PreviewNotice({ theme }: { theme: string }) {
 /**
  * Every public page's frame — home, items, terms, previews, error and account pages — drawn by
  * Corlith's own components from the theme's choices: which zones exist, the arrangement of this
- * kind of page, the pieces placed in each zone. A theme styles it (only inside the themed root,
- * and never on account pages) but supplies no markup and no code.
+ * kind of page, the pieces placed in each zone. A theme styles it (only inside the themed root)
+ * but supplies no markup and no code.
  */
 export function SiteShell({ kind, children }: { kind: PageKind; children: ReactNode }) {
   const t = useT();

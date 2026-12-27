@@ -31,12 +31,10 @@ describe("pageKind", () => {
 });
 
 describe("wantedStyles", () => {
-  it("links the tokens everywhere themed, the theme's own stylesheets never on account pages", () => {
+  it("links the tokens and the theme's own stylesheets on every themed page, account pages included", () => {
     expect(wantedStyles(THEME, "home")).toEqual([THEME.tokens, ...THEME.stylesheets]);
-    // Account pages: the colours-only token sheet, never the fonts' (thirteenth review D9).
-    expect(wantedStyles(THEME, "account")).toEqual([THEME.account_tokens]);
-    expect(wantedStyles({ ...THEME, account_tokens: null }, "account")).toEqual([]);
-    expect(wantedStyles({ ...THEME, account_tokens: "https://evil.example/x.css" }, "account")).toEqual([]);
+    expect(wantedStyles(THEME, "account")).toEqual([THEME.tokens, ...THEME.stylesheets]);
+    expect(wantedStyles({ ...THEME, tokens: "https://evil.example/x.css" }, "account")).toEqual([...THEME.stylesheets]);
     expect(wantedStyles(THEME, null)).toEqual([]);
     expect(wantedStyles(undefined, "home")).toEqual([]);
     expect(wantedStyles(BUILT_IN_THEME, "home")).toEqual([]);
@@ -46,7 +44,7 @@ describe("wantedStyles", () => {
     const styles = { sheets: ["/design-styles/site/0123456789abcdef.css", "//evil.example/x.css", 7], frame: "theme", hide_title: false };
     expect(wantedStyles(THEME, "item", styles)).toEqual([THEME.tokens, ...THEME.stylesheets, "/design-styles/site/0123456789abcdef.css"]);
     expect(wantedStyles(BUILT_IN_THEME, "item", styles)).toEqual(["/design-styles/site/0123456789abcdef.css"]);
-    expect(wantedStyles(THEME, "account", styles)).toEqual([THEME.account_tokens]);
+    expect(wantedStyles(THEME, "account", styles)).toEqual([THEME.tokens, ...THEME.stylesheets]);
     expect(wantedStyles(THEME, null, styles)).toEqual([]);
     expect(wantedStyles(BUILT_IN_THEME, "item", { sheets: "x" })).toEqual([]);
   });

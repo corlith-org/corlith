@@ -3278,13 +3278,13 @@ export interface ThemeProp {
   version: string | null;
   /** A per-session preview: only this session sees it. */
   preview: boolean;
-  /** The theme's own stylesheets (never loaded on account pages). */
+  /** The theme's own stylesheets, loaded on every themed page including account pages. */
   stylesheets: string[];
   /** The token stylesheet (colours and fonts of the settings). */
   tokens: string | null;
   /**
-   * The token stylesheet of account (credential) pages: the colours only, no font. The only
-   * theme stylesheet those pages link.
+   * The colours-only token stylesheet kept for older clients. Account pages now link
+   * `tokens` and `stylesheets` like the rest of the site.
    */
   account_tokens?: string | null;
   /** Classes of the theme's options, on the page root. */
