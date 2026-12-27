@@ -6,7 +6,7 @@ import { TextInput } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
 import { useT } from "../../hooks/useMessages";
-import { LOGIN_URL, REGISTER_URL } from "../../lib/routes";
+import { LOGIN_URL, REGISTER_URL, withTo } from "../../lib/routes";
 import type { RegisterPayload } from "../../types/contract";
 
 /**
@@ -15,9 +15,9 @@ import type { RegisterPayload } from "../../types/contract";
  * on the page the mailed link leads to, so nothing here depends on accounts that already
  * exist.
  */
-export default function Register() {
+export default function Register({ to = null }: { to?: string | null }) {
   const t = useT();
-  const form = useAppForm<RegisterPayload>({ email: "", updates_opt_in: false });
+  const form = useAppForm<RegisterPayload>({ email: "", updates_opt_in: false, to });
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     form.submit("post", REGISTER_URL);
@@ -57,7 +57,7 @@ export default function Register() {
         </div>
       </form>
       <p className="auth__links">
-        <Link href={LOGIN_URL}>{t("auth-back-to-login")}</Link>
+        <Link href={withTo(LOGIN_URL, to)}>{t("auth-back-to-login")}</Link>
       </p>
     </>
   );
