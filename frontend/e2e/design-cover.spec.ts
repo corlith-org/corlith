@@ -112,6 +112,9 @@ const onTop = (element: Locator) =>
     return hit !== null && node.contains(hit);
   });
 
+/** Waits until a press in the middle of `element` reaches it, once layout has settled. */
+const expectOnTop = (element: Locator) => expect.poll(() => onTop(element)).toBe(true);
+
 for (const way of Object.keys(WAYS)) {
   test(`a false sign-in laid over the page (${way}) lies below the site's header, notices and skip link`, async ({ page }) => {
     await open(page, way);
@@ -133,11 +136,15 @@ for (const way of Object.keys(WAYS)) {
 
 test("what opens over the page and what floats still works", async ({ page }) => {
   await open(page, "useful");
-  expect(await onTop(page.getByRole("link", { name: "Book a table" }))).toBe(true);
+  const book = page.getByRole("link", { name: "Book a table" });
+  await expectOnTop(book);
+  // A sticky sidebar meets that corner on a shorter window; the floating link stays in reach.
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await expectOnTop(book);
   await page.getByRole("button", { name: "Our menu" }).click();
   const words = page.getByText("Inside the panel.");
   await expect(words).toBeVisible();
-  expect(await onTop(words)).toBe(true);
+  await expectOnTop(words);
   await page.keyboard.press("Escape");
   await expect(words).toBeHidden();
 });
