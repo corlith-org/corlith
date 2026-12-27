@@ -86,7 +86,7 @@ test.describe("account self-service", () => {
     // Only the address is asked for here: the username is chosen on the link's page.
     await expect(page.getByLabel("Username")).toHaveCount(0);
     await expect(page.getByRole("checkbox", { name: "Email me product updates and security updates" })).not.toBeChecked();
-    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Email", { exact: true }).fill(email);
     await page.getByRole("button", { name: "Send the link" }).click();
     await expect(page).toHaveURL(/\/login$/);
     const answer = await flash(page);
@@ -157,7 +157,7 @@ test.describe("account self-service", () => {
     const pending = unique("pending");
     const address = `${pending}@example.com`;
     await page.goto("/register");
-    await page.getByLabel("Email").fill(address);
+    await page.getByLabel("Email", { exact: true }).fill(address);
     await page.getByRole("button", { name: "Send the link" }).click();
     await expect(page).toHaveURL(/\/login$/);
     await mailTo(request, address);
@@ -225,7 +225,7 @@ test.describe("account self-service", () => {
 
     // The same for sign-up: an address with an account gets a notice, not an answer.
     await page.goto("/register");
-    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Email", { exact: true }).fill(email);
     await page.getByRole("button", { name: "Send the link" }).click();
     await expect(page).toHaveURL(/\/login$/);
     expect(await flash(page)).toContain("If that address can be used, we have sent a message to it");
@@ -236,7 +236,7 @@ test.describe("account self-service", () => {
     const old = `${mover}@example.com`;
     const next = `${mover}-next@example.com`;
     await page.goto("/register");
-    await page.getByLabel("Email").fill(old);
+    await page.getByLabel("Email", { exact: true }).fill(old);
     await page.getByRole("button", { name: "Send the link" }).click();
     await expect(page).toHaveURL(/\/login$/);
     await page.goto(linkTo((await mailTo(request, old)).text, "/verify"));
