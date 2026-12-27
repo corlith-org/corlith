@@ -194,10 +194,15 @@ impl PageKind {
         }
     }
 
-    /// Whether the theme's own stylesheets apply on this kind of page. Pages that take
-    /// credentials show the theme's layout, zones, colours, fonts and logo through Corlith's
-    /// own styles only, so no theme can restyle, move, hide or overlay a password field.
+    /// Whether the theme's own stylesheets apply on this kind of page. Account pages take
+    /// the same sheets as the rest of the site, so sign-in matches the public look.
     pub fn themed_styles(self) -> bool {
+        true
+    }
+
+    /// Whether a page's own design sheets apply. Account pages keep the site theme and skip
+    /// designs, so a designed page cannot restyle the credential form.
+    pub fn design_styles(self) -> bool {
         self != PageKind::Account
     }
 }
@@ -252,7 +257,9 @@ mod tests {
         );
         assert_eq!(PageKind::of_component("Admin/Dashboard"), None);
         assert_eq!(PageKind::of_component("Admin/Plugins/Page"), None);
-        assert!(!PageKind::Account.themed_styles());
+        assert!(PageKind::Account.themed_styles());
         assert!(PageKind::Home.themed_styles());
+        assert!(!PageKind::Account.design_styles());
+        assert!(PageKind::Home.design_styles());
     }
 }

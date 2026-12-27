@@ -558,9 +558,9 @@ interface ThemeProp {
   id: string | null;                     // null: the built-in look (no theme, or one that cannot be used)
   version: string | null;
   preview: boolean;                      // this session's preview: only it sees it
-  stylesheets: string[];                 // `/theme-assets/<id>/<fingerprint>/<path>`, never loaded on account pages
+  stylesheets: string[];                 // `/theme-assets/<id>/<fingerprint>/<path>`, loaded on account pages too
   tokens: string | null;                 // `/theme-tokens/<id>/<fingerprint>.css`
-  account_tokens?: string | null;        // the account pages' token sheet: colours only, no font; the one theme sheet they link
+  account_tokens?: string | null;        // colours-only token sheet kept for older clients; account pages now link `tokens`
   classes: string[];                     // `theme-<option>-<value>`, `theme-<option>`
   zones: ZoneName[];                     // the zones the theme's pages have
   arrangements: Record<PageKind, Arrangement>;

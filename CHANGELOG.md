@@ -8,6 +8,12 @@ things work; read its entry before you upgrade. Releases are made as
 
 ## [Unreleased]
 
+### Changed
+
+- Sign-in, registration and the other account pages load the site theme's token stylesheet and
+  stylesheets, and carry the themed look, so they match the rest of the site. Design sheets still
+  stay off those pages. The administration still carries no theme.
+
 ## [0.2.0] - 2026-12-24
 
 The first published release. If your site runs the unreleased 0.1.0 of December 2026, read "Before you

@@ -61,20 +61,19 @@ export function isThemeStyle(href: string): boolean {
 }
 
 /**
- * The stylesheets a page of `kind` links: the token stylesheet on every themed page — on account
- * pages the colours-only one, nothing else — and the theme's own stylesheets only on pages that take
- * no credentials, nothing in the admin. The sheets of the page's designs (`pageStyles`) come last, on
- * the same pages as the theme's.
+ * The stylesheets a page of `kind` links: the token stylesheet and the theme's own stylesheets on
+ * every themed page, account pages included, and nothing in the admin. The sheets of the page's
+ * designs (`pageStyles`) come last, on every themed page except account pages.
  */
 export function wantedStyles(theme: ThemeProp | undefined, kind: PageKind | null, pageStyles?: unknown): string[] {
   if (theme === undefined || kind === null) {
     return [];
   }
-  if (kind === "account") {
-    return typeof theme.account_tokens === "string" ? [theme.account_tokens].filter(isThemeStyle) : [];
-  }
   const hrefs = theme.tokens === null ? [] : [theme.tokens];
-  hrefs.push(...theme.stylesheets, ...sheetsOf(pageStyles));
+  hrefs.push(...theme.stylesheets);
+  if (kind !== "account") {
+    hrefs.push(...sheetsOf(pageStyles));
+  }
   return hrefs.filter(isThemeStyle);
 }
 

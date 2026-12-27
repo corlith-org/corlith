@@ -80,14 +80,13 @@ test.describe("themes", () => {
     await visitor.close();
   });
 
-  test("sign-in pages show the theme's layout but never its stylesheets", async ({ page }) => {
+  test("sign-in pages show the theme's layout and stylesheets", async ({ page }) => {
     await useDefaultTheme(page);
     await logout(page);
     await page.goto("/login");
-    await expect(page.locator(".corlith-site")).toBeVisible();
-    await expect(page.locator(".corlith-site")).not.toHaveClass(/corlith-themed/);
-    await expect(page.locator('link[data-theme-style][href^="/theme-assets/"]')).toHaveCount(0);
-    await expect(page.locator('link[data-theme-style][href^="/theme-tokens/"]')).toHaveCount(1);
+    await expect(page.locator(".corlith-site.corlith-themed")).toBeVisible();
+    await expect(page.locator('link[data-theme-style][href^="/theme-assets/harbour/"]')).toHaveCount(1);
+    await expect(page.locator('link[data-theme-style][href^="/theme-tokens/harbour/"]')).toHaveCount(1);
     await expect(page.getByLabel("Password")).toBeVisible();
     // The admin never carries a theme, even after a public page was visited in the same tab.
     await page.goto("/");
