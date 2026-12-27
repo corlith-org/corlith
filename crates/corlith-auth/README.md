@@ -49,13 +49,15 @@ Nothing a public caller sees may depend on whether an account exists.
   expose it to the public: public sign-up goes through `start_registration`.
 - **Shape errors** (a malformed email or username, or a password-policy failure) are
   reported, because they depend only on the input.
-- **Usernames.** A sign-up asks for an address only; the username is chosen with the
+- **Usernames.** A sign-up asks for an address, and may record whether the visitor asked
+  for product and security update emails (default off; stored on the new pending account;
+  a later request for the same address does not change it). The username is chosen with the
   password when the address is confirmed (`verify_email`), checked after the token. Whether a
   username is free therefore never depends on another address (seventh review X1: a sign-up
   that held the requested username only for unknown addresses told a second sign-up with
   the same username whether the first address had an account), and only a link's holder
   learns whether a username is taken. A pending account carries a placeholder
-  (`pending_username`) until then.
+  (`pending_username`) until then. Nothing sends those update emails yet.
 - **Confirming an account's address** (`start_address_confirmation`, `confirm_address`) writes a token
   whatever the address is, also when it is another account's, whose owner gets the notice then. The
   link is bound to the account, the address and the credential epoch.

@@ -238,7 +238,25 @@ const TWO_STEP_ENROLMENT_CODES: Table = Table::new(crate::two_step::ENROLMENT_TA
     .on_delete(OnDelete::Cascade)]);
 
 /// The auth schema, for [`corlith_db::Db::migrate`].
-pub const SCHEMA: &[Migration] = &[CREATE, TWO_STEP, ENROLMENT_CODES, LOANS, ADDRESSES];
+pub const SCHEMA: &[Migration] = &[
+    CREATE,
+    TWO_STEP,
+    ENROLMENT_CODES,
+    LOANS,
+    ADDRESSES,
+    UPDATES_OPT_IN,
+];
+
+/// Whether the account asked, at sign-up, for product and security update emails.
+/// Default off. Nothing sends those messages yet.
+const UPDATES_OPT_IN: Migration = Migration::new(
+    PROVIDER,
+    "0006_updates_opt_in",
+    &[Step::AddColumn {
+        table: "users",
+        column: Column::new("updates_opt_in", Type::Bool).default(ColumnDefault::Bool(false)),
+    }],
+);
 
 /// What a link that confirms an address is bound to: the address that waits, its folded form
 /// (what personal data is found by), and the account's credential epoch. `NULL` for other links.

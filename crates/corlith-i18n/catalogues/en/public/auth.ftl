@@ -20,6 +20,7 @@ auth-forgot-description = Enter the email address of your account and we will ma
 
 ## Sign up.
 auth-register-description = We will mail a link to confirm your address; there you choose your username and password.
+auth-register-updates = Email me product updates and security updates
 
 ## The page a mailed link leads to.
 auth-reset-title = Choose a new password

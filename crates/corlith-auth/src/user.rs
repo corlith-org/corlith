@@ -941,6 +941,23 @@ impl UserService {
         Ok(at.map(|at| at.as_datetime()))
     }
 
+    /// Whether the account asked, at sign-up, for product and security update emails.
+    /// Default off. Nothing sends those messages yet.
+    pub async fn updates_opt_in(&self, id: Uuid) -> Result<bool> {
+        let (opt_in,): (bool,) = self
+            .db
+            .fetch_optional(
+                &Query::select()
+                    .column("updates_opt_in")
+                    .from("users")
+                    .and_where(Expr::col("id").eq(id))
+                    .to_owned(),
+            )
+            .await?
+            .ok_or_else(|| Error::not_found("user"))?;
+        Ok(opt_in)
+    }
+
     pub async fn delete(&self, gate: &crate::Authorized, id: Uuid) -> Result<()> {
         gate.admitted_by(self.mint.as_ref())?;
         let deleted = self

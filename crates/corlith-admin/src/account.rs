@@ -6,8 +6,8 @@
 //! address); these handlers only connect them to pages:
 //!
 //! * a request is answered with one message whether or not the address has an account; a
-//!   sign-up asks for the address only, and the username is chosen with the password on the
-//!   page the link leads to (seventh review X1);
+//!   sign-up asks for the address (and an optional updates opt-in, off by default), and the
+//!   username is chosen with the password on the page the link leads to (seventh review X1);
 //! * a token is read from the URL only to render the form and travels in the POST body;
 //!   pages that carry one are never cached and send `Referrer-Policy: no-referrer`;
 //! * every unusable token gives the same error, a password that fails the policy (or a taken
@@ -136,12 +136,14 @@ pub async fn register_page(
     inertia.render("Auth/Register", Props::new()).await
 }
 
-/// `{ email }`: no username is asked for here (it is chosen on the verify page, by the
-/// holder of the link).
+/// `{ email, updates_opt_in }`: no username is asked for here (it is chosen on the verify
+/// page, by the holder of the link). `updates_opt_in` defaults off.
 #[derive(Debug, Deserialize)]
 pub struct RegisterInput {
     #[serde(default)]
     email: String,
+    #[serde(default)]
+    updates_opt_in: bool,
 }
 
 pub async fn register(
@@ -156,7 +158,10 @@ pub async fn register(
     let outcome = ctx
         .mail
         .requests()?
-        .request_registration(SignUp::new(input.email), ip)
+        .request_registration(
+            SignUp::new(input.email).updates_opt_in(input.updates_opt_in),
+            ip,
+        )
         .await?;
     answered(
         &inertia,

@@ -277,6 +277,13 @@ async fn sign_up_verify_and_log_in(db: Db) {
         .expect("reads")
         .expect("exists");
     assert_eq!(pending.status, corlith_auth::UserStatus::Pending);
+    assert!(
+        !ctx.users
+            .updates_opt_in(pending.id)
+            .await
+            .expect("reads the choice"),
+        "a register payload without updates_opt_in stores the default, off"
+    );
     let attempt = post(
         &mut client,
         "/login",
@@ -431,6 +438,52 @@ async fn sign_up_verify_and_log_in(db: Db) {
     assert!(
         garbage.location() == Some("/verify"),
         "a malformed token is not put into a URL"
+    );
+}
+
+#[corlith_db::test]
+async fn register_stores_the_updates_choice_from_the_payload(db: Db) {
+    let (app, sent) = app_with_mail(db, Registration::Open, json!({})).await;
+    let ctx = app.context();
+    let mut client = visitor(&app).await;
+
+    let response = post(
+        &mut client,
+        "/register",
+        json!({ "email": "optin@example.com", "updates_opt_in": true }),
+    )
+    .await;
+    assert_redirect(&response, 302, "/login");
+    deliver(ctx).await;
+    assert_eq!(sent.sent().len(), 1);
+    let pending = ctx
+        .users
+        .find_by_email("optin@example.com")
+        .await
+        .expect("reads")
+        .expect("exists");
+    assert!(
+        ctx.users
+            .updates_opt_in(pending.id)
+            .await
+            .expect("reads the choice"),
+        "the register payload stores an asked-for opt-in"
+    );
+
+    let again = post(
+        &mut client,
+        "/register",
+        json!({ "email": "optin@example.com", "updates_opt_in": false }),
+    )
+    .await;
+    assert_redirect(&again, 302, "/login");
+    deliver(ctx).await;
+    assert!(
+        ctx.users
+            .updates_opt_in(pending.id)
+            .await
+            .expect("reads the choice"),
+        "a later register request does not change the stored choice"
     );
 }
 

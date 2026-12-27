@@ -514,10 +514,12 @@ body .corlith-site a:where(.btn--danger) {
   /* What the page itself shows is one level, whatever a design moves, turns or stacks in it, with
    * or without the permission to lay something over the page: the site's own header and notices, by
    * which people know where they sign in, lie above it (docs/design/page-designer.md, section 9).
-   * What the browser itself puts on top (an open dialog or popover) stays there. */
+   * The level is above the sidebar and the footer, so a part that floats in a corner stays in reach
+   * when a sticky sidebar or the footer meets it. What the browser itself puts on top (an open
+   * dialog or popover) stays there. */
   .corlith-site .site-main {
     isolation: isolate !important;
-    z-index: 0 !important;
+    z-index: 1 !important;
   }
 
   /* No theme lifts the whole of it over the header either. */

@@ -1318,10 +1318,12 @@ Two settings control how people get accounts. They are set by whoever runs the s
 `[accounts]`; see the [self-hosting guide](self-hosting.md#accounts).
 
 - **Sign-up** (`accounts.registration`) is **closed** by default. When it is `open`, the login
-  page has a **Create an account** link. A visitor enters only an email address. They are mailed
+  page has a **Create an account** link. A visitor enters an email address, and may tick a box
+  to receive product updates and security updates (off unless they tick it). They are mailed
   a link. On the page it opens they choose a username and a password. Nobody can claim an
   address they cannot read mail for. The answer to the sign-up form is the same whether or not
-  the address already has an account.
+  the address already has an account. The choice is stored on the new account. Those update
+  emails are not sent yet.
 - **Password reset** (`accounts.password_reset`) is **on** by default. A **Forgot your
   password?** link asks for an email address and mails a link to choose a new password.
   Resetting a password ends every session of the account, and the owner is mailed a notice that

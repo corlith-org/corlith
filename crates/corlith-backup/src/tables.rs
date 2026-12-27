@@ -151,6 +151,7 @@ pub const TABLES: &[(&str, Table)] = &[
             ("last_login_at", Blank),
             ("email_verified_at", Keep),
             ("credential_epoch", Keep),
+            ("updates_opt_in", Keep),
         ]),
     ),
     (

@@ -10732,6 +10732,7 @@
     "auth-pass-title": "This page has a password",
     "auth-password": "Password",
     "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
+    "auth-register-updates": "Email me product updates and security updates",
     "auth-repeat-password": "Repeat the password",
     "auth-reset-submit": "Change password",
     "auth-reset-title": "Choose a new password",

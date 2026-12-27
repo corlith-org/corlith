@@ -85,6 +85,7 @@ test.describe("account self-service", () => {
     await expect(page).toHaveURL(/\/register$/);
     // Only the address is asked for here: the username is chosen on the link's page.
     await expect(page.getByLabel("Username")).toHaveCount(0);
+    await expect(page.getByRole("checkbox", { name: "Email me product updates and security updates" })).not.toBeChecked();
     await page.getByLabel("Email").fill(email);
     await page.getByRole("button", { name: "Send the link" }).click();
     await expect(page).toHaveURL(/\/login$/);

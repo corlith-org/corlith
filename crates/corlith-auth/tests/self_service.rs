@@ -56,6 +56,80 @@ async fn register(h: &Harness, username: &str) -> corlith_auth::SecretToken {
 }
 
 #[corlith_db::test]
+async fn sign_up_stores_the_updates_choice_and_leaves_it_off_by_default(db: Db) {
+    let h = Harness::with_self_service(db, generous()).await;
+
+    assert_eq!(
+        h.users
+            .request_registration(SignUp::new("quiet@example.com"), IP)
+            .await
+            .expect("requests"),
+        RequestOutcome::Accepted
+    );
+    let quiet = h
+        .users
+        .find_by_email("quiet@example.com")
+        .await
+        .expect("reads")
+        .expect("pending");
+    assert!(
+        !h.users.updates_opt_in(quiet.id).await.expect("ok"),
+        "default off"
+    );
+
+    assert_eq!(
+        h.users
+            .request_registration(SignUp::new("news@example.com").updates_opt_in(true), IP)
+            .await
+            .expect("requests"),
+        RequestOutcome::Accepted
+    );
+    let news = h
+        .users
+        .find_by_email("news@example.com")
+        .await
+        .expect("reads")
+        .expect("pending");
+    assert!(h.users.updates_opt_in(news.id).await.expect("ok"));
+
+    // A later request for the same pending address does not change the stored choice.
+    assert_eq!(
+        h.users
+            .request_registration(SignUp::new("news@example.com"), IP)
+            .await
+            .expect("requests"),
+        RequestOutcome::Accepted
+    );
+    assert!(h.users.updates_opt_in(news.id).await.expect("ok"));
+
+    let token = h
+        .notifier
+        .token_for("news@example.com", TokenPurpose::VerifyEmail)
+        .expect("verification sent");
+    let verified = h
+        .users
+        .verify_email(
+            &corlith_auth::testing::authorized(),
+            token.expose(),
+            "news",
+            PASSWORD,
+        )
+        .await
+        .expect("verifies");
+    assert!(h.users.updates_opt_in(verified.id).await.expect("ok"));
+
+    // An address that already has an account keeps its stored choice.
+    assert_eq!(
+        h.users
+            .request_registration(SignUp::new("news@example.com").updates_opt_in(false), IP)
+            .await
+            .expect("requests"),
+        RequestOutcome::Accepted
+    );
+    assert!(h.users.updates_opt_in(verified.id).await.expect("ok"));
+}
+
+#[corlith_db::test]
 async fn sign_up_creates_a_pending_account_that_verification_activates(db: Db) {
     let h = Harness::with_self_service(db, generous()).await;
     let token = register(&h, "newbie").await;
@@ -85,6 +159,10 @@ async fn sign_up_creates_a_pending_account_that_verification_activates(db: Db) {
     assert_eq!(
         h.users.email_verified_at(pending.id).await.expect("ok"),
         None
+    );
+    assert!(
+        !h.users.updates_opt_in(pending.id).await.expect("ok"),
+        "update emails stay off unless the sign-up asked for them"
     );
     assert!(
         h.users
@@ -157,6 +235,10 @@ async fn sign_up_creates_a_pending_account_that_verification_activates(db: Db) {
         .authenticate("newbie@example.com", PASSWORD, IP)
         .await
         .expect("logs in after verification");
+    assert!(
+        !h.users.updates_opt_in(verified.id).await.expect("ok"),
+        "verification keeps the stored choice"
+    );
 
     // Single use.
     assert_eq!(

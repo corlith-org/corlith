@@ -183,7 +183,7 @@ unless `mail.allow_plaintext` is set, and never sends credentials unencrypted ex
 key in it, stops the start. Mail is delivered by the workers of the `mail` queue.
 
 Accounts (`[accounts]`): public sign-up is **off** by default. `accounts.registration = "open"` (`CORLITH_ACCOUNTS__REGISTRATION=open`)
-adds `/register` and `/verify`: a visitor gives only an address, follows the link mailed to it and chooses a username and a
+adds `/register` and `/verify`: a visitor gives an address, may tick a box to receive product and security update emails (off by default; the choice is stored on the new account; those emails are not sent yet), follows the link mailed to it and chooses a username and a
 password there, so an address cannot be claimed by someone who does not read its mail, and nothing a sign-up shows depends on
 whether another address has an account; unconfirmed sign-ups appear as pending in "People" (delete, or send the link again; they
 cannot be given roles) and are removed once their link has expired, three days after they were created at the latest, by an hourly

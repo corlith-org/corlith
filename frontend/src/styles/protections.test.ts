@@ -89,6 +89,16 @@ describe("the layers (docs/design/page-designer.md, 4.3)", () => {
     const link = /\.skip-link\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(Number(/z-index: (\d+)/.exec(link)?.[1])).toBeGreaterThan(50);
   });
+
+  it("keep the page above the sidebar and footer, and below the header", () => {
+    const layered = protectLayers(css).join("\n");
+    const main = /\.corlith-site \.site-main\s*\{([^}]*)\}/.exec(layered)?.[1] ?? "";
+    const header = /\.corlith-site > :is\(\.site-header, .preview-notice, \[data-zone="announcement"\]\)\s*\{([^}]*)\}/.exec(layered)?.[1] ?? "";
+    const pageLevel = Number(/z-index: (\d+)/.exec(main)?.[1]);
+    const headerLevel = Number(/z-index: (\d+)/.exec(header)?.[1]);
+    expect(pageLevel).toBeGreaterThan(0);
+    expect(pageLevel).toBeLessThan(headerLevel);
+  });
 });
 
 describe("the focus ring is painted whatever a theme does (fourteenth review E2)", () => {
