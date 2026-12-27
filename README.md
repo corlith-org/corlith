@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="docs/guide/README.md">Guides</a> ·
+  <a href="AGENTS.md">AGENTS.md</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
   <a href="SECURITY.md">Security</a>
