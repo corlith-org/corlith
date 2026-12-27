@@ -109,7 +109,7 @@ fn token_in(email: &corlith_mail::Email, page: &str) -> String {
         .find(&link)
         .unwrap_or_else(|| panic!("no {page} link in {text}"));
     text[start + link.len()..]
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || c == '&')
         .next()
         .expect("token")
         .to_owned()
@@ -247,7 +247,7 @@ async fn sign_up_verify_and_log_in(db: Db) {
     let login = page(&mut client, "/login", "Auth/Login").await;
     assert_eq!(login.props["accounts"]["registration"], json!(true));
     let form = page(&mut client, "/register", "Auth/Register").await;
-    assert_props(&form, &[]);
+    assert_props(&form, &["to"]);
 
     // The request (an address only: the username is chosen on the link's page): one message,
     // whatever happens next; nothing is sent on the request path.
@@ -432,6 +432,62 @@ async fn sign_up_verify_and_log_in(db: Db) {
         garbage.location() == Some("/verify"),
         "a malformed token is not put into a URL"
     );
+}
+
+#[corlith_db::test]
+async fn sign_up_keeps_the_page_to_go_on_to(db: Db) {
+    let (app, sent) = app_with_mail(db, Registration::Open, json!({})).await;
+    let ctx = app.context();
+    let mut client = visitor(&app).await;
+    let onward = "/oauth/authorize?client_id=corlith-hosting";
+    let encoded = "%2Foauth%2Fauthorize%3Fclient_id%3Dcorlith-hosting";
+
+    let register = client.inertia_get(&format!("/register?to={encoded}")).await;
+    assert_eq!(register.page().props["to"], json!(onward));
+
+    let asked = post(
+        &mut client,
+        "/register",
+        json!({ "email": "dana@example.com", "to": onward }),
+    )
+    .await;
+    assert_redirect(&asked, 302, &format!("/login?to={encoded}"));
+    deliver(ctx).await;
+    let mails = sent.sent();
+    assert_eq!(mails.len(), 1);
+    let text = mails[0].text.as_deref().expect("text body");
+    assert!(
+        text.contains(&format!("/verify?token=")) && text.contains(&format!("&to={encoded}")),
+        "{text}"
+    );
+    let token = token_in(&mails[0], "/verify");
+
+    let verify = client
+        .inertia_get(&format!("/verify?token={token}&to={encoded}"))
+        .await;
+    assert_eq!(verify.page().props["to"], json!(onward));
+
+    let done = post(
+        &mut client,
+        "/verify",
+        json!({
+            "token": token,
+            "username": "dana",
+            "password": NEW_PASSWORD,
+            "password_confirmation": NEW_PASSWORD,
+            "to": onward
+        }),
+    )
+    .await;
+    assert_redirect(&done, 302, &format!("/login?to={encoded}"));
+
+    let logged_in = post(
+        &mut client,
+        "/login",
+        json!({ "identifier": "dana", "password": NEW_PASSWORD, "to": onward }),
+    )
+    .await;
+    assert_redirect(&logged_in, 302, onward);
 }
 
 #[corlith_db::test]

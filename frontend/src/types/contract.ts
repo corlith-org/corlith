@@ -1544,6 +1544,8 @@ export interface LoginProps {
 /** `POST /register`: the address only (the username is chosen on the link's page). */
 export interface RegisterPayload {
   email: string;
+  /** The page of this site to go on to after sign-in. */
+  to?: string | null;
 }
 
 export interface ForgotPasswordPayload {
@@ -1553,6 +1555,8 @@ export interface ForgotPasswordPayload {
 /** The page a mailed link leads to (`Auth/Verify`, `Auth/ResetPassword`, `Auth/SignInLink`): the token from the URL, '' when it has none. */
 export interface TokenPageProps {
   token: string;
+  /** The page of this site to go on to after sign-in. */
+  to?: string | null;
 }
 
 /** `POST /sign-in-link`. */
@@ -1566,6 +1570,8 @@ export interface TokenPayload {
   username?: string;
   password: string;
   password_confirmation: string;
+  /** The page of this site to go on to after sign-in. */
+  to?: string | null;
 }
 
 /** A suppressed address (`Admin/Mail/Index`). */
