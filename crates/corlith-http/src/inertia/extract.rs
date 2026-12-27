@@ -169,7 +169,16 @@ impl Inertia {
             Some(session) => session::take_intended(session).await?,
             None => None,
         };
-        Ok(self.redirect(intended.as_deref().unwrap_or(default)))
+        let target = intended.as_deref().unwrap_or(default);
+        // `/oauth/` is answered by the OpenID provider, not an Inertia page. A 302
+        // would make the login visit follow that provider on to another host, which
+        // the Inertia client reports as no response. A full visit lets the browser
+        // continue to the hosted-site flow.
+        if target.starts_with("/oauth/") {
+            Ok(self.location(target))
+        } else {
+            Ok(self.redirect(target))
+        }
     }
 
     /// Full page visit to `url`, which may be external: `409` + `X-Inertia-Location` for
