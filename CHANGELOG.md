@@ -98,6 +98,9 @@ things work; read its entry before you upgrade. Releases are made as
 
 ### Fixed
 
+- Somebody who signs up on the way to another page of the site, such as a sign-in another service asked
+  for, goes on to it once the address is confirmed. The mailed link carries the page, which is only
+  ever one of this site.
 - A background job that you cancel while it runs no longer runs again when its attempt fails, its server
   stops or goes away, or a plugin puts it off. `corlith jobs cancel` and the Jobs page no longer say that a
   job had finished when it had just been put back to wait.

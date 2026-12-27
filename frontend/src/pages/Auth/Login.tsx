@@ -6,7 +6,7 @@ import { TextInput } from "../../components/inputs";
 import { PageHeader } from "../../components/PageHeader";
 import { useAppForm } from "../../hooks/useAppForm";
 import { useT } from "../../hooks/useMessages";
-import { FORGOT_PASSWORD_URL, REGISTER_URL } from "../../lib/routes";
+import { FORGOT_PASSWORD_URL, REGISTER_URL, withTo } from "../../lib/routes";
 import type { LoginPayload, LoginProps } from "../../types/contract";
 
 export default function Login({ accounts, to }: LoginProps) {
@@ -59,7 +59,7 @@ export default function Login({ accounts, to }: LoginProps) {
         <p className="auth__links">
           {accounts.password_reset && <Link href={FORGOT_PASSWORD_URL}>{t("auth-forgot-title")}</Link>}
           {accounts.password_reset && accounts.registration && " "}
-          {accounts.registration && <Link href={REGISTER_URL}>{t("auth-create-account")}</Link>}
+          {accounts.registration && <Link href={withTo(REGISTER_URL, to)}>{t("auth-create-account")}</Link>}
         </p>
       )}
     </>

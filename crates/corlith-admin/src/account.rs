@@ -117,12 +117,39 @@ async fn answered(
     outcome: RequestOutcome,
     accepted: Text,
     throttled: impl FnOnce(u64) -> Message,
+    next: &str,
 ) -> Result<Response, HttpError> {
     let message = match outcome {
         RequestOutcome::Accepted => accepted,
         RequestOutcome::Throttled { retry_after } => throttled(wait_minutes(retry_after)).into(),
     };
-    done(inertia, session, message, LOGIN).await
+    done(inertia, session, message, next).await
+}
+
+/// Percent-encode a query value so `to` can carry another path's own query.
+fn query_value(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// `path`, keeping a safe local `to` when the visitor is on the way somewhere.
+fn with_to(path: &str, to: Option<&str>) -> String {
+    match crate::auth::onward(to) {
+        Some(to) => format!("{path}?to={}", query_value(&to)),
+        None => path.to_owned(),
+    }
+}
+
+fn login_with(to: Option<&str>) -> String {
+    with_to(LOGIN, to)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -130,20 +157,27 @@ async fn answered(
 
 pub async fn register_page(
     State(ctx): State<AppContext>,
+    Query(params): Query<Params>,
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     registration(&ctx)?;
-    inertia.render("Auth/Register", Props::new()).await
+    let to = crate::auth::onward(params.get("to").map(String::as_str));
+    inertia
+        .render("Auth/Register", Props::new().value("to", to))
+        .await
 }
 
 /// `{ email, updates_opt_in }`: no username is asked for here (it is chosen on the verify
-/// page, by the holder of the link). `updates_opt_in` defaults off.
+/// page, by the holder of the link). `updates_opt_in` defaults off. `to` is the page of this
+/// site to return to after sign-in.
 #[derive(Debug, Deserialize)]
 pub struct RegisterInput {
     #[serde(default)]
     email: String,
     #[serde(default)]
     updates_opt_in: bool,
+    #[serde(default)]
+    to: Option<String>,
 }
 
 pub async fn register(
@@ -154,13 +188,15 @@ pub async fn register(
 ) -> Result<Response, HttpError> {
     registration(&ctx)?;
     let input: RegisterInput = input.parse()?;
+    let to = crate::auth::onward(input.to.as_deref());
     let ip = client_ip(&ctx, &inertia);
     let outcome = ctx
         .mail
         .requests()?
-        .request_registration(
+        .request_registration_keeping(
             SignUp::new(input.email).updates_opt_in(input.updates_opt_in),
             ip,
+            to.clone(),
         )
         .await?;
     answered(
@@ -169,6 +205,7 @@ pub async fn register(
         outcome,
         registration_requested(),
         |minutes| msg!("admin-account-registration-throttled", minutes = minutes),
+        &login_with(to.as_deref()),
     )
     .await
 }
@@ -206,9 +243,14 @@ pub async fn forgot(
         .requests()?
         .request_password_reset(&input.email, ip)
         .await?;
-    answered(&inertia, &session, outcome, reset_requested(), |minutes| {
-        msg!("admin-account-reset-throttled", minutes = minutes)
-    })
+    answered(
+        &inertia,
+        &session,
+        outcome,
+        reset_requested(),
+        |minutes| msg!("admin-account-reset-throttled", minutes = minutes),
+        LOGIN,
+    )
     .await
 }
 
@@ -239,8 +281,14 @@ async fn token_form(
     params: &Params,
     component: &str,
 ) -> Result<Response, HttpError> {
+    let to = crate::auth::onward(params.get("to").map(String::as_str));
     let response = inertia
-        .render(component, Props::new().value("token", token_in(params)))
+        .render(
+            component,
+            Props::new()
+                .value("token", token_in(params))
+                .value("to", to),
+        )
         .await?;
     Ok(token_page(response))
 }
@@ -275,6 +323,9 @@ pub struct TokenInput {
     password: String,
     #[serde(default)]
     password_confirmation: String,
+    /// The page of this site to go on to after sign-in (`POST /verify` only).
+    #[serde(default)]
+    to: Option<String>,
 }
 
 /// Show `errors` on the page `path` again, with the token so the person can try another
@@ -285,12 +336,18 @@ pub(crate) async fn again(
     path: &str,
     token: &str,
     errors: &ValidationErrors,
+    to: Option<&str>,
 ) -> Result<Response, HttpError> {
     session::flash_errors(session, errors, None).await?;
     let target = if token_shape(token) && !token.is_empty() {
         format!("{path}?token={token}")
     } else {
         path.to_owned()
+    };
+    let target = match crate::auth::onward(to) {
+        Some(to) if target.contains('?') => format!("{target}&to={}", query_value(&to)),
+        Some(to) => format!("{target}?to={}", query_value(&to)),
+        None => target,
     };
     Ok(token_page(inertia.redirect(&target)))
 }
@@ -313,11 +370,13 @@ where
     if input.password != input.password_confirmation {
         let mut errors = ValidationErrors::new();
         errors.add("password_confirmation", mismatch());
-        return again(inertia, session, path, token, &errors).await;
+        return again(inertia, session, path, token, &errors, input.to.as_deref()).await;
     }
     match action(token.to_owned()).await {
-        Ok(_) => done(inertia, session, message, LOGIN).await,
-        Err(Error::Validation(errors)) => again(inertia, session, path, token, &errors).await,
+        Ok(_) => done(inertia, session, message, &login_with(input.to.as_deref())).await,
+        Err(Error::Validation(errors)) => {
+            again(inertia, session, path, token, &errors, input.to.as_deref()).await
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -408,7 +467,9 @@ pub async fn sign_in_link(
         Ok(user) => Ok(token_page(
             crate::auth::signed_in(&ctx, inertia, user.id).await?,
         )),
-        Err(Error::Validation(errors)) => again(&inertia, &session, SIGN_IN, token, &errors).await,
+        Err(Error::Validation(errors)) => {
+            again(&inertia, &session, SIGN_IN, token, &errors, None).await
+        }
         Err(error) => Err(error.into()),
     }
 }

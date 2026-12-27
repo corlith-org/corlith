@@ -48,7 +48,7 @@ pub struct Asked {
 const MAX_ONWARD: usize = 2_000;
 
 /// `to`, if it is a page of this site and nowhere else, as a redirect can name it.
-fn onward(to: Option<&str>) -> Option<String> {
+pub(crate) fn onward(to: Option<&str>) -> Option<String> {
     to.filter(|to| to.len() <= MAX_ONWARD)
         .and_then(corlith_http::url::local_path)
         .map(corlith_http::url::in_ascii)

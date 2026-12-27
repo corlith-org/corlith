@@ -1607,6 +1607,8 @@ export interface RegisterPayload {
   email: string;
   /** Ask for product and security update emails. Off unless the visitor ticks the box. */
   updates_opt_in: boolean;
+  /** The page of this site to go on to after sign-in. */
+  to?: string | null;
 }
 
 export interface ForgotPasswordPayload {
@@ -1616,6 +1618,8 @@ export interface ForgotPasswordPayload {
 /** The page a mailed link leads to (`Auth/Verify`, `Auth/ResetPassword`, `Auth/SignInLink`): the token from the URL, '' when it has none. */
 export interface TokenPageProps {
   token: string;
+  /** The page of this site to go on to after sign-in. */
+  to?: string | null;
 }
 
 /** `Auth/Address`: the signed-in account's own address. */
@@ -1660,6 +1664,8 @@ export interface TokenPayload {
   username?: string;
   password: string;
   password_confirmation: string;
+  /** The page of this site to go on to after sign-in. */
+  to?: string | null;
 }
 
 /** A suppressed address (`Admin/Mail/Index`). */

@@ -124,6 +124,43 @@ impl AccountLinks {
 tokio::task_local! {
     /// The notices raised by the auth flow an [`AccountRequest`] job is running.
     static CAPTURED: RefCell<Vec<AccountNotice>>;
+    /// The page a sign-up asked to return to, kept on the mailed links.
+    static ONWARD: RefCell<Option<String>>;
+}
+
+fn safe_onward(to: Option<String>) -> Option<String> {
+    to.filter(|to| {
+        to.len() <= 2_000
+            && to.starts_with('/')
+            && !to.starts_with("//")
+            && !to.contains('\\')
+            && !to.chars().any(char::is_control)
+    })
+}
+
+fn query_value(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn current_onward() -> Option<String> {
+    ONWARD.try_with(|slot| slot.borrow().clone()).ok().flatten()
+}
+
+fn with_onward(url: String) -> String {
+    match current_onward() {
+        Some(to) if url.contains('?') => format!("{url}&to={}", query_value(&to)),
+        Some(to) => format!("{url}?to={}", query_value(&to)),
+        None => url,
+    }
 }
 
 /// The `corlith_auth::AccountNotifier` to plug into `UserService::with_self_service`. It
@@ -213,6 +250,9 @@ pub struct AccountRequest {
     /// queued before languages were recorded, or outside a request).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// A same-origin page to keep on the mailed link, so sign-up can return there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onward: Option<String>,
 }
 
 impl AccountRequest {
@@ -225,6 +265,7 @@ impl AccountRequest {
                 .as_deref()
                 .and_then(language_shape)
                 .map(str::to_owned),
+            onward: None,
         }
     }
 }
@@ -466,14 +507,28 @@ impl AccountRequests {
     ) -> Result<RequestOutcome> {
         let email = sign_up.email.trim();
         validate_sign_up_email(email).into_result()?;
-        self.enqueue(AccountRequest::new(
+        self.request_registration_keeping(sign_up, client_ip, None)
+            .await
+    }
+
+    /// The same as [`Self::request_registration`], keeping `onward` on the mailed links.
+    pub async fn request_registration_keeping(
+        &self,
+        sign_up: SignUp,
+        client_ip: Option<IpAddr>,
+        onward: Option<String>,
+    ) -> Result<RequestOutcome> {
+        let email = sign_up.email.trim();
+        validate_sign_up_email(email).into_result()?;
+        let mut request = AccountRequest::new(
             RequestKind::Registration {
                 email: email.to_owned(),
                 updates_opt_in: sign_up.updates_opt_in,
             },
             client_ip,
-        ))
-        .await
+        );
+        request.onward = safe_onward(onward);
+        self.enqueue(request).await
     }
 
     /// Send `ask.address` a link that confirms it for an account whose address is `of`: a shape
@@ -556,37 +611,41 @@ impl AccountRequests {
         // for the whole site; the auth flow's own per-address budget still applies, but its
         // per-client one is not charged again here: behind one shared client key it would drop
         // a real user's request that admission let through (sixth review W6).
-        let notices = CAPTURED
-            .scope(RefCell::new(Vec::new()), async {
-                let outcome = match &request.kind {
-                    RequestKind::PasswordReset { email } => {
-                        flows.request_password_reset(email).await
-                    }
-                    RequestKind::Registration {
-                        email,
-                        updates_opt_in,
-                    } => {
-                        flows
-                            .request_registration(
-                                SignUp::new(email.clone()).updates_opt_in(*updates_opt_in),
-                            )
-                            .await
-                    }
-                    RequestKind::Address {
-                        account,
-                        credential_epoch,
-                        email,
-                        ..
-                    } => {
-                        let ask = AddressAsk {
-                            account: *account,
-                            credential_epoch: *credential_epoch,
-                            address: email.clone(),
+        let notices = ONWARD
+            .scope(RefCell::new(request.onward.clone()), async {
+                CAPTURED
+                    .scope(RefCell::new(Vec::new()), async {
+                        let outcome = match &request.kind {
+                            RequestKind::PasswordReset { email } => {
+                                flows.request_password_reset(email).await
+                            }
+                            RequestKind::Registration {
+                                email,
+                                updates_opt_in,
+                            } => {
+                                flows
+                                    .request_registration(
+                                        SignUp::new(email.clone()).updates_opt_in(*updates_opt_in),
+                                    )
+                                    .await
+                            }
+                            RequestKind::Address {
+                                account,
+                                credential_epoch,
+                                email,
+                                ..
+                            } => {
+                                let ask = AddressAsk {
+                                    account: *account,
+                                    credential_epoch: *credential_epoch,
+                                    address: email.clone(),
+                                };
+                                flows.request_address(ask).await
+                            }
                         };
-                        flows.request_address(ask).await
-                    }
-                };
-                (outcome, CAPTURED.with(RefCell::take))
+                        (outcome, CAPTURED.with(RefCell::take))
+                    })
+                    .await
             })
             .await;
         let (outcome, notices) = notices;
@@ -595,14 +654,19 @@ impl AccountRequests {
             return Err(error.into());
         }
         let requested = request.language.as_deref().and_then(language_shape);
+        let onward = request.onward.clone();
         for notice in notices {
-            let email = match flows.messages(requested, &notice).await {
-                Some(messages) => {
-                    corlith_i18n::within(messages, async { self.compose(&notice) }).await
-                }
-                None => self.compose(&notice),
-            }
-            .map_err(JobError::from)?;
+            let email = ONWARD
+                .scope(RefCell::new(onward.clone()), async {
+                    match flows.messages(requested, &notice).await {
+                        Some(messages) => {
+                            corlith_i18n::within(messages, async { self.compose(&notice) }).await
+                        }
+                        None => self.compose(&notice),
+                    }
+                })
+                .await
+                .map_err(JobError::from)?;
             if let Err(error) = self
                 .inner
                 .mailer
@@ -634,7 +698,7 @@ impl AccountRequests {
                 template::VERIFY_EMAIL,
                 json!({
                     "site_name": site,
-                    "link": links.with_token(&links.verify_path, token),
+                    "link": with_onward(links.with_token(&links.verify_path, token)),
                     "expires_at": expiry(expires_at),
                 }),
             ),
@@ -642,7 +706,7 @@ impl AccountRequests {
                 template::ALREADY_REGISTERED,
                 json!({
                     "site_name": site,
-                    "login_link": links.page(&links.login_path),
+                    "login_link": with_onward(links.page(&links.login_path)),
                     "reset_link": links.page(&links.forgot_path),
                 }),
             ),
@@ -765,6 +829,7 @@ mod tests {
             },
             client_ip: None,
             language: None,
+            onward: None,
         };
         assert!(!format!("{request:?}").contains("lice"));
         assert!(!format!("{:?}", SignUpOverflow(request.clone())).contains("lice"));
@@ -787,6 +852,7 @@ mod tests {
             },
             client_ip: None,
             language: None,
+            onward: None,
         };
         assert_eq!(told_apart_by(&same), key, "one key per mailbox");
         let unparsable = AccountRequest {
@@ -795,6 +861,7 @@ mod tests {
             },
             client_ip: None,
             language: None,
+            onward: None,
         };
         assert_eq!(told_apart_by(&unparsable), "not an address");
         // Each account that asks to confirm an address has a request of its own.
@@ -807,6 +874,7 @@ mod tests {
             },
             client_ip: None,
             language: None,
+            onward: None,
         };
         let own = ask(1, 0, "alice@example.com");
         let key = told_apart_by(&own);

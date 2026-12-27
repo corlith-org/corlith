@@ -109,7 +109,7 @@ fn token_in(email: &corlith_mail::Email, page: &str) -> String {
         .find(&link)
         .unwrap_or_else(|| panic!("no {page} link in {text}"));
     text[start + link.len()..]
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || c == '&')
         .next()
         .expect("token")
         .to_owned()
@@ -247,7 +247,7 @@ async fn sign_up_verify_and_log_in(db: Db) {
     let login = page(&mut client, "/login", "Auth/Login").await;
     assert_eq!(login.props["accounts"]["registration"], json!(true));
     let form = page(&mut client, "/register", "Auth/Register").await;
-    assert_props(&form, &[]);
+    assert_props(&form, &["to"]);
 
     // The request (an address only: the username is chosen on the link's page): one message,
     // whatever happens next; nothing is sent on the request path.
@@ -485,6 +485,95 @@ async fn register_stores_the_updates_choice_from_the_payload(db: Db) {
             .expect("reads the choice"),
         "a later register request does not change the stored choice"
     );
+}
+
+#[corlith_db::test]
+async fn sign_up_goes_on_to_no_other_site(db: Db) {
+    let (app, sent) = app_with_mail(db, Registration::Open, json!({})).await;
+    let ctx = app.context();
+    let mut client = visitor(&app).await;
+    let elsewhere = [
+        "https://evil.example/",
+        "//evil.example/",
+        "/\\evil.example/",
+        "/\t/evil.example/",
+        "javascript:alert(1)",
+    ];
+    for (count, to) in elsewhere.into_iter().enumerate() {
+        let asked = post(
+            &mut client,
+            "/register",
+            json!({ "email": format!("dana{count}@example.com"), "to": to }),
+        )
+        .await;
+        assert_redirect(&asked, 302, "/login");
+        deliver(ctx).await;
+        let mails = sent.sent();
+        assert_eq!(mails.len(), count + 1, "{to}");
+        let text = mails[count].text.as_deref().expect("text body");
+        assert!(!text.contains("evil") && !text.contains("to="), "{text}");
+    }
+    let register = client
+        .inertia_get("/register?to=https%3A%2F%2Fevil.example%2F")
+        .await;
+    assert_eq!(register.page().props["to"], json!(null));
+}
+
+#[corlith_db::test]
+async fn sign_up_keeps_the_page_to_go_on_to(db: Db) {
+    let (app, sent) = app_with_mail(db, Registration::Open, json!({})).await;
+    let ctx = app.context();
+    let mut client = visitor(&app).await;
+    let onward = "/oauth/authorize?client_id=corlith-hosting";
+    let encoded = "%2Foauth%2Fauthorize%3Fclient_id%3Dcorlith-hosting";
+
+    let register = client.inertia_get(&format!("/register?to={encoded}")).await;
+    assert_eq!(register.page().props["to"], json!(onward));
+
+    let asked = post(
+        &mut client,
+        "/register",
+        json!({ "email": "dana@example.com", "to": onward }),
+    )
+    .await;
+    assert_redirect(&asked, 302, &format!("/login?to={encoded}"));
+    deliver(ctx).await;
+    let mails = sent.sent();
+    assert_eq!(mails.len(), 1);
+    let text = mails[0].text.as_deref().expect("text body");
+    assert!(
+        text.contains("/verify?token=") && text.contains(&format!("&to={encoded}")),
+        "{text}"
+    );
+    let token = token_in(&mails[0], "/verify");
+
+    let verify = client
+        .inertia_get(&format!("/verify?token={token}&to={encoded}"))
+        .await;
+    assert_eq!(verify.page().props["to"], json!(onward));
+
+    let done = post(
+        &mut client,
+        "/verify",
+        json!({
+            "token": token,
+            "username": "dana",
+            "password": NEW_PASSWORD,
+            "password_confirmation": NEW_PASSWORD,
+            "to": onward
+        }),
+    )
+    .await;
+    assert_redirect(&done, 302, &format!("/login?to={encoded}"));
+
+    let logged_in = post(
+        &mut client,
+        "/login",
+        json!({ "identifier": "dana", "password": NEW_PASSWORD, "to": onward }),
+    )
+    .await;
+    assert_eq!(logged_in.status.as_u16(), 409, "{}", logged_in.text());
+    assert_eq!(logged_in.header("x-inertia-location"), Some(onward));
 }
 
 #[corlith_db::test]

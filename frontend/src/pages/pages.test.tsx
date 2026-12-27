@@ -424,6 +424,15 @@ describe("Auth/Login account links", () => {
     expect(screen.getByRole("link", { name: "Forgot your password?" })).toHaveAttribute("href", "/forgot-password");
   });
 
+  it("keeps the page to go on to when creating an account", () => {
+    renderPage(Login, { accounts: { registration: true, password_reset: true }, to: "/oauth/authorize?client_id=corlith-hosting" });
+    expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute(
+      "href",
+      "/register?to=%2Foauth%2Fauthorize%3Fclient_id%3Dcorlith-hosting",
+    );
+    expect(screen.getByRole("link", { name: "Forgot your password?" })).toHaveAttribute("href", "/forgot-password");
+  });
+
   it("offers only what is on", () => {
     renderPage(Login, { accounts: { registration: false, password_reset: true }, to: null });
     expect(screen.queryByRole("link", { name: "Create an account" })).not.toBeInTheDocument();
@@ -463,6 +472,21 @@ describe("Auth/Register", () => {
       method: "post",
       data: { email: "alice@example.com", updates_opt_in: true },
     });
+  });
+
+  it("posts the page to go on to with the address", async () => {
+    const visits = spyVisits();
+    renderPage(Register, { to: "/oauth/authorize?client_id=corlith-hosting" });
+    await userEvent.type(screen.getByRole("textbox", { name: /Email/ }), "alice@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send the link" }));
+    expect(visit(visits).data).toMatchObject({
+      email: "alice@example.com",
+      to: "/oauth/authorize?client_id=corlith-hosting",
+    });
+    expect(screen.getByRole("link", { name: "Back to log in" })).toHaveAttribute(
+      "href",
+      "/login?to=%2Foauth%2Fauthorize%3Fclient_id%3Dcorlith-hosting",
+    );
   });
 });
 

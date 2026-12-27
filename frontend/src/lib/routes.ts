@@ -87,6 +87,11 @@ export const CONFIG_IMPORT_PREVIEW_URL = "/admin/config/import/preview";
 export const CONFIG_IMPORT_URL = "/admin/config/import";
 
 export const REGISTER_URL = "/register";
+
+/** `path`, keeping a local `to` so sign-in can return there. */
+export function withTo(path: string, to: string | null | undefined): string {
+  return to ? `${path}?to=${encodeURIComponent(to)}` : path;
+}
 export const VERIFY_URL = "/verify";
 export const FORGOT_PASSWORD_URL = "/forgot-password";
 export const RESET_PASSWORD_URL = "/reset-password";
