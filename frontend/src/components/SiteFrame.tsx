@@ -104,9 +104,8 @@ export function SiteFrame({ kind, theme, site, layout, page: { frame, look }, ac
   const t = useT();
   const alone = frame === "blank";
   const arrangement = theme.arrangements[kind];
-  // The theme's own stylesheets apply only inside this class, which pages that take
-  // credentials never carry.
-  const themed = theme.id !== null && kind !== "account";
+  // The theme's own stylesheets apply only inside this class.
+  const themed = theme.id !== null;
   const has = (zone: ZoneName) => theme.zones.includes(zone);
   // Public pages send their pieces in `layout`; sign-in and error pages with the theme.
   const all: Placed = layout?.zones ?? theme.pieces;

@@ -56,6 +56,9 @@ things work; read its entry before you upgrade. Releases are made as
 
 ### Changed
 
+- Sign-in, registration and the other account pages load the site theme's token stylesheet and
+  stylesheets, and carry the themed look, so they match the rest of the site. Design sheets still
+  stay off those pages. The administration still carries no theme.
 - The administration's menu is in groups: Content, From your plugins, Structure, Appearance, People,
   Languages and System. Where there is little room (a telephone, a window that is not tall) they are
   folded but for one, and the browser remembers which. *Your card*, *API tokens* and *Sign-in

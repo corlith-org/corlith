@@ -2742,14 +2742,11 @@ until then).
 `font-src 'self' data:`, `img-src 'self' data: blob:` plus `text.image_hosts`): theme files come
 from this site, stylesheets may name no other origin, and nothing a theme supplies is inline or a
 script. The stylesheet links of a full page load are written by the server
-(`corlith_http::PageStyles`, `ThemeStyles`): only plain same-site paths, never on `Admin/*` pages,
-and on `Auth/*` pages only the **account token stylesheet** (`account_tokens` in the `theme`
-prop). On credential pages a theme affects exactly the colour custom properties of its tokens,
-each a checked `#rrggbb` held to the contrast checks: no font, no `@font-face`, no stylesheet of
-its own, so nothing of the theme's bytes is parsed there and no glyph of a theme font can change
-what a sign-in or reset page says (thirteenth review D9). A theme font may not take the name of a
-family Corlith's own stacks fall back to (`spec::RESERVED_FAMILIES`). After client-side visits
-the frontend keeps the same links (`syncStyles`), removing them in the admin.
+(`corlith_http::PageStyles`, `ThemeStyles`): only plain same-site paths, never on `Admin/*` pages.
+`Auth/*` pages link the same token stylesheet and theme stylesheets as the rest of the site, so
+sign-in matches the public look. Design sheets stay off those pages. A theme font may not take
+the name of a family Corlith's own stacks fall back to (`spec::RESERVED_FAMILIES`). After
+client-side visits the frontend keeps the same links (`syncStyles`), removing them in the admin.
 
 ### Settings, the site's theme and previews
 

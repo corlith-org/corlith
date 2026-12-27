@@ -333,31 +333,33 @@ async fn linked_styles(client: &mut TestClient, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// D9: the credential pages linked the token sheet that declares the theme's fonts.
+/// D9 originally kept theme fonts off credential pages. Those pages now take the same
+/// token sheet and theme stylesheets as the rest of the site, so sign-in matches.
 #[corlith_db::test]
-async fn d9_credential_pages_link_only_the_colours_of_a_theme(db: Db) {
+async fn d9_credential_pages_link_the_site_theme(db: Db) {
     let (app, key) = trusted_app(db).await;
     admin(app.context()).await;
     let mut root = login(&app, "root").await;
     install_harbour(&mut root, &key, true).await;
     let mut visitor = visitor(&app).await;
     let login_page = page(&mut visitor, "/login", "Auth/Login").await;
-    let account = login_page.props["theme"]["account_tokens"]
+    let tokens = login_page.props["theme"]["tokens"]
         .as_str()
-        .expect("an account token sheet")
+        .expect("a token sheet")
         .to_owned();
-    assert_eq!(
-        linked_styles(&mut visitor, "/login").await,
-        vec![account.clone()]
+    let mut expected = vec![tokens.clone()];
+    expected.extend(
+        login_page.props["theme"]["stylesheets"]
+            .as_array()
+            .expect("stylesheets")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
     );
-    let sheet = visitor.get(&account).await;
+    assert_eq!(linked_styles(&mut visitor, "/login").await, expected);
+    let sheet = visitor.get(&tokens).await;
     assert_eq!(sheet.status, StatusCode::OK);
-    let css = sheet.text();
-    assert!(
-        !css.contains("@font-face") && !css.contains("font"),
-        "D9: a credential page's sheet declares fonts: {css}"
-    );
-    assert!(css.contains("--corlith-accent:"), "{css}");
+    assert!(sheet.text().contains("--corlith-accent:"));
 }
 
 /// D15: an unauthenticated request naming any running theme made the process compile it.

@@ -770,9 +770,8 @@ pub fn themed_path(path: &str) -> bool {
 }
 
 /// The stylesheets a full page load links ([`corlith_http::PageStyles`]): the token
-/// stylesheet on every themed page — on credential pages the colours-only one (thirteenth
-/// review D9) —, the theme's own stylesheets only on pages that take no credentials (never on
-/// `Auth/*`, never on the admin).
+/// stylesheet and the theme's own stylesheets on every themed page, including `Auth/*`.
+/// Design sheets stay off account pages. The admin links none.
 #[derive(Debug, Default)]
 pub struct ThemeStyles;
 
@@ -785,12 +784,7 @@ impl corlith_http::PageStyles for ThemeStyles {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let tokens = if kind.themed_styles() {
-            "tokens"
-        } else {
-            "account_tokens"
-        };
-        if let Some(tokens) = theme.get(tokens).and_then(Value::as_str) {
+        if let Some(tokens) = theme.get("tokens").and_then(Value::as_str) {
             out.push(tokens.to_owned());
         }
         if kind.themed_styles()
@@ -799,7 +793,7 @@ impl corlith_http::PageStyles for ThemeStyles {
             out.extend(sheets.iter().filter_map(Value::as_str).map(str::to_owned));
         }
         // The sheets of the page's designs, last: a design wins over the theme.
-        if kind.themed_styles()
+        if kind.design_styles()
             && let Some(sheets) = page
                 .props
                 .get("page_styles")
@@ -1079,7 +1073,7 @@ mod tests {
     }
 
     #[test]
-    fn stylesheets_never_reach_credential_or_admin_pages() {
+    fn stylesheets_reach_credential_pages_and_never_the_admin() {
         let theme = json!({
             "tokens": "/theme-tokens/t/a.css",
             "account_tokens": "/theme-tokens/t/c.css",
@@ -1119,11 +1113,10 @@ mod tests {
             ],
             "a design's sheets come after the theme's"
         );
-        // Credential pages: the colours-only token sheet, never the one with the theme's
-        // fonts (thirteenth review D9).
+        // Credential pages take the site theme, not a design's sheets.
         assert_eq!(
             ThemeStyles.stylesheets(&page("Auth/Login")),
-            vec!["/theme-tokens/t/c.css"]
+            vec!["/theme-tokens/t/a.css", "/theme-assets/t/b/x.css"]
         );
         assert!(ThemeStyles.stylesheets(&page("Admin/Dashboard")).is_empty());
     }

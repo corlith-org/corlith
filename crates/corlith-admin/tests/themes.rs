@@ -315,7 +315,7 @@ async fn a_theme_is_installed_reviewed_enabled_and_used(db: Db) {
 }
 
 #[corlith_db::test]
-async fn credential_pages_and_the_admin_never_load_a_themes_stylesheets(db: Db) {
+async fn credential_pages_load_the_theme_and_the_admin_never_does(db: Db) {
     let (app, key) = trusted_app(db).await;
     let ctx = app.context();
     admin(ctx).await;
@@ -328,19 +328,18 @@ async fn credential_pages_and_the_admin_never_load_a_themes_stylesheets(db: Db) 
         json!("harbour"),
         "the layout, zones and tokens apply"
     );
-    // The sign-in page links the colours-only token stylesheet (checked values only; no
-    // theme font: thirteenth review D9), never the theme's own stylesheets: a theme cannot
-    // hide, move or overlay the password field.
-    let styles = linked_styles(&mut visitor, "/login").await;
-    assert_eq!(
-        styles,
-        vec![
-            prop["account_tokens"]
-                .as_str()
-                .expect("account tokens")
-                .to_owned()
-        ]
+    // The sign-in page links the same token sheet and theme stylesheets as the public pages.
+    let mut expected = vec![prop["tokens"].as_str().expect("tokens").to_owned()];
+    expected.extend(
+        prop["stylesheets"]
+            .as_array()
+            .expect("stylesheets")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
     );
+    let styles = linked_styles(&mut visitor, "/login").await;
+    assert_eq!(styles, expected);
     // The admin: neither.
     assert!(linked_styles(&mut root, "/admin").await.is_empty());
     assert!(linked_styles(&mut root, "/admin/themes").await.is_empty());

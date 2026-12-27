@@ -160,16 +160,14 @@ describe("SiteShell", () => {
     expect(screen.queryByRole("region")).not.toBeInTheDocument();
   });
 
-  it("keeps a theme's stylesheets and scope off credential pages", () => {
+  it("gives credential pages the theme's stylesheets and scope", () => {
     renderWithPage(<SiteShell kind="account">Form</SiteShell>, {
       auth: ANONYMOUS,
       theme: theme({ account_tokens: "/theme-tokens/harbour/fedcba9876543210.css" }),
     });
     const root = document.querySelector(".corlith-site");
-    expect(root).not.toHaveClass("corlith-themed");
-    expect(root).toHaveClass("theme-density-compact");
-    // Only the colours-only token sheet: no theme font on a credential page (thirteenth review D9).
-    expect(styles()).toEqual(["/theme-tokens/harbour/fedcba9876543210.css"]);
+    expect(root).toHaveClass("corlith-themed", "theme-density-compact");
+    expect(styles()).toEqual(["/theme-tokens/harbour/0123456789abcdef.css", "/theme-assets/harbour/0123456789abcdef/theme.css"]);
     expect(screen.queryByRole("link", { name: "Log in" })).not.toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveClass("site-main--account");
   });
@@ -382,7 +380,7 @@ describe("SiteShell and languages", () => {
     document.documentElement.lang = "en";
   });
 
-  it("gives credential pages the page's lang and dir, and only the colours-only token stylesheet", () => {
+  it("gives credential pages the page's lang and dir, and the site theme stylesheets", () => {
     renderWithPage(<SiteShell kind="account">Form</SiteShell>, {
       auth: ANONYMOUS,
       theme: theme({ account_tokens: "/theme-tokens/harbour/fedcba9876543210.css" }),
@@ -390,8 +388,7 @@ describe("SiteShell and languages", () => {
     });
     expect(document.documentElement.lang).toBe("ar");
     expect(document.documentElement.dir).toBe("rtl");
-    // Never the full token sheet with the theme's fonts (thirteenth review D9).
-    expect(styles()).toEqual(["/theme-tokens/harbour/fedcba9876543210.css"]);
+    expect(styles()).toEqual(["/theme-tokens/harbour/0123456789abcdef.css", "/theme-assets/harbour/0123456789abcdef/theme.css"]);
   });
 
   it("shows the language switcher in the themed header", () => {
