@@ -6,11 +6,13 @@
 //! to the address by an [`AccountNotifier`](crate::AccountNotifier). What differs between
 //! known and unknown addresses is solely which notice the address's owner receives.
 //!
-//! **A sign-up asks for an address only** (seventh review X1). The username is chosen with the
-//! password on the confirmation page, by whoever holds the link: so whether a username is free
-//! never depends on the state of another address, and only the inbox's owner learns anything
-//! about usernames. Until then the pending account carries a placeholder username
-//! ([`pending_username`]).
+//! **A sign-up asks for an address** (seventh review X1), and may record whether the visitor
+//! asked for product and security update emails (default off; stored on the new pending
+//! account). The username is chosen with the password on the confirmation page, by whoever
+//! holds the link: so whether a username is free never depends on the state of another
+//! address, and only the inbox's owner learns anything about usernames. Until then the pending
+//! account carries a placeholder username ([`pending_username`]). Nothing sends those update
+//! emails yet.
 //!
 //! **Redeeming a link** is budgeted per client IP and per token, checked before any hashing,
 //! and only one redemption of a token hashes at a time (seventh review X3); the hashing
@@ -121,20 +123,32 @@ impl Default for SelfServiceConfig {
     }
 }
 
-/// Input for [`UserService::start_registration`]: the address only. The username and the
-/// password are chosen when the address is confirmed ([`UserService::verify_email`]), so
-/// whoever controls the inbox — and only they — chooses them; a stranger who signs up with
-/// someone else's address first can plant neither.
+/// Input for [`UserService::start_registration`]: the address, and whether the visitor
+/// asked for product and security update emails. The username and the password are chosen
+/// when the address is confirmed ([`UserService::verify_email`]), so whoever controls the
+/// inbox — and only they — chooses them; a stranger who signs up with someone else's
+/// address first can plant neither.
 #[derive(Debug, Clone, Default)]
 pub struct SignUp {
     pub email: String,
+    /// Default off. Stored on a new pending account; ignored for an address that already
+    /// has one. Nothing sends those update emails yet.
+    pub updates_opt_in: bool,
 }
 
 impl SignUp {
     pub fn new(email: impl Into<String>) -> Self {
         Self {
             email: email.into(),
+            updates_opt_in: false,
         }
+    }
+
+    /// Sets whether this sign-up asked for product and security update emails.
+    #[must_use]
+    pub fn updates_opt_in(mut self, updates_opt_in: bool) -> Self {
+        self.updates_opt_in = updates_opt_in;
+        self
     }
 }
 
@@ -316,7 +330,10 @@ impl UserService {
                 }),
                 RequestEffect::Nothing,
             ),
-            None => match self.insert_pending(email, now).await {
+            None => match self
+                .insert_pending(email, sign_up.updates_opt_in, now)
+                .await
+            {
                 Ok(user_id) => (
                     Some(self.verification_notice(user_id, email, now).await?),
                     RequestEffect::SignedUp { user_id },
@@ -869,7 +886,12 @@ impl UserService {
             .await
     }
 
-    async fn insert_pending(&self, email: &str, now: DateTime<Utc>) -> Result<Uuid> {
+    async fn insert_pending(
+        &self,
+        email: &str,
+        updates_opt_in: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Uuid> {
         let id = Uuid::now_v7();
         let username = pending_username(id);
         let now = stamp(now);
@@ -887,6 +909,7 @@ impl UserService {
                         "status",
                         "created_at",
                         "updated_at",
+                        "updates_opt_in",
                     ])
                     .values([
                         id.into(),
@@ -898,6 +921,7 @@ impl UserService {
                         UserStatus::Pending.as_str().into(),
                         now.into(),
                         now.into(),
+                        updates_opt_in.into(),
                     ])
                     .map_err(built)?
                     .to_owned(),

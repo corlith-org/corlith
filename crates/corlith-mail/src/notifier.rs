@@ -239,6 +239,9 @@ pub enum RequestKind {
     },
     Registration {
         email: String,
+        /// Default off. Older queued jobs omit it.
+        #[serde(default)]
+        updates_opt_in: bool,
     },
     /// Account `account` asks to confirm `email`: its own address, or one to change to.
     Address {
@@ -295,7 +298,7 @@ impl AccountRequest {
     fn email(&self) -> &str {
         match &self.kind {
             RequestKind::PasswordReset { email }
-            | RequestKind::Registration { email }
+            | RequestKind::Registration { email, .. }
             | RequestKind::Address { email, .. } => email,
         }
     }
@@ -466,6 +469,7 @@ impl AccountRequests {
         self.enqueue(AccountRequest::new(
             RequestKind::Registration {
                 email: email.to_owned(),
+                updates_opt_in: sign_up.updates_opt_in,
             },
             client_ip,
         ))
@@ -558,8 +562,15 @@ impl AccountRequests {
                     RequestKind::PasswordReset { email } => {
                         flows.request_password_reset(email).await
                     }
-                    RequestKind::Registration { email } => {
-                        flows.request_registration(SignUp::new(email.clone())).await
+                    RequestKind::Registration {
+                        email,
+                        updates_opt_in,
+                    } => {
+                        flows
+                            .request_registration(
+                                SignUp::new(email.clone()).updates_opt_in(*updates_opt_in),
+                            )
+                            .await
                     }
                     RequestKind::Address {
                         account,
@@ -750,6 +761,7 @@ mod tests {
         let request = AccountRequest {
             kind: RequestKind::Registration {
                 email: "Alice+x@Example.com".into(),
+                updates_opt_in: false,
             },
             client_ip: None,
             language: None,
@@ -771,6 +783,7 @@ mod tests {
         let same = AccountRequest {
             kind: RequestKind::Registration {
                 email: "alice@example.com".into(),
+                updates_opt_in: false,
             },
             client_ip: None,
             language: None,
@@ -815,6 +828,16 @@ mod tests {
         }))
         .expect("reads");
         assert_eq!(old.email(), "b@example.com");
+        assert!(
+            matches!(
+                old.kind,
+                RequestKind::Registration {
+                    updates_opt_in: false,
+                    ..
+                }
+            ),
+            "an older queued sign-up reads the updates choice as off"
+        );
         assert!(
             old.language.is_none(),
             "requests queued before languages read as none"
@@ -864,6 +887,7 @@ mod tests {
             AccountRequest::new(
                 RequestKind::Registration {
                     email: "a@example.com".into(),
+                    updates_opt_in: false,
                 },
                 None,
             )

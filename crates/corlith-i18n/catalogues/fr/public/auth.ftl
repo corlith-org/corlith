@@ -21,6 +21,7 @@ auth-forgot-description = Saisissez l’adresse e-mail de votre compte et nous v
 
 ## Sign up.
 auth-register-description = Nous enverrons un lien pour confirmer votre adresse ; vous y choisirez votre nom d’utilisateur et votre mot de passe.
+auth-register-updates = Envoyez-moi les mises à jour du produit et les mises à jour de sécurité
 
 ## The page a mailed link leads to.
 auth-reset-title = Choisir un nouveau mot de passe

@@ -1605,6 +1605,8 @@ export interface LoginProps {
 /** `POST /register`: the address only (the username is chosen on the link's page). */
 export interface RegisterPayload {
   email: string;
+  /** Ask for product and security update emails. Off unless the visitor ticks the box. */
+  updates_opt_in: boolean;
 }
 
 export interface ForgotPasswordPayload {

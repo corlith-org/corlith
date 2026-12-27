@@ -439,12 +439,30 @@ describe("Auth/Register", () => {
     expect(screen.queryByLabelText(/Password/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Username/)).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: /Email/ })).toHaveAccessibleDescription("is not a valid email address");
+    expect(screen.getByRole("checkbox", { name: "Email me product updates and security updates" })).not.toBeChecked();
     await userEvent.type(screen.getByRole("textbox", { name: /Email/ }), "alice@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Send the link" }));
     const sent = visit(visits);
-    expect(sent).toMatchObject({ url: "/register", method: "post", data: { email: "alice@example.com" } });
+    expect(sent).toMatchObject({
+      url: "/register",
+      method: "post",
+      data: { email: "alice@example.com", updates_opt_in: false },
+    });
     expect(sent.data).not.toHaveProperty("username");
     expect(screen.getByRole("link", { name: "Back to log in" })).toHaveAttribute("href", "/login");
+  });
+
+  it("posts the updates choice when the visitor ticks the box", async () => {
+    const visits = spyVisits();
+    renderPage(Register, {});
+    await userEvent.type(screen.getByRole("textbox", { name: /Email/ }), "alice@example.com");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Email me product updates and security updates" }));
+    await userEvent.click(screen.getByRole("button", { name: "Send the link" }));
+    expect(visit(visits)).toMatchObject({
+      url: "/register",
+      method: "post",
+      data: { email: "alice@example.com", updates_opt_in: true },
+    });
   });
 });
 
