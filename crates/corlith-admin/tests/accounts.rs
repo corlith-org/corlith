@@ -487,7 +487,8 @@ async fn sign_up_keeps_the_page_to_go_on_to(db: Db) {
         json!({ "identifier": "dana", "password": NEW_PASSWORD, "to": onward }),
     )
     .await;
-    assert_redirect(&logged_in, 302, onward);
+    assert_eq!(logged_in.status.as_u16(), 409, "{}", logged_in.text());
+    assert_eq!(logged_in.header("x-inertia-location"), Some(onward));
 }
 
 #[corlith_db::test]
