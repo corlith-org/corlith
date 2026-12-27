@@ -65,11 +65,23 @@ function isFileView(value: unknown): value is FileView {
   return typeof value === "object" && value !== null && typeof (value as { id?: unknown }).id === "string" && typeof (value as { url?: unknown }).url === "string";
 }
 
+export type Uploader = (rules: UploadRules, file: File, options: UploadOptions) => Promise<FileView>;
+let uploader: Uploader = uploadToSite;
+/** Where files go from now on: a page without a site behind it has none to send them to. */
+export function setUploader(next: Uploader = uploadToSite): void {
+  uploader = next;
+}
+
+/** Upload `file` as `rules` say; resolves the stored file, rejects with a {@link StreamError}. */
+export function uploadFile(rules: UploadRules, file: File, options: UploadOptions = {}): Promise<FileView> {
+  return uploader(rules, file, options);
+}
+
 /**
  * Upload `file` to `rules.url`; resolves the stored file, rejects with a {@link StreamError}. An
  * upload refused only for its CSRF token is sent once more, with the token the refusal set.
  */
-export async function uploadFile(rules: UploadRules, file: File, options: UploadOptions = {}): Promise<FileView> {
+async function uploadToSite(rules: UploadRules, file: File, options: UploadOptions): Promise<FileView> {
   try {
     return await send(rules, file, options);
   } catch (error) {

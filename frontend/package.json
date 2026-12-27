@@ -12,6 +12,7 @@
     "build": "vite build && vite build --ssr",
     "build:client": "vite build",
     "build:ssr": "vite build --ssr",
+    "build:demo": "vite build --config vite.demo.config.ts",
     "ssr": "node ../public/ssr/ssr.js",
     "lint": "eslint --max-warnings=0 .",
     "typecheck": "tsc --noEmit -p tsconfig.json",

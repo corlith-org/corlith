@@ -115,6 +115,11 @@ sign-up there (`CORLITH_ACCOUNTS__REGISTRATION=open`), so the sign-up and passwo
 suites (`cargo xtask e2e`) start their own catcher on 127.0.0.1:18269 and a second copy of the site with sign-up closed
 on 127.0.0.1:8081.
 
+### Build the Page Designer to try
+
+`npm run build:demo` in `frontend/` writes `public/demo`: the Page Designer with a page in it, as static files for any web
+server, with no account and nothing kept on a server. See it with `node e2e/design-demo/site.ts 8457`, which prints its address.
+
 ### Package the example plugin
 
 ```sh

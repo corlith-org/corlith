@@ -1281,6 +1281,10 @@ while they are changed. Element defaults and changed devices are seen after savi
 
 A form that makes an item may send `design` with the name of a composition field: the item is made as the form says, and the answer leads to its designer.
 
+*Without a site* (`frontend/src/design/demo`, `frontend/src/design/trial.ts`). `npm run build:demo` builds the designer with one page for visitors who have no account, as static files in `public/demo`. `useTrial()` is `null` in a site's designer; in the demo it holds what
+takes the place of Publish, saving and uploads, so anything new that needs a site must ask it. Three things keep the demo from the network, each enough by itself: `shutOff` replaces `fetch` and its like before the designer starts and answers from the page (`answers.ts`), the policy (`policy.ts`) allows
+its own folder alone, and Inertia has no client and may not leave. A new request of the designer is refused there until `answers.ts` answers it. Host it with the policy as a header (`demoPolicy`), as `e2e/design-demo/site.ts` does.
+
 *Tools* (`frontend/src/design/{add,structure,finder,history,clipboard,problems,prefs}`).
 
 - **Clipboard.** Copied parts are text: `{ corlith: "parts", version: 1, site, parts, design }`; a copied look is `{ corlith: "look", version: 1, site, look }`. `PartReader` reads them by the rules of each kind and writes every value anew, so a new kind or

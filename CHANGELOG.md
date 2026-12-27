@@ -53,6 +53,9 @@ things work; read its entry before you upgrade. Releases are made as
   before. So an account whose address an administrator changed can get password-reset links again.
 - `corlith personal export` and `erase`, and the page **Personal data**, include an address that waits to
   be confirmed.
+- The Page Designer to try without an account: `npm run build:demo` in `frontend/` makes a folder of
+  static files with the designer and a page in it. It sends nothing to a server; what a visitor makes
+  stays in their browser.
 
 ### Changed
 

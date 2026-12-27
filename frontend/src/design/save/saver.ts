@@ -42,8 +42,11 @@ export class Saver {
   private busy: Promise<unknown> | null = null;
   private attempts = 0;
   private stopped = false;
+  private readonly after: number;
 
-  constructor(backend: DesignBackend, read: () => { version: number; value: DesignedComposition }, start: { revision: string; published: boolean; savedAt?: string | null }) {
+  /** `after`: milliseconds from the last change to its saving. */
+  constructor(backend: DesignBackend, read: () => { version: number; value: DesignedComposition }, start: { revision: string; published: boolean; savedAt?: string | null; after?: number }) {
+    this.after = start.after ?? SAVE_AFTER;
     this.backend = backend;
     this.read = read;
     this.kept = 0;
@@ -89,7 +92,7 @@ export class Saver {
       }
       // While the server cannot be reached the pause before the next attempt stands.
       if (this.attempts === 0) {
-        this.plan(Math.max(0, Math.min(SAVE_AFTER, this.waitingSince + SAVE_AT_LEAST_EVERY - now)));
+        this.plan(Math.max(0, Math.min(this.after, this.waitingSince + SAVE_AT_LEAST_EVERY - now)));
       }
     }
   }
@@ -208,13 +211,13 @@ export class Saver {
         if (failure === null) {
           // Changed meanwhile.
           this.waitingSince = Date.now();
-          this.plan(SAVE_AFTER);
+          this.plan(this.after);
         } else if (failure.kind === "unreachable") {
           this.plan(TRY_AGAIN_AFTER[Math.min(this.attempts, TRY_AGAIN_AFTER.length - 1)] ?? 60_000);
           this.attempts += 1;
         } else if (publishing) {
           // Publishing was refused; the working copy may still be kept.
-          this.plan(SAVE_AFTER);
+          this.plan(this.after);
         }
         // Refused: the next change is sent as usual. Signed out: `retry`, once signed in.
       }
@@ -241,7 +244,7 @@ export class Saver {
   start(): void {
     this.stopped = false;
     if (this.unsaved && this.busy === null) {
-      this.plan(SAVE_AFTER);
+      this.plan(this.after);
     }
   }
 }

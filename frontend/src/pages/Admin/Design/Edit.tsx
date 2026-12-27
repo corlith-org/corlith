@@ -76,6 +76,7 @@ import { StructureList } from "../../../design/structure/StructureList";
 import { holdersOf } from "../../../design/store/document";
 import { DesignStoreProvider, useDesign, useDesignStore } from "../../../design/store/hooks";
 import { DesignStore } from "../../../design/store/store";
+import { useTrial } from "../../../design/trial";
 import { KIND_NAMES, shortName, stepText } from "../../../design/store/words";
 import { useMessages, useT } from "../../../hooks/useMessages";
 import { useShared } from "../../../hooks/useShared";
@@ -86,13 +87,14 @@ import type { DesignedComposition, DesignEditProps, Place } from "../../../types
 
 export default function DesignEdit(props: DesignEditProps) {
   const t = useT();
+  const trial = useTrial();
   const { working_copy: copy, value } = props;
   /** What the edit starts from; a working copy waits for the person's choice. */
   const [start, setStart] = useState<{ value: DesignedComposition; savedAt: string | null; from: "page" | "copy" | "asked" }>({ value, savedAt: null, from: copy === null ? "page" : "asked" });
   const [backend] = useState(() => siteBackend(props.item, props.field, props.draft_saved_at));
   return (
     <>
-      <Head title={t("admin-design-title", { title: props.item.title })} />
+      <Head title={trial?.title ?? t("admin-design-title", { title: props.item.title })} />
       <Designer key={start.from} {...props} value={start.value} savedAt={start.savedAt} backend={backend} />
       {copy !== null && start.from === "asked" && (
         <Dialog
@@ -137,6 +139,7 @@ type DesignerProps = DesignEditProps & { savedAt: string | null; backend: Return
 function Designer(props: DesignerProps) {
   const messages = useMessages();
   const { language } = useShared();
+  const trial = useTrial();
   const isRightToLeft = language?.enabled.find(({ code }) => code === props.item.language)?.dir === "rtl";
   const [prefs] = useState(() => new PrefsStore(accountPlace(props.prefs)));
   const [hidden] = useState(() => new HiddenParts());
@@ -145,7 +148,7 @@ function Designer(props: DesignerProps) {
   const [actions] = useState(() => new DesignActions(store, (id, args) => messages.format(id, args)));
   const [files] = useState(() => new CanvasFiles(props.canvas.files, props.site_styles.devices));
   const [live] = useState(() => new LiveParts((parts) => props.backend.render(parts)));
-  const [saver] = useState(() => new Saver(props.backend, () => ({ version: store.get().version, value: store.value() }), { revision: props.revision_id, published: props.item.published, savedAt: props.savedAt }));
+  const [saver] = useState(() => new Saver(props.backend, () => ({ version: store.get().version, value: store.value() }), { revision: props.revision_id, published: props.item.published, savedAt: props.savedAt, after: trial?.saveAfter }));
   useEffect(() => {
     // The settings name the files of the page, and the canvas draws those chosen from now on.
     remember(Object.values(props.canvas.files));
@@ -196,6 +199,7 @@ const SIDE_NAMES: Record<Side, string> = { history: messageId("admin-design-hist
 function Workspace({ saver, keeps, ...props }: DesignerProps & { saver: Saver; keeps: () => boolean }) {
   const t = useT();
   const { language, menu } = useShared();
+  const trial = useTrial();
   const store = useDesignStore();
   const siteStore = useSiteStore();
   const siteDevices = useSite((state) => state.value.devices);
@@ -384,7 +388,7 @@ function Workspace({ saver, keeps, ...props }: DesignerProps & { saver: Saver; k
     ...(mayStart && starters.pages.length > 0 ? [{ name: "start", label: t("admin-design-start-title"), run: () => { actions.startFromPage(true); } }] : []),
     ...(props.may.starters && store.doc.top.length > 0 ? [{ name: "keep_page", label: t("admin-design-own-keep-page"), run: () => { own.look(); setKeeping({ use: "page", name: props.item.title }); } }] : []),
     { name: "examples", label: t("admin-design-examples"), run: () => { openSide("examples"); } },
-    { name: "history", label: t("admin-design-history"), run: () => { openSide("history"); } },
+    ...(trial === null ? [{ name: "history", label: t("admin-design-history"), run: () => { openSide("history"); } }] : []),
     { name: "problems", label: t("admin-design-problems"), run: () => { openSide("problems"); } },
     ...(store.get().selected.length === 0
       ? []
@@ -506,6 +510,7 @@ function Workspace({ saver, keeps, ...props }: DesignerProps & { saver: Saver; k
           </section>
         )}
         <section className="design__page" data-region="canvas" aria-label={t("admin-design-canvas")}>
+          {trial !== null && <trial.Line small={small} />}
           <SaveTrouble
             saver={saver}
             onSettle={(choice) => {
@@ -672,6 +677,7 @@ const DEVICE_NAMES: Record<string, string> = { tablet: messageId("admin-design-d
 
 function Bar({ ref, saver, small, leftOpen, onLeft, onFind, historyOpen, onHistory, onPublish, onKeep, ...props }: DesignerProps & { /** Keep the page for later, for who may. */ onKeep: (() => void) | undefined; /** Asks first where examples are left; then calls `publish`. */ onPublish: (publish: () => void) => void; ref: React.Ref<HTMLElement>; saver: Saver; small: boolean; leftOpen: boolean; onLeft: () => void; onFind: () => void; historyOpen: boolean; onHistory: () => void }) {
   const t = useT();
+  const trial = useTrial();
   const store = useDesignStore();
   const actions = useDesignActions();
   const device = useDesign((state) => state.device);
@@ -682,10 +688,18 @@ function Bar({ ref, saver, small, leftOpen, onLeft, onFind, historyOpen, onHisto
   const [leaving, setLeaving] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [discarding, setDiscarding] = useState(false);
-  const back = contentUrl(props.item.entity_type, props.item.id);
+  const back = trial?.back.href ?? contentUrl(props.item.entity_type, props.item.id);
+  const close = trial?.back.label ?? t("admin-design-close");
   const goes = useRef(false);
 
+  const isTrial = trial !== null;
   useEffect(() => {
+    if (isTrial) {
+      // Nothing is asked of who leaves: what they made is kept on the way out.
+      const keep = () => { void saver.save(); };
+      window.addEventListener("pagehide", keep);
+      return () => { window.removeEventListener("pagehide", keep); };
+    }
     const warn = (event: BeforeUnloadEvent) => {
       if (saver.unsaved && !goes.current) {
         event.preventDefault();
@@ -703,7 +717,7 @@ function Bar({ ref, saver, small, leftOpen, onLeft, onFind, historyOpen, onHisto
       window.removeEventListener("beforeunload", warn);
       stop();
     };
-  }, [saver]);
+  }, [saver, isTrial]);
   const leave = (to: string) => {
     goes.current = true;
     router.visit(to);
@@ -725,9 +739,9 @@ function Bar({ ref, saver, small, leftOpen, onLeft, onFind, historyOpen, onHisto
         <a
           className="btn btn--ghost design-bar__icon"
           href={back}
-          aria-label={t("admin-design-close")}
-          title={t("admin-design-close")}
-          onClick={(event) => {
+          aria-label={close}
+          title={close}
+          onClick={trial !== null ? undefined : (event) => {
             event.preventDefault();
             void saver.save().then((kept) => {
               if (kept) {
@@ -749,7 +763,7 @@ function Bar({ ref, saver, small, leftOpen, onLeft, onFind, historyOpen, onHisto
           <ActionIcon name="search" />
         </Button>
         <h1 className="design-bar__title">{props.item.title}</h1>
-        <Badge tone={save.published ? "success" : "neutral"}>{save.published ? t("common-published") : t("common-unpublished")}</Badge>
+        {trial === null && <Badge tone={save.published ? "success" : "neutral"}>{save.published ? t("common-published") : t("common-unpublished")}</Badge>}
       </div>
       <div className="design-devices" role="group" aria-label={t("admin-design-devices")}>
         {devices.map(({ name, label }) => (
@@ -774,39 +788,48 @@ function Bar({ ref, saver, small, leftOpen, onLeft, onFind, historyOpen, onHisto
         <Button variant="ghost" className="design-bar__icon" disabled={redo === undefined} aria-label={redo === undefined ? t("admin-design-redo") : t("admin-design-redo-step", { step: stepText(t, redo.name) })} title={t("admin-design-redo")} onClick={() => { actions.redo(); }}>
           <ActionIcon name="redo" />
         </Button>
-        <Button variant="ghost" className="design-bar__icon" aria-pressed={historyOpen} aria-label={t("admin-design-history")} title={t("admin-design-history")} onClick={onHistory}>
-          <ActionIcon name="history" />
-        </Button>
-        {!small && <SaveStatus saver={saver} />}
-        <Button
-          onClick={() => {
-            void saver.save({ always: true }).then((kept) => {
-              if (kept) {
-                window.open(previewUrl({ entityType: props.item.entity_type, id: props.item.id }), "_blank", "noopener");
-              }
-            });
-          }}
-        >
-          {t("common-preview")}
-        </Button>
-        <div className="design-publish">
-          <Button variant="primary" disabled={publishing} onClick={() => { onPublish(() => { publish(true); }); }}>
-            {t("admin-design-publish")}
-          </Button>
-          <Button variant="primary" className="design-publish__more" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={t("admin-design-publish-more")} disabled={publishing} onClick={() => { setMenuOpen(!menuOpen); }}>
-            <ActionIcon name="down" />
-          </Button>
-          {menuOpen && (
-            <PublishMenu
-              onClose={() => { setMenuOpen(false); }}
-              entries={[
-                ...(save.published ? [] : [{ name: "save", label: t("admin-design-save-unpublished"), run: () => { publish(false); } }]),
-                ...(onKeep === undefined ? [] : [{ name: "keep", label: t("admin-design-own-keep-page"), run: () => { setMenuOpen(false); onKeep(); } }]),
-                { name: "discard", label: t("admin-design-discard"), run: () => { setMenuOpen(false); setDiscarding(true); } },
-              ]}
-            />
-          )}
-        </div>
+        {trial !== null ? (
+          <>
+            {!small && <trial.Status saver={saver} />}
+            <trial.Ways />
+          </>
+        ) : (
+          <>
+            <Button variant="ghost" className="design-bar__icon" aria-pressed={historyOpen} aria-label={t("admin-design-history")} title={t("admin-design-history")} onClick={onHistory}>
+              <ActionIcon name="history" />
+            </Button>
+            {!small && <SaveStatus saver={saver} />}
+            <Button
+              onClick={() => {
+                void saver.save({ always: true }).then((kept) => {
+                  if (kept) {
+                    window.open(previewUrl({ entityType: props.item.entity_type, id: props.item.id }), "_blank", "noopener");
+                  }
+                });
+              }}
+            >
+              {t("common-preview")}
+            </Button>
+            <div className="design-publish">
+              <Button variant="primary" disabled={publishing} onClick={() => { onPublish(() => { publish(true); }); }}>
+                {t("admin-design-publish")}
+              </Button>
+              <Button variant="primary" className="design-publish__more" aria-haspopup="menu" aria-expanded={menuOpen} aria-label={t("admin-design-publish-more")} disabled={publishing} onClick={() => { setMenuOpen(!menuOpen); }}>
+                <ActionIcon name="down" />
+              </Button>
+              {menuOpen && (
+                <PublishMenu
+                  onClose={() => { setMenuOpen(false); }}
+                  entries={[
+                    ...(save.published ? [] : [{ name: "save", label: t("admin-design-save-unpublished"), run: () => { publish(false); } }]),
+                    ...(onKeep === undefined ? [] : [{ name: "keep", label: t("admin-design-own-keep-page"), run: () => { setMenuOpen(false); onKeep(); } }]),
+                    { name: "discard", label: t("admin-design-discard"), run: () => { setMenuOpen(false); setDiscarding(true); } },
+                  ]}
+                />
+              )}
+            </div>
+          </>
+        )}
       </div>
       <ConfirmDialog open={leaving !== null} title={t("admin-design-leave-title")} message={t("admin-design-leave-message")} confirmLabel={t("admin-design-leave")} onCancel={() => { setLeaving(null); }} onConfirm={() => { leave(leaving ?? back); }} />
       <ConfirmDialog
@@ -886,6 +909,7 @@ function Foot({ ref, saver, examples, examplesOpen, onExamples, problems, notes,
   const doc = useDesign((state) => state.doc);
   const head = useDesign((state) => state.head);
   const moving = useDesign((state) => state.moving);
+  const trial = useTrial();
   const hiddenParts = useHiddenParts();
   const hidden = [...useHidden()].filter((id) => doc.nodes.has(id)).length;
   const trail = head === null ? [] : [...holdersOf(doc, head).reverse(), head];
@@ -907,7 +931,7 @@ function Foot({ ref, saver, examples, examplesOpen, onExamples, problems, notes,
           ))}
         </ol>
       </nav>
-      {saver !== undefined && <SaveStatus saver={saver} />}
+      {saver !== undefined && (trial === null ? <SaveStatus saver={saver} /> : <trial.Status saver={saver} />)}
       {moving !== null && <p className="design-foot__hint">{t("admin-design-moving-help")}</p>}
       {hidden > 0 && (
         <p className="design-foot__hint">

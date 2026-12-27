@@ -1,0 +1,71 @@
+/* What only the demo has, in the designer's own window. Colours are the admin's tokens, light and dark. */
+.demo-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.demo-line p {
+  flex: 1;
+  margin: 0;
+  text-wrap: pretty;
+}
+
+.demo-line strong {
+  font-size: 1.125rem;
+}
+
+.demo-line .btn {
+  color: inherit;
+}
+
+.demo-line .btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-on-primary) 18%, transparent);
+}
+
+.demo-line .btn:focus-visible {
+  outline-color: currentcolor;
+}
+
+.demo-own {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-block-end: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.demo-own p {
+  margin: 0;
+}
+
+.demo-failed {
+  max-width: 34rem;
+  margin: 15vh auto 0;
+  padding: var(--space-4);
+}
+
+.design-bar__side--end > .btn {
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .design-bar__side--end > .btn:not(.design-bar__icon) {
+    padding-inline: var(--space-2);
+    font-size: var(--text-sm);
+  }
+
+  .demo-line {
+    padding-inline-start: var(--space-3);
+    font-size: var(--text-sm);
+  }
+
+  .demo-line strong {
+    font-size: var(--text-md);
+  }
+}

@@ -28,8 +28,8 @@ const DRAWINGS: Record<PictureName, { url: string; size: readonly [number, numbe
 const NAMES = Object.keys(DRAWINGS) as PictureName[];
 
 /** How the drawings are called in the library, which is how they are known again. */
-const PREFIX = "corlith-example-";
-export const isExamplePicture = (file: string): boolean => knownFile(file)?.filename.startsWith(PREFIX) === true;
+export const EXAMPLE_PREFIX = "corlith-example-";
+export const isExamplePicture = (file: string): boolean => knownFile(file)?.filename.startsWith(EXAMPLE_PREFIX) === true;
 
 const previewId = (name: PictureName) => `example-${name}`;
 /** For looking at a starter before it is used: nothing is brought in for that. */
@@ -52,7 +52,7 @@ export async function broughtIn(names: readonly PictureName[], t: Translate): Pr
     let answer: Awaited<ReturnType<typeof bringIn>>;
     try {
       const response = await fetch(DRAWINGS[name].url);
-      answer = response.ok ? await bringIn(new File([await response.blob()], `${PREFIX}${name}.webp`, { type: "image/webp" }), "image", t) : { problem: t("admin-media-upload-failed") };
+      answer = response.ok ? await bringIn(new File([await response.blob()], `${EXAMPLE_PREFIX}${name}.webp`, { type: "image/webp" }), "image", t) : { problem: t("admin-media-upload-failed") };
     } catch {
       answer = { problem: t("admin-media-upload-failed") };
     }

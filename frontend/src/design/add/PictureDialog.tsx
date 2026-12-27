@@ -14,6 +14,7 @@ import { FileDialog } from "../library/FileDialog";
 import { RULES } from "../library/files";
 import { remember } from "../library/pages";
 import { useDesignActions } from "../move/actions";
+import { useTrial } from "../trial";
 
 const nameOf = (file: File | FileView) => (file instanceof File ? file.name : file.filename);
 
@@ -27,7 +28,8 @@ export function PictureDialog({ picture, onClose }: { picture: NewPicture; onClo
   const t = useT();
   const actions = useDesignActions();
   const id = useId();
-  const [file, setFile] = useState<File | FileView | null>(picture.file);
+  const trial = useTrial();
+  const [file, setFile] = useState<File | FileView | null>(trial === null ? picture.file : null);
   const [looking, setLooking] = useState(false);
   const [alt, setAlt] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
@@ -91,8 +93,9 @@ export function PictureDialog({ picture, onClose }: { picture: NewPicture; onClo
       }
     >
       <div className="field">
-        <label className="field__label" htmlFor={`${id}-file`}>{t("admin-design-picture-file")}</label>
+        {trial === null && <label className="field__label" htmlFor={`${id}-file`}>{t("admin-design-picture-file")}</label>}
         {file !== null && <p className="field__description">{nameOf(file)}</p>}
+        {trial !== null ? <trial.OwnFiles /> : (
         <input
           id={`${id}-file`}
           type="file"
@@ -104,6 +107,7 @@ export function PictureDialog({ picture, onClose }: { picture: NewPicture; onClo
             setProblem(null);
           }}
         />
+        )}
         <Button className="design-small" aria-haspopup="dialog" onClick={() => { setLooking(true); }}>
           {t("admin-design-library-from")}
         </Button>

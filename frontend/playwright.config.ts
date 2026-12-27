@@ -1,6 +1,6 @@
 import { defineConfig, devices, type Project } from "@playwright/test";
 
-const DESIGNER_SPECS = /design(-(cover|proofs|editor|parts|active|tools|inspector|small|starters|starting))?\.spec\.ts/;
+const DESIGNER_SPECS = /design(-(cover|proofs|editor|parts|active|tools|inspector|small|starters|starting|demo))?\.spec\.ts/;
 
 /** The specs that bring their own server: they need no running site, and take most of the time. */
 const OWN_SERVER = /design-[a-z]+\.spec\.ts$/;

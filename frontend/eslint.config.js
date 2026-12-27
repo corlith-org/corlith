@@ -109,7 +109,7 @@ const noLiteralText = {
 export const UNCONVERTED_FILES = [];
 
 export default tseslint.config(
-  { ignores: ["coverage/", "playwright-report/", "test-results/", "../public/build/", "../public/ssr/"] },
+  { ignores: ["coverage/", "playwright-report/", "test-results/", "../public/build/", "../public/ssr/", "../public/demo/"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   {

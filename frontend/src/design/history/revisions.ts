@@ -60,7 +60,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 const isNewer = (design: unknown) => isObject(design) && design.version !== 1;
 
 /** The answer as a version that can be drawn, compared and brought back; a page never opens on half of one. */
-function readVersion({ value, followed }: Record<string, unknown>): VersionContent {
+export function readVersion({ value, followed }: Record<string, unknown>): VersionContent {
   if (!isObject(value) || !Array.isArray(value.parts)) {
     throw new VersionError("unreadable");
   }

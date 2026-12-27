@@ -4,6 +4,7 @@ node_modules/
 /frontend/dist/
 /public/build/
 /public/ssr/
+/public/demo/
 /storage/
 .env
 .env.local

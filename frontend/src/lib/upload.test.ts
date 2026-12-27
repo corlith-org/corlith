@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fileView, uploadRules } from "../test/fixtures";
 import { StreamError } from "./stream";
-import { acceptAttribute, precheck, uploadFile, uploadMessage } from "./upload";
+import { acceptAttribute, precheck, setUploader, uploadFile, uploadMessage } from "./upload";
 import { t } from "../test/messages";
 
 class FakeRequest {
@@ -142,6 +142,21 @@ describe("uploadFile", () => {
     const pending = uploadFile(uploadRules(), png());
     FakeRequest.last.onerror?.();
     await expect(pending).rejects.toMatchObject({ status: 0, message: expect.stringContaining("could not be sent") as unknown });
+  });
+});
+
+describe("setUploader", () => {
+  it("has files go elsewhere, and back to the site", async () => {
+    const elsewhere = vi.fn(() => Promise.resolve(fileView()));
+    setUploader(elsewhere);
+    const file = new File(["x"], "a.png");
+    const rules = uploadRules();
+    await uploadFile(rules, file);
+    expect(elsewhere).toHaveBeenCalledExactlyOnceWith(rules, file, {});
+    setUploader();
+    void uploadFile(rules, file);
+    expect(FakeRequest.last.url).toBe(rules.url);
+    expect(elsewhere).toHaveBeenCalledOnce();
   });
 });
 

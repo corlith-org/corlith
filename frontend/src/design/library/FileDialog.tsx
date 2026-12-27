@@ -7,6 +7,7 @@ import type { FileView } from "../../types/contract";
 import { useAsker } from "./asker";
 import { bringIn, refusal, serves, smallUrl, USES, type FileUse } from "./files";
 import { filesFrom, uploadRules } from "./pages";
+import { useTrial } from "../trial";
 
 /** The library has every kind of file together: pages of it are read until some fit, but not without end. */
 const ENOUGH = 12;
@@ -27,6 +28,7 @@ export function FileDialog({ use, title, several = false, least = 1, onChoose, o
   const t = useT();
   const id = useId();
   const asker = useAsker();
+  const trial = useTrial();
   const [files, setFiles] = useState<FileView[]>([]);
   const [chosen, setChosen] = useState<FileView[]>([]);
   /** Where the library goes on; `null` at its end. */
@@ -126,6 +128,7 @@ export function FileDialog({ use, title, several = false, least = 1, onChoose, o
         </>
       }
     >
+      {trial !== null ? <trial.OwnFiles /> : (
       <div className="field">
         <label className="field__label" htmlFor={id}>{t("admin-design-library-own")}</label>
         <input
@@ -147,6 +150,7 @@ export function FileDialog({ use, title, several = false, least = 1, onChoose, o
         {shut !== null && <p id={`${id}-shut`} role="status" className="design-note">{t(shut)}</p>}
         {problem !== null && <p id={`${id}-problem`} role="alert" className="field__error">{problem}</p>}
       </div>
+      )}
       <h3>{t("admin-design-library-title")}</h3>
       <p role="status" className="design-note">{status}</p>
       <ul className="design-files">

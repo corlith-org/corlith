@@ -1,0 +1,103 @@
+/*
+ * What the demo shows before the designer is there, or instead of it without JavaScript. The
+ * designer's own sheets load with it, so every rule here is for a class of its own (`demo-`).
+ * Both states cover the window, which needs no rule for the page's root or body.
+ */
+.demo-waiting,
+.demo-noscript {
+  --demo-bg: #ffffff;
+  --demo-text: #1b1f24;
+  --demo-muted: #4f5966;
+  --demo-link: #0b57d0;
+  --demo-on-link: #ffffff;
+
+  color-scheme: light dark;
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  margin: 0;
+  padding: 1.5rem;
+  overflow: auto;
+  background: var(--demo-bg);
+  color: var(--demo-text);
+  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  .demo-waiting,
+  .demo-noscript {
+    --demo-bg: #15181c;
+    --demo-text: #e8eaed;
+    --demo-muted: #aab2bd;
+    --demo-link: #8ab4f8;
+    --demo-on-link: #0b1d3a;
+  }
+}
+
+.demo-waiting {
+  align-items: center;
+  justify-content: center;
+  color: var(--demo-muted);
+  text-align: center;
+}
+
+.demo-broken {
+  margin: 0;
+  padding: 1.5rem;
+  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* The designer is there. */
+#app:not(:empty) ~ .demo-waiting {
+  display: none;
+}
+
+/* JavaScript is off: only then are the noscript's contents elements. */
+noscript:has(.demo-noscript) ~ .demo-waiting {
+  display: none;
+}
+
+/* Margins, not alignment, centre the card: what does not fit can still be scrolled to. */
+.demo-card {
+  max-width: 34rem;
+  margin: auto;
+}
+
+.demo-heading {
+  margin: 0 0 1rem;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: break-word;
+}
+
+.demo-text {
+  margin: 0 0 1.5rem;
+}
+
+.demo-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.5rem;
+  margin: 0;
+}
+
+.demo-button,
+.demo-link {
+  color: var(--demo-link);
+}
+
+.demo-button {
+  padding: 0.625rem 1.25rem;
+  border-radius: 6px;
+  background: var(--demo-link);
+  color: var(--demo-on-link);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.demo-button:hover {
+  text-decoration: underline;
+}
