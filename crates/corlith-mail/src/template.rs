@@ -13,7 +13,9 @@
 //! [`Templates::with_defaults`] holds the account templates the auth notifier uses
 //! ([`ACCOUNT_TEMPLATES`]), written in the interface catalogue and rendered in the language of
 //! the request that sends the mail; a site replaces any of them with [`Templates::set`]
-//! (later, from configuration), and its template then wins in every language.
+//! (later, from configuration), and its template then wins in every language. Account HTML
+//! uses the site's dark header, diamond mark, Georgia wordmark and orange action colour,
+//! in tables and inline styles that common mail clients keep; the text part stays plain.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -388,7 +390,9 @@ impl Markers {
                             if let Some(anchor) =
                                 index.parse::<usize>().ok().and_then(|i| anchors.get(i))
                             {
-                                source.push_str(&self.link(anchor.href, anchor.label.clone()));
+                                source.push_str(
+                                    &self.account_link(anchor.href, anchor.label.clone()),
+                                );
                             }
                         }
                         _ => {
@@ -408,6 +412,27 @@ impl Markers {
     fn link(&self, href: &str, label: Message) -> String {
         format!(
             "<a href=\"{{{{ {href} }}}}\">{}</a>",
+            self.piece(label, true, &[])
+        )
+    }
+
+    /// The same link in the account-mail colour.
+    fn account_link(&self, href: &str, label: Message) -> String {
+        format!(
+            "<a href=\"{{{{ {href} }}}}\" style=\"color:#8a3410;text-decoration:underline;\">{}</a>",
+            self.piece(label, true, &[])
+        )
+    }
+
+    /// The same link as a table-based button, for a message's main action.
+    fn button(&self, href: &str, label: Message) -> String {
+        format!(
+            "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" \
+             style=\"margin:8px 0 16px;\"><tr><td bgcolor=\"#9a3b12\" \
+             style=\"background:#9a3b12;border-radius:6px;\">\
+             <a href=\"{{{{ {href} }}}}\" style=\"display:inline-block;padding:12px 24px;\
+             font-family:'Helvetica Neue',Arial,sans-serif;font-size:16px;font-weight:650;\
+             line-height:1.4;color:#ffffff;text-decoration:none;\">{}</a></td></tr></table>",
             self.piece(label, true, &[])
         )
     }
@@ -445,6 +470,66 @@ fn html_body(paragraphs: &[String]) -> String {
         .collect()
 }
 
+/// Colours and type of the corlith.org marketing pages, written as inline styles and
+/// tables so common mail clients keep them. The diamond is a character, not a rotated
+/// box: many clients drop CSS transforms.
+const ACCOUNT_PARAGRAPH: &str = "margin:0 0 16px;font-family:'Helvetica Neue',Arial,sans-serif;\
+font-size:16px;line-height:1.6;color:#1a1d21;";
+
+/// Account mail in the site's look: dark header, orange diamond, Georgia wordmark, cream
+/// page. A paragraph that already starts with a tag (a button, a code) is left as it is.
+fn account_html(paragraphs: &[String]) -> String {
+    let mut body = String::new();
+    for paragraph in paragraphs {
+        if paragraph.starts_with('<') {
+            body.push_str(paragraph);
+            body.push('\n');
+        } else {
+            body.push_str("<p style=\"");
+            body.push_str(ACCOUNT_PARAGRAPH);
+            body.push_str("\">");
+            body.push_str(paragraph);
+            body.push_str("</p>\n");
+        }
+    }
+    // Concatenate: `body` already holds `{{ site_name }}` and other template tags, which
+    // `format!` would treat as its own placeholders.
+    let mut html = String::from(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\
+         <body style=\"margin:0;padding:0;background:#fbfaf7;\">\
+         <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" \
+         border=\"0\" bgcolor=\"#fbfaf7\" style=\"background:#fbfaf7;\">\
+         <tr><td align=\"center\" style=\"padding:24px 12px;\">\
+         <table role=\"presentation\" width=\"560\" cellpadding=\"0\" cellspacing=\"0\" \
+         border=\"0\" bgcolor=\"#ffffff\" style=\"width:100%;max-width:560px;background:#ffffff;\
+         border:1px solid #e6e1d8;\">\
+         <tr><td bgcolor=\"#1d1815\" style=\"background:#1d1815;padding:20px 28px;\">\
+         <p style=\"margin:0;font-family:Georgia,'Times New Roman',serif;font-size:22px;\
+         line-height:1.3;color:#f6efe6;\">\
+         <span style=\"color:#e8955f;font-size:16px;padding-right:8px;\">&#9670;</span>\
+         {{ site_name }}</p></td></tr>\
+         <tr><td style=\"padding:28px;font-family:'Helvetica Neue',Arial,sans-serif;\
+         font-size:16px;line-height:1.6;color:#1a1d21;\">",
+    );
+    html.push_str(&body);
+    html.push_str(
+        "</td></tr>\
+         <tr><td bgcolor=\"#f0ede6\" style=\"background:#f0ede6;padding:16px 28px;\
+         font-family:'Helvetica Neue',Arial,sans-serif;font-size:13px;line-height:1.5;\
+         color:#4f555d;\">{{ site_name }}</td></tr>\
+         </table></td></tr></table></body></html>",
+    );
+    html
+}
+
+/// The enrolment code, set in the heading face so it is easy to copy from the message.
+fn account_code() -> String {
+    "<p style=\"margin:8px 0 16px;font-family:Georgia,'Times New Roman',serif;font-size:28px;\
+     letter-spacing:0.08em;color:#1a1d21;\"><strong>{{ code }}</strong></p>"
+        .to_owned()
+}
+
 /// The built-in template `name`, in the current language.
 fn default_template(name: &str) -> Option<MailTemplate> {
     let markers = Markers::new();
@@ -453,6 +538,7 @@ fn default_template(name: &str) -> Option<MailTemplate> {
     let piece =
         |message: Message, html: bool, anchors: &[Anchor]| markers.piece(message, html, anchors);
     let link = |href: &str, label: Message| markers.link(href, label);
+    let button = |href: &str, label: Message| markers.button(href, label);
     let site = || var("site_name");
     let text = |message: Message| piece(message, false, &[]);
     let html = |message: Message| piece(message, true, &[]);
@@ -471,10 +557,10 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     text(outro()),
                 ]),
             )
-            .html(html_body(&[
+            .html(account_html(&[
                 hello_html,
                 html(intro()),
-                link("link", msg!("mail-confirm-address-link-label")),
+                button("link", msg!("mail-confirm-address-link-label")),
                 html(outro()),
             ]))
         }
@@ -485,7 +571,7 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                 text(msg!("mail-address-in-use-subject", site_name = site())),
                 text_body(&[hello_text, text(intro()), text(ignore())]),
             )
-            .html(html_body(&[hello_html, html(intro()), html(ignore())]))
+            .html(account_html(&[hello_html, html(intro()), html(ignore())]))
         }
         VERIFY_EMAIL => {
             let intro = || msg!("mail-verify-intro", site_name = site());
@@ -499,10 +585,10 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     text(outro()),
                 ]),
             )
-            .html(html_body(&[
+            .html(account_html(&[
                 hello_html,
                 html(intro()),
-                link("link", msg!("mail-verify-link-label")),
+                button("link", msg!("mail-verify-link-label")),
                 html(outro()),
             ]))
         }
@@ -534,7 +620,7 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     text(msg!("mail-already-ignore")),
                 ]),
             )
-            .html(html_body(&[
+            .html(account_html(&[
                 hello_html,
                 html(intro()),
                 piece(
@@ -560,10 +646,10 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     text(outro()),
                 ]),
             )
-            .html(html_body(&[
+            .html(account_html(&[
                 hello_html,
                 html(msg!("mail-reset-html-intro", site_name = site())),
-                link("link", msg!("mail-reset-link-label")),
+                button("link", msg!("mail-reset-link-label")),
                 html(outro()),
             ]))
         }
@@ -584,7 +670,7 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     ),
                 ]),
             )
-            .html(html_body(&[
+            .html(account_html(&[
                 hello_html,
                 html(intro()),
                 piece(
@@ -601,7 +687,7 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                 text(msg!("mail-address-subject", site_name = site())),
                 text_body(&[hello_text, text(intro()), text(warning())]),
             )
-            .html(html_body(&[hello_html, html(intro()), html(warning())]))
+            .html(account_html(&[hello_html, html(intro()), html(warning())]))
         }
         TWO_STEP_ENROLMENT => {
             let intro = || msg!("mail-enrol-intro", site_name = site());
@@ -615,10 +701,10 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     text(outro()),
                 ]),
             )
-            .html(html_body(&[
+            .html(account_html(&[
                 hello_html,
                 html(intro()),
-                "<strong>{{ code }}</strong>".to_owned(),
+                account_code(),
                 html(outro()),
             ]))
         }
@@ -638,7 +724,7 @@ fn default_template(name: &str) -> Option<MailTemplate> {
                     ),
                 ]),
             )
-            .html(html_body(&[
+            .html(account_html(&[
                 hello_html,
                 "{{ change }}".to_owned(),
                 piece(
@@ -851,14 +937,88 @@ mod tests {
              If this was not you, reset your password now and review your account:\n\
              https://e.com/?a=1&b=2"
         );
-        assert_eq!(
-            rendered.html.as_deref(),
-            Some(
-                "<p>Hello,</p>\n<p>The password of your A &lt;b&gt; &amp; &quot;B&quot; {{ x }} \
-                 account was just changed.</p>\n<p>If this was not you, \
-                 <a href=\"https:&#x2f;&#x2f;e.com&#x2f;?a=1&amp;b=2\">reset your password now</a> and \
-                 review your account.</p>"
+        let html = rendered.html.expect("html part");
+        assert!(html.contains("<!DOCTYPE html>"), "{html}");
+        assert!(html.contains("Georgia"), "{html}");
+        assert!(html.contains("#1d1815"), "{html}");
+        assert!(
+            html.contains("#9a3b12") || html.contains("#8a3410"),
+            "{html}"
+        );
+        assert!(html.contains("&#9670;"), "{html}");
+        assert!(
+            html.contains("A &lt;b&gt; &amp; &quot;B&quot; {{ x }}"),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "<a href=\"https:&#x2f;&#x2f;e.com&#x2f;?a=1&amp;b=2\" \
+                 style=\"color:#8a3410;text-decoration:underline;\">reset your password now</a>"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("<b>"), "{html}");
+    }
+
+    #[test]
+    fn account_html_carries_the_site_brand_and_keeps_plain_text() {
+        let templates = Templates::with_defaults();
+        let context = json!({
+            "site_name": "Corlith",
+            "link": "https://corlith.org/account/verify?token=abc",
+            "expires_at": "2026-01-01 00:00 UTC",
+            "login_link": "https://corlith.org/login",
+            "reset_link": "https://corlith.org/forgot-password",
+            "code": "ABCD-EFGH",
+            "change": "An authenticator was set up.",
+        });
+        for name in ACCOUNT_TEMPLATES {
+            let rendered = templates.render(name, &context).expect(name);
+            let html = rendered.html.expect(name);
+            assert!(html.contains("<!DOCTYPE html>"), "{name}: {html}");
+            assert!(html.contains("#1d1815"), "{name}: {html}");
+            assert!(html.contains("#fbfaf7"), "{name}: {html}");
+            assert!(html.contains("Georgia"), "{name}: {html}");
+            assert!(html.contains("&#9670;"), "{name}: {html}");
+            assert!(html.contains("Corlith"), "{name}: {html}");
+            assert!(
+                rendered.text.starts_with("Hello,"),
+                "{name}: {}",
+                rendered.text
+            );
+            assert!(
+                !rendered.text.contains("<!DOCTYPE"),
+                "{name}: plain text must stay plain"
+            );
+        }
+        let verify = templates
+            .render(VERIFY_EMAIL, &context)
+            .expect("verify")
+            .html
+            .expect("html");
+        assert!(verify.contains("background:#9a3b12"), "{verify}");
+        assert!(verify.contains("Confirm my address"), "{verify}");
+        let reset = templates
+            .render(PASSWORD_RESET, &context)
+            .expect("reset")
+            .html
+            .expect("html");
+        assert!(reset.contains("Choose a new password"), "{reset}");
+        let site = templates
+            .render(
+                BACKUP_FAILED,
+                &json!({
+                    "site_name": "Corlith",
+                    "link": "https://corlith.org/admin",
+                    "last_good": "2026-01-01 00:00 UTC",
+                }),
             )
+            .expect("backup")
+            .html
+            .expect("html");
+        assert!(
+            site.starts_with("<p>Hello,</p>"),
+            "operator mail keeps the plain HTML body: {site}"
         );
     }
 
