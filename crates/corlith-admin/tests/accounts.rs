@@ -488,6 +488,38 @@ async fn register_stores_the_updates_choice_from_the_payload(db: Db) {
 }
 
 #[corlith_db::test]
+async fn sign_up_goes_on_to_no_other_site(db: Db) {
+    let (app, sent) = app_with_mail(db, Registration::Open, json!({})).await;
+    let ctx = app.context();
+    let mut client = visitor(&app).await;
+    let elsewhere = [
+        "https://evil.example/",
+        "//evil.example/",
+        "/\\evil.example/",
+        "/\t/evil.example/",
+        "javascript:alert(1)",
+    ];
+    for (count, to) in elsewhere.into_iter().enumerate() {
+        let asked = post(
+            &mut client,
+            "/register",
+            json!({ "email": format!("dana{count}@example.com"), "to": to }),
+        )
+        .await;
+        assert_redirect(&asked, 302, "/login");
+        deliver(ctx).await;
+        let mails = sent.sent();
+        assert_eq!(mails.len(), count + 1, "{to}");
+        let text = mails[count].text.as_deref().expect("text body");
+        assert!(!text.contains("evil") && !text.contains("to="), "{text}");
+    }
+    let register = client
+        .inertia_get("/register?to=https%3A%2F%2Fevil.example%2F")
+        .await;
+    assert_eq!(register.page().props["to"], json!(null));
+}
+
+#[corlith_db::test]
 async fn sign_up_keeps_the_page_to_go_on_to(db: Db) {
     let (app, sent) = app_with_mail(db, Registration::Open, json!({})).await;
     let ctx = app.context();
@@ -510,7 +542,7 @@ async fn sign_up_keeps_the_page_to_go_on_to(db: Db) {
     assert_eq!(mails.len(), 1);
     let text = mails[0].text.as_deref().expect("text body");
     assert!(
-        text.contains(&format!("/verify?token=")) && text.contains(&format!("&to={encoded}")),
+        text.contains("/verify?token=") && text.contains(&format!("&to={encoded}")),
         "{text}"
     );
     let token = token_in(&mails[0], "/verify");
