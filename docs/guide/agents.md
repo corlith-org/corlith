@@ -169,7 +169,9 @@ checks: the `corlith` command, the web API and the agent interface. Today's tool
 `term.create_set`, `term.create`, `term.update`, `term.delete`), the menu tools (`menu.list`,
 `menu.create`, `menu.rename`, `menu.add`, `menu.update`, `menu.remove`), the tools for content types and
 listings (`type.create`, `type.add_field`, `type.change_field`, `type.remove_field`, `listing.list`,
-`listing.create`, `listing.update`, `listing.delete`) and `media.list`. Each is described, with its command, in
+`listing.create`, `listing.update`, `listing.delete`), `media.list` and the tools for image renditions
+(`media.list_renditions`, `media.add_rendition`, `media.change_rendition`, `media.remove_rendition`).
+Each is described, with its command, in
 [tool-commands.md](tool-commands.md).
 
 **Content through tools.** An agent reads and writes content with the same checks as the
@@ -186,8 +188,12 @@ agent; it may [ask a person](approvals.md) for them. Every save is recorded as a
 the front and the tool. An item or a term may be named by its stable key instead of its id
 (`key:<key>`; in a menu link `key:<type>/<key>`); giving one needs `content.set_keys`, and
 changing one (`content.rekey`, `term.rekey`) retires the old key for ever, so it is refused to a
-token and not offered to an agent. A menu link naming an item it may not view answers as one
-naming nothing. A change made meanwhile is a conflict for `content.revert`, `content.delete` and
+token and not offered to an agent. `content.share_preview` answers a link that shows an unpublished
+item to anybody who has it; it needs `publishing.share_previews` in the token's scope, and the link
+ends for good when the token is revoked or runs out and when the agent is paused. (When a change
+that is about everybody, such as one of a role's permissions, cannot end its links at once, a job asks
+within a minute which of them still stand: one whose maker got the permission back by then goes on.)
+A menu link naming an item it may not view answers as one naming nothing. A change made meanwhile is a conflict for `content.revert`, `content.delete` and
 the menu tools too. Items of a type with review stages are published by a stage
 move: `content.move_stage` makes one with the checks of the content form (the move's own permission,
 its note, and the rule that somebody else approves), and never takes an item down. To take one down,

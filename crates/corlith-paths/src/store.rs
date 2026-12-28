@@ -725,21 +725,7 @@ impl PathStore {
 
     /// The page metadata an item set for itself.
     pub async fn metadata(&self, id: Uuid) -> Result<Option<ItemMeta>> {
-        let row: Option<(String, String, bool)> = self
-            .db
-            .fetch_optional(
-                &Query::select()
-                    .columns(["title", "description", "noindex"])
-                    .from(METADATA)
-                    .and_where(Expr::col("entity_id").eq(id))
-                    .to_owned(),
-            )
-            .await?;
-        Ok(row.map(|(title, description, noindex)| ItemMeta {
-            title,
-            description,
-            noindex,
-        }))
+        Ok(self.db.fetch_optional(&metadata_of(id)).await?.map(meta))
     }
 
     /// Which of `ids` asked not to be indexed.
@@ -1772,8 +1758,38 @@ pub async fn hold_unknown(
     .await
 }
 
+/// What [`forget_item`] removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    /// The item's aliases, by language.
+    pub aliases: Vec<Alias>,
+    /// How many redirects led to it.
+    pub redirects: u64,
+    /// Whether it had page metadata of its own.
+    pub metadata: bool,
+}
+
+impl Forgotten {
+    /// Nothing was there.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Forget an item: its aliases, the redirects to it and its metadata (it was deleted).
-pub async fn forget_item(tx: &mut Tx, entity_type: &str, entity_id: Uuid) -> Result<()> {
+pub async fn forget_item(tx: &mut Tx, entity_type: &str, entity_id: Uuid) -> Result<Forgotten> {
+    let aliases: Vec<Alias> = tx
+        .fetch_all::<AliasRow>(
+            &alias_select()
+                .and_where(Expr::col("entity_type").eq(entity_type))
+                .and_where(Expr::col("entity_id").eq(entity_id))
+                .order_by("language", Order::Asc)
+                .to_owned(),
+        )
+        .await?
+        .into_iter()
+        .map(Alias::from)
+        .collect();
     tx.execute(
         &Query::delete()
             .from_table(ALIASES)
@@ -1782,22 +1798,28 @@ pub async fn forget_item(tx: &mut Tx, entity_type: &str, entity_id: Uuid) -> Res
             .to_owned(),
     )
     .await?;
-    tx.execute(
-        &Query::delete()
-            .from_table(REDIRECTS)
-            .and_where(Expr::col("target_kind").eq("item"))
-            .and_where(Expr::col("entity_id").eq(entity_id))
-            .to_owned(),
-    )
-    .await?;
-    tx.execute(
-        &Query::delete()
-            .from_table(METADATA)
-            .and_where(Expr::col("entity_id").eq(entity_id))
-            .to_owned(),
-    )
-    .await
-    .map(drop)
+    let redirects = tx
+        .execute(
+            &Query::delete()
+                .from_table(REDIRECTS)
+                .and_where(Expr::col("target_kind").eq("item"))
+                .and_where(Expr::col("entity_id").eq(entity_id))
+                .to_owned(),
+        )
+        .await?;
+    let metadata = tx
+        .execute(
+            &Query::delete()
+                .from_table(METADATA)
+                .and_where(Expr::col("entity_id").eq(entity_id))
+                .to_owned(),
+        )
+        .await?;
+    Ok(Forgotten {
+        aliases,
+        redirects,
+        metadata: metadata > 0,
+    })
 }
 
 /// A redirect to store.
@@ -2203,6 +2225,28 @@ pub async fn prune_automatic(tx: &mut Tx, cutoff: DateTime<Utc>, listed: usize) 
 
 /// How many redirects [`prune_automatic`] reads and deletes at once.
 const PRUNE_BATCH: u64 = 500;
+
+/// The statement that reads what `id` set for itself.
+fn metadata_of(id: Uuid) -> corlith_db::sea_query::SelectStatement {
+    Query::select()
+        .columns(["title", "description", "noindex"])
+        .from(METADATA)
+        .and_where(Expr::col("entity_id").eq(id))
+        .to_owned()
+}
+
+fn meta((title, description, noindex): (String, String, bool)) -> ItemMeta {
+    ItemMeta {
+        title,
+        description,
+        noindex,
+    }
+}
+
+/// [`PathStore::metadata`] as `tx` sees it, before it writes anew.
+pub async fn metadata_in(tx: &mut Tx, id: Uuid) -> Result<Option<ItemMeta>> {
+    Ok(tx.fetch_optional(&metadata_of(id)).await?.map(meta))
+}
 
 /// Store the page metadata an item sets for itself (removed when it sets nothing).
 pub async fn set_metadata(

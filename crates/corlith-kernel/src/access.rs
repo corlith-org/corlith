@@ -81,8 +81,8 @@ use corlith_core::{
 };
 use corlith_display::Presentation;
 use corlith_entity::{
-    Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef, NewEntity, Page,
-    Restriction, Subtype, SubtypeStore,
+    Entity, EntityData, EntityHook, EntityQuery, EntityService, EntityTypeDef, Group, GroupBy,
+    Grouping, NewEntity, Page, Restriction, Subtype, SubtypeStore,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -98,6 +98,9 @@ pub const HOOK_ENTITY_ACCESS: &str = "entity.access";
 pub const ACCESS_EVENT: &str = "access";
 /// Provider of the dynamic entity permissions.
 pub const PERMISSION_PROVIDER: &str = "entity_access";
+/// Most items of one kind that are decided on one by one for the references that lead to them
+/// ([`EntityAccess::reach`]).
+pub const MAX_REACHED: u32 = corlith_entity::MAX_LIMIT;
 /// Hook provider of the kernel's own entity handlers.
 pub const HOOK_PROVIDER: &str = crate::module::KERNEL_PROVIDER;
 
@@ -1768,6 +1771,136 @@ impl EntityAccess {
             .entities
             .query(&query.with_context(context))
             .await
+    }
+
+    /// The groups the entities matching `query` that the principal may view fall into. What
+    /// `query` and `grouping` ask of referenced items is to be settled first
+    /// ([`reach`](Self::reach)): until then no item is one a reference leads to.
+    pub async fn grouped(
+        &self,
+        principal: &Principal,
+        query: EntityQuery,
+        grouping: &Grouping,
+    ) -> Result<Vec<Group>> {
+        let context = query_context(principal, query.entity_type());
+        self.inner
+            .entities
+            .grouped(&query.with_context(context), grouping)
+            .await
+    }
+
+    /// Whether access hooks may decide on items of one of `subtypes` one by one (a closed bus
+    /// counts as yes): the database's restriction is then not the whole decision.
+    pub(crate) fn decided_one_by_one<'a>(
+        &self,
+        entity_type: &Identifier,
+        subtypes: impl IntoIterator<Item = &'a Identifier>,
+    ) -> bool {
+        subtypes.into_iter().any(|subtype| {
+            let names = access_hooks(entity_type, subtype);
+            !matches!(
+                self.inner.hooks.idle(names.iter().map(String::as_str)),
+                Ok(true)
+            )
+        })
+    }
+
+    /// Those of `found` — items a restricted query ([`Self::query`]) gave `principal` — that they
+    /// may view by the whole decision, access hooks included, as the items' own pages take it. One
+    /// decision for the list ([`Self::viewable_ids`]); where no hook decides on such items the
+    /// query was the whole decision, and nothing is read.
+    pub async fn settled(&self, principal: &Principal, found: Vec<Entity>) -> Result<Vec<Entity>> {
+        let kinds: BTreeSet<(&Identifier, &Identifier)> = found
+            .iter()
+            .map(|item| (&item.entity_type, &item.subtype))
+            .collect();
+        if !kinds
+            .into_iter()
+            .any(|(entity_type, subtype)| self.decided_one_by_one(entity_type, [subtype]))
+        {
+            return Ok(found);
+        }
+        let ids: Vec<Uuid> = found.iter().map(|item| item.id).collect();
+        // Decided on the rows as stored: a load handler may have changed the items given.
+        let stored = self.inner.entities.get_many_raw(&ids).await?;
+        let viewable = self.viewable_ids(principal, &stored).await?;
+        Ok(found
+            .into_iter()
+            .filter(|item| viewable.contains(&item.id))
+            .collect())
+    }
+
+    /// Settle for whom the queries over referenced items ([`corlith_entity::Through`]) in
+    /// `query`, and the one `grouping` groups by, are asked: `principal`, by the same decision as the items' own pages. **An item
+    /// they may not view is as good as not referenced**, in a condition, a sort key and a group
+    /// alike.
+    ///
+    /// The database restricts them like any list. Where access hooks decide on such items one
+    /// by one, the newest [`MAX_REACHED`] the database leaves are decided on here and the rest
+    /// count as not referenced: which are looked at depends on nothing that is asked of them, so
+    /// what a hidden one holds shows nowhere. Answers whether all there are were looked at.
+    pub(crate) async fn reach(
+        &self,
+        principal: &Principal,
+        query: &mut EntityQuery,
+        mut grouping: Option<&mut Grouping>,
+    ) -> Result<bool> {
+        type Kind = (Identifier, Vec<Identifier>);
+
+        let mut each = |visit: &mut dyn FnMut(&mut EntityQuery)| {
+            query.each_through(visit);
+            if let Some(GroupBy::Reference(through)) =
+                grouping.as_deref_mut().map(|grouping| &mut grouping.by)
+            {
+                through.query.each_through(visit);
+                visit(&mut through.query);
+            }
+        };
+
+        let kind = |query: &EntityQuery| -> Kind {
+            (query.entity_type().clone(), query.subtype_filter().to_vec())
+        };
+        let mut kinds: std::collections::BTreeMap<Kind, Option<Vec<Uuid>>> =
+            std::collections::BTreeMap::new();
+        each(&mut |inner| {
+            kinds.insert(kind(inner), None);
+        });
+        let mut complete = true;
+        for ((entity_type, subtypes), decided) in &mut kinds {
+            // A query that names no subtype is one over all of them.
+            let hooked = if subtypes.is_empty() {
+                self.access_hooked(entity_type)
+            } else {
+                self.decided_one_by_one(entity_type, subtypes.iter())
+            };
+            if !hooked {
+                continue;
+            }
+            let found = self
+                .query(
+                    principal,
+                    EntityQuery::new(entity_type.clone())
+                        .subtypes(subtypes.iter().cloned())
+                        .limit(MAX_REACHED),
+                )
+                .await?;
+            complete &= found.total <= u64::from(MAX_REACHED);
+            let ids: Vec<Uuid> = found.items.iter().map(|item| item.id).collect();
+            let stored = self.inner.entities.get_many_raw(&ids).await?;
+            let viewable = self.viewable_ids(principal, &stored).await?;
+            *decided = Some(viewable.into_iter().collect());
+        }
+        each(&mut |inner| {
+            let decided = kinds.get(&kind(inner)).cloned();
+            let mut settled = inner
+                .clone()
+                .with_context(query_context(principal, inner.entity_type()));
+            if let Some(ids) = decided.unwrap_or_else(|| Some(Vec::new())) {
+                settled = settled.restrict(Restriction::Ids(ids));
+            }
+            *inner = settled;
+        });
+        Ok(complete)
     }
 
     /// How many entities matching `query` that the principal may view refer to each of `targets`

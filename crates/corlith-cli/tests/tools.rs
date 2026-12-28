@@ -284,15 +284,34 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /account/address/confirm", OWN_ACCOUNT),
     ("POST /account/address/link", OWN_ACCOUNT),
     ("POST /account/address/updates", OWN_ACCOUNT),
+    ("DELETE /account/security/preview-links", OWN_ACCOUNT),
+    ("DELETE /account/security/preview-links/{link}", OWN_ACCOUNT),
+    ("DELETE /account/security/two-step", OWN_ACCOUNT),
+    ("POST /account/security/recovery-codes", OWN_ACCOUNT),
+    ("POST /account/security/sessions", OWN_ACCOUNT),
+    ("POST /account/security/two-step", OWN_ACCOUNT),
+    ("POST /account/security/two-step/cancel", OWN_ACCOUNT),
+    ("POST /account/security/two-step/confirm", OWN_ACCOUNT),
     ("ANY /plugins/{id}/", PLUGIN_PAGES),
     ("ANY /plugins/{id}/{*path}", PLUGIN_PAGES),
     ("DELETE /admin/account/card", OWN_ACCOUNT),
+    ("DELETE /admin/account/security/preview-links", OWN_ACCOUNT),
+    (
+        "DELETE /admin/account/security/preview-links/{link}",
+        OWN_ACCOUNT,
+    ),
     ("DELETE /admin/account/security/two-step", OWN_ACCOUNT),
     ("DELETE /admin/account/tokens/{id}", OWN_ACCOUNT),
     ("DELETE /admin/agents/{id}", ADMIN_FORMS),
     ("DELETE /admin/agents/{id}/tokens/{token}", ADMIN_FORMS),
     ("DELETE /admin/content/{type}/{id}", ADMIN_FORMS),
+    ("DELETE /admin/content/{type}/{id}/share-links", ADMIN_FORMS),
+    (
+        "DELETE /admin/content/{type}/{id}/share-links/{link}",
+        ADMIN_FORMS,
+    ),
     ("DELETE /admin/listings/{name}", ADMIN_FORMS),
+    ("DELETE /admin/media/renditions/{name}", RENDITIONS),
     ("DELETE /admin/media/{id}", ADMIN_FORMS),
     ("DELETE /admin/menus/{name}", ADMIN_FORMS),
     ("DELETE /admin/paths/{id}", ADMIN_FORMS),
@@ -316,6 +335,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("DELETE /admin/themes/preview", PREVIEWS),
     ("POST /admin/account/card/files", OWN_ACCOUNT),
     ("POST /admin/account/security/recovery-codes", OWN_ACCOUNT),
+    ("POST /admin/account/security/sessions", OWN_ACCOUNT),
     ("POST /admin/account/security/two-step", OWN_ACCOUNT),
     ("POST /admin/account/security/two-step/cancel", OWN_ACCOUNT),
     ("POST /admin/account/security/two-step/confirm", OWN_ACCOUNT),
@@ -378,6 +398,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
         ADMIN_FORMS,
     ),
     ("POST /admin/content/{type}/{id}/moves", ADMIN_FORMS),
+    ("POST /admin/content/{type}/{id}/share-links", ADMIN_FORMS),
     (
         "POST /admin/content/{type}/{id}/revisions/{revision}/revert",
         ADMIN_FORMS,
@@ -408,6 +429,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/mail/suppress", ADMIN_FORMS),
     ("POST /admin/mail/unsuppress", ADMIN_FORMS),
     ("POST /admin/media", ADMIN_FORMS),
+    ("POST /admin/media/renditions", RENDITIONS),
     ("POST /admin/media/{id}/purge", ADMIN_FORMS),
     ("POST /admin/menus", ADMIN_FORMS),
     ("POST /admin/paths/regenerate", ADMIN_FORMS),
@@ -422,6 +444,11 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("POST /admin/people/personal-data/erase", PERSONAL_DATA),
     ("POST /admin/people/personal-data/export", PERSONAL_DATA),
     ("POST /admin/people/{id}/resend-verification", ADMIN_FORMS),
+    (
+        "POST /admin/people/{id}/two-step/enrolment-code",
+        "its answer is a credential, which no agent or program is to hold; the operator has \
+         `corlith user two-step-enrolment-code`",
+    ),
     ("POST /admin/people/{id}/two-step/reset", ADMIN_FORMS),
     (
         "POST /admin/plugin-parts/{id}/actions/{name}",
@@ -483,6 +510,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ),
     ("PUT /admin/paths/plugins/{id}", ADMIN_FORMS),
     ("PUT /admin/media/films", ADMIN_FORMS),
+    ("PUT /admin/media/renditions/{name}", RENDITIONS),
     ("PUT /admin/paths/settings", ADMIN_FORMS),
     ("PUT /admin/paths/{id}", ADMIN_FORMS),
     ("PUT /admin/people/cards", ADMIN_FORMS),
@@ -494,6 +522,7 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("PUT /admin/plugins/{id}/settings", ADMIN_FORMS),
     ("PUT /admin/plugins/{id}/text-format", ADMIN_FORMS),
     ("PUT /admin/redirects/{id}", ADMIN_FORMS),
+    ("PUT /admin/scheduled/preview-links", ADMIN_FORMS),
     ("PUT /admin/scheduled/settings", ADMIN_FORMS),
     ("PUT /admin/search", ADMIN_FORMS),
     ("PUT /admin/stages/{name}", ADMIN_FORMS),
@@ -512,6 +541,9 @@ const ADMIN_NOT_TOOLS: &[(&str, &str)] = &[
     ("PUT /admin/themes/site", ADMIN_FORMS),
     ("PUT /admin/themes/{id}/settings", ADMIN_FORMS),
 ];
+
+const RENDITIONS: &str = "the admin's form of the tools `media.add_rendition`, `media.change_rendition` and \
+                          `media.remove_rendition`: it calls the same gate operation directly";
 
 /// Why the admin interface's writes of an area are not tools yet (Phase 3 ports them).
 const ADMIN_FORMS: &str = "an admin page's form, with its own handler checks before the same \
@@ -1135,7 +1167,11 @@ fn sample_args(name: &str, dir: &std::path::Path) -> Vec<String> {
                 |(_, option)| (*option).to_owned(),
             );
         args.push(format!("--{option}"));
-        let object = described.input["properties"][field]["type"] == "object";
+        let property = &described.input["properties"][field];
+        // An object, or one of a list of them.
+        let object = property["type"] == "object"
+            || property["items"]["type"] == "object"
+            || property["items"]["$ref"].is_string();
         args.push(if object { "{}" } else { "something" }.to_owned());
     }
     args
@@ -1164,8 +1200,9 @@ fn refusal(result: &Value) -> Value {
 }
 
 /// Every tool whose input is empty and that changes nothing.
-const READS: [&str; 21] = [
+const READS: [&str; 22] = [
     "media.list",
+    "media.list_renditions",
     "listing.list",
     "preview.changes",
     "agent.list",
@@ -1269,6 +1306,19 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         (
             "content.update",
             json!({ "type": "article", "id": content.article, "title": "Updated" }),
+        ),
+        // Of a draft: a link is made of what is not public, listed and withdrawn.
+        (
+            "content.share_preview",
+            json!({ "type": "article", "id": content.article }),
+        ),
+        (
+            "content.preview_links",
+            json!({ "type": "article", "id": content.article }),
+        ),
+        (
+            "content.withdraw_preview_links",
+            json!({ "type": "article", "id": content.article }),
         ),
         (
             "content.publish",
@@ -1461,6 +1511,17 @@ async fn sample_inputs(site: &Site) -> Vec<(&'static str, Value)> {
         ("log.list", json!({ "log": "audit" })),
         ("log.show", json!({ "log": "audit", "id": content.record })),
         ("media.list", json!({})),
+        ("media.list_renditions", json!({})),
+        (
+            "media.add_rendition",
+            json!({ "name": "sampled", "operations": [{ "op": "scale", "width": 300 }],
+                "image_format": "webp" }),
+        ),
+        (
+            "media.change_rendition",
+            json!({ "name": "doomed", "label": "Doomed soon", "quality": 70 }),
+        ),
+        ("media.remove_rendition", json!({ "name": "doomed" })),
         ("media.flush_renditions", json!({})),
         ("media.build_renditions", json!({})),
         ("translations.status", json!({})),
@@ -1633,6 +1694,10 @@ impl Samples {
             (
                 "listing.create",
                 json!({ "name": "doomed", "label": "Doomed", "types": ["article"] }),
+            ),
+            (
+                "media.add_rendition",
+                json!({ "name": "doomed", "operations": [{ "op": "resize", "width": 8, "height": 8 }] }),
             ),
             (
                 "type.create",
@@ -2055,6 +2120,10 @@ async fn a_principal_without_the_permission_is_refused_identically_everywhere(db
             } else {
                 assert_eq!(agent["error"]["code"], "not_found", "{name}: not offered");
             }
+        }
+        if !described.definition.on(Front::Cli) {
+            // No command of its name: nothing to refuse there.
+            continue;
         }
         let args = sample_args(name, dir.path());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -3455,7 +3524,15 @@ async fn every_tool_records_what_its_definition_declares(db: Db) {
         let rows = site.snapshot().await;
         let before: BTreeSet<Uuid> = site.records().await.iter().map(|r| r.id).collect();
         let revisions_before = site.revision_ids().await;
-        tools::run(site.ctx(), &operator, name, input, CONFIRMED)
+        // What needs an account is not on the command line: a signed-in administrator runs it.
+        let account;
+        let runs = if definition.on(Front::Cli) {
+            &operator
+        } else {
+            account = site.session_invoker(&site.root, Front::Api).await;
+            &account
+        };
+        tools::run(site.ctx(), runs, name, input, CONFIRMED)
             .await
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         // The record of a content save (forty-first review, content tools): a tool that saves
@@ -4490,6 +4567,7 @@ fn destructive_samples(content: &Samples) -> Vec<(&'static str, Value)> {
             json!({ "type": "tags", "id": content.doomed_term }),
         ),
         ("menu.remove", json!({ "menu": "main", "id": "existing" })),
+        ("media.remove_rendition", json!({ "name": "doomed" })),
         ("listing.delete", json!({ "name": "doomed" })),
         (
             "type.remove_field",
@@ -5924,4 +6002,32 @@ async fn aj7_a_tools_refused_deletion_names_no_referrer(db: Db) {
     )
     .await
     .expect("the referrer is there");
+}
+
+/// Listing the image renditions reads the database and fills no cache: it is answered while
+/// somebody holds the authority gate, right after a change of them.
+#[corlith_db::test]
+async fn listing_the_renditions_waits_for_no_gate(db: Db) {
+    let site = Site::new(db).await;
+    let operator = operator();
+    let add = [
+        "media",
+        "renditions",
+        "add",
+        "card",
+        "--operation",
+        r#"{"op":"scale","width":30}"#,
+    ];
+    let (ran, _) = site.cli(&operator, &add, "").await;
+    ran.expect("added");
+    let held = site.ctx().governance.lock().await.expect("held elsewhere");
+    let listed = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        site.cli(&operator, &["media", "renditions", "list"], ""),
+    )
+    .await;
+    held.release().await.expect("released");
+    let (ran, out) = listed.expect("the list did not wait for the gate");
+    ran.expect("listed");
+    assert!(out.contains("card"), "{out}");
 }

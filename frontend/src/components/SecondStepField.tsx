@@ -17,7 +17,7 @@ export interface SecondStepFieldProps {
 export function SecondStepField({ id, value, onValueChange, errors }: SecondStepFieldProps) {
   const t = useT();
   return (
-    <Field id={id} label={t("admin-shell-second-step-label")} description={t("admin-shell-second-step-description")} errors={errors} required>
+    <Field id={id} label={t("auth-second-step-label")} description={t("auth-second-step-description")} errors={errors} required>
       {(control) => (
         <TextInput {...control} autoComplete="one-time-code" inputMode="text" autoCapitalize="characters" spellCheck={false} value={value} onValueChange={onValueChange} />
       )}

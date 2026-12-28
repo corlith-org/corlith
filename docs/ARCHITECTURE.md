@@ -299,7 +299,7 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   `site.key_reset`, removing what the old key protected (fifteenth review F6).
 - **The pending sign-in** (`corlith_kernel::two_step`): a correct password of an account with
   an authenticator, or of one a role requires it of, replaces the session id and stores only a
-  pending sign-in; the session has no user, so every principal resolution sees an anonymous
+  pending sign-in, with a new CSRF token (`session::change_id`); the session has no user, so every principal resolution sees an anonymous
   visitor. It is single-purpose (a code, a proof, or a setup), expires after ten minutes, lives
   in the browser's session only, and is void once the account's credential epoch moves.
   Completing it goes through `sign_in` (crate-private), which replaces the session id again.
@@ -308,7 +308,21 @@ tables (`two_step_methods`, `two_step_recovery_codes`, `two_step_enrolment_codes
   confirmed address by that sign-in, or issued by an administrator (`user.two_step.reset`) or
   the operator (`corlith user two-step-enrolment-code`). Only then is a secret made, shown in
   the one response to that proof. Whoever only knows the password cannot enrol an
-  authenticator of their own; a site that sends no mail issues codes.
+  authenticator of their own; a site that sends no mail issues codes. Nor can they get in the
+  owner's way (F18): a mailed code that may still be used is not replaced by another sign-in, and
+  one whose message was refused is void at once.
+- **The security page** is one implementation in two places (`corlith_admin::two_step::Place`):
+  `/admin/account/security` and, for every account, `/account/security`. Both take a person in a
+  session of their own (`governance::address::own`), never an agent or a token. It lists the
+  account's sessions and ends them (`governance::own_sessions`). They are found by the column
+  `user_id` of the session table, ours beside the library's own (`Db::ensure_column` adds it). It
+  also lists the links to previews the person made, and withdraws them without a password, since that
+  only takes access away.
+- **The page a sign-up goes on to** is in the session of the browser that asked and in no mail
+  (`session::keep_intended`): anybody can type another person's address, so a mailed link must not
+  carry what they chose. The session of a visitor on the way through a sign-up lasts a good day, as
+  long as the mailed link with the time it may wait for a mail server. A link opened in another
+  browser goes to the ordinary page.
 - **Attempts** count per account, per client address and per network in a budget of their own
   (`throttle::TWO_STEP`), with the same admission as passwords (`throttle::admit_client`): a
   correct password and a password reset clear the login failures, never these. Each wrong
@@ -1252,6 +1266,11 @@ REST layer for the UI.
     `Site/Entity` lists the files its fields show; a page showing a private file merges
     `CacheMetadata::uncacheable()` and is never stored or served to another visitor (but for a
     card's page, which holds no signed address).
+  - *Renditions in force* (`kernel::renditions`). `[media] renditions` decides alone when set;
+    otherwise the document `media.renditions` once stored, else the list the site started with.
+    Every instance reads it through the shared cache and swaps what its derivatives make. A
+    change removes the files made with what is gone or changed
+    (`MediaService::reconcile_renditions`, also run by `media.prepare`).
   - *Jobs.* `media.derive` (one per configured rendition after an image upload, within the image
     limits), `media.prepare` every five minutes (the renditions of public pictures that were
     there before a rendition was configured), the hourly `media.collect_garbage` schedule and
@@ -1907,11 +1926,25 @@ SQLite or several instances against one server behave the same.
   canonical URL, metadata) is built per response after the page cache; anonymous visitors'
   resolved menus are cached keyed by the decision epoch (every entity write and authority
   change moves it) and only while pages would be cached; signed-in visitors' menus are
-  resolved per request with the restricted listing, so a title one role may see never reaches
-  another. Canonical URLs and the sitemap use `app.base_url`, never `Host`.
+  resolved per request, so a title one role may see never reaches another. Menus, breadcrumbs by
+  address, the sitemap and the administration's list of addresses name an item only by the whole
+  decision its own page takes: the restricted query, then the access hooks for its rows as one set
+  (`EntityAccess::settled`, which reads nothing where no hook decides). How many pages the sitemap
+  has is the database's count, so a page of it may be shorter than others. Canonical URLs and the sitemap use `app.base_url`, never `Host`.
 - **Writes.** Admin changes (aliases, redirects, patterns, settings, menus, regeneration) run
   under the authority gate's lock with an audit record in the same transaction
-  (`paths.*`, `redirect.*`, `menu.*`). An item's alias and metadata are content, written after
+  (`paths.*`, `redirect.*`, `menu.*`). A write of an item's alias or page metadata that changes
+  something records `paths.alias.update` or `paths.alias.delete` in its own transaction
+  (`content_records`), carried into the log afterwards in the name of the plugin, else the
+  account (with its token or agent), else the operator or the system. It says whether the address
+  is typed by hand, before and after, and is made when only that changes; of page metadata it
+  names the parts that changed, never the texts, since who reads it need not be allowed to view the
+  item; and a deletion's says how many redirects went with the item and whether metadata did. A
+  regeneration and a follow job write one record for the run instead (`paths/runs.rs`): each change
+  counts itself in the run's waiting row, in its own transaction, so an attempt that is stopped
+  has recorded what it changed. The process that runs it carries the row into the log when the run
+  ends or is stopped; another instance may carry it earlier, reading it locked, and the run then
+  begins another: `changed` of all records adds up to what was changed. An item's alias and metadata are content, written after
   the item's save (from the item form — content items and terms — or generated from its
   subtype's pattern by the `entity.<type>.saved` handler of each routed type, always from the
   item's current row, never a pending version; a manual alias is kept when the title changes).
@@ -2259,8 +2292,45 @@ frontend's `Composer` are the editor.
   presentation, render tree, rendered text, media, layout) as `Site/Preview`, for its author only,
   `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`, page metadata `noindex`, outside
   the page cache (admin routes, signed-in). It is opened in a new window, never framed, so the
-  content security policy is unchanged (`frame-ancestors 'none'`; no script-policy change). There
-  is no share link.
+  content security policy is unchanged (`frame-ancestors 'none'`; no script-policy change).
+- **Links that share a preview** (`editorial::share`, table `content_preview_links`): whoever holds
+  the restricted `publishing.share_previews`, may edit an item and may view it unpublished makes a
+  link that shows its latest saved version, while that is not public, to anybody who has it. The
+  page is `Site/Entity` at `/shared-preview/item?token=…`, with a bar that says what it is. The token
+  is 256 random bits in the query, which the access log leaves out; only its SHA-256 is stored, and
+  the address is told once. Each opening decides everything anew: fields as a visitor who is not
+  signed in has them, less those the maker may not see; items it refers to only where that visitor
+  may view them. A link **follows later saves** and ends at its time (7 days by default, at most
+  `editorial.preview_links`.`max_days`, itself at most 90), when withdrawn, when what it shows is
+  published, with its item, and with **what it was made with** (`governance::credentials`): the row
+  keeps the credential epoch of the maker's session or token, the token, and the key the session is
+  stored under (a digest, never what the browser holds). A new password or signing
+  out everywhere, a token revoked or run out, an agent paused or deleted, an account blocked or gone,
+  and the permission taken away each end it, by the same function that lets a request of the web API
+  in. So does ending the one session it was made in, by its owner, an administrator or the operator;
+  an ordinary sign-out and a session that runs out do not, and one signed in anew has a new key, so
+  links made before that stay. Sessions kept in memory (`AppBuilder::memory_sessions`) have no table
+  that says which were ended: a link made in one keeps no key. The change that takes the right away
+  deletes the links in its own transaction (`share::follow_makers`), so a link stays ended when the
+  right comes back, whether or not somebody opened it meanwhile. It looks only at the accounts,
+  tokens, agents and sessions the change names, and at everybody's for roles, grants and imports
+  (`credentials::TAKES`: a new audit action must be put there or into the list of those that take
+  nothing), with a few statements however many links there are. It never refuses the change: it runs
+  behind a savepoint, waits for no row somebody else holds, for at most two seconds, and what it could
+  not end it leaves as a record in `content_preview_links_left`, which the editorial
+  module's minutely job carries out. The record holds the links found to have ended and whom the change
+  named: their links made before it end, whoever stands again by then. For a change about everybody the
+  job asks who stands at that moment, so a permission given back within that minute keeps the links
+  that were not found in time. A role that a plugin lent and that ran out is looked at when the
+  loan is settled, within a minute. Making one checks the credential, and that the item is not public, again under
+  the gate's lock, with the item's rows held until the link is stored. A person sees and withdraws
+  their own links under sign-in security. While the maker may not view the item it shows
+  nothing. Every address that shows nothing gets the same 404. Those are counted per client and
+  process (30 a minute), and a client over the limit is refused before anything is looked up; a link
+  that shows its item is never counted, however many ask at once. Making, withdrawing and the first
+  opening are audited (`content.preview_link`); nothing is kept of who opened it. Ended links are
+  deleted hourly with the working copies. A backup never has the table. What it shares with a
+  package's preview links is `presented::latest_for_a_visitor`; those are signed, not random.
 - **Scheduled publishing** (`editorial::schedule`, table `publication_schedule`): a pending
   publish-at or unpublish-at per item and action, set by an account holding
   `publishing.schedule` that may edit the item (setting a time replaces the pending one; times
@@ -2624,13 +2694,22 @@ message of a [Project Fluent](https://projectfluent.org) catalogue.
   (`<link rel="preload" as="fetch" data-messages>`) and fetched before the app mounts; nothing
   is added to page props. The render service is sent the same catalogue with the page
   (`catalogue`, `catalogueHash`), so the server's markup and the browser's agree. **The page's
-  Inertia version is `<assets>~<catalogue hash>`**: a visit to a page with another catalogue
+  Inertia version is `<assets>~<hash of the whole catalogue>`**: a visit to a page with other wording
   (another language, admin and public, a changed override) is a full page load, so a page is
-  never shown with the wrong catalogue. The messages only the Page Designer shows
-  (`admin-design-…`, more than a quarter of the admin's wording) are sent to addresses with the
-  part `design` alone; the admin's other pages name none of them (`frontend/src/i18n.test.ts`). A page that holds the
-  whole wording, the designer's, is answered with it at every address of the admin, so it may read
-  other pages (the media library) and be left without a full load. Dates in components follow the
+  never shown with the wrong catalogue. Messages only some pages show are
+  left out of the catalogue of every other page, by the start of their ids
+  (`ADMIN_PAGE_PREFIXES`, `PUBLIC_PAGE_PREFIXES`: the Page Designer's `admin-design-…`, more than
+  a quarter of the admin's wording; an account's sign-in security; image renditions; a listing's
+  groups; the links to a preview). The pages that get the whole are told by their address
+  (`language::interface::wants_whole`), and no other page names one of these ids
+  (`frontend/src/i18n.test.ts`). The part and the whole have one version, the whole's, so a visit
+  between their pages is no full load, Back and Forward stay in the history, and the designer may
+  read other pages (the media library). The address alone decides what a page is answered with,
+  never what the browser has, so the page cache is right for everybody. A page that needs the whole
+  says so in the page object (`wholeWording`); a browser whose document came with the part fetches
+  it before the page is drawn (`frontend/src/lib/wording.ts`), at the address of its own catalogue
+  with the hash of the version, and keeps it for as long as the document lives. If it does not
+  arrive, asked for twice, the document is loaded instead: a page never shows ids. Dates in components follow the
   page's language (`<Time>`, `formatDate(…, lang)`).
 - **Packages** declare catalogues per language; they are checked on install and their messages
   (`pkg-<id>-…`) join the server's and the admin's catalogues (`InterfaceService::set_packages`).
@@ -2918,8 +2997,8 @@ depends on the machine (times) is printed and never fails.
 
 **A list is decided as one set.** `EntityAccess::viewable_ids` decides `View` for the rows of a list
 exactly as `allows` decides it for one (held together by a test over every kind of principal, with
-hooks), in a few statements for all of them; search, listings (`translation::shown_all`) and the
-titles of referenced items go through it, and the loops that present a list read the stored rows once
+hooks), in a few statements for all of them; search, listings (`translation::shown_all`), the
+titles of referenced items and the references in answers of the web API and the tools go through it, and the loops that present a list read the stored rows once
 (`presented::stored`). A new list does the same. In a request that decides each question once
 (`deciding_once`) it uses and keeps those answers, each for exactly the row it was given for.
 
@@ -3042,10 +3121,55 @@ web API's `/api/v1/listings/{name}/items` are their outputs. Guide: [guide/site-
   (`corlith_cache::valid_until`), and the cache keeps the page, piece or feed showing them — and
   whatever is built from those — no longer (thirtieth review; tested by the cache harness's
   `a_listing_relative_to_now_drops_an_item_as_it_ages` on a manual clock).
-- **Not done** (open items): aggregation (counts, sums, grouping), relationships (conditions,
-  sorts or shown fields of the items a reference names, across entity types: a condition compares
-  a reference's ids only), map and calendar outputs, "available in
-  this language" criteria, listings of entity types other than content and terms, keyset paging,
+- **Items a reference names** (`through`, one step, content and terms). A condition, a sort key, a
+  visitor filter or a shown field may be of the item a reference field names. A condition holds
+  when *some named item the viewer may see* fulfils it, so *is not* and *empty* never say that a
+  hidden item is there; a sort takes the first such item, and items without one come last.
+  `corlith_entity::Through` compiles to a nested query over the named items with an access context
+  of its own, and a nested query without one selects nothing. `EntityAccess::reach` sets it:
+  1. the database restriction of the named types (role permissions, publication and stages, every
+     `restrict_query` handler) is put into the nested query;
+  2. while an `entity.access` handler may decide on those types, the newest `MAX_REACHED` items
+     that restriction allows are decided one by one **before** the listing runs, whatever it asks,
+     and the nested query is held to those allowed. The rest count as not named. The preview says
+     so (`partial`); a visitor's page does not.
+
+  Fields hidden by `view_fields` handlers are held to the rule under "Field access", for the
+  reference field and for the field of the named item alike; a shown column is left out for each
+  viewer it is hidden from. Bounds: 3 references followed, 10 uses, 5 named items a column, 100
+  references a page. A listing whose reference now leads to types without the field it uses shows
+  nothing until it is mended.
+- **Groups and figures** (`groups`). A page shows groups of its items (by a field of one short value,
+  or by a reference) with their number and the sum, average, least and greatest of number fields
+  and the first and last of date fields, until the visitor chooses a group by the address or a
+  filter, which shows its items. **A figure is an oracle**, so:
+  - items the viewer may not view are left out by the same query that lists them, before anything
+    is counted; an item whose named item is hidden is in the group *without*, with those that name
+    nothing;
+  - while access hooks decide on single items, up to `MAX_SCANNED` (200) listed items are decided
+    and the figures are of exactly the allowed ones. Where there are more, or where not every named
+    item could be decided (`MAX_REACHED`), **no figure is shown at all** (`withheld`), and the
+    groups are ordered by name: a figure "of what was looked at" would change with items the viewer
+    may not see. That some are withheld depends on how many items the database allows, hidden ones
+    included, as the missing total of such a listing already does;
+  - a field hidden from some viewers is never grouped by nor totalled (the listing shows nothing).
+
+  At most 100 groups and 6 figures. SQLite adds decimals as floating-point numbers, the other
+  databases exactly. MySQL 8.4 answered wrongly when it merged the inner query of a field condition into
+  the grouping one, so `Through::sources` selects distinct ids from a derived table and
+  `Grouping::rows` limits its inner query (found by `crates/corlith-entity/tests/through.rs` on
+  MySQL). The web API, feeds and the page designer show items, never groups.
+- **Measured** (4000 stories by 300 authors, an administrator's uncached page through the router, unoptimised
+  build): on SQLite 34 ms for a plain listing, 39 to 50 ms with a condition or sort key of the
+  author, 22 to 38 ms for groups with three figures; on PostgreSQL 208, 193 to 218 and 101 to 116 ms, on MySQL 240,
+  235 to 263 and 115 to 134 ms, on MariaDB 278, 272 to 299 and 140 to 154 ms. With access hooks on both types
+  the slowest was 311 ms (MariaDB).
+- **Renewal.** A page or piece that follows a reference carries the list tag of `content` and
+  `term`, which every save and deletion of an item, and every change of a type, takes away.
+- **Not done** (open items): map and calendar outputs, "available in
+  this language" criteria, grouping by the month of a date, by a field of several values or by a field
+  of a named item, figures of named items' fields, groups in the web API, feeds and the designer,
+  listings of entity types other than content and terms, keyset paging,
   batched access decisions, subtype renames carried into listings.
 
 ## Search (`corlith-search`)
@@ -3699,6 +3823,7 @@ written, awaiting independent verification).
 | `state.list`, `state.get`, `state.set`, `state.delete` | the operator only. `corlith_kernel::state::ENTRIES` says of every namespace of the key/value store what it holds and which keys may be read and written by hand; the site's keys, plugins' data and the media library's records are refused, to read as to write, and so is a namespace it does not know. A test reads the source of every crate for uses of the store and fails when one is not in the list |
 | `log.list`, `log.show` | the application log under its page's permission, the audit log under `audit.view`, each record as far as the reader may read it (`audit_log`'s own redaction) |
 | `jobs.run_due` | the operator's command, in its process: fires due schedules, then claims and runs due jobs one after another as a worker does, so it may run beside workers; the modules' first, with one of the plugins' after every three |
+| `media.list_renditions`, `media.add_rendition`, `media.change_rendition`, `media.remove_rendition` | the page **Image renditions** as tools (`media.administer`, no step-up, as there): the last is destructive. Each change goes through `renditions::change`, whose checks the dry run makes too, is recorded as `media.renditions.update` and can be undone; one of a rendition changed meanwhile is a conflict |
 | `media.flush_renditions`, `media.build_renditions` | removes made renditions (each is made again on demand), or queues the missing ones as jobs: one waits per file and rendition, so asking again adds nothing |
 | `translations.status`, `translations.export`, `translations.import` (`interface.override`) | the interface's wording in one language as one Fluent file, each message under its English text. An import is a change of authority (the wording of warnings and confirmations matters) and stores only what differs from the installed catalogues, as overrides, through the interface pages' checks; a site holds at most 2000 overrides per language, so a whole new language is a catalogue in a package or in Corlith, not an import |
 

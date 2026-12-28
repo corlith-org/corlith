@@ -25,6 +25,7 @@
 // Lets `#[corlith_db::test]` expansions resolve inside this crate's own unit tests.
 extern crate self as corlith_db;
 
+mod added_column;
 mod backend;
 mod db;
 mod error;
@@ -45,6 +46,7 @@ pub use corlith_db_macros::test;
 pub use sea_query;
 pub use sqlx;
 
+pub use crate::added_column::AddedColumn;
 pub use crate::backend::{Backend, Dialect, MySqlFlavor};
 pub use crate::db::{
     Db, DbWatch, SQLITE_BUSY_TIMEOUT, SQLITE_LOCK_WAIT, SQLITE_WRITE_WAIT, SqlxPool,

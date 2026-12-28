@@ -1,4 +1,4 @@
-import { Link, router } from "@inertiajs/react";
+import { Link, router, usePage } from "@inertiajs/react";
 import { useRef, type ReactNode } from "react";
 import { useT } from "../hooks/useMessages";
 import { useLayout } from "../hooks/useLayout";
@@ -7,8 +7,9 @@ import { usePageStyles, useTheme, useThemeStyles } from "../hooks/useTheme";
 import { useDocumentLanguage } from "../lib/language";
 import { useLogout } from "../lib/session";
 import { pageFrame, wantedStyles } from "../lib/theme";
-import type { PageKind } from "../types/contract";
+import type { PageKind, SiteEntityProps } from "../types/contract";
 import { Button } from "./Button";
+import { Time } from "./display";
 import { FlashMessages } from "./FlashMessages";
 import { PageAids } from "./PageAids";
 import { FocusRing } from "./FocusRing";
@@ -30,6 +31,25 @@ function PreviewNotice({ theme }: { theme: string }) {
   );
 }
 
+/** On a page that somebody shared by a link: that it is no page of the site yet, and until when. */
+function SharedPreviewNotice({ until }: { until: string }) {
+  const t = useT();
+  return (
+    <section className="preview-notice" aria-label={t("ui-shell-shared-preview")}>
+      <p>
+        <strong>{t("ui-shell-shared-preview")}.</strong> {t("ui-shell-shared-preview-body")} <Time value={until} />
+        {t("ui-shell-shared-preview-end")}
+      </p>
+    </section>
+  );
+}
+
+/** Until when the link works that shows this page, on such a page. */
+function useSharedUntil(): string | undefined {
+  const props: Record<string, unknown> = usePage().props;
+  return (props.shared_preview as SiteEntityProps["shared_preview"])?.until;
+}
+
 /**
  * Every public page's frame — home, items, terms, previews, error and account pages — drawn by
  * Corlith's own components from the theme's choices: which zones exist, the arrangement of this
@@ -42,6 +62,7 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
   const { site, auth, menu, language } = useShared();
   const theme = useTheme();
   const layout = useLayout();
+  const sharedUntil = useSharedUntil();
   // Credential pages too: `lang` and `dir` follow the page's language on client-side visits.
   useDocumentLanguage(language);
   const pageStyles = usePageStyles();
@@ -75,6 +96,7 @@ export function SiteShell({ kind, children }: { kind: PageKind; children: ReactN
             <a href="#main" className="skip-link">
               {t("ui-shell-skip")}
             </a>
+            {sharedUntil !== undefined && <SharedPreviewNotice until={sharedUntil} />}
             {theme.preview && theme.id !== null && <PreviewNotice theme={theme.id} />}
           </>
         }

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type { Page } from "@inertiajs/core";
 import { describe, expect, it, vi } from "vitest";
-import { subtype, entity, renderTree, summary } from "./test/fixtures";
+import { subtype, entity, listingDescription, renderTree, summary } from "./test/fixtures";
 
 // The real Inertia components (the test setup stubs `usePage` and `<Head>` for page tests).
 vi.unmock("@inertiajs/react");
@@ -51,6 +51,14 @@ describe("renderPage (the render service)", () => {
     expect(head.join("")).toContain("&quot;Jan 1, 2026, 12:00 AM&quot;");
     expect(markup.toLowerCase()).not.toContain("<script");
     expect(markup).not.toContain("style=");
+  });
+
+  it("renders a listing's groups, which browsers fetch only for a page that has them", async () => {
+    const listing = listingDescription({ groups: { label: "Author", layout: "table", totals: [{ of: "count", label: null, date: false }], link: null, path: "/news" } });
+    const groups = { items: [{ name: "Ada", value: "a1", totals: [2] }], more: false, withheld: false };
+    const props = { listing, parameter: null, chosen: { filters: {}, sort: null }, results: { items: [], page: 1, pages: 1, total: 0, more: false, groups }, displays: {}, markup: {}, media: {}, urls: {} };
+    const { body } = await renderPage(page("Site/Listing", props, "/news"));
+    expect(rootMarkup(body)).toMatch(/<table class="table listing-groups">.*Ada/);
   });
 
   it("keeps a site name of markup and entities as text in the title, escaped once", async () => {

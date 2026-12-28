@@ -221,15 +221,15 @@ async fn attack_a_leaked_password_cannot_enrol_after_the_role_is_marked(db: Db) 
     assert!(!enrolled(ctx, ada.id).await);
     assert_eq!(signed_in(&mut attacker).await, Value::Null);
 
-    // The owner signs in: a new code by mail (the attacker's is void), and the owner enrols.
+    // The owner signs in: the code in their mailbox is the one that counts (F18: no other one is
+    // mailed, and none is made void), and the owner enrols with it.
     let mut owner = visitor(&app).await;
     assert_redirect(&password(&mut owner, "ada").await, 302, SETUP_PAGE);
-    let mails = delivered(ctx, &mailbox).await;
-    let mailed = mailed_code(mails.last().expect("a mail")).expect("a code");
-    let stale = post(&mut attacker, SETUP_PAGE, json!({ "otp": leaked_to_owner })).await;
-    assert_ne!(stale.status, StatusCode::OK, "the first code was replaced");
-    let proved = post(&mut owner, SETUP_PAGE, json!({ "otp": mailed })).await;
+    assert!(delivered(ctx, &mailbox).await.is_empty(), "no second code");
+    let proved = post(&mut owner, SETUP_PAGE, json!({ "otp": leaked_to_owner })).await;
     assert_eq!(proved.status, StatusCode::OK, "{}", proved.text());
+    let stale = post(&mut attacker, SETUP_PAGE, json!({ "otp": leaked_to_owner })).await;
+    assert_ne!(stale.status, StatusCode::OK, "the code is used up");
     let proved = proved.page();
     assert_eq!(proved.props["stage"], json!("setup"));
     let secret = secret_of(&proved.props["enrolment"]);
@@ -255,8 +255,94 @@ async fn attack_a_leaked_password_cannot_enrol_after_the_role_is_marked(db: Db) 
         audited(ctx, governance::two_step::ENROLMENT_CODE.name())
             .await
             .len(),
-        2
+        1
     );
+}
+
+/// F18: whoever has the password signs in while the owner reads the mailed code or sets up the
+/// authenticator. That made the owner's code void each time, and mailed another one. Now the code
+/// that is under way stays, and so does the setup begun with it.
+#[corlith_db::test]
+async fn f18_another_sign_in_with_the_password_spoils_no_enrolment(db: Db) {
+    let (app, mailbox) = with_mail(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &["administrator"]).await;
+    mark(ctx, "administrator").await;
+
+    let mut owner = visitor(&app).await;
+    assert_redirect(&password(&mut owner, "ada").await, 302, SETUP_PAGE);
+    let mails = delivered(ctx, &mailbox).await;
+    let mailed = mailed_code(mails.last().expect("a mail")).expect("a code");
+
+    let mut attacker = visitor(&app).await;
+    assert_redirect(&password(&mut attacker, "ada").await, 302, SETUP_PAGE);
+    assert!(delivered(ctx, &mailbox).await.is_empty(), "no second mail");
+    let shown = page(&mut attacker, SETUP_PAGE, "Auth/TwoStepSetup").await;
+    assert_eq!(shown.props["mailed"], json!(true), "it is in the mailbox");
+
+    let proved = post(&mut owner, SETUP_PAGE, json!({ "otp": mailed })).await;
+    assert_eq!(proved.status, StatusCode::OK, "{}", proved.text());
+    let secret = secret_of(&proved.page().props["enrolment"]);
+
+    // The code is used up, so the next sign-in is mailed a new one; the setup is the owner's still.
+    let mut again = visitor(&app).await;
+    assert_redirect(&password(&mut again, "ada").await, 302, SETUP_PAGE);
+    assert_eq!(delivered(ctx, &mailbox).await.len(), 1);
+    let done = post(&mut owner, SETUP_PAGE, json!({ "otp": code(&secret, 0) })).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.text());
+    assert!(enrolled(ctx, ada.id).await);
+}
+
+/// F18, the other side of keeping the code: one whose mail was refused (the client asked for too
+/// many) must not stay, or the owner's next sign-in would wait for a message that never comes.
+#[corlith_db::test]
+async fn f18_a_code_that_was_never_mailed_does_not_stay(db: Db) {
+    let (app, mailbox) = with_mail(db).await;
+    let ctx = app.context();
+    let ada = user(ctx, "ada", &["administrator"]).await;
+    mark(ctx, "administrator").await;
+    // Every test client has one address: use up what it may have mailed.
+    let mut refused = false;
+    for _ in 0..200 {
+        ctx.users
+            .void_enrolment_codes(&corlith_auth::testing::authorized(), ada.id)
+            .await
+            .expect("void");
+        let mut client = visitor(&app).await;
+        assert_redirect(&password(&mut client, "ada").await, 302, SETUP_PAGE);
+        let shown = page(&mut client, SETUP_PAGE, "Auth/TwoStepSetup").await;
+        if shown.props["mailed"] == json!(false) {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "the client's mail is limited");
+    delivered(ctx, &mailbox).await;
+    let source = ctx.users.enrolment_code_source(ada.id).await;
+    assert_eq!(source.expect("reads"), None, "a code nobody was sent");
+}
+
+/// F18: the token of the forms changes with the session's id when the password is accepted, as it
+/// does when the sign-in is complete: one planted or read before is worth nothing afterwards.
+#[corlith_db::test]
+async fn f18_the_pending_step_has_a_form_token_of_its_own(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    mark(ctx, "administrator").await;
+    let mut client = visitor(&app).await;
+    client.inertia_get("/login").await;
+    let before = client.cookie("XSRF-TOKEN").expect("a token").to_owned();
+    assert_redirect(&password(&mut client, "root").await, 302, SETUP_PAGE);
+    let after = client.cookie("XSRF-TOKEN").expect("a token").to_owned();
+    assert_ne!(after, before);
+    // The browser goes on with the new one, and the old one is refused.
+    let mut old = client.clone();
+    old.set_cookie("XSRF-TOKEN", &before);
+    let cancel = post(&mut old, "/login/two-step/cancel", json!({})).await;
+    assert_eq!(cancel.status, StatusCode::FORBIDDEN, "{}", cancel.text());
+    let cancel = post(&mut client, "/login/two-step/cancel", json!({})).await;
+    assert_redirect(&cancel, 302, "/login");
 }
 
 /// F2 on a site that sends no mail: the sign-in asks for a code an administrator issued; an

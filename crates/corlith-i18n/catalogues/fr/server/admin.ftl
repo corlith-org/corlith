@@ -149,6 +149,15 @@ admin-schedule-time-zone-saved-planned = Fuseau horaire du site enregistré : { 
     [one] Une modification planifiée garde son moment, qui s'affiche maintenant à une autre heure. Voyez-la sous Contenu, Planifié.
    *[other] { $planned } modifications planifiées gardent leur moment, qui s'affiche maintenant à une autre heure. Voyez-les sous Contenu, Planifié.
 }
+admin-share-withdrawn = { $links ->
+    [0] Il n’y avait aucun lien à retirer.
+    [one] Lien retiré : il ne montre plus rien.
+   *[other] { $links } liens retirés : ils ne montrent plus rien.
+}
+admin-share-settings-saved = { $days ->
+    [one] Les nouveaux liens qui partagent un aperçu durent un jour au plus.
+   *[other] Les nouveaux liens qui partagent un aperçu durent { $days } jours au plus.
+}
 admin-schedule-zone-changed = a été saisie dans un autre fuseau : le site utilise maintenant { $zone }. Rechargez la page et vérifiez les heures
 admin-already-in-use = est déjà utilisé
 admin-cannot-be-changed = ne peut pas être modifié
@@ -234,6 +243,9 @@ admin-themes-not-running = Il est activé mais ne s’exécute pas sur ce serveu
 admin-translations-forbidden = vous n’êtes pas autorisé à traduire cet élément en `{ $code }`
 admin-two-step-recovery-used = Vous vous êtes connecté avec un code de récupération ; { $count } restant(s). Configurez de nouveaux codes sur la page de sécurité de connexion.
 admin-two-step-setup-cancelled = Le nouvel authentificateur n’a pas été configuré.
+admin-own-session-ended = Cette session est terminée.
+admin-own-sessions-ended = Vous êtes déconnecté partout sauf dans ce navigateur.
+admin-two-step-no-code-needed = Ce compte n’a pas besoin de code d’inscription : il a une application d’authentification, aucun de ses rôles n’en exige une, ou il n’est pas actif.
 admin-two-step-off = La connexion en deux étapes est désactivée.
 admin-two-step-password-needed = Saisissez votre mot de passe actuel pour confirmer ce changement.
 admin-two-step-reset = La connexion en deux étapes de { $name } a été réinitialisée.
@@ -270,6 +282,9 @@ admin-browse-looked = Cette liste est la plus récente.
 admin-browse-to-review = { $name } { $version } récupérée. Elle attend votre examen avant de remplacer la version active.
 admin-browse-waits = { $name } { $version } récupérée. Elle s’activera d’elle-même une fois assez ancienne, ou approuvez-la maintenant.
 admin-media-films-saved = Les films de services extérieurs ont été enregistrés.
+admin-renditions-invalid = ce n’est pas une déclinaison : { $error }
+admin-renditions-saved = La déclinaison { $name } a été enregistrée.
+admin-renditions-deleted = La déclinaison { $name } a été supprimée.
 
 ## What plugins do to the whole site.
 admin-plugin-site-links-ended = Les liens privés ne fonctionnent plus.

@@ -57,15 +57,31 @@ impl<K: Hash + Eq + Clone> Buckets<K> {
             }
         }
         let (tokens, at) = buckets.entry(key.clone()).or_insert((self.capacity, now));
-        let refill = now.saturating_sub(*at).as_secs_f64() * self.rate;
-        *tokens = (*tokens + refill).min(self.capacity);
+        *tokens = self.refilled(*tokens, *at, now);
         *at = now;
-        if *tokens < 1.0 {
-            let wait = (1.0 - *tokens) / self.rate;
-            return Err(Duration::from_secs_f64(wait.max(0.001)));
+        if let Some(wait) = self.until_one(*tokens) {
+            return Err(wait);
         }
         *tokens -= 1.0;
         Ok(())
+    }
+
+    /// How long until `key`'s bucket holds a request again at `now`; `None` while it holds one.
+    /// Nothing is taken: for a caller that learns only later whether to charge.
+    pub fn wait(&self, key: &K, now: Duration) -> Option<Duration> {
+        let buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let (tokens, at) = buckets.get(key)?;
+        self.until_one(self.refilled(*tokens, *at, now))
+    }
+
+    /// What a bucket holding `tokens` at `at` holds at `now`.
+    fn refilled(&self, tokens: f64, at: Duration, now: Duration) -> f64 {
+        (tokens + now.saturating_sub(at).as_secs_f64() * self.rate).min(self.capacity)
+    }
+
+    /// How long until a bucket of `tokens` holds a whole request, unless it does.
+    fn until_one(&self, tokens: f64) -> Option<Duration> {
+        (tokens < 1.0).then(|| Duration::from_secs_f64(((1.0 - tokens) / self.rate).max(0.001)))
     }
 
     /// Give `key` back one request that turned out to count towards something else.
@@ -101,6 +117,10 @@ mod tests {
             assert!(buckets.admit(&"a", start).is_ok());
         }
         let wait = buckets.admit(&"a", start).expect_err("empty");
+        // Asking how long takes nothing, of anybody.
+        assert_eq!(buckets.wait(&"a", start), Some(wait));
+        assert_eq!(buckets.wait(&"a", start + wait), None);
+        assert_eq!(buckets.wait(&"nobody", start), None);
         assert!(
             wait <= Duration::from_secs(20) && wait > Duration::ZERO,
             "{wait:?}"

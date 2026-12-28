@@ -2,15 +2,18 @@
 //! packages' and the site's own overrides, put together per language.
 //!
 //! * [`InterfaceService::built`] gives, per language, the server's [`Messages`] and the
-//!   browser's catalogues (public, admin, and admin without the Page Designer's wording), built
+//!   browser's catalogues (public and admin, each also without the wording only some pages
+//!   show), built
 //!   once per state of the overrides and packages and kept in memory.
 //! * [`enter`] runs a request with its language's messages as the task's current ones (every
 //!   [`corlith_core::Text`] serialised in the request is written in that language) and gives
 //!   the page its catalogue ([`PageCatalogue`]: the admin's under `/admin`, else the public one;
-//!   the designer's wording, a quarter of the admin's, goes to the designer's pages only).
+//!   what only some pages show, as the designer's wording or that of an account's sign-in
+//!   security, goes to those pages only: [`wants_whole`]; the page's version names the whole
+//!   for every page, so visits between the two go on without a full page load).
 //! * [`router`] serves `/interface/<language>/<public|admin>.<hash>.json`, content-addressed
 //!   and cached for a year (an address whose hash is no longer current is answered with the
-//!   current catalogue, the admin's whole, not stored).
+//!   current catalogue, whole, not stored).
 //! * **Overrides** are configuration (`interface.overrides.<language key>`, [`OverridesSchema`]),
 //!   changed through the authority gate by holders of the restricted [`INTERFACE_OVERRIDE`]
 //!   ([`save_overrides`], audited [`OVERRIDES_UPDATE`]); each is checked as hostile input
@@ -65,12 +68,17 @@ pub fn overrides_document(code: &str) -> String {
 #[derive(Debug)]
 pub struct Built {
     pub messages: Messages,
+    /// The public one, whole.
     pub public: ClientCatalogue,
+    /// The public one without what only some pages show
+    /// ([`corlith_i18n::PUBLIC_PAGE_PREFIXES`]).
+    pub public_pages: ClientCatalogue,
     /// The admin's, whole.
     pub admin: ClientCatalogue,
-    /// The admin's without the messages only the Page Designer shows.
+    /// The admin's without what only some pages show ([`corlith_i18n::ADMIN_PAGE_PREFIXES`]).
     pub admin_pages: ClientCatalogue,
     public_json: Arc<str>,
+    public_pages_json: Arc<str>,
     admin_json: Arc<str>,
     admin_pages_json: Arc<str>,
 }
@@ -84,32 +92,41 @@ impl Built {
         }
     }
 
-    /// The catalogue `request` is answered with. The designer's page keeps the whole one it holds
-    /// (the version it sends names it) for whatever it asks of the administration, as the media
-    /// library, and for the page it is left for: another version would refuse it.
-    fn for_page(
-        &self,
-        admin: bool,
-        request: &axum::extract::Request,
-    ) -> (Scope, &ClientCatalogue, &Arc<str>) {
-        let held = request
-            .headers()
-            .get(corlith_http::headers::X_INERTIA_VERSION)
-            .and_then(|version| version.to_str().ok())
-            .and_then(|sent| sent.rsplit_once(corlith_http::inertia::CATALOGUE_VERSION_SEPARATOR))
-            .is_some_and(|(_, hash)| hash == self.admin.hash);
-        if admin && !held && !designer_path(request.uri().path()) {
-            return (Scope::Admin, &self.admin_pages, &self.admin_pages_json);
+    /// The catalogue of `scope` without what only some pages show.
+    fn without_own(&self, scope: Scope) -> (&ClientCatalogue, &Arc<str>) {
+        match scope {
+            Scope::Admin => (&self.admin_pages, &self.admin_pages_json),
+            _ => (&self.public_pages, &self.public_pages_json),
         }
+    }
+
+    /// The catalogue of `language` the page at `path` is answered with. The address alone decides,
+    /// never what the browser already has: so a page kept by a cache is right for everybody.
+    fn for_page(&self, language: &str, admin: bool, path: &str) -> PageCatalogue {
         let scope = if admin { Scope::Admin } else { Scope::Public };
-        let (catalogue, json) = self.catalogue(scope);
-        (scope, catalogue, json)
+        let (whole, whole_json) = self.catalogue(scope);
+        let (catalogue, json) = if wants_whole(path) {
+            (whole, whole_json)
+        } else {
+            self.without_own(scope)
+        };
+        PageCatalogue {
+            href: format!(
+                "{CATALOGUE_PATH}/{language}/{}.{}.json",
+                scope.as_str(),
+                catalogue.hash
+            ),
+            hash: catalogue.hash.clone(),
+            whole: whole.hash.clone(),
+            json: Arc::clone(json),
+        }
     }
 
     /// The catalogue of `scope` named by `hash`; the whole current one for any other hash.
     fn named(&self, scope: Scope, hash: &str) -> (&ClientCatalogue, &Arc<str>) {
-        if scope == Scope::Admin && self.admin_pages.hash == hash {
-            return (&self.admin_pages, &self.admin_pages_json);
+        let without = self.without_own(scope);
+        if without.0.hash == hash {
+            return without;
         }
         self.catalogue(scope)
     }
@@ -470,13 +487,16 @@ impl InterfaceService {
         };
         let public = corlith_i18n::client_catalogue(code, rtl, &additions, Scope::Public);
         let admin = corlith_i18n::client_catalogue(code, rtl, &additions, Scope::Admin);
-        let admin_pages = admin.without(corlith_i18n::DESIGNER_PREFIX);
+        let public_pages = public.without(corlith_i18n::PUBLIC_PAGE_PREFIXES);
+        let admin_pages = admin.without(corlith_i18n::ADMIN_PAGE_PREFIXES);
         let built = Arc::new(Built {
             messages: corlith_i18n::messages(code, rtl, &additions),
             public_json: Arc::from(public.json.as_str()),
+            public_pages_json: Arc::from(public_pages.json.as_str()),
             admin_json: Arc::from(admin.json.as_str()),
             admin_pages_json: Arc::from(admin_pages.json.as_str()),
             public,
+            public_pages,
             admin,
             admin_pages,
         });
@@ -541,6 +561,24 @@ fn designer_path(path: &str) -> bool {
     path.starts_with("/admin/") && path.split('/').any(|part| part == "design")
 }
 
+/// Whether the page at `path` (without a language prefix) shows wording its scope's other pages
+/// do not, so that it is sent the whole catalogue: the Page Designer, an account's sign-in
+/// security on the site and in the administration, image renditions, a listing's form and the
+/// links to a preview.
+pub fn wants_whole(path: &str) -> bool {
+    let under = |page: &str| {
+        path.strip_prefix(page)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    designer_path(path)
+        || under("/account/security")
+        || under("/admin/account/security")
+        || under("/admin/media/renditions")
+        || path.starts_with("/admin/listings/")
+        || (path.starts_with("/admin/content/")
+            && path.split('/').any(|part| part == "share-links"))
+}
+
 /// Run `request` (the rest of it, `next`) in `language`: its messages are the task's current
 /// ones (with the language itself as [`super::translation::current`]), and the page gets its
 /// catalogue ([`PageCatalogue`]: the admin's for `admin` pages).
@@ -565,17 +603,8 @@ pub async fn enter(
         .await
     {
         Ok(built) => {
-            let (scope, catalogue, json) = built.for_page(admin, &request);
-            request.extensions_mut().insert(PageCatalogue {
-                href: format!(
-                    "{CATALOGUE_PATH}/{}/{}.{}.json",
-                    language.code,
-                    scope.as_str(),
-                    catalogue.hash
-                ),
-                hash: catalogue.hash.clone(),
-                json: Arc::clone(json),
-            });
+            let catalogue = built.for_page(&language.code, admin, request.uri().path());
+            request.extensions_mut().insert(catalogue);
             built.messages.clone()
         }
         Err(error) => {

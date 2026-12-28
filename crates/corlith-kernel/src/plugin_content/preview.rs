@@ -15,12 +15,12 @@ use corlith_core::{Error, Identifier, Result};
 use corlith_db::Timestamp;
 use corlith_db::schema::{Column, Index, Table, Type};
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{Entity, Subtype};
-use corlith_media::{Signature, UrlSigner, Visibility};
+use corlith_entity::Subtype;
+use corlith_media::{Signature, UrlSigner};
 use corlith_plugin::content::{MAX_PREVIEW_DAYS, PreviewLink};
 use corlith_plugin::services::ServiceError;
 use corlith_plugin::{Capability, ServiceResult};
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{dates, item_id, no_item, stored};
@@ -242,41 +242,14 @@ pub async fn open(ctx: &AppContext, link: &str, query: &str) -> Result<Preview> 
         Err(Error::NotFound(_)) => return Err(unseen()),
         Err(error) => return Err(error),
     };
-    let (subtype, mut presented) = crate::display::as_preview(Box::pin(present(ctx, &raw))).await?;
-    own_addresses(&mut presented, &format!("{PREFIX}/{link}"), &signature);
+    let shown = crate::presented::latest_for_a_visitor(ctx, &raw, None);
+    let (subtype, mut presented) = crate::display::as_preview(Box::pin(shown)).await?;
+    presented.serve_files_below(&format!("{PREFIX}/{link}"), &signature.query());
     Ok(Preview {
         subtype,
         presented,
         until,
     })
-}
-
-async fn present(ctx: &AppContext, raw: &Entity) -> Result<(Subtype, Presented)> {
-    let subtype = ctx.subtypes.get(&raw.entity_type, &raw.subtype).await?;
-    let latest = ctx.entities.latest(raw).await?;
-    let item = match raw.translation_of {
-        Some(original) => {
-            let original = ctx.entities.get_raw(original).await?;
-            crate::language::translation::complete(&latest, &original, &subtype)
-        }
-        None => latest,
-    };
-    let visitor = ctx.access.principal_for(None).await?;
-    let full = corlith_display::FULL;
-    let presented = crate::presented::present_as(ctx, &visitor, &item, raw, &subtype, full).await?;
-    Ok((subtype, presented))
-}
-
-/// Give the private files of `presented` addresses below the link's, and no others.
-fn own_addresses(presented: &mut Presented, below: &str, signature: &Signature) {
-    for (id, view) in &mut presented.media.files {
-        let private = view["visibility"] == json!(Visibility::Private);
-        if let Some(view) = view.as_object_mut().filter(|_| private) {
-            let address = format!("{below}/files/{id}?{}", signature.query());
-            view.insert("url".to_owned(), Value::from(address));
-            view.insert("renditions".to_owned(), json!({}));
-        }
-    }
 }
 
 /// The file `file` that the page of `link` shows now, for the same signature.

@@ -54,6 +54,7 @@ export default function ContentForm({
   draft_saved_at = null,
   composition = {},
   schedule = null,
+  may_share: mayShare = false,
   translation = null,
   stages = null,
   panels = [],
@@ -228,6 +229,7 @@ export default function ContentForm({
     : entity
       ? contentUrl(entity.entity_type, entity.id, "edit")
       : newContentUrl(subtype.entity_type, subtype.name);
+  const share = mayShare && entity && <Link href={contentUrl(entity.entity_type, entity.id, "share-links")}>{t("admin-content-share")}</Link>;
   const heading = translation
     ? adding
       ? t("admin-content-translate-heading", { title: translation.original.title, language: translation.language.name })
@@ -245,6 +247,7 @@ export default function ContentForm({
             <>
               <Link href={translation.overview}>{t("common-translations")}</Link>
               {!adding && entity && <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>{t("common-revisions")}</Link>}
+              {share}
             </>
           ) : (
             entity && (
@@ -252,6 +255,7 @@ export default function ContentForm({
                 <Link href={contentUrl(entity.entity_type, entity.id)}>{t("common-view")}</Link>
                 <Link href={contentUrl(entity.entity_type, entity.id, "revisions")}>{t("common-revisions")}</Link>
                 <Link href={translationsUrl(entity.entity_type, entity.id)}>{t("common-translations")}</Link>
+                {share}
               </>
             )
           )

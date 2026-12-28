@@ -3,7 +3,7 @@ import type { SubmitEvent } from "react";
 import { useAppForm } from "../hooks/useAppForm";
 import { useT } from "../hooks/useMessages";
 import { useTokenFreeAddress } from "../hooks/useTokenFreeAddress";
-import { FORGOT_PASSWORD_URL, REGISTER_URL, withTo } from "../lib/routes";
+import { FORGOT_PASSWORD_URL, REGISTER_URL } from "../lib/routes";
 import type { TokenPayload } from "../types/contract";
 import { Button } from "./Button";
 import { Notice } from "./display";
@@ -23,7 +23,6 @@ export function ChoosePassword({
   action,
   path,
   token,
-  to = null,
   submitLabel,
   newLink,
   signingUp = false,
@@ -35,8 +34,6 @@ export function ChoosePassword({
   /** The page's own path, which the address bar is reduced to. */
   path: string;
   token: string;
-  /** The page of this site to go on to after sign-in. */
-  to?: string | null;
   submitLabel: string;
   /** Where to ask for another link. */
   newLink: "register" | "forgot";
@@ -44,7 +41,7 @@ export function ChoosePassword({
   const t = useT();
   const form = useAppForm<TokenPayload>(
     signingUp
-      ? { token, username: "", password: "", password_confirmation: "", updates_opt_in: false, to }
+      ? { token, username: "", password: "", password_confirmation: "", updates_opt_in: false }
       : { token, password: "", password_confirmation: "" },
   );
   useTokenFreeAddress(path);
@@ -69,7 +66,7 @@ export function ChoosePassword({
         <Notice level="error" title={t("auth-link-unusable-title")}>
           <p>
             {t("auth-link-unusable")}{" "}
-            <Link href={newLink === "register" ? withTo(REGISTER_URL, to) : FORGOT_PASSWORD_URL}>{t("auth-link-new")}</Link>.
+            <Link href={newLink === "register" ? REGISTER_URL : FORGOT_PASSWORD_URL}>{t("auth-link-new")}</Link>.
           </p>
         </Notice>
       ) : (

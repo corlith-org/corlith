@@ -103,7 +103,8 @@ lists them.
 Two-step sign-in asks for a code from an authenticator app (any app for time-based one-time
 codes, RFC 6238) after the password. Without the code the password alone signs nobody in.
 
-- **Set it up** on **Sign-in security** (behind your name at the top; `/admin/account/security`): enter your password, scan
+- **Set it up** on **Sign-in security**: under **Your account** on the site (`/account/security`), for
+  everybody with an account, and behind your name at the top of the administration. Enter your password, scan
   the QR code with the app (or type the key shown beside it), and enter the code the app shows
   with your password again. The QR code and key are shown **once**, on the page that answers
   your password: if you reload, the page asks only for the code (if the app already has the
@@ -122,14 +123,20 @@ codes, RFC 6238) after the password. Without the code the password alone signs n
 - **Require it for a role**: tick **Require two-step sign-in** on the role's form. Members
   without an authenticator are signed out at once. At their next sign-in they first enter an
   **enrolment code** — mailed to their confirmed address by that sign-in, or, on a site that
-  sends no mail or for an account without a confirmed address, given to them by the operator
-  (`corlith user two-step-enrolment-code <USERNAME>`) — and only then set up the app. Someone
+  sends no mail or for an account without a confirmed address, handed to them by an administrator
+  (below) or the operator (`corlith user two-step-enrolment-code <USERNAME>`) — and only then set up
+  the app. A mailed code works for 15 minutes; signing in again meanwhile sends no other one. Someone
   who only knows the password cannot set up an authenticator of their own. **Before you mark
   a role, make sure its members (administrators above all) can receive mail or ask the
   operator for a code, or have them set up an authenticator first.** Tick it on
   `authenticated` to require it of everyone who signs in. Only administrators change it on a
   role an administrator holds, `authenticated` included. While a role requires it, a member can
   replace their authenticator but not remove it.
+- **Hand somebody an enrolment code**: on the person's edit page press **Make an enrolment code**
+  and enter your own password, and your own code if you use two-step sign-in. The code is shown
+  **once**. It works once, for 24 hours, together with the person's password: make sure that you
+  give it to the right person. It takes the same permission as a reset (next point), and only for
+  accounts whose roles you could assign. The owner is told by mail that a code was made.
 - **Locked out?** Someone holding the restricted permission **Reset another account's two-step
   sign-in** (`user.two_step.reset`), or an administrator, can reset it on the person's edit page
   (with their own password again, and their own code if they use two-step sign-in), for
@@ -365,9 +372,10 @@ they are edited). Open them from **Structure**: the **Display of …** link besi
   whether it is shown, in what order, **how** (its presenter: plain text, shortened text,
   formatted text, a number with decimals, a date, a link, the title of a referenced item, an
   image in one of the site's image renditions, …), where its **label** goes (above, beside, for
-  screen readers only, or not at all), and which **section** groups it. Settings are entered as
-  JSON; the page lists what each presenter accepts. Settings are data only: no presenter takes
-  a template or markup. A page sends only the fields its presentation shows, but **hiding a
+  screen readers only, or not at all), and which **section** groups it. A presenter's settings
+  and an input's are fields under **Settings of …**, each with what it takes; one that says
+  nothing about its settings is given them as JSON. A setting left empty, or at what it is
+  anyway, is not stored. Settings are data only: no presenter takes a template or markup. A page sends only the fields its presentation shows, but **hiding a
   field in a presentation is not access control**: the field is still readable through the web
   API and other presentations by anyone who may see it. To keep a field from some people, use
   field access (a built-in feature's or a plugin's `view_fields` rule), which every page, form, listing and
@@ -446,6 +454,28 @@ draft.
 **Preview.** *Preview* saves your working copy and opens it in a new window exactly as the
 public page would show it (pick another presentation there). Only you can open it; it is never
 stored by a cache or indexed by search engines, and it follows your edits while it is open.
+
+**Share a preview.** With the permission *Share previews* the edit
+form of an item or a translation has *Share a preview*. There you make a link that shows the item
+to somebody without an account while its newest version is not public: an item nobody published, or
+a version that waits in a review stage. Copy the address at once: it is shown only then.
+
+- The link shows the newest **saved** version and follows later saves, so a reviewer sees your
+  corrections. A bar at the top of the page says that it is a preview and until when.
+- It works for 7 days unless you choose otherwise. **Content → Scheduled** holds the longest time
+  the site allows (30 days at first, 90 at most; *Administer publishing*).
+- It ends sooner when you withdraw it, when the version is published, when the item is deleted, and
+  when its maker loses the permission or their account, sets a new password or signs out everywhere.
+  It ends too when the maker or an administrator ends the session it was made in; just signing out
+  does not end it.
+  One made with an API token ends with the token too, and an agent's when the agent is paused. It does
+  not come back. A later draft needs a new link.
+- A link also shows an item that visitors may not see even once it is published.
+- Whoever has the link sees what a visitor would: no field hidden from visitors or from the link's
+  maker, and no other unpublished item. Anybody it is passed on to sees the same.
+- The page lists the item's links with who made each, until when it works and when it was first
+  opened. You can withdraw one or all, whoever made them. The links you made yourself, to any item,
+  are under **Sign-in security** (`/account/security`), where you can withdraw them too.
 
 ## Designed pages
 
@@ -707,6 +737,29 @@ the people who write content.
 Every upload, refused or not, and every deletion is recorded in the audit log (`media.upload`,
 `media.delete`).
 
+### Image renditions
+
+A **rendition** is a smaller copy of each picture that the site makes: pages show the one that
+fits the screen, and a presentation can ask for one by name. With `media.administer`, open
+**Image renditions** on the Media page (`/admin/media/renditions`).
+
+- **Add** one with a name (lower-case letters, digits and underscores; it cannot be changed
+  later), up to eight steps (fit inside, stretch, fill and trim, cut out), a format and a
+  quality. A site keeps at most twenty: every upload makes each.
+- **Change** one and its copies are made anew; the old files are removed. Addresses that pages
+  held for the old copies stop working.
+- The **sample** shows a public picture of the library in the saved rendition. Save first to see
+  a change.
+- A rendition that a presentation names is not deleted: the page says where, with a link.
+  Choose another size there first. An import or an undo that would remove it is refused too.
+- Changes are recorded in the audit log (`media.renditions.update`), can be undone there, and
+  move between sites with [export and import](#configuration-export-and-import)
+  (`media.renditions`).
+- The tools `media.list_renditions`, `media.add_rendition`, `media.change_rendition` and
+  `media.remove_rendition` do the same from the command line, the web API and for agents.
+- If the server's settings file sets `[media] renditions`, that list decides and the page only
+  shows it.
+
 ## Addresses, redirects and menus
 
 *Written, awaiting independent verification.*
@@ -729,7 +782,8 @@ follows its title when the title changes (an alias set by hand is kept). The pag
 description patterns (`{title} | {site}`) are used when an item sets none (the browser's title
 adds the site's name only where the title does not already begin or end with it). The tokens are
 listed on the page; an unknown token is refused when you save. **Regenerate aliases** brings
-existing items in line with the patterns in the background; the page shows its progress.
+existing items and their translations in line with the patterns in the background; the page shows its
+progress (counted in items), and the audit log gets one record for the run.
 Term sets have patterns too, in their own group on the same page: `topics/{parents}/{title}`
 gives "Rust" under "Languages" the address `/topics/languages/rust`. `{parents}` names only
 parents a visitor who is not signed in may see (an unpublished parent, or one hidden by field
@@ -742,6 +796,19 @@ word of its title, by the title's initials or by a part of the address it replac
 named only another way (another abbreviation such as `/falc/…`, a number written out, a
 translation of its title, words reordered or misspelt) is no longer checked: if that parent is
 hidden, the path you typed may still show what you wrote of it.
+
+**Addresses naming two items.** Older releases could store one path for two items, for
+instance one in French and one for every language. **URL aliases** lists such addresses above
+the table, with what holds each one: give all but one of them a new address. You see the title
+of an item, or of a translation, only if you may view it.
+
+**Audit.** Every change of an item's address or page metadata is in the audit log
+(`paths.alias.update`, `paths.alias.delete`), with who made it, whether it was made on this page,
+in the content form or by a save. That an address is now typed by hand, or follows the pattern again,
+is recorded too. Of page metadata the log says which parts changed, not the texts. The record of a deleted
+item says how many redirects went with it and whether it had metadata. A regeneration, and the job that
+brings the terms below a changed term in line, are recorded with counts; one that was stopped and ran
+again has a record for each attempt.
 
 **Redirects.** When an address changes, the old one keeps working: it answers with a
 permanent redirect to the page. Under **Redirects** you can also make your own from any free
@@ -918,8 +985,11 @@ A listing has:
   contains, empty, not empty), numbers (also greater and less than), yes/no, dates and times
   (before, after, within the last so many days), references (is, one of: for a term reference,
   the terms). Formatted text, JSON, files and images cannot be selected on.
-- **Sort order**: up to three keys (created, updated, title, or a field that can be sorted);
-  none: newest first.
+  *Whose* says which item a condition is about: the listed one, or the one a reference names,
+  such as the stories whose author's *country* is France. It holds when at least one item named,
+  and visible to the visitor, fulfils it. One step is followed, along up to three references.
+- **Sort order**: up to three keys (created, updated, title, or a field that can be sorted, of the
+  item or of the one a reference names: *Author – Title*); none: newest first.
 - **Page size** (1 to 50) and **paging** (numbered pages, at most 50; or one page).
 - **Visitor filters** and **visitor sorts**: the only things a visitor may change, each with a
   key used in the page's address (`?topic=…`, `?sort=newest`). A visitor filter is on the title
@@ -931,7 +1001,12 @@ A listing has:
   (`/by/<account id>`). It can be required.
 - **How results are shown**: through a presentation of the items' content types (`summary` by
   default, or one you made under *Display*), or as a table or list of the title and chosen
-  fields.
+  fields, those of the items a reference names among them (an author's picture beside a story).
+- **Groups** (optional): the page first shows groups of its items, by a field (text, number, yes/no) or a
+  reference such as a topic or an author, as a table or a list. Each has the figures you choose, up to
+  six: how many items, and the sum, average, least and greatest of a number field, or the first and
+  last date of a date field. An item with several topics counts in each. A group links to its items
+  when the listing has an address parameter or a visitor filter (*is* or *one of*) on the same field.
 - **Text when empty**, and a **page** (optional): its address (a path like `/news`, which must
   not be an item's address, a redirect, another listing's page or one of the site's own routes),
   title, description, *hide from search engines*, a **feed** (Atom or RSS, at
@@ -952,10 +1027,17 @@ the version the visitor reads in the page's language, with only the fields they 
 counts count only what the visitor may see; while an access rule of a built-in feature or a plugin decides
 on single items, the page shows *previous* and *next* without a total.
 
+**Items named by a reference** that a visitor may not see count as not named: conditions, sort
+order, shown fields and groups treat the story of an unpublished author like one without an author.
+**Figures** are only of what the visitor may see. While an access rule decides on single items,
+figures are shown for up to 200 listed items; where there are more, the groups are shown without
+figures and the page says so, since a number could tell of hidden items. Such a rule on the named items
+is asked about the newest 200 of them; older ones count as not named, and the preview tells you.
+
 **Fields some visitors may not see.** While a built-in feature or a plugin hides fields of a content type
 from some visitors, a listing of that type cannot select, sort or count on its fields (which
-items match would tell the hidden values): a listing whose own criteria, sort or parameter use
-such a field shows nothing (the preview says why), and visitor filters and sorts on one are not
+items match would tell the hidden values): a listing whose own criteria, sort, groups, figures or parameter use
+such a field, of its items or of those they name, shows nothing (the preview says why), and visitor filters and sorts on one are not
 offered.
 
 **Terms by key.** A criterion may name a term by its stable key (`key:<term set>/<key>`) in place of its
@@ -972,7 +1054,7 @@ cached page shows them as of when it was built, for at most the page cache's lif
 (`cache.page_ttl_secs`).
 
 **In zones**, a *Listing* piece shows the first results of a listing (as many as you choose, at
-most its page size), with a link to its page when it has one.
+most its page size), or its first groups, with a link to its page when it has one.
 
 ## Search
 
@@ -1342,6 +1424,16 @@ after they were created. This also happens while sign-up is closed.
 Links are single-use, and are tried only a limited number of times. A link that is invalid,
 expired or used shows one message that does not say which.
 
+### Where you are signed in
+
+**Sign-in security** (`/account/security`, or behind your name in the administration) also lists where
+else your account is signed in: when that sign-in was, and when it runs out if it is not used. Choose
+one, or all of them, and enter your password (and a code if you use two-step sign-in) to sign out
+there. The links to previews that were made in a session you end stop working with it. Signing in
+again in the same browser begins a new session: links made before that do not end with it, but this
+page lists them, and you can withdraw them there. Signing out everywhere else also ends your API tokens
+and all the links to previews you made. You stay signed in where you are, and get a mail about it.
+
 ### Your own email address
 
 Everybody who can sign in finds **Your email address** at `/account/address`, wherever the site sends
@@ -1535,9 +1627,9 @@ A plugin can add pages. They are shown marked as third-party content. A plugin p
 a form with a password, token or card-number field.
 
 Some plugins have pages for each signed-in person, such as their tickets or their courses. People
-find them under **Your account** (`/account`), which public pages show beside **Log out** while there
-is anything in it for them: also [their email address](#your-own-email-address), where the site sends
-mail. The address `/account` is the site's own: no page can have it.
+find them under **Your account** (`/account`), which public pages show beside **Log out**. Their
+[sign-in security](#two-step-sign-in) is there too, and [their email address](#your-own-email-address)
+where the site sends mail. The address `/account` is the site's own: no page can have it.
 
 For writing plugins, see [docs/plugins/authoring.md](../plugins/authoring.md).
 

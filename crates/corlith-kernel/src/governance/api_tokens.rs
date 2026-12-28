@@ -30,6 +30,8 @@
 //! * **An agent's token** ([`super::agents`]) is one of these, of its owner's account, that names
 //!   the agent (`agent_id`) and always has a scope; every rule above holds for it.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use corlith_api::shape::TokenRecord;
 use corlith_api::token::{self, Presented, TokenKey, TokenText};
@@ -37,11 +39,12 @@ use corlith_core::{Error, Message, Result, msg};
 use corlith_db::schema::{
     Column, ForeignKey, Index, Migration, OnDelete, Step, Table, Type, Unique,
 };
-use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
+use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query, SelectStatement};
 use corlith_db::{Db, Timestamp};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::credentials::Subject;
 use super::{Actor, Authority, GovernanceLock, Plan, Target, authority, no_authority, said};
 use crate::context::AppContext;
 
@@ -631,7 +634,8 @@ pub async fn revoke(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<TokenRe
     lock.record(
         actor,
         TOKEN_REVOKE,
-        Target::of("api_token", revoked.prefix.clone()),
+        Target::of("api_token", revoked.prefix.clone())
+            .about(descendants.iter().copied().chain([id]).map(Subject::Token)),
         json!({
             "token": id,
             "prefix": revoked.prefix,
@@ -708,42 +712,33 @@ struct Held {
 
 /// The stored token that `which` selects, as it stands at `now`.
 async fn held(db: &Db, which: Expr, now: DateTime<Utc>) -> Result<Option<Held>> {
-    let row: Option<Stored> = db
-        .fetch_optional(
-            &Query::select()
-                .columns([
-                    "id",
-                    "prefix",
-                    "digest",
-                    "user_id",
-                    "name",
-                    "scopes",
-                    "credential_epoch",
-                    "expires_at",
-                    "revoked_at",
-                    "agent_id",
-                ])
-                .from(TOKENS_TABLE)
-                .and_where(which)
-                .to_owned(),
-        )
-        .await?;
-    let Some((
-        id,
-        prefix,
-        digest,
-        owner,
-        name,
-        scopes,
-        credential_epoch,
-        expires_at,
-        revoked_at,
-        agent,
-    )) = row
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Held {
+    let row: Option<Stored> = db.fetch_optional(&select_held(which)).await?;
+    Ok(row.map(|row| held_at(row, now)))
+}
+
+fn select_held(which: Expr) -> SelectStatement {
+    Query::select()
+        .columns([
+            "id",
+            "prefix",
+            "digest",
+            "user_id",
+            "name",
+            "scopes",
+            "credential_epoch",
+            "expires_at",
+            "revoked_at",
+            "agent_id",
+        ])
+        .from(TOKENS_TABLE)
+        .and_where(which)
+        .to_owned()
+}
+
+fn held_at(row: Stored, now: DateTime<Utc>) -> Held {
+    let (id, prefix, digest, owner, name, scopes, credential_epoch, expires_at, revoked_at, agent) =
+        row;
+    Held {
         digest,
         spent: revoked_at.is_some() || expires_at.as_datetime() <= now,
         token: Authenticated {
@@ -756,7 +751,7 @@ async fn held(db: &Db, which: Expr, now: DateTime<Utc>) -> Result<Option<Held>> 
             expires_at: expires_at.as_datetime(),
             agent,
         },
-    }))
+    }
 }
 
 /// The stored token `presented` stands for, if it exists, its digest matches (compared in
@@ -790,6 +785,25 @@ pub(crate) async fn living(db: &Db, id: Uuid, now: DateTime<Utc>) -> Result<Opti
         .await?
         .filter(|held| !held.spent)
         .map(|held| held.token))
+}
+
+/// [`living`] for each of the tokens `ids`, read in one statement.
+pub(crate) async fn living_among(
+    db: &Db,
+    ids: &[Uuid],
+    now: DateTime<Utc>,
+) -> Result<BTreeMap<Uuid, Authenticated>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let which = Expr::col("id").is_in(ids.iter().copied());
+    let rows: Vec<Stored> = db.fetch_all(&select_held(which)).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| held_at(row, now))
+        .filter(|held| !held.spent)
+        .map(|held| (held.token.id, held.token))
+        .collect())
 }
 
 /// Tokens, newest first: `owner`'s, or every account's (`None`); one page and the total. An

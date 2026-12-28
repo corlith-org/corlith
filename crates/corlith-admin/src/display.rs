@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use corlith_core::{Error, Identifier, msg};
 use corlith_display::document::Section;
+use corlith_display::settings::Setting;
 use corlith_display::{Component, EntryForm, FormComponent, Presentation, Registry};
 use corlith_entity::Subtype;
 use corlith_http::session::Session;
@@ -62,6 +63,17 @@ pub async fn index(
         .await
 }
 
+/// The names a setting may give as an image rendition.
+async fn image_renditions(ctx: &AppContext) -> Result<Vec<String>, HttpError> {
+    let held = ctx.media.renditions().await?;
+    Ok(held.iter().map(|one| one.name.to_string()).collect())
+}
+
+/// Settings as the pages take them, in the language of the request.
+fn described(settings: Vec<Setting>) -> Vec<Value> {
+    settings.iter().map(Setting::described).collect()
+}
+
 /// The choices for each field of `subtype`: field name â†’ `[{name, label, control?}]`.
 fn choices(subtype: &Subtype, registry: &Registry, presenters: bool) -> Value {
     let mut out = serde_json::Map::new();
@@ -75,17 +87,20 @@ fn choices(subtype: &Subtype, registry: &Registry, presenters: bool) -> Value {
             .iter()
             .map(|name| {
                 if presenters {
-                    let label = registry
-                        .presenter(name)
-                        .map(|p| p.label().to_owned())
-                        .unwrap_or_default();
-                    json!({ "name": name, "label": label })
+                    let presenter = registry.presenter(name);
+                    let presenter = presenter.as_ref();
+                    json!({
+                        "name": name,
+                        "label": presenter.map(|p| p.label().to_owned()).unwrap_or_default(),
+                        "settings": presenter.and_then(|p| p.settings()).map(described),
+                    })
                 } else {
                     let input = registry.input(name);
                     json!({
                         "name": name,
                         "label": input.as_ref().map(|i| i.label().to_owned()).unwrap_or_default(),
-                        "control": input.map(|i| i.control()),
+                        "control": input.as_ref().map(|i| i.control()),
+                        "settings": input.and_then(|i| i.settings()).map(described),
                     })
                 }
             })
@@ -129,12 +144,7 @@ pub async fn presentation(
         .map(|field| &field.name)
         .filter(|field| !shown.contains(field))
         .collect();
-    let renditions: Vec<&String> = ctx
-        .display
-        .settings_context()
-        .image_renditions
-        .iter()
-        .collect();
+    let renditions = image_renditions(&ctx).await?;
     inertia
         .render(
             "Admin/Display/Presentation",
@@ -222,7 +232,8 @@ pub async fn entry_form(
                     customised(&ctx, Kind::EntryForm, &subtype, &form).await?,
                 )
                 .value("built_in", form == corlith_display::DEFAULT_FORM)
-                .value("inputs", choices(&subtype, registry, false)),
+                .value("inputs", choices(&subtype, registry, false))
+                .value("image_renditions", image_renditions(&ctx).await?),
         )
         .await
 }

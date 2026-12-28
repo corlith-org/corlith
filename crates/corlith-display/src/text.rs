@@ -18,14 +18,15 @@ pub fn clean(text: &str, max_chars: usize) -> Result<String, Text> {
 }
 
 /// Why [`clean`] refuses a text (so a caller can name the setting in its own message).
-pub(crate) enum Refusal {
+#[derive(Debug)]
+pub enum Refusal {
     /// A hidden character, as its code point in hex (`202E`).
     Hidden(String),
     TooLong,
 }
 
 /// [`clean`], with the reason as data.
-pub(crate) fn refuse(text: &str, max_chars: usize) -> Result<String, Refusal> {
+pub fn refuse(text: &str, max_chars: usize) -> Result<String, Refusal> {
     if let Some(bad) = text.chars().find(|c| is_hidden(*c)) {
         return Err(Refusal::Hidden(format!("{:04X}", u32::from(bad))));
     }

@@ -34,11 +34,13 @@ use corlith_core::{Error, Identifier, Message, Result, msg};
 use corlith_db::schema::{Column, ForeignKey, Index, OnDelete, Table, Type, Unique};
 use corlith_db::sea_query::{Expr, ExprTrait, Func, Order, Query};
 use corlith_db::{Db, Timestamp, frag_with};
+use corlith_entity::{KvNamespace, KvStore};
 use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
 
 use super::api_tokens::{self, Created, TOKENS_TABLE};
+use super::credentials::Subject;
 use super::{
     Actor, Authority, Governance, GovernanceLock, REQUEST_ACTOR, Target, actions, require_step_up,
     said,
@@ -675,7 +677,7 @@ pub async fn pause(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Agent> {
     lock.record(
         actor,
         actions::AGENT_PAUSE,
-        Target::of("agent", found.name.clone()),
+        Target::of("agent", found.name.clone()).about([Subject::Agent(id)]),
         json!({ "agent": id }),
     )
     .await?;
@@ -755,7 +757,7 @@ pub async fn delete(ctx: &AppContext, actor: &Actor, id: Uuid) -> Result<Agent> 
     lock.record(
         actor,
         actions::AGENT_DELETE,
-        Target::of("agent", found.name.clone()),
+        Target::of("agent", found.name.clone()).about([Subject::Agent(id)]),
         json!({
             "agent": id,
             "owner": { "id": found.owner_id, "username": found.owner },
@@ -832,9 +834,8 @@ pub(super) async fn token_holder(
 }
 
 /// The entry that pauses every agent, over `db`.
-fn pause_entry(ctx: &AppContext, db: Db) -> Result<corlith_entity::KvNamespace> {
-    Ok(ctx
-        .kv
+fn pause_entry(kv: &KvStore, db: Db) -> Result<KvNamespace> {
+    Ok(kv
         .on(db)
         .namespace(Identifier::new(crate::maintenance::NAMESPACE)?))
 }
@@ -842,28 +843,25 @@ fn pause_entry(ctx: &AppContext, db: Db) -> Result<corlith_entity::KvNamespace> 
 /// Whether every agent is paused, as stored now: an entry that is there is a pause, whatever it
 /// says.
 pub async fn all_paused(ctx: &AppContext) -> Result<bool> {
-    all_paused_in(ctx, &ctx.db).await
+    all_paused_in(&ctx.kv, &ctx.db).await
 }
 
 /// [`all_paused`] as `db` sees it.
-async fn all_paused_in(ctx: &AppContext, db: &Db) -> Result<bool> {
-    Ok(pause_entry(ctx, db.clone())?
-        .get(PAUSE_KEY)
-        .await?
-        .is_some())
+pub(crate) async fn all_paused_in(kv: &KvStore, db: &Db) -> Result<bool> {
+    Ok(pause_entry(kv, db.clone())?.get(PAUSE_KEY).await?.is_some())
 }
 
 /// Why `agent` may do nothing as things are in `db`, if it may not: it is paused, or every agent
 /// is.
 pub(crate) async fn stopped(
-    ctx: &AppContext,
+    kv: &KvStore,
     db: &Db,
     agent: &Standing,
 ) -> Result<Option<corlith_core::Message>> {
     if agent.paused {
         return Ok(Some(msg!("kernel-agents-paused")));
     }
-    Ok(all_paused_in(ctx, db)
+    Ok(all_paused_in(kv, db)
         .await?
         .then(|| msg!("kernel-agents-all-paused")))
 }
@@ -873,14 +871,14 @@ pub async fn pause_all(ctx: &AppContext, actor: &Actor) -> Result<()> {
     refuse_agent(actor)?;
     let lock = ctx.governance.lock().await?;
     lock.require(actor, AGENTS_ADMINISTER).await?;
-    let entry = pause_entry(ctx, lock.db())?;
+    let entry = pause_entry(&ctx.kv, lock.db())?;
     entry
         .set(PAUSE_KEY, &json!({ "since": Timestamp::now().to_text() }))
         .await?;
     lock.record(
         actor,
         actions::AGENT_PAUSE_ALL,
-        Target::of("site", "agents"),
+        Target::of("site", "agents").about([Subject::EveryAgent]),
         json!({}),
     )
     .await?;
@@ -897,7 +895,7 @@ pub async fn resume_all(ctx: &AppContext, actor: &Actor) -> Result<()> {
             "kernel-agents-resume-all-admin"
         ))));
     }
-    pause_entry(ctx, lock.db())?.delete(PAUSE_KEY).await?;
+    pause_entry(&ctx.kv, lock.db())?.delete(PAUSE_KEY).await?;
     lock.record(
         actor,
         actions::AGENT_RESUME_ALL,
@@ -1031,26 +1029,60 @@ pub(crate) struct Standing {
     budgets: Budgets,
 }
 
+impl Standing {
+    /// Whether it is paused by itself (whether every agent is, [`stopped`] asks too).
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused
+    }
+}
+
 /// The agent `id` a token of account `owner`'s names: none when there is no such agent, it was
 /// deleted, or it is another account's — the token then stands for nobody.
 pub(crate) async fn standing(db: &Db, id: Uuid, owner: Uuid) -> Result<Option<Standing>> {
-    Ok(row(db, id)
-        .await?
+    let found = standing_among(db, &[id]).await?.remove(&id);
+    Ok(found
+        .filter(|(owned_by, _)| *owned_by == owner)
+        .map(|(_, agent)| agent))
+}
+
+/// Those of the agents `ids` that were not deleted, each with the account it is of.
+pub(crate) async fn standing_among(
+    db: &Db,
+    ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, (Uuid, Standing)>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows: Vec<Row> = db
+        .fetch_all(
+            &Query::select()
+                .columns(ROW)
+                .from(AGENTS_TABLE)
+                .and_where(Expr::col("id").is_in(ids.iter().copied()))
+                .and_where(Expr::col("deleted_at").is_null())
+                .to_owned(),
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
         .map(|row| agent(row, None))
-        .filter(|agent| agent.deleted_at.is_none() && agent.owner_id == Some(owner))
-        .map(|agent| Standing {
-            id: agent.id,
-            name: agent.name,
-            paused: agent.paused,
-            budgets: agent.budgets,
-        }))
+        .filter_map(|agent| {
+            let standing = Standing {
+                id: agent.id,
+                name: agent.name,
+                paused: agent.paused,
+                budgets: agent.budgets,
+            };
+            Some((agent.id, (agent.owner_id?, standing)))
+        })
+        .collect())
 }
 
 /// What every request of an agent passes before anything it asked for is looked at: neither it
 /// nor every agent is paused (read from the database each time, so a pause holds from the next
 /// request on every server), and a call is left of its minute.
 pub(crate) async fn admit_call(ctx: &AppContext, actor: &Actor, agent: &Standing) -> Result<()> {
-    if let Some(why) = stopped(ctx, &ctx.db, agent).await? {
+    if let Some(why) = stopped(&ctx.kv, &ctx.db, agent).await? {
         return Err(Error::access_denied(said(why)));
     }
     Purse::of(ctx)

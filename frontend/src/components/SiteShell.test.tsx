@@ -179,6 +179,13 @@ describe("SiteShell", () => {
     expect(styles()).toEqual([]);
   });
 
+  it("says that a shared page is a preview, and until when, whatever its design hides", () => {
+    const design = { sheets: [], frame: "whole_page", hide_title: false, class: "d-abcdefghij" };
+    renderWithPage(<SiteShell kind="item">Body</SiteShell>, { theme: theme(), page_styles: design, shared_preview: { until: "2027-01-08T09:00:00Z" } });
+    const bar = screen.getByRole("region", { name: "Preview of something that is not published" });
+    expect(bar).toHaveTextContent(/newest saved version and may still change.*works until.*2027.*, or until the version is published/);
+  });
+
   it("announces a preview and ends it", async () => {
     const visits = spyVisits();
     renderWithPage(<SiteShell kind="home">Body</SiteShell>, { theme: theme({ preview: true }) });

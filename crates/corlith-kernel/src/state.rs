@@ -92,7 +92,7 @@ pub const ENTRIES: &[Entry] = &[
     ),
     refused(
         "media",
-        "the key addresses of files are signed with, and the record that decides which files may be collected",
+        "the key addresses of files are signed with, and the records that decide which files may be collected or removed",
     ),
     refused(
         "plugin_",
@@ -393,7 +393,7 @@ mod tests {
         ("corlith-kernel/src/host.rs", 1, &["plugin_acme"]),
         ("corlith-kernel/src/language/resolve.rs", 2, &["language"]),
         ("corlith-kernel/src/maintenance.rs", 1, &["kernel"]),
-        ("corlith-kernel/src/media.rs", 4, &["media"]),
+        ("corlith-kernel/src/media.rs", 5, &["media"]),
         ("corlith-kernel/src/paths/changes.rs", 3, &["paths"]),
         (
             "corlith-kernel/src/plugin_kept.rs",

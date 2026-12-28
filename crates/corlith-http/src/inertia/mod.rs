@@ -47,10 +47,11 @@ pub fn set_page_status(response: &mut axum::response::Response, status: axum::ht
     }
 }
 
-/// The version of a page with `catalogue`: the assets' version, and the catalogue's hash.
+/// The version of a page with `catalogue`: the assets' version, and the hash of the whole wording
+/// the catalogue is, or is part of.
 pub(crate) fn page_version(assets: &str, catalogue: Option<&PageCatalogue>) -> String {
     match catalogue {
-        Some(catalogue) => format!("{assets}{CATALOGUE_VERSION_SEPARATOR}{}", catalogue.hash),
+        Some(catalogue) => format!("{assets}{CATALOGUE_VERSION_SEPARATOR}{}", catalogue.whole),
         None => assets.to_owned(),
     }
 }
@@ -168,21 +169,30 @@ impl DocumentLanguage {
 }
 
 /// The interface catalogue a page is shown with, set per request by the application (from
-/// its language and whether it is an admin page). The page's asset version names it
-/// (`<assets>~<hash>`), so an Inertia visit to a page with another catalogue is a full page
-/// load; full loads preload it (`<link rel="preload" data-messages>`), and the render service
-/// is sent it with the page, so the server's markup and the browser's agree.
+/// its language and whether it is an admin page). Full loads preload it
+/// (`<link rel="preload" data-messages>`), and the render service is sent it with the page, so
+/// the server's markup and the browser's agree.
+///
+/// It may be a part of the wording: most pages are not sent what only some show. The page's
+/// asset version names the whole it belongs to (`<assets>~<whole>`), so an Inertia visit to a
+/// page with other wording is a full page load, and one between a page with the part and a page
+/// with the whole is not. A page shown with the whole says so ([`Page::whole_wording`]), and a
+/// browser that has only the part fetches the rest before it draws the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageCatalogue {
     /// Where the browser fetches it: a path of this site.
     pub href: String,
     /// Its content digest (hexadecimal).
     pub hash: String,
+    /// The digest of the whole catalogue of its language and scope: [`hash`](Self::hash) itself
+    /// when this is the whole.
+    pub whole: String,
     /// The compiled catalogue (JSON).
     pub json: Arc<str>,
 }
 
-/// The separator between the assets' version and the catalogue's hash in a page's version.
+/// The separator between the assets' version and the hash of the whole catalogue in a page's
+/// version.
 pub const CATALOGUE_VERSION_SEPARATOR: char = '~';
 
 /// Stylesheets a full page load links in `<head>` after the frontend's own, chosen from the
@@ -332,6 +342,10 @@ pub struct Page {
     pub props: Map<String, Value>,
     pub url: String,
     pub version: String,
+    /// The page shows wording only some pages are sent: it needs the whole catalogue, which its
+    /// version names. The client library keeps this with the page in the browser's history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_wording: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub encrypt_history: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -509,8 +523,8 @@ pub(crate) async fn render(
 
     let catalogue = parts.extensions.get::<PageCatalogue>();
     let version = page_version(config.version(), catalogue);
-    // An Inertia visit from a page shown with another catalogue (another language, the admin
-    // and the public site, a changed override) loads the page in full, like new assets. (A
+    // An Inertia visit from a page shown with other wording (another language, the admin and the
+    // public site, a changed override) loads the page in full, like new assets. (A
     // client that names no catalogue — one that predates them — is only held to the assets.)
     // Decided before anything is taken from the session: the page loaded in full shows the
     // messages and carries the order to clear the history (forty-eighth review AO3).
@@ -518,7 +532,7 @@ pub(crate) async fn render(
         let sent = header(&parts.headers, &crate::headers::X_INERTIA_VERSION).unwrap_or("");
         if let (Some(catalogue), Some((_, sent_hash))) =
             (catalogue, sent.split_once(CATALOGUE_VERSION_SEPARATOR))
-            && sent_hash != catalogue.hash
+            && sent_hash != catalogue.whole
         {
             return Ok(middleware::version_conflict(config, parts, &version));
         }
@@ -566,6 +580,7 @@ pub(crate) async fn render(
         props,
         url: request_path(parts),
         version,
+        whole_wording: catalogue.is_some_and(|catalogue| catalogue.hash == catalogue.whole),
         encrypt_history,
         clear_history,
         preserve_fragment: options.preserve_fragment,
@@ -801,6 +816,7 @@ mod tests {
             props: Map::new(),
             url: "/".into(),
             version: "v".into(),
+            whole_wording: false,
             encrypt_history: false,
             clear_history: false,
             preserve_fragment: false,
@@ -818,6 +834,7 @@ mod tests {
             serde_json::to_value(&page).expect("json"),
             json!({ "component": "A", "props": {}, "url": "/", "version": "v" })
         );
+        page.whole_wording = true;
         page.encrypt_history = true;
         page.clear_history = true;
         page.deferred_props
@@ -853,6 +870,7 @@ mod tests {
             json!({ "pageName": "page", "previousPage": null, "nextPage": 2, "currentPage": 1, "reset": false })
         );
         assert_eq!(value["sharedProps"], json!(["site"]));
+        assert_eq!(value["wholeWording"], true);
         assert_eq!(value["encryptHistory"], true);
         assert_eq!(value["clearHistory"], true);
         assert_eq!(value["deferredProps"], json!({ "default": ["x"] }));
@@ -1146,9 +1164,66 @@ mod tests {
         let catalogue = PageCatalogue {
             href: "/interface/fr/public.0123.json".into(),
             hash: "0123".into(),
+            whole: "4567".into(),
             json: Arc::from("{}"),
         };
-        assert_eq!(page_version("abc", Some(&catalogue)), "abc~0123");
+        // The wording it is part of, so that pages with the part and with the whole agree.
+        assert_eq!(page_version("abc", Some(&catalogue)), "abc~4567");
+    }
+
+    /// A visit between a page with part of the wording and one with the whole goes on without a
+    /// full page load, and the page says when it needs the whole. Other wording, or other assets,
+    /// never go on; a part's own digest is no version.
+    #[tokio::test]
+    async fn a_visit_goes_on_within_the_same_whole_wording_only() {
+        let vite = Arc::new(Vite::dev("http://localhost:5173"));
+        let base = BaseUrl::parse("https://site.example").expect("an address");
+        let config = InertiaConfig::new(base, vite, "src/main.tsx");
+        for (hash, sent, status, whole) in [
+            ("part", "~whole", StatusCode::OK, false),
+            ("whole", "~whole", StatusCode::OK, true),
+            ("part", "~part", StatusCode::CONFLICT, false),
+            ("whole", "~part", StatusCode::CONFLICT, false),
+            ("part", "~other", StatusCode::CONFLICT, false),
+            ("whole", "~", StatusCode::CONFLICT, false),
+        ] {
+            let (mut parts, ()) = Request::new(()).into_parts();
+            parts
+                .headers
+                .insert(X_INERTIA, HeaderValue::from_static("true"));
+            parts.headers.insert(
+                crate::headers::X_INERTIA_VERSION,
+                HeaderValue::from_static(sent),
+            );
+            parts.extensions.insert(PageCatalogue {
+                href: format!("/interface/en/public.{hash}.json"),
+                hash: hash.to_owned(),
+                whole: "whole".to_owned(),
+                json: Arc::from("{}"),
+            });
+            let options = PageOptions::default();
+            let response = render(
+                &config,
+                &parts,
+                "Site/Home",
+                Props::new(),
+                StatusCode::OK,
+                options,
+            )
+            .await
+            .expect("an answer");
+            assert_eq!(response.status(), status, "{hash}, asked with {sent}");
+            if status == StatusCode::OK {
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("a body");
+                let page: Page = serde_json::from_slice(&body).expect("a page object");
+                assert_eq!(
+                    (page.version.as_str(), page.whole_wording),
+                    ("~whole", whole)
+                );
+            }
+        }
     }
 
     #[test]

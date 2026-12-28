@@ -238,7 +238,11 @@ async fn picture(
     let (backend, key) = if file.width.is_some_and(|own| own <= width) {
         (file.backend.clone(), file.storage_key.clone())
     } else {
-        let renditions = &ctx.media.settings().renditions;
+        let renditions = ctx
+            .media
+            .renditions()
+            .await
+            .map_err(|_| ServiceError::unavailable("the renditions cannot be read"))?;
         let mut fitting: Vec<_> = renditions
             .iter()
             .filter_map(|rendition| Some((widest(&rendition.operations)?, rendition.name.as_str())))

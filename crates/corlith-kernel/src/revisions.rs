@@ -255,7 +255,7 @@ pub async fn unknown_record(
 }
 
 /// The content records waiting in the change's own transaction to be carried into the audit log
-/// (forty-second review AI3).
+/// (forty-second review AI3). Records of an item's address and page metadata wait here too.
 pub const RECORDS_TABLE: &str = "content_records";
 
 /// The table of recorded chain heads: one row per item per anchor (`content.heads`).

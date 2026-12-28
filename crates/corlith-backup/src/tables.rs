@@ -455,6 +455,14 @@ pub const TABLES: &[(&str, Table)] = &[
     ),
     ("working_copies", Emptied("what people have not saved yet")),
     (
+        "content_preview_links",
+        Anew("links to drafts that end by themselves; one withdrawn since must not work again"),
+    ),
+    (
+        "content_preview_links_left",
+        Anew("links to drafts that are to end: the backup has none of the links"),
+    ),
+    (
         "publication_schedule",
         Copied(&[
             ("id", Keep),

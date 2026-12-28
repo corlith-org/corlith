@@ -22,11 +22,14 @@ const OPTIONS: ListingOptions = {
     max_visitor_sorts: 6,
     max_shown_fields: 12,
     max_within_days: 3650,
+    max_followed: 3,
+    max_totals: 6,
+    max_groups: 100,
   },
 };
 
-const RATING: ListingFieldOption = { name: "rating", label: "Rating", field_type: "integer", kind: "integer", operators: ["eq", "gte"], sortable: true, terms: false };
-const NOTE: ListingFieldOption = { name: "note", label: "Note", field_type: "formatted_text", kind: "opaque", operators: [], sortable: false, terms: false };
+const RATING: ListingFieldOption = { name: "rating", label: "Rating", field_type: "integer", kind: "integer", operators: ["eq", "gte"], sortable: true, terms: false, groupable: true, multiple: false, target: null };
+const NOTE: ListingFieldOption = { name: "note", label: "Note", field_type: "formatted_text", kind: "opaque", operators: [], sortable: false, terms: false, groupable: false, multiple: false, target: null };
 
 const none = () => [];
 

@@ -11,13 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use corlith_core::{Error, Identifier, Result, Text, msg};
+use corlith_core::{Error, Identifier, Message, Result, Text, msg};
 use corlith_entity::{FieldDefinition, FormattedText};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::settings::{Setting, SettingKind};
 use crate::tree::{Node, TimeStyle};
 
 /// Characters of a teaser when a presentation does not say.
@@ -52,6 +53,11 @@ pub trait Presenter: Send + Sync + Debug {
         let types = self.field_types();
         types.contains(&"*") || types.contains(&field.field_type.as_str())
     }
+    /// Its settings, for the administration to offer a field each; `None` when it says
+    /// nothing about them, and they are written as JSON.
+    fn settings(&self) -> Option<Vec<Setting>> {
+        None
+    }
     /// Problems with `settings` (an object); empty when they are valid.
     fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text>;
     /// The nodes of one value (none: nothing to show). `settings` passed validation.
@@ -69,6 +75,10 @@ pub trait Input: Send + Sync + Debug {
     }
     /// The frontend control that renders it.
     fn control(&self) -> Control;
+    /// As [`Presenter::settings`].
+    fn settings(&self) -> Option<Vec<Setting>> {
+        None
+    }
     fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text>;
 }
 
@@ -321,6 +331,65 @@ fn range<T: PartialOrd + std::fmt::Display>(name: &str, value: T, min: T, max: T
     })
 }
 
+// The bounds the checks below use and the descriptions tell.
+const PLAIN_CHARS: (u32, u32) = (1, 10_000);
+const SUMMARY_CHARS: (u32, u32) = (50, 5_000);
+const DECIMALS: (u8, u8) = (0, 10);
+const AFFIX_CHARS: usize = 16;
+const WORD_CHARS: usize = 64;
+const LINK_TEXT_CHARS: usize = 128;
+const PLACEHOLDER_CHARS: usize = 128;
+const ROWS: (u8, u8) = (2, 40);
+
+fn integer(
+    name: &'static str,
+    label: Message,
+    help: Message,
+    (min, max): (u32, u32),
+    default: Option<u32>,
+) -> Setting {
+    Setting::new(
+        name,
+        label,
+        help,
+        SettingKind::Integer { min, max, default },
+    )
+}
+
+fn plain_text(
+    name: &'static str,
+    label: Message,
+    help: Message,
+    max: usize,
+    default: &'static str,
+) -> Setting {
+    Setting::new(name, label, help, SettingKind::Text { max, default })
+}
+
+fn flag(name: &'static str, label: Message, help: Message, default: bool) -> Setting {
+    Setting::new(name, label, help, SettingKind::Boolean { default })
+}
+
+fn placeholder_setting() -> Setting {
+    plain_text(
+        "placeholder",
+        msg!("display-setting-placeholder"),
+        msg!("display-setting-placeholder-help"),
+        PLACEHOLDER_CHARS,
+        "",
+    )
+}
+
+fn rows_setting() -> Setting {
+    integer(
+        "rows",
+        msg!("display-setting-rows"),
+        msg!("display-setting-rows-help"),
+        (ROWS.0.into(), ROWS.1.into()),
+        None,
+    )
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoSettings {}
@@ -365,6 +434,15 @@ impl Presenter for Plain {
     fn name(&self) -> &str {
         "plain"
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![integer(
+            "max_chars",
+            msg!("display-setting-max-chars"),
+            msg!("display-setting-max-chars-help"),
+            PLAIN_CHARS,
+            None,
+        )])
+    }
     fn label(&self) -> &str {
         "Plain text"
     }
@@ -374,7 +452,7 @@ impl Presenter for Plain {
     fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: PlainSettings| {
             s.max_chars
-                .and_then(|max| range("max_chars", max, 1, 10_000))
+                .and_then(|max| range("max_chars", max, PLAIN_CHARS.0, PLAIN_CHARS.1))
                 .into_iter()
                 .collect()
         })
@@ -402,6 +480,9 @@ struct Formatted;
 impl Presenter for Formatted {
     fn name(&self) -> &str {
         "formatted"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(Vec::new())
     }
     fn label(&self) -> &str {
         "Formatted text"
@@ -431,6 +512,15 @@ impl Presenter for FormattedSummary {
     fn name(&self) -> &str {
         "formatted_summary"
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![integer(
+            "max_chars",
+            msg!("display-setting-max-chars"),
+            msg!("display-setting-summary-chars-help"),
+            SUMMARY_CHARS,
+            Some(DEFAULT_SUMMARY_CHARS),
+        )])
+    }
     fn label(&self) -> &str {
         "Formatted text, shortened"
     }
@@ -440,7 +530,7 @@ impl Presenter for FormattedSummary {
     fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: SummarySettings| {
             s.max_chars
-                .and_then(|max| range("max_chars", max, 50, 5_000))
+                .and_then(|max| range("max_chars", max, SUMMARY_CHARS.0, SUMMARY_CHARS.1))
                 .into_iter()
                 .collect()
         })
@@ -524,6 +614,37 @@ impl Presenter for Number {
     fn name(&self) -> &str {
         "number"
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![
+            integer(
+                "decimals",
+                msg!("display-setting-decimals"),
+                msg!("display-setting-decimals-help"),
+                (DECIMALS.0.into(), DECIMALS.1.into()),
+                None,
+            ),
+            flag(
+                "thousands",
+                msg!("display-setting-thousands"),
+                msg!("display-setting-thousands-help"),
+                NumberSettings::default().thousands,
+            ),
+            plain_text(
+                "prefix",
+                msg!("display-setting-prefix"),
+                msg!("display-setting-prefix-help"),
+                AFFIX_CHARS,
+                "",
+            ),
+            plain_text(
+                "suffix",
+                msg!("display-setting-suffix"),
+                msg!("display-setting-suffix-help"),
+                AFFIX_CHARS,
+                "",
+            ),
+        ])
+    }
     fn label(&self) -> &str {
         "Number"
     }
@@ -533,9 +654,10 @@ impl Presenter for Number {
     fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: NumberSettings| {
             [
-                s.decimals.and_then(|d| range("decimals", d, 0, 10)),
-                text_setting("prefix", &s.prefix, 16),
-                text_setting("suffix", &s.suffix, 16),
+                s.decimals
+                    .and_then(|d| range("decimals", d, DECIMALS.0, DECIMALS.1)),
+                text_setting("prefix", &s.prefix, AFFIX_CHARS),
+                text_setting("suffix", &s.suffix, AFFIX_CHARS),
             ]
             .into_iter()
             .flatten()
@@ -558,6 +680,9 @@ impl Presenter for Number {
     }
 }
 
+const YES: &str = "Yes";
+const NO: &str = "No";
+
 /// Booleans as words: `true_label`, `false_label` (plain text, at most 64 characters).
 #[derive(Debug)]
 struct YesNo;
@@ -572,8 +697,8 @@ struct YesNoSettings {
 impl Default for YesNoSettings {
     fn default() -> Self {
         Self {
-            true_label: "Yes".to_owned(),
-            false_label: "No".to_owned(),
+            true_label: YES.to_owned(),
+            false_label: NO.to_owned(),
         }
     }
 }
@@ -581,6 +706,24 @@ impl Default for YesNoSettings {
 impl Presenter for YesNo {
     fn name(&self) -> &str {
         "yes_no"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![
+            plain_text(
+                "true_label",
+                msg!("display-setting-true-label"),
+                msg!("display-setting-true-label-help"),
+                WORD_CHARS,
+                YES,
+            ),
+            plain_text(
+                "false_label",
+                msg!("display-setting-false-label"),
+                msg!("display-setting-false-label-help"),
+                WORD_CHARS,
+                NO,
+            ),
+        ])
     }
     fn label(&self) -> &str {
         "Yes or no"
@@ -591,8 +734,8 @@ impl Presenter for YesNo {
     fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: YesNoSettings| {
             [
-                text_setting("true_label", &s.true_label, 64),
-                text_setting("false_label", &s.false_label, 64),
+                text_setting("true_label", &s.true_label, WORD_CHARS),
+                text_setting("false_label", &s.false_label, WORD_CHARS),
             ]
             .into_iter()
             .flatten()
@@ -629,6 +772,21 @@ struct DateTimeSettings {
 impl Presenter for DateTime {
     fn name(&self) -> &str {
         "date_time"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting::new(
+            "style",
+            msg!("display-setting-time-style"),
+            msg!("display-setting-time-style-help"),
+            SettingKind::Choice {
+                choices: vec![
+                    ("date", msg!("display-setting-time-style-date")),
+                    ("date_time", msg!("display-setting-time-style-date-time")),
+                    ("relative", msg!("display-setting-time-style-relative")),
+                ],
+                default: "date_time",
+            },
+        )])
     }
     fn label(&self) -> &str {
         "Date and time"
@@ -686,6 +844,15 @@ impl Presenter for Link {
     fn name(&self) -> &str {
         "link"
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![plain_text(
+            "text",
+            msg!("display-setting-link-text"),
+            msg!("display-setting-link-text-help"),
+            LINK_TEXT_CHARS,
+            "",
+        )])
+    }
     fn label(&self) -> &str {
         "Link"
     }
@@ -694,7 +861,9 @@ impl Presenter for Link {
     }
     fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: LinkSettings| {
-            text_setting("text", &s.text, 128).into_iter().collect()
+            text_setting("text", &s.text, LINK_TEXT_CHARS)
+                .into_iter()
+                .collect()
         })
     }
     fn present(&self, value: Presented<'_>, settings: &Value) -> Vec<Node> {
@@ -720,6 +889,9 @@ struct EmailLink;
 impl Presenter for EmailLink {
     fn name(&self) -> &str {
         "email_link"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(Vec::new())
     }
     fn label(&self) -> &str {
         "Email link"
@@ -762,6 +934,14 @@ impl Default for ReferenceSettings {
 impl Presenter for ReferenceLabel {
     fn name(&self) -> &str {
         "reference_label"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![flag(
+            "link",
+            msg!("display-setting-link"),
+            msg!("display-setting-link-help"),
+            ReferenceSettings::default().link,
+        )])
     }
     fn label(&self) -> &str {
         "Title of the referenced item"
@@ -822,6 +1002,14 @@ impl Presenter for Image {
     fn name(&self) -> &str {
         "image"
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting::new(
+            "rendition",
+            msg!("display-setting-rendition"),
+            msg!("display-setting-rendition-help"),
+            SettingKind::ImageRendition,
+        )])
+    }
     fn label(&self) -> &str {
         "Image"
     }
@@ -858,6 +1046,9 @@ impl Presenter for FileLink {
     fn name(&self) -> &str {
         "file_link"
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(Vec::new())
+    }
     fn label(&self) -> &str {
         "Download link"
     }
@@ -882,6 +1073,9 @@ struct Code;
 impl Presenter for Code {
     fn name(&self) -> &str {
         "code"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(Vec::new())
     }
     fn label(&self) -> &str {
         "Raw value"
@@ -1044,17 +1238,24 @@ impl Input for Simple {
     fn control(&self) -> Control {
         self.control
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(match self.kind {
+            Kind::None => Vec::new(),
+            Kind::Rows => vec![rows_setting()],
+            Kind::Placeholder => vec![placeholder_setting()],
+        })
+    }
     fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         match self.kind {
             Kind::None => no_settings(settings),
             Kind::Rows => checked(settings, |s: RowsSettings| {
                 s.rows
-                    .and_then(|rows| range("rows", rows, 2, 40))
+                    .and_then(|rows| range("rows", rows, ROWS.0, ROWS.1))
                     .into_iter()
                     .collect()
             }),
             Kind::Placeholder => checked(settings, |s: PlaceholderSettings| {
-                text_setting("placeholder", &s.placeholder, 128)
+                text_setting("placeholder", &s.placeholder, PLACEHOLDER_CHARS)
                     .into_iter()
                     .collect()
             }),
@@ -1070,6 +1271,9 @@ impl Input for TextLine {
     fn name(&self) -> &str {
         "text_line"
     }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![placeholder_setting()])
+    }
     fn label(&self) -> &str {
         "Text line"
     }
@@ -1081,7 +1285,7 @@ impl Input for TextLine {
     }
     fn validate_settings(&self, settings: &Value, _: &SettingsContext) -> Vec<Text> {
         checked(settings, |s: PlaceholderSettings| {
-            text_setting("placeholder", &s.placeholder, 128)
+            text_setting("placeholder", &s.placeholder, PLACEHOLDER_CHARS)
                 .into_iter()
                 .collect()
         })
@@ -1101,6 +1305,9 @@ struct TermSelect;
 impl Input for TermSelect {
     fn name(&self) -> &str {
         "term_select"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(Vec::new())
     }
     fn label(&self) -> &str {
         "Pick from the term tree"
@@ -1135,6 +1342,14 @@ pub struct TermAutocompleteSettings {
 impl Input for TermAutocomplete {
     fn name(&self) -> &str {
         "term_autocomplete"
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![flag(
+            "create_new",
+            msg!("display-setting-create-new"),
+            msg!("display-setting-create-new-help"),
+            false,
+        )])
     }
     fn label(&self) -> &str {
         "Type term names"

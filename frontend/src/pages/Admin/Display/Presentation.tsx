@@ -3,8 +3,9 @@ import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { ArrangedList, SectionsEditor } from "../../../components/DisplayEditor";
 import { CheckboxField, Field } from "../../../components/Field";
-import { JsonInput, Select, TextInput } from "../../../components/inputs";
+import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { SettingsFields } from "../../../components/SettingsFields";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
@@ -18,18 +19,6 @@ const PLACEMENTS: { value: LabelPlacement; label: string }[] = [
   { value: "screen_reader", label: messageId("admin-display-label-screen-reader") },
   { value: "none", label: messageId("admin-display-label-none") },
 ];
-
-/** What each built-in presenter's settings may hold (they are checked by the server). */
-const SETTINGS_HINTS: Record<string, string> = {
-  plain: messageId("admin-display-hint-plain"),
-  formatted_summary: messageId("admin-display-hint-formatted-summary"),
-  number: messageId("admin-display-hint-number"),
-  yes_no: messageId("admin-display-hint-yes-no"),
-  date_time: messageId("admin-display-hint-date-time"),
-  link: messageId("admin-display-hint-link"),
-  reference_label: messageId("admin-display-hint-reference-label"),
-  image: messageId("admin-display-hint-image"),
-};
 
 const DEFAULT_PLACEMENT: LabelPlacement = "top";
 
@@ -54,7 +43,6 @@ export default function DisplayPresentation({ subtype, document, built_in, prese
     form.submit("put", presentationUrl(subtype.entity_type, subtype.name, document.name));
   };
   const labelOf = (name: string) => subtype.fields.find((field) => field.name === name)?.label ?? name;
-  const hint = (presenter: string) => (Object.hasOwn(SETTINGS_HINTS, presenter) ? t(SETTINGS_HINTS[presenter] ?? "") : undefined);
   const choices = (field: string) => (Object.hasOwn(presenters, field) ? (presenters[field] ?? []) : []);
   return (
     <>
@@ -152,27 +140,18 @@ export default function DisplayPresentation({ subtype, document, built_in, prese
                   />
                 )}
               </Field>
-              <Field
+              <SettingsFields
+                // Another presenter starts with empty settings, so the fields start anew as well.
+                key={component.presenter}
                 id={`settings-${component.field}`}
-                label={t("admin-display-settings")}
-                description={[hint(component.presenter), component.presenter === "image" && image_renditions.length > 0 ? t("admin-display-image-renditions", { renditions: image_renditions.join(", ") }) : undefined]
-                  .filter(Boolean)
-                  .join(" ")}
-              >
-                {(control) => (
-                  <JsonInput
-                    // Another one starts with empty settings, so the text starts anew as well.
-                    key={component.presenter}
-                    {...control}
-                    objectOnly
-                    rows={2}
-                    value={component.settings as JsonValue}
-                    onValueChange={(settings) => {
-                      update({ ...component, settings: settings !== null && typeof settings === "object" && !Array.isArray(settings) ? settings : {} });
-                    }}
-                  />
-                )}
-              </Field>
+                of={labelOf(component.field)}
+                settings={choices(component.field).find((choice) => choice.name === component.presenter)?.settings ?? null}
+                value={component.settings as Record<string, JsonValue>}
+                renditions={image_renditions}
+                onChange={(settings) => {
+                  update({ ...component, settings });
+                }}
+              />
             </div>
           )}
         />

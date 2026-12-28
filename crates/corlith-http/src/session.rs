@@ -3,15 +3,16 @@
 //! errors and old input, the intended URL and the CSRF token).
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use corlith_core::{Error, Result, Text, ValidationErrors};
+use corlith_db::schema::{Column, Type};
 use corlith_db::sea_query::{self, Expr, ExprTrait, Query, TableRef};
 use corlith_db::sqlx::types::chrono;
-use corlith_db::{Backend, Db, SqlxPool};
+use corlith_db::{AddedColumn, Backend, Db, SqlxPool};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
@@ -29,10 +30,14 @@ use crate::headers::SESSION_COOKIE;
 use crate::url::{BaseUrl, local_path};
 
 const USER_ID: &str = "corlith.user_id";
+/// When the person signed in, for the list of their sessions.
+const SIGNED_IN_AT: &str = "corlith.signed_in_at";
 const FLASH: &str = "corlith.flash";
 const ERRORS: &str = "corlith.errors";
 const OLD_INPUT: &str = "corlith.old_input";
 const INTENDED: &str = "corlith.intended";
+/// Until when, in seconds, the session is kept for [`INTENDED`]'s sake ([`keep_intended`]).
+const INTENDED_UNTIL: &str = "corlith.intended_until";
 const CLEAR_HISTORY: &str = "corlith.clear_history";
 pub(crate) const CSRF_TOKEN: &str = "corlith.csrf_token";
 
@@ -243,8 +248,41 @@ pub async fn store_for_role(db: &Db, owner: Option<&Db>) -> Result<DbSessionStor
     })?;
     if owner.is_none() {
         create_table(pool).await?;
+        let column = match db.backend() {
+            Backend::Postgres => OWNER_COLUMN,
+            Backend::MySql | Backend::MariaDb | Backend::Sqlite => OWNER_COLUMN_ELSEWHERE,
+        };
+        db.ensure_column(&column).await?;
     }
     Ok(DbSessionStore(db.clone()))
+}
+
+/// Our own column of the session table: whose session it is ([`owner_of`]), so that an account's
+/// are found without reading everybody's.
+const OWNER: &str = "user_id";
+const OWNER_COLUMN: AddedColumn = AddedColumn {
+    schema: Some("tower_sessions"),
+    table: "session",
+    ..OWNER_COLUMN_ELSEWHERE
+};
+const OWNER_COLUMN_ELSEWHERE: AddedColumn = AddedColumn {
+    schema: None,
+    table: SESSION_TABLE,
+    column: Column::new(OWNER, Type::Text { max: Some(36) }).nullable(),
+    index: "session_user_id_idx",
+    then: &["id"],
+};
+
+/// What [`OWNER`] holds for `record`: the account signed in on it, or nothing between the quotes
+/// where nobody is. `NULL` is only in a row an earlier version of Corlith wrote.
+fn owner_of(record: &Record) -> String {
+    record
+        .data
+        .get(USER_ID)
+        .and_then(Value::as_str)
+        .and_then(|user| Uuid::try_parse(user).ok())
+        .map(|user| user.to_string())
+        .unwrap_or_default()
 }
 
 /// Create the session table if it is missing, as the libraries' stores define it.
@@ -354,11 +392,12 @@ impl DbSessionStore {
         let Self(db) = self;
         let statement = Query::insert()
             .into_table(table(db))
-            .columns(["id", "data", "expiry_date"])
+            .columns(["id", "data", "expiry_date", OWNER])
             .values([
                 stored.id.to_string().into(),
                 encoded(stored)?.into(),
                 expiry_value(stored.expiry_date)?.into(),
+                owner_of(stored).into(),
             ])
             .map_err(|error| session_store::Error::Backend(error.to_string()))?
             .to_owned();
@@ -420,6 +459,7 @@ impl SessionStore for DbSessionStore {
             .table(table(db))
             .value("data", encoded(&stored)?)
             .value("expiry_date", expiry_value(stored.expiry_date)?)
+            .value(OWNER, owner_of(&stored))
             .and_where(Expr::col("id").eq(stored.id.to_string()))
             .to_owned();
         // The rows found, also on MySQL and MariaDB when nothing in them changes: sqlx connects
@@ -471,6 +511,8 @@ pub struct StoredSession {
     /// as one.
     pub key: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// When its person signed in; `None` for one from before that was kept.
+    pub signed_in_at: Option<chrono::DateTime<chrono::Utc>>,
     /// What it holds under the key asked for.
     pub marked: Option<Value>,
 }
@@ -479,9 +521,10 @@ pub struct StoredSession {
 const SESSION_BATCH: u64 = 500;
 
 /// The stored sessions with `user` signed in that have not run out, each with what it holds under
-/// `marker`. A session's row does not say whose it is outside its data, so the live ones are read
-/// one after another, `most` at most (sixty-eighth review BI8), and whether that was all of them
-/// is answered too: for the operator's question, not for a page.
+/// `marker`. They are found by the index of [`OWNER`]; rows an earlier version of Corlith wrote do
+/// not say there whose they are (until their next request), so those are read one after another as
+/// well. `most` rows are read at most (sixty-eighth review BI8), and whether that was all of them
+/// is answered too.
 pub async fn stored_sessions(
     db: &Db,
     user: Uuid,
@@ -491,44 +534,57 @@ pub async fn stored_sessions(
     let now = expiry_value(time::OffsetDateTime::now_utc())
         .map_err(|error| Error::internal(error.to_string()))?;
     let mut found = Vec::new();
-    let mut after: Option<String> = None;
     let mut left = most;
-    loop {
-        // One more than may be read says whether there are more.
-        let batch = Ord::min(left.saturating_add(1), SESSION_BATCH);
-        let mut select = Query::select();
-        select
-            .columns(["id", "data"])
-            .from(table(db))
-            .and_where(Expr::col("expiry_date").gt(now.clone()))
-            .order_by("id", sea_query::Order::Asc)
-            .limit(batch);
-        if let Some(after) = &after {
-            select.and_where(Expr::col("id").gt(after.as_str()));
-        }
-        let rows: Vec<(String, Vec<u8>)> = db.fetch_all(&select).await?;
-        let more = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= batch;
-        after = rows.last().map(|(key, _)| key.clone());
-        for (key, data) in rows {
-            if left == 0 {
-                return Ok((found, false));
+    for of in [
+        Expr::col(OWNER).eq(user.to_string()),
+        Expr::col(OWNER).is_null(),
+    ] {
+        let mut after: Option<String> = None;
+        loop {
+            // One more than may be read says whether there are more.
+            let batch = Ord::min(left.saturating_add(1), SESSION_BATCH);
+            let mut select = Query::select();
+            select
+                .columns(["id", "data"])
+                .from(table(db))
+                .and_where(of.clone())
+                .and_where(Expr::col("expiry_date").gt(now.clone()))
+                .order_by("id", sea_query::Order::Asc)
+                .limit(batch);
+            if let Some(after) = &after {
+                select.and_where(Expr::col("id").gt(after.as_str()));
             }
-            left -= 1;
-            if let Some(record) = of_user(&data, user) {
-                found.push(StoredSession {
-                    key,
-                    expires_at: chrono::DateTime::from_timestamp(
-                        record.expiry_date.unix_timestamp(),
-                        0,
-                    )
-                    .unwrap_or_default(),
-                    marked: record.data.get(marker).cloned(),
-                });
+            let rows: Vec<(String, Vec<u8>)> = db.fetch_all(&select).await?;
+            let more = u64::try_from(rows.len()).unwrap_or(u64::MAX) >= batch;
+            after = rows.last().map(|(key, _)| key.clone());
+            for (key, data) in rows {
+                if left == 0 {
+                    return Ok((found, false));
+                }
+                left -= 1;
+                if let Some(record) = of_user(&data, user) {
+                    found.push(stored_session(key, &record, marker));
+                }
+            }
+            if !more {
+                break;
             }
         }
-        if !more {
-            return Ok((found, true));
-        }
+    }
+    Ok((found, true))
+}
+
+fn stored_session(key: String, record: &Record, marker: &str) -> StoredSession {
+    let at = |seconds| chrono::DateTime::from_timestamp(seconds, 0);
+    StoredSession {
+        key,
+        expires_at: at(record.expiry_date.unix_timestamp()).unwrap_or_default(),
+        signed_in_at: record
+            .data
+            .get(SIGNED_IN_AT)
+            .and_then(Value::as_i64)
+            .and_then(at),
+        marked: record.data.get(marker).cloned(),
     }
 }
 
@@ -589,6 +645,35 @@ pub async fn was_ended(db: &Db, key: &str) -> Result<bool> {
         .map_err(|error| Error::storage(format!("session: {error}")))
 }
 
+/// Those of the sessions stored under `keys` that somebody ended ([`was_ended`]), asked for in one
+/// statement; in none without keys.
+pub async fn ended_among(db: &Db, keys: &[&str]) -> Result<BTreeSet<String>> {
+    let mut asked = BTreeMap::new();
+    for key in keys {
+        asked.insert(ended(&parse_key(key)?).id.to_string(), *key);
+    }
+    if asked.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let now = expiry_value(time::OffsetDateTime::now_utc())
+        .map_err(|error| Error::storage(format!("session: {error}")))?;
+    let found: Vec<(String,)> = db
+        .fetch_all(
+            &Query::select()
+                .column("id")
+                .from(table(db))
+                .and_where(Expr::col("id").is_in(asked.keys().map(String::as_str)))
+                .and_where(Expr::col("expiry_date").gt(now))
+                .to_owned(),
+        )
+        .await?;
+    Ok(found
+        .iter()
+        .filter_map(|(id,)| asked.get(id))
+        .map(|key| (*key).to_owned())
+        .collect())
+}
+
 /// Spawn a task deleting expired sessions every `period`. Abort the handle to stop it.
 pub fn spawn_cleanup<Store>(store: Store, period: Duration) -> JoinHandle<()>
 where
@@ -640,12 +725,16 @@ pub async fn end(session: &Session) -> Result<bool> {
 /// Give the session a new id, under which the answer stores what it holds; the old one names
 /// nothing afterwards. For a moment ([`REPLACED_FOR`]) the store remembers that it was replaced: a
 /// request of the browser that left before the new cookie came still names it, and its answer must
-/// not put a new, empty session in the place of this one (sixty-third review BD3).
+/// not put a new, empty session in the place of this one (sixty-third review BD3). The CSRF token
+/// goes with the id (fifteenth review F18): whoever knew the one or the other from before the
+/// change knows nothing of the session after it. The new token reaches the client on this
+/// response.
 pub async fn change_id(session: &Session) -> Result<()> {
     end_replaced(session).await?;
     // Whatever this request named, what it gives the browser is this session.
     note_replaced(false);
-    new_id(session).await
+    new_id(session).await?;
+    crate::csrf::rotate(session).await.map(drop)
 }
 
 /// Begin again, with nobody signed in and nothing kept, for somebody else's sign-in in the same
@@ -673,13 +762,19 @@ async fn new_id(session: &Session) -> Result<()> {
     cycled.map_err(session_error)
 }
 
-/// Sign `user` in. The session id is changed (preventing session fixation) and the CSRF
-/// token rotated; the new token reaches the client on this response.
+/// Sign `user` in, under a new session id (preventing session fixation) and with a new CSRF
+/// token ([`change_id`]).
 pub async fn login(session: &Session, user: Uuid) -> Result<()> {
     change_id(session).await?;
     insert(session, USER_ID, user).await?;
-    clear_history(session).await?;
-    crate::csrf::rotate(session).await.map(drop)
+    insert(session, SIGNED_IN_AT, chrono::Utc::now().timestamp()).await?;
+    clear_history(session).await
+}
+
+/// When the person signed in on `session`; `None` for one from before that was kept.
+pub async fn signed_in_at(session: &Session) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+    let at: Option<i64> = get(session, SIGNED_IN_AT).await?;
+    Ok(at.and_then(|at| chrono::DateTime::from_timestamp(at, 0)))
 }
 
 /// Sign out: everything the session held is destroyed, and its id with it. What is left is one
@@ -912,9 +1007,45 @@ pub async fn set_intended(session: &Session, path: &str) -> Result<()> {
     }
 }
 
+/// Keep the session for `time` from now, for a visitor who is to come back before they sign in,
+/// by a link in a mail say, if it knows where they were going: longer than
+/// [`SessionConfig::inactivity`]. It ends sooner for whoever signs in, as every session does.
+///
+/// This is where the page belongs, and not in the mail: anybody can have a mail sent to another
+/// person's address, and that person must not be led to a page the sender chose (eighty-fourth
+/// review BY4).
+pub async fn keep_intended(session: &Session, time: Duration) -> Result<()> {
+    if get::<String>(session, INTENDED).await?.is_none() {
+        return Ok(());
+    }
+    let time = i64::try_from(time.as_secs()).unwrap_or(i64::MAX);
+    let until = chrono::Utc::now().timestamp().saturating_add(time);
+    insert(session, INTENDED_UNTIL, until).await
+}
+
+/// Give a session about to be saved the time [`keep_intended`] asked for, while nobody is signed
+/// in on it. Said at every save, since each one gives the session its usual time anew.
+pub(crate) async fn lengthen(session: &Session) -> Result<()> {
+    let Some(until) = get::<i64>(session, INTENDED_UNTIL).await? else {
+        return Ok(());
+    };
+    if current_user_id(session).await?.is_some() {
+        return Ok(());
+    }
+    if let Ok(until) = time::OffsetDateTime::from_unix_timestamp(until)
+        && until > session.expiry_date()
+    {
+        session.set_expiry(Some(Expiry::AtDateTime(until)));
+    }
+    Ok(())
+}
+
 /// Read and clear the intended path, re-validated so a tampered store cannot produce an
 /// open redirect.
 pub async fn take_intended(session: &Session) -> Result<Option<String>> {
+    if get::<i64>(session, INTENDED_UNTIL).await?.is_some() {
+        take::<i64>(session, INTENDED_UNTIL).await?;
+    }
     let stored: Option<String> = take(session, INTENDED).await?;
     Ok(stored.filter(|path| local_path(path).is_some()))
 }
@@ -1268,10 +1399,54 @@ mod tests {
             Some("/admin?x=1")
         );
         // A value planted directly in the store is still re-validated.
-        insert(&session, INTENDED, "https://evil.example")
+        for planted in ["https://evil.example", "//evil.example", "/\\evil.example"] {
+            insert(&session, INTENDED, planted).await.expect("plant");
+            assert_eq!(take_intended(&session).await.expect("take"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_is_kept_longer_only_for_a_page_and_until_somebody_signs_in() {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let left = |session: &Session| session.expiry_date() - time::OffsetDateTime::now_utc();
+        let usual = time::Duration::hours(2);
+        let new = || {
+            let session = session();
+            session.set_expiry(Some(Expiry::OnInactivity(usual)));
+            session
+        };
+        // Nowhere to go: nothing to keep it for.
+        let session = new();
+        keep_intended(&session, DAY).await.expect("kept");
+        lengthen(&session).await.expect("looked at");
+        assert!(left(&session) <= usual);
+        set_intended(&session, "/a").await.expect("set");
+        keep_intended(&session, DAY).await.expect("kept");
+        lengthen(&session).await.expect("lengthened");
+        assert!(left(&session) > time::Duration::hours(23));
+        // Never shorter than usual.
+        let session = new();
+        set_intended(&session, "/a").await.expect("set");
+        keep_intended(&session, Duration::from_secs(60))
             .await
-            .expect("plant");
-        assert_eq!(take_intended(&session).await.expect("take"), None);
+            .expect("kept");
+        lengthen(&session).await.expect("looked at");
+        assert!(left(&session) > time::Duration::hours(1));
+        // A signed-in one has the usual time, and so has one that went on to its page.
+        let session = new();
+        set_intended(&session, "/a").await.expect("set");
+        keep_intended(&session, DAY).await.expect("kept");
+        login(&session, Uuid::now_v7()).await.expect("signed in");
+        lengthen(&session).await.expect("looked at");
+        assert!(left(&session) <= usual);
+        assert_eq!(
+            take_intended(&session).await.expect("take").as_deref(),
+            Some("/a")
+        );
+        assert_eq!(
+            get::<i64>(&session, INTENDED_UNTIL).await.expect("read"),
+            None
+        );
     }
 
     #[test]

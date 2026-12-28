@@ -93,14 +93,100 @@
     "auth-pass-password": "Password of the page",
     "auth-pass-title": "This page has a password",
     "auth-password": "Password",
+    "auth-previews-by-token": [
+      {
+        "v": "title"
+      },
+      ", with an API token"
+    ],
+    "auth-previews-description": "Whoever has a link sees its item without an account. A link ends when you change your password, when you sign out everywhere else, and when you or an administrator end the session it was made in. If you just sign out, it goes on working.",
+    "auth-previews-item": "Item",
+    "auth-previews-made": "Made",
+    "auth-previews-more": "You have more links than are listed here. You can withdraw all of them at once.",
+    "auth-previews-not-opened": "Not yet",
+    "auth-previews-opened": "First opened",
+    "auth-previews-title": "Links to previews that you made",
+    "auth-previews-unseen": "An item that you can no longer open",
+    "auth-previews-until": "Works until",
+    "auth-previews-withdraw": "Withdraw",
+    "auth-previews-withdraw-all": "Withdraw all my links",
+    "auth-previews-withdraw-all-message": "Whoever has one sees nothing any more.",
+    "auth-previews-withdraw-all-title": "Withdraw all your links?",
+    "auth-previews-withdraw-label": [
+      "Withdraw the link to ",
+      {
+        "v": "title"
+      },
+      ", made ",
+      {
+        "v": "made"
+      }
+    ],
+    "auth-previews-withdraw-message": "Whoever has it sees nothing any more.",
+    "auth-previews-withdraw-title": "Withdraw this link?",
     "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
     "auth-repeat-password": "Repeat the password",
     "auth-reset-submit": "Change password",
     "auth-reset-title": "Choose a new password",
+    "auth-second-step-description": "Or one of your recovery codes.",
+    "auth-second-step-label": "Code from your authenticator app",
+    "auth-security-begin-description": "Confirm it is you before a new authenticator is made. Any authenticator you have stays in force until the new one is confirmed.",
+    "auth-security-cancel-setup": "Cancel setup",
+    "auth-security-codes-confirm-message": "The recovery codes you have now stop working at once.",
+    "auth-security-codes-confirm-title": "Make new recovery codes?",
+    "auth-security-codes-description": "The codes you have now stop working.",
+    "auth-security-codes-heading": "Make new recovery codes",
+    "auth-security-codes-left": [
+      ". Recovery codes left: ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      "."
+    ],
+    "auth-security-codes-submit": "Make new codes",
+    "auth-security-description": "Two-step sign-in asks for a code from an authenticator app as well as your password.",
+    "auth-security-off": "Off",
+    "auth-security-on": "On",
+    "auth-security-remove": "Remove authenticator",
+    "auth-security-remove-confirm-message": "Signing in will need only your password, and your recovery codes stop working.",
+    "auth-security-remove-confirm-title": "Remove the authenticator?",
+    "auth-security-remove-description": "Sign-in goes back to the password alone.",
+    "auth-security-remove-heading": "Remove the authenticator",
+    "auth-security-replace": "Replace authenticator",
+    "auth-security-replace-heading": "Replace the authenticator",
+    "auth-security-required-message": "One of your roles requires two-step sign-in, so you cannot do without it: you can replace your authenticator, not remove it.",
+    "auth-security-required-title": "Required by your role",
+    "auth-security-set-up": "Authenticator set up",
+    "auth-security-setup": "Set up authenticator",
+    "auth-security-setup-heading": "Set up an authenticator",
+    "auth-security-status": "Status:",
+    "auth-security-title": "Sign-in security",
+    "auth-security-turn-on": "Turn on",
+    "auth-security-two-step": "Two-step sign-in",
+    "auth-security-your-password": "Your current password",
     "auth-send-link": "Send the link",
+    "auth-sessions-end": "Sign out there",
+    "auth-sessions-end-heading": "Sign out elsewhere",
+    "auth-sessions-everywhere": "Everywhere but in this browser. Your API tokens stop working too.",
+    "auth-sessions-here": "This browser is signed in.",
+    "auth-sessions-more": "You may be signed in in more places than are listed here. You can sign out of all of them at once.",
+    "auth-sessions-none": "You are signed in nowhere else.",
+    "auth-sessions-since": "Signed in",
+    "auth-sessions-title": "Where you are signed in",
+    "auth-sessions-until": "Runs out",
     "auth-setup-ask-admin": "Ask an administrator of this site for an enrolment code. It works once.",
     "auth-setup-enrolment-code": "Enrolment code",
-    "auth-setup-mailed": "We sent a code to your email address. It works once, for 15 minutes.",
+    "auth-setup-mailed": "We sent a code to your email address. It works once, for 15 minutes. If you asked more than once, use the code of the latest message.",
     "auth-setup-proof": "Confirm it is you",
     "auth-setup-required": "This site requires two-step sign-in for your account. Set up an authenticator app to finish signing in.",
     "auth-setup-submit": "Turn on and sign in",
@@ -455,7 +541,7 @@
       },
       "."
     ],
-    "site-account-empty": "There is nothing for you here yet.",
+    "site-account-security": "Sign-in security",
     "site-account-title": "Your account",
     "site-by": [
       "By ",
@@ -705,6 +791,34 @@
     "ui-listing-empty": "Nothing to show here yet.",
     "ui-listing-feed": "Feed",
     "ui-listing-first": "First page",
+    "ui-listing-group-average": [
+      {
+        "v": "field"
+      },
+      ", average"
+    ],
+    "ui-listing-group-count": "Number",
+    "ui-listing-group-maximum": [
+      {
+        "v": "field"
+      },
+      ", up to"
+    ],
+    "ui-listing-group-minimum": [
+      {
+        "v": "field"
+      },
+      ", from"
+    ],
+    "ui-listing-group-none": "Without",
+    "ui-listing-group-sum": [
+      {
+        "v": "field"
+      },
+      ", total"
+    ],
+    "ui-listing-groups-more": "There are more groups than are shown here.",
+    "ui-listing-groups-withheld": "No numbers are shown: there is more here than can be counted for you.",
     "ui-listing-more": "More",
     "ui-pagination": "Pagination",
     "ui-pagination-page": [
@@ -821,6 +935,9 @@
       ". Only you see it, in this session."
     ],
     "ui-shell-sections": "On this page",
+    "ui-shell-shared-preview": "Preview of something that is not published",
+    "ui-shell-shared-preview-body": "It shows the newest saved version and may still change. This link works until",
+    "ui-shell-shared-preview-end": ", or until the version is published.",
     "ui-shell-skip": "Skip to main content",
     "ui-shell-to-top": "Back to top",
     "ui-shell-zone-after-content": "After content",

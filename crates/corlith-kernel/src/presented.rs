@@ -64,6 +64,51 @@ pub async fn present(
     present_as(ctx, principal, entity, &stored, subtype, name).await
 }
 
+/// The latest version of `raw` (as stored) in its full presentation as a visitor who is not
+/// signed in sees its fields, public or not: what a link that shares a preview shows. A
+/// translation is completed from its original as stored. With `shared_by`, never a field that
+/// person may not see either. The caller has decided that the link shows the item.
+pub(crate) async fn latest_for_a_visitor(
+    ctx: &AppContext,
+    raw: &Entity,
+    shared_by: Option<&corlith_auth::Principal>,
+) -> Result<(Subtype, Presented)> {
+    let subtype = ctx.subtypes.get(&raw.entity_type, &raw.subtype).await?;
+    let latest = ctx.entities.latest(raw).await?;
+    let mut item = match raw.translation_of {
+        Some(original) => {
+            let original = ctx.entities.get_raw(original).await?;
+            crate::language::translation::complete(&latest, &original, &subtype)
+        }
+        None => latest,
+    };
+    if let Some(sharer) = shared_by {
+        let visible = ctx.display.visible_fields(sharer, raw, &subtype).await?;
+        item.fields.retain(|field, _| visible.contains(field));
+    }
+    let visitor = ctx.access.principal_for(None).await?;
+    let full = corlith_display::FULL;
+    let presented = present_as(ctx, &visitor, &item, raw, &subtype, full).await?;
+    Ok((subtype, presented))
+}
+
+impl Presented {
+    /// Give the private files of the item addresses below `below`, with `query`, and no others:
+    /// they are served to whoever has the link that shows the item, and end with it.
+    pub(crate) fn serve_files_below(&mut self, below: &str, query: &str) {
+        for (id, view) in &mut self.media.files {
+            let private = view["visibility"] == json!(corlith_media::Visibility::Private);
+            if let Some(view) = view.as_object_mut().filter(|_| private) {
+                view.insert(
+                    "url".to_owned(),
+                    Value::from(format!("{below}/files/{id}?{query}")),
+                );
+                view.insert("renditions".to_owned(), json!({}));
+            }
+        }
+    }
+}
+
 /// [`present`] with field access decided on `decided_on` (the item as stored; for an item
 /// not saved yet, the unsaved one its author would own): the live preview of a working copy.
 pub async fn present_as(
@@ -231,22 +276,46 @@ fn keep_shown_references(
     // A composition keeps only the embeds the tree shows (the viewer may view them).
     let embedded: BTreeSet<Uuid> = linked.union(links).copied().collect();
     crate::composition::keep_embeds(subtype, &embedded, fields);
+    keep_references(ctx, subtype, &linked, fields);
+}
+
+/// The fields of `subtype` whose values are ids of items.
+pub(crate) fn reference_fields<'a>(ctx: &AppContext, subtype: &'a Subtype) -> Vec<&'a str> {
+    let refers = |definition: &corlith_entity::FieldDefinition| {
+        ctx.subtypes
+            .field_types()
+            .get(definition.field_type.as_str())
+            .is_some_and(|field_type| field_type.reference_target(&definition.settings).is_some())
+    };
+    let fields = subtype.fields.iter().filter(|field| refers(field));
+    fields.map(|field| field.name.as_str()).collect()
+}
+
+/// The ids in `value`, a reference field's.
+pub(crate) fn referenced(value: Option<&Value>) -> Vec<Uuid> {
+    let one = |value: &Value| value.as_str().and_then(|id| Uuid::parse_str(id).ok());
+    match value {
+        Some(Value::Array(values)) => values.iter().filter_map(one).collect(),
+        Some(value) => one(value).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The reference fields among `fields` (of `subtype`) cut down to the items in `kept`; one that is
+/// left with none is not there.
+pub(crate) fn keep_references(
+    ctx: &AppContext,
+    subtype: &Subtype,
+    kept: &BTreeSet<Uuid>,
+    fields: &mut Map<String, Value>,
+) {
     let shown = |value: &Value| {
         value
             .as_str()
             .and_then(|id| Uuid::parse_str(id).ok())
-            .is_some_and(|id| linked.contains(&id))
+            .is_some_and(|id| kept.contains(&id))
     };
-    for definition in &subtype.fields {
-        let references = ctx
-            .subtypes
-            .field_types()
-            .get(definition.field_type.as_str())
-            .is_some_and(|field_type| field_type.reference_target(&definition.settings).is_some());
-        if !references {
-            continue;
-        }
-        let name = definition.name.as_str();
+    for name in reference_fields(ctx, subtype) {
         match fields.get_mut(name) {
             Some(Value::Array(items)) => {
                 items.retain(shown);

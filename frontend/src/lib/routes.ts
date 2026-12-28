@@ -106,10 +106,14 @@ export const TWO_STEP_URL = "/login/two-step";
 export const TWO_STEP_CANCEL_URL = "/login/two-step/cancel";
 export const TWO_STEP_SETUP_URL = "/login/two-step/setup";
 export const ACCOUNT_SECURITY_URL = "/admin/account/security";
-export const ACCOUNT_TWO_STEP_URL = "/admin/account/security/two-step";
-export const ACCOUNT_TWO_STEP_CONFIRM_URL = "/admin/account/security/two-step/confirm";
-export const ACCOUNT_TWO_STEP_CANCEL_URL = "/admin/account/security/two-step/cancel";
-export const ACCOUNT_RECOVERY_CODES_URL = "/admin/account/security/recovery-codes";
+/** The same page on the site, for every account. */
+export const OWN_SECURITY_URL = "/account/security";
+/** Where one's own sign-in security is shown: in the administration, or on the site. */
+export type SecurityPlace = "admin" | "site";
+/** Where the forms of the sign-in security page post to, each at the place it is shown. */
+export function securityUrl(place: SecurityPlace, form: "two-step" | "two-step/confirm" | "two-step/cancel" | "recovery-codes" | "sessions" | "preview-links"): string {
+  return `${place === "admin" ? ACCOUNT_SECURITY_URL : OWN_SECURITY_URL}/${form}`;
+}
 /** Confirm it is you before a privileged change (`{ password, otp }`). */
 export const STEP_UP_URL = "/admin/account/step-up";
 export const PERSONAL_EXPORT_URL = "/admin/people/personal-data/export";
@@ -161,6 +165,12 @@ export function menuUrl(name: string): string {
 
 export const MEDIA_URL = "/admin/media";
 export const MEDIA_FILMS_URL = "/admin/media/films";
+export const RENDITIONS_URL = "/admin/media/renditions";
+export const NEW_RENDITION_URL = "/admin/media/new-rendition";
+
+export function renditionUrl(name: string): string {
+  return `${RENDITIONS_URL}/${seg(name)}`;
+}
 
 export function mediaUrl(id: string): string {
   return `${MEDIA_URL}/${seg(id)}`;
@@ -253,6 +263,8 @@ export function scheduleUrl(entityType: string, id: string): string {
 
 export const SCHEDULED_URL = "/admin/scheduled";
 export const SCHEDULED_SETTINGS_URL = "/admin/scheduled/settings";
+/** The longest a link that shares a preview may last (`PUT`). */
+export const PREVIEW_LINKS_SETTINGS_URL = "/admin/scheduled/preview-links";
 
 export const LANGUAGES_URL = "/admin/languages";
 /** The interface's wording: search messages and override them per language. */

@@ -34,12 +34,12 @@ const OPTIONS: ListingOptions = {
           label: "Article",
           presentations: ["full", "summary", "card"],
           fields: [
-            { name: "rating", label: "Rating", field_type: "integer", kind: "integer", operators: ["eq", "ne", "in", "gt", "gte", "lt", "lte", "is_null", "is_not_null"], sortable: true, terms: false },
-            { name: "price", label: "Price", field_type: "decimal", kind: "number", operators: ["eq", "gte"], sortable: true, terms: false },
-            { name: "due", label: "Due", field_type: "datetime", kind: "datetime", operators: ["gt", "gte", "lt", "lte", "is_null", "is_not_null", "within_days"], sortable: true, terms: false },
-            { name: "featured", label: "Featured", field_type: "boolean", kind: "boolean", operators: ["eq", "ne"], sortable: true, terms: false },
-            { name: "tags", label: "Tags", field_type: "entity_reference", kind: "reference", operators: ["eq", "ne", "in", "is_null", "is_not_null"], sortable: false, terms: true },
-            { name: "body", label: "Body", field_type: "formatted_text", kind: "opaque", operators: [], sortable: false, terms: false },
+            { name: "rating", label: "Rating", field_type: "integer", kind: "integer", operators: ["eq", "ne", "in", "gt", "gte", "lt", "lte", "is_null", "is_not_null"], sortable: true, terms: false, groupable: true, multiple: false, target: null },
+            { name: "price", label: "Price", field_type: "decimal", kind: "number", operators: ["eq", "gte"], sortable: true, terms: false, groupable: true, multiple: false, target: null },
+            { name: "due", label: "Due", field_type: "datetime", kind: "datetime", operators: ["gt", "gte", "lt", "lte", "is_null", "is_not_null", "within_days"], sortable: true, terms: false, groupable: false, multiple: false, target: null },
+            { name: "featured", label: "Featured", field_type: "boolean", kind: "boolean", operators: ["eq", "ne"], sortable: true, terms: false, groupable: true, multiple: false, target: null },
+            { name: "tags", label: "Tags", field_type: "entity_reference", kind: "reference", operators: ["eq", "ne", "in", "is_null", "is_not_null"], sortable: false, terms: true, groupable: true, multiple: false, target: { entity_type: "term", subtypes: ["topics"] } },
+            { name: "body", label: "Body", field_type: "formatted_text", kind: "opaque", operators: [], sortable: false, terms: false, groupable: false, multiple: false, target: null },
           ],
         },
         { name: "page", label: "Page", presentations: ["full", "summary"], fields: [] },
@@ -69,6 +69,9 @@ const OPTIONS: ListingOptions = {
     max_visitor_sorts: 6,
     max_shown_fields: 12,
     max_within_days: 3650,
+    max_followed: 3,
+    max_totals: 6,
+    max_groups: 100,
   },
 };
 
@@ -76,7 +79,7 @@ function json(response: unknown, status = 200): Response {
   return new Response(JSON.stringify(response), { status, headers: { "Content-Type": "application/json" } });
 }
 
-const EMPTY_PREVIEW: ListingPreview = { problems: {}, unavailable: null, results: { items: [], total: 0, more: false, checked: false } };
+const EMPTY_PREVIEW: ListingPreview = { problems: {}, unavailable: null, results: { items: [], total: 0, more: false, checked: false, partial: false, groups: null }, groups: null };
 
 afterEach(() => {
   vi.useRealTimers();
@@ -419,7 +422,10 @@ describe("the live preview", () => {
           total: 2,
           more: true,
           checked: true,
+          partial: false,
+          groups: null,
         },
+        groups: null,
       } satisfies ListingPreview),
     );
     editor();
@@ -444,7 +450,7 @@ describe("the live preview", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(json({ problems: { subtypes: "name 1 to 10 content types" }, unavailable: null, results: null }))
       .mockResolvedValueOnce(json({ problems: {}, unavailable: "its content types no longer exist", results: null }))
-      .mockResolvedValueOnce(json({ problems: {}, unavailable: null, results: { items: [], total: null, more: false, checked: false } }));
+      .mockResolvedValueOnce(json({ problems: {}, unavailable: null, results: { items: [], total: null, more: false, checked: false, partial: false, groups: null } }));
     editor();
     await settle();
     expect(screen.getByText(/Fix these/)).toBeInTheDocument();

@@ -429,7 +429,8 @@ async fn a_person_finds_the_pages_packages_have_for_them(db: Db) {
     let ctx = app.context();
     common::user(ctx, "ada", &[]).await;
     let mut ada = common::sign_in(&app, "ada").await;
-    assert_eq!(own_area(&mut ada).await, (Vec::new(), None));
+    let way = Some("/account".to_owned());
+    assert_eq!(own_area(&mut ada).await, (Vec::new(), way.clone()));
 
     with_own_pages(ctx, "desk", "pkg-desk-account-mine = My tickets\n").await;
     with_own_pages(
@@ -441,7 +442,6 @@ async fn a_person_finds_the_pages_packages_have_for_them(db: Db) {
     let page = |title: &str, href: &str| (title.to_owned(), href.to_owned());
     let tickets = page("My tickets", "/desk/mine");
     let courses = page("My courses", "/school/mine");
-    let way = Some("/account".to_owned());
     let both = vec![tickets.clone(), courses.clone()];
     assert_eq!(own_area(&mut ada).await, (both.clone(), way.clone()));
 
@@ -486,7 +486,7 @@ async fn a_person_finds_the_pages_packages_have_for_them(db: Db) {
 
     // One that does not run has no page.
     remove(ctx, "school").await;
-    assert_eq!(own_area(&mut ada).await, (vec![tickets], way));
+    assert_eq!(own_area(&mut ada).await, (vec![tickets], way.clone()));
     remove(ctx, "desk").await;
-    assert_eq!(own_area(&mut ada).await, (Vec::new(), None));
+    assert_eq!(own_area(&mut ada).await, (Vec::new(), way));
 }

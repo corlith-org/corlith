@@ -1090,6 +1090,7 @@ mod tests {
             ]),
             url: "/".to_owned(),
             version: String::new(),
+            whole_wording: false,
             encrypt_history: false,
             clear_history: false,
             preserve_fragment: false,

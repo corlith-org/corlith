@@ -626,6 +626,15 @@ const READS: &[(&str, &str)] = &[
     ),
     ("renditions_made", "the recorded renditions"),
     (
+        "renditions_in_force",
+        "the renditions' document or settings, and the stored presentations and entry forms that name one",
+    ),
+    ("rendition", "one rendition as stored"),
+    (
+        "rendition_change_fits",
+        "the renditions as stored, and the stored presentations and entry forms that name one",
+    ),
+    (
         "renditions_missing",
         "the recorded images and renditions, and the settings; queues nothing",
     ),
@@ -960,6 +969,18 @@ const READS: &[(&str, &str)] = &[
     (
         "stage_step",
         "one item, entity access and the checks of one stage move (nothing written)",
+    ),
+    (
+        "version_in",
+        "one item and which translations it has; only an id is handed on",
+    ),
+    (
+        "preview_links",
+        "one item, entity access, and its links that share a preview (never their digests)",
+    ),
+    (
+        "shareable_for",
+        "one item, entity access, and how long the site lets a link last (nothing written)",
     ),
     (
         "address_clash",

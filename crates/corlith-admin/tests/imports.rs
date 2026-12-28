@@ -635,3 +635,19 @@ async fn a_kept_number_of_a_hidden_entry_answers_as_if_none_were_kept(db: Db) {
     }
     assert_eq!(anyone.get("/shop?p=777200001").await.status, StatusCode::OK);
 }
+
+/// With sessions kept in memory no table says whether one was ended, and a rollback asks none
+/// (eighty-fifth review, beside CB1).
+#[corlith_db::test]
+async fn a_rollback_runs_with_sessions_kept_in_memory(db: Db) {
+    let app = app_with(db, corlith_kernel::AppBuilder::memory_sessions).await;
+    let ctx = app.context();
+    admin(ctx).await;
+    let run = imported_pages(ctx, &THREE).await;
+    assert_eq!(left(ctx).await, 3);
+    let mut root = login(&app, "root").await;
+    let begun = begin(&mut root, &run).await;
+    assert_eq!(begun.status, StatusCode::FOUND, "{}", begun.text());
+    settled(&app, &run).await;
+    assert_eq!(left(ctx).await, 0);
+}

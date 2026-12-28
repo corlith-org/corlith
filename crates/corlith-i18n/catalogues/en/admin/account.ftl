@@ -1,35 +1,9 @@
-### The signed-in account's own pages: sign-in security and API tokens.
+### The signed-in account's own pages: confirming it is you, and API tokens.
 
+## Confirming it is you.
 admin-account-your-password = Your current password
-
-## Sign-in security.
-admin-account-security-title = Sign-in security
-admin-account-security-description = Two-step sign-in asks for a code from an authenticator app as well as your password.
-admin-account-two-step = Two-step sign-in
-admin-account-status = Status:
 admin-account-on = On
 admin-account-off = Off
-admin-account-set-up = Authenticator set up
-admin-account-codes-left = . Recovery codes left: { NUMBER($count, useGrouping: "false") }.
-admin-account-required-title = Required by your role
-admin-account-required-message = One of your roles requires two-step sign-in, so you cannot do without it: you can replace your authenticator, not remove it.
-admin-account-replace-heading = Replace the authenticator
-admin-account-setup-heading = Set up an authenticator
-admin-account-begin-description = Confirm it is you before a new authenticator is made. Any authenticator you have stays in force until the new one is confirmed.
-admin-account-replace = Replace authenticator
-admin-account-setup = Set up authenticator
-admin-account-turn-on = Turn on
-admin-account-cancel-setup = Cancel setup
-admin-account-codes-heading = Make new recovery codes
-admin-account-codes-description = The codes you have now stop working.
-admin-account-codes-submit = Make new codes
-admin-account-codes-confirm-title = Make new recovery codes?
-admin-account-codes-confirm-message = The recovery codes you have now stop working at once.
-admin-account-remove-heading = Remove the authenticator
-admin-account-remove-description = Sign-in goes back to the password alone.
-admin-account-remove = Remove authenticator
-admin-account-remove-confirm-title = Remove the authenticator?
-admin-account-remove-confirm-message = Signing in will need only your password, and your recovery codes stop working.
 admin-step-up-title = Confirm it is you
 admin-step-up-confirm = Confirm
 admin-step-up-then = { $message } Then make the change again.

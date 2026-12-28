@@ -7,7 +7,7 @@ use corlith_entity::{
     Condition, Direction, FieldDefinition, FieldRestriction, Quantifier, Restriction, SortKey,
     Subtype, TimeBound, TimeOp,
 };
-use corlith_listing::{Context, FieldMap, Listing, VisitorInput};
+use corlith_listing::{Context, FieldMap, Listing, Used, VisitorInput};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -453,7 +453,7 @@ fn the_address_parameter_selects_by_term_or_author() {
         Some(Restriction::Owner(id))
     );
     assert_eq!(with(json!({})).parameter_restriction(id), None);
-    assert!(listing.fixed_fields().contains(&name("tags")));
+    assert!(listing.fixed_fields().contains(&Used::own(&name("tags"))));
     // A feed lists the page without a parameter.
     let fed = with(json!({
         "page": { "path": "/topics", "title": "Topics", "feed": "atom" },
@@ -517,7 +517,7 @@ fn visitor_input_is_read_from_the_allow_list_only() {
         input.sort_keys(&listing),
         vec![(SortKey::Field(name("rating")), Direction::Desc)]
     );
-    assert!(input.fields(&listing).contains(&name("rating")));
+    assert!(input.fields(&listing).contains(&Used::own(&name("rating"))));
     let restriction = input
         .restriction(&listing, &fields, &context())
         .expect("compiles")

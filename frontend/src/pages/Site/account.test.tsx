@@ -20,9 +20,9 @@ describe("Site/Account", () => {
     expect((await axe.run(container, { rules: { region: { enabled: false }, "color-contrast": { enabled: false } } })).violations).toEqual([]);
   });
 
-  it("says when there is nothing", () => {
+  it("leads to the sign-in security of every account, whatever else there is", () => {
     renderPage(Account, { pages: [], address: null });
-    expect(screen.getByText("There is nothing for you here yet.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign-in security" })).toHaveAttribute("href", "/account/security");
     expect(screen.queryByRole("list")).toBeNull();
   });
 
@@ -31,7 +31,6 @@ describe("Site/Account", () => {
     const { container, unmount } = renderPage(Account, { pages: [], address });
     expect(container).toHaveTextContent("Your email address: ann@example.com (not confirmed).");
     expect(screen.getByRole("link", { name: "Confirm or change your address" })).toHaveAttribute("href", "/account/address");
-    expect(screen.queryByText("There is nothing for you here yet.")).toBeNull();
     unmount();
     expect(renderPage(Account, { pages, address: { ...address, confirmed: true } }).container).not.toHaveTextContent("not confirmed");
   });

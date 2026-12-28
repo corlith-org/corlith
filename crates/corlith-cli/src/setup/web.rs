@@ -448,6 +448,7 @@ fn interfaces() -> Vec<Interface> {
             messages: corlith_i18n::messages(code, false, &none),
             catalogue: PageCatalogue {
                 href: format!("/interface/{code}/admin.{}.json", built.hash),
+                whole: built.hash.clone(),
                 hash: built.hash,
                 json: Arc::from(built.json),
             },

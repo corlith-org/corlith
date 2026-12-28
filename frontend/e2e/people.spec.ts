@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { confirm, ensureEditorRole, expect, login, logout, submit, test, unique } from "./support";
+import { confirm, ensureEditorRole, expect, login, logout, openDrawn, submit, test, unique } from "./support";
 
 /**
  * Title of a permission that guards `/admin/config` (the permission flow grants and revokes
@@ -14,10 +14,10 @@ const PASSWORD = "e2e-password-0123456789";
  * role (its permissions can be edited).
  */
 async function firstPlainRole(page: Page): Promise<string> {
-  await page.goto("/admin/people/new");
-  const assignable = (await page.getByRole("group", { name: "Roles" }).locator("label").allTextContents()).map((label) =>
-    label.trim(),
-  );
+  await openDrawn(page, "/admin/people/new");
+  const roles = page.getByRole("group", { name: "Roles" });
+  await expect(roles).toBeVisible();
+  const assignable = (await roles.locator("label").allTextContents()).map((label) => label.trim());
   await page.goto("/admin/people/permissions");
   for (const label of assignable) {
     const cell = page.getByRole("checkbox", { name: `${label}: ${CONFIG_PERMISSION}` });

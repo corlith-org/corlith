@@ -507,8 +507,7 @@ Forget what is cached under the tags given, on every instance.
 
 | Argument | |
 |---|---|
-| `--tag` (required) | A tag (on the command line, repeat the option), such as `entity:content:<id>` or
-`config:system.site`. At least one, at most 100. |
+| `--tag` (required) | A tag (on the command line, repeat the option), such as `entity:content:<id>` or `config:system.site`. At least one, at most 100. |
 
 ## `corlith cache warm`
 
@@ -656,8 +655,7 @@ Store one configuration document, or one value of it, through every check of an 
 |---|---|
 | `NAME` (required) | The document's name, such as `system.site`. |
 | `VALUE` (required) | The value to store (on the command line: YAML, so `true` is a boolean and `"true"` text). |
-| `--key` | Change only this value of the document: member names and list positions joined by dots,
-such as `a.0.b`. What holds it must be there. |
+| `--key` | Change only this value of the document: member names and list positions joined by dots, such as `a.0.b`. What holds it must be there. |
 
 ## `corlith config status`
 
@@ -701,10 +699,8 @@ Create an unpublished item (in its type's starting stage, for a type with review
 |---|---|
 | `TYPE` (required) | The content type (for a term: its term set), e.g. `article`. |
 | `TITLE` (required) |  |
-| `--key` | Its stable key: lower-case letters, digits and `_` (needs `content.set_keys`; never one
-another item of the type has or had). |
-| `--values` | Field values by field name, as JSON (each field type's form: text a string, a reference
-an id, formatted text `{"format": …, "value": …}`). |
+| `--key` | Its stable key: lower-case letters, digits and `_` (needs `content.set_keys`; never one another item of the type has or had). |
+| `--values` | Field values by field name, as JSON (each field type's form: text a string, a reference an id, formatted text `{"format": …, "value": …}`). |
 
 ## `corlith content delete`
 
@@ -790,8 +786,7 @@ Create or update the items (with their translations, typed addresses and review 
 | Argument | |
 |---|---|
 | `DIR` (required) | The directory of content files to read (a link, or anything outside it, is refused). |
-| `--expect` | The digest the dry run printed: the run is refused, with nothing written, unless it would
-do exactly what the dry run listed — the same files, over the same versions. |
+| `--expect` | The digest the dry run printed: the run is refused, with nothing written, unless it would do exactly what the dry run listed — the same files, over the same versions. |
 
 ## `corlith content list`
 
@@ -843,6 +838,29 @@ Move the newest version of an item to another review stage by one of its stage s
 | `MOVE` (required) | The move's name, as the stage set defines it (e.g. `submit`). |
 | `--note` | A note for the item's history (some moves need one). |
 
+## `corlith content preview-links`
+
+The links that share a preview of an item now: who made each, until when it works, and whether anybody opened it. Never their addresses.
+
+| | |
+|---|---|
+| Tool | `content.preview_links` |
+| Needs | `admin.access`, `publishing.share_previews` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type. |
+| `ID` (required) | The item's id, or `key:<its key>`. |
+| `--language` | Its translation in this language instead of the item itself. |
+
 ## `corlith content prune`
 
 Delete the items and terms that have a key but no file in a directory of content files (with what deleting each removes too; an item that only refers to one loses the reference, and is listed), and the menu links a menu's file does not have, among the types and menus its manifest lists; each deletion recorded in the audit log. Run it with --dry-run first: a real run needs --expect, the digest of the set the dry run listed. A type with no file at all is refused, and a menu without its file is left as it is. The operator's only. Destructive: confirmed, never run for an API token on any front and not offered to agents until the approval inbox exists.
@@ -863,10 +881,7 @@ Delete the items and terms that have a key but no file in a directory of content
 | Argument | |
 |---|---|
 | `DIR` (required) | The directory of content files to read (a link, or anything outside it, is refused). |
-| `--expect` | The digest the dry run printed: a real run is refused unless it would delete exactly the
-set the dry run listed — the same items, at the same revisions, with the same items
-removed with them and the same items losing a reference, and the same links, stored as
-they were (so a changed or wrong directory deletes nothing unseen). |
+| `--expect` | The digest the dry run printed: a real run is refused unless it would delete exactly the set the dry run listed — the same items, at the same revisions, with the same items removed with them and the same items losing a reference, and the same links, stored as they were (so a changed or wrong directory deletes nothing unseen). |
 
 ## `corlith content publish`
 
@@ -911,8 +926,7 @@ Change the stable key an item has: its former key is retired for ever (only the 
 |---|---|
 | `TYPE` (required) | The content type (for a term: its term set). |
 | `ID` (required) | The item's id, or `key:<its key>`. |
-| `KEY` (required) | Its new key: lower-case letters, digits and `_`, never one another item of the type has
-or had. |
+| `KEY` (required) | Its new key: lower-case letters, digits and `_`, never one another item of the type has or had. |
 
 ## `corlith content release-key`
 
@@ -1006,6 +1020,30 @@ Create made-up items of a content type, to try a site under development out (ref
 | `--count` | How many (5 unless given, 50 at most). |
 | `--published` | Publish them (not for a type with review stages). |
 
+## `content.share_preview` (not a command)
+
+Make a link that shows an item's newest version, which is not public, to anybody who has the link, until it ends, is withdrawn, or the version is published. It follows later saves. The address is answered this once.
+
+| | |
+|---|---|
+| Tool | `content.share_preview` |
+| Needs | `admin.access`, `publishing.share_previews` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `content.preview_link` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | api, agent |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type. |
+| `ID` (required) | The item's id, or `key:<its key>`. |
+| `--days` | Days the link works: 7 unless given, at most what the site allows. |
+| `--language` | Its translation in this language instead of the item itself. |
+
 ## `corlith content show`
 
 One item as the caller may view it (values over 64 KiB cut).
@@ -1091,13 +1129,34 @@ Change an item's title or values (only those given; `null` empties a value), nev
 |---|---|
 | `TYPE` (required) | The content type (for a term: its term set). |
 | `ID` (required) | The item's id, or `key:<its key>`. |
-| `--expected-revision` | The revision the change is made against (default: the one read now); another is a
-conflict. |
-| `--set-key` | Give it this key, when it has none (needs `content.set_keys`; never a key another item
-has or had). A key it has is changed by `content.rekey` / `term.rekey`. |
+| `--expected-revision` | The revision the change is made against (default: the one read now); another is a conflict. |
+| `--set-key` | Give it this key, when it has none (needs `content.set_keys`; never a key another item has or had). A key it has is changed by `content.rekey` / `term.rekey`. |
 | `--title` |  |
-| `--values` | The values to change, by field name (`null` empties one; a field not named keeps its
-value). |
+| `--values` | The values to change, by field name (`null` empties one; a field not named keeps its value). |
+
+## `corlith content withdraw-preview-links`
+
+Withdraw one link that shares a preview of an item, or all of them, whoever made them. They show nothing from then on.
+
+| | |
+|---|---|
+| Tool | `content.withdraw_preview_links` |
+| Needs | `admin.access`, `publishing.share_previews` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `content.preview_link` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `TYPE` (required) | The content type. |
+| `ID` (required) | The item's id, or `key:<its key>`. |
+| `--language` | Its translation in this language instead of the item itself. |
+| `--link` | Only this link, by its id (every link of the item unless given). |
 
 ## `corlith deploy`
 
@@ -1119,8 +1178,7 @@ Bring the site up to date, in this order: maintenance on, database migrations, t
 | Argument | |
 |---|---|
 | `DIR` | The directory of `<name>.yml` files to read. |
-| `--keep-maintenance` | Leave maintenance mode on at the end (for `corlith maintenance off` once the servers run
-the new version). |
+| `--keep-maintenance` | Leave maintenance mode on at the end (for `corlith maintenance off` once the servers run the new version). |
 | `--retry-after` | When visitors are told to come back meanwhile, in seconds (300 when not given). |
 | `--take-over` | Begin although another deploy is recorded as running: only when it was killed. |
 
@@ -1274,8 +1332,7 @@ Import posts, pages, terms, menus and old addresses from a WordPress export file
 | `EXPORT_FILE` (required) | The export file, on the machine the site runs on. |
 | `--fetch-media` | Fetch the files that entries show from the old site. |
 | `--limit` | Stop after this many entries were made or changed; the next run goes on from there. |
-| `--map` | A mapping file (YAML): which account an author is, and which type, field, term set and
-menu things go to. Without it, by the names the site uses. |
+| `--map` | A mapping file (YAML): which account an author is, and which type, field, term set and menu things go to. Without it, by the names the site uses. |
 | `--media-host` | A host files may be fetched from (`old.example.com`); repeat it for more. |
 | `--source` | What wrote the file (default: `wordpress-export`, the only one yet). |
 
@@ -1391,9 +1448,10 @@ Make a listing of content items: which types, under which conditions, in which o
 | `--condition` | What every listed item fulfils (none: every item). |
 | `--description` |  |
 | `--empty-text` | Shown when nothing is listed. |
+| `--groups` | Show groups of the items first. |
 | `--page-size` | Items on one page (10 unless given). |
 | `--path` | The address of its page, e.g. `/events` (none: it has no page). |
-| `--show-field` | Show these fields beside the title in a table; none: each item in its summary. |
+| `--show-field` | Show these fields beside the title in a table; none: each item in its summary. `author.bio`: of the items `author` names; `author.`: their title. |
 | `--sort` | Earlier ones first (none: newest first). |
 | `--title` | The title of its page (the label unless given). |
 | `--type` (required) | The content types it lists, by key. |
@@ -1459,11 +1517,13 @@ Change a listing: what is given replaces what it has, and everything else stays,
 | `--conditions` | What every listed item fulfils: these conditions in place of the ones it has. |
 | `--description` |  |
 | `--empty-text` | Shown when nothing is listed. |
+| `--groups` | Show groups of the items first, in place of the groups it has. |
 | `--label` | What the administration calls it. |
+| `--no-groups` | Show the single items, not groups of them. |
 | `--no-page` | Take its page away. |
 | `--page-size` | Items on one page. |
 | `--path` | The address of its page, which it gets if it has none. |
-| `--show-fields` | Show these fields beside the title in a table; an empty list: each item in its summary. |
+| `--show-fields` | Show these fields beside the title in a table; an empty list: each item in its summary. `author.bio`: of the items `author` names; `author.`: their title. |
 | `--sort` | Earlier ones first, in place of the order it has. |
 | `--title` | The title of its page. |
 | `--types` | The content types it lists, by key: these and no others. |
@@ -1493,8 +1553,7 @@ List the records of the application log, or of the audit log, newest first (each
 | `--offset` | Pass over this many first. |
 | `--search` | Only records with this in their text (the audit log: in who did it, or to what). |
 | `--severity` | Only records of this severity: info, warning or error (the application log). |
-| `--source` | Only records from this source: a part of the site (`jobs`), or where a change of authority
-came from (`cli`). |
+| `--source` | Only records from this source: a part of the site (`jobs`), or where a change of authority came from (`cli`). |
 
 ## `corlith log show`
 
@@ -1575,8 +1634,7 @@ Turn maintenance mode on: everyone but the signed-in accounts that may use the s
 
 | Argument | |
 |---|---|
-| `--retry-after` | When visitors and programs are told to come back, in seconds (300 when not given; at most
-a day). |
+| `--retry-after` | When visitors and programs are told to come back, in seconds (300 when not given; at most a day). |
 
 ## `corlith maintenance status`
 
@@ -1616,6 +1674,31 @@ The files of the media library, newest first, 50 at a time: your own, or every f
 |---|---|
 | `--offset` | Leave out this many of the newest: the `next_offset` of the page before. |
 
+## `corlith media renditions add`
+
+Add an image rendition: a copy of every picture in another size or format, made in the background. Refused when the name is in use, or where the server's settings file decides the renditions.
+
+| | |
+|---|---|
+| Tool | `media.add_rendition` |
+| Needs | `media.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | no |
+| Audit action | `media.renditions.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | Its key, e.g. `card`. |
+| `--image-format` | `jpeg`, `png`, `gif` or `webp` (the picture's own unless given). |
+| `--label` | What the administration calls it (the name unless given). |
+| `--operation` (required) | How a copy is made, step by step. |
+| `--quality` | Of a JPEG, 1 to 100 (82 unless given). |
+
 ## `corlith media renditions build`
 
 Queue the making of the renditions images do not have yet, as background jobs (one that waits already is not queued again).
@@ -1637,6 +1720,32 @@ Queue the making of the renditions images do not have yet, as background jobs (o
 |---|---|
 | `--rendition` | Only this rendition, by its name in the settings (every one unless given). |
 
+## `corlith media renditions change`
+
+Change an image rendition: what is given replaces what it has, and everything else stays. The copies made before are removed and made anew.
+
+| | |
+|---|---|
+| Tool | `media.change_rendition` |
+| Needs | `media.administer` |
+| Changes authority (step-up) | no |
+| Effect | write |
+| Idempotent | yes |
+| Audit action | `media.renditions.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | The rendition, by its key. |
+| `--image-format` | `jpeg`, `png`, `gif` or `webp`. |
+| `--label` | What the administration calls it. |
+| `--operation` | How a copy is made: these steps in place of the ones it has. |
+| `--own-format` | Keep each picture's own format. |
+| `--quality` | Of a JPEG, 1 to 100. |
+
 ## `corlith media renditions flush`
 
 Remove the made renditions of images (each is made again when a page shows it).
@@ -1657,6 +1766,44 @@ Remove the made renditions of images (each is made again when a page shows it).
 | Argument | |
 |---|---|
 | `--rendition` | Only this rendition, by its name in the settings (every one unless given). |
+
+## `corlith media renditions list`
+
+The site's image renditions: how each is made, and which presentations and entry forms name it.
+
+| | |
+|---|---|
+| Tool | `media.list_renditions` |
+| Needs | `media.administer` |
+| Changes authority (step-up) | no |
+| Effect | read |
+| Idempotent | yes |
+| Audit action | none (changes nothing) |
+| Recorded as a revision | no |
+| Dry run | no |
+| Stability | experimental |
+| Fronts | cli, api, agent |
+
+## `corlith media renditions remove`
+
+Remove an image rendition and the copies made with it; the pictures stay. Refused while a presentation or an entry form names it. Destructive: confirmed, never run for an API token and not offered to agents.
+
+| | |
+|---|---|
+| Tool | `media.remove_rendition` |
+| Needs | `media.administer` |
+| Changes authority (step-up) | no |
+| Effect | destructive (needs confirmation) |
+| Idempotent | no |
+| Audit action | `media.renditions.update` |
+| Recorded as a revision | no |
+| Dry run | yes |
+| Stability | experimental |
+| Fronts | cli, api |
+
+| Argument | |
+|---|---|
+| `NAME` (required) | The rendition, by its key. |
 
 ## `corlith menu add`
 
@@ -1709,8 +1856,7 @@ Make an empty menu. It is shown where a placement of the site puts it. Refused w
 
 | Argument | |
 |---|---|
-| `MENU` (required) | The menu's key, e.g. `service`: lower-case letters, digits and `_`, beginning with a
-letter. It cannot be changed later. |
+| `MENU` (required) | The menu's key, e.g. `service`: lower-case letters, digits and `_`, beginning with a letter. It cannot be changed later. |
 | `LABEL` (required) | What people call it, e.g. `Service`. |
 
 ## `corlith menu list`
@@ -1781,8 +1927,7 @@ Change what people call a menu. Its key and its links stay.
 
 | Argument | |
 |---|---|
-| `MENU` (required) | The menu's key, e.g. `service`: lower-case letters, digits and `_`, beginning with a
-letter. It cannot be changed later. |
+| `MENU` (required) | The menu's key, e.g. `service`: lower-case letters, digits and `_`, beginning with a letter. It cannot be changed later. |
 | `LABEL` (required) | What people call it, e.g. `Service`. |
 
 ## `corlith menu update`
@@ -1898,8 +2043,7 @@ Grant permissions to a role, through the authority gate with the permission page
 | Argument | |
 |---|---|
 | `ROLE` (required) | The role's key, e.g. `editor`. |
-| `--confirm-restricted` | Grant a restricted permission to `authenticated`, knowing it gives it to everyone (a dry
-run does without). |
+| `--confirm-restricted` | Grant a restricted permission to `authenticated`, knowing it gives it to everyone (a dry run does without). |
 | `--permission` (required) | The permissions, e.g. `content.view_published`. |
 
 ## `corlith role list`
@@ -2122,10 +2266,8 @@ Create a published term in a term set (its parent and position are its `parent` 
 |---|---|
 | `TYPE` (required) | The content type (for a term: its term set), e.g. `article`. |
 | `TITLE` (required) |  |
-| `--key` | Its stable key: lower-case letters, digits and `_` (needs `content.set_keys`; never one
-another item of the type has or had). |
-| `--values` | Field values by field name, as JSON (each field type's form: text a string, a reference
-an id, formatted text `{"format": …, "value": …}`). |
+| `--key` | Its stable key: lower-case letters, digits and `_` (needs `content.set_keys`; never one another item of the type has or had). |
+| `--values` | Field values by field name, as JSON (each field type's form: text a string, a reference an id, formatted text `{"format": …, "value": …}`). |
 
 ## `corlith term create-set`
 
@@ -2146,8 +2288,7 @@ Make a term set, whose terms can be put below one another and in an order. Refus
 
 | Argument | |
 |---|---|
-| `NAME` (required) | Its key, e.g. `topics`: lower-case letters, digits and `_`, beginning with a letter. It
-cannot be changed here later. |
+| `NAME` (required) | Its key, e.g. `topics`: lower-case letters, digits and `_`, beginning with a letter. It cannot be changed here later. |
 | `LABEL` (required) | What people call it, e.g. `Topics`. |
 | `--description` |  |
 
@@ -2220,8 +2361,7 @@ Change the stable key a term has: its former key is retired for ever (only the o
 |---|---|
 | `TYPE` (required) | The content type (for a term: its term set). |
 | `ID` (required) | The item's id, or `key:<its key>`. |
-| `KEY` (required) | Its new key: lower-case letters, digits and `_`, never one another item of the type has
-or had. |
+| `KEY` (required) | Its new key: lower-case letters, digits and `_`, never one another item of the type has or had. |
 
 ## `corlith term update`
 
@@ -2244,13 +2384,10 @@ Change a term's title or values (its parent and position included), against the 
 |---|---|
 | `TYPE` (required) | The content type (for a term: its term set). |
 | `ID` (required) | The item's id, or `key:<its key>`. |
-| `--expected-revision` | The revision the change is made against (default: the one read now); another is a
-conflict. |
-| `--set-key` | Give it this key, when it has none (needs `content.set_keys`; never a key another item
-has or had). A key it has is changed by `content.rekey` / `term.rekey`. |
+| `--expected-revision` | The revision the change is made against (default: the one read now); another is a conflict. |
+| `--set-key` | Give it this key, when it has none (needs `content.set_keys`; never a key another item has or had). A key it has is changed by `content.rekey` / `term.rekey`. |
 | `--title` |  |
-| `--values` | The values to change, by field name (`null` empties one; a field not named keeps its
-value). |
+| `--values` | The values to change, by field name (`null` empties one; a field not named keeps its value). |
 
 ## `corlith translations export`
 
@@ -2386,8 +2523,7 @@ Make a content type with its fields, ready for items. Refused when the name is i
 
 | Argument | |
 |---|---|
-| `NAME` (required) | Its key, e.g. `event`: lower-case letters, digits and `_`, beginning with a
-letter. It cannot be changed here later. |
+| `NAME` (required) | Its key, e.g. `event`: lower-case letters, digits and `_`, beginning with a letter. It cannot be changed here later. |
 | `LABEL` (required) | What people call it, e.g. `Event`. |
 | `--description` |  |
 | `--field` | Its fields, in the order of the form. Every item has a title beside them: give none here. |
@@ -2633,8 +2769,7 @@ Make a link that signs an active account in for one session, once, within ten mi
 | Argument | |
 |---|---|
 | `USERNAME` (required) |  |
-| `--recovery` | Also for an account that uses two-step sign-in, whose second step the link passes over
-this once: the next sign-in asks for it again. The record says so. |
+| `--recovery` | Also for an account that uses two-step sign-in, whose second step the link passes over this once: the next sign-in asks for it again. The record says so. |
 
 ## `corlith user unblock`
 

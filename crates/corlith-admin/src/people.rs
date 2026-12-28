@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use axum::extract::{Path, Query, State};
 use axum::response::Response;
-use corlith_auth::{AUTHENTICATED_ROLE, RequestOutcome, SignUp, UserQuery, UserStatus};
+use corlith_auth::{AUTHENTICATED_ROLE, RequestOutcome, SignUp, User, UserQuery, UserStatus};
 use corlith_core::{Text, msg};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
@@ -121,7 +121,12 @@ async fn form(
     principal: &Principal,
     inertia: Inertia,
     user: Option<UserRow>,
+    enrolment_code: Option<&str>,
 ) -> Result<Response, HttpError> {
+    let second_step = match principal.user_id() {
+        Some(own) => ctx.users.two_step_status(own).await?.enrolled(),
+        None => false,
+    };
     let roles: Vec<_> = assignable(&ctx.roles.list().await?)
         .map(|role| json!({ "name": role.name, "label": role.label }))
         .collect();
@@ -134,7 +139,9 @@ async fn form(
                 .value(
                     "can_reset_two_step",
                     principal.can(corlith_auth::TWO_STEP_RESET),
-                ),
+                )
+                .value("second_step", second_step)
+                .value("enrolment_code", enrolment_code),
         )
         .await
 }
@@ -145,7 +152,7 @@ pub async fn create_form(
     inertia: Inertia,
 ) -> Result<Response, HttpError> {
     admin(&principal, USER_ADMINISTER)?;
-    form(&ctx, &principal, inertia, None).await
+    form(&ctx, &principal, inertia, None, None).await
 }
 
 pub async fn edit_form(
@@ -156,11 +163,24 @@ pub async fn edit_form(
 ) -> Result<Response, HttpError> {
     admin(&principal, USER_ADMINISTER)?;
     let user = ctx.users.get(parse_id(&id)?).await?;
+    person(&ctx, &principal, inertia, &user, None).await
+}
+
+/// The form of `user`, with the enrolment code this request made for the account, if it did:
+/// shown in this one response. The caller has asked for [`USER_ADMINISTER`].
+pub(crate) async fn person(
+    ctx: &AppContext,
+    principal: &Principal,
+    inertia: Inertia,
+    user: &User,
+    enrolment_code: Option<&str>,
+) -> Result<Response, HttpError> {
     let roles = ctx.users.roles_of(user.id).await?;
-    let mut row = UserRow::new(&user, roles, false);
+    let mut row = UserRow::new(user, roles, false);
     row.two_step_enrolled = Some(ctx.users.two_step_status(user.id).await?.enrolled());
+    row.two_step_required = Some(ctx.users.two_step_required(user.id).await?);
     row.lent_roles = Some(ctx.users.loans_of(user.id).await?);
-    form(&ctx, &principal, inertia, Some(row)).await
+    form(ctx, principal, inertia, Some(row), enrolment_code).await
 }
 
 pub async fn create(

@@ -380,6 +380,92 @@ pub(crate) const SURFACES: &[Surface] = &[
         setup: None,
     },
     Surface {
+        name: "image renditions",
+        calls: &[("renditions.rs", "DOCUMENT")],
+        read: |env| Box::pin(async move { debug(env.one().media.renditions().await) }),
+        inputs: &[
+            Input {
+                name: "a rendition added",
+                change: card_added,
+                expect: Expect::Added {
+                    new: |round| format!("width: Some({})", 100 + round),
+                },
+            },
+            Input {
+                name: "a rendition changed",
+                change: card_changed,
+                expect: Expect::Changed {
+                    new: |round| format!("width: Some({})", 100 + round),
+                    old: |round| format!("width: Some({})", 99 + round),
+                },
+            },
+            Input {
+                name: "a rendition changed by a configuration import",
+                change: card_imported,
+                expect: Expect::Changed {
+                    new: |round| format!("width: Some({})", 100 + round),
+                    old: |round| format!("width: Some({})", 99 + round),
+                },
+            },
+            Input {
+                name: "a rendition removed",
+                change: card_removed,
+                expect: Expect::Hidden {
+                    gone: |_| vec![q("card")],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::In("kernel", "media.renditions"),
+        setup: None,
+    },
+    Surface {
+        name: "item page with a picture",
+        calls: &[],
+        // The addresses and sizes of the picture in every rendition.
+        read: |env| {
+            Box::pin(async move {
+                let id = env.pictured.get().expect("made by the setup");
+                env.shown(&format!("/content/{id}"), "").await
+            })
+        },
+        inputs: &[
+            Input {
+                name: "a rendition added",
+                change: card_added,
+                expect: Expect::Added {
+                    new: |round| format!("\"card\":[{0},{0}]", 100 + round),
+                },
+            },
+            Input {
+                name: "a rendition changed",
+                change: card_changed,
+                expect: Expect::Changed {
+                    new: |round| format!("\"card\":[{0},{0}]", 100 + round),
+                    old: |round| format!("\"card\":[{0},{0}]", 99 + round),
+                },
+            },
+            Input {
+                name: "a rendition changed by a configuration import",
+                change: card_imported,
+                expect: Expect::Changed {
+                    new: |round| format!("\"card\":[{0},{0}]", 100 + round),
+                    old: |round| format!("\"card\":[{0},{0}]", 99 + round),
+                },
+            },
+            Input {
+                name: "a rendition removed",
+                change: card_removed,
+                expect: Expect::Hidden {
+                    gone: |_| vec!["/files/renditions/card/".to_owned()],
+                    status: None,
+                },
+            },
+        ],
+        cached: Cached::Page(CachedPage::Entity),
+        setup: Some(|env, _| Box::pin(env.with_pictured())),
+    },
+    Surface {
         name: "search settings",
         calls: &[("search.rs", "\"search.settings\"")],
         read: |env| {
@@ -980,8 +1066,6 @@ pub(crate) const SURFACES: &[Surface] = &[
         name: "item metadata",
         calls: &[
             ("paths/mod.rs", "&format!(\"meta:{id}\")"),
-            ("paths/changes.rs", "item_meta(entity.id)"),
-            ("paths/changes.rs", "item_meta(stored.id)"),
             ("paths/layout.rs", "item_meta(id)"),
             ("crates/corlith-admin/src/content_paths.rs", "item_meta(id)"),
             ("plugin_meta.rs", "item_meta(item)"),

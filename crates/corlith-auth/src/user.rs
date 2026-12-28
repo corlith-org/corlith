@@ -760,7 +760,7 @@ impl UserService {
     /// never revives an old session) and deletes every outstanding token (reset and
     /// verification links), and a new email address also clears its verification (the
     /// confirmation was of the old address, so a reset link is never sent to the new one
-    /// until it is confirmed).
+    /// until it is confirmed) and the choice of update emails, which was made for the old one.
     pub async fn update(
         &self,
         gate: &crate::Authorized,
@@ -810,7 +810,7 @@ impl UserService {
                 .value("email_folded", fold(email));
         }
         if email_changed {
-            statement.value("email_verified_at", Option::<Timestamp>::None);
+            statement.values(not_confirmed(Timestamp::now()));
         }
         if let Some(status) = update.status {
             statement.value("status", status.as_str());
@@ -822,6 +822,19 @@ impl UserService {
         }
         if email_changed || status_changed {
             end_credentials(&mut tx, id).await?;
+        }
+        if status_changed && update.status == Some(UserStatus::Active) {
+            // Whoever becomes active without having confirmed their address chose nothing about
+            // update emails: an earlier version let whoever typed the address choose.
+            tx.execute(
+                &Query::update()
+                    .table("users")
+                    .values(updates_choice(false, Timestamp::now()))
+                    .and_where(Expr::col("id").eq(id))
+                    .and_where(Expr::col("email_verified_at").is_null())
+                    .to_owned(),
+            )
+            .await?;
         }
         let user = fetch_user(&mut tx, id).await?;
         tx.commit().await?;
@@ -942,8 +955,8 @@ impl UserService {
     }
 
     /// Whether the account wants emails about updates of the product and its security. Default
-    /// off. Nothing sends those messages yet; whatever does must ask too that the address is
-    /// confirmed, for an administrator may have changed it since.
+    /// off, and off again when an administrator gives the account another address. Nothing sends
+    /// those messages yet; whatever does must ask too that the address is confirmed.
     pub async fn updates_opt_in(&self, id: Uuid) -> Result<bool> {
         Ok(self.updates_choice(id).await?.0)
     }
@@ -1426,6 +1439,15 @@ pub(crate) fn updates_choice(wanted: bool, now: Timestamp) -> [(&'static str, Ex
         ("updates_opt_in", Expr::val(wanted)),
         ("updates_opt_in_at", Expr::val(wanted.then_some(now))),
     ]
+}
+
+/// What is stored of an account, at `now`, whose address is not confirmed any more: the one place
+/// that takes a confirmation back. Whoever chose update emails chose them for the address they had
+/// confirmed (eighty-fourth review CA4).
+fn not_confirmed(now: Timestamp) -> [(&'static str, Expr); 3] {
+    let [opt_in, since] = updates_choice(false, now);
+    let nothing = Expr::val(Option::<Timestamp>::None);
+    [("email_verified_at", nothing), opt_in, since]
 }
 
 /// Store a new password hash: bumps the credential epoch (ending sessions) and voids

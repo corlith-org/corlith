@@ -1539,8 +1539,8 @@ mod tests {
         // ai(3: draft, qualify, build), audit(2: verify, carry-unknown), db(5: harden, check-paths, record-file-uses, check-file-uses, site-key-reset), jobs(9: work, list, show, run-due,
         // retry, cancel, pause, resume, prune), cache(4: clear, invalidate, bins, warm), mail(4: test, suppress, unsuppress, suppressions), api(token: create, list, revoke),
         // theme(4: check, list, use, settings), search(2: rebuild, status), design(check), state(4: list, get, set, delete), log(4: list, show, follow, undo),
-        // media(renditions: flush, build), translations(3: status, export, import),
-        // content(18: types, describe, sample, list,
+        // media(renditions: list, add, change, remove, flush, build), translations(3: status, export, import),
+        // content(20: types, describe, sample, list, preview-links, withdraw-preview-links,
         // show, create, update, publish, move-stage, unpublish, delete, revisions, revert, rekey,
         // release-key, export, import, prune), import(5: inspect, run, status, messages, rollback), term(5: list, create, update, delete, rekey),
         // menu(4: list, add, update,
@@ -1571,14 +1571,14 @@ mod tests {
                 + (1 + 4)
                 + (1 + 4)
                 + (1 + 3)
-                + (1 + (1 + 2))
+                + (1 + (1 + 6))
                 + (1 + 3)
                 + (1 + 4)
                 + (1 + (1 + 3))
                 + (1 + 5)
                 + (1 + 2)
                 + (1 + 1)
-                + (1 + 18)
+                + (1 + 20)
                 + (1 + 12)
                 + (1 + 5)
                 + (1 + 4)

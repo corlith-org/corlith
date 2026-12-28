@@ -1,6 +1,6 @@
 //! The [`Principal`] (who is acting, and what they may do) and its resolution.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use corlith_core::boxed::Boxed;
 use corlith_core::{Error, Result};
@@ -123,6 +123,109 @@ impl AccessService {
         credential_epoch: i64,
     ) -> Result<Principal> {
         self.resolve(user_id, Some(credential_epoch)).await
+    }
+
+    /// The principals of those of the accounts `ids` that are active, as
+    /// [`principal_for`](Self::principal_for) gives each, with their credential epochs: read
+    /// with the same five statements however many they are. A caller with very many asks for some
+    /// hundreds at a time. One account alone takes three, on every request, so that way stays beside
+    /// this one; `cb_principals_are_the_same_together_and_alone` holds the two to the same answers.
+    pub async fn principals(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, (Principal, i64)>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let users: Vec<(Uuid, String, String, i64)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["id", "username", "email", "credential_epoch"])
+                    .from("users")
+                    .and_where(Expr::col("id").is_in(ids.iter().copied()))
+                    .and_where(Expr::col("status").eq("active"))
+                    .to_owned(),
+            )
+            .await?;
+        if users.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids: Vec<Uuid> = users.iter().map(|(id, ..)| *id).collect();
+        let assigned: Vec<(Uuid, String)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["user_id", "role"])
+                    .from("user_roles")
+                    .and_where(Expr::col("user_id").is_in(ids.iter().copied()))
+                    .to_owned(),
+            )
+            .await?;
+        let lent: Vec<(Uuid, String)> = self
+            .db
+            .fetch_all(&crate::loan::in_force_among(&ids))
+            .await?;
+        let named: BTreeSet<&str> = assigned
+            .iter()
+            .chain(&lent)
+            .map(|(_, role)| role.as_str())
+            .chain([AUTHENTICATED_ROLE])
+            .collect();
+        let roles: Vec<(String, bool)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["name", "is_admin"])
+                    .from("roles")
+                    .and_where(Expr::col("name").is_in(named.iter().copied()))
+                    .to_owned(),
+            )
+            .await?;
+        let grants: Vec<(String, String)> = self
+            .db
+            .fetch_all(
+                &Query::select()
+                    .columns(["role", "permission"])
+                    .from("role_permissions")
+                    .and_where(Expr::col("role").is_in(named.iter().copied()))
+                    .to_owned(),
+            )
+            .await?;
+        let is_admin: BTreeMap<&str, bool> = roles
+            .iter()
+            .map(|(name, is_admin)| (name.as_str(), *is_admin))
+            .collect();
+        let mut held: BTreeMap<Uuid, BTreeSet<&str>> = BTreeMap::new();
+        for (id, role) in &assigned {
+            held.entry(*id).or_default().insert(role);
+        }
+        for (id, role) in &lent {
+            // An administrator role is never lent.
+            if is_admin.get(role.as_str()) == Some(&false) {
+                held.entry(*id).or_default().insert(role);
+            }
+        }
+        Ok(users
+            .into_iter()
+            .map(|(id, username, email, epoch)| {
+                let mut roles = held.remove(&id).unwrap_or_default();
+                roles.insert(AUTHENTICATED_ROLE);
+                roles.retain(|role| is_admin.contains_key(role));
+                let principal = Principal {
+                    user: Some(UserSummary {
+                        id,
+                        username,
+                        email,
+                    }),
+                    permissions: grants
+                        .iter()
+                        .filter(|(role, _)| roles.contains(role.as_str()))
+                        .map(|(_, permission)| permission.clone())
+                        .collect(),
+                    is_admin: roles.iter().any(|role| is_admin.get(role) == Some(&true)),
+                    roles: roles.into_iter().map(str::to_owned).collect(),
+                };
+                (id, (principal, epoch))
+            })
+            .collect())
     }
 
     /// [`principal_for`](Self::principal_for), read through `tx`'s own connection: a caller

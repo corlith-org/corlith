@@ -501,7 +501,7 @@ impl Preview<AppContext, Invoker> for RoleChange {
 // ---------------------------------------------------------------------------------------
 
 /// Why sessions are listed on the command line only.
-const LISTED_BY_THE_OPERATOR: &str = "whose a session is stands only inside it, so the site's sessions are looked through one by one: a question for the operator, not one to be asked over the web again and again";
+const LISTED_BY_THE_OPERATOR: &str = "where somebody is signed in is for themselves, on their sign-in security page, and for the operator; an agent or a program has no use for it";
 
 const USER_SESSIONS_TOOL: Definition = Definition {
     name: "user.sessions",

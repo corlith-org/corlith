@@ -514,3 +514,59 @@ async fn an_account_translates_its_own_card_from_its_form(db: corlith_db::Db) {
             .is_none()
     );
 }
+
+/// A field of the card that refers to items leaves out those the reader may not view, in the web API
+/// as on its page, from its own account too (eighty-fifth review, beside CB3).
+#[corlith_db::test]
+async fn attack_a_card_names_no_hidden_item(db: corlith_db::Db) {
+    use corlith_entity::FieldDefinition;
+    let app = api_app(db).await;
+    let ctx = app.context();
+    publishing(ctx).await;
+    let reading = FieldDefinition::new(name("reading"), "Reading", name("entity_reference"))
+        .settings(json!({ "target_type": "content", "on_delete": "set_null" }))
+        .cardinality(corlith_entity::Cardinality::Unlimited);
+    let subtype = cards::subtype(ctx).await.expect("subtype");
+    ctx.entity_access
+        .update_subtype(&Actor::testing_operator(), subtype.with_field(reading))
+        .await
+        .expect("a field more");
+    settings(ctx, Pages::Chosen, true, &["biography", "reading"]).await;
+    let ada = user(ctx, LOGIN, &[]).await;
+    let open = article(ctx, "Open", true, None).await.id;
+    let item = article(ctx, "Hidden", true, None).await;
+    let hidden = item.id;
+    let principal = ctx.access.principal_for(Some(ada.id)).await.expect("ada");
+    let agreed = cards::Consent::offered(
+        &cards::settings(ctx).await.expect("settings"),
+        &cards::subtype(ctx).await.expect("subtype"),
+    );
+    let edit = EntityEdit {
+        title: "Ada Lovelace".to_owned(),
+        published: true,
+        fields: serde_json::Map::from_iter([("reading".to_owned(), json!([open, hidden]))]),
+    };
+    let actor = Actor::unattended(ada.id);
+    let id = cards::save(ctx, &principal, &actor, ada.id, None, edit, Some(agreed))
+        .await
+        .expect("card saved")
+        .id;
+    ctx.entities
+        .update(
+            hidden,
+            item.revision_id,
+            corlith_entity::EntityData::new("Hidden").field("body", json!("Body text")),
+            corlith_entity::RevisionMeta::default(),
+        )
+        .await
+        .expect("taken down");
+    let mut own = login(&app, LOGIN).await;
+    let mut visitor = visitor(&app).await;
+    for client in [&mut visitor, &mut own] {
+        let answer = client.get(&format!("/api/v1/cards/{id}")).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+        assert_eq!(answer.json()["fields"]["reading"], json!([open]));
+        let page = client.inertia_get(&cards::page_path(id)).await;
+        assert!(!page.text().contains(&hidden.to_string()));
+    }
+}

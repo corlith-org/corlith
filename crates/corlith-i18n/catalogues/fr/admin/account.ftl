@@ -1,36 +1,10 @@
 ### Status: unreviewed machine translation.
-### Les pages du compte connecté : sécurité de connexion et jetons d’API.
+### Les pages du compte connecté : confirmation de l’identité et jetons d’API.
 
+## Confirmer que c’est bien vous.
 admin-account-your-password = Votre mot de passe actuel
-
-## Sécurité de connexion.
-admin-account-security-title = Sécurité de connexion
-admin-account-security-description = La connexion en deux étapes demande un code d’une application d’authentification en plus de votre mot de passe.
-admin-account-two-step = Connexion en deux étapes
-admin-account-status = État :
 admin-account-on = Activée
 admin-account-off = Désactivée
-admin-account-set-up = Authentificateur configuré
-admin-account-codes-left = . Codes de récupération restants : { NUMBER($count, useGrouping: "false") }.
-admin-account-required-title = Exigée par votre rôle
-admin-account-required-message = L’un de vos rôles exige la connexion en deux étapes, vous ne pouvez donc pas vous en passer : vous pouvez remplacer votre authentificateur, pas le retirer.
-admin-account-replace-heading = Remplacer l’authentificateur
-admin-account-setup-heading = Configurer un authentificateur
-admin-account-begin-description = Confirmez que c’est bien vous avant la création d’un nouvel authentificateur. Celui que vous avez reste en vigueur jusqu’à la confirmation du nouveau.
-admin-account-replace = Remplacer l’authentificateur
-admin-account-setup = Configurer l’authentificateur
-admin-account-turn-on = Activer
-admin-account-cancel-setup = Annuler la configuration
-admin-account-codes-heading = Créer de nouveaux codes de récupération
-admin-account-codes-description = Les codes actuels cessent de fonctionner.
-admin-account-codes-submit = Créer de nouveaux codes
-admin-account-codes-confirm-title = Créer de nouveaux codes de récupération ?
-admin-account-codes-confirm-message = Les codes de récupération actuels cessent de fonctionner immédiatement.
-admin-account-remove-heading = Retirer l’authentificateur
-admin-account-remove-description = La connexion revient au mot de passe seul.
-admin-account-remove = Retirer l’authentificateur
-admin-account-remove-confirm-title = Retirer l’authentificateur ?
-admin-account-remove-confirm-message = La connexion n’exigera plus que votre mot de passe, et vos codes de récupération cesseront de fonctionner.
 admin-step-up-title = Confirmez que c’est bien vous
 admin-step-up-confirm = Confirmer
 admin-step-up-then = { $message } Refaites ensuite la modification.

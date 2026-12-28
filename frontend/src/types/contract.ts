@@ -727,6 +727,8 @@ export interface ContentFormProps {
   composition?: Record<string, CompositionRules>;
   /** The item's scheduled changes (existing items only). */
   schedule?: ScheduleState | null;
+  /** The user may make links that share a preview of the item. */
+  may_share?: boolean;
   /** When the form adds or edits a translation: of which item, into which language. */
   translation?: TranslationFormState | null;
   /** The item's review stage, its moves and history (`null`: the content type has no stages). */
@@ -1003,6 +1005,33 @@ export interface ScheduledProps {
   can_administer: boolean;
   /** Where the site's zone is set, for whoever may open the site settings. */
   settings_url: string | null;
+  /** The longest a link that shares a preview may last, and the longest that can be chosen. */
+  preview_links: { max_days: number; limit: number };
+}
+
+/** A link that shares a preview of an item: never its address. */
+export interface ShareLink {
+  id: string;
+  /** `null`: the account is gone. */
+  made_by: string | null;
+  /** Made with an API token: an agent's, or the account's own. */
+  by_token: boolean;
+  made_at: string;
+  until: string;
+  first_opened_at: string | null;
+}
+
+/** `Admin/Content/ShareLinks`: the links that share a preview of one item. */
+export interface ShareLinksProps {
+  item: { title: string; edit_url: string };
+  /** Where a link is made (`POST`) and all are withdrawn (`DELETE`); one is below it by its id. */
+  url: string;
+  links: ShareLink[];
+  /** The newest version is not public: there is something to share. */
+  shareable: boolean;
+  lifetime: { default_days: number; max_days: number };
+  /** The link just made, in this one response. */
+  created: { address: string; until: string } | null;
 }
 
 /** `Site/Preview`: an unsaved working copy shown as the public page would show it. */
@@ -1319,10 +1348,14 @@ export interface PersonalDataProps {
 }
 
 export interface PeopleFormProps {
-  user: (Pick<UserSummary, "id" | "username" | "email" | "status" | "roles"> & { two_step_enrolled: boolean; lent_roles: LentRole[] }) | null;
+  user: (Pick<UserSummary, "id" | "username" | "email" | "status" | "roles"> & { two_step_enrolled: boolean; two_step_required: boolean; lent_roles: LentRole[] }) | null;
   roles: RoleOption[];
   /** The visitor may remove another account's authenticator (`user.two_step.reset`, or an administrator). */
   can_reset_two_step: boolean;
+  /** The visitor has an authenticator: a code of it is asked for with the password. */
+  second_step: boolean;
+  /** A new enrolment code for the account, in the one response that issued it. */
+  enrolment_code: string | null;
 }
 
 export interface PermissionsProps {
@@ -1474,6 +1507,8 @@ export interface SiteEntityProps {
   /** Item id → address, for the items the tree links to. */
   urls: Record<string, string>;
   layout?: Layout;
+  /** Shown through a link that somebody shared: the item is not public. */
+  shared_preview?: { until: string };
 }
 
 export interface ErrorProps {
@@ -1530,7 +1565,7 @@ export interface TwoStepCodesProps {
   continue_url: string;
 }
 
-/** `Admin/Account/Security`. */
+/** `Admin/Account/Security` and `Auth/Security`: one page in two places. */
 export interface AccountSecurityProps {
   two_step: {
     enrolled: boolean;
@@ -1546,6 +1581,31 @@ export interface AccountSecurityProps {
   /** New recovery codes, in the one response that made them. */
   recovery_codes: string[] | null;
   address: AddressSummary;
+  sessions: {
+    /** This browser's. `signed_in_at` is `null` for a session from before it was kept. */
+    here: { signed_in_at: string | null };
+    /** The others, by the key each is stored under, which signs nobody in. */
+    others: { key: string; signed_in_at: string | null; expires_at: string }[];
+    /** Whether those are all; if not, end them all instead of one by one. */
+    complete: boolean;
+  };
+  preview_links: {
+    /** The account's own live links that share a preview, newest first. */
+    links: OwnPreviewLink[];
+    /** Whether those are all. */
+    complete: boolean;
+  };
+}
+
+/** A link of one's own that shares a preview of an item: never its address. */
+export interface OwnPreviewLink extends Omit<ShareLink, "made_by"> {
+  /** The item's title; `null` when the account may not view the item any more. */
+  title: string | null;
+}
+
+/** `POST …/security/sessions`: `session` is the key of one, or `all` for every other one. */
+export interface EndSessionsPayload extends PasswordPayload {
+  session: string;
 }
 
 /** `Site/Closed`: what a visitor sees of a page a plugin closed without a page of its own for them. */
@@ -1605,7 +1665,7 @@ export interface LoginProps {
 /** `POST /register`: the address only (the rest is chosen on the link's page). */
 export interface RegisterPayload {
   email: string;
-  /** The page of this site to go on to after sign-in. */
+  /** The page of this site to go on to after sign-in, kept in this browser's session: no mail has it. */
   to?: string | null;
 }
 
@@ -1616,8 +1676,6 @@ export interface ForgotPasswordPayload {
 /** The page a mailed link leads to (`Auth/Verify`, `Auth/ResetPassword`, `Auth/SignInLink`): the token from the URL, '' when it has none. */
 export interface TokenPageProps {
   token: string;
-  /** The page of this site to go on to after sign-in. */
-  to?: string | null;
 }
 
 /** `Auth/Address`: the signed-in account's own address. */
@@ -1671,8 +1729,6 @@ export interface TokenPayload {
   password_confirmation: string;
   /** `POST /verify` only: ask for product and security update emails. Off unless the box is ticked. */
   updates_opt_in?: boolean;
-  /** The page of this site to go on to after sign-in. */
-  to?: string | null;
 }
 
 /** A suppressed address (`Admin/Mail/Index`). */
@@ -2302,11 +2358,26 @@ export interface AliasRow {
   path: string;
   entity_type: string;
   entity_id: string;
-  /** `null`: the item no longer exists. */
+  /** The language of the translation this is the address of; `null`: the item's own. */
+  language: LanguageRef | null;
+  /** `null`: the item (or translation) no longer exists, or the user may not view it. */
   title: string | null;
   manual: boolean;
   updated_at: string;
   edit_url: string | null;
+}
+
+/** An address naming more than one item, from before writes refused it. */
+export interface CollisionRow {
+  path: string;
+  held: {
+    /** `null`: a redirect made by hand. */
+    entity_type: string | null;
+    language: LanguageRef | null;
+    /** `null`: a redirect, or an item the user may not view. */
+    title: string | null;
+    edit_url: string | null;
+  }[];
 }
 
 /** The entity types with public pages, aliases and patterns. */
@@ -2331,6 +2402,9 @@ export interface PathsAliasesProps {
   /** Content types, then term sets. */
   subtypes: { entity_type: RoutedType; name: string; label: string; has_pattern: boolean }[];
   regenerate: RegenerateStatus | null;
+  collisions: CollisionRow[];
+  /** The user holds `redirects.administer`. */
+  can_redirect: boolean;
 }
 
 export interface PathPatternRow {
@@ -2502,6 +2576,62 @@ export interface MediaIndexProps {
   all_files: boolean;
   /** The site makes no smaller copies of pictures; the lines of the settings file that would. */
   suggested_renditions: string | null;
+}
+
+/** One step of an image rendition. */
+export type RenditionStep =
+  | { op: "scale"; width: number | null; height: number | null; upscale: boolean }
+  | { op: "resize" | "scale_and_crop"; width: number; height: number }
+  | { op: "crop"; width: number; height: number; anchor: "center" | "top_left" | "top" | "bottom" };
+
+export type RasterFormat = "jpeg" | "png" | "gif" | "webp";
+
+export interface ImageRendition {
+  name: string;
+  label: string;
+  operations: RenditionStep[];
+  /** `null`: the picture's own format. */
+  format: RasterFormat | null;
+  quality: number;
+}
+
+/** A library picture as a saved rendition shows it. */
+export interface RenditionSample {
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface RenditionUse {
+  entity_type: string;
+  subtype: string;
+  name: string;
+  field: string;
+  /** Its page, for a user who may change it. */
+  url: string | null;
+}
+
+/** `Admin/Media/Renditions`: the site's image renditions. */
+export interface MediaRenditionsProps {
+  renditions: (ImageRendition & { used: RenditionUse[]; sample: RenditionSample | null })[];
+  /** The picture the samples are made of; `null` when the library has no public one. */
+  sample_file: string | null;
+  /** The server's settings file decides them: nothing can be changed here. */
+  fixed: boolean;
+  can_add: boolean;
+}
+
+/** `Admin/Media/Rendition`: the form of one rendition. */
+export interface MediaRenditionProps {
+  /** `null`: a new one. */
+  rendition: ImageRendition | null;
+  sample: RenditionSample | null;
+  sample_file: string | null;
+  fixed: boolean;
+  formats: RasterFormat[];
+  max_side: number;
+  max_operations: number;
+  max_label: number;
 }
 
 /**
@@ -2686,7 +2816,18 @@ export interface DisplayChoice {
   name: string;
   label: string;
   control?: InputControl;
+  /** Its settings; `null` when it says nothing about them, and they are written as JSON. */
+  settings: DisplaySetting[] | null;
 }
+
+/** One setting of a presenter or an input, in the language of the page. */
+export type DisplaySetting = { name: string; label: string; help: string } & (
+  | { kind: "integer"; min: number; max: number; default: number | null }
+  | { kind: "text"; max: number; default: string }
+  | { kind: "choice"; choices: { value: string; label: string }[]; default: string }
+  | { kind: "boolean"; default: boolean }
+  | { kind: "image_rendition" }
+);
 
 export interface DisplayDocumentRef {
   name: string;
@@ -2722,6 +2863,7 @@ export interface DisplayEntryFormProps {
   built_in: boolean;
   /** Field name → the inputs that can edit it. */
   inputs: Record<string, DisplayChoice[]>;
+  image_renditions: string[];
 }
 
 export interface PresentationPayload {
@@ -2846,6 +2988,15 @@ export interface ListingDescription {
   description: string;
   entity_type: string;
   show: { style: "presentation"; presentation: string } | { style: "fields"; layout: "table" | "list"; fields: { name: string; label: string }[] };
+  /** Groups of the items, shown until the visitor chooses one; without: always the items. */
+  groups?: {
+    label: string;
+    layout: "table" | "list";
+    totals: { of: ListingFigure; label: string | null; date: boolean }[];
+    /** How a group leads to its items: after the listing's `path`, or as a visitor filter. */
+    link: { kind: "address" } | { kind: "filter"; key: string } | null;
+    path: string | null;
+  } | null;
   empty_text: string;
   paging: "none" | "pages";
   visitor_filters: { key: string; label: string; input: VisitorFilterInput; multiple: boolean; choices: { value: string; label: string }[] }[];
@@ -2856,8 +3007,28 @@ export interface ListingDescription {
   feed: string | null;
 }
 
+export type ListingFigure = "count" | "sum" | "average" | "minimum" | "maximum";
+
+export interface ListingGroup {
+  /** The shared value or the title of the shared item; `null` for the items without one. */
+  name: JsonValue;
+  /** What leads to its items; `null` where nothing does. */
+  value: string | null;
+  /** One for each of the description's `totals`. */
+  totals: JsonValue[];
+}
+
+export interface ListingGroups {
+  items: ListingGroup[];
+  more: boolean;
+  /** No true figure can be given while access rules decide item by item: every one is `null`. */
+  withheld: boolean;
+}
+
 /** One page of a listing's results. */
 export interface ListingResultsPage {
+  /** In place of the items (then none), until the visitor chooses a group. */
+  groups?: ListingGroups | null;
   items: Entity[];
   /** `null` while access hooks decide (no total is given then). */
   total: number | null;
@@ -2892,6 +3063,8 @@ export interface ListingPiece {
   id: string;
   title: string | null;
   listing: ListingDescription;
+  /** In place of the items. */
+  groups?: ListingGroups | null;
   items: { id: string; title: string; subtype: string; language?: string }[];
   displays: Record<string, RenderTree>;
   markup: Record<string, SafeHtml>;
@@ -2909,6 +3082,8 @@ export type ListingMatch = "all" | "any";
 /** One condition of a listing's criteria. */
 export interface ListingCondition {
   kind: "condition";
+  /** A reference field: the condition is on an item it names. */
+  through?: string;
   on: ListingOn;
   field?: string;
   op: ListingOp;
@@ -2919,6 +3094,8 @@ export interface ListingCondition {
 export type ListingCriterion = ListingCondition | { kind: "group"; match: ListingMatch; items: ListingCriterion[] };
 
 export interface ListingSort {
+  /** A reference field: by the first item it names. */
+  through?: string;
   by: "created" | "updated" | "title" | "field";
   field?: string;
   descending: boolean;
@@ -2927,10 +3104,29 @@ export interface ListingSort {
 export interface ListingVisitorFilter {
   key: string;
   label: string;
+  /** A reference field: the filter is on an item it names. */
+  through?: string;
   on: ListingOn;
   field?: string;
   op: ListingOp;
   choices: { value: string; label: string }[];
+}
+
+/** A field of the item, or of the items a reference field names (without `field`: their title). */
+export type ListingShownField = string | { through: string; field?: string };
+
+export interface ListingTotal {
+  of: ListingFigure;
+  field?: string;
+}
+
+export interface ListingGroupsDefinition {
+  field: string;
+  layout: "table" | "list";
+  totals: ListingTotal[];
+  order: "name" | "count";
+  descending: boolean;
+  limit: number;
 }
 
 /** A listing definition (the stored `listing.<name>` document). */
@@ -2947,7 +3143,8 @@ export interface ListingDefinition {
   visitor_filters: ListingVisitorFilter[];
   visitor_sorts: { key: string; label: string; sort: ListingSort[] }[];
   parameter?: { kind: "term"; field: string; required: boolean } | { kind: "author"; required: boolean };
-  show: { style: "presentation"; presentation?: string } | { style: "fields"; fields: string[]; layout: "table" | "list" };
+  show: { style: "presentation"; presentation?: string } | { style: "fields"; fields: ListingShownField[]; layout: "table" | "list" };
+  groups?: ListingGroupsDefinition;
   empty_text: string;
   page?: { path: string; title: string; description: string; noindex: boolean; feed: "none" | "atom" | "rss"; breadcrumbs?: boolean };
   api: boolean;
@@ -2963,6 +3160,11 @@ export interface ListingFieldOption {
   operators: ListingOp[];
   sortable: boolean;
   terms: boolean;
+  /** Whether the items can be grouped by it. */
+  groupable: boolean;
+  multiple: boolean;
+  /** Where a reference leads that a listing may look through (no subtypes: every one). */
+  target: { entity_type: string; subtypes: string[] } | null;
 }
 
 export interface ListingOptions {
@@ -2979,6 +3181,9 @@ export interface ListingOptions {
     max_visitor_sorts: number;
     max_shown_fields: number;
     max_within_days: number;
+    max_followed: number;
+    max_totals: number;
+    max_groups: number;
   };
 }
 
@@ -3012,7 +3217,11 @@ export interface ListingPreview {
     total: number | null;
     more: boolean;
     checked: boolean;
+    /** Not every item its references may name was looked at. */
+    partial: boolean;
+    groups: ListingGroups | null;
   } | null;
+  groups: NonNullable<ListingDescription["groups"]> | null;
 }
 /** One API token of `Admin/Account/Tokens` (never its secret). */
 export interface ApiTokenRow {
@@ -3755,4 +3964,11 @@ export interface PluginAddresses {
 /** `Admin/Paths/Plugins`; `PUT /admin/paths/plugins/{id}` with `{ addresses }` by route. */
 export interface PathsPluginsProps {
   plugins: PluginAddresses[];
+}
+
+/** The language of an address in a language's slot. */
+export interface LanguageRef {
+  code: string;
+  name: string;
+  dir: "ltr" | "rtl";
 }

@@ -155,7 +155,9 @@ pub(crate) enum BaseTx {
 }
 
 /// Sets a MySQL/MariaDB session's lock wait back to the server's default ([`mysql_time`]).
-const MYSQL_LOCK_WAIT_DEFAULT: &str = "SET SESSION innodb_lock_wait_timeout = DEFAULT";
+/// Both kinds: for a row, and for a table whose definition another connection changes.
+const MYSQL_LOCK_WAIT_DEFAULT: &str =
+    "SET SESSION innodb_lock_wait_timeout = DEFAULT, lock_wait_timeout = DEFAULT";
 
 /// Ends a transaction the last user of a MySQL/MariaDB connection left open, sent as the pool
 /// hands it out, before [`mysql_time`]. This crate's own transactions never leave one
@@ -224,8 +226,8 @@ fn mysql_time() -> String {
         );
     };
     format!(
-        "SET SESSION innodb_lock_wait_timeout = {} /*M! , max_statement_time = {}.{:03} */ \
-         /*!80000 , max_execution_time = {millis} */",
+        "SET SESSION innodb_lock_wait_timeout = {0}, lock_wait_timeout = {0} \
+         /*M! , max_statement_time = {1}.{2:03} */ /*!80000 , max_execution_time = {millis} */",
         millis.div_ceil(1000),
         millis / 1000,
         millis % 1000,
@@ -700,7 +702,7 @@ impl BaseTx {
             (Self::Postgres(..), None) => "SET LOCAL lock_timeout = DEFAULT".to_owned(),
             // The session's: set back as the pool hands the connection out again.
             (Self::MySql { .. }, Some(limit)) => format!(
-                "SET SESSION innodb_lock_wait_timeout = {}",
+                "SET SESSION innodb_lock_wait_timeout = {0}, lock_wait_timeout = {0}",
                 limit.as_millis().div_ceil(1000).max(1)
             ),
             (Self::MySql { .. }, None) => MYSQL_LOCK_WAIT_DEFAULT.to_owned(),
@@ -780,8 +782,8 @@ impl Tx {
     /// connection is next used (twenty-sixth review S2).
     ///
     /// * PostgreSQL: `lock_timeout`, for this transaction only (`SET LOCAL`).
-    /// * MySQL/MariaDB: the session's `innodb_lock_wait_timeout` (whole seconds, one at least),
-    ///   set back to the server's default by the pool as it next hands the connection out —
+    /// * MySQL/MariaDB: the session's `innodb_lock_wait_timeout`, and `lock_wait_timeout` for a
+    ///   table whose definition is being changed (whole seconds, one at least), set back to the server's default by the pool as it next hands the connection out —
     ///   whether the transaction committed, rolled back or was dropped half way (twenty-seventh
     ///   review T3).
     /// * SQLite: nothing to do — a writer waits for the one write lock up to

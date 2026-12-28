@@ -926,12 +926,21 @@ async fn due_jobs_are_run_and_counted(db: Db) {
     // Whatever a new site has to do, until nothing is left.
     let first = cli(ctx, &["jobs", "run-due"], "").await.expect("ran");
     assert!(first.contains("Jobs: "), "{first}");
-    let ran = run(ctx, &operator(), "jobs.run_due", json!({}), YES)
-        .await
-        .expect("ran");
-    assert_eq!(ran["more"], false, "{ran}");
+    // Some of it is due every minute: where one began since, the run after that has nothing to do.
+    let mut runs = 1;
+    let ran = loop {
+        let ran = run(ctx, &operator(), "jobs.run_due", json!({}), YES)
+            .await
+            .expect("ran");
+        runs += 1;
+        assert_eq!(ran["more"], false, "{ran}");
+        if ran["schedules"] == 0 || runs == 4 {
+            break ran;
+        }
+    };
+    assert_eq!(ran["schedules"], 0, "{ran}");
     assert_eq!(ran["succeeded"], 0, "nothing was due any more: {ran}");
-    assert_eq!(completed(ctx, "job.run_due").await, 2);
+    assert_eq!(completed(ctx, "job.run_due").await, runs);
     let ran = run(
         ctx,
         &person(ctx, &root).await,
@@ -1040,6 +1049,145 @@ async fn renditions_are_made_and_removed(db: Db) {
         completed(ctx, actions::MEDIA_RENDITIONS_FLUSH.name()).await,
         1
     );
+}
+
+/// The renditions are kept by tools as on their page: a dry run changes nothing and refuses what
+/// the call would, each change is on the audit log, and one in use stays.
+#[corlith_db::test]
+async fn the_renditions_are_kept_by_tools(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let names = async || -> Vec<String> {
+        let listed = run(ctx, &operator(), "media.list_renditions", json!({}), YES)
+            .await
+            .expect("listed");
+        assert_eq!(listed["fixed"], json!(false));
+        listed["renditions"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["name"].as_str().expect("a name").to_owned())
+            .collect()
+    };
+    let card = json!({ "name": "card", "operations": [{ "op": "scale_and_crop", "width": 300, "height": 200 }],
+        "image_format": "webp" });
+    let would = run(ctx, &operator(), "media.add_rendition", card.clone(), DRY)
+        .await
+        .expect("a dry run");
+    assert_eq!(would["dry_run"], json!(true));
+    assert_eq!(names().await, ["medium", "large"]);
+    run(ctx, &operator(), "media.add_rendition", card.clone(), YES)
+        .await
+        .expect("added");
+    assert_eq!(names().await, ["medium", "large", "card"]);
+    let changed = run(
+        ctx,
+        &operator(),
+        "media.change_rendition",
+        json!({ "name": "card", "quality": 60, "own_format": true }),
+        YES,
+    )
+    .await
+    .expect("changed");
+    assert_eq!(changed["quality"], json!(60));
+    assert_eq!(changed["image_format"], json!(null));
+    assert_eq!(changed["operations"][0]["width"], json!(300), "it stays");
+
+    // Refused alike by the dry run and the call: a name in use, a size out of bounds, an unknown
+    // step, one that is not there, both ways to say the format.
+    for (tool, input) in [
+        ("media.add_rendition", card),
+        (
+            "media.add_rendition",
+            json!({ "name": "wide", "operations": [{ "op": "scale", "width": 99_999 }] }),
+        ),
+        (
+            "media.add_rendition",
+            json!({ "name": "odd", "operations": [{ "op": "shell" }] }),
+        ),
+        (
+            "media.change_rendition",
+            json!({ "name": "none", "quality": 5 }),
+        ),
+        (
+            "media.change_rendition",
+            json!({ "name": "card", "own_format": true, "image_format": "png" }),
+        ),
+        ("media.remove_rendition", json!({ "name": "none" })),
+    ] {
+        for flags in [DRY, YES] {
+            let ran = run(ctx, &operator(), tool, input.clone(), flags).await;
+            assert!(ran.is_err(), "{tool} {input}: {ran:?}");
+        }
+    }
+
+    // One that a presentation names is not removed; else it is.
+    ctx.entity_access
+        .create_subtype(
+            &Actor::testing_operator(),
+            corlith_entity::Subtype::new(
+                corlith_core::Identifier::new("content").expect("a name"),
+                corlith_core::Identifier::new("album").expect("a name"),
+                "Album",
+            )
+            .with_field(corlith_entity::FieldDefinition::new(
+                corlith_core::Identifier::new("cover").expect("a name"),
+                "Cover",
+                corlith_core::Identifier::new("image").expect("a name"),
+            )),
+        )
+        .await
+        .expect("a type");
+    let shown = |rendition: &str| {
+        serde_json::from_value(json!({
+            "entity_type": "content", "subtype": "album", "name": "full", "label": "Full",
+            "components": [{ "field": "cover", "presenter": "image",
+                "settings": { "rendition": rendition } }],
+        }))
+        .expect("a presentation")
+    };
+    let by = Actor::testing_operator();
+    corlith_kernel::display::save_presentation(ctx, &by, shown("card"))
+        .await
+        .expect("saved");
+    let listed = run(ctx, &operator(), "media.list_renditions", json!({}), YES)
+        .await
+        .expect("listed");
+    assert_eq!(
+        listed["renditions"][2]["used"],
+        json!(["content.album: full (cover)"])
+    );
+    let remove = json!({ "name": "card" });
+    for flags in [DRY, YES] {
+        let ran = run(
+            ctx,
+            &operator(),
+            "media.remove_rendition",
+            remove.clone(),
+            flags,
+        )
+        .await;
+        let refused = ran.expect_err("in use").to_string();
+        assert!(refused.contains("content.album: full (cover)"), "{refused}");
+    }
+    corlith_kernel::display::save_presentation(ctx, &by, shown("large"))
+        .await
+        .expect("saved");
+    run(ctx, &operator(), "media.remove_rendition", remove, YES)
+        .await
+        .expect("removed");
+    assert_eq!(names().await, ["medium", "large"]);
+    let records = corlith_kernel::governance::audit_log(
+        ctx,
+        &corlith_kernel::governance::AuditQuery {
+            action: Some(actions::MEDIA_RENDITIONS_UPDATE.name().to_owned()),
+            limit: 10,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("audit");
+    assert_eq!(records.entries.len(), 3, "added, changed, removed");
 }
 
 // ---------------------------------------------------------------------------------------

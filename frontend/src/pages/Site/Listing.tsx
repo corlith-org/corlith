@@ -5,6 +5,7 @@ import { Button } from "../../components/Button";
 import { Field } from "../../components/Field";
 import { Select, TextInput } from "../../components/inputs";
 import { ListingPager, ListingResults } from "../../components/ListingResults";
+import { late } from "../../components/parts/basic/late";
 import { PageHead } from "../../components/PageHead";
 import { useT } from "../../hooks/useMessages";
 import type { ListingDescription, SiteListingProps } from "../../types/contract";
@@ -123,6 +124,9 @@ export default function SiteListing({ listing, parameter, chosen, results, displ
   const title = parameter?.kind === "term" ? `${listing.title}: ${parameter.title}` : listing.title;
   const base = `${listing.path ?? ""}${parameter === null ? "" : `/${parameter.id}`}`;
   const query = { ...chosen.filters, sort: chosen.sort ?? undefined };
+  const groups = results.groups ?? null;
+  // Fetched before a page with groups is drawn (`partsOf`).
+  const Groups = late.groups?.ListingGroups;
   const hasChoices = listing.visitor_filters.length > 0 || listing.visitor_sorts.length > 0;
   return (
     <article className="listing">
@@ -133,8 +137,12 @@ export default function SiteListing({ listing, parameter, chosen, results, displ
         {listing.description !== "" && <p className="teaser__meta">{listing.description}</p>}
       </header>
       {hasChoices && <Choices listing={listing} base={base} chosen={chosen} />}
-      <ListingResults listing={listing} items={results.items} displays={displays} context={{ markup, media, urls }} />
-      {listing.paging === "pages" && (
+      {groups === null ? (
+        <ListingResults listing={listing} items={results.items} displays={displays} context={{ markup, media, urls }} />
+      ) : (
+        Groups && <Groups listing={listing} groups={groups} base={base} query={query} />
+      )}
+      {listing.paging === "pages" && groups === null && (
         <ListingPager base={base} query={query} page={results.page} pages={results.pages} total={home ? null : results.total} more={results.more} after={results.next ?? null} />
       )}
       {listing.feed !== null && (

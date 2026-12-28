@@ -14,6 +14,9 @@
 //! * every unusable token gives the same error, a password that fails the policy (or a taken
 //!   username) does not consume it; redemptions are budgeted per client and per link, and
 //!   only one redemption of a link hashes at a time (seventh review X3);
+//! * the page a visitor signs up on the way to stays in the session of their browser, never in the
+//!   mail: anybody can type another person's address, and would choose where that person's own link
+//!   leads (eighty-fourth review BY4);
 //! * success redirects to the login page: nothing logs the person in, but the operator's
 //!   one-time sign-in link, which does nothing else (`corlith user sign-in-link`);
 //! * no response of these routes, errors and redirects included, is ever stored by a cache
@@ -60,6 +63,10 @@ pub fn mismatch() -> Text {
 const VERIFY: &str = "/verify";
 const RESET: &str = "/reset-password";
 const LOGIN: &str = "/login";
+
+/// How long the browser that signed up is remembered with the page it goes on to: the day the
+/// mailed link is good for, and the three hours and a bit it may wait for a mail server.
+const ON_THE_WAY: Duration = Duration::from_secs(28 * 60 * 60);
 const SIGN_IN: &str = governance::accounts::SIGN_IN_LINK_PATH;
 
 pub(crate) fn not_found() -> HttpError {
@@ -141,16 +148,12 @@ fn query_value(value: &str) -> String {
     out
 }
 
-/// `path`, keeping a safe local `to` when the visitor is on the way somewhere.
-fn with_to(path: &str, to: Option<&str>) -> String {
-    match crate::auth::onward(to) {
-        Some(to) => format!("{path}?to={}", query_value(&to)),
-        None => path.to_owned(),
-    }
-}
-
+/// The sign-in page, for a visitor on the way to `to`.
 fn login_with(to: Option<&str>) -> String {
-    with_to(LOGIN, to)
+    match to {
+        Some(to) => format!("{LOGIN}?to={}", query_value(to)),
+        None => LOGIN.to_owned(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -169,7 +172,7 @@ pub async fn register_page(
 }
 
 /// `{ email, to }`: no username is asked for here (it is chosen on the verify page, by the holder of
-/// the link). `to` is the page of this site to return to after sign-in. Anything else, such as the
+/// the link). `to` is the page of this site to go on to after sign-in, in this browser. Anything else, such as the
 /// choice about update emails that this form once had, is ignored.
 #[derive(Debug, Deserialize)]
 pub struct RegisterInput {
@@ -192,8 +195,14 @@ pub async fn register(
     let outcome = ctx
         .mail
         .requests()?
-        .request_registration_keeping(SignUp::new(input.email), ip, to.clone())
+        .request_registration(SignUp::new(input.email), ip)
         .await?;
+    if outcome == RequestOutcome::Accepted {
+        if let Some(to) = &to {
+            session::set_intended(&session, to).await?;
+        }
+        session::keep_intended(&session, ON_THE_WAY).await?;
+    }
     answered(
         &inertia,
         &session,
@@ -276,14 +285,8 @@ async fn token_form(
     params: &Params,
     component: &str,
 ) -> Result<Response, HttpError> {
-    let to = crate::auth::onward(params.get("to").map(String::as_str));
     let response = inertia
-        .render(
-            component,
-            Props::new()
-                .value("token", token_in(params))
-                .value("to", to),
-        )
+        .render(component, Props::new().value("token", token_in(params)))
         .await?;
     Ok(token_page(response))
 }
@@ -320,9 +323,6 @@ pub struct TokenInput {
     password_confirmation: String,
     #[serde(default)]
     updates_opt_in: bool,
-    /// The page of this site to go on to after sign-in (`POST /verify` only).
-    #[serde(default)]
-    to: Option<String>,
 }
 
 /// Show `errors` on the page `path` again, with the token so the person can try another
@@ -333,18 +333,12 @@ pub(crate) async fn again(
     path: &str,
     token: &str,
     errors: &ValidationErrors,
-    to: Option<&str>,
 ) -> Result<Response, HttpError> {
     session::flash_errors(session, errors, None).await?;
     let target = if token_shape(token) && !token.is_empty() {
         format!("{path}?token={token}")
     } else {
         path.to_owned()
-    };
-    let target = match crate::auth::onward(to) {
-        Some(to) if target.contains('?') => format!("{target}&to={}", query_value(&to)),
-        Some(to) => format!("{target}?to={}", query_value(&to)),
-        None => target,
     };
     Ok(token_page(inertia.redirect(&target)))
 }
@@ -367,13 +361,11 @@ where
     if input.password != input.password_confirmation {
         let mut errors = ValidationErrors::new();
         errors.add("password_confirmation", mismatch());
-        return again(inertia, session, path, token, &errors, input.to.as_deref()).await;
+        return again(inertia, session, path, token, &errors).await;
     }
     match action(token.to_owned()).await {
-        Ok(_) => done(inertia, session, message, &login_with(input.to.as_deref())).await,
-        Err(Error::Validation(errors)) => {
-            again(inertia, session, path, token, &errors, input.to.as_deref()).await
-        }
+        Ok(_) => done(inertia, session, message, LOGIN).await,
+        Err(Error::Validation(errors)) => again(inertia, session, path, token, &errors).await,
         Err(error) => Err(error.into()),
     }
 }
@@ -467,9 +459,7 @@ pub async fn sign_in_link(
         Ok(user) => Ok(token_page(
             crate::auth::signed_in(&ctx, inertia, user.id).await?,
         )),
-        Err(Error::Validation(errors)) => {
-            again(&inertia, &session, SIGN_IN, token, &errors, None).await
-        }
+        Err(Error::Validation(errors)) => again(&inertia, &session, SIGN_IN, token, &errors).await,
         Err(error) => Err(error.into()),
     }
 }

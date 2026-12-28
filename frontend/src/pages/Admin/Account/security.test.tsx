@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { enrolment } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
 import type { AccountSecurityProps } from "../../../types/contract";
+import OwnSecurity from "../../Auth/Security";
 import AccountSecurity from "./Security";
 
 function props(overrides: Partial<AccountSecurityProps> = {}, two_step: Partial<AccountSecurityProps["two_step"]> = {}): AccountSecurityProps {
@@ -13,6 +14,8 @@ function props(overrides: Partial<AccountSecurityProps> = {}, two_step: Partial<
     enrolment: null,
     recovery_codes: null,
     address: null,
+    sessions: { here: { signed_in_at: "2026-03-01T09:00:00Z" }, others: [], complete: true },
+    preview_links: { links: [], complete: true },
     ...overrides,
   };
 }
@@ -141,5 +144,97 @@ describe("Admin/Account/Security", () => {
     expect(screen.getByText("Required by your role")).toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "Remove the authenticator" })).not.toBeInTheDocument();
     expect(screen.getByRole("form", { name: "Replace the authenticator" })).toBeInTheDocument();
+  });
+});
+
+describe("Auth/Security", () => {
+  it("is the same page, whose forms go to the site and not to the administration", async () => {
+    const visits = spyVisits();
+    renderPage(OwnSecurity, props());
+    expect(document.title).toBe("Sign-in security");
+    const form = screen.getByRole("form", { name: "Set up an authenticator" });
+    await userEvent.type(within(form).getByLabelText(/Your current password/), "pw");
+    await userEvent.click(within(form).getByRole("button", { name: "Set up authenticator" }));
+    expect(visit(visits)).toMatchObject({ url: "/account/security/two-step", method: "post", data: { password: "pw" } });
+    expect(screen.getByRole("link", { name: "Your account" })).toHaveAttribute("href", "/account");
+  });
+});
+
+describe("the account's sessions", () => {
+  const other = (key: string) => ({ key, signed_in_at: "2026-03-01T10:00:00Z", expires_at: "2026-03-01T12:00:00Z" });
+  const sessions = (keys: string[], complete = true) => ({ here: { signed_in_at: null }, others: keys.map(other), complete });
+
+  it("offers nothing to end when this browser is the only one", () => {
+    renderPage(OwnSecurity, props());
+    expect(screen.getByText("You are signed in nowhere else.")).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Sign out elsewhere" })).toBeNull();
+  });
+
+  it("ends every other one unless one is chosen, with the password and the code", async () => {
+    const visits = spyVisits();
+    renderPage(OwnSecurity, props({ sessions: sessions(["k1", "k2"]) }, ENROLLED));
+    const form = screen.getByRole("form", { name: "Sign out elsewhere" });
+    const choices = within(form).getAllByRole("radio");
+    expect(choices).toHaveLength(3);
+    expect(choices[0]).toBeChecked();
+    await userEvent.type(within(form).getByLabelText(/Your current password/), "pw");
+    const button = within(form).getByRole("button", { name: "Sign out there" });
+    expect(button).toBeDisabled();
+    await userEvent.type(within(form).getByLabelText(/Code from your authenticator app/), "123456");
+    await userEvent.click(button);
+    expect(visit(visits)).toMatchObject({ url: "/account/security/sessions", method: "post", data: { session: "all", password: "pw", otp: "123456" } });
+  });
+
+  it("ends the one that is chosen", async () => {
+    const visits = spyVisits();
+    renderPage(AccountSecurity, props({ sessions: sessions(["k1", "k2"]) }));
+    const form = screen.getByRole("form", { name: "Sign out elsewhere" });
+    await userEvent.click(within(form).getAllByRole("radio")[2] as HTMLElement);
+    await userEvent.type(within(form).getByLabelText(/Your current password/), "pw");
+    await userEvent.click(within(form).getByRole("button", { name: "Sign out there" }));
+    expect(visit(visits)).toMatchObject({ url: "/admin/account/security/sessions", data: { session: "k2", password: "pw" } });
+  });
+
+  it("says when there may be more than are shown", () => {
+    renderPage(OwnSecurity, props({ sessions: sessions([], false) }));
+    expect(screen.getByText(/may be signed in in more places/)).toBeInTheDocument();
+    expect(screen.getByRole("form", { name: "Sign out elsewhere" })).toBeInTheDocument();
+  });
+});
+
+describe("the account's links to previews", () => {
+  const link = (id: string, title: string | null, by_token = false) => ({
+    id,
+    title,
+    by_token,
+    made_at: "2026-03-01T10:00:00Z",
+    until: "2026-03-08T10:00:00Z",
+    first_opened_at: null,
+  });
+  const HEADING = "Links to previews that you made";
+
+  it("says nothing to whoever has none", () => {
+    renderPage(OwnSecurity, props());
+    expect(screen.queryByRole("heading", { name: HEADING })).toBeNull();
+  });
+
+  it("withdraws one after a question, without a password", async () => {
+    const gone = vi.spyOn(router, "delete").mockImplementation(() => undefined);
+    renderPage(OwnSecurity, props({ preview_links: { links: [link("a", "Plans"), link("b", null, true)], complete: false } }));
+    expect(screen.getByRole("heading", { name: HEADING })).toBeInTheDocument();
+    expect(screen.getByText(/You have more links than are listed here/)).toBeInTheDocument();
+    expect(screen.getByRole("rowheader", { name: /An item that you can no longer open.*, with an API token/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Withdraw the link to .*Plans/ }));
+    expect(gone).not.toHaveBeenCalled();
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Withdraw" }));
+    expect(gone).toHaveBeenCalledWith("/account/security/preview-links/a", { preserveScroll: true });
+  });
+
+  it("withdraws all of them", async () => {
+    const gone = vi.spyOn(router, "delete").mockImplementation(() => undefined);
+    renderPage(AccountSecurity, props({ preview_links: { links: [link("a", "Plans"), link("b", "Prices")], complete: true } }));
+    await userEvent.click(screen.getByRole("button", { name: "Withdraw all my links" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Withdraw all my links" }));
+    expect(gone).toHaveBeenCalledWith("/admin/account/security/preview-links", { preserveScroll: true });
   });
 });

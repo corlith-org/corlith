@@ -217,7 +217,7 @@ pub async fn use_link(
             ))
         }
         Err(Error::Validation(errors)) => {
-            again(&inertia, &session, ADDRESS_LINK_PATH, token, &errors, None).await
+            again(&inertia, &session, ADDRESS_LINK_PATH, token, &errors).await
         }
         Err(error) => Err(error.into()),
     }

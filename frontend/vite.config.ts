@@ -36,6 +36,10 @@ export default defineConfig(({ isSsrBuild }) => ({
         sourcemap: true,
         rolldownOptions: {
           input: "src/main.tsx",
+          // The entry names every chunk each page may ask for, and every visitor loads it: named
+          // by their hash alone, they are more than a kilobyte smaller compressed. The build's
+          // manifest says which source each one is.
+          output: { chunkFileNames: "assets/[hash].js" },
         },
       },
   ssr: { noExternal: true },

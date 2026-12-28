@@ -268,6 +268,8 @@ surfaces! {
     listing_definitions_follow_their_inputs, listing_definitions_follow_their_inputs_at_the_default_interval => "listing definitions",
     listing_feeds_follow_their_inputs, listing_feeds_follow_their_inputs_at_the_default_interval => "listing feeds",
     card_settings_follow_their_inputs, card_settings_follow_their_inputs_at_the_default_interval => "card settings",
+    image_renditions_follow_their_inputs, image_renditions_follow_their_inputs_at_the_default_interval => "image renditions",
+    a_page_with_a_picture_follows_the_renditions, a_page_with_a_picture_follows_the_renditions_at_the_default_interval => "item page with a picture",
     search_settings_follow_their_inputs, search_settings_follow_their_inputs_at_the_default_interval => "search settings",
     stage_sets_follow_their_inputs, stage_sets_follow_their_inputs_at_the_default_interval => "stage sets",
     text_formats_follow_their_inputs, text_formats_follow_their_inputs_at_the_default_interval => "text formats",
@@ -548,6 +550,8 @@ pub(crate) struct Env {
     grace: OnceCell<(Uuid, Uuid)>,
     /// The item with a design.
     designed: OnceCell<Uuid>,
+    /// The item with a picture.
+    pictured: OnceCell<Uuid>,
 }
 
 impl Env {
@@ -696,6 +700,7 @@ impl Env {
             brief: OnceCell::new(),
             grace: OnceCell::new(),
             designed: OnceCell::new(),
+            pictured: OnceCell::new(),
         };
         // What the setup queued (the term set's follow-up, aliases) is done before reading.
         for _ in 0..200 {
@@ -1014,6 +1019,40 @@ impl Env {
             )
             .await
             .expect("uploaded")
+    }
+
+    /// A published item of a type of its own whose field holds a picture.
+    async fn with_pictured(&self) {
+        self.pictured
+            .get_or_init(|| async {
+                let ctx = self.one();
+                ctx.entity_access
+                    .create_subtype(
+                        &Actor::testing_operator(),
+                        Subtype::new(name("content"), name("album"), "Album").with_field(
+                            FieldDefinition::new(name("cover"), "Cover", name("image")),
+                        ),
+                    )
+                    .await
+                    .expect("subtype");
+                let picture = self.picture().await;
+                corlith_kernel::text::as_site(
+                    ctx.entities.create(
+                        corlith_entity::NewEntity::new(
+                            name("content"),
+                            name("album"),
+                            corlith_entity::EntityData::new("Holiday")
+                                .published(true)
+                                .field("cover", json!({ "file_id": picture.id, "alt": "A beach" })),
+                        ),
+                        RevisionMeta::default(),
+                    ),
+                )
+                .await
+                .expect("created")
+                .id
+            })
+            .await;
     }
 
     /// An item of a type of its own whose text is red on a phone.
@@ -1700,6 +1739,53 @@ async fn import(ctx: &AppContext, documents: &[(&str, Value)]) {
     governance::import_config(ctx, &Actor::testing_operator(), documents, false)
         .await
         .expect("imported");
+}
+
+/// The rendition `card`, `width` pixels wide, whatever the picture's size.
+fn card_rendition(width: usize) -> corlith_media::rendition::ImageRendition {
+    corlith_media::rendition::ImageRendition::new(
+        name("card"),
+        vec![corlith_media::rendition::Operation::Scale {
+            width: Some(u32::try_from(width).expect("small")),
+            height: None,
+            upscale: true,
+        }],
+    )
+}
+
+fn card_added(env: &Env, round: usize) -> Fut<'_, ()> {
+    Box::pin(rendition_changed(
+        env.two(),
+        corlith_kernel::renditions::Change::Add(card_rendition(100 + round)),
+    ))
+}
+
+fn card_changed(env: &Env, round: usize) -> Fut<'_, ()> {
+    Box::pin(rendition_changed(
+        env.two(),
+        corlith_kernel::renditions::Change::Replace(card_rendition(100 + round)),
+    ))
+}
+
+fn card_removed(env: &Env, _: usize) -> Fut<'_, ()> {
+    Box::pin(rendition_changed(
+        env.two(),
+        corlith_kernel::renditions::Change::Remove(name("card")),
+    ))
+}
+
+fn card_imported(env: &Env, round: usize) -> Fut<'_, ()> {
+    Box::pin(async move {
+        let card = card_rendition(100 + round);
+        let document = json!({ "renditions": [card] });
+        import(env.two(), &[("media.renditions", document)]).await;
+    })
+}
+
+async fn rendition_changed(ctx: &AppContext, change: corlith_kernel::renditions::Change) {
+    corlith_kernel::renditions::change(ctx, &Actor::testing_operator(), change)
+        .await
+        .expect("changed");
 }
 
 async fn set_published(ctx: &AppContext, id: Uuid, published: bool) {

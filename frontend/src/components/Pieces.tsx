@@ -9,6 +9,7 @@ import type { ContentPiece, ListingPiece, NavLink, Piece, ThemeLogo } from "../t
 import { useHydrated } from "./display";
 import { ListingResults } from "./ListingResults";
 import { NavTree } from "./NavTree";
+import { late } from "./parts/basic/late";
 import { countedAs, PluginDocument } from "./PluginDocument";
 import { RenderTreeView } from "./RenderTree";
 import { SearchForm } from "./SearchForm";
@@ -92,15 +93,21 @@ function ContentView({ piece }: { piece: ContentPiece }) {
 function ListingView({ piece }: { piece: ListingPiece }) {
   const t = useT();
   const path = piece.listing.path;
+  // Fetched before a page with groups is drawn (`partsOf`).
+  const Groups = late.groups?.ListingGroups;
   return (
     <Titled piece={piece} label={piece.listing.title}>
-      <ListingResults
-        listing={piece.listing}
-        items={piece.items}
-        displays={piece.displays}
-        context={{ markup: piece.markup, media: piece.media, urls: piece.urls }}
-        level={3}
-      />
+      {piece.groups === undefined || piece.groups === null ? (
+        <ListingResults
+          listing={piece.listing}
+          items={piece.items}
+          displays={piece.displays}
+          context={{ markup: piece.markup, media: piece.media, urls: piece.urls }}
+          level={3}
+        />
+      ) : (
+        Groups && <Groups listing={piece.listing} groups={piece.groups} base={path} level={3} />
+      )}
       {piece.more && path !== null && (
         <p className="piece-more">
           <Link href={path}>

@@ -62,6 +62,8 @@ use corlith_db::Db;
 use corlith_entity::{Entity, KvStore, Subtype, SubtypeStore};
 use corlith_http::HttpError;
 use corlith_media::rendition::{self, ImageRendition};
+
+use crate::renditions::SiteRenditions;
 use corlith_media::{
     ClientKey, FileField, FilePage, FileRecord, FileStore, Media, MediaSettings, Telling,
     UploadPolicy, UploadRequest, UploadSlots, Visibility,
@@ -211,9 +213,11 @@ pub(crate) async fn start_renditions(
 
 /// What an administrator could add to the settings of a site that makes no smaller pictures and
 /// never said that it wants none.
-pub fn suggested_renditions(ctx: &AppContext) -> Option<&'static str> {
-    let none = ctx.media.settings().renditions.is_empty();
-    (none && ctx.settings.media.get("renditions").is_none()).then_some(STARTING_RENDITIONS)
+pub async fn suggested_renditions(ctx: &AppContext) -> Result<Option<&'static str>> {
+    let none = ctx.media.renditions().await?.is_empty()
+        && ctx.settings.media.get("renditions").is_none()
+        && ctx.config.get(crate::renditions::DOCUMENT).await?.is_none();
+    Ok(none.then_some(STARTING_RENDITIONS))
 }
 
 /// `[media]` as the media crate's settings, validated for this site before anything starts
@@ -391,6 +395,8 @@ const PREPARE_BATCH: u64 = 50;
 const PREPARE_FOR: Duration = Duration::from_secs(60);
 /// Where it stands: the renditions it prepares for and the last picture it has done.
 const PREPARED_KEY: &str = "prepared";
+/// What the files were last known to be made with: each rendition's digest, by name.
+const APPLIED_KEY: &str = "renditions_applied";
 /// How long a job waits for its turn to make a rendition.
 const RENDITION_PATIENCE: Duration = Duration::from_secs(30);
 
@@ -515,6 +521,7 @@ impl Module for MediaModule {
 /// What [`MediaService::build`] needs.
 pub(crate) struct MediaWiring {
     pub settings: MediaSettings,
+    pub renditions: Arc<SiteRenditions>,
     pub db: Db,
     pub governance: Governance,
     pub kv: KvStore,
@@ -543,6 +550,7 @@ pub struct MediaService {
 struct Inner {
     media: Media,
     settings: MediaSettings,
+    renditions: Arc<SiteRenditions>,
     policy: UploadPolicy,
     producer: Arc<OnceLock<Producer>>,
     clock: Arc<dyn Clock>,
@@ -766,6 +774,7 @@ impl MediaService {
             .build(wiring.db, Arc::clone(&clock), key.as_bytes())?;
         // Every upload fires `file.scan` (a veto; without the bus nothing would be asked).
         media.service = media.service.with_hooks(wiring.hooks);
+        wiring.renditions.bind(media.derivatives.clone());
         let mut policy = wiring.settings.upload.clone();
         let room = u64::try_from(wiring.body_limit.saturating_sub(UPLOAD_OVERHEAD)).unwrap_or(0);
         policy.max_bytes = policy.max_bytes.min(room.max(1));
@@ -773,6 +782,7 @@ impl MediaService {
             inner: Arc::new(Inner {
                 media,
                 settings: wiring.settings,
+                renditions: wiring.renditions,
                 policy,
                 producer: wiring.producer,
                 clock,
@@ -810,9 +820,68 @@ impl MediaService {
         &self.inner.policy
     }
 
-    /// The validated `[media]` settings.
+    /// The validated `[media]` settings. Their renditions are those of the settings file;
+    /// [`renditions`](Self::renditions) gives the ones in force.
     pub fn settings(&self) -> &MediaSettings {
         &self.inner.settings
+    }
+
+    /// The renditions in force ([`crate::renditions`]).
+    pub fn site_renditions(&self) -> &SiteRenditions {
+        &self.inner.renditions
+    }
+
+    /// The renditions in force now.
+    pub async fn renditions(&self) -> Result<Arc<Vec<ImageRendition>>> {
+        self.inner.renditions.current().await
+    }
+
+    /// Remove the files made with a rendition that has since gone or changed. Nothing is done
+    /// where the server's settings decide the renditions: an operator removes those files
+    /// (`media.renditions.flush`).
+    pub async fn reconcile_renditions(&self) -> Result<()> {
+        let site = &self.inner.renditions;
+        if site.fixed() {
+            return Ok(());
+        }
+        site.stored().await?;
+        let now: BTreeMap<String, String> =
+            self.inner.media.derivatives.defined().into_iter().collect();
+        let store = self
+            .inner
+            .kv
+            .namespace(Identifier::new(crate::file_uses::RECORDED_NAMESPACE)?);
+        let noted: Option<BTreeMap<String, String>> = store
+            .get(APPLIED_KEY)
+            .await?
+            .and_then(|noted| serde_json::from_value(noted).ok());
+        if noted.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        for (name, digest) in noted.into_iter().flatten() {
+            if now.get(&name) != Some(&digest) {
+                self.flush_renditions(Some(&name)).await?;
+            }
+        }
+        store.set(APPLIED_KEY, &json!(now)).await?;
+        Ok(())
+    }
+
+    /// After a committed change of the renditions: the old files go, and the new ones of public
+    /// pictures are made soon. A failure is logged; the next preparing run does both.
+    pub(crate) async fn renditions_changed(&self, ctx: &AppContext) {
+        let done = async {
+            self.reconcile_renditions().await?;
+            if let Some(producer) = self.inner.producer.get() {
+                let job = crate::jobs::NewJob::new(producer, &MediaPrepare::default())?
+                    .unique_key("media.prepare.changed".to_owned());
+                ctx.jobs.jobs().enqueue(job).await?;
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(error) = done.await {
+            tracing::warn!(%error, "the image files were not brought up to the renditions yet");
+        }
     }
 
     /// Register the crate's entity hook (`file`/`image` validation) and return its recorder of
@@ -970,7 +1039,14 @@ impl MediaService {
         let Some(producer) = self.inner.producer.get() else {
             return;
         };
-        for rendition in &self.inner.settings.renditions {
+        let renditions = match self.renditions().await {
+            Ok(renditions) => renditions,
+            Err(error) => {
+                tracing::warn!(%error, file = %file.id, "could not read the image renditions");
+                return;
+            }
+        };
+        for rendition in renditions.iter() {
             let job = MediaDerive {
                 file_id: file.id,
                 rendition: rendition.name.to_string(),
@@ -995,6 +1071,8 @@ impl MediaService {
         only: Option<&str>,
         queue: bool,
     ) -> Result<RenditionsToMake> {
+        // A dry run asks this too, as in [`Self::made_renditions`].
+        self.inner.renditions.stored().await?;
         let derivatives = &self.inner.media.derivatives;
         if let Some(name) = only
             && derivatives.rendition(name).is_none()
@@ -1003,8 +1081,8 @@ impl MediaService {
         }
         let mut wanted: Vec<(String, String)> = derivatives
             .defined()
-            .filter(|(name, _)| only.is_none_or(|only| only == *name))
-            .map(|(name, digest)| (name.to_owned(), digest.to_owned()))
+            .into_iter()
+            .filter(|(name, _)| only.is_none_or(|only| only == name))
             .collect();
         wanted.sort();
         let producer = match (queue, self.inner.producer.get()) {
@@ -1052,6 +1130,8 @@ impl MediaService {
     /// How many made renditions are kept, of `only` that one or of all. One that the settings do
     /// not define may still have some, from when they did; without any, the name is unknown.
     pub async fn made_renditions(&self, only: Option<&str>) -> Result<u64> {
+        // A dry run asks this too: it fills no cache, which would wait for the authority gate.
+        self.inner.renditions.stored().await?;
         let made = self.files().count_renditions(only).await?;
         match only {
             Some(name) if made == 0 && self.inner.media.derivatives.rendition(name).is_none() => {
@@ -1077,6 +1157,7 @@ impl MediaService {
             Err(Error::NotFound(_)) => return Ok(()),
             Err(error) => return Err(error.into()),
         };
+        self.renditions().await?;
         if self.inner.media.derivatives.rendition(rendition).is_none() {
             return Ok(());
         }
@@ -1101,7 +1182,8 @@ impl MediaService {
     /// renditions are others. How many pictures were done. One that cannot be scaled is passed
     /// over: it would stop all after it.
     pub async fn prepare(&self) -> Result<usize> {
-        let renditions = &self.inner.settings.renditions;
+        self.reconcile_renditions().await?;
+        let renditions = self.renditions().await?;
         if renditions.is_empty() {
             return Ok(0);
         }
@@ -1120,7 +1202,7 @@ impl MediaService {
         let started = tokio::time::Instant::now();
         let mut done = 0;
         for file in self.files().public_pictures(after, PREPARE_BATCH).await? {
-            for rendition in renditions {
+            for rendition in renditions.iter() {
                 let name = rendition.name.as_str();
                 let made = derivatives.generate_in_turn(name, &file, RENDITION_PATIENCE);
                 match made.await {
@@ -1488,6 +1570,7 @@ impl MediaService {
         method: &Method,
         headers: &HeaderMap,
     ) -> Result<Response<Body>> {
+        self.renditions().await?;
         let file = self.files().get(id).await?;
         // A public file's derivatives have signed addresses (which never expire).
         if file.visibility == Visibility::Public {
@@ -1522,6 +1605,7 @@ impl MediaService {
         headers: &HeaderMap,
         query: Option<&str>,
     ) -> Result<Option<Response<Body>>> {
+        self.renditions().await?;
         let answer = self
             .inner
             .media
@@ -1557,6 +1641,7 @@ impl MediaService {
     /// like the file's own, instead of signed ones, which would outlast the card (sixty-sixth
     /// review BG3).
     pub async fn views(&self, files: &[FileRecord]) -> Result<Vec<FileView>> {
+        self.renditions().await?;
         let on_cards = self.on_cards(&files.iter().collect::<Vec<_>>()).await?;
         Ok(files
             .iter()
@@ -1566,6 +1651,7 @@ impl MediaService {
 
     /// One file of [`views`](Self::views).
     pub async fn view_now(&self, file: &FileRecord) -> Result<FileView> {
+        self.renditions().await?;
         let on_cards = self.on_cards(&[file]).await?;
         Ok(self.described(file, on_cards.is_empty()))
     }
@@ -1590,7 +1676,7 @@ impl MediaService {
                     + chrono::TimeDelta::from_std(PAGE_URL_LIFETIME)
                         .unwrap_or(chrono::TimeDelta::zero())
             });
-            for rendition in &self.inner.settings.renditions {
+            for rendition in self.inner.renditions.now().iter() {
                 if let (Some(width), Some(height)) = (file.width, file.height) {
                     let size = rendition.size(width, height);
                     rendition_sizes.insert(rendition.name.to_string(), size);

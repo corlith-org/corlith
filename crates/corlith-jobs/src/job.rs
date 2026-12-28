@@ -963,6 +963,10 @@ impl JobContext {
     /// Two jobs may reach for one key at the same moment, and the database lets one of them have
     /// it. The other asks again, a few times at most.
     ///
+    /// It is no lock: having taken the key says nothing about what the job that had it does
+    /// meanwhile, which may be running still, and goes on. What must not happen twice needs a guard
+    /// of its own.
+    ///
     /// Errors: a [`JobError::Defer`] when others were first every time, which says nothing about
     /// the job and must not cost it an attempt; a [`JobError::Retry`] when the lease is no longer
     /// held or the database failed.
@@ -1027,7 +1031,12 @@ impl JobContext {
     }
 
     /// Take the key `stored` from the job `holder`, if one has it, and give it to this one.
-    async fn hand_over(&self, tx: &mut Tx, holder: Option<Uuid>, stored: &str) -> Result<()> {
+    pub(crate) async fn hand_over(
+        &self,
+        tx: &mut Tx,
+        holder: Option<Uuid>,
+        stored: &str,
+    ) -> Result<()> {
         let keep = |id: Uuid, key: Option<&str>| {
             Query::update()
                 .table(crate::queue::TABLE)
@@ -1036,7 +1045,11 @@ impl JobContext {
                 .to_owned()
         };
         if let Some(holder) = holder {
-            tx.execute(&keep(holder, None)).await?;
+            // Only while it still has this key: it may have ended, or taken another, since it was
+            // looked up.
+            let mut released = keep(holder, None);
+            released.and_where(Expr::col("unique_key").eq(stored));
+            tx.execute(&released).await?;
         }
         tx.execute(&keep(self.id, Some(stored))).await?;
         Ok(())

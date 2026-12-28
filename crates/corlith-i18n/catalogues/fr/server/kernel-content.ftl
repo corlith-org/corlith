@@ -141,7 +141,7 @@ kernel-editorial-copy-elsewhere = Une autre fenêtre a enregistré ce brouillon 
 kernel-editorial-permission-schedule = Planifier la publication
 kernel-editorial-permission-schedule-description = Définir quand les éléments que l’on peut modifier sont publiés ou dépubliés. Le changement est effectué avec les droits propres du compte qui a planifié, à l’échéance : un compte qui les a perdus entre-temps n’obtient rien.
 kernel-editorial-permission-administer = Administrer la publication
-kernel-editorial-permission-administer-description = Définir le fuseau horaire du site.
+kernel-editorial-permission-administer-description = Définir le fuseau horaire du site, et la durée maximale d’un lien qui partage un aperçu.
 kernel-editorial-bad-time-zone = n’est pas un nom de fuseau horaire (comme `Europe/Berlin`)
 kernel-editorial-bad-local-time = n’est pas une date et une heure (AAAA-MM-JJTHH:MM)
 kernel-editorial-skipped-local-time = n’existe pas dans le fuseau horaire du site (un changement d’heure la saute)
@@ -157,6 +157,12 @@ kernel-editorial-within-ten-years = doit être dans les dix prochaines années
 kernel-editorial-no-stage-move = les étapes de révision de ce type de contenu ne prévoient aucun passage pour cette planification
 kernel-editorial-may-not-move = vous ne pouvez pas effectuer le passage que cette planification ferait, depuis l’étape où se trouve l’élément
 kernel-editorial-pending-unpublish = Il est toujours planifié d’être dépublié le { $time } ({ $zone }) : cette planification reste en vigueur et le mettra hors ligne ; annulez-la dans la section de planification pour le garder publié.
+kernel-editorial-permission-share = Partager des aperçus
+kernel-editorial-permission-share-description = Créer des liens qui montrent un élément non publié, que l’on peut modifier, à toute personne qui possède le lien, pendant quelques jours, et les retirer. Un lien prend fin quand la personne qui l’a créé perd cette permission.
+kernel-share-may-not = vous ne pouvez pas partager d’aperçus
+kernel-share-days = doit être compris entre 1 et { $max } jours
+kernel-share-public = tout le monde peut voir la dernière version de cet élément : il n’y a pas d’aperçu à partager
+kernel-share-too-many = a déjà { $max } liens ; retirez-en un d’abord
 
 ## Addresses, redirects and menus
 
@@ -260,3 +266,10 @@ kernel-themes-not-site-theme = n’est pas un document de thème du site : { $er
 kernel-themes-not-running = `{ $theme }` n’est pas un thème en service sur ce site
 kernel-themes-not-settings = n’est pas un réglage de thème : { $error }
 kernel-films-not-settings = Les réglages des films sont mal formés : { $error }
+kernel-renditions-not-settings = Les réglages des déclinaisons d’image sont mal formés : { $error }
+kernel-renditions-label = doit faire au plus { NUMBER($max, useGrouping: "false") } caractères, sans caractère de contrôle ni invisible
+kernel-renditions-too-many = un site a au plus { NUMBER($max, useGrouping: "false") } déclinaisons d’image
+kernel-renditions-name-taken = une déclinaison porte déjà ce nom
+kernel-renditions-changed = La déclinaison a été modifiée depuis sa lecture : relisez-la et faites votre modification sur elle telle qu’elle est maintenant.
+kernel-renditions-fixed = Le fichier de réglages du serveur décide des déclinaisons d’image.
+kernel-renditions-in-use = La déclinaison « { $name } » est utilisée et n’est pas supprimée. Choisissez d’abord une autre taille, ici : { $places }

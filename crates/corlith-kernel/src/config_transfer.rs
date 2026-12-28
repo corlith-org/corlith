@@ -23,6 +23,7 @@
 //! | `stage_set.*` | `stages.administer` | a stage set of a fixed shape (stages, a starting stage that is not live, moves between existing stages, bounded); against the content types it covers (imported or stored; each covered by one set) and the items in the database: no stage in use removed or made live or not live, no content type with pending versions taken out (`crate::stages::config::check_import`) |
 //! | `listing.*` | `listings.administer` | a listing of a fixed shape (bounded criteria, typed values, allow-listed visitor filters); against the subtypes it covers (imported or stored) and the presentation it names; a page path no alias, redirect, reserved prefix or other listing holds (`crate::listings::check_import`) |
 //! | `search.settings` | `search.administer` | the search settings (searched types of `content` and `term`, bounded); against the subtypes they name (imported or stored): fields that exist and hold text (`crate::search::check_import`) |
+//! | `media.renditions` | `media.administer` | the image renditions (bounded, each valid; unused where `[media] renditions` decides); none removed that a presentation or an entry form will name (`crate::renditions::check_import`) |
 //! | `config_translation.<language key>.<original>` | `language.<language key>.translate_configuration` | an overlay of `{ texts }` (`corlith_entity::config_translation`): a language the site will have (not the site language), an original that will exist, only the keys its schema marks, plain text fit for each, formats the importer may use (`crate::language::configuration::check_import`); an export holds only what its original still marks |
 //! | `system.module.*` | site-local: never exported, imported or deleted by an import | — |
 //!
@@ -182,6 +183,12 @@ pub const NAMESPACES: &[Namespace] = &[
         exact: true,
         owner: Owner::Permission(crate::editorial::PUBLISHING_ADMINISTER),
     },
+    // How long a link that shares a preview may last.
+    Namespace {
+        prefix: crate::editorial::share::SHARE_DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::editorial::PUBLISHING_ADMINISTER),
+    },
     // The site's languages.
     Namespace {
         prefix: crate::language::SETTINGS_DOCUMENT,
@@ -215,6 +222,12 @@ pub const NAMESPACES: &[Namespace] = &[
     // The outside services whose films play on the site's pages.
     Namespace {
         prefix: crate::films::DOCUMENT,
+        exact: true,
+        owner: Owner::Permission(crate::media::MEDIA_ADMINISTER),
+    },
+    // The image renditions of the media library.
+    Namespace {
+        prefix: crate::renditions::DOCUMENT,
         exact: true,
         owner: Owner::Permission(crate::media::MEDIA_ADMINISTER),
     },

@@ -85,8 +85,9 @@ async fn language_now(ctx: &AppContext) -> Result<(String, crate::language::Lang
     crate::language::translation::now(ctx).await
 }
 
-/// The visible items among `ids` (of `entity_type`) for `principal`, with their titles and
-/// addresses in the current language (a translation's title where the visitor sees one).
+/// The visible items among `ids` (of `entity_type`) for `principal`, by the decision of their own
+/// pages (eighty-fourth review BZ3), with their titles and addresses in the current language (a
+/// translation's title where the visitor sees one).
 async fn visible_items(
     ctx: &AppContext,
     principal: &Principal,
@@ -103,14 +104,15 @@ async fn visible_items(
             .entity_access
             .query(principal, ids_query(entity_type, chunk.to_vec())?)
             .await?;
-        let found: Vec<Uuid> = page.items.iter().map(|item| item.id).collect();
+        let visible = ctx.entity_access.settled(principal, page.items).await?;
+        let found: Vec<Uuid> = visible.iter().map(|item| item.id).collect();
         let addresses: HashMap<Uuid, String> =
             crate::language::translation::addresses_for(ctx, principal, entity_type, &found, &code)
                 .await?
                 .into_iter()
                 .map(|(id, path)| (id, languages.localized_path(&code, &path)))
                 .collect();
-        let items = crate::language::translation::localize(ctx, principal, page.items).await?;
+        let items = crate::language::translation::localize(ctx, principal, visible).await?;
         for item in items {
             if let Some(href) = addresses.get(&item.id) {
                 shown.insert(
@@ -369,23 +371,19 @@ fn crumb(title: &str, href: Option<&str>) -> Value {
     json!({ "title": title, "href": href })
 }
 
-/// Breadcrumbs from the alias hierarchy: every proper prefix of `alias` that is an alias of an
-/// item the visitor may view.
+/// Breadcrumbs from the alias hierarchy: every proper prefix of `alias` that is an address, in
+/// the page's language, of an item the visitor may view (titled as they are shown it).
 async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Result<Vec<Value>> {
     let segments: Vec<&str> = alias.trim_start_matches('/').split('/').collect();
     let mut found = Vec::new();
+    let (code, languages) = language_now(ctx).await?;
     for end in 1..segments.len() {
         let prefix = format!("/{}", segments[..end].join("/"));
-        // Only an address that may be answered (twenty-second review N8).
-        if let Some(hit) = ctx.paths.alias_at(&prefix).await?
-            && super::address_shown(
-                ctx,
-                &hit.entity_type,
-                hit.entity_id,
-                corlith_paths::NO_LANGUAGE,
-                &hit.sources,
-            )
-            .await?
+        // What a visit to it would answer in the page's language: that language's address of a
+        // translation the reader may view, else the item's own; never one that may not be
+        // answered (twenty-second review N8).
+        if let super::AliasFound::Item(hit) =
+            super::alias_for_visit(ctx, principal, &prefix, &code).await?
         {
             found.push((prefix, hit.entity_type, hit.entity_id));
         }
@@ -404,7 +402,6 @@ async fn path_crumbs(ctx: &AppContext, principal: &Principal, alias: &str) -> Re
             items.extend(visible_items(ctx, principal, routed.entity_type, &ids).await?);
         }
     }
-    let (code, languages) = language_now(ctx).await?;
     Ok(found
         .into_iter()
         .filter_map(|(prefix, _, id)| {

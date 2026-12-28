@@ -33,8 +33,9 @@
 //!   change (it is not append-only); one waiting longer than [`STUCK_AFTER`] is reported after
 //!   each failed try and by `corlith db check-paths` (twenty-fifth review R3).
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use corlith_core::Identifier;
@@ -84,9 +85,10 @@ pub(crate) fn changes_visibility(actions: &[String]) -> bool {
     })
 }
 
-/// Wakes this process's runner ([`start`]); cheap to clone.
+/// Wakes this process's runner ([`start`]), and knows the records it leaves alone for now; cheap
+/// to clone.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Wake(Arc<tokio::sync::Notify>);
+pub(crate) struct Wake(Arc<tokio::sync::Notify>, Arc<Mutex<BTreeSet<Uuid>>>);
 
 impl Wake {
     /// Something was recorded: the runner carries it out once the gate is free.
@@ -100,6 +102,25 @@ impl Wake {
     pub(crate) fn wake_after(&self, tx: &mut Tx) {
         let wake = self.clone();
         tx.after_commit(move || wake.wake());
+    }
+
+    /// Record `row` is still being counted in, by a bulk run of this process (`super::runs`): it
+    /// is not carried until [`Self::let_go`], so that a run is one record. (Another instance may
+    /// carry it: the run then begins a second one.)
+    pub(super) fn keep(&self, row: Uuid) {
+        self.kept_now().insert(row);
+    }
+
+    pub(super) fn let_go(&self, row: Uuid) {
+        self.kept_now().remove(&row);
+    }
+
+    fn kept(&self) -> BTreeSet<Uuid> {
+        self.kept_now().clone()
+    }
+
+    fn kept_now(&self) -> MutexGuard<'_, BTreeSet<Uuid>> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -186,16 +207,29 @@ pub(crate) async fn record_content(
     summary: Value,
     by: &crate::governance::Recorded,
 ) -> Result<()> {
+    let written = json!({ "summary": summary, "by": by });
+    insert_record(tx, Uuid::now_v7(), action, item, written).await
+}
+
+/// Row `id` among the records waiting for the audit log: `written` is its `summary`, who it is
+/// `by` and, when it is not about an item, its `target`.
+pub(super) async fn insert_record(
+    tx: &mut Tx,
+    id: Uuid,
+    action: crate::governance::AuditAction,
+    item: Uuid,
+    written: Value,
+) -> Result<()> {
     let dialect = tx.dialect();
     tx.execute(
         &Query::insert()
             .into_table(crate::revisions::RECORDS_TABLE)
             .columns(["id", "action", "item", "summary", "created_at"])
             .values([
-                Uuid::now_v7().into(),
+                id.into(),
                 action.name().into(),
                 item.into(),
-                json!({ "summary": summary, "by": by }).into(),
+                written.into(),
                 database_time(dialect, false)?,
             ])
             .map_err(Error::internal)?
@@ -641,8 +675,13 @@ async fn eviction_batch(lock: &crate::governance::RecordLock) -> Result<bool> {
     Ok(full)
 }
 
-/// The content actions a `record` follow-up may name: what it may write and nothing else.
-const CONTENT_ACTIONS: [crate::governance::AuditAction; 4] = [
+/// The actions a `record` follow-up may name: what it may write and nothing else (content's, and
+/// those of an item's addresses and page metadata, and of the runs that change many).
+const RECORD_ACTIONS: [crate::governance::AuditAction; 8] = [
+    crate::governance::actions::ALIAS_UPDATE,
+    crate::governance::actions::ALIAS_DELETE,
+    crate::governance::actions::ALIAS_REGENERATE,
+    crate::governance::actions::ALIAS_FOLLOW,
     crate::governance::actions::CONTENT_DELETE,
     crate::governance::actions::CONTENT_REVISIONS_TRIM,
     crate::governance::actions::CONTENT_PUBLISH,
@@ -654,12 +693,16 @@ const CONTENT_ACTIONS: [crate::governance::AuditAction; 4] = [
 /// one a newer release wrote, read by an older instance during a rolling upgrade or after a
 /// rollback — is left waiting for a release that knows it, never carried as something else nor
 /// removed (forty-fourth review AK4); it blocks nothing behind it, and once it has waited longer
-/// than [`STUCK_AFTER`] it is listed as stuck and fails the content check.
-fn waiting_records_query() -> SelectStatement {
+/// than [`STUCK_AFTER`] it is listed as stuck and fails the content check. Those `kept`
+/// ([`Wake::keep`]) are left out.
+fn waiting_records_query(kept: &BTreeSet<Uuid>) -> SelectStatement {
     Query::select()
         .columns(["id", "action", "item", "summary", "created_at"])
         .from(crate::revisions::RECORDS_TABLE)
-        .and_where(Expr::col("action").is_in(CONTENT_ACTIONS.map(|action| action.name())))
+        .and_where(Expr::col("action").is_in(RECORD_ACTIONS.map(|action| action.name())))
+        .and_where_option(
+            (!kept.is_empty()).then(|| Expr::col("id").is_not_in(kept.iter().copied())),
+        )
         .order_by("created_at", Order::Asc)
         .order_by("id", Order::Asc)
         .limit(BATCH)
@@ -678,13 +721,17 @@ async fn record_step(ctx: &AppContext, limit: Duration) -> Result<bool> {
         .paths
         .store()
         .db()
-        .fetch_all(&waiting_records_query().limit(1).to_owned())
+        .fetch_all(
+            &waiting_records_query(&ctx.paths.follow_ups().kept())
+                .limit(1)
+                .to_owned(),
+        )
         .await?;
     if waiting.is_empty() {
         return Ok(false);
     }
     let lock = ctx.governance.lock_for_records_within(limit).await?;
-    match record_batch(&lock).await {
+    match record_batch(&lock, ctx.paths.follow_ups()).await {
         Ok(full) => {
             lock.release().await?;
             Ok(full)
@@ -694,19 +741,39 @@ async fn record_step(ctx: &AppContext, limit: Duration) -> Result<bool> {
 }
 
 /// One batch of content records under `lock` (read again under it).
-async fn record_batch(lock: &crate::governance::RecordLock) -> Result<bool> {
-    let rows: Vec<WaitingRecord> = lock.fetch_all(&waiting_records_query()).await?;
+async fn record_batch(lock: &crate::governance::RecordLock, wake: &Wake) -> Result<bool> {
+    let rows: Vec<WaitingRecord> = lock.fetch_all(&waiting_records_query(&wake.kept())).await?;
+    // Asked again: a run may have begun its record since.
+    let kept = wake.kept();
     let full = rows.len() as u64 == BATCH;
     let mut ids = Vec::with_capacity(rows.len());
     for (id, action, item, Json(written), at) in rows {
-        let known = CONTENT_ACTIONS
+        if kept.contains(&id) {
+            continue;
+        }
+        let known = RECORD_ACTIONS
             .into_iter()
             .find(|known| known.name() == action);
-        let by = serde_json::from_value::<crate::governance::Recorded>(written["by"].clone());
         let Some(action) = known else {
             // Not selected by the query: left waiting for a release that knows it.
             continue;
         };
+        let written = if [
+            crate::governance::actions::ALIAS_REGENERATE,
+            crate::governance::actions::ALIAS_FOLLOW,
+        ]
+        .contains(&action)
+        {
+            // Its run may still be counting in it (`super::runs`).
+            let row: Vec<WaitingRecord> = lock.fetch_all(&super::runs::waiting(id)).await?;
+            let Some((_, _, _, Json(written), _)) = row.into_iter().next() else {
+                continue;
+            };
+            written
+        } else {
+            written
+        };
+        let by = serde_json::from_value::<crate::governance::Recorded>(written["by"].clone());
         let Ok(by) = by else {
             // Carried as what it is — a record whose actor cannot be read — rather than
             // blocking every record behind it (forty-third review AJ4), and carrying what the
@@ -736,10 +803,25 @@ async fn record_batch(lock: &crate::governance::RecordLock) -> Result<bool> {
         if let Some(fields) = summary.as_object_mut() {
             fields.insert("at".to_owned(), json!(at.to_text()));
         }
+        let kind = if [
+            crate::governance::actions::ALIAS_UPDATE,
+            crate::governance::actions::ALIAS_DELETE,
+            crate::governance::actions::ALIAS_REGENERATE,
+            crate::governance::actions::ALIAS_FOLLOW,
+        ]
+        .contains(&action)
+        {
+            "alias"
+        } else {
+            "content"
+        };
+        let target = written["target"]
+            .as_str()
+            .map_or_else(|| item.hyphenated().to_string(), str::to_owned);
         lock.record(
             &Actor::from_recorded(&by),
             action,
-            Target::of("content", item.hyphenated().to_string()),
+            Target::of(kind, target),
             summary,
         )
         .await?;
@@ -810,7 +892,8 @@ pub struct UnknownRecord {
     pub cut: Vec<(&'static str, usize)>,
 }
 
-fn unknown_row(row: Uuid) -> SelectStatement {
+/// Row `row` among the records waiting for the audit log.
+pub(super) fn record_row(row: Uuid) -> SelectStatement {
     Query::select()
         .columns(["id", "action", "item", "summary", "created_at"])
         .from(crate::revisions::RECORDS_TABLE)
@@ -818,7 +901,7 @@ fn unknown_row(row: Uuid) -> SelectStatement {
         .to_owned()
 }
 
-/// `rows` (what [`unknown_row`] found of `row`) read against `bound`, the moment before which a
+/// `rows` (what [`record_row`] found of `row`) read against `bound`, the moment before which a
 /// record is stuck; refused when it is not there or its action is known.
 fn unknown_record_in(
     rows: Vec<WaitingRecord>,
@@ -828,7 +911,7 @@ fn unknown_record_in(
     let Some((id, action, item, Json(written), at)) = rows.into_iter().next() else {
         return Err(Error::not_found(format!("waiting content record {row}")));
     };
-    if CONTENT_ACTIONS.iter().any(|known| known.name() == action) {
+    if RECORD_ACTIONS.iter().any(|known| known.name() == action) {
         return Err(Error::conflict(
             "this version knows the record's action: the follow-up runner carries it",
         ));
@@ -866,7 +949,7 @@ pub(crate) async fn unknown_record(
     operator_carries(actor)?;
     let db = ctx.paths.store().db();
     let (bound,): (Timestamp,) = db.fetch_one(&stuck_before(db.dialect())?).await?;
-    unknown_record_in(db.fetch_all(&unknown_row(row)).await?, row, bound)
+    unknown_record_in(db.fetch_all(&record_row(row)).await?, row, bound)
 }
 
 /// [`carry_unknown`] under `lock`: the row read again under it.
@@ -882,7 +965,7 @@ async fn carry_unknown_under(
         .into_iter()
         .next()
         .ok_or_else(|| Error::internal("the database told no time"))?;
-    let found = unknown_record_in(lock.fetch_all(&unknown_row(row)).await?, row, bound)?;
+    let found = unknown_record_in(lock.fetch_all(&record_row(row)).await?, row, bound)?;
     if !found.stuck {
         return Err(Error::conflict(format!(
             "the record is younger than {} minutes: a newer release running beside this one may still carry it; try again once it is older",
@@ -2425,6 +2508,7 @@ mod classification {
         "mail.sender.remove",
         "design.site.update",
         "media.films.update",
+        "media.renditions.update",
         "media.upload",
         "media.renditions.flush",
         "media.renditions.build",

@@ -942,3 +942,33 @@ async fn a_scope_is_given_up_with_a_transaction_in_it_that_was_cut_off(db: Db) {
         .expect("counts");
     assert_eq!(left, 0, "something of it was kept");
 }
+
+/// Eighty-fourth review CA2: on MySQL and MariaDB the bound holds for a table whose definition
+/// another connection is changing too, for which the server has a setting of its own (a year,
+/// unless told otherwise); and no longer than the transaction.
+#[corlith_db::test]
+async fn a_bound_on_lock_waits_holds_for_a_table_being_changed(db: Db) {
+    if db.dialect() != Dialect::MySql {
+        return;
+    }
+    let setting = Query::select()
+        .expr(
+            corlith_db::frag(
+                Dialect::MySql,
+                "CAST(@@SESSION.lock_wait_timeout AS CHAR)",
+                std::iter::empty::<corlith_db::sea_query::Value>(),
+            )
+            .expect("sql"),
+        )
+        .to_owned();
+    let (usual,): (String,) = db.fetch_one(&setting).await.expect("read");
+    let scope = corlith_db::Scope::begin_within(&db, Some(std::time::Duration::from_secs(3)))
+        .await
+        .expect("scope");
+    let (bound,): (String,) = scope.db().fetch_one(&setting).await.expect("read");
+    assert_eq!(bound, "3");
+    scope.bound_lock_waits(None).await.expect("unbound");
+    let (unbound,): (String,) = scope.db().fetch_one(&setting).await.expect("read");
+    assert_eq!(unbound, usual);
+    scope.commit().await.expect("commits");
+}

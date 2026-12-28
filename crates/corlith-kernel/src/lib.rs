@@ -123,6 +123,7 @@ pub mod plugins;
 pub mod presented;
 pub mod preview;
 mod principal;
+pub mod renditions;
 pub mod revisions;
 pub mod routes;
 pub mod search;

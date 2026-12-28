@@ -353,6 +353,81 @@ pub enum Restriction {
     AllOf(Vec<Restriction>),
     AnyOf(Vec<Restriction>),
     Not(Box<Restriction>),
+    /// Some item a reference field names passes a query of its own ([`Through`]). Only code of
+    /// this process makes one: it has no JSON form, so no handler can reply with it.
+    #[serde(skip)]
+    Through(Through),
+}
+
+/// The items reference field `field` of a row names, narrowed by a query over them: of one
+/// entity type, originals only, one step.
+///
+/// The query is restricted like any other: [`EntityService`](crate::EntityService) asks the
+/// `restrict_query` handlers about it with **its own** context, so an item the caller may not
+/// list is as good as not referenced. A query without a context is what a handler that decides
+/// by who asks refuses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Through {
+    pub field: Identifier,
+    pub query: Box<EntityQuery>,
+}
+
+impl Through {
+    pub fn new(field: Identifier, query: EntityQuery) -> Self {
+        Self {
+            field,
+            query: Box::new(query),
+        }
+    }
+
+    /// `(source, target)` of every reference held by the field to an item that passes the
+    /// query, over the index of references as `r` joined to its targets as `e`.
+    fn references(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {
+        Ok(Query::select()
+            .from_as("entity_references", "r")
+            .join_as(
+                JoinType::InnerJoin,
+                "entities",
+                E,
+                Expr::col((E, "id")).equals(("r", "target_id")),
+            )
+            .and_where(Expr::col(("r", "field_name")).eq(self.field.as_str()))
+            .and_where(self.query.filter(json)?)
+            .to_owned())
+    }
+
+    /// The items with such a reference. The inner select stands apart (`DISTINCT`): MySQL would
+    /// make one join of it and the query around it, and then finds wrong rows for a condition
+    /// on a field (the fault [`corlith_db::json`] works around within one query).
+    fn sources(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {
+        let mut apart = self.references(json)?;
+        apart.distinct().column(("r", "source_id"));
+        Ok(Query::select()
+            .column(("s", "source_id"))
+            .from_subquery(apart, "s")
+            .to_owned())
+    }
+
+    /// Each pair of an item (`source_id`) and one it names (`target_id`), once however often
+    /// it names it.
+    pub(crate) fn pairs(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {
+        let mut select = self.references(json)?;
+        select
+            .distinct()
+            .column(("r", "source_id"))
+            .column(("r", "target_id"));
+        Ok(select)
+    }
+
+    /// For each item (`source_id`), the place (`delta`) of the first one it names.
+    fn firsts(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {
+        let mut select = self.references(json)?;
+        select
+            .column(("r", "source_id"))
+            .expr_as(Expr::col(("r", "delta")).min(), "delta")
+            .group_by_col(("r", "source_id"));
+        Ok(select)
+    }
 }
 
 /// Upper bound on the size of all restrictions of one query (nodes plus list items), so a
@@ -382,6 +457,35 @@ impl Restriction {
                 1 + items.iter().map(Self::size).sum::<usize>()
             }
             Self::Not(inner) | Self::Original(inner) => 1 + inner.size(),
+            Self::Through(through) => 1 + through.query.restriction_size(),
+        }
+    }
+
+    /// Hand every query over referenced items in it to `visit`.
+    fn each_through(&mut self, visit: &mut dyn FnMut(&mut EntityQuery)) {
+        match self {
+            Self::AllOf(items) | Self::AnyOf(items) => {
+                for item in items {
+                    item.each_through(visit);
+                }
+            }
+            Self::Not(inner) | Self::Original(inner) => inner.each_through(visit),
+            Self::Through(through) => {
+                through.query.each_through(visit);
+                visit(&mut through.query);
+            }
+            Self::Status(_)
+            | Self::Owner(_)
+            | Self::Subtypes(_)
+            | Self::Ids(_)
+            | Self::Field(_)
+            | Self::Languages(_)
+            | Self::Translation(_)
+            | Self::TitleContains(_)
+            | Self::Created(_)
+            | Self::Updated(_)
+            | Self::Stages(_)
+            | Self::PendingStages(_) => {}
         }
     }
 }
@@ -423,6 +527,15 @@ pub enum Rows {
     TranslationsOf(Vec<Uuid>),
 }
 
+/// One sort key of a query: of the row itself, or of the first item one of its reference
+/// fields names.
+#[derive(Debug, Clone, PartialEq)]
+struct Sort {
+    through: Option<Through>,
+    key: SortKey,
+    direction: Direction,
+}
+
 /// A query over the entities of one type.
 ///
 /// By default only originals are read ([`Rows::Originals`]): a translation is a language
@@ -448,7 +561,7 @@ pub struct EntityQuery {
     /// them (see [`Restriction`]).
     access: Vec<(Option<Identifier>, Restriction)>,
     context: Value,
-    sorts: Vec<(SortKey, Direction)>,
+    sorts: Vec<Sort>,
     /// Only rows after this position in (change time, id) order: a keyset page
     /// ([`after_updated`](Self::after_updated)).
     after: Option<(DateTime<Utc>, Uuid)>,
@@ -610,7 +723,42 @@ impl EntityQuery {
             .iter()
             .chain(&self.access)
             .map(|(_, r)| r.size())
+            .chain(
+                self.sorts
+                    .iter()
+                    .filter_map(|sort| sort.through.as_ref())
+                    .map(|through| 1 + through.query.restriction_size()),
+            )
             .sum()
+    }
+
+    /// Hand every query over referenced items ([`Through`]) in this one to `visit`, inner ones
+    /// first: whoever runs the query says for whom each of them is asked.
+    pub fn each_through(&mut self, visit: &mut dyn FnMut(&mut EntityQuery)) {
+        for (_, restriction) in self.restrictions.iter_mut().chain(&mut self.access) {
+            restriction.each_through(visit);
+        }
+        for through in self
+            .sorts
+            .iter_mut()
+            .filter_map(|sort| sort.through.as_mut())
+        {
+            through.query.each_through(visit);
+            visit(&mut through.query);
+        }
+    }
+
+    /// The query as the access handlers are asked about it when it looks at referenced items:
+    /// which items, for whom, and nothing of what else is wanted of them.
+    pub(crate) fn question(&self) -> Self {
+        Self::new(self.entity_type.clone())
+            .subtypes(self.subtypes.iter().cloned())
+            .with_context(self.context.clone())
+    }
+
+    /// The access restrictions added so far.
+    pub(crate) fn access(&self) -> &[(Option<Identifier>, Restriction)] {
+        &self.access
     }
 
     /// A read-only description handed to `entity.restrict_query` handlers.
@@ -644,7 +792,23 @@ impl EntityQuery {
     /// [`SortKey::Title`] orders by the lower-cased title, then the title, in byte order.
     #[must_use]
     pub fn sort(mut self, key: SortKey, direction: Direction) -> Self {
-        self.sorts.push((key, direction));
+        self.sorts.push(Sort {
+            through: None,
+            key,
+            direction,
+        });
+        self
+    }
+
+    /// Add a sort key of the first item `through` leads to (of several, the one its field names
+    /// first). Rows without one sort last in both directions.
+    #[must_use]
+    pub fn sort_through(mut self, through: Through, key: SortKey, direction: Direction) -> Self {
+        self.sorts.push(Sort {
+            through: Some(through),
+            key,
+            direction,
+        });
         self
     }
 
@@ -744,20 +908,63 @@ impl EntityQuery {
     fn select_statement(&self, json: &dyn JsonDialect) -> Result<SelectStatement> {
         let mut select = select_entities();
         select.and_where(self.filter(json)?);
-        let default_sort = [(SortKey::CreatedAt, Direction::Desc)];
+        let default_sort = [Sort {
+            through: None,
+            key: SortKey::CreatedAt,
+            direction: Direction::Desc,
+        }];
         let sorts = if self.sorts.is_empty() {
             &default_sort[..]
         } else {
             &self.sorts[..]
         };
-        for (key, direction) in sorts {
-            let order = direction.order();
-            match key {
+        for (index, sort) in sorts.iter().enumerate() {
+            let order = sort.direction.order();
+            // The row whose key it is: the item itself, or the first one it names.
+            let row = match &sort.through {
+                None => E.to_owned(),
+                Some(through) => {
+                    let (first, reference) = (format!("f{index}"), format!("p{index}"));
+                    let target = format!("s{index}");
+                    select
+                        .join_subquery(
+                            JoinType::LeftJoin,
+                            through.firsts(json)?,
+                            first.clone(),
+                            Expr::col((first.clone(), "source_id")).equals((E, "id")),
+                        )
+                        .join_as(
+                            JoinType::LeftJoin,
+                            "entity_references",
+                            reference.clone(),
+                            Expr::col((reference.clone(), "source_id"))
+                                .equals((first.clone(), "source_id"))
+                                .and(
+                                    Expr::col((reference.clone(), "field_name"))
+                                        .eq(through.field.as_str()),
+                                )
+                                .and(
+                                    Expr::col((reference.clone(), "delta"))
+                                        .equals((first, "delta")),
+                                ),
+                        )
+                        .join_as(
+                            JoinType::LeftJoin,
+                            "entities",
+                            target.clone(),
+                            Expr::col((target.clone(), "id")).equals((reference, "target_id")),
+                        )
+                        .order_by_expr(Expr::col((target.clone(), "id")).is_null(), Order::Asc);
+                    target
+                }
+            };
+            let col = |column: &'static str| Expr::col((row.clone(), column));
+            match &sort.key {
                 SortKey::CreatedAt => {
-                    select.order_by((E, "created_at"), order);
+                    select.order_by_expr(col("created_at"), order);
                 }
                 SortKey::UpdatedAt => {
-                    select.order_by((E, "updated_at"), order);
+                    select.order_by_expr(col("updated_at"), order);
                 }
                 SortKey::Title => {
                     select
@@ -784,7 +991,7 @@ impl EntityQuery {
     }
 
     /// Every filter of the query, ANDed; never NULL.
-    fn filter(&self, json: &dyn JsonDialect) -> Result<Expr> {
+    pub(crate) fn filter(&self, json: &dyn JsonDialect) -> Result<Expr> {
         let mut parts = vec![col("entity_type").eq(self.entity_type.as_str())];
         match &self.rows {
             Rows::Originals => parts.push(col("translation_of").is_null()),
@@ -920,6 +1127,8 @@ fn restriction_expr(json: &dyn JsonDialect, restriction: &Restriction) -> Result
             .reduce(|left, right| left.or(right))
             .unwrap_or_else(|| constant(false)),
         Restriction::Not(inner) => restriction_expr(json, inner)?.not(),
+        // The inner select reads `entities` under the same alias, which shadows the outer one.
+        Restriction::Through(through) => col("id").in_subquery(through.sources(json)?),
         // The inner select reads `entities` under the same alias, which shadows the outer one:
         // `inner` is evaluated on the original's row.
         Restriction::Original(inner) => col("translation_of").is_not_null().and(

@@ -157,6 +157,7 @@ pub async fn index(
                 .value(
                     "suggested_renditions",
                     corlith_kernel::media::suggested_renditions(&ctx)
+                        .await?
                         .filter(|_| principal.can(MEDIA_ADMINISTER)),
                 ),
         )

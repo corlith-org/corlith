@@ -69,6 +69,8 @@ pub(super) fn registry() -> Result<Tools> {
         .and_then(super::preview::register)
         .and_then(super::structure::register)
         .and_then(super::library::register)
+        .and_then(super::renditions::register)
+        .and_then(super::share::register)
 }
 
 /// `lines` as a dry run says them: what would be so, and that nothing was changed.

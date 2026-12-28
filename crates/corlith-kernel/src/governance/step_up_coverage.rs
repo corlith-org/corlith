@@ -102,6 +102,10 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/cards.rs", "delete_translation", Exempt(CONTENT)),
     // Which of the known outside services films play from: site configuration, off at once.
     ("kernel/films.rs", "save", Exempt(CONTENT)),
+    // Which smaller copies of pictures the site makes: as content, within the bounds on each.
+    ("kernel/renditions.rs", "change", Exempt(CONTENT)),
+    ("kernel/renditions.rs", "change_over", Exempt(CONTENT)),
+    ("kernel/renditions.rs", "change_in", Exempt(CONTENT)),
     // Configuration transfer.
     (
         "kernel/config_transfer.rs",
@@ -116,6 +120,18 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
     ("kernel/editorial/schedule.rs", "set", Exempt(CONTENT)),
     ("kernel/editorial/schedule.rs", "record", Exempt(AUDIT)),
     ("kernel/editorial/schedule.rs", "record_with", Exempt(AUDIT)),
+    (
+        "kernel/editorial/share.rs",
+        "save_settings",
+        Exempt(CONTENT),
+    ),
+    ("kernel/editorial/share.rs", "make", Exempt(CONTENT)),
+    ("kernel/editorial/share.rs", "withdraw", Exempt(REDUCES)),
+    // One's own links, on the security page; and the deletion that both ways to withdraw share.
+    ("kernel/editorial/share.rs", "own", Exempt(READ)),
+    ("kernel/editorial/share.rs", "withdraw_own", Exempt(REDUCES)),
+    ("kernel/editorial/share.rs", "take_back", Exempt(REDUCES)),
+    ("kernel/editorial/share.rs", "take_back_in", Exempt(REDUCES)),
     // One's own address.
     ("kernel/governance/address.rs", "own", Exempt(CHECK)),
     ("kernel/governance/address.rs", "awaited", Exempt(READ)),
@@ -239,6 +255,11 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         "kernel/governance/mod.rs",
         "RecordLock::record",
         Exempt(AUDIT),
+    ),
+    (
+        "kernel/governance/mod.rs",
+        "RecordLock::credential",
+        Exempt(READ),
     ),
     (
         "kernel/governance/mod.rs",
@@ -662,6 +683,13 @@ const ENTRY_POINTS: &[(&str, &str, Rule)] = &[
         Exempt(CHECK),
     ),
     ("kernel/governance/two_step.rs", "notify", Exempt(AUDIT)),
+    (
+        "kernel/governance/two_step.rs",
+        "take_back_enrolment_code",
+        Exempt(REDUCES),
+    ),
+    ("kernel/governance/own_sessions.rs", "list", Exempt(READ)),
+    ("kernel/governance/own_sessions.rs", "end", Held),
     ("kernel/governance/two_step.rs", "start", Held),
     (
         "kernel/governance/two_step.rs",

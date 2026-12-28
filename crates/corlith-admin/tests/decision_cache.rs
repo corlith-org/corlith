@@ -328,9 +328,11 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // Presentations and entry forms: written only under `governance.lock()`
         // (`display::write`), or inside a subtype rename or deletion holding the gate's lock.
         "corlith-kernel/src/display.rs",
-        // Editorial settings (the schedule time zone): written only under
-        // `governance.lock()` (`editorial::save_settings`).
+        // Editorial settings (the schedule time zone, the longest a preview link may last):
+        // written only under `governance.lock()` (`editorial::save_settings`,
+        // `editorial::share::save_settings`).
         "corlith-kernel/src/editorial/mod.rs",
+        "corlith-kernel/src/editorial/share.rs",
         // The account card settings: written only under `governance.lock()`
         // (`cards::save_settings`).
         "corlith-kernel/src/cards.rs",
@@ -363,6 +365,9 @@ fn every_configuration_writer_moves_the_decision_epoch() {
         // The site's styles: `design.site.update` through the authority gate
         // (`design::site::save`).
         "corlith-kernel/src/design/site.rs",
+        // The image renditions: `media.renditions.update` through the authority gate
+        // (`renditions::change`; `a_change_of_the_renditions_decides_again_everywhere`).
+        "corlith-kernel/src/renditions.rs",
         // What a new site starts with: two markers, each written once before any module is
         // installed (`media::made_with`). No decision reads them.
         "corlith-kernel/src/media.rs",
@@ -501,4 +506,51 @@ async fn f5_an_entity_change_on_one_instance_reaches_the_other_at_once(db: Db) {
         404,
         "F5: another instance's entity delete left the cached allow in place"
     );
+}
+
+/// A change of the image renditions on one instance (added, changed, removed) moves the decision
+/// epoch: another instance decides again on its very next request. (The plugin's input is written
+/// as its own setting, directly, so only the renditions' change can move the shared epoch.)
+#[corlith_db::test]
+async fn a_change_of_the_renditions_decides_again_everywhere(db: Db) {
+    use corlith_kernel::renditions::{self, Change};
+    use corlith_media::rendition::{ImageRendition, Operation};
+    let dir = tempfile::tempdir().expect("dir");
+    let one = instance(db.clone(), dir.path()).await;
+    admin(one.context()).await;
+    enable_guard(&one).await;
+    let copy = tempfile::tempdir().expect("dir");
+    copy_dir(dir.path(), copy.path());
+    let two = instance(db, copy.path()).await;
+    let ctx = one.context();
+    let story = article(ctx, "Story", true, None).await;
+    let path = format!("/content/{}", story.id);
+    let card = |width| {
+        let scale = Operation::Scale {
+            width: Some(width),
+            height: None,
+            upscale: false,
+        };
+        ImageRendition::new(name("card"), vec![scale])
+    };
+    let (mut answer, mut denies) = (200, false);
+    assert_eq!(view_twice(&two, &path).await, answer, "cached on two");
+    for change in [
+        Change::Add(card(4)),
+        Change::Replace(card(5)),
+        Change::Remove(name("card")),
+    ] {
+        denies = !denies;
+        ctx.config
+            .set("plugin.guard.deny_access", &json!(denies))
+            .await
+            .expect("written");
+        assert_eq!(view(&two, &path).await, answer, "two holds what it decided");
+        let what = format!("{change:?}");
+        renditions::change(ctx, &Actor::testing_operator(), change)
+            .await
+            .expect("changed");
+        answer = if denies { 404 } else { 200 };
+        assert_eq!(view_twice(&two, &path).await, answer, "{what}");
+    }
 }

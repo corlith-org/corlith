@@ -11,7 +11,7 @@
 //! with its file.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -51,6 +51,8 @@ fn still_generating() -> Error {
 
 /// A file, and the rendition of it by name and digest.
 type Flight = (Uuid, String);
+/// Each rendition by name, with the digest of what it renders now.
+type Defined = HashMap<String, (ImageRendition, String)>;
 type Flights = Mutex<HashMap<Flight, Arc<tokio::sync::Mutex<()>>>>;
 /// Until when each is refused, and why.
 type Refused = Mutex<HashMap<Flight, (DateTime<Utc>, ValidationErrors)>>;
@@ -59,7 +61,7 @@ type Refused = Mutex<HashMap<Flight, (DateTime<Utc>, ValidationErrors)>>;
 #[derive(Debug, Clone)]
 pub struct Derivatives {
     media: MediaService,
-    renditions: Arc<HashMap<String, (ImageRendition, String)>>,
+    renditions: Arc<RwLock<Arc<Defined>>>,
     signer: UrlSigner,
     flights: Arc<Flights>,
     refused: Arc<Refused>,
@@ -74,20 +76,9 @@ impl Derivatives {
         renditions: Vec<ImageRendition>,
         signer: UrlSigner,
     ) -> Result<Self> {
-        let mut by_name = HashMap::new();
-        for rendition in renditions {
-            rendition.validate()?;
-            let digest = rendition.digest()?;
-            let name = rendition.name.to_string();
-            if by_name.insert(name.clone(), (rendition, digest)).is_some() {
-                return Err(Error::config(format!(
-                    "image rendition `{name}` is defined twice"
-                )));
-            }
-        }
         Ok(Self {
             media,
-            renditions: Arc::new(by_name),
+            renditions: Arc::new(RwLock::new(Arc::new(defined_by(renditions)?))),
             signer,
             flights: Arc::new(Mutex::new(HashMap::new())),
             refused: Arc::new(Mutex::new(HashMap::new())),
@@ -108,20 +99,41 @@ impl Derivatives {
         self
     }
 
-    pub fn rendition(&self, name: &str) -> Option<&ImageRendition> {
-        self.renditions.get(name).map(|(rendition, _)| rendition)
+    /// Replace the renditions, for every clone of this: validated like those given at first.
+    pub fn set_renditions(&self, renditions: Vec<ImageRendition>) -> Result<()> {
+        let defined = Arc::new(defined_by(renditions)?);
+        *self
+            .renditions
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = defined;
+        Ok(())
+    }
+
+    fn all(&self) -> Arc<Defined> {
+        Arc::clone(
+            &self
+                .renditions
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    pub fn rendition(&self, name: &str) -> Option<ImageRendition> {
+        self.all().get(name).map(|(rendition, _)| rendition.clone())
     }
 
     /// The renditions made anew when a page asks: (name, digest of its rendering now).
-    pub fn defined(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.renditions
+    pub fn defined(&self) -> Vec<(String, String)> {
+        self.all()
             .iter()
-            .map(|(name, (_, digest))| (name.as_str(), digest.as_str()))
+            .map(|(name, (_, digest))| (name.clone(), digest.clone()))
+            .collect()
     }
 
-    fn lookup(&self, name: &str) -> Result<&(ImageRendition, String)> {
-        self.renditions
+    fn lookup(&self, name: &str) -> Result<(ImageRendition, String)> {
+        self.all()
             .get(name)
+            .cloned()
             .ok_or_else(|| Error::not_found("image rendition"))
     }
 
@@ -138,7 +150,7 @@ impl Derivatives {
         file: &FileRecord,
         expires: Option<DateTime<Utc>>,
     ) -> Result<String> {
-        let (rendition, digest) = self.lookup(rendition)?;
+        let (rendition, digest) = &self.lookup(rendition)?;
         if RasterFormat::from_mime(&file.mime).is_none() {
             return Err(Error::invalid(
                 "file",
@@ -173,7 +185,7 @@ impl Derivatives {
         file_id: Uuid,
         signature: &Signature,
     ) -> Result<(FileRecord, DerivativeRecord)> {
-        let (definition, digest) = self.lookup(rendition)?;
+        let (definition, digest) = &self.lookup(rendition)?;
         let now = self.media.files().clock().now();
         self.signer.verify(
             PURPOSE,
@@ -192,7 +204,7 @@ impl Derivatives {
     /// The derivative of `file` for `rendition`, generated now if it does not exist (eager
     /// generation, e.g. right after an upload). No signature is checked.
     pub async fn generate(&self, rendition: &str, file: &FileRecord) -> Result<DerivativeRecord> {
-        let (definition, digest) = self.lookup(rendition)?;
+        let (definition, digest) = &self.lookup(rendition)?;
         let source = RasterFormat::from_mime(&file.mime)
             .ok_or_else(|| Error::invalid("file", "is not an image a rendition can be made of"))?;
         if let Some(existing) = self.existing(file, definition, digest).await? {
@@ -259,14 +271,14 @@ impl Derivatives {
         rendition: &str,
         file: &FileRecord,
     ) -> Result<Option<DerivativeRecord>> {
-        let (definition, digest) = self.lookup(rendition)?;
+        let (definition, digest) = &self.lookup(rendition)?;
         self.existing(file, definition, digest).await
     }
 
     /// What the renditions are now: another text once one is added, dropped or changed.
     pub fn fingerprint(&self) -> String {
         let mut all: Vec<String> = self
-            .renditions
+            .all()
             .iter()
             .map(|(name, (_, digest))| format!("{name}:{digest}"))
             .collect();
@@ -424,4 +436,20 @@ impl Derivatives {
             )),
         }
     }
+}
+
+/// The renditions checked, by name; names must be unique.
+fn defined_by(renditions: Vec<ImageRendition>) -> Result<Defined> {
+    let mut by_name = HashMap::new();
+    for rendition in renditions {
+        rendition.validate()?;
+        let digest = rendition.digest()?;
+        let name = rendition.name.to_string();
+        if by_name.insert(name.clone(), (rendition, digest)).is_some() {
+            return Err(Error::config(format!(
+                "image rendition `{name}` is defined twice"
+            )));
+        }
+    }
+    Ok(by_name)
 }

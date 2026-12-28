@@ -137,3 +137,40 @@ async fn d2_access_restrictions_apply_to_a_translations_original(db: Db) {
         json!({ "original": { "status": true } })
     );
 }
+
+/// D2 again, by the field alone, without the ids that would hide a wrong answer: MySQL finds wrong
+/// rows for a condition on a field where it makes one join of a query and the one inside it.
+#[corlith_db::test]
+async fn d2_a_field_of_the_original_alone_decides_on_its_translation(db: Db) {
+    let f = stories(db).await;
+    let mut wanted = Vec::new();
+    for at in 0..6 {
+        let audience = if at % 2 == 0 { "public" } else { "staff" };
+        let original = item(&f, audience).await;
+        let french = translate(&f, &original).await;
+        if audience == "public" {
+            wanted.extend([original.id, french.id]);
+        }
+    }
+    f.hooks.register(
+        "entity.restrict_query",
+        "audience",
+        0,
+        handler_fn(move |_payload: Value| async move {
+            let audience = Restriction::Field(FieldRestriction {
+                name: name("audience"),
+                quantifier: Quantifier::Any,
+                condition: Condition::Eq(json!("staff")),
+            });
+            Ok(json!({ "restrictions": [Restriction::Not(Box::new(audience))] }))
+        }),
+    );
+    let every = EntityQuery::new(name("content"))
+        .every_row()
+        .with_context(json!({ "kind": "probe" }));
+    let page = f.entities.query(&every).await.expect("query");
+    let mut found: Vec<uuid::Uuid> = page.items.into_iter().map(|item| item.id).collect();
+    found.sort();
+    wanted.sort();
+    assert_eq!(found, wanted);
+}

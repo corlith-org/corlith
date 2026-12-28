@@ -145,6 +145,9 @@ const STANCES: &[(&str, Stance)] = &[
     ("api_idempotency", Outside(DATED)),
     ("scheduled_backups", Nobody),
     ("working_copies", Account),
+    ("content_preview_links", Account),
+    // Links, accounts, tokens, agents and sessions by their ids, for a minute.
+    ("content_preview_links_left", Outside(DATED)),
     ("publication_schedule", Outside(OWN_ID)),
     ("entity_translations", Nobody),
     ("search_documents", Outside(COPIES)),
@@ -467,6 +470,7 @@ async fn nothing_names_a_person_but_what_the_list_says(db: Db) {
         ("api_tokens", vec![("id", id(token)), ("user_id", id(ann))]),
         ("api_token_use", vec![("token_id", id(token))]),
         ("working_copies", vec![("account_id", id(ann))]),
+        ("content_preview_links", vec![("made_by", id(ann))]),
         ("account_cards", vec![("account_id", id(ann))]),
         // Mail and jobs of the site itself, whatever became of them.
         ("jobs", job("mail.send", "pending", mail(ANN))),

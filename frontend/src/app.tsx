@@ -13,6 +13,7 @@ import { drawArrived, pageArrives, watchHistoryKey } from "./lib/history-key";
 import { catalogueHref, fallbackMessages, loadMessages, setFallbackMessages, type Messages } from "./lib/messages";
 import { watchReadingPosition } from "./lib/reading-position";
 import { awaitSheets } from "./lib/theme";
+import { twice, wholeWording } from "./lib/wording";
 import { recall } from "./lib/written";
 import type { SharedProps } from "./types/contract";
 
@@ -39,9 +40,6 @@ export async function resolveFor(name: string, page?: Page): Promise<ComponentTy
   return component;
 }
 
-/** Milliseconds before what did not arrive is asked for once more. */
-const AGAIN_AFTER = 400;
-
 /**
  * `resolveFor` in the browser. A part of the page that does not arrive (a connection that broke, or
  * a new release whose files have other names) is asked for once more; then the page says so, with a
@@ -49,10 +47,7 @@ const AGAIN_AFTER = 400;
  */
 export async function resolveOrSay(name: string, page?: Page, resolve: typeof resolveFor = resolveFor): Promise<ComponentType> {
   try {
-    return await resolve(name, page).catch(async () => {
-      await new Promise((done) => setTimeout(done, AGAIN_AFTER));
-      return resolve(name, page);
-    });
+    return await twice(() => resolve(name, page));
   } catch (error) {
     console.error(error);
     return PageFailed;
@@ -169,11 +164,14 @@ export function mount(el: HTMLElement, tree: ReactElement): void {
 /**
  * Mount the Inertia app on the `#app` element (hydrating it when it was rendered on the server),
  * once the page's catalogue has arrived. The catalogue is named by the page head (and preloaded
- * there); every page with another catalogue — another language, the admin's — is a full page
- * load, because the server makes the catalogue part of the Inertia asset version.
+ * there); every page with other wording — another language, the admin's — is a full page load,
+ * because the server makes it part of the Inertia asset version. A page that needs more of the
+ * same wording than this one waits for it (`lib/wording.ts`).
  */
 export async function boot(doc: Document = document): Promise<void> {
-  const messages = await loadMessages(catalogueHref(doc), doc.documentElement.lang || "en");
+  const href = catalogueHref(doc);
+  const messages = await loadMessages(href, doc.documentElement.lang || "en");
+  const worded = wholeWording(messages, href);
   setFallbackMessages(messages);
   recall(doc);
   router.on("httpException", handleHttpException);
@@ -194,8 +192,8 @@ export async function boot(doc: Document = document): Promise<void> {
   watchReadingPosition();
   return createInertiaApp({
     resolve: (name, page) => resolveOrSay(name, page, async (wanted, shown) => {
-      const [component] = await Promise.all([resolveFor(wanted, shown), partsOf(shown?.props, document), awaitSheets(doc, wanted, shown?.props)]);
-      return component;
+      const [component, , , whole] = await Promise.all([resolveFor(wanted, shown), partsOf(shown?.props, document), awaitSheets(doc, wanted, shown?.props), worded(shown)]);
+      return whole ? component : PageFailed;
     }),
     layout: layoutFor,
     title: pageTitle,

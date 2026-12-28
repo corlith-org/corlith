@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { type Page } from "@playwright/test";
 import { expectAccessible } from "./accessible";
 import { corlith } from "./corlith";
-import { confirm, expect, login, logout, submit, test, unique } from "./support";
+import { ADMIN_PASSWORD, confirm, expect, login, logout, submit, test, unique } from "./support";
 
 /**
  * Two-step sign-in with an authenticator app and recovery codes, against the real stack.
@@ -201,5 +201,81 @@ test.describe("two-step sign-in", () => {
     await submit(page, () => page.locator('#main button[type="submit"], main button[type="submit"]').first().click());
     await expect(page.getByRole("list", { name: "Recovery codes" })).toBeVisible();
     await expectAccessible(page, "Auth/TwoStepCodes");
+  });
+
+  test("a person without the administration sets it up on the site and signs out elsewhere", async ({ page, browser }) => {
+    await login(page);
+    const person = unique("visitor").toLowerCase();
+    await page.goto("/admin/people/new");
+    await page.getByLabel("Username").fill(person);
+    await page.getByLabel("Email").fill(`${person}@example.com`);
+    await page.getByLabel("Password", { exact: false }).fill(PASSWORD);
+    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await logout(page);
+
+    const elsewhere = await browser.newContext();
+    const other = await elsewhere.newPage();
+    await login(other, person, PASSWORD);
+    await login(page, person, PASSWORD);
+    await page.goto("/account");
+    await page.getByRole("link", { name: "Sign-in security" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Sign-in security" })).toBeVisible();
+    await expectAccessible(page, "Auth/Security");
+    const sessions = page.getByRole("form", { name: "Sign out elsewhere" });
+    await expect(sessions.getByRole("radio")).toHaveCount(2);
+    await sessions.getByRole("radio").last().check();
+    await sessions.getByLabel(/Your current password/).fill(PASSWORD);
+    await submit(page, () => sessions.getByRole("button", { name: "Sign out there" }).click());
+    await expect(page.getByText("You are signed in nowhere else.")).toBeVisible();
+    await other.goto("/account");
+    await expect(other).toHaveURL(/\/login$/);
+    await elsewhere.close();
+
+    await page.getByRole("form", { name: "Set up an authenticator" }).getByLabel(/Your current password/).fill(PASSWORD);
+    await submit(page, () => page.getByRole("button", { name: "Set up authenticator" }).click());
+    const key = (await page.getByLabel("Setup key").innerText()).replaceAll(/\s/g, "");
+    await page.locator("#enrol-otp").fill(codeForStep(key, currentStep()));
+    await page.locator("#enrol-password").fill(PASSWORD);
+    await submit(page, () => page.getByRole("button", { name: "Turn on" }).click());
+    await expect(page.getByRole("list", { name: "Recovery codes" })).toBeVisible();
+    // The browser is left at the address of the form; a reload shows the page without the codes.
+    await page.reload();
+    await expect(page).toHaveURL(/\/account\/security$/);
+    await expect(page.locator(".badge", { hasText: /^On$/ })).toBeVisible();
+    await expect(page.getByRole("list", { name: "Recovery codes" })).toHaveCount(0);
+  });
+
+  test("an administrator makes an enrolment code on the person's page", async ({ page }) => {
+    await login(page);
+    const role = unique("Guarded");
+    await page.goto("/admin/people/roles/new");
+    await page.getByLabel("Label").fill(role);
+    await page.locator("#two_step_required").check();
+    await submit(page, () => page.getByRole("button", { name: "Save role" }).click());
+    const guarded = unique("guarded").toLowerCase();
+    await page.goto("/admin/people/new");
+    await page.getByLabel("Username").fill(guarded);
+    await page.getByLabel("Email").fill(`${guarded}@example.com`);
+    await page.getByRole("checkbox", { name: role, exact: true }).check();
+    await page.getByLabel("Password", { exact: false }).fill(PASSWORD);
+    await submit(page, () => page.getByRole("button", { name: "Save" }).click());
+    await page.goto(`/admin/people?q=${guarded}`);
+    await page.getByRole("link", { name: guarded }).first().click();
+    await page.getByRole("button", { name: "Make an enrolment code" }).click();
+    const dialog = page.getByRole("dialog");
+    await expectAccessible(page, "Admin/People/Form");
+    await dialog.getByLabel(/Your current password/).fill(ADMIN_PASSWORD);
+    await submit(page, () => dialog.getByRole("button", { name: "Make the code" }).click());
+    const code = await page.locator("code.enrolment__secret").innerText();
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1 })).toContainText(guarded);
+    await expect(page.locator("code.enrolment__secret")).toHaveCount(0);
+    await logout(page);
+
+    await login(page, guarded, PASSWORD);
+    await expect(page).toHaveURL(/\/login\/two-step\/setup$/);
+    await page.locator("#enrolment-code").fill(code);
+    await submit(page, () => page.getByRole("button", { name: "Continue" }).click());
+    await expect(page.getByRole("img", { name: "QR code for your authenticator app" })).toBeVisible();
   });
 });

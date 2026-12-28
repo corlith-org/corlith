@@ -18,8 +18,8 @@ use corlith_db::sea_query::{
 use corlith_db::{Db, Dialect, Scope, Tx};
 use corlith_entity::{
     DbEntityStorage, Entity, EntityData, EntityKind, EntityQuery, EntityService, EntityStorage,
-    EntityTransaction, IndexedReference, NewEntity, Page, Referrer, Revision, RevisionMeta,
-    Subtype, locking_statements,
+    EntityTransaction, Group, Grouping, IndexedReference, NewEntity, Page, Referrer, Revision,
+    RevisionMeta, Subtype, locking_statements,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -73,6 +73,9 @@ impl EntityStorage for Noting {
         targets: &[Uuid],
     ) -> Result<BTreeMap<Uuid, u64>> {
         self.storage.count_referring(query, fields, targets).await
+    }
+    async fn grouped(&self, query: &EntityQuery, grouping: &Grouping) -> Result<Vec<Group>> {
+        self.storage.grouped(query, grouping).await
     }
     async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>> {
         self.storage.kinds(ids).await

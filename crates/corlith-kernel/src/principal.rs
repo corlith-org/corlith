@@ -78,21 +78,22 @@ where
         let ctx = AppContext::from_ref(state);
         let principal = resolve(&ctx, parts).await?;
         let session = parts.extensions.get::<Session>();
-        let (stepped_up, begun_on) = match (session, principal.user_id()) {
+        let (stepped_up, epoch, begun_on) = match (session, principal.user_id()) {
             (Some(session), Some(user)) => {
                 let epoch = credential_epoch(session).await?;
                 let key = session::stored_key(session);
                 (
                     stepped_up(session, user).await?,
+                    Some(epoch),
                     key.map(|key| BegunOn { epoch, key }),
                 )
             }
-            _ => (false, None),
+            _ => (false, None, None),
         };
         let ip = crate::client::request_client_ip(&ctx, &parts.extensions, &parts.headers)
             .map(|ip| ip.to_string());
         let origin = match session {
-            Some(session) => Origin::of_session(session, ip, stepped_up),
+            Some(session) => Origin::of_session(session, ip, stepped_up, epoch),
             None => Origin::unstated(ip),
         };
         Ok(Self(principal, origin, begun_on))
@@ -150,19 +151,20 @@ pub(crate) async fn sign_in(
         .map_err(|error| Error::internal(format!("session: {error}")))
 }
 
-/// The most sessions of the site looked at for those of one account.
-const MOST_SESSIONS: u64 = 100_000;
+/// The most sessions looked at for the operator's question.
+pub(crate) const MOST_SESSIONS: u64 = 100_000;
 
 /// The sessions `user` is signed in on now: stored, not run out, and of its current credential
-/// epoch (one signed in before a password change is over, whatever its row says) — of the first
-/// [`MOST_SESSIONS`] of the site, and whether those are all.
+/// epoch (one signed in before a password change is over, whatever its row says) — among `most` rows at
+/// most ([`session::stored_sessions`]), and whether those are all.
 pub(crate) async fn sessions_of(
     ctx: &AppContext,
     user: uuid::Uuid,
+    most: u64,
 ) -> Result<(Vec<session::StoredSession>, bool)> {
     let epoch = ctx.users.credential_epoch(user).await?;
     let (mut sessions, complete) =
-        session::stored_sessions(&ctx.db, user, CREDENTIAL_EPOCH_KEY, MOST_SESSIONS).await?;
+        session::stored_sessions(&ctx.db, user, CREDENTIAL_EPOCH_KEY, most).await?;
     sessions.retain(|found| {
         let signed_in = found.marked.as_ref().and_then(serde_json::Value::as_i64);
         signed_in.unwrap_or(0) == epoch
@@ -172,7 +174,7 @@ pub(crate) async fn sessions_of(
 }
 
 /// The epoch stored at sign-in; sessions from before epochs were stored count as 0.
-async fn credential_epoch(session: &Session) -> Result<i64> {
+pub(crate) async fn credential_epoch(session: &Session) -> Result<i64> {
     Ok(session
         .get::<i64>(CREDENTIAL_EPOCH_KEY)
         .await

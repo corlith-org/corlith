@@ -13,17 +13,20 @@ use corlith_db::sea_query::{Order, Query};
 use corlith_display::{EntryForm, Presentation};
 use corlith_entity::{FieldDefinition, Subtype};
 use corlith_kernel::cards::{self, CardSettings, Pages};
+use corlith_kernel::config_transfer;
 use corlith_kernel::design::site::{self, SiteStyles};
 use corlith_kernel::display::{self, Kind};
 use corlith_kernel::films::{self, Films, Service};
 use corlith_kernel::governance::undo::{self, Undo};
 use corlith_kernel::governance::{self, Actor, AuditEntry, AuditQuery, Bearer, Origin, Source};
 use corlith_kernel::language::{self, Direction, Language, LanguageSettings, configuration};
+use corlith_kernel::renditions::{self, Change};
 use corlith_kernel::themes::placements;
 use corlith_kernel::tools::{Flags, Front, Invoker, OperatorKey};
 use corlith_kernel::{
     App, AppBuilder, AppContext, EntityEdit, Module, editorial, listings, paths, search,
 };
+use corlith_media::rendition::{ImageRendition, Operation};
 use corlith_paths::menu::{LinkTarget, MenuLink};
 use corlith_search::SearchSettings;
 use serde_json::{Value, json};
@@ -146,6 +149,17 @@ async fn undone(ctx: &AppContext, by: &Invoker, action: &str) -> Result<Undo> {
         );
     }
     done
+}
+
+fn rendition(named: &str, width: u32) -> ImageRendition {
+    ImageRendition::new(
+        Identifier::new(named).expect("identifier"),
+        vec![Operation::Scale {
+            width: Some(width),
+            height: None,
+            upscale: false,
+        }],
+    )
 }
 
 fn conflict<T>(result: &Result<T>) -> bool {
@@ -826,6 +840,22 @@ async fn every_kind_of_document_is_put_back_exactly(db: Db) {
             Box::pin(async { films::save(ctx, by, &services(&Service::ALL)).await }),
         ),
         (
+            "media.renditions.update",
+            Box::pin(renditions::change(
+                ctx,
+                by,
+                Change::Add(rendition("card", 320)),
+            )),
+        ),
+        (
+            "media.renditions.update",
+            Box::pin(renditions::change(
+                ctx,
+                by,
+                Change::Replace(rendition("card", 640)),
+            )),
+        ),
+        (
             "listing.update",
             Box::pin(async {
                 listings::save(ctx, by, listing("News", "/news"), true)
@@ -1039,4 +1069,60 @@ async fn every_kind_of_document_is_put_back_exactly(db: Db) {
     );
     undone(ctx, &operator, "menu.delete").await.expect("redone");
     assert_eq!(everything(ctx, &db).await, was);
+}
+
+/// An import and an undo check the presentations they store while they hold the authority gate,
+/// which on SQLite is the one write lock. Nothing in there may fill the shared cache: each fill
+/// would wait for the lock until it gives up, about half a minute (the checks once asked the
+/// image renditions through the cache).
+#[corlith_db::test]
+async fn an_import_and_an_undo_of_a_presentation_do_not_wait_for_themselves(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    let operator = operator();
+    let by = operator.actor();
+    let ident = |value: &str| Identifier::new(value).expect("identifier");
+    let subtype = ctx
+        .entity_access
+        .create_subtype(by, Subtype::new(ident("content"), ident("note"), "Note"))
+        .await
+        .expect("subtype");
+    let mut shown = Presentation::default_for(&subtype, &ident("brief"), ctx.display.registry());
+    let name = shown.document_name();
+    let limit = std::time::Duration::from_secs(10);
+    let label =
+        async || ctx.config.get(&name).await.expect("read").expect("there")["label"].clone();
+
+    display::save_presentation(ctx, by, shown.clone())
+        .await
+        .expect("saved");
+    let before = label().await;
+    let mut documents =
+        config_transfer::export_documents_within(ctx, &governance::Authority::Full, true)
+            .await
+            .expect("exported");
+    shown.label = "Imported".to_owned();
+    documents.insert(name.clone(), json!(shown));
+    let documents = config_transfer::Documents::from_values(documents).expect("documents");
+    let imported =
+        tokio::time::timeout(limit, governance::import_config(ctx, by, documents, false))
+            .await
+            .expect("the import waited for a lock it holds");
+    assert_eq!(
+        imported.expect("imported").updated,
+        std::slice::from_ref(&name)
+    );
+    assert_eq!(label().await, json!("Imported"));
+
+    shown.label = "By hand".to_owned();
+    display::save_presentation(ctx, by, shown)
+        .await
+        .expect("saved");
+    let action = "display.presentation.update";
+    tokio::time::timeout(limit, undone(ctx, &operator, action))
+        .await
+        .expect("the undo waited for a lock it holds")
+        .expect("undone");
+    assert_eq!(label().await, json!("Imported"));
+    assert_ne!(before, json!("Imported"));
 }

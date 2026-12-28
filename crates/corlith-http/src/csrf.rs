@@ -131,9 +131,13 @@ async fn hand_over(request: Request, next: Next) -> Response {
     // not look at it when a request brings a token of its own).
     if let Some(session) = session
         && session.is_modified()
-        && let Err(error) = kept(&session).await
     {
-        tracing::error!(%error, "could not issue a CSRF token");
+        if let Err(error) = kept(&session).await {
+            tracing::error!(%error, "could not issue a CSRF token");
+        }
+        if let Err(error) = session::lengthen(&session).await {
+            tracing::error!(%error, "could not keep a session for the page it goes on to");
+        }
     }
     response
 }

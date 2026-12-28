@@ -485,6 +485,7 @@ async fn sign_up_goes_on_to_no_other_site(db: Db) {
     let ctx = app.context();
     let mut client = visitor(&app).await;
     let elsewhere = [
+        "///evil.example/",
         "https://evil.example/",
         "//evil.example/",
         "/\\evil.example/",
@@ -505,6 +506,11 @@ async fn sign_up_goes_on_to_no_other_site(db: Db) {
         let text = mails[count].text.as_deref().expect("text body");
         assert!(!text.contains("evil") && !text.contains("to="), "{text}");
     }
+    // Nor does the browser that asked go there: its session has none of them.
+    user(ctx, "erin", &[]).await;
+    let body = json!({ "identifier": "erin", "password": PASSWORD });
+    let logged_in = post(&mut client, "/login", body).await;
+    assert_redirect(&logged_in, 302, "/");
     let register = client
         .inertia_get("/register?to=https%3A%2F%2Fevil.example%2F")
         .await;
@@ -533,16 +539,12 @@ async fn sign_up_keeps_the_page_to_go_on_to(db: Db) {
     let mails = sent.sent();
     assert_eq!(mails.len(), 1);
     let text = mails[0].text.as_deref().expect("text body");
+    // The page is this browser's, not the message's (eighty-fourth review BY4).
     assert!(
-        text.contains("/verify?token=") && text.contains(&format!("&to={encoded}")),
+        text.contains("/verify?token=") && !text.contains("to="),
         "{text}"
     );
     let token = token_in(&mails[0], "/verify");
-
-    let verify = client
-        .inertia_get(&format!("/verify?token={token}&to={encoded}"))
-        .await;
-    assert_eq!(verify.page().props["to"], json!(onward));
 
     let done = post(
         &mut client,
@@ -552,16 +554,15 @@ async fn sign_up_keeps_the_page_to_go_on_to(db: Db) {
             "username": "dana",
             "password": NEW_PASSWORD,
             "password_confirmation": NEW_PASSWORD,
-            "to": onward
         }),
     )
     .await;
-    assert_redirect(&done, 302, &format!("/login?to={encoded}"));
+    assert_redirect(&done, 302, "/login");
 
     let logged_in = post(
         &mut client,
         "/login",
-        json!({ "identifier": "dana", "password": NEW_PASSWORD, "to": onward }),
+        json!({ "identifier": "dana", "password": NEW_PASSWORD }),
     )
     .await;
     assert_eq!(logged_in.status.as_u16(), 409, "{}", logged_in.text());

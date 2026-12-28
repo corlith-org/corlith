@@ -30,6 +30,14 @@
 //!   whose own criteria, sort or parameter use such a field does not run (it shows nothing);
 //!   visitor filters and sorts on such a field are withdrawn (not offered; the web API refuses
 //!   them). Each result is then shown with the viewer's field access like every item.
+//! * **Referenced items** (`through`): what a listing asks of an item a reference names — in a
+//!   condition, a sort key, a visitor's filter, a group or a column — is asked of the items the
+//!   viewer may view only (`EntityAccess::reach`, the module `referenced`), by the decision of
+//!   the items' own pages. One they may not view is as good as not referenced everywhere, and the
+//!   field access rule holds for its fields as for the listed items'.
+//! * **Groups** ([`grouped`]): items counted and summed up by a value or a referenced item they
+//!   share. Only items the viewer may view are counted; where access hooks decide one by one and
+//!   there are more items than one request looks at, the groups are named without any figure.
 //! * **Paths** ([`route`]): a listing's page path is resolved by the router's fallback before
 //!   aliases, and re-dispatched to `/listing/<name>`, `/listing/<name>/<value>` (the address
 //!   parameter) or `/listing/<name>/feed`. Every path it answers — the page, one segment below
@@ -42,6 +50,9 @@
 //! * **Feeds** ([`feed`]) are built for a visitor who is not signed in, whoever asks: they
 //!   expose only what anonymous visitors may view, and only titles, addresses and times.
 
+mod groups;
+mod referenced;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, DurationRound, TimeDelta, Utc};
@@ -52,7 +63,7 @@ use corlith_display::{Component, LabelPlacement, Presentation};
 use corlith_entity::{ConfigSchema, Entity, EntityQuery, Subtype};
 use corlith_listing::{
     AddressParameter, Context, Criterion, DOCUMENT_PREFIX, Feed, FieldMap, Layout, Listing,
-    MAX_LISTINGS, MAX_PAGE_SIZE, MAX_PAGES, On, Op, Show, VisitorInput,
+    MAX_LISTINGS, MAX_PAGE_SIZE, MAX_PAGES, On, Op, Show, ShownField, SortSpec, Used, VisitorInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -63,6 +74,8 @@ use crate::context::AppContext;
 use crate::governance::{Actor, Target as AuditTarget};
 use crate::media::PageMedia;
 use crate::module::Module;
+
+pub use groups::{Grouped, grouped};
 
 /// The module's name (reserved).
 pub const LISTINGS_MODULE: &str = "listings";
@@ -241,7 +254,7 @@ impl ConfigSchema for ListingSchema {
         let mut data = data.clone();
         let mut changed = false;
         if rename.entity_type.as_str() == crate::terms::TERM {
-            corlith_listing::definition::each_compared(&mut data, &mut |_, text| {
+            corlith_listing::definition::each_compared(&mut data, &mut |_, _, text| {
                 let renamed = corlith_core::KeyName::parse(text)
                     .and_then(|name| name.renamed(&rename.from, &rename.to));
                 if let Some(renamed) = renamed {
@@ -407,6 +420,25 @@ async fn path_problems(
     Ok(problems)
 }
 
+/// The stored subtypes `listing` is checked against and reads its fields from: those of its own
+/// type, and where it looks through references, those of every type a listing may look at.
+pub async fn looked_at(ctx: &AppContext, listing: &Listing) -> Result<Vec<Subtype>> {
+    let mut subtypes = ctx.subtypes.list(&listing.entity_type).await?;
+    if looks_through(listing) {
+        for entity_type in LISTED_TYPES {
+            if entity_type != listing.entity_type.as_str() {
+                subtypes.extend(ctx.subtypes.list(&Identifier::new(entity_type)?).await?);
+            }
+        }
+    }
+    Ok(subtypes)
+}
+
+/// Whether what `listing` shows may depend on items its own name through a reference field.
+fn looks_through(listing: &Listing) -> bool {
+    listing.groups.is_some() || !listing.followed().is_empty()
+}
+
 /// The problems of `listing` on this site: its own checks, against its subtypes (stored), the
 /// presentation it shows results in, and its page path against `listings` (the others).
 pub async fn check_site(
@@ -418,7 +450,7 @@ pub async fn check_site(
     if !errors.get("entity_type").is_empty() {
         return Ok(errors);
     }
-    let subtypes = ctx.subtypes.list(&listing.entity_type).await?;
+    let subtypes = looked_at(ctx, listing).await?;
     for (key, messages) in listing.problems_against(&subtypes).iter() {
         for message in messages {
             if !errors.get(key).contains(message) {
@@ -427,10 +459,9 @@ pub async fn check_site(
         }
     }
     if let Some(name) = listing.show.presentation() {
-        for subtype in subtypes
-            .iter()
-            .filter(|subtype| listing.subtypes.contains(&subtype.name))
-        {
+        for subtype in subtypes.iter().filter(|subtype| {
+            subtype.entity_type == listing.entity_type && listing.subtypes.contains(&subtype.name)
+        }) {
             match ctx.display.presentation(subtype, name).await {
                 Ok(_) => {}
                 Err(Error::NotFound(_)) => {
@@ -659,29 +690,31 @@ pub(crate) async fn check_import(
         // Malformed documents are refused by the schema with their own message.
         .filter_map(|(name, data)| parse(name, data).ok())
         .collect();
-    let subtype_of = |entity_type: &Identifier, subtype: &Identifier| -> Option<Subtype> {
-        let document = Subtype::config_name(entity_type, subtype);
-        documents
-            .get(&document)
-            .or_else(|| stored.get(&document))
-            .and_then(|data| serde_json::from_value::<Subtype>(data.clone()).ok())
-    };
+    // Every subtype a listing may cover or look at, as it will be stored.
+    let mut all: BTreeMap<&str, Subtype> = BTreeMap::new();
+    for (document, data) in stored.iter().chain(documents) {
+        let is_one = LISTED_TYPES
+            .iter()
+            .any(|entity_type| document.starts_with(&format!("subtype.{entity_type}.")));
+        if is_one && let Ok(subtype) = serde_json::from_value::<Subtype>(data.clone()) {
+            all.insert(document, subtype);
+        }
+    }
+    let all: Vec<Subtype> = all.into_values().collect();
     for listing in &imported {
         let name = listing.document_name();
         let mut problems = alone(listing);
-        let subtypes: Vec<Subtype> = listing
-            .subtypes
-            .iter()
-            .filter_map(|subtype| subtype_of(&listing.entity_type, subtype))
-            .collect();
-        problems = merge(problems, listing.problems_against(&subtypes));
+        problems = merge(problems, listing.problems_against(&all));
         if let Some(presentation) = listing.show.presentation()
             && !matches!(
                 presentation,
                 corlith_display::FULL | corlith_display::SUMMARY
             )
         {
-            for subtype in &subtypes {
+            for subtype in all.iter().filter(|subtype| {
+                subtype.entity_type == listing.entity_type
+                    && listing.subtypes.contains(&subtype.name)
+            }) {
                 let document = Presentation::document(
                     subtype.entity_type.as_str(),
                     subtype.name.as_str(),
@@ -1011,24 +1044,53 @@ pub async fn prepare(ctx: &AppContext, listing: &Listing) -> Result<Prepared> {
         prepared.unavailable = Some(msg!("kernel-listings-types-gone").into());
         return Ok(prepared);
     }
-    let fields = match FieldMap::of(&subtypes) {
+    let all = if looks_through(listing) {
+        looked_at(ctx, listing).await?
+    } else {
+        Vec::new()
+    };
+    let fields = match FieldMap::among(&subtypes, &all) {
         Ok(fields) => fields,
         Err(problem) => {
             prepared.unavailable = Some(problem);
             return Ok(prepared);
         }
     };
+    // A type its references lead to may have changed without anybody looking at this listing.
+    if !all.is_empty()
+        && let Some(problem) = listing
+            .problems_against(&all)
+            .iter()
+            .find_map(|(_, problems)| problems.first().cloned())
+    {
+        prepared.unavailable = Some(problem);
+    }
     // Field access: subtypes some viewer may be refused fields of.
     let hooked: BTreeSet<Identifier> = subtypes
         .iter()
         .filter(|subtype| ctx.display.field_access_hooked(subtype))
         .map(|subtype| subtype.name.clone())
         .collect();
-    let hidable = |field: &Identifier| {
-        fields
-            .holders(field)
+    // The same of the items its reference fields name.
+    let mut hooked_there: BTreeSet<(Identifier, Identifier)> = BTreeSet::new();
+    for through in listing.followed() {
+        let target = fields.target(&through);
+        for subtype in target.into_iter().flat_map(|target| &target.subtypes) {
+            if ctx.display.field_access_hooked(subtype) {
+                hooked_there.insert((through.clone(), subtype.name.clone()));
+            }
+        }
+    }
+    let hidable = |used: &Used| match &used.through {
+        None => fields
+            .holders(&used.field)
             .iter()
-            .any(|holder| hooked.contains(holder))
+            .any(|holder| hooked.contains(holder)),
+        Some(through) => fields
+            .target(through)
+            .map_or(&[][..], |target| target.holders(&used.field))
+            .iter()
+            .any(|holder| hooked_there.contains(&(through.clone(), holder.clone()))),
     };
     if listing.fixed_fields().iter().any(hidable) {
         prepared.unavailable = Some(msg!("kernel-listings-fields-hidden").into());
@@ -1036,18 +1098,19 @@ pub async fn prepare(ctx: &AppContext, listing: &Listing) -> Result<Prepared> {
     prepared
         .listing
         .visitor_filters
-        .retain(|filter| !filter.field.as_ref().is_some_and(hidable));
+        .retain(|filter| !filter.fields().any(|used| hidable(&used)));
     prepared.listing.visitor_sorts.retain(|choice| {
         !choice
             .sort
             .iter()
-            .any(|sort| sort.field.as_ref().is_some_and(hidable))
+            .flat_map(SortSpec::fields)
+            .any(|used| hidable(&used))
     });
     // Access hooks: while any may decide, the database restriction is not the whole decision.
-    prepared.checked = subtypes.iter().any(|subtype| {
-        let names = crate::access::access_hooks(&subtype.entity_type, &subtype.name);
-        !matches!(ctx.hooks.idle(names.iter().map(String::as_str)), Ok(true))
-    });
+    prepared.checked = ctx.entity_access.decided_one_by_one(
+        &listing.entity_type,
+        subtypes.iter().map(|subtype| &subtype.name),
+    );
     prepared.subtypes = subtypes;
     prepared.fields = fields;
     Ok(prepared)
@@ -1091,6 +1154,10 @@ pub struct Results {
     pub more: bool,
     /// Where the next page starts, when there is one.
     pub next: Option<Continuation>,
+    /// Whether every item its references may lead to was looked at: past
+    /// [`MAX_REACHED`](crate::access::MAX_REACHED) of one kind, decided on one by one, the rest
+    /// count as not referenced.
+    pub reached: bool,
 }
 
 impl Results {
@@ -1157,12 +1224,15 @@ fn with_terms(
         .into_iter()
         .map(|item| match item {
             Criterion::Condition {
+                through,
                 on: On::Field,
                 field: Some(field),
                 op,
                 value,
                 quantifier,
-            } if fields.kind(&field) == Some(corlith_entity::FieldKind::Reference) => {
+            } if fields.kind_at(through.as_ref(), &field)
+                == Some(corlith_entity::FieldKind::Reference) =>
+            {
                 let found = match value {
                     Value::Array(values) => {
                         let had = values.len();
@@ -1173,6 +1243,7 @@ fn with_terms(
                 };
                 match found {
                     Some(value) => Criterion::Condition {
+                        through,
                         on: On::Field,
                         field: Some(field),
                         op,
@@ -1181,6 +1252,7 @@ fn with_terms(
                     },
                     None => Criterion::Condition {
                         // Nobody's items: there is no such account.
+                        through: None,
                         on: On::Author,
                         field: None,
                         op: Op::Eq,
@@ -1258,10 +1330,8 @@ fn query(
     {
         query = query.restrict(restriction);
     }
-    for (key, direction) in request.input.sort_keys(listing) {
-        query = query.sort(key, direction);
-    }
-    Ok(query)
+    corlith_listing::compile::ordered(query, request.input.sorts(listing), &prepared.fields)
+        .map_err(invalid)
 }
 
 /// The page size of `request` on `prepared`.
@@ -1295,7 +1365,8 @@ pub async fn count(
         ..*request
     };
     let named = Box::pin(terms_by_id(ctx, principal, prepared)).await?;
-    let query = query(ctx, &named, principal, &request, &code, &settings.default)?.limit(1);
+    let mut query = query(ctx, &named, principal, &request, &code, &settings.default)?.limit(1);
+    ctx.entity_access.reach(principal, &mut query, None).await?;
     Ok(Some(ctx.entity_access.query(principal, query).await?.total))
 }
 
@@ -1346,7 +1417,7 @@ pub async fn run(
     let (code, settings) = language(ctx, request.language).await?;
     let input = visible_references(ctx, principal, prepared, request.input).await?;
     let named = Box::pin(terms_by_id(ctx, principal, prepared)).await?;
-    let query = query(
+    let mut query = query(
         ctx,
         &named,
         principal,
@@ -1357,6 +1428,7 @@ pub async fn run(
         &code,
         &settings.default,
     )?;
+    results.reached = ctx.entity_access.reach(principal, &mut query, None).await?;
     if !prepared.checked {
         let offset = page * u64::from(size);
         let found = ctx
@@ -1377,30 +1449,12 @@ pub async fn run(
     let wanted = usize::try_from(size)
         .unwrap_or(usize::MAX)
         .saturating_add(1);
-    let mut position = request.after.map_or(0, |after| after.position);
-    let mut shown: Vec<(u64, Entity)> = Vec::new();
-    let mut scanned = 0usize;
-    let mut exhausted = false;
-    while shown.len() < wanted && scanned < budget {
-        let batch = (budget - scanned)
-            .min(wanted - shown.len())
-            .min(corlith_entity::MAX_LIMIT as usize);
-        let batch = u32::try_from(batch).unwrap_or(corlith_entity::MAX_LIMIT);
-        let found = ctx
-            .entity_access
-            .query(principal, query.clone().limit(batch).offset(position))
-            .await?;
-        let read = found.items.len();
-        for (index, item) in visible_at(ctx, principal, &found.items, &code).await? {
-            shown.push((position + index as u64, item));
-        }
-        scanned += read;
-        position += read as u64;
-        if read < batch as usize || position >= found.total {
-            exhausted = true;
-            break;
-        }
-    }
+    let from = request.after.map_or(0, |after| after.position);
+    let Scanned {
+        mut shown,
+        position,
+        exhausted,
+    } = scan(ctx, principal, &query, &code, from, wanted, budget).await?;
     let last = page + 1 < MAX_PAGES;
     results.next = match shown.get(size as usize) {
         // A row of the next page was seen: it starts there.
@@ -1421,6 +1475,57 @@ pub async fn run(
     Ok(results)
 }
 
+/// Rows of a query looked at one by one ([`scan`]).
+struct Scanned {
+    /// Those the viewer may view, each with its position.
+    shown: Vec<(u64, Entity)>,
+    /// The position after the last row read.
+    position: u64,
+    /// Whether that was the last row there is.
+    exhausted: bool,
+}
+
+/// The rows of `query` from `position` on that `principal` may view, in language `code`, each
+/// decided on by itself: until `wanted` are found or `budget` are looked at.
+async fn scan(
+    ctx: &AppContext,
+    principal: &Principal,
+    query: &EntityQuery,
+    code: &str,
+    mut position: u64,
+    wanted: usize,
+    budget: usize,
+) -> Result<Scanned> {
+    let mut shown: Vec<(u64, Entity)> = Vec::new();
+    let mut scanned = 0usize;
+    let mut exhausted = false;
+    while shown.len() < wanted && scanned < budget {
+        let batch = (budget - scanned)
+            .min(wanted - shown.len())
+            .min(corlith_entity::MAX_LIMIT as usize);
+        let batch = u32::try_from(batch).unwrap_or(corlith_entity::MAX_LIMIT);
+        let found = ctx
+            .entity_access
+            .query(principal, query.clone().limit(batch).offset(position))
+            .await?;
+        let read = found.items.len();
+        for (index, item) in visible_at(ctx, principal, &found.items, code).await? {
+            shown.push((position + index as u64, item));
+        }
+        scanned += read;
+        position += read as u64;
+        if read < batch as usize || position >= found.total {
+            exhausted = true;
+            break;
+        }
+    }
+    Ok(Scanned {
+        shown,
+        position,
+        exhausted,
+    })
+}
+
 /// `input` with the ids its visitor filters on references hold cut to the items `principal`
 /// may view (fifteenth review F13): which visible items name a hidden one is not told — a
 /// hidden item's id matches nothing, as an unknown id does, like the term address parameter.
@@ -1436,9 +1541,10 @@ async fn visible_references(
             .listing
             .visitor_filters
             .get(chosen.index)
-            .and_then(|filter| filter.field.as_ref())
-            .is_some_and(|field| {
-                prepared.fields.kind(field) == Some(corlith_entity::FieldKind::Reference)
+            .and_then(|filter| Some((filter.through.as_ref(), filter.field.as_ref()?)))
+            .is_some_and(|(through, field)| {
+                prepared.fields.kind_at(through, field)
+                    == Some(corlith_entity::FieldKind::Reference)
             });
         if !reference {
             continue;
@@ -1724,6 +1830,7 @@ async fn shown(
 ) -> Result<Shown> {
     let mut shown = Shown::default();
     let stored = crate::presented::stored(ctx, &results.items).await?;
+    let columns = referenced::columns(ctx, principal, prepared, &results.items, &stored).await?;
     for item in &results.items {
         // Deleted since the listing read it.
         let Some(raw) = stored.get(&item.id) else {
@@ -1736,7 +1843,7 @@ async fn shown(
         else {
             continue;
         };
-        let presented = match &prepared.listing.show {
+        let mut presented = match &prepared.listing.show {
             Show::Presentation { .. } => {
                 let name = prepared
                     .listing
@@ -1759,11 +1866,19 @@ async fn shown(
                 }
             }
             Show::Fields { fields, layout } => {
-                let presentation = fields_presentation(ctx, subtype, fields, *layout)?;
+                let own: Vec<Identifier> = fields
+                    .iter()
+                    .filter_map(|field| match field {
+                        ShownField::Own(field) => Some(field.clone()),
+                        ShownField::Referenced(_) => None,
+                    })
+                    .collect();
+                let presentation = fields_presentation(ctx, subtype, &own, *layout)?;
                 crate::presented::present_through(ctx, principal, item, raw, subtype, &presentation)
                     .await?
             }
         };
+        columns.add_to(&mut presented);
         shown.trees.insert(
             item.id.to_string(),
             serde_json::to_value(&presented.tree).map_err(Error::internal)?,
@@ -1782,6 +1897,11 @@ pub fn tags(listing: &Listing, items: &[Entity]) -> Result<Vec<Tag>> {
         crate::pages::authority_tag()?,
         Tag::entity_list(&listing.entity_type),
     ];
+    if looks_through(listing) {
+        for entity_type in LISTED_TYPES {
+            tags.push(Tag::entity_list(&Identifier::new(entity_type)?));
+        }
+    }
     for subtype in &listing.subtypes {
         tags.push(Tag::config(&Subtype::config_name(
             &listing.entity_type,
@@ -1833,30 +1953,12 @@ pub async fn describe(
             prepared.listing.clone(),
         )
         .await;
-    // The shown fields' labels as the covered subtypes have them in `language`.
-    let mut labels: BTreeMap<String, String> = BTreeMap::new();
-    if let Show::Fields { fields, .. } = &listing.show {
-        for subtype in &listing.subtypes {
-            let Ok(found) = ctx
-                .subtypes
-                .get_in(
-                    &listing.entity_type,
-                    subtype,
-                    languages.translated(language).then_some(language),
-                )
-                .await
-            else {
-                continue;
-            };
-            for field in fields {
-                if let Some(definition) = found.field(field.as_str()) {
-                    labels
-                        .entry(field.to_string())
-                        .or_insert_with(|| definition.label.clone());
-                }
-            }
-        }
-    }
+    let labels = referenced::Labels::of(
+        ctx,
+        prepared,
+        languages.translated(language).then_some(language),
+    )
+    .await;
     let show = match &listing.show {
         Show::Presentation { .. } => json!({
             "style": "presentation",
@@ -1867,15 +1969,7 @@ pub async fn describe(
             "layout": layout,
             "fields": fields
                 .iter()
-                .map(|field| {
-                    let label = labels.get(field.as_str()).cloned().unwrap_or_else(|| {
-                        prepared.fields.definition(field).map_or_else(
-                            || field.to_string(),
-                            |definition| definition.label.clone(),
-                        )
-                    });
-                    json!({ "name": field, "label": label })
-                })
+                .map(|field| json!({ "name": field.name(), "label": labels.column(field) }))
                 .collect::<Vec<_>>(),
         }),
     };
@@ -1885,7 +1979,10 @@ pub async fn describe(
         .map(|filter| {
             let input = match (
                 filter.on,
-                filter.field.as_ref().and_then(|f| prepared.fields.kind(f)),
+                filter
+                    .field
+                    .as_ref()
+                    .and_then(|f| prepared.fields.kind_at(filter.through.as_ref(), f)),
             ) {
                 _ if !filter.choices.is_empty() => "choice",
                 (corlith_listing::On::Created | corlith_listing::On::Updated, _)
@@ -1935,6 +2032,7 @@ pub async fn describe(
         "description": description,
         "entity_type": listing.entity_type,
         "show": show,
+        "groups": groups::describe(prepared, &labels, path.as_deref()),
         "empty_text": listing.empty_text,
         "paging": listing.paging,
         "visitor_filters": filters,

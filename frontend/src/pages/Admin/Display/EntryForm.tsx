@@ -3,22 +3,14 @@ import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { ArrangedList, SectionsEditor } from "../../../components/DisplayEditor";
 import { CheckboxField, Field } from "../../../components/Field";
-import { JsonInput, Select, TextArea, TextInput } from "../../../components/inputs";
+import { Select, TextArea, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { SettingsFields } from "../../../components/SettingsFields";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
-import { messageId } from "../../../lib/messages";
 import { displayUrl, entryFormUrl } from "../../../lib/routes";
 import type { DisplayEntryFormProps, DisplaySection, EntryFormComponentDefinition, EntryFormPayload } from "../../../types/contract";
 import type { JsonValue } from "../../../types/json";
-
-const SETTINGS_HINTS: Record<string, string> = {
-  text_line: messageId("admin-display-hint-placeholder"),
-  number: messageId("admin-display-hint-placeholder"),
-  text_area: messageId("admin-display-hint-rows"),
-  formatted_editor: messageId("admin-display-hint-rows"),
-  term_autocomplete: messageId("admin-display-hint-create-new"),
-};
 
 interface Data {
   label: string;
@@ -31,7 +23,7 @@ interface Data {
  * One entry form of a content type: which fields it offers, in what order and with which
  * input. A form can make a field required, never optional; a required field cannot be hidden.
  */
-export default function DisplayEntryForm({ subtype, document, built_in, inputs }: DisplayEntryFormProps) {
+export default function DisplayEntryForm({ subtype, document, built_in, inputs, image_renditions }: DisplayEntryFormProps) {
   const t = useT();
   const form = useAppForm<Data>({ label: document.label, components: document.components, hidden: document.hidden, sections: document.sections });
   const [announcement, setAnnouncement] = useState("");
@@ -42,7 +34,6 @@ export default function DisplayEntryForm({ subtype, document, built_in, inputs }
   };
   const definition = (name: string) => subtype.fields.find((field) => field.name === name);
   const labelOf = (name: string) => definition(name)?.label ?? name;
-  const hint = (input: string) => (Object.hasOwn(SETTINGS_HINTS, input) ? t(SETTINGS_HINTS[input] ?? "") : undefined);
   const choices = (field: string) => (Object.hasOwn(inputs, field) ? (inputs[field] ?? []) : []);
   return (
     <>
@@ -140,21 +131,17 @@ export default function DisplayEntryForm({ subtype, document, built_in, inputs }
                     />
                   )}
                 </Field>
-                <Field id={`form-settings-${component.field}`} label={t("admin-display-settings")} description={hint(component.input)}>
-                  {(control) => (
-                    <JsonInput
-                      // Another one starts with empty settings, so the text starts anew as well.
-                      key={component.input}
-                      {...control}
-                      objectOnly
-                      rows={2}
-                      value={component.settings as JsonValue}
-                      onValueChange={(settings) => {
-                        update({ ...component, settings: settings !== null && typeof settings === "object" && !Array.isArray(settings) ? settings : {} });
-                      }}
-                    />
-                  )}
-                </Field>
+                <SettingsFields
+                  key={component.input}
+                  id={`form-settings-${component.field}`}
+                  of={labelOf(component.field)}
+                  settings={choices(component.field).find((choice) => choice.name === component.input)?.settings ?? null}
+                  value={component.settings as Record<string, JsonValue>}
+                  renditions={image_renditions}
+                  onChange={(settings) => {
+                    update({ ...component, settings });
+                  }}
+                />
               </div>
             );
           }}

@@ -251,7 +251,7 @@ pub async fn step_up(
 
 /// Tell the owner of account `user` about `change` (mail to its confirmed address; a failure
 /// is logged, the change stands).
-async fn notify(ctx: &AppContext, actor: &Actor, user: Uuid, change: Message) {
+pub(super) async fn notify(ctx: &AppContext, actor: &Actor, user: Uuid, change: Message) {
     let account = match ctx.users.get(user).await {
         Ok(account) => account,
         Err(error) => {
@@ -549,6 +549,14 @@ pub async fn issue_enrolment_code(
     )
     .await?;
     lock.release().await?;
+    // The owner learns of it, for the code and the password together set up an authenticator.
+    notify(
+        ctx,
+        actor,
+        account.id,
+        msg!("kernel-two-step-change-code-issued"),
+    )
+    .await;
     Ok((account, code))
 }
 
@@ -560,24 +568,33 @@ fn signing_in(pending: &crate::two_step::PendingSignIn) -> Actor {
         .from_origin(pending.origin().clone())
 }
 
-/// The proof a sign-in that must set up an authenticator is asked for (F2): an issued
-/// enrolment code the account already has, or one mailed now to its confirmed address
-/// (audited `user.two_step.enrolment_code`, replacing an earlier mailed one). Returns whether
-/// one was mailed; without either the page tells the account to ask an administrator.
+/// The proof a sign-in that must set up an authenticator is asked for (F2): an enrolment code the
+/// account already has, or one mailed now to its confirmed address (audited
+/// `user.two_step.enrolment_code`). Returns whether a code is in the account's mailbox; without
+/// one the page tells the account to ask an administrator.
+///
+/// A mailed code that may still be used stays (F18): this sign-in proved a password and nothing
+/// else, so it must not make the code void that the owner may be about to enter. A code whose
+/// message was refused is taken back at once, or the next sign-in would wait for it.
 pub async fn offer_enrolment_code(
     ctx: &AppContext,
     pending: &crate::two_step::PendingSignIn,
 ) -> Result<bool> {
     let user = ctx.users.get(pending.user()).await?;
-    if ctx.users.enrolment_code_source(user.id).await? == Some(EnrolmentSource::Issued)
-        || !ctx.mail.is_configured()
-        || !ctx.mail.may_notify(&user).await?
-    {
+    if !ctx.mail.is_configured() || !ctx.mail.may_notify(&user).await? {
         return Ok(false);
+    }
+    if let Some(source) = ctx.users.enrolment_code_source(user.id).await? {
+        return Ok(source == EnrolmentSource::Mail);
     }
     let actor = signing_in(pending);
     let key = two_step_key(ctx).await?;
     let lock = ctx.governance.lock().await?;
+    // Another sign-in may have been quicker.
+    if let Some(source) = lock.users.enrolment_code_source(user.id).await? {
+        lock.release().await?;
+        return Ok(source == EnrolmentSource::Mail);
+    }
     let code = lock
         .users
         .issue_enrolment_code(&lock.witness(), user.id, &key, EnrolmentSource::Mail)
@@ -593,14 +610,38 @@ pub async fn offer_enrolment_code(
     let expires = chrono::Utc::now()
         + chrono::TimeDelta::from_std(EnrolmentSource::Mail.lifetime()).unwrap_or_default();
     let client = crate::mail::client_key(client_ip(&actor));
-    ctx.mail
+    let sent = ctx
+        .mail
         .two_step_enrolment(
             &user,
             &code.shown(),
             &expires.format("%Y-%m-%d %H:%M UTC").to_string(),
             &client,
         )
-        .await
+        .await;
+    if !matches!(sent, Ok(true)) {
+        take_back_enrolment_code(ctx, &actor, &user).await?;
+    }
+    sent
+}
+
+/// Make the mailed code of `user` void, whose message was not sent. One an administrator issued
+/// meanwhile stays.
+async fn take_back_enrolment_code(ctx: &AppContext, actor: &Actor, user: &User) -> Result<()> {
+    let lock = ctx.governance.lock().await?;
+    if lock.users.enrolment_code_source(user.id).await? == Some(EnrolmentSource::Mail) {
+        lock.users
+            .void_enrolment_codes(&lock.witness(), user.id)
+            .await?;
+        lock.record(
+            actor,
+            ENROLMENT_CODE,
+            Target::user(user),
+            json!({ "source": EnrolmentSource::Mail.as_str(), "sent": false }),
+        )
+        .await?;
+    }
+    lock.release().await
 }
 
 /// Start the setup an account that must use two-step sign-in needs before its first session,

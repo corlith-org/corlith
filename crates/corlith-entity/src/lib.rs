@@ -16,6 +16,7 @@ pub mod config_translation;
 mod entity;
 mod entity_type;
 mod field_type;
+mod grouping;
 pub mod hooks;
 mod kv;
 mod query;
@@ -43,12 +44,13 @@ pub use crate::field_type::{
     Embedded, EmbeddedFile, FORMATTED_TEXT, FieldType, FieldTypeRegistry, FormattedText,
     ReferenceTarget, canonical_datetime, english,
 };
+pub use crate::grouping::{Figures, Group, GroupBy, GroupKey, GroupOrder, Grouping, MAX_GROUPS};
 pub use crate::hooks::{EntityHook, FieldHook, MAX_HOOK_DEPTH, SubtypeHook, hook_depth};
 pub use crate::kv::{KvLimits, KvNamespace, KvStore, KvUsage, MAX_KV_KEY_BYTES};
 pub use crate::query::{
     Comparable, Condition, DEFAULT_LIMIT, Direction, EntityQuery, FieldKind, FieldRestriction,
-    MAX_LIMIT, MAX_RESTRICTION_SIZE, Page, Quantifier, Restriction, Rows, SortKey, TimeBound,
-    TimeOp,
+    MAX_LIMIT, MAX_RESTRICTION_SIZE, Page, Quantifier, Restriction, Rows, SortKey, Through,
+    TimeBound, TimeOp,
 };
 pub use crate::references::{
     EntityKind, IndexedReference, MAX_REFERENCE_CASCADE, OnDelete, Referrer,

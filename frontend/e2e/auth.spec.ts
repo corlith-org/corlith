@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { ADMIN_PASSWORD, ADMIN_USER, expect, login, logout, openInMenu, submit, test, unique, watchCsp } from "./support";
 
 test.describe("authentication", () => {
@@ -107,10 +107,31 @@ test.describe("authentication", () => {
     await expect(toAdministration(tab)).toHaveCount(0);
   }
 
-  /** The code of the sign-in page, as the client build names it. */
-  const LOGIN_CODE = /\/build\/assets\/Login-[^/]*\.js$/;
+  /** The code of the sign-in page: the scripts it loads that the front page does not. */
+  async function loginCode(browser: Browser): Promise<(url: URL) => boolean> {
+    const fresh = await browser.newContext();
+    const scripts = async (path: string) => {
+      const tab = await fresh.newPage();
+      const asked = new Set<string>();
+      tab.on("request", (request) => {
+        if (request.resourceType() === "script") {
+          asked.add(new URL(request.url()).pathname);
+        }
+      });
+      await tab.goto(path);
+      await tab.waitForLoadState("networkidle");
+      await tab.close();
+      return asked;
+    };
+    const front = await scripts("/");
+    const own = [...(await scripts("/login"))].filter((path) => !front.has(path));
+    await fresh.close();
+    expect(own).not.toEqual([]);
+    return (url) => own.includes(url.pathname);
+  }
 
-  test("a page saved again while the sign-in page loads is not shown by Back (fifty-sixth review AW1)", async ({ page, context }) => {
+  test("a page saved again while the sign-in page loads is not shown by Back (fifty-sixth review AW1)", async ({ page, context, browser }) => {
+    const LOGIN_CODE = await loginCode(browser);
     await login(page);
     const { other, asked } = await otherTab(context, "/");
     let release: () => void = () => undefined;
@@ -122,7 +143,7 @@ test.describe("authentication", () => {
       await route.continue();
     });
     await logout(page);
-    const wanted = other.waitForRequest(LOGIN_CODE);
+    const wanted = other.waitForRequest((request) => LOGIN_CODE(new URL(request.url())));
     asked.length = 0;
     await toAdministration(other).click();
     await wanted;
@@ -147,7 +168,9 @@ test.describe("authentication", () => {
   test("a sign-in page that does not load leaves no page of the account to go back to (fifty-sixth review AW1)", async ({
     page,
     context,
+    browser,
   }) => {
+    const LOGIN_CODE = await loginCode(browser);
     await login(page);
     const { other, asked } = await otherTab(context, "/");
     await other.route(LOGIN_CODE, (route) => route.abort());

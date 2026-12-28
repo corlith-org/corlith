@@ -270,6 +270,7 @@ async fn edit_update_and_stale_revision(db: Db) {
             "translation",
             "composition",
             "schedule",
+            "may_share",
         ],
     );
     assert_keys(&form.props["entity"], &ENTITY_KEYS);

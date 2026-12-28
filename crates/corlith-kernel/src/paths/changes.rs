@@ -4,7 +4,9 @@
 //! permission checked there, the write and its cache invalidation in one transaction with
 //! the audit record (the conventions of [`crate::governance`]). The content form's alias,
 //! metadata and menu placement are written after the item is saved ([`apply_form`]); the
-//! menu placement is a menu change, so it goes through the gate too.
+//! menu placement is a menu change, so it goes through the gate too. The alias and metadata
+//! writes are audited by their own transaction when they change something
+//! ([`super::PathsService`]).
 
 use std::collections::BTreeMap;
 
@@ -26,8 +28,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::runs::Run;
 use super::{
-    ALIAS_DELETE, ALIAS_REGENERATE, ALIAS_UPDATE, ALIASES_TAG, MENU_CREATE, MENU_DELETE,
+    ALIAS_DELETE, ALIAS_REGENERATE, ALIAS_UPDATE, ALIASES_TAG, Audit, MENU_CREATE, MENU_DELETE,
     MENU_INSTALL, MENU_UPDATE, MENUS_ADMINISTER, MENUS_TAG, PATHS_ADMINISTER, PATTERN_UPDATE,
     REDIRECT_CREATE, REDIRECT_DELETE, REDIRECT_PRUNE, REDIRECT_UPDATE, REDIRECTS_ADMINISTER,
     REDIRECTS_EXTERNAL, REDIRECTS_TAG, SETTINGS_UPDATE, site_context,
@@ -106,6 +109,7 @@ pub async fn set_alias(ctx: &AppContext, actor: &Actor, id: Uuid, path: &str) ->
         Target::of("alias", current.entity_id.to_string()),
         json!({
             "before": current.path, "after": path, "displaced": change.displaced,
+            "manual_before": current.manual, "manual": change.current.manual,
             // Old addresses the redirect cap pushed out: free again (twenty-third review P3).
             "evicted": change.evicted,
         }),
@@ -203,6 +207,8 @@ pub(crate) async fn give_address(
         ALIAS_UPDATE,
         Target::of("alias", id.to_string()),
         json!({
+            "manual_before": current.as_ref().map(|current| current.manual),
+            "manual": change.current.manual,
             "before": current.map(|current| current.path), "after": change.current.path,
             "displaced": change.displaced, "evicted": change.evicted,
         }),
@@ -505,7 +511,8 @@ async fn write_redirect(
         .namer()
         .named(&serde_json::to_value(&target).map_err(Error::internal)?);
     // A request for a path without a prefix is in this language (seventy-eighth review BS17).
-    let settings = ctx.languages.settings().await?;
+    // Read as stored, not through the cache: filling it would wait for the gate held here.
+    let settings = crate::language::LanguageService::load(&ctx.config.on(lock.db())).await?;
     let unprefixed = settings
         .languages
         .iter()
@@ -1474,7 +1481,13 @@ pub async fn check_held(
         return Ok(());
     }
     if let Some(meta) = &form.meta
-        && *meta != ctx.paths.item_meta(stored.id).await?
+        && *meta
+            != ctx
+                .paths
+                .store()
+                .metadata(stored.id)
+                .await?
+                .unwrap_or_default()
     {
         return Err(Error::invalid("meta", held_with_review()));
     }
@@ -1568,15 +1581,13 @@ async fn apply_form_now(
             }
         }
         Some((false, _)) => {
-            super::generated::follow_pattern(ctx, entity, true).await?;
+            super::generated::follow_pattern(ctx, entity, true, Audit::Each).await?;
         }
     }
     if entity.is_translation() {
         return paths.alias_of_in(entity_type, item, slot).await;
     }
-    if let Some(meta) = &form.meta
-        && *meta != paths.item_meta(entity.id).await?
-    {
+    if let Some(meta) = &form.meta {
         paths.write_meta(entity_type, entity.id, meta).await?;
     }
     if let Some(placement) = &form.menu {
@@ -1700,11 +1711,7 @@ pub async fn enqueue_regenerate(
             )
             .await?;
     }
-    let scope = match (&entity_type, &subtype) {
-        (Some(entity_type), Some(subtype)) => format!("{entity_type}.{subtype}"),
-        (Some(entity_type), None) => entity_type.clone(),
-        _ => "*".to_owned(),
-    };
+    let scope = scope(entity_type.as_deref(), subtype.as_deref());
     lock.record(
         actor,
         ALIAS_REGENERATE,
@@ -1735,7 +1742,9 @@ fn regenerated_types(job: &RegenerateAliases, routed: &super::RoutedTypes) -> Ve
 
 /// Run the regeneration (the job's handler): each item's generated alias — and each of its
 /// translations' — follows its subtype's pattern; manual aliases are kept. Progress is
-/// recorded as it goes (`total` counts items, translations included in `done`).
+/// recorded as it goes (`total` and `done` count items, `changed` their addresses, translations'
+/// among them). Audited once, `paths.alias.regenerate`, when it changed any: the count is written
+/// with each change ([`Run`]), so an attempt that is stopped has recorded what it changed.
 pub async fn regenerate(
     ctx: &AppContext,
     job: &RegenerateAliases,
@@ -1751,8 +1760,15 @@ pub async fn regenerate(
         })
     };
     let types = regenerated_types(job, ctx.paths.routed());
+    let (mut total, mut done, mut changed) = (0_u64, 0_u64, 0_u64);
+    // The run is the system's; who asked for it is in the record made when it was queued.
+    let run = Run::new(
+        ctx,
+        ALIAS_REGENERATE,
+        scope(job.entity_type.as_deref(), job.subtype.as_deref()),
+        json!({ "entity_type": job.entity_type, "subtype": job.subtype }),
+    );
     let outcome = async {
-        let (mut total, mut done, mut changed) = (0_u64, 0_u64, 0_u64);
         for entity_type in types {
             let mut query = EntityQuery::new(Identifier::new(entity_type)?)
                 .sort(SortKey::CreatedAt, Direction::Asc)
@@ -1770,6 +1786,9 @@ pub async fn regenerate(
                     break;
                 }
                 for entity in &page.items {
+                    // `done` counts items, `changed` addresses: an item's translations are
+                    // brought in line with it.
+                    run.reached("done", done + 1);
                     let versions = std::iter::once(entity.clone())
                         .chain(crate::language::translation::translations_of(ctx, entity).await?);
                     for version in versions {
@@ -1778,7 +1797,8 @@ pub async fn regenerate(
                         }
                         // One version whose alias cannot be made (every free form of it taken)
                         // keeps the job going.
-                        match super::generated::follow_pattern(ctx, &version, false).await {
+                        let audit = Audit::Run(&run);
+                        match super::generated::follow_pattern(ctx, &version, false, audit).await {
                             Ok(done) => {
                                 if done.moved {
                                     changed += 1;
@@ -1789,18 +1809,19 @@ pub async fn regenerate(
                             }
                             Err(error) => return Err(error),
                         }
-                        done += 1;
                     }
+                    done += 1;
                 }
                 offset += page.items.len() as u64;
                 set_progress(ctx, &progress("running", total, done, changed, None)).await;
             }
         }
-        Ok((total, done, changed))
+        Ok(())
     }
     .await;
+    run.ended(ctx).await?;
     match outcome {
-        Ok((total, done, changed)) => {
+        Ok(()) => {
             set_progress(ctx, &progress("done", total.max(done), done, changed, None)).await;
             Ok(changed)
         }
@@ -1812,6 +1833,15 @@ pub async fn regenerate(
             .await;
             Err(error)
         }
+    }
+}
+
+/// What a regeneration covers, as its records name it.
+fn scope(entity_type: Option<&str>, subtype: Option<&str>) -> String {
+    match (entity_type, subtype) {
+        (Some(entity_type), Some(subtype)) => format!("{entity_type}.{subtype}"),
+        (Some(entity_type), None) => entity_type.to_owned(),
+        _ => "*".to_owned(),
     }
 }
 
@@ -1886,6 +1916,65 @@ mod tests {
             .await
             .expect("read");
         assert!(none.is_none(), "neither the refusals nor the try wrote one");
+    }
+
+    /// An address written by a plugin's call is recorded as the plugin's; one nobody in
+    /// particular writes, as the system's. (The operator's: `corlith-cli`, `content_files.rs`.)
+    #[corlith_db::test]
+    async fn an_address_write_is_recorded_as_whose_it_is(db: corlith_db::Db) {
+        let app = crate::AppBuilder::testing(db).build().await.expect("built");
+        let ctx = app.context();
+        save_pattern(
+            ctx,
+            &Actor::system(),
+            "content",
+            "article",
+            "{title}",
+            "",
+            "",
+        )
+        .await
+        .expect("pattern");
+        let save = |title: &str| {
+            let item = corlith_entity::NewEntity::new(
+                Identifier::new(crate::CONTENT).expect("name"),
+                Identifier::new("article").expect("name"),
+                corlith_entity::EntityData::new(title)
+                    .published(true)
+                    .field("body", json!("Body")),
+            );
+            async move {
+                ctx.entities
+                    .create(item, corlith_entity::RevisionMeta::default())
+                    .await
+                    .map(drop)
+            }
+        };
+        let plugin = Identifier::new("tests").expect("name");
+        super::super::as_plugin(&plugin, save("by plugin"))
+            .await
+            .expect("written");
+        save("by nobody").await.expect("written");
+        crate::revisions::carry_out(ctx).await.expect("carried");
+        let entries = crate::governance::audit_log(
+            ctx,
+            &crate::governance::AuditQuery {
+                action: Some(ALIAS_UPDATE.name().to_owned()),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("audit")
+        .entries;
+        let who = |path: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.summary["after"] == json!(path))
+                .map(|entry| entry.actor_kind.clone())
+        };
+        assert_eq!(who("/by-plugin").as_deref(), Some("plugin"), "{entries:?}");
+        assert_eq!(who("/by-nobody").as_deref(), Some("system"));
     }
 
     #[test]

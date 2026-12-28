@@ -480,6 +480,29 @@ async fn listing_piece(
         language: Some(page.language),
         after: None,
     };
+    let languages = ctx.languages.settings().await?;
+    if let Some(groups) = crate::listings::grouped(ctx, principal, &prepared, &request).await? {
+        if groups.items.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(Resolved {
+            piece: json!({
+                "kind": "listing",
+                "id": placement.id,
+                "title": title(placement),
+                "listing": crate::listings::describe(ctx, &prepared, page.language, &languages).await,
+                "groups": groups,
+                "items": [],
+                "displays": {},
+                "markup": {},
+                "media": {},
+                "urls": {},
+                "more": groups.more,
+            }),
+            shareable: true,
+            tags: crate::listings::tags(&listing, &[])?,
+        }));
+    }
     let results = crate::listings::run(ctx, principal, &prepared, &request).await?;
     if results.items.is_empty() {
         return Ok(None);
@@ -509,7 +532,6 @@ async fn listing_piece(
     if let Value::Object(urls) = &mut urls {
         urls.extend(own);
     }
-    let languages = ctx.languages.settings().await?;
     let items: Vec<Value> = shown
         .items
         .iter()
@@ -517,12 +539,15 @@ async fn listing_piece(
             json!({ "id": item.id, "title": item.title, "subtype": item.subtype, "language": item.language })
         })
         .collect();
+    let mut tags = crate::listings::tags(&listing, &results.items)?;
+    tags.extend(shown.media.tags.iter().cloned());
     Ok(Some(Resolved {
         piece: json!({
             "kind": "listing",
             "id": placement.id,
             "title": title(placement),
             "listing": crate::listings::describe(ctx, &prepared, page.language, &languages).await,
+            "groups": null,
             "items": items,
             "displays": shown.trees,
             "markup": markup,
@@ -532,7 +557,7 @@ async fn listing_piece(
         }),
         // A private file is shown only after an access check, per viewer.
         shareable: shown.media.shareable(),
-        tags: shown.media.tags,
+        tags,
     }))
 }
 

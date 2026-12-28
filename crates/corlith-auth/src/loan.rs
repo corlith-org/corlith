@@ -32,10 +32,18 @@ pub struct RoleLoan {
 
 /// The roles lent to `user` whose end is still to come.
 pub(crate) fn in_force(user: Uuid) -> SelectStatement {
+    lent_to(&[user]).column("role").to_owned()
+}
+
+/// The accounts among `users` with each role lent to them whose end is still to come.
+pub(crate) fn in_force_among(users: &[Uuid]) -> SelectStatement {
+    lent_to(users).columns(["user_id", "role"]).to_owned()
+}
+
+fn lent_to(users: &[Uuid]) -> SelectStatement {
     Query::select()
-        .column("role")
         .from(TABLE)
-        .and_where(Expr::col("user_id").eq(user))
+        .and_where(Expr::col("user_id").is_in(users.iter().copied()))
         .and_where(Expr::col("ends_at").gt(Timestamp::now()))
         .to_owned()
 }

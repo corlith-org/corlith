@@ -264,6 +264,10 @@ fn decides(name: &str) -> Option<&'static str> {
         "search: it decides what is found"
     } else if prefix == crate::context::SITE_CONFIG {
         "the site's settings: they decide what the front page shows"
+    } else if prefix == crate::renditions::DOCUMENT {
+        "image renditions: they decide which smaller pictures the site makes of its images"
+    } else if prefix == crate::editorial::share::SHARE_DOCUMENT {
+        "links that share a preview: it decides how long one may show what is not published"
     } else if prefix == crate::films::DOCUMENT {
         "films: it decides which outside services the site's pages may play them from"
     } else {

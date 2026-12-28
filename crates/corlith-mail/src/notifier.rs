@@ -160,43 +160,6 @@ impl AccountLinks {
 tokio::task_local! {
     /// The notices raised by the auth flow an [`AccountRequest`] job is running.
     static CAPTURED: RefCell<Vec<AccountNotice>>;
-    /// The page a sign-up asked to return to, kept on the mailed links.
-    static ONWARD: RefCell<Option<String>>;
-}
-
-fn safe_onward(to: Option<String>) -> Option<String> {
-    to.filter(|to| {
-        to.len() <= 2_000
-            && to.starts_with('/')
-            && !to.starts_with("//")
-            && !to.contains('\\')
-            && !to.chars().any(char::is_control)
-    })
-}
-
-fn query_value(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
-fn current_onward() -> Option<String> {
-    ONWARD.try_with(|slot| slot.borrow().clone()).ok().flatten()
-}
-
-fn with_onward(url: String) -> String {
-    match current_onward() {
-        Some(to) if url.contains('?') => format!("{url}&to={}", query_value(&to)),
-        Some(to) => format!("{url}?to={}", query_value(&to)),
-        None => url,
-    }
 }
 
 /// The `corlith_auth::AccountNotifier` to plug into `UserService::with_self_service`. It
@@ -315,9 +278,6 @@ pub struct AccountRequest {
     /// queued before languages were recorded, or outside a request).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// A same-origin page to keep on the mailed link, so sign-up can return there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub onward: Option<String>,
     /// Set by the job itself, once the request was counted and its message not delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<Waiting>,
@@ -375,13 +335,13 @@ impl AccountRequest {
                 .and_then(language_shape)
                 .map(str::to_owned),
             waiting: None,
-            onward: None,
         }
     }
 }
 
-/// What was requested. (A sign-up queued by an earlier version also carried a username, or a choice
-/// about update mail; both are ignored, for the holder of the link makes them.)
+/// What was requested. (A sign-up queued by an earlier version also carried a username, a choice
+/// about update mail or a page to go on to; all are ignored, for they are the choice of whoever
+/// holds the link, not of whoever typed the address.)
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RequestKind {
@@ -610,27 +570,13 @@ impl AccountRequests {
     ) -> Result<RequestOutcome> {
         let email = sign_up.email.trim();
         validate_sign_up_email(email).into_result()?;
-        self.request_registration_keeping(sign_up, client_ip, None)
-            .await
-    }
-
-    /// The same as [`Self::request_registration`], keeping `onward` on the mailed links.
-    pub async fn request_registration_keeping(
-        &self,
-        sign_up: SignUp,
-        client_ip: Option<IpAddr>,
-        onward: Option<String>,
-    ) -> Result<RequestOutcome> {
-        let email = sign_up.email.trim();
-        validate_sign_up_email(email).into_result()?;
-        let mut request = AccountRequest::new(
+        self.enqueue(AccountRequest::new(
             RequestKind::Registration {
                 email: email.to_owned(),
             },
             client_ip,
-        );
-        request.onward = safe_onward(onward);
-        self.enqueue(request).await
+        ))
+        .await
     }
 
     /// Send `ask.address` a link that confirms it for an account whose address is `of`: a shape
@@ -860,15 +806,10 @@ impl AccountRequests {
         let requested = request.language.as_deref().and_then(language_shape);
         let messages = self.inner.flows.messages(requested, notice).await;
         let composed = async { self.compose(notice) };
-        let onward = RefCell::new(request.onward.clone());
-        let email = ONWARD
-            .scope(onward, async {
-                match messages {
-                    Some(messages) => corlith_i18n::within(messages, composed).await,
-                    None => composed.await,
-                }
-            })
-            .await?;
+        let email = match messages {
+            Some(messages) => corlith_i18n::within(messages, composed).await,
+            None => composed.await,
+        }?;
         if let Some(waiting) = &mut request.waiting {
             waiting.message = Some(email.message_id.clone());
             ctx.keep(&*request).await?;
@@ -894,7 +835,7 @@ impl AccountRequests {
                 template::VERIFY_EMAIL,
                 json!({
                     "site_name": site,
-                    "link": with_onward(links.with_token(&links.verify_path, token)),
+                    "link": links.with_token(&links.verify_path, token),
                     "expires_at": expiry(expires_at),
                 }),
             ),
@@ -902,7 +843,7 @@ impl AccountRequests {
                 template::ALREADY_REGISTERED,
                 json!({
                     "site_name": site,
-                    "login_link": with_onward(links.page(&links.login_path)),
+                    "login_link": links.page(&links.login_path),
                     "reset_link": links.page(&links.forgot_path),
                 }),
             ),
@@ -1033,7 +974,6 @@ mod tests {
             client_ip: None,
             language: None,
             waiting: None,
-            onward: None,
         };
         assert!(!format!("{request:?}").contains("lice"));
         assert!(!format!("{:?}", SignUpOverflow(request.clone())).contains("lice"));
@@ -1056,7 +996,6 @@ mod tests {
             client_ip: None,
             language: None,
             waiting: None,
-            onward: None,
         };
         assert_eq!(told_apart_by(&same), key, "one key per mailbox");
         let unparsable = AccountRequest {
@@ -1066,7 +1005,6 @@ mod tests {
             client_ip: None,
             language: None,
             waiting: None,
-            onward: None,
         };
         assert_eq!(told_apart_by(&unparsable), "not an address");
         // Each account that asks to confirm an address has a request of its own.
@@ -1080,7 +1018,6 @@ mod tests {
             client_ip: None,
             language: None,
             waiting: None,
-            onward: None,
         };
         let own = ask(1, 0, "alice@example.com");
         let key = told_apart_by(&own);
@@ -1105,11 +1042,16 @@ mod tests {
         // So is one with the choice about update mail, which goes nowhere.
         let ticked: AccountRequest = serde_json::from_value(json!({
             "kind": { "kind": "registration", "email": "b@example.com", "updates_opt_in": true },
-            "client_ip": null
+            "client_ip": null,
+            "onward": "/a-page"
         }))
         .expect("reads");
+        // Nor is a page to go on to kept, with which one was queued until the eighty-fourth review.
         let kept = serde_json::to_string(&ticked).expect("serializes");
-        assert!(!kept.contains("updates"), "{kept}");
+        assert!(
+            !kept.contains("updates") && !kept.contains("a-page"),
+            "{kept}"
+        );
         assert!(
             old.language.is_none(),
             "requests queued before languages read as none"

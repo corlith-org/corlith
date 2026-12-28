@@ -3,7 +3,8 @@ import { App } from "@inertiajs/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ANONYMOUS } from "./test/harness";
-import { entity } from "./test/fixtures";
+import { late } from "./components/parts/basic/late";
+import { entity, listingDescription } from "./test/fixtures";
 import { ENGLISH } from "./test/messages";
 import { noted, writtenTag, type Written } from "./lib/written";
 
@@ -38,7 +39,7 @@ async function serverRenderedDocument(): Promise<HTMLElement> {
 
 /** The same, and what the server wrote on it. */
 async function notedDocument(shown = PAGE): Promise<{ drawn: HTMLElement; written: Written }> {
-  const component = await resolvePage(PAGE.component);
+  const component = await resolvePage(shown.component);
   const { drawn: markup, written } = noted(() => renderToString(
     appTree(App as never, {
       initialPage: shown,
@@ -93,6 +94,35 @@ describe("hydration of server-rendered pages", () => {
     expect(el.querySelector("h2")).toBe(heading);
     expect(heading?.textContent).toBe("Hydrated story");
     expect(errors).not.toHaveBeenCalled();
+  });
+
+  /** A listing's groups are fetched when a page has them: the server's page shows them all the same. */
+  const described = listingDescription({ groups: { label: "Author", layout: "table", totals: [{ of: "count", label: null, date: false }], link: null, path: "/news" } });
+  const groups = { items: [{ name: "Ada", value: "a1", totals: [2] }], more: false, withheld: false };
+  const piece = { kind: "listing", id: "by-author", title: "By author", listing: described, groups, items: [], displays: {}, markup: {}, media: {}, urls: {}, more: false };
+  const listingPage = { component: "Site/Listing", props: { ...PAGE.props, listing: described, parameter: null, chosen: { filters: {}, sort: null }, results: { items: [], page: 1, pages: 1, total: 0, more: false, groups } } };
+  const pieceInAZone = { component: "Site/Home", props: { ...PAGE.props, theme: { zones: ["before_content"] }, layout: { canonical_url: "https://example.org/", menus: {}, breadcrumbs: [], meta: { title: "Acme", description: "", noindex: false, og: { title: "Acme", description: "", type: "website", url: "https://example.org/", site_name: "Acme" } }, zones: { before_content: [piece] } } } };
+
+  it.each([listingPage, pieceInAZone])("hydrates $component with a listing's groups, whose code it fetches first", async (page) => {
+    const groupParts = await import("./components/ListingGroups");
+    const errors = vi.spyOn(console, "error");
+    late.groups = groupParts;
+    const { drawn: el } = await notedDocument({ ...PAGE, ...page });
+    // What the server sends holds the groups.
+    const table = el.querySelector("table.listing-groups");
+    expect(table?.textContent).toContain("Ada");
+    delete late.groups;
+
+    await boot();
+
+    await vi.waitFor(() => {
+      expect(late.groups).toBe(groupParts);
+    });
+    await new Promise((done) => setTimeout(done, 100));
+    // Taken over as it was: not emptied, not drawn again.
+    expect(el.querySelector("table.listing-groups")).toBe(table);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
   });
 
   it("keeps the time the server wrote where the site has a zone", async () => {

@@ -567,11 +567,14 @@ async fn get_card(call: &Call) -> Outcome {
     let ctx = call.ctx();
     let principal = call.principal();
     open_at(call, &crate::cards::page_path(id)).await?;
-    let seen = crate::cards::seen(ctx, principal, id)
+    let mut seen = crate::cards::seen(ctx, principal, id)
         .await
         .map_err(framework_error)?
         .ok_or_else(ApiError::not_found)?;
     let subtype = crate::cards::subtype(ctx).await.map_err(framework_error)?;
+    items::withhold_references(ctx, principal, &mut [(&subtype, &mut seen.card.fields)])
+        .await
+        .map_err(framework_error)?;
     let rendered = ctx
         .text
         .rendered_fields(&subtype, &seen.card.fields)
@@ -1621,6 +1624,14 @@ async fn get_revision(call: &Call) -> Outcome {
         .map_err(framework_error)?;
     let mut revision = revision;
     revision.fields.retain(|field, _| visible.contains(field));
+    // As the item itself is presented.
+    items::withhold_references(
+        ctx,
+        call.principal(),
+        &mut [(&subtype, &mut revision.fields)],
+    )
+    .await
+    .map_err(framework_error)?;
     let rendered = ctx
         .text
         .rendered_fields(&subtype, &revision.fields)

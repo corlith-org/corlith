@@ -33,6 +33,8 @@ admin-listings-form-style-presentation = Par une présentation
 admin-listings-form-style-fields = Sous forme de champs choisis
 admin-listings-form-presentation = Présentation
 admin-listings-form-fields = Champs
+admin-listings-form-fields-of = Champs des éléments de « { $reference } »
+admin-listings-form-groups = Groupes
 admin-listings-form-layout = Disposition
 admin-listings-form-table = Tableau
 admin-listings-form-list = Liste
@@ -104,6 +106,29 @@ admin-listings-editor-add-filter = Ajouter un filtre de visiteur
 admin-listings-editor-remove-filter = Retirer le filtre { $key }
 admin-listings-editor-add-visitor-sort = Ajouter un tri de visiteur
 admin-listings-editor-remove-visitor-sort = Retirer le tri { $key }
+admin-listings-editor-whose = De quoi
+admin-listings-editor-itself = L’élément listé
+admin-listings-editor-sort-through = { $reference } – { $field }
+
+## Groups of the items.
+admin-listings-groups-has = Afficher d’abord des groupes d’éléments
+admin-listings-groups-help = La page et son bloc affichent les groupes avec leurs chiffres. Un groupe mène à ses éléments si les visiteurs peuvent filtrer sur le même champ, ou si l’adresse de la page le reçoit. Seuls les éléments qu’un visiteur peut voir sont comptés.
+admin-listings-groups-field = Grouper par
+admin-listings-groups-no-field = Ces types de contenu n’ont aucun champ par lequel grouper : il faut une référence, ou un champ de texte court, de nombre ou oui-non à une seule valeur.
+admin-listings-groups-totals = Chiffres de chaque groupe
+admin-listings-groups-total = Chiffre { $number }
+admin-listings-groups-of = Du champ
+admin-listings-groups-add-total = Ajouter un chiffre
+admin-listings-groups-remove-total = Retirer le chiffre { $number }
+admin-listings-groups-order = Ordre des groupes
+admin-listings-groups-by-name = Par nom
+admin-listings-groups-by-count = Par nombre d’éléments
+admin-listings-groups-limit = Nombre maximal de groupes affichés
+admin-listings-groups-figure-count = Nombre d’éléments
+admin-listings-groups-figure-sum = Somme
+admin-listings-groups-figure-average = Moyenne
+admin-listings-groups-figure-minimum = Le plus petit ou le plus ancien
+admin-listings-groups-figure-maximum = Le plus grand ou le plus récent
 
 ## Libellés des propriétés et des comparaisons.
 admin-listings-on-title = Titre
@@ -135,6 +160,8 @@ admin-listings-preview-unavailable = Cette liste n'affiche rien : { $why }.
 admin-listings-preview-failed = L'aperçu n'a pas pu être chargé.
 admin-listings-preview-none = Rien ne correspond.
 admin-listings-preview-more = D'autres résultats suivent sur les pages suivantes.
+admin-listings-preview-partial = Les éléments auxquels mènent les références n’ont pas tous été examinés, car les règles d’accès décident de chacun séparément : les autres comptent comme non référencés.
+admin-listings-preview-groups = Quand un visiteur choisit un groupe, ses éléments sont affichés :
 admin-listings-preview-checked = Aucun total n'est affiché : les règles d'accès décident élément par élément.
 admin-listings-preview-count = { $total ->
     [one] 1 résultat

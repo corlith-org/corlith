@@ -108,6 +108,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::context::AppContext;
+use credentials::{Concerned, Subject};
 
 pub mod accounts;
 pub mod address;
@@ -117,9 +118,11 @@ pub mod approval_notices;
 pub mod approvals;
 pub mod audit;
 pub mod browse;
+pub(crate) mod credentials;
 pub mod first_run;
 pub(crate) mod loans;
 pub mod operations;
+pub mod own_sessions;
 pub mod plugins;
 #[cfg(test)]
 mod step_up_coverage;
@@ -411,6 +414,7 @@ pub const WRITERS: &[&str] = &[
     "governance::approvals::{ask, approve, refuse, enable, disable, sweep, follow_askers} (what tokens asked a person for)",
     "governance::undo::undo (a recorded change taken back, through the function that made it)",
     "governance::two_step::{start, confirm, cancel, replace_recovery_codes, remove, reset, issue_enrolment_code, offer_enrolment_code, start_at_sign_in, confirm_at_sign_in} (two-step sign-in: credentials)",
+    "governance::own_sessions::{list, end} (a person's own sessions)",
     "governance::reset_site_key (the operator: a site key that cannot be read)",
     "governance::operations::{maintenance_on, maintenance_off, begin_deploy, end_deploy, step_done, step_undone} (maintenance mode and deploys: audit records)",
     "governance::operations::start_backup (a backup asked for: audit record)",
@@ -420,6 +424,7 @@ pub const WRITERS: &[&str] = &[
     "editorial::save_settings (configuration: audit records)",
     "language::save_settings (configuration: audit records)",
     "editorial::schedule::set, editorial::schedule::run_due (scheduled publishing: audit records)",
+    "editorial::share::{save_settings, make, withdraw, withdraw_own, open, follow_makers} (links that share a preview: configuration, audit records)",
 ];
 
 /// The tables only the authority gate writes. Modules are handed a database handle that
@@ -1483,6 +1488,11 @@ pub struct Origin {
     /// The agent that token was made for ([`agents`]): the acting account is its owner's, and
     /// the agent is who acts. Stated only with its token ([`of_agent`](Self::of_agent)).
     agent: Option<Uuid>,
+    /// The credential epoch the session was signed in under, for what is to end with it
+    /// ([`credentials`]).
+    epoch: Option<i64>,
+    /// The key that session is stored under, for what is to end with that one session.
+    stored_session: Option<String>,
 }
 
 impl Origin {
@@ -1494,11 +1504,13 @@ impl Origin {
 
     /// The origin of a request made through browser session `session` from `ip`: its digest,
     /// and whether its account stepped up within the window (read from the session by the
-    /// caller). The one way to state [`Bearer::Session`].
+    /// caller), like the credential epoch it was signed in under, `None` while nobody is. The one
+    /// way to state [`Bearer::Session`].
     pub(crate) fn of_session(
         session: &corlith_http::session::Session,
         ip: Option<String>,
         stepped_up: bool,
+        epoch: Option<i64>,
     ) -> Self {
         Self {
             ip,
@@ -1507,6 +1519,9 @@ impl Origin {
             bearer: Bearer::Session,
             token: None,
             agent: None,
+            // Of a session with nobody in it nothing ends.
+            stored_session: epoch.and_then(|_| corlith_http::session::stored_key(session)),
+            epoch,
         }
     }
 
@@ -1519,6 +1534,8 @@ impl Origin {
             bearer: Bearer::Token,
             token: Some(token),
             agent: None,
+            epoch: None,
+            stored_session: None,
         }
     }
 
@@ -1580,6 +1597,24 @@ impl Origin {
     #[must_use]
     pub fn testing_agent(mut self, agent: Uuid) -> Self {
         self.agent = Some(agent);
+        self
+    }
+
+    /// The origin of a session signed in under credential epoch `epoch` (`testing` feature only).
+    #[cfg(feature = "testing")]
+    pub fn testing_session(epoch: i64) -> Self {
+        Self {
+            bearer: Bearer::Session,
+            epoch: Some(epoch),
+            ..Self::default()
+        }
+    }
+
+    /// The same origin, of the session stored under `key` (`testing` feature only).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn testing_stored_session(mut self, key: impl Into<String>) -> Self {
+        self.stored_session = Some(key.into());
         self
     }
 
@@ -2358,6 +2393,8 @@ impl Actor {
                 },
                 token: recorded.token,
                 agent: recorded.agent,
+                epoch: None,
+                stored_session: None,
             },
             front: recorded.front.as_deref().and_then(Source::named),
             ceiling: None,
@@ -2547,6 +2584,8 @@ pub struct Governance {
     committed: Arc<std::sync::OnceLock<CommitHook>>,
     /// Run in every change's transaction with the audit actions it recorded.
     changed: Arc<std::sync::Mutex<Vec<ChangeHook>>>,
+    /// Run in the transaction of every change that may take something from somebody.
+    taken: Arc<std::sync::OnceLock<TakenHook>>,
     /// The application's cache, invalidated inside every change's transaction.
     cache: Arc<std::sync::OnceLock<corlith_cache::Cache>>,
     /// What this process recorded of self-service requests this hour (eighth review Y9).
@@ -2748,6 +2787,45 @@ impl fmt::Debug for ChangeHook {
     }
 }
 
+/// Run in the transaction of a change that may take from somebody what they act with, or a
+/// permission, after the [`Changed`] callbacks: with a handle in that transaction and whom it is
+/// about ([`credentials::TAKES`]). Unlike those it reads and deletes what others may hold, so **it
+/// cannot refuse the change** (eighty-fourth review CA2): it returns nothing, and does its work
+/// [`apart`], so that what failed is undone alone. Each of its lock waits is bounded by
+/// [`TAKEN_LIMIT`] on the database server, and it looks at the same limit for the whole between its
+/// statements, for the gate is held meanwhile.
+pub(crate) type Taken = Arc<
+    dyn Fn(Db, Concerned) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// How long the [`Taken`] callback may hold the gate, and each of its lock waits last.
+pub(crate) const TAKEN_LIMIT: Duration = Duration::from_secs(2);
+
+/// The [`Taken`] callback, shown in debug output by its presence only.
+#[derive(Clone)]
+struct TakenHook(Taken);
+
+impl fmt::Debug for TakenHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TakenHook")
+    }
+}
+
+/// Run `work`, whose statements are on `db`, a handle in an open transaction, all of it or none:
+/// behind a savepoint, to which a failure goes back. The transaction itself goes on.
+pub(crate) async fn apart<T>(
+    db: &Db,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let savepoint = db.begin_write().await?;
+    match work.await {
+        Ok(done) => savepoint.commit().await.map(|()| done),
+        Err(error) => Err(rolled_back(savepoint.rollback().await, error)),
+    }
+}
+
 /// Held while a change is checked and applied. Its services run in the lock's
 /// transaction and are private to this module (the gate is the only writer);
 /// [`release`](Self::release) commits, dropping it rolls everything back.
@@ -2761,6 +2839,9 @@ pub struct GovernanceLock {
     scope: Scope,
     committed: Option<CommitHook>,
     changed: Vec<ChangeHook>,
+    taken: Option<TakenHook>,
+    /// Whose credentials this change may have ended or made less, for the [`Taken`] callback.
+    concerned: std::sync::Mutex<Concerned>,
     /// The audit actions recorded under this lock, for [`Changed`] callbacks.
     pub(crate) actions: std::sync::Mutex<Vec<String>>,
     cache: Option<corlith_cache::Cache>,
@@ -2784,6 +2865,15 @@ impl GovernanceLock {
         self.scope.db()
     }
 
+    /// This change may take from `subject` what it acts with, though no record says so.
+    pub(crate) fn concerns(&self, subject: Subject) {
+        self.concerned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .subjects
+            .insert(subject);
+    }
+
     /// Commit the change and release the lock.
     pub async fn release(self) -> Result<()> {
         self.commit(true).await
@@ -2805,6 +2895,8 @@ impl GovernanceLock {
             scope,
             committed,
             changed,
+            taken,
+            concerned,
             actions,
             cache,
             limit,
@@ -2813,6 +2905,9 @@ impl GovernanceLock {
         } = self;
         drop((users, roles, access));
         let actions = actions
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let concerned = concerned
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Everything before the commit, rolled back explicitly when it fails (twenty-sixth
@@ -2829,6 +2924,14 @@ impl GovernanceLock {
                 scope.bound_lock_waits(limit).await?;
                 #[cfg(test)]
                 tests::after_change_hooks(&scope.db()).await;
+            }
+            if !concerned.is_empty()
+                && let Some(TakenHook(taken)) = &taken
+            {
+                let bound = limit.map_or(TAKEN_LIMIT, |own| own.min(TAKEN_LIMIT));
+                scope.bound_lock_waits(Some(bound)).await?;
+                taken(scope.db(), concerned).await;
+                scope.bound_lock_waits(limit).await?;
             }
             if !authority {
                 return Ok(());
@@ -2999,6 +3102,43 @@ impl RecordLock {
             .map(drop)
     }
 
+    /// What `actor` acts with now, as far as `account` is its account: the epoch its session was
+    /// signed in under, or without one the account's own. `None`: there is no such account.
+    pub(crate) async fn credential(
+        &self,
+        actor: &Actor,
+        account: Uuid,
+    ) -> Result<Option<credentials::Credential>> {
+        let epoch = match actor.origin().epoch {
+            Some(epoch) => epoch,
+            None => match self.0.users.credential_epoch(account).await {
+                Ok(epoch) => epoch,
+                Err(Error::NotFound(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            },
+        };
+        Ok(Some(credentials::Credential {
+            account,
+            epoch,
+            token: actor.origin().token,
+            session: actor.origin().stored_session.clone(),
+        }))
+    }
+
+    /// Whether `credential` stands and gives `permission` as things are in the lock's
+    /// transaction ([`credentials::holder`]): no change of an authority comes between this and
+    /// what is written under the lock.
+    pub(crate) async fn stands(
+        &self,
+        kv: &corlith_entity::KvStore,
+        credential: credentials::Credential,
+        permission: &str,
+    ) -> Result<bool> {
+        let (db, permissions) = (self.0.db(), &self.0.permissions);
+        let holder = credentials::holder(&db, permissions, kv, credential, permission);
+        Ok(holder.await?.is_some())
+    }
+
     /// Write an audit record in the lock's transaction, chained to the record before it.
     pub(crate) async fn record(
         &self,
@@ -3069,6 +3209,7 @@ impl Governance {
             local: Arc::new(tokio::sync::Mutex::new(())),
             committed: Arc::new(std::sync::OnceLock::new()),
             changed: Arc::default(),
+            taken: Arc::default(),
             cache: Arc::new(std::sync::OnceLock::new()),
             self_service: Arc::default(),
             declarations: Arc::new(std::sync::OnceLock::new()),
@@ -3109,6 +3250,12 @@ impl Governance {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(ChangeHook(changed));
+    }
+
+    /// Run `taken` in every change that may take something from somebody, from now on (set once;
+    /// see [`Taken`]).
+    pub(crate) fn on_taken(&self, taken: Taken) {
+        let _ = self.taken.set(TakenHook(taken));
     }
 
     /// Wait until no change of this process holds the gate (one that was being made when this
@@ -3213,6 +3360,8 @@ impl Governance {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
+            taken: self.taken.get().cloned(),
+            concerned: std::sync::Mutex::default(),
             actions: std::sync::Mutex::default(),
             cache: self.cache.get().cloned(),
             limit,
@@ -3240,6 +3389,8 @@ fn truncate(text: &str, max: usize) -> String {
 pub(crate) struct Target {
     kind: &'static str,
     name: String,
+    /// Whose credentials a change of it may end ([`Target::about`]).
+    about: Vec<Subject>,
 }
 
 impl Target {
@@ -3247,13 +3398,24 @@ impl Target {
         Self {
             kind: "user",
             name: format!("{} ({})", user.username, user.id),
+            about: vec![Subject::Account(user.id)],
         }
+    }
+
+    /// The same target, naming `subjects`, and nothing else, as whom a change of it is about: what
+    /// somebody may act with. Ending one session of an account is not about its others. It is not
+    /// recorded.
+    #[must_use]
+    pub(crate) fn about(mut self, subjects: impl IntoIterator<Item = Subject>) -> Self {
+        self.about = subjects.into_iter().collect();
+        self
     }
 
     pub(crate) fn role(name: &str) -> Self {
         Self {
             kind: "role",
             name: name.to_owned(),
+            about: Vec::new(),
         }
     }
 
@@ -3261,6 +3423,7 @@ impl Target {
         Self {
             kind: "config",
             name: name.to_owned(),
+            about: Vec::new(),
         }
     }
 
@@ -3268,6 +3431,7 @@ impl Target {
         Self {
             kind: "job",
             name: id.to_owned(),
+            about: Vec::new(),
         }
     }
 
@@ -3275,6 +3439,7 @@ impl Target {
         Self {
             kind: "cache",
             name: name.to_owned(),
+            about: Vec::new(),
         }
     }
 
@@ -3282,6 +3447,7 @@ impl Target {
         Self {
             kind: "mail",
             name: address.to_owned(),
+            about: Vec::new(),
         }
     }
 
@@ -3289,6 +3455,7 @@ impl Target {
         Self {
             kind: "plugin",
             name: id.to_owned(),
+            about: Vec::new(),
         }
     }
 
@@ -3296,6 +3463,7 @@ impl Target {
         Self {
             kind: "file",
             name: id.to_owned(),
+            about: Vec::new(),
         }
     }
 
@@ -3303,6 +3471,7 @@ impl Target {
         Self {
             kind: "key",
             name: fingerprint,
+            about: Vec::new(),
         }
     }
 
@@ -3310,6 +3479,7 @@ impl Target {
         Self {
             kind: "subtype",
             name: format!("{entity_type}.{name}"),
+            about: Vec::new(),
         }
     }
 
@@ -3318,6 +3488,7 @@ impl Target {
         Self {
             kind,
             name: name.into(),
+            about: Vec::new(),
         }
     }
 }
@@ -3996,8 +4167,8 @@ async fn change_user_status(
     Ok(user)
 }
 
-/// Delete the working copies of account `id` (blocked or deleted); a failure is logged, and
-/// the hourly prune removes what is left of a deleted account's.
+/// Delete the working copies of account `id` (blocked or deleted); a failure is logged, and the
+/// hourly prune removes what is left of a deleted account's.
 async fn discard_working_copies(ctx: &AppContext, id: Uuid) {
     if let Err(error) = crate::editorial::working::discard_account(ctx, id).await {
         tracing::warn!(account = %id, %error, "the working copies of an account could not be deleted");
@@ -5068,7 +5239,9 @@ async fn check_import(
     }
     errors.into_result()?;
     // Presentations and entry forms against the subtypes they describe.
-    crate::display::check_import(&ctx.display, &after, &stored)?;
+    // (What is in force now is not asked: a dry run fills no cache, which would wait for the gate.)
+    let renditions = ctx.media.site_renditions().context_after(&after);
+    crate::display::check_import(&ctx.display, &after, &stored, &renditions)?;
     // Languages: no prefix taking a route, no language removed that content is written in —
     // decided on what the store will hold, so a document the actor does not administer is
     // kept, never read as removed (fourteenth review E6).
@@ -5345,6 +5518,13 @@ pub async fn import_config_in(
         .collect();
     if !formats.is_empty() {
         crate::text::after_change(ctx, &formats).await;
+    }
+    if [&summary.created, &summary.updated, &summary.deleted]
+        .into_iter()
+        .flatten()
+        .any(|name| name == crate::renditions::DOCUMENT)
+    {
+        ctx.media.renditions_changed(ctx).await;
     }
     // Counted once the lock is released: it reads every item of the types with formatted text,
     // and every other change would wait (seventy-ninth review BT14). The import is done by now,

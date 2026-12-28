@@ -15,6 +15,9 @@ const users: UserSummary[] = [
   { id: "u3", username: "newbie", email: "newbie@example.com", status: "pending", roles: [], last_login_at: null },
 ];
 
+const bob = { id: "u2", username: "bob", email: "bob@example.com", status: "active" as const, roles: [], two_step_enrolled: true, two_step_required: false, lent_roles: [] };
+const NO_CODE = { second_step: false, enrolment_code: null };
+
 describe("Admin/People/Index", () => {
   it("lists users, hides self-delete and deletes others after confirmation", async () => {
     const visits = spyVisits();
@@ -76,7 +79,7 @@ const roles = [
 describe("Admin/People/Form", () => {
   it("creates a user with roles and password", async () => {
     const visits = spyVisits();
-    renderPage(PeopleForm, { user: null, roles, can_reset_two_step: false });
+    renderPage(PeopleForm, { user: null, roles, can_reset_two_step: false, ...NO_CODE });
     expect(document.title).toBe("Add user");
     await userEvent.type(screen.getByRole("textbox", { name: /Username/ }), "carol");
     await userEvent.type(screen.getByRole("textbox", { name: /Email/ }), "carol@example.com");
@@ -98,7 +101,7 @@ describe("Admin/People/Form", () => {
     const visits = spyVisits();
     renderPage(
       PeopleForm,
-      { user: { id: "u2", username: "bob", email: "bob@example.com", status: "active", roles: ["editor"], two_step_enrolled: false, lent_roles: [{ user_id: "u2", role: "member", given_by: "plugin:shop", ends_at: "2030-01-01T00:00:00Z" }] }, roles, can_reset_two_step: false },
+      { user: { id: "u2", username: "bob", email: "bob@example.com", status: "active", roles: ["editor"], two_step_enrolled: false, two_step_required: false, lent_roles: [{ user_id: "u2", role: "member", given_by: "plugin:shop", ends_at: "2030-01-01T00:00:00Z" }] }, roles, can_reset_two_step: false, ...NO_CODE },
       { errors: { email: "Already used." } },
     );
     expect(document.title).toBe("Edit bob");
@@ -115,26 +118,24 @@ describe("Admin/People/Form", () => {
 });
 
 describe("Admin/People/Form two-step sign-in", () => {
-  const bob = { id: "u2", username: "bob", email: "bob@example.com", status: "active" as const, roles: [], two_step_enrolled: true, lent_roles: [] };
-
   it("shows nothing about two-step sign-in on a new user", () => {
-    renderPage(PeopleForm, { user: null, roles, can_reset_two_step: true });
+    renderPage(PeopleForm, { user: null, roles, can_reset_two_step: true, ...NO_CODE });
     expect(screen.queryByText(/Two-step sign-in/)).not.toBeInTheDocument();
   });
 
   it("shows the status without a reset for an account with no authenticator or without the right", () => {
-    const { unmount } = renderPage(PeopleForm, { user: { ...bob, two_step_enrolled: false }, roles, can_reset_two_step: true });
+    const { unmount } = renderPage(PeopleForm, { user: { ...bob, two_step_enrolled: false }, roles, can_reset_two_step: true, ...NO_CODE });
     expect(screen.getByText("off")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reset two-step sign-in" })).not.toBeInTheDocument();
     unmount();
-    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: false });
+    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: false, ...NO_CODE });
     expect(screen.getByText("on")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Reset two-step sign-in" })).not.toBeInTheDocument();
   });
 
   it("resets after the acting user's own password, and clears it afterwards", async () => {
     const visits = spyVisits();
-    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: true }, { errors: { password: "That password is not right." } });
+    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: true, ...NO_CODE }, { errors: { password: "That password is not right." } });
     await userEvent.click(screen.getByRole("button", { name: "Reset two-step sign-in" }));
     const dialog = screen.getByRole("dialog", { name: "Reset two-step sign-in for bob?" });
     const reset = within(dialog).getByRole("button", { name: "Reset" });
@@ -156,7 +157,7 @@ describe("Admin/People/Form two-step sign-in", () => {
 
   it("cancelling the reset sends nothing and forgets the password", async () => {
     const visits = spyVisits();
-    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: true });
+    renderPage(PeopleForm, { user: bob, roles, can_reset_two_step: true, ...NO_CODE });
     await userEvent.click(screen.getByRole("button", { name: "Reset two-step sign-in" }));
     const dialog = screen.getByRole("dialog");
     await userEvent.type(within(dialog).getByLabelText(/Your current password/), "typed");
@@ -164,6 +165,44 @@ describe("Admin/People/Form two-step sign-in", () => {
     expect(visits).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Reset two-step sign-in" }));
     expect(within(screen.getByRole("dialog")).getByLabelText(/Your current password/)).toHaveValue("");
+  });
+});
+
+describe("Admin/People/Form enrolment code", () => {
+  const required = { ...bob, two_step_enrolled: false, two_step_required: true };
+  const button = () => screen.queryByRole("button", { name: "Make an enrolment code" });
+
+  it("is offered only for an active account that must still set up an authenticator, with the right", () => {
+    const shown = (user: Omit<typeof required, "status"> & { status: "active" | "blocked" }, can_reset_two_step = true) => {
+      const { unmount } = renderPage(PeopleForm, { user, roles, can_reset_two_step, ...NO_CODE });
+      const there = button() !== null;
+      unmount();
+      return there;
+    };
+    expect(shown(required)).toBe(true);
+    expect(shown(required, false)).toBe(false);
+    expect(shown({ ...required, two_step_required: false })).toBe(false);
+    expect(shown({ ...required, two_step_enrolled: true })).toBe(false);
+    expect(shown({ ...required, status: "blocked" })).toBe(false);
+  });
+
+  it("asks for the acting user's password and their code", async () => {
+    const visits = spyVisits();
+    renderPage(PeopleForm, { user: required, roles, can_reset_two_step: true, second_step: true, enrolment_code: null });
+    await userEvent.click(screen.getByRole("button", { name: "Make an enrolment code" }));
+    const dialog = screen.getByRole("dialog", { name: "Make an enrolment code for bob?" });
+    const make = within(dialog).getByRole("button", { name: "Make the code" });
+    await userEvent.type(within(dialog).getByLabelText(/Your current password/), "pw");
+    expect(make).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText(/Code from your authenticator app/), "123456");
+    await userEvent.click(make);
+    expect(visit(visits)).toMatchObject({ url: "/admin/people/u2/two-step/enrolment-code", method: "post", data: { password: "pw", otp: "123456" } });
+  });
+
+  it("shows the code in the answer that made it", () => {
+    renderPage(PeopleForm, { user: required, roles, can_reset_two_step: true, second_step: false, enrolment_code: "AAAA-BBBB-CCCC-DDDD" });
+    expect(screen.getByText("AAAA-BBBB-CCCC-DDDD")).toBeInTheDocument();
+    expect(screen.getByText(/shown only this once/)).toBeInTheDocument();
   });
 });
 

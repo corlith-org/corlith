@@ -268,7 +268,7 @@ async fn pages_name_their_languages_catalogue(db: Db) {
 }
 
 /// The Page Designer's wording is a quarter of the administration's: only addresses that may be
-/// the designer's are sent it. Going from one to the other loads the page in full. Whoever asks
+/// the designer's are sent it. Going from one to the other is a visit like any other. Whoever asks
 /// for a catalogue that is no longer current, or for the present one, gets the whole.
 #[corlith_db::test]
 async fn only_the_designers_pages_are_sent_its_wording(db: Db) {
@@ -291,13 +291,16 @@ async fn only_the_designers_pages_are_sent_its_wording(db: Db) {
     assert!(present["m"].get(WORD).is_some());
     assert_eq!(cache, "no-store");
     let version = client.inertia_get("/admin").await.page().version;
-    for (path, status) in [
-        (design, StatusCode::CONFLICT),
-        ("/admin/interface", StatusCode::OK),
+    // The page that needs the rest says so, and its version names where it is.
+    for (path, status, more) in [
+        (design, StatusCode::NOT_FOUND, true),
+        ("/admin/interface", StatusCode::OK, false),
     ] {
         let request = inertia_get(path, Some(&version)).body(Body::empty());
         let answer = client.send(request.expect("request")).await;
         assert_eq!(answer.status, status, "{path}");
+        let page = answer.page();
+        assert_eq!((page.version, page.whole_wording), (version.clone(), more));
     }
     // The designer reads the media library and other pages from its own, which holds the whole.
     let held = version
@@ -311,6 +314,94 @@ async fn only_the_designers_pages_are_sent_its_wording(db: Db) {
     let answer = client.send(request.expect("request")).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.page().version, held);
+}
+
+/// What only some pages show goes to those pages alone: a page of the site does not carry the
+/// wording of the sign-in security page, which `/account/security` does; in the administration
+/// the same holds for it and for image renditions, a listing's form and the links to a preview.
+#[corlith_db::test]
+async fn only_the_pages_that_show_it_are_sent_a_pages_own_wording(db: Db) {
+    const SECURITY: &str = "auth-security-title";
+    let app = site(db).await;
+    let user = admin(app.context()).await;
+    let mut client = login(&app, &user.username).await;
+    let item = "0190a000-0000-7000-8000-000000000000";
+    let share = format!("/admin/content/content/{item}/share-links");
+    let cases = [
+        ("/", SECURITY, false),
+        ("/account", SECURITY, false),
+        ("/account/security", SECURITY, true),
+        ("/account/security", "auth-second-step-label", true),
+        ("/", "auth-second-step-label", false),
+        ("/admin", SECURITY, false),
+        ("/admin", "auth-second-step-label", true),
+        ("/admin/account/security", SECURITY, true),
+        ("/admin", "admin-renditions-title", false),
+        ("/admin/media", "admin-renditions-title", false),
+        ("/admin/media/renditions", "admin-renditions-title", true),
+        ("/admin/listings", "admin-listings-groups-field", false),
+        ("/admin/listings/new", "admin-listings-groups-field", true),
+        ("/admin", "admin-content-share-title", false),
+        (share.as_str(), "admin-content-share-title", true),
+    ];
+    for (path, word, has) in cases {
+        // A page that says an item is not there is sent what its address is.
+        let href = catalogue_link(&client.get(path).await.text());
+        let (english, cache) = catalogue(&mut client, &href).await;
+        assert_eq!(english["m"].get(word).is_some(), has, "{path}: {word}");
+        assert!(cache.contains("immutable"), "{path}: {cache}");
+    }
+}
+
+/// A visit from a page with part of the wording to one with the whole, and back, goes on in the
+/// same document, on the site and in the administration, whoever asked before (no answer depends
+/// on what the browser has). Another scope, another language and changed wording, even of a message
+/// only the whole has, still load the document anew.
+#[corlith_db::test]
+async fn visits_between_the_part_and_the_whole_go_on(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    let user = admin(ctx).await;
+    let mut client = login(&app, &user.username).await;
+    let mut versions = Vec::new();
+    for (plain, special) in [
+        ("/", "/account/security"),
+        ("/admin", "/admin/account/security"),
+    ] {
+        let version = client.inertia_get(plain).await.page().version;
+        let whole = catalogue_link(&client.get(special).await.text());
+        let named = version.rsplit_once('~').expect("a hash").1;
+        assert_eq!(whole.rsplit('.').nth(1), Some(named), "{special}");
+        for (path, more) in [(special, true), (plain, false), (special, true)] {
+            let request = inertia_get(path, Some(&version)).body(Body::empty());
+            let answer = client.send(request.expect("request")).await;
+            assert_eq!(answer.status, StatusCode::OK, "{path}");
+            let page = answer.page();
+            assert_eq!(
+                (&page.version, page.whole_wording),
+                (&version, more),
+                "{path}"
+            );
+        }
+        versions.push((version, plain, special));
+    }
+    let refused = async |client: &mut TestClient, version: &str, path: &str| {
+        let request = inertia_get(path, Some(version)).body(Body::empty());
+        let answer = client.send(request.expect("request")).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{path}");
+        assert!(answer.header("x-inertia-location").is_some(), "{path}");
+    };
+    let (public, administration) = (versions[0].0.clone(), versions[1].0.clone());
+    refused(&mut client, &public, "/admin/account/security").await;
+    refused(&mut client, &administration, "/account/security").await;
+    refused(&mut client, &public, "/fr/account/security").await;
+    overrides(ctx, "en", &[("auth-security-title", "Keys")])
+        .await
+        .expect("saved");
+    for (version, plain, special) in &versions {
+        refused(&mut client, version, plain).await;
+        refused(&mut client, version, special).await;
+    }
 }
 
 /// An override replaces a message's wording in its language (server messages included) and

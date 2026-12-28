@@ -5,6 +5,7 @@ import { LISTING_PREVIEW_URL } from "../lib/routes";
 import { StreamError, postJson } from "../lib/stream";
 import type { ListingDefinition, ListingPreview as Preview } from "../types/contract";
 import { PublishedBadge } from "./display";
+import { ListingGroups } from "./ListingGroups";
 
 /** How long the preview waits after the last change before it asks the server. */
 export const PREVIEW_DELAY_MS = 500;
@@ -20,6 +21,8 @@ export const PREVIEW_TEXT = {
   none: messageId("admin-listings-preview-none"),
   more: messageId("admin-listings-preview-more"),
   checked: messageId("admin-listings-preview-checked"),
+  partial: messageId("admin-listings-preview-partial"),
+  groups: messageId("admin-listings-preview-groups"),
 };
 
 type State = { state: "loading" } | { state: "shown"; preview: Preview } | { state: "failed"; message: string | null };
@@ -80,7 +83,7 @@ function PreviewBody({ state }: { state: State }) {
   if (state.state === "failed") {
     return <p>{state.message ?? t(PREVIEW_TEXT.failed)}</p>;
   }
-  const { problems, unavailable, results } = state.preview;
+  const { problems, unavailable, results, groups } = state.preview;
   const entries = Object.entries(problems);
   if (entries.length > 0) {
     return (
@@ -106,6 +109,13 @@ function PreviewBody({ state }: { state: State }) {
     <>
       {results.total !== null && <p>{t("admin-listings-preview-count", { total: results.total })}</p>}
       {results.checked && <p>{t(PREVIEW_TEXT.checked)}</p>}
+      {results.partial && <p>{t(PREVIEW_TEXT.partial)}</p>}
+      {results.groups !== null && (
+        <>
+          <ListingGroups listing={{ title: t(PREVIEW_TEXT.heading), empty_text: "", groups: groups === null ? null : { ...groups, link: null } }} groups={results.groups} base={null} level={3} />
+          <p>{t(PREVIEW_TEXT.groups)}</p>
+        </>
+      )}
       <ol>
         {results.items.map((item) => (
           <li key={item.id}>

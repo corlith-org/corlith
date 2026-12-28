@@ -10,12 +10,12 @@
 //!   like something that does not exist, before any other check that could tell the two apart.
 //! * [`changeable`]: an item the caller may view **and** change (not found, then refused).
 //! * [`offered_fields`]: what a write may set, held to what the default entry form offers the
-//!   caller, as the admin's content form is.
+//!   caller, as the admin's content form is; references it could not see are kept.
 //! * [`present`]: items as the caller may see them — field access applied before anything is
-//!   built from them, a composition's embeds limited to what a reader may view, the languages
-//!   it may read them in.
+//!   built from them, references and a composition's embeds limited to what a reader may view, the
+//!   languages it may read them in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::boxed::Boxed;
 use corlith_api::query::Selection;
@@ -31,6 +31,7 @@ use crate::access::{
 };
 use crate::context::AppContext;
 use crate::governance::STRUCTURE_ADMINISTER;
+use crate::presented::{keep_references, reference_fields, referenced};
 
 /// Who may list and read other accounts, with [`ADMIN_ACCESS`] (declared by `corlith-auth`).
 const USER_VIEW: &str = "user.view";
@@ -134,6 +135,10 @@ pub async fn changeable(
 /// as the admin's content form is. Naming a field the form does not offer is a validation
 /// error keyed `fields.<name>` (never silently dropped); a shared field named for a
 /// translation says so.
+///
+/// An item named by a reference field that the principal may not view was not in what they read
+/// ([`present`]), so it is not lost by what they write: it is put back where it was. Only a field
+/// that takes one item, given another, names that one instead.
 pub async fn offered_fields(
     ctx: &AppContext,
     principal: &Principal,
@@ -149,7 +154,8 @@ pub async fn offered_fields(
     let offered = offer.fields();
     let translation = stored.is_some_and(Entity::is_translation);
     let mut problems = ValidationErrors::new();
-    for name in named {
+    let named: Vec<&String> = named.collect();
+    for name in named.iter().copied() {
         if !offered.contains(name) {
             let shared =
                 translation && subtype.field(name).is_some_and(|field| !field.per_language);
@@ -164,7 +170,106 @@ pub async fn offered_fields(
     if !problems.is_empty() {
         return Err(Error::Validation(problems));
     }
+    let mut submitted = submitted;
+    if let Some(stored) = stored {
+        keep_unseen(ctx, principal, subtype, stored, &named, &mut submitted).await?;
+    }
     crate::display::apply_offer(&offer, submitted, stored.map(|entity| &entity.fields))
+}
+
+/// Which of `ids` name an item `principal` may view, and which one they may not: one decision for
+/// all of them. An id that names nothing is in neither.
+async fn sorted_out(
+    ctx: &AppContext,
+    principal: &Principal,
+    ids: BTreeSet<Uuid>,
+) -> Result<(BTreeSet<Uuid>, BTreeSet<Uuid>)> {
+    /// Items read by one statement.
+    const READ: usize = 500;
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    let mut rows = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(READ) {
+        rows.extend(ctx.entities.get_many_raw(chunk).await?);
+    }
+    let viewable = ctx.entity_access.viewable_ids(principal, &rows).await?;
+    let hidden = rows
+        .iter()
+        .map(|row| row.id)
+        .filter(|id| !viewable.contains(id))
+        .collect();
+    Ok((viewable, hidden))
+}
+
+/// Take out of the reference fields of each of `of` (values of items of a content type) the items
+/// `principal` may not view, as pages do ([`crate::presented`]): their ids would tell which items
+/// name one, and how many (eighty-fourth review BZ4).
+pub(crate) async fn withhold_references(
+    ctx: &AppContext,
+    principal: &Principal,
+    of: &mut [(&Subtype, &mut serde_json::Map<String, Value>)],
+) -> Result<()> {
+    let ids: BTreeSet<Uuid> = of
+        .iter()
+        .flat_map(|(subtype, fields)| {
+            reference_fields(ctx, subtype)
+                .into_iter()
+                .flat_map(|name| referenced(fields.get(name)))
+        })
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let (viewable, _) = sorted_out(ctx, principal, ids).await?;
+    for (subtype, fields) in of {
+        keep_references(ctx, subtype, &viewable, fields);
+    }
+    Ok(())
+}
+
+/// Put back into `submitted` the items that the reference fields `named` of `stored` name and
+/// `principal` may not view, each at its place.
+async fn keep_unseen(
+    ctx: &AppContext,
+    principal: &Principal,
+    subtype: &Subtype,
+    stored: &Entity,
+    named: &[&String],
+    submitted: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
+    let mut missing: BTreeMap<&str, Vec<(usize, Uuid)>> = BTreeMap::new();
+    for name in reference_fields(ctx, subtype) {
+        if !named.iter().any(|given| *given == name) {
+            continue;
+        }
+        let given = referenced(submitted.get(name));
+        let gone: Vec<(usize, Uuid)> = referenced(stored.fields.get(name))
+            .into_iter()
+            .enumerate()
+            .filter(|(_, id)| !given.contains(id))
+            .collect();
+        if !gone.is_empty() {
+            missing.insert(name, gone);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let ids = missing.values().flatten().map(|(_, id)| *id).collect();
+    let (_, hidden) = sorted_out(ctx, principal, ids).await?;
+    for (name, gone) in missing {
+        let several = matches!(stored.fields.get(name), Some(Value::Array(_)));
+        for (at, id) in gone.into_iter().filter(|(_, id)| hidden.contains(id)) {
+            let value = submitted.entry(name.to_owned()).or_insert(Value::Null);
+            match value {
+                Value::Null if several => *value = json!([id]),
+                Value::Null => *value = json!(id),
+                Value::Array(items) => items.insert(at.min(items.len()), json!(id)),
+                // Another item, or nothing a reference can be: the write's own.
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The names of `owners` the principal may know: each account's username for whoever may see the
@@ -237,11 +342,19 @@ async fn present_now(
     let none = BTreeMap::new();
     let mut out = Vec::with_capacity(items.len());
     let mut shown = Vec::with_capacity(items.len());
-    for item in items {
-        let key = (item.entity_type.to_string(), item.subtype.to_string());
-        let Some(subtype) = subtypes.get(&key) else {
-            continue;
-        };
+    let mut items: Vec<(&Subtype, Entity)> = items
+        .iter()
+        .filter_map(|item| {
+            let key = (item.entity_type.to_string(), item.subtype.to_string());
+            Some((subtypes.get(&key)?, item.clone()))
+        })
+        .collect();
+    let mut fields: Vec<(&Subtype, &mut serde_json::Map<String, Value>)> = items
+        .iter_mut()
+        .map(|(subtype, item)| (*subtype, &mut item.fields))
+        .collect();
+    withhold_references(ctx, principal, &mut fields).await?;
+    for (subtype, item) in &items {
         let Some(raw) = stored.iter().find(|raw| raw.id == item.id) else {
             continue;
         };

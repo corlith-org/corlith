@@ -161,6 +161,8 @@ mod tests {
             "",
             "a",
             "//evil.example",
+            "//evil.example/a?b=c",
+            "///evil.example",
             "/\\evil.example",
             "https://evil.example",
             "/a\r\nb",

@@ -317,6 +317,8 @@ audit_actions! {
     MEDIA_PURGE = "media.purge", FILE_READERS;
     /// The outside services whose films play on the site's pages.
     MEDIA_FILMS_UPDATE = "media.films.update", Auditors;
+    /// The image renditions, with what was there before and after.
+    MEDIA_RENDITIONS_UPDATE = "media.renditions.update", Auditors;
     // Addresses, redirects and menus.
     ALIAS_UPDATE = "paths.alias.update", PATH_READERS;
     ALIAS_DELETE = "paths.alias.delete", PATH_READERS;
@@ -356,6 +358,7 @@ pub const DOCUMENTS: &[(&str, Readers)] = &[
     ("search.settings", SEARCH_SETTINGS_UPDATE.readers),
     ("card.settings", CARD_SETTINGS_UPDATE.readers),
     (crate::films::DOCUMENT, MEDIA_FILMS_UPDATE.readers),
+    (crate::renditions::DOCUMENT, MEDIA_RENDITIONS_UPDATE.readers),
     (
         corlith_theme::placements::PLACEMENTS_DOCUMENT,
         THEME_PLACEMENTS_UPDATE.readers,
@@ -620,6 +623,10 @@ mod tests {
         (
             "media.films.update",
             "the outside services whose films play on the site's pages",
+        ),
+        (
+            "media.renditions.update",
+            "the image renditions, before and after",
         ),
         ("editorial.settings.update", "the site's time zone"),
         (

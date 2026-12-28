@@ -54,7 +54,16 @@ async fn index_search_and_forms(db: Db) {
     assert_eq!(found.props["users"]["total"], json!(1));
 
     let new = page_form(&mut client, "/admin/people/new").await;
-    assert_props(&new, &["user", "roles", "can_reset_two_step"]);
+    assert_props(
+        &new,
+        &[
+            "user",
+            "roles",
+            "can_reset_two_step",
+            "second_step",
+            "enrolment_code",
+        ],
+    );
     assert_eq!(new.props["user"], Value::Null);
     assert_eq!(
         new.props["roles"],
@@ -73,6 +82,7 @@ async fn index_search_and_forms(db: Db) {
             "roles",
             "lent_roles",
             "two_step_enrolled",
+            "two_step_required",
         ],
     );
     assert_eq!(

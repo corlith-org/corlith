@@ -46,8 +46,10 @@ mod plugins;
 mod presented;
 mod previews;
 mod redirects;
+mod renditions;
 mod roles;
 mod search;
+mod share_links;
 mod shared_preview;
 mod site;
 mod site_assistant;
@@ -357,7 +359,9 @@ impl Module for AdminModule {
     }
 
     fn routes(&self) -> Routes {
-        Routes::new()
+        // The account's own sign-in security, in the administration and on the site.
+        let security = two_step::routes::<two_step::Administration>(Routes::new());
+        two_step::routes::<two_step::Site>(security)
             .get("/login", auth::page)
             .post("/login", auth::login)
             .post("/logout", auth::logout)
@@ -553,10 +557,21 @@ impl Module for AdminModule {
             .no_store(corlith_kernel::plugin_outside::connections::CALLBACK)
             .page(shared_preview::PAGE, shared_preview::page)
             .get(shared_preview::FILE, shared_preview::file)
+            // The links an editor makes: who has one sees the item's latest version.
+            .page(shared_preview::ITEM_PAGE, shared_preview::item_page)
+            .get(shared_preview::ITEM_FILE, shared_preview::item_file)
+            .no_store(shared_preview::ITEM_PAGE)
+            .no_store(shared_preview::ITEM_FILE)
+            .get(share_links::PAGE, share_links::index)
+            .post(share_links::PAGE, share_links::make)
+            .delete(share_links::PAGE, share_links::withdraw_all)
+            .delete(share_links::LINK, share_links::withdraw_one)
+            .no_store(share_links::PAGE)
             .no_store("/admin/content/{type}/new/{subtype}/preview")
             .put("/admin/content/{type}/{id}/schedule", editor::save_schedule)
             .get(editor::SCHEDULED_URL, editor::scheduled)
             .put("/admin/scheduled/settings", editor::save_settings)
+            .put(share_links::SETTINGS, share_links::save_settings)
             .get("/admin/content/{type}/{id}/revisions", content::revisions)
             // Review stages: the sets, the queue and moves made without editing.
             .post("/admin/content/{type}/{id}/moves", stages::make_move)
@@ -635,6 +650,15 @@ impl Module for AdminModule {
             )
             .post("/admin/people/{id}/two-step/reset", two_step::reset)
             .no_store("/admin/people/{id}/two-step/reset")
+            .get(
+                "/admin/people/{id}/two-step/enrolment-code",
+                two_step::to_person,
+            )
+            .post(
+                "/admin/people/{id}/two-step/enrolment-code",
+                two_step::enrolment_code,
+            )
+            .no_store("/admin/people/{id}/two-step/enrolment-code")
             .put("/admin/people/{id}", people::update)
             .delete("/admin/people/{id}", people::delete)
             .get("/admin/people/{id}/edit", people::edit_form)
@@ -743,23 +767,9 @@ impl Module for AdminModule {
             .post(api_tokens::INDEX, api_tokens::create)
             .delete("/admin/account/tokens/{id}", api_tokens::revoke)
             .no_store(api_tokens::INDEX)
-            // The account's own sign-in security; secrets and codes in one response only.
-            .get(two_step::SECURITY, two_step::security_page)
-            .get(two_step::SECURITY_TWO_STEP, two_step::to_security)
-            .post(two_step::SECURITY_TWO_STEP, two_step::begin)
-            .delete(two_step::SECURITY_TWO_STEP, two_step::remove)
-            .get(two_step::SECURITY_CONFIRM, two_step::to_security)
-            .post(two_step::SECURITY_CONFIRM, two_step::confirm)
-            .post(two_step::SECURITY_CANCEL, two_step::cancel_setup)
-            .get(two_step::SECURITY_CODES, two_step::to_security)
-            .post(two_step::SECURITY_CODES, two_step::recovery_codes)
+            // Confirming it is you; the account's sign-in security is `two_step::routes`.
             .post(two_step::STEP_UP, two_step::step_up)
             .no_store(two_step::STEP_UP)
-            .no_store(two_step::SECURITY)
-            .no_store(two_step::SECURITY_TWO_STEP)
-            .no_store(two_step::SECURITY_CONFIRM)
-            .no_store(two_step::SECURITY_CANCEL)
-            .no_store(two_step::SECURITY_CODES)
             .no_store("/admin/account/tokens/{id}")
             .get("/admin/media", media::index)
             // The request body limit of the whole stack bounds uploads; axum's smaller
@@ -769,6 +779,12 @@ impl Module for AdminModule {
                 media::upload.layer(DefaultBodyLimit::disable()),
             )
             .put("/admin/media/films", media::save_films)
+            .get("/admin/media/new-rendition", renditions::new)
+            .get("/admin/media/renditions", renditions::index)
+            .post("/admin/media/renditions", renditions::create)
+            .get("/admin/media/renditions/{name}", renditions::show)
+            .put("/admin/media/renditions/{name}", renditions::update)
+            .delete("/admin/media/renditions/{name}", renditions::delete)
             .get("/admin/media/{id}", media::show)
             .delete("/admin/media/{id}", media::delete)
             .post("/admin/media/{id}/purge", media::purge)

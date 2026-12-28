@@ -194,24 +194,6 @@ async fn a_sign_up_in_an_outage_arrives_once_and_works(db: Db) {
     verified.await.expect("the link works");
 }
 
-/// The page to go on to is on the link of whichever attempt succeeds.
-#[corlith_db::test]
-async fn a_sign_up_that_waits_keeps_the_page_to_go_on_to(db: Db) {
-    let site = site(db).await;
-    let onward = Some("/offers?plan=a&b".to_owned());
-    let asked = site
-        .requests
-        .request_registration_keeping(SignUp::new("new@example.com"), None, onward)
-        .await;
-    assert_eq!(asked.expect("answered"), RequestOutcome::Accepted);
-    site.outage(MINUTE * 120).await;
-    site.pass(MINUTE * 15).await;
-    let sent = site.f.transport.sent();
-    assert_eq!(sent.len(), 1);
-    let text = sent[0].text.as_deref().expect("text");
-    assert!(text.contains("&to=%2Foffers%3Fplan%3Da%26b"), "{text}");
-}
-
 #[corlith_db::test]
 async fn an_address_asked_for_in_an_outage_is_confirmed_by_one_message(db: Db) {
     let site = site(db.clone()).await;

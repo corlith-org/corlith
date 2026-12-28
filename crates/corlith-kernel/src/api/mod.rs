@@ -81,8 +81,8 @@ use crate::governance::api_tokens::{API_TOKENS_ADMINISTER, API_TOKENS_OWN};
 use crate::module::Module;
 use crate::plugin_visitors::gate;
 
-pub(crate) use auth::token_caller;
 pub use auth::{Caller, Credential};
+pub(crate) use auth::{token_caller, token_stands_for};
 
 /// The module's name (reserved) and the provider of its permissions and schema.
 pub const API_MODULE: &str = "api";

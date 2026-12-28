@@ -12,7 +12,7 @@ use axum::Json;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::response::Response;
 use corlith_core::{Error, Identifier, msg};
-use corlith_entity::FieldKind;
+use corlith_entity::{FieldDefinition, FieldKind};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::display::Kind;
@@ -80,6 +80,9 @@ async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
                         "operators": operators,
                         "sortable": kind.sortable(),
                         "terms": corlith_listing::compile::references_terms(field),
+                        "groupable": corlith_listing::groups::can_group(field),
+                        "multiple": field.cardinality.is_multiple(),
+                        "target": target(field),
                     })
                 })
                 .collect();
@@ -132,8 +135,30 @@ async fn options(ctx: &AppContext) -> corlith_core::Result<Value> {
             "max_visitor_sorts": corlith_listing::MAX_VISITOR_SORTS,
             "max_shown_fields": corlith_listing::MAX_SHOWN_FIELDS,
             "max_within_days": corlith_listing::MAX_WITHIN_DAYS,
+            "max_followed": corlith_listing::MAX_FOLLOWED,
+            "max_totals": corlith_listing::groups::MAX_TOTALS,
+            "max_groups": corlith_listing::groups::MAX_SHOWN_GROUPS,
         },
     }))
+}
+
+/// Where a listing may look through reference field `field`: the type of the items it names and
+/// their subtypes (none named: every one); `null` for any other field.
+fn target(field: &FieldDefinition) -> Value {
+    let settings = &field.settings;
+    match settings.get("target_type").and_then(Value::as_str) {
+        Some(entity_type)
+            if FieldKind::of(field.field_type.as_str()) == FieldKind::Reference
+                && LISTED_TYPES.contains(&entity_type) =>
+        {
+            let subtypes = settings.get("target_subtypes").cloned();
+            json!({
+                "entity_type": entity_type,
+                "subtypes": subtypes.unwrap_or_else(|| json!([])),
+            })
+        }
+        _ => Value::Null,
+    }
 }
 
 fn kind_name(kind: FieldKind) -> &'static str {
@@ -258,7 +283,7 @@ pub async fn preview(
     // preview shows results).
     let mut problems = listing.problems();
     if LISTED_TYPES.contains(&listing.entity_type.as_str()) {
-        let subtypes = ctx.subtypes.list(&listing.entity_type).await?;
+        let subtypes = listings::looked_at(&ctx, &listing).await?;
         problems = listing.problems_against(&subtypes);
     } else {
         problems.add("entity_type", msg!("admin-listings-type-not-covered"));
@@ -271,13 +296,13 @@ pub async fn preview(
             })
             .collect();
         return Ok(Json(
-            json!({ "problems": first, "unavailable": null, "results": null }),
+            json!({ "problems": first, "unavailable": null, "results": null, "groups": null }),
         ));
     }
     let prepared = listings::prepare(&ctx, &listing).await?;
     if let Some(why) = &prepared.unavailable {
         return Ok(Json(
-            json!({ "problems": {}, "unavailable": why, "results": null }),
+            json!({ "problems": {}, "unavailable": why, "results": null, "groups": null }),
         ));
     }
     let input = VisitorInput::default();
@@ -288,9 +313,11 @@ pub async fn preview(
         language: None,
         after: None,
     };
+    let groups = listings::grouped(&ctx, &principal, &prepared, &request).await?;
     let results = listings::run(&ctx, &principal, &prepared, &request).await?;
     let ids: Vec<uuid::Uuid> = results.items.iter().map(|item| item.id).collect();
-    let (code, _) = corlith_kernel::language::translation::now(&ctx).await?;
+    let (code, languages) = corlith_kernel::language::translation::now(&ctx).await?;
+    let described = listings::describe(&ctx, &prepared, &code, &languages).await;
     let hrefs =
         listings::addresses(&ctx, &principal, listing.entity_type.as_str(), &ids, &code).await?;
     let items: Vec<Value> = results
@@ -316,7 +343,11 @@ pub async fn preview(
             "total": results.total,
             "more": results.more,
             "checked": prepared.checked,
+            // Not every item its references may lead to was looked at.
+            "partial": !results.reached,
+            "groups": groups,
         },
+        "groups": described["groups"],
     })))
 }
 
@@ -533,7 +564,15 @@ async fn render(
                 language: None,
                 after,
             };
-            let results = listings::run(ctx, principal, &prepared, &request).await?;
+            // Groups until the visitor chooses one of them, then its items.
+            let groups = listings::grouped(ctx, principal, &prepared, &request).await?;
+            let results = match &groups {
+                Some(_) => listings::Results {
+                    page_size: prepared.listing.page_size,
+                    ..listings::Results::default()
+                },
+                None => listings::run(ctx, principal, &prepared, &request).await?,
+            };
             let shown = listings::show(ctx, principal, &prepared, &results).await?;
             // While access hooks decide the next page is linked by its sealed continuation
             // (pages are numbered, but reached only one after the other).
@@ -565,6 +604,7 @@ async fn render(
                     "pages": results.pages(),
                     "more": results.more,
                     "next": next,
+                    "groups": groups,
                 }),
             );
             props.insert("displays".to_owned(), Value::Object(shown.trees));

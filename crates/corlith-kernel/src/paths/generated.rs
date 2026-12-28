@@ -54,12 +54,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::Audit;
 use super::Read;
 use super::hook_alias_generate;
+use super::runs::Run;
 use super::sources::parent_shown;
 use crate::access::{Operation, Target};
 use crate::context::AppContext;
-use crate::governance::{Actor, Target as AuditTarget};
 use crate::jobs::{Job, JobContext, NewJob};
 use crate::terms::{MAX_DEPTH, PARENT_FIELD, TERM};
 
@@ -311,14 +312,16 @@ pub(crate) fn follow_pattern<'a>(
     ctx: &'a AppContext,
     version: &'a Entity,
     replace_manual: bool,
+    audit: Audit<'a>,
 ) -> Boxed<'a, Result<Refreshed>> {
-    Box::pin(follow_pattern_now(ctx, version, replace_manual))
+    Box::pin(follow_pattern_now(ctx, version, replace_manual, audit))
 }
 
 async fn follow_pattern_now(
     ctx: &AppContext,
     version: &Entity,
     replace_manual: bool,
+    audit: Audit<'_>,
 ) -> Result<Refreshed> {
     if !ctx.paths.routed().contains(version.entity_type.as_str()) {
         return Ok(Refreshed::default());
@@ -386,7 +389,7 @@ async fn follow_pattern_now(
         // Whether it is already in line is decided under the path write lock, with what it
         // was computed from (twenty-third review P4). `None`: something it was computed from
         // changed meanwhile; computed again.
-        match ctx.paths.write_alias_from(&request, &read).await {
+        match ctx.paths.write_alias_from(&request, &read, audit).await {
             Ok(Some(change)) => {
                 return Ok(Refreshed {
                     moved: change.moved() || change.previous.is_none(),
@@ -490,7 +493,7 @@ pub(crate) async fn manual_sources(
 /// follows the pattern ([`follow_pattern`]) — and, for an item, its translations' aliases, whose
 /// right to an address follows the item's publication (twenty-second review N3).
 pub async fn refresh_generated(ctx: &AppContext, entity: &Entity) -> Result<()> {
-    follow_pattern(ctx, entity, false).await?;
+    follow_pattern(ctx, entity, false, Audit::Each).await?;
     if entity.is_translation() || !ctx.paths.routed().contains(entity.entity_type.as_str()) {
         return Ok(());
     }
@@ -508,7 +511,7 @@ pub async fn refresh_generated(ctx: &AppContext, entity: &Entity) -> Result<()> 
         Err(error) => return Err(error),
     };
     for translation in crate::language::translation::translations_of(ctx, &stored).await? {
-        follow_pattern(ctx, &translation, false).await?;
+        follow_pattern(ctx, &translation, false, Audit::Each).await?;
     }
     Ok(())
 }
@@ -535,7 +538,7 @@ impl Job for FollowTerm {
 }
 
 /// At most how many pushed-out addresses one follow job's audit record lists (it counts all).
-const MAX_AUDITED_EVICTIONS: usize = 200;
+pub(super) const MAX_AUDITED_EVICTIONS: usize = 200;
 
 /// The unique key of `job`: one waits per term (with its own addresses or without) or set.
 pub(crate) fn follow_key(job: &FollowTerm) -> String {
@@ -683,7 +686,8 @@ pub(crate) fn whole_set(parents: &BTreeMap<Uuid, Option<Uuid>>) -> Vec<Uuid> {
 /// Run [`FollowTerm`] (the job's handler; it gave up its unique key first): each term it
 /// covers, and each of its translations, gets its generated alias again; one that fails is
 /// logged and skipped. Returns how many versions were refreshed. Audited
-/// `paths.alias.follow` when an address changed.
+/// `paths.alias.follow` when an address changed: counted with each change ([`Run`]), so a job
+/// that does not end has recorded what it changed.
 pub(crate) async fn follow_term(
     ctx: &AppContext,
     job: &FollowTerm,
@@ -710,9 +714,27 @@ pub(crate) async fn follow_term(
     if let Some(root) = job.root.filter(|_| job.with_root) {
         terms.insert(0, root);
     }
-    let (mut refreshed, mut changed, mut failed) = (0_u64, 0_u64, 0_u64);
-    let mut evicted: Vec<String> = Vec::new();
-    let mut evicted_count = 0_u64;
+    let run = Run::new(
+        ctx,
+        super::ALIAS_FOLLOW,
+        follow_key(job),
+        json!({ "root": job.root, "set": set, "with_root": job.with_root }),
+    );
+    let outcome = follow_each(ctx, &terms, &run, context).await;
+    run.ended(ctx).await?;
+    outcome
+}
+
+/// Bring `terms` in line for [`follow_term`], counted in `run`; how many versions were refreshed.
+async fn follow_each(
+    ctx: &AppContext,
+    terms: &[Uuid],
+    run: &Run,
+    context: &JobContext,
+) -> Result<u64> {
+    let (mut refreshed, mut failed) = (0_u64, 0_u64);
+    run.reached("refreshed", refreshed);
+    run.reached("failed", failed);
     for chunk in terms.chunks(corlith_entity::MAX_LIMIT as usize) {
         for term in ctx.entities.get_many_raw(chunk).await? {
             if context.is_cancelled() {
@@ -723,50 +745,20 @@ pub(crate) async fn follow_term(
             for version in versions {
                 // One version whose alias cannot be made (every free form of it taken, or
                 // under a language's prefix) keeps the job going (L6).
-                match follow_pattern(ctx, &version, false).await {
-                    Ok(done) => {
-                        if done.moved {
-                            changed += 1;
-                        }
-                        evicted_count += done.evicted.len() as u64;
-                        for path in done.evicted {
-                            if evicted.len() < MAX_AUDITED_EVICTIONS {
-                                evicted.push(path);
-                            }
-                        }
-                    }
+                match follow_pattern(ctx, &version, false, Audit::Run(run)).await {
+                    Ok(_) => {}
                     Err(Error::Validation(problems)) => {
                         tracing::warn!(%problems, id = %version.id, "could not bring a term's alias in line; skipped");
                         failed += 1;
+                        run.reached("failed", failed);
                         continue;
                     }
                     Err(error) => return Err(error),
                 }
                 refreshed += 1;
+                run.reached("refreshed", refreshed);
             }
         }
-    }
-    if changed > 0 || evicted_count > 0 {
-        // No authority change: the gate is held for the record only (twenty-fourth review Q2).
-        let lock = ctx.governance.lock_for_records().await?;
-        let recorded = lock
-            .record(
-                &Actor::system(),
-                super::ALIAS_FOLLOW,
-                AuditTarget::of("alias", follow_key(job)),
-                json!({
-                    "root": job.root, "set": set, "with_root": job.with_root,
-                    "refreshed": refreshed, "changed": changed, "failed": failed,
-                    // Old addresses of the descendants the redirect cap pushed out: their paths
-                    // are free again (twenty-second review N4).
-                    "evicted": evicted, "evicted_count": evicted_count,
-                }),
-            )
-            .await;
-        if let Err(error) = recorded {
-            return Err(lock.abandon(error).await);
-        }
-        lock.release().await?;
     }
     Ok(refreshed)
 }

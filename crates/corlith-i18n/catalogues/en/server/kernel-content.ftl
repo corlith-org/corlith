@@ -141,7 +141,7 @@ kernel-editorial-copy-elsewhere = Another window has saved this draft since. Not
 kernel-editorial-permission-schedule = Schedule publishing
 kernel-editorial-permission-schedule-description = Set when items one may edit are published or unpublished. The change is made with the scheduling account's own rights when it is due: an account that has lost them by then gets nothing done.
 kernel-editorial-permission-administer = Administer publishing
-kernel-editorial-permission-administer-description = Set the site's time zone.
+kernel-editorial-permission-administer-description = Set the site's time zone, and how long a link that shares a preview may last.
 kernel-editorial-bad-time-zone = is not a time zone name (such as `Europe/Berlin`)
 kernel-editorial-bad-local-time = is not a date and time (YYYY-MM-DDTHH:MM)
 kernel-editorial-skipped-local-time = does not exist in the site's time zone (a clock change skips it)
@@ -157,6 +157,12 @@ kernel-editorial-within-ten-years = must be within ten years
 kernel-editorial-no-stage-move = this content type's review stages name no move for this schedule
 kernel-editorial-may-not-move = you may not make the move this schedule would make, from the stage the item is in
 kernel-editorial-pending-unpublish = It is still scheduled to be unpublished at { $time } ({ $zone }): that schedule stands and will take it offline; cancel it in the schedule section to keep it published.
+kernel-editorial-permission-share = Share previews
+kernel-editorial-permission-share-description = Make links that show an unpublished item one may edit to anybody who has the link, for some days, and withdraw them. A link ends when its maker loses this permission.
+kernel-share-may-not = you may not share previews
+kernel-share-days = must be from 1 to { $max } days
+kernel-share-public = everybody can see the newest version of this item: there is no preview to share
+kernel-share-too-many = has { $max } links already; withdraw one first
 
 ## Addresses, redirects and menus
 
@@ -260,3 +266,10 @@ kernel-themes-not-site-theme = is not a site theme document: { $error }
 kernel-themes-not-running = `{ $theme }` is not a theme running on this site
 kernel-themes-not-settings = is not theme settings: { $error }
 kernel-films-not-settings = The settings of films are malformed: { $error }
+kernel-renditions-not-settings = The settings of the image renditions are malformed: { $error }
+kernel-renditions-label = must be at most { NUMBER($max, useGrouping: "false") } characters, without control or invisible ones
+kernel-renditions-too-many = a site has at most { NUMBER($max, useGrouping: "false") } image renditions
+kernel-renditions-name-taken = there is already a rendition of this name
+kernel-renditions-changed = The rendition was changed since it was read: read it again and make your change on it as it is now.
+kernel-renditions-fixed = The server’s settings file decides the image renditions.
+kernel-renditions-in-use = The rendition “{ $name }” is in use and is not removed. Choose another size first, here: { $places }

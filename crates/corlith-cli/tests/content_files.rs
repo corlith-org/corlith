@@ -219,6 +219,33 @@ async fn fresh_database() -> corlith_db::testing::TestDatabase {
         .expect("a second database")
 }
 
+/// The address an import's save generates from the pattern is recorded as the operator's.
+#[corlith_db::test]
+async fn an_imported_items_generated_address_is_the_operators_record(db: Db) {
+    let app = site(db).await;
+    let ctx = app.context();
+    corlith_kernel::paths::save_pattern(
+        ctx,
+        &Actor::testing_operator(),
+        "content",
+        "article",
+        "{title}",
+        "",
+        "",
+    )
+    .await
+    .expect("pattern");
+    let files = json!({
+        "corlith-content.yml": "format: 1\ncontent:\n- article\n",
+        "content/article/s.md": "---\ntype: article\nkey: s\ntitle: Seen\npublished: true\n---\nWords\n",
+    });
+    run(ctx, "content.import", json!({ "files": files })).await;
+    let records = audit(ctx, "paths.alias.update").await;
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].summary["after"], json!("/seen"));
+    assert_eq!(records[0].actor_kind, "operator");
+}
+
 /// The round trip: export → a fresh site → import → export gives the very same files; the
 /// export holds no id, no account and nothing unkeyed; a second import changes nothing and writes
 /// no revision; every save names the operator, the command line and the import, and the run is

@@ -32,6 +32,8 @@ admin-listings-form-style-presentation = Through a presentation
 admin-listings-form-style-fields = As chosen fields
 admin-listings-form-presentation = Presentation
 admin-listings-form-fields = Fields
+admin-listings-form-fields-of = Fields of the items in “{ $reference }”
+admin-listings-form-groups = Groups
 admin-listings-form-layout = Layout
 admin-listings-form-table = Table
 admin-listings-form-list = List
@@ -103,6 +105,29 @@ admin-listings-editor-add-filter = Add a visitor filter
 admin-listings-editor-remove-filter = Remove the filter { $key }
 admin-listings-editor-add-visitor-sort = Add a visitor sort
 admin-listings-editor-remove-visitor-sort = Remove the sort { $key }
+admin-listings-editor-whose = Whose
+admin-listings-editor-itself = The listed item
+admin-listings-editor-sort-through = { $reference } – { $field }
+
+## Groups of the items.
+admin-listings-groups-has = Show groups of the items first
+admin-listings-groups-help = The page and its piece show the groups with their figures. A group leads to its items if visitors may filter by the same field, or if the page address takes it. Only items a visitor may view are counted.
+admin-listings-groups-field = Group by
+admin-listings-groups-no-field = These content types have no field to group by: it takes a reference, or a short text, number or yes-or-no field with one value.
+admin-listings-groups-totals = Figures of each group
+admin-listings-groups-total = Figure { $number }
+admin-listings-groups-of = Of the field
+admin-listings-groups-add-total = Add a figure
+admin-listings-groups-remove-total = Remove figure { $number }
+admin-listings-groups-order = Order of the groups
+admin-listings-groups-by-name = By name
+admin-listings-groups-by-count = By number of items
+admin-listings-groups-limit = Most groups shown
+admin-listings-groups-figure-count = Number of items
+admin-listings-groups-figure-sum = Sum
+admin-listings-groups-figure-average = Average
+admin-listings-groups-figure-minimum = Smallest or earliest
+admin-listings-groups-figure-maximum = Largest or latest
 
 ## Labels of properties and comparisons.
 admin-listings-on-title = Title
@@ -134,6 +159,8 @@ admin-listings-preview-unavailable = This listing shows nothing: { $why }.
 admin-listings-preview-failed = The preview could not be loaded.
 admin-listings-preview-none = Nothing matches.
 admin-listings-preview-more = More results follow on later pages.
+admin-listings-preview-partial = Not all of the items that references lead to were looked at, since access rules decide on them one by one: the others count as not referenced.
+admin-listings-preview-groups = Once a visitor chooses a group, its items are shown:
 admin-listings-preview-checked = No total is shown: access rules decide item by item.
 admin-listings-preview-count = { $total ->
     [one] 1 result

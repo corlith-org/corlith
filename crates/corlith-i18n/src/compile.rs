@@ -35,10 +35,30 @@ pub struct ClientCatalogue {
     pub hash: String,
 }
 
-/// What every message is called that only the Page Designer shows. The administration's other
-/// pages are sent their catalogue without them, so none of those may name one
-/// (`frontend/src/i18n.test.ts`).
+/// What every message is called that only the Page Designer shows.
 pub const DESIGNER_PREFIX: &str = "admin-design-";
+
+/// The beginnings of the ids of messages only some pages of the administration show. Its other
+/// pages are sent their catalogue without them, so none of those may name one
+/// (`frontend/src/i18n.test.ts`); which pages get the whole is the server's to say
+/// (`corlith-kernel`'s `language::interface`).
+pub const ADMIN_PAGE_PREFIXES: &[&str] = &[
+    DESIGNER_PREFIX,
+    "admin-content-share-",
+    "admin-listings-groups-",
+    "admin-renditions-",
+    "auth-previews-",
+    "auth-security-",
+    "auth-sessions-",
+];
+
+/// The same for the site's public and sign-in pages: the page of an account's sign-in security.
+pub const PUBLIC_PAGE_PREFIXES: &[&str] = &[
+    "auth-previews-",
+    "auth-second-step-",
+    "auth-security-",
+    "auth-sessions-",
+];
 
 impl ClientCatalogue {
     fn new(language: &Value, rtl: &Value, messages: &impl serde::Serialize) -> Self {
@@ -47,15 +67,15 @@ impl ClientCatalogue {
         Self { json, hash }
     }
 
-    /// This catalogue without the messages whose ids begin with `prefix`.
+    /// This catalogue without the messages whose ids begin with one of `prefixes`.
     #[must_use]
-    pub fn without(&self, prefix: &str) -> Self {
+    pub fn without(&self, prefixes: &[&str]) -> Self {
         let whole: Value = serde_json::from_str(&self.json).unwrap_or_default();
         let kept: BTreeMap<&String, &Value> = whole["m"]
             .as_object()
             .into_iter()
             .flatten()
-            .filter(|(id, _)| !id.starts_with(prefix))
+            .filter(|(id, _)| !prefixes.iter().any(|prefix| id.starts_with(prefix)))
             .collect();
         Self::new(&whole["lang"], &whole["rtl"], &kept)
     }

@@ -60,7 +60,11 @@ const FSI = "⁨";
 const PDI = "⁩";
 
 export class Messages {
-  constructor(readonly data: CatalogueData) {}
+  /**
+   * `data` is replaced where this object is in use only by the whole catalogue it was a part of
+   * (`lib/wording.ts`): what is on the screen reads the same in both, so it is not drawn again.
+   */
+  constructor(public data: CatalogueData) {}
 
   get lang(): string {
     return this.data.lang;
@@ -279,6 +283,16 @@ export function catalogueHref(doc: Document): string | null {
   return doc.querySelector<HTMLLinkElement>("link[data-messages]")?.getAttribute("href") ?? null;
 }
 
+/** Fetch the catalogue at `href`; fails for anything that is none. */
+export async function fetchCatalogue(href: string, fetcher: typeof fetch = fetch): Promise<CatalogueData> {
+  const response = await fetcher(href, { credentials: "same-origin" });
+  const data: unknown = response.ok ? await response.json() : null;
+  if (!isCatalogue(data)) {
+    throw new Error(`No catalogue at ${href}`);
+  }
+  return data;
+}
+
 /**
  * Fetch the catalogue at `href` (preloaded by the page head, so this usually resolves from
  * the preload). Anything that is not a catalogue gives the empty one of `lang`.
@@ -288,9 +302,7 @@ export async function loadMessages(href: string | null, lang: string, fetcher: t
     return emptyMessages(lang);
   }
   try {
-    const response = await fetcher(href, { credentials: "same-origin" });
-    const data: unknown = response.ok ? await response.json() : null;
-    return isCatalogue(data) ? new Messages(data) : emptyMessages(lang);
+    return new Messages(await fetchCatalogue(href, fetcher));
   } catch {
     return emptyMessages(lang);
   }

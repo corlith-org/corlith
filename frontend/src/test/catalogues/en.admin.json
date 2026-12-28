@@ -4,31 +4,7 @@
     "admin-account-api-off-after": "); tokens made here work once it is turned on.",
     "admin-account-api-off-before": "This site does not answer the API at the moment (",
     "admin-account-api-off-title": "The web API is turned off",
-    "admin-account-begin-description": "Confirm it is you before a new authenticator is made. Any authenticator you have stays in force until the new one is confirmed.",
-    "admin-account-cancel-setup": "Cancel setup",
     "admin-account-cannot-create": "Your account may not make API tokens.",
-    "admin-account-codes-confirm-message": "The recovery codes you have now stop working at once.",
-    "admin-account-codes-confirm-title": "Make new recovery codes?",
-    "admin-account-codes-description": "The codes you have now stop working.",
-    "admin-account-codes-heading": "Make new recovery codes",
-    "admin-account-codes-left": [
-      ". Recovery codes left: ",
-      {
-        "f": "NUMBER",
-        "o": {
-          "useGrouping": {
-            "s": "false"
-          }
-        },
-        "p": [
-          {
-            "v": "count"
-          }
-        ]
-      },
-      "."
-    ],
-    "admin-account-codes-submit": "Make new codes",
     "admin-account-copied": "Copied",
     "admin-account-copy": "Copy",
     "admin-account-days": "Expires after (days)",
@@ -85,15 +61,6 @@
     "admin-account-off": "Off",
     "admin-account-on": "On",
     "admin-account-password-description": "A token acts as you: confirm it is you.",
-    "admin-account-remove": "Remove authenticator",
-    "admin-account-remove-confirm-message": "Signing in will need only your password, and your recovery codes stop working.",
-    "admin-account-remove-confirm-title": "Remove the authenticator?",
-    "admin-account-remove-description": "Sign-in goes back to the password alone.",
-    "admin-account-remove-heading": "Remove the authenticator",
-    "admin-account-replace": "Replace authenticator",
-    "admin-account-replace-heading": "Replace the authenticator",
-    "admin-account-required-message": "One of your roles requires two-step sign-in, so you cannot do without it: you can replace your authenticator, not remove it.",
-    "admin-account-required-title": "Required by your role",
     "admin-account-revoke": "Revoke",
     "admin-account-revoke-label": [
       "Revoke the token ",
@@ -113,21 +80,13 @@
     "admin-account-scope-legend": "What the token may do",
     "admin-account-scope-list": "Permissions of the token",
     "admin-account-scope-some": "Only some of my permissions",
-    "admin-account-security-description": "Two-step sign-in asks for a code from an authenticator app as well as your password.",
-    "admin-account-security-title": "Sign-in security",
-    "admin-account-set-up": "Authenticator set up",
-    "admin-account-setup": "Set up authenticator",
-    "admin-account-setup-heading": "Set up an authenticator",
     "admin-account-state": "State",
     "admin-account-state-active": "active",
     "admin-account-state-expired": "expired",
     "admin-account-state-revoked": "revoked",
-    "admin-account-status": "Status:",
     "admin-account-token": "Token",
     "admin-account-tokens-description": "Tokens let programs use the web API as you. Each is shown once, when it is made.",
     "admin-account-tokens-title": "API tokens",
-    "admin-account-turn-on": "Turn on",
-    "admin-account-two-step": "Two-step sign-in",
     "admin-account-your-password": "Your current password",
     "admin-account-your-tokens": "Your tokens",
     "admin-agents-all-paused-message": "All their requests are refused until an administrator resumes them.",
@@ -1109,6 +1068,15 @@
       },
       ": nobody else can see it."
     ],
+    "admin-content-preview-max": "Longest a link to a preview may last, in days",
+    "admin-content-preview-max-description": [
+      "From 1 to ",
+      {
+        "v": "max"
+      },
+      ". Links already made keep their end."
+    ],
+    "admin-content-preview-max-save": "Save the longest time",
     "admin-content-preview-title": [
       "Preview: ",
       {
@@ -1240,6 +1208,60 @@
     "admin-content-search-text": "Search text",
     "admin-content-search-text-description": "Words found in the title or the searched fields, most relevant first.",
     "admin-content-search-titles": "Search titles",
+    "admin-content-share": "Share a preview",
+    "admin-content-share-address": "Address of the link",
+    "admin-content-share-back": "Back to editing",
+    "admin-content-share-by": "Made by",
+    "admin-content-share-by-token": [
+      {
+        "v": "name"
+      },
+      ", with an API token"
+    ],
+    "admin-content-share-copied": "Copied",
+    "admin-content-share-copy": "Copy the link",
+    "admin-content-share-copy-failed": "It could not be copied. Select the address and copy it.",
+    "admin-content-share-days": "Days it works",
+    "admin-content-share-days-description": [
+      "From 1 to ",
+      {
+        "v": "max"
+      },
+      "."
+    ],
+    "admin-content-share-description": "A link shows the newest saved version of this item to anybody who has it, without an account, until the link ends, somebody withdraws it, or the version is published. It follows later saves. It also shows an item that visitors may not see even once it is published.",
+    "admin-content-share-links": "Links that work now",
+    "admin-content-share-made": "The link is made",
+    "admin-content-share-made-at": "Made",
+    "admin-content-share-make": "Make a link",
+    "admin-content-share-none": "No link shares a preview of this item.",
+    "admin-content-share-not-opened": "Not yet",
+    "admin-content-share-once": "Copy it now: it is not shown again. Whoever has it sees the item.",
+    "admin-content-share-opened": "First opened",
+    "admin-content-share-public": "Everybody can see the newest version of this item. There is no preview to share.",
+    "admin-content-share-title": [
+      "Links to a preview of ",
+      {
+        "v": "title"
+      }
+    ],
+    "admin-content-share-until": "Works until",
+    "admin-content-share-withdraw": "Withdraw",
+    "admin-content-share-withdraw-all": "Withdraw all links",
+    "admin-content-share-withdraw-all-message": "Whoever has one sees nothing any more.",
+    "admin-content-share-withdraw-all-title": "Withdraw all links to this item?",
+    "admin-content-share-withdraw-label": [
+      "Withdraw the link by ",
+      {
+        "v": "name"
+      },
+      ", made ",
+      {
+        "v": "made"
+      }
+    ],
+    "admin-content-share-withdraw-message": "Whoever has it sees nothing any more.",
+    "admin-content-share-withdraw-title": "Withdraw this link?",
     "admin-content-show-description": [
       {
         "v": "type"
@@ -5406,24 +5428,6 @@
       },
       " hidden."
     ],
-    "admin-display-hint-create-new": "create_new (true or false): editors who may add terms to the set can add one by typing its name.",
-    "admin-display-hint-date-time": "style: \"date\", \"date_time\" or \"relative\".",
-    "admin-display-hint-formatted-summary": "max_chars (50–5000, default 300).",
-    "admin-display-hint-image": "rendition: one of the site's image renditions.",
-    "admin-display-hint-link": "text: the link text (up to 128 characters; default the address).",
-    "admin-display-hint-number": "decimals (0–10), thousands (true or false), prefix and suffix (up to 16 characters).",
-    "admin-display-hint-placeholder": "placeholder (up to 128 characters).",
-    "admin-display-hint-plain": "max_chars (1–10000): shorten at a word.",
-    "admin-display-hint-reference-label": "link (true or false): link to the item's page.",
-    "admin-display-hint-rows": "rows (2–40).",
-    "admin-display-hint-yes-no": "true_label and false_label (up to 64 characters).",
-    "admin-display-image-renditions": [
-      "Image renditions: ",
-      {
-        "v": "renditions"
-      },
-      "."
-    ],
     "admin-display-key": "Key",
     "admin-display-key-help": "Lower case letters, digits and underscores; derived from the name when empty.",
     "admin-display-kind": "Kind",
@@ -5460,6 +5464,7 @@
     "admin-display-no-sections": "No sections: every field is shown on its own.",
     "admin-display-none-empty": "None.",
     "admin-display-none-option": "- None -",
+    "admin-display-original": "The original",
     "admin-display-presentation-description": [
       "How ",
       {
@@ -5576,7 +5581,19 @@
       }
     ],
     "admin-display-sections": "Sections",
-    "admin-display-settings": "Settings (JSON)",
+    "admin-display-settings-json-of": [
+      "Settings of ",
+      {
+        "v": "field"
+      },
+      " (JSON)"
+    ],
+    "admin-display-settings-of": [
+      "Settings of ",
+      {
+        "v": "field"
+      }
+    ],
     "admin-display-show": [
       "Show ",
       {
@@ -6647,6 +6664,7 @@
         "v": "number"
       }
     ],
+    "admin-listings-editor-itself": "The listed item",
     "admin-listings-editor-match": "Which must hold",
     "admin-listings-editor-on": "About",
     "admin-listings-editor-op": "Comparison",
@@ -6689,8 +6707,18 @@
         "v": "number"
       }
     ],
+    "admin-listings-editor-sort-through": [
+      {
+        "v": "reference"
+      },
+      " – ",
+      {
+        "v": "field"
+      }
+    ],
     "admin-listings-editor-value": "Value",
     "admin-listings-editor-value-list": "Values (comma-separated)",
+    "admin-listings-editor-whose": "Whose",
     "admin-listings-empty": "There are no listings yet.",
     "admin-listings-feed-atom": "Atom",
     "admin-listings-feed-rss": "RSS",
@@ -6713,6 +6741,14 @@
     "admin-listings-form-feed": "Feed",
     "admin-listings-form-feed-none": "None",
     "admin-listings-form-fields": "Fields",
+    "admin-listings-form-fields-of": [
+      "Fields of the items in “",
+      {
+        "v": "reference"
+      },
+      "”"
+    ],
+    "admin-listings-form-groups": "Groups",
     "admin-listings-form-has-page": "The listing has a page",
     "admin-listings-form-label": "Name shown",
     "admin-listings-form-layout": "Layout",
@@ -6765,6 +6801,34 @@
       },
       " listings."
     ],
+    "admin-listings-groups-add-total": "Add a figure",
+    "admin-listings-groups-by-count": "By number of items",
+    "admin-listings-groups-by-name": "By name",
+    "admin-listings-groups-field": "Group by",
+    "admin-listings-groups-figure-average": "Average",
+    "admin-listings-groups-figure-count": "Number of items",
+    "admin-listings-groups-figure-maximum": "Largest or latest",
+    "admin-listings-groups-figure-minimum": "Smallest or earliest",
+    "admin-listings-groups-figure-sum": "Sum",
+    "admin-listings-groups-has": "Show groups of the items first",
+    "admin-listings-groups-help": "The page and its piece show the groups with their figures. A group leads to its items if visitors may filter by the same field, or if the page address takes it. Only items a visitor may view are counted.",
+    "admin-listings-groups-limit": "Most groups shown",
+    "admin-listings-groups-no-field": "These content types have no field to group by: it takes a reference, or a short text, number or yes-or-no field with one value.",
+    "admin-listings-groups-of": "Of the field",
+    "admin-listings-groups-order": "Order of the groups",
+    "admin-listings-groups-remove-total": [
+      "Remove figure ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-groups-total": [
+      "Figure ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-listings-groups-totals": "Figures of each group",
     "admin-listings-key": "Key",
     "admin-listings-listing": "Listing",
     "admin-listings-no-page": "No page",
@@ -6823,11 +6887,13 @@
       }
     ],
     "admin-listings-preview-failed": "The preview could not be loaded.",
+    "admin-listings-preview-groups": "Once a visitor chooses a group, its items are shown:",
     "admin-listings-preview-heading": "Preview",
     "admin-listings-preview-intro": "The first page as you would see it.",
     "admin-listings-preview-loading": "Loading the preview…",
     "admin-listings-preview-more": "More results follow on later pages.",
     "admin-listings-preview-none": "Nothing matches.",
+    "admin-listings-preview-partial": "Not all of the items that references lead to were looked at, since access rules decide on them one by one: the others count as not referenced.",
     "admin-listings-preview-problems": "Fix these to see results:",
     "admin-listings-preview-unavailable": [
       "This listing shows nothing: ",
@@ -7312,7 +7378,8 @@
       }
     ],
     "admin-media-redirect-use": "A redirect",
-    "admin-media-renditions": "This site makes no smaller copies of its pictures, so pages load slowly on a phone. Whoever runs the site can add the lines below to its settings file and start it again. Pictures that are here already get their smaller copies when somebody first looks at them.",
+    "admin-media-renditions": "This site makes no smaller copies of its pictures, so pages load slowly on a phone. Add sizes on the Image renditions page, or add the lines below to the server’s settings file and start it again. Pictures that are here already get their smaller copies soon.",
+    "admin-media-renditions-link": "Image renditions",
     "admin-media-renditions-title": "Visitors load every picture in full size",
     "admin-media-revision-use": "(one of its revisions names the file; it does not stop deleting it)",
     "admin-media-same-content": "Identical files",
@@ -7817,6 +7884,9 @@
     "admin-paths-case-not-found": "Answer not found",
     "admin-paths-case-redirect": "Redirect to the stored spelling",
     "admin-paths-changed": "Changed",
+    "admin-paths-collision-redirect": "A redirect made by hand",
+    "admin-paths-collisions": "Addresses naming more than one item",
+    "admin-paths-collisions-help": "These were stored before the site refused them, and only one of each can answer. Give the others a new address.",
     "admin-paths-content": "Content",
     "admin-paths-content-types": "Content types",
     "admin-paths-delete": [
@@ -7833,7 +7903,6 @@
       },
       "?"
     ],
-    "admin-paths-deleted-item": "(deleted item)",
     "admin-paths-description": "The addresses (aliases) content is reached at, how they are generated and what happens to old ones.",
     "admin-paths-edit-address": [
       "Edit the address ",
@@ -7973,6 +8042,7 @@
       }
     ],
     "admin-paths-transliterate": "Turn accented and non-Latin letters into plain ones in generated addresses",
+    "admin-paths-unseen-item": "(deleted, or not shown to you)",
     "admin-paths-view": "View",
     "admin-people-add": "Add user",
     "admin-people-admin-hint": "Holds every permission, including restricted ones.",
@@ -8012,6 +8082,29 @@
     ],
     "admin-people-email": "Email",
     "admin-people-empty": "No users yet.",
+    "admin-people-enrolment-code": "Make an enrolment code",
+    "admin-people-enrolment-code-made": [
+      "Enrolment code for ",
+      {
+        "v": "username"
+      }
+    ],
+    "admin-people-enrolment-code-make": "Make the code",
+    "admin-people-enrolment-code-message": [
+      "With the code and their password, ",
+      {
+        "v": "username"
+      },
+      " can set up an authenticator app at the next sign-in. Make sure that you hand it to the right person. An earlier code stops working. Enter your own password to confirm."
+    ],
+    "admin-people-enrolment-code-once": "Copy it now: it is shown only this once. It works once, for 24 hours, together with the password of the account.",
+    "admin-people-enrolment-code-title": [
+      "Make an enrolment code for ",
+      {
+        "v": "username"
+      },
+      "?"
+    ],
     "admin-people-grant-label": [
       {
         "v": "role"
@@ -9671,6 +9764,142 @@
     "admin-redirects-title": "Redirects",
     "admin-redirects-unused": "Unused for at least (days)",
     "admin-redirects-unused-help": "Only redirects made automatically, and not used for that long, are deleted.",
+    "admin-renditions-add": "Add a rendition",
+    "admin-renditions-add-step": "Add a step",
+    "admin-renditions-all": "All renditions",
+    "admin-renditions-anchor": "Part that is kept",
+    "admin-renditions-anchor-bottom": "Bottom",
+    "admin-renditions-anchor-center": "Middle",
+    "admin-renditions-anchor-top": "Top",
+    "admin-renditions-anchor-top-left": "Top left",
+    "admin-renditions-back": "Media library",
+    "admin-renditions-change": [
+      "Change ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-renditions-delete": [
+      "Delete ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-renditions-delete-in-use": "In use. Choose another size in each place first.",
+    "admin-renditions-delete-message": [
+      "The smaller copies made with “",
+      {
+        "v": "name"
+      },
+      "” are removed. Pages that asked for it show the original picture."
+    ],
+    "admin-renditions-delete-title": "Delete this rendition?",
+    "admin-renditions-description": "Smaller copies the site makes of its pictures. A page shows the one that fits.",
+    "admin-renditions-edit-title": [
+      "Rendition ",
+      {
+        "v": "name"
+      }
+    ],
+    "admin-renditions-fixed": "The renditions come from the server’s settings file ([media] renditions) and are changed there.",
+    "admin-renditions-fixed-title": "Set by the server",
+    "admin-renditions-format": "Format",
+    "admin-renditions-format-keep": "Same as the picture",
+    "admin-renditions-height": "Height in pixels",
+    "admin-renditions-label": "Name shown",
+    "admin-renditions-name": "Name",
+    "admin-renditions-name-help": "Lower-case letters, digits and underscores. It cannot be changed later.",
+    "admin-renditions-new-title": "New rendition",
+    "admin-renditions-no-sample": "Add a public picture to the media library to see a sample.",
+    "admin-renditions-none": "This site makes no renditions.",
+    "admin-renditions-op-crop": "Cut out this size",
+    "admin-renditions-op-resize": "Stretch to exactly this size",
+    "admin-renditions-op-scale": "Fit inside, keeping proportions",
+    "admin-renditions-op-scale-and-crop": "Fill this size and trim the rest",
+    "admin-renditions-operation": "Operation",
+    "admin-renditions-quality": "Quality",
+    "admin-renditions-quality-help": "1 to 100. It applies to JPEG.",
+    "admin-renditions-sample": "Sample",
+    "admin-renditions-sample-alt": [
+      "“",
+      {
+        "v": "file"
+      },
+      "” as the rendition “",
+      {
+        "v": "rendition"
+      },
+      "” shows it"
+    ],
+    "admin-renditions-sample-size": [
+      {
+        "v": "width"
+      },
+      " × ",
+      {
+        "v": "height"
+      },
+      " pixels"
+    ],
+    "admin-renditions-scale-help": [
+      "Give a width, a height or both, each 1 to ",
+      {
+        "v": "max"
+      },
+      "."
+    ],
+    "admin-renditions-side-help": [
+      "1 to ",
+      {
+        "v": "max"
+      },
+      "."
+    ],
+    "admin-renditions-step": [
+      "Step ",
+      {
+        "v": "number"
+      }
+    ],
+    "admin-renditions-step-added": [
+      "Step ",
+      {
+        "v": "number"
+      },
+      " added."
+    ],
+    "admin-renditions-step-removed": [
+      "Step ",
+      {
+        "v": "number"
+      },
+      " removed."
+    ],
+    "admin-renditions-steps": "What it does",
+    "admin-renditions-table": "Image renditions",
+    "admin-renditions-title": "Image renditions",
+    "admin-renditions-unused": "Nothing",
+    "admin-renditions-upscale": "Enlarge a smaller picture",
+    "admin-renditions-use": [
+      {
+        "v": "type"
+      },
+      ".",
+      {
+        "v": "subtype"
+      },
+      ": ",
+      {
+        "v": "name"
+      },
+      " (",
+      {
+        "v": "field"
+      },
+      ")"
+    ],
+    "admin-renditions-used": "Used by",
+    "admin-renditions-width": "Width in pixels",
     "admin-search-at-most": [
       "At most ",
       {
@@ -9802,8 +10031,6 @@
       },
       "”, not the live site. It sends no mail and asks no other server for anything."
     ],
-    "admin-shell-second-step-description": "Or one of your recovery codes.",
-    "admin-shell-second-step-label": "Code from your authenticator app",
     "admin-shell-signed-in-as": "Signed in as",
     "admin-shell-skip": "Skip to main content",
     "admin-site-assistant-busy-elsewhere": "The model is still working on an answer for you, perhaps in another window.",
@@ -10751,14 +10978,100 @@
     "auth-pass-password": "Password of the page",
     "auth-pass-title": "This page has a password",
     "auth-password": "Password",
+    "auth-previews-by-token": [
+      {
+        "v": "title"
+      },
+      ", with an API token"
+    ],
+    "auth-previews-description": "Whoever has a link sees its item without an account. A link ends when you change your password, when you sign out everywhere else, and when you or an administrator end the session it was made in. If you just sign out, it goes on working.",
+    "auth-previews-item": "Item",
+    "auth-previews-made": "Made",
+    "auth-previews-more": "You have more links than are listed here. You can withdraw all of them at once.",
+    "auth-previews-not-opened": "Not yet",
+    "auth-previews-opened": "First opened",
+    "auth-previews-title": "Links to previews that you made",
+    "auth-previews-unseen": "An item that you can no longer open",
+    "auth-previews-until": "Works until",
+    "auth-previews-withdraw": "Withdraw",
+    "auth-previews-withdraw-all": "Withdraw all my links",
+    "auth-previews-withdraw-all-message": "Whoever has one sees nothing any more.",
+    "auth-previews-withdraw-all-title": "Withdraw all your links?",
+    "auth-previews-withdraw-label": [
+      "Withdraw the link to ",
+      {
+        "v": "title"
+      },
+      ", made ",
+      {
+        "v": "made"
+      }
+    ],
+    "auth-previews-withdraw-message": "Whoever has it sees nothing any more.",
+    "auth-previews-withdraw-title": "Withdraw this link?",
     "auth-register-description": "We will mail a link to confirm your address; there you choose your username and password.",
     "auth-repeat-password": "Repeat the password",
     "auth-reset-submit": "Change password",
     "auth-reset-title": "Choose a new password",
+    "auth-second-step-description": "Or one of your recovery codes.",
+    "auth-second-step-label": "Code from your authenticator app",
+    "auth-security-begin-description": "Confirm it is you before a new authenticator is made. Any authenticator you have stays in force until the new one is confirmed.",
+    "auth-security-cancel-setup": "Cancel setup",
+    "auth-security-codes-confirm-message": "The recovery codes you have now stop working at once.",
+    "auth-security-codes-confirm-title": "Make new recovery codes?",
+    "auth-security-codes-description": "The codes you have now stop working.",
+    "auth-security-codes-heading": "Make new recovery codes",
+    "auth-security-codes-left": [
+      ". Recovery codes left: ",
+      {
+        "f": "NUMBER",
+        "o": {
+          "useGrouping": {
+            "s": "false"
+          }
+        },
+        "p": [
+          {
+            "v": "count"
+          }
+        ]
+      },
+      "."
+    ],
+    "auth-security-codes-submit": "Make new codes",
+    "auth-security-description": "Two-step sign-in asks for a code from an authenticator app as well as your password.",
+    "auth-security-off": "Off",
+    "auth-security-on": "On",
+    "auth-security-remove": "Remove authenticator",
+    "auth-security-remove-confirm-message": "Signing in will need only your password, and your recovery codes stop working.",
+    "auth-security-remove-confirm-title": "Remove the authenticator?",
+    "auth-security-remove-description": "Sign-in goes back to the password alone.",
+    "auth-security-remove-heading": "Remove the authenticator",
+    "auth-security-replace": "Replace authenticator",
+    "auth-security-replace-heading": "Replace the authenticator",
+    "auth-security-required-message": "One of your roles requires two-step sign-in, so you cannot do without it: you can replace your authenticator, not remove it.",
+    "auth-security-required-title": "Required by your role",
+    "auth-security-set-up": "Authenticator set up",
+    "auth-security-setup": "Set up authenticator",
+    "auth-security-setup-heading": "Set up an authenticator",
+    "auth-security-status": "Status:",
+    "auth-security-title": "Sign-in security",
+    "auth-security-turn-on": "Turn on",
+    "auth-security-two-step": "Two-step sign-in",
+    "auth-security-your-password": "Your current password",
     "auth-send-link": "Send the link",
+    "auth-sessions-end": "Sign out there",
+    "auth-sessions-end-heading": "Sign out elsewhere",
+    "auth-sessions-everywhere": "Everywhere but in this browser. Your API tokens stop working too.",
+    "auth-sessions-here": "This browser is signed in.",
+    "auth-sessions-more": "You may be signed in in more places than are listed here. You can sign out of all of them at once.",
+    "auth-sessions-none": "You are signed in nowhere else.",
+    "auth-sessions-since": "Signed in",
+    "auth-sessions-title": "Where you are signed in",
+    "auth-sessions-until": "Runs out",
     "auth-setup-ask-admin": "Ask an administrator of this site for an enrolment code. It works once.",
     "auth-setup-enrolment-code": "Enrolment code",
-    "auth-setup-mailed": "We sent a code to your email address. It works once, for 15 minutes.",
+    "auth-setup-mailed": "We sent a code to your email address. It works once, for 15 minutes. If you asked more than once, use the code of the latest message.",
     "auth-setup-proof": "Confirm it is you",
     "auth-setup-required": "This site requires two-step sign-in for your account. Set up an authenticator app to finish signing in.",
     "auth-setup-submit": "Turn on and sign in",
@@ -11752,7 +12065,7 @@
       },
       "."
     ],
-    "site-account-empty": "There is nothing for you here yet.",
+    "site-account-security": "Sign-in security",
     "site-account-title": "Your account",
     "site-by": [
       "By ",
@@ -12002,6 +12315,34 @@
     "ui-listing-empty": "Nothing to show here yet.",
     "ui-listing-feed": "Feed",
     "ui-listing-first": "First page",
+    "ui-listing-group-average": [
+      {
+        "v": "field"
+      },
+      ", average"
+    ],
+    "ui-listing-group-count": "Number",
+    "ui-listing-group-maximum": [
+      {
+        "v": "field"
+      },
+      ", up to"
+    ],
+    "ui-listing-group-minimum": [
+      {
+        "v": "field"
+      },
+      ", from"
+    ],
+    "ui-listing-group-none": "Without",
+    "ui-listing-group-sum": [
+      {
+        "v": "field"
+      },
+      ", total"
+    ],
+    "ui-listing-groups-more": "There are more groups than are shown here.",
+    "ui-listing-groups-withheld": "No numbers are shown: there is more here than can be counted for you.",
     "ui-listing-more": "More",
     "ui-pagination": "Pagination",
     "ui-pagination-page": [
@@ -12118,6 +12459,9 @@
       ". Only you see it, in this session."
     ],
     "ui-shell-sections": "On this page",
+    "ui-shell-shared-preview": "Preview of something that is not published",
+    "ui-shell-shared-preview-body": "It shows the newest saved version and may still change. This link works until",
+    "ui-shell-shared-preview-end": ", or until the version is published.",
     "ui-shell-skip": "Skip to main content",
     "ui-shell-to-top": "Back to top",
     "ui-shell-zone-after-content": "After content",

@@ -2,6 +2,7 @@
 
 use corlith_core::{Text, msg};
 use corlith_display::registry::{Control, Input, Presented, Presenter, SettingsContext, parse};
+use corlith_display::settings::{Setting, SettingKind};
 use corlith_display::tree::{self, Node, ShownPart};
 use serde::Deserialize;
 use serde_json::Value;
@@ -43,6 +44,14 @@ impl Presenter for CompositionPresenter {
     }
     fn field_types(&self) -> &[&str] {
         &[COMPOSITION]
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting::new(
+            "image_rendition",
+            msg!("display-setting-rendition"),
+            msg!("display-setting-rendition-help"),
+            SettingKind::ImageRendition,
+        )])
     }
     fn validate_settings(&self, settings: &Value, context: &SettingsContext) -> Vec<Text> {
         match parse::<PresenterSettings>(settings) {
@@ -199,6 +208,9 @@ impl Input for ComposerInput {
     }
     fn control(&self) -> Control {
         Control::Composer
+    }
+    fn settings(&self) -> Option<Vec<Setting>> {
+        Some(Vec::new())
     }
     fn validate_settings(&self, settings: &Value, _context: &SettingsContext) -> Vec<Text> {
         match settings {

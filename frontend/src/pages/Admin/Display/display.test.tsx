@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { subtype, field } from "../../../test/fixtures";
 import { renderPage, spyVisits, visit } from "../../../test/harness";
-import type { DisplayEntryFormProps, DisplayIndexProps, DisplayPresentationProps } from "../../../types/contract";
+import type { DisplayEntryFormProps, DisplaySetting, DisplayIndexProps, DisplayPresentationProps } from "../../../types/contract";
 import DisplayEntryForm from "./EntryForm";
 import DisplayIndex from "./Index";
 import DisplayPresentation from "./Presentation";
@@ -33,9 +33,9 @@ function presentationProps(overrides: Partial<DisplayPresentationProps> = {}): D
     customised: false,
     built_in: true,
     presenters: {
-      body: [{ name: "plain", label: "Plain text" }, { name: "code", label: "Raw value" }],
-      rating: [{ name: "number", label: "Number" }],
-      title_line: [{ name: "plain", label: "Plain text" }],
+      body: [{ name: "plain", label: "Plain text", settings: null }, { name: "code", label: "Raw value", settings: null }],
+      rating: [{ name: "number", label: "Number", settings: null }],
+      title_line: [{ name: "plain", label: "Plain text", settings: null }],
     },
     image_renditions: [],
     ...overrides,
@@ -130,10 +130,11 @@ describe("Admin/Display/EntryForm", () => {
     },
     customised: false,
     built_in: true,
+    image_renditions: [],
     inputs: {
-      title_line: [{ name: "text_line", label: "Text line", control: "text_line" }],
-      body: [{ name: "text_area", label: "Text area", control: "text_area" }],
-      rating: [{ name: "number", label: "Number", control: "number" }],
+      title_line: [{ name: "text_line", label: "Text line", control: "text_line", settings: null }],
+      body: [{ name: "text_area", label: "Text area", control: "text_area", settings: null }],
+      rating: [{ name: "number", label: "Number", control: "number", settings: null }],
     },
   };
 
@@ -158,16 +159,16 @@ describe("Admin/Display/EntryForm", () => {
     renderPage(DisplayEntryForm, {
       ...props,
       built_in: false,
-      inputs: { ...props.inputs, body: [{ name: "text_area", label: "Text area", control: "text_area" }, { name: "formatted_editor", label: "Editor", control: "formatted_editor" }] },
+      inputs: { ...props.inputs, body: [{ name: "text_area", label: "Text area", control: "text_area", settings: null }, { name: "formatted_editor", label: "Editor", control: "formatted_editor", settings: null }] },
     });
     await userEvent.clear(screen.getByRole("textbox", { name: /^Name shown/ }));
     await userEvent.type(screen.getByRole("textbox", { name: /^Name shown/ }), "Short form");
     await userEvent.type(screen.getByRole("textbox", { name: "New section" }), "Details");
     await userEvent.click(screen.getByRole("button", { name: "Add section" }));
     const body = within(screen.getByRole("group", { name: "Body" }));
-    fireEvent.change(body.getByRole("textbox", { name: "Settings (JSON)" }), { target: { value: '{"rows": 3}' } });
+    fireEvent.change(body.getByRole("textbox", { name: "Settings of Body (JSON)" }), { target: { value: '{"rows": 3}' } });
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Edited with" }), "formatted_editor");
-    expect(body.getByRole("textbox", { name: "Settings (JSON)" })).toHaveValue("{}");
+    expect(body.getByRole("textbox", { name: "Settings of Body (JSON)" })).toHaveValue("{}");
     await userEvent.type(body.getByRole("textbox", { name: "Help text" }), "Say it all");
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "details");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -213,9 +214,9 @@ describe("Admin/Display/Presentation sections and settings", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "New section" }), "Facts");
     await userEvent.click(screen.getByRole("button", { name: "Add section" }));
     const body = within(screen.getByRole("group", { name: "Body" }));
-    fireEvent.change(body.getByRole("textbox", { name: "Settings (JSON)" }), { target: { value: '{"length": 3}' } });
+    fireEvent.change(body.getByRole("textbox", { name: "Settings of Body (JSON)" }), { target: { value: '{"length": 3}' } });
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Shown as" }), "code");
-    expect(body.getByRole("textbox", { name: "Settings (JSON)" })).toHaveValue("{}");
+    expect(body.getByRole("textbox", { name: "Settings of Body (JSON)" })).toHaveValue("{}");
     await userEvent.selectOptions(body.getByRole("combobox", { name: "Section" }), "facts");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(visit(visits).data).toMatchObject({
@@ -230,17 +231,56 @@ describe("Admin/Display/Presentation sections and settings", () => {
     expect(visit(visits).data).toMatchObject({ sections: [], components: [{ field: "body", section: null }, { field: "rating" }] });
   });
 
-  it("names the renditions an image can be shown in, and shows a hidden field again plainly", async () => {
+  it("offers the renditions an image can be shown in, and shows a hidden field again plainly", async () => {
     const visits = spyVisits();
     const { document } = presentationProps();
     renderPage(DisplayPresentation, presentationProps({
       image_renditions: ["thumb", "wide"],
-      presenters: { body: [{ name: "image", label: "Image" }] },
+      presenters: { body: [{ name: "image", label: "Image", settings: [{ name: "rendition", label: "Image size", help: "A rendition.", kind: "image_rendition" }] }] },
       document: { ...document, components: [{ field: "body", presenter: "image", settings: {}, label: "top" }], hidden: ["rating"] },
     }));
-    expect(screen.getByRole("textbox", { name: "Settings (JSON)" })).toHaveAccessibleDescription(/thumb, wide/);
+    const size = screen.getByRole("combobox", { name: "Image size" });
+    expect(within(size).getAllByRole("option").map((option) => option.textContent)).toEqual(["The original", "thumb", "wide"]);
+    await userEvent.selectOptions(size, "wide");
     await userEvent.click(screen.getByRole("button", { name: "Show Rating" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(visit(visits).data).toMatchObject({ components: [{ field: "body" }, { field: "rating", presenter: "code", label: "top", section: null }], hidden: [] });
+    expect(visit(visits).data).toMatchObject({ components: [{ field: "body", settings: { rendition: "wide" } }, { field: "rating", presenter: "code", label: "top", section: null }], hidden: [] });
+    await userEvent.selectOptions(size, "");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ components: [{ field: "body", settings: {} }, { field: "rating" }] });
+  });
+
+  it("gives each described setting a field, and stores only what was chosen", async () => {
+    const visits = spyVisits();
+    const { document } = presentationProps();
+    const described: DisplaySetting[] = [
+      { name: "decimals", label: "Decimal places", help: "Empty: as many.", kind: "integer", min: 0, max: 10, default: null },
+      { name: "thousands", label: "Group thousands", help: "1,000.", kind: "boolean", default: true },
+      { name: "prefix", label: "Text before", help: "A sign.", kind: "text", max: 16, default: "" },
+      { name: "style", label: "Style", help: "How.", kind: "choice", default: "b", choices: [{ value: "a", label: "First" }, { value: "b", label: "Second" }] },
+    ];
+    renderPage(DisplayPresentation, presentationProps({
+      presenters: { rating: [{ name: "number", label: "Number", settings: described }] },
+      document: { ...document, components: [{ field: "rating", presenter: "number", settings: {}, label: "top" }], hidden: [] },
+    }));
+    const group = within(screen.getByRole("group", { name: "Settings of Rating" }));
+    const decimals = group.getByRole("spinbutton", { name: "Decimal places" });
+    expect(decimals).toHaveAttribute("min", "0");
+    expect(decimals).toHaveAttribute("max", "10");
+    expect(decimals).toHaveAccessibleDescription("Empty: as many.");
+    expect(group.getByRole("combobox", { name: "Style" })).toHaveValue("b");
+    expect(group.getByRole("checkbox", { name: "Group thousands" })).toBeChecked();
+    await userEvent.type(decimals, "2");
+    await userEvent.click(group.getByRole("checkbox", { name: "Group thousands" }));
+    await userEvent.type(group.getByRole("textbox", { name: "Text before" }), "$");
+    await userEvent.selectOptions(group.getByRole("combobox", { name: "Style" }), "a");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(visit(visits).data).toMatchObject({ components: [{ settings: { decimals: 2, thousands: false, prefix: "$", style: "a" } }] });
+    await userEvent.clear(decimals);
+    await userEvent.click(group.getByRole("checkbox", { name: "Group thousands" }));
+    await userEvent.clear(group.getByRole("textbox", { name: "Text before" }));
+    await userEvent.selectOptions(group.getByRole("combobox", { name: "Style" }), "b");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((visit(visits).data as { components: { settings: unknown }[] }).components[0]?.settings).toEqual({});
   });
 });

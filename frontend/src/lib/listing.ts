@@ -6,9 +6,12 @@ import type {
   ListingDefinition,
   ListingFieldKind,
   ListingFieldOption,
+  ListingFigure,
+  ListingGroupsDefinition,
   ListingOn,
   ListingOp,
   ListingOptions,
+  ListingShownField,
 } from "../types/contract";
 
 /** Where a criterion is: its index in the top-level items, then in each group's. */
@@ -62,6 +65,64 @@ export function fieldsOf(options: ListingOptions, entityType: string, subtypes: 
     }
   }
   return [...seen.values()];
+}
+
+/** A reference field a listing may look through, with the fields of the items it names. */
+export interface Followed {
+  name: string;
+  label: string;
+  fields: ListingFieldOption[];
+}
+
+/** The reference fields among `fields` that lead to items a listing may look at. */
+export function followedBy(options: ListingOptions, fields: readonly ListingFieldOption[]): Followed[] {
+  return fields.flatMap(({ name, label, target }) => {
+    if (target === null) {
+      return [];
+    }
+    const type = options.entity_types.find((candidate) => candidate.name === target.entity_type);
+    const subtypes = target.subtypes.length > 0 ? target.subtypes : (type?.subtypes ?? []).map((subtype) => subtype.name);
+    return [{ name, label, fields: fieldsOf(options, target.entity_type, subtypes) }];
+  });
+}
+
+/** Whether two shown fields are the same column. */
+export function sameField(one: ListingShownField, other: ListingShownField): boolean {
+  if (typeof one === "string" || typeof other === "string") {
+    return one === other;
+  }
+  return one.through === other.through && one.field === other.field;
+}
+
+export const FIGURES: readonly ListingFigure[] = ["count", "sum", "average", "minimum", "maximum"];
+
+export function groupable(field: ListingFieldOption): boolean {
+  return field.groupable && (field.kind !== "reference" || field.target !== null);
+}
+
+/** The figures that can be made of `field`: dates have an earliest and a latest only. */
+export function figuresOf(field: ListingFieldOption): ListingFigure[] {
+  if (field.multiple) {
+    return [];
+  }
+  switch (field.kind) {
+    case "integer":
+    case "number":
+      return ["sum", "average", "minimum", "maximum"];
+    case "datetime":
+      return ["minimum", "maximum"];
+    default:
+      return [];
+  }
+}
+
+export function measurable(field: ListingFieldOption): boolean {
+  return figuresOf(field).length > 0;
+}
+
+/** Groups by `field` as a listing starts with them: by name, each with how many items it has. */
+export function newGroups(field: ListingFieldOption): ListingGroupsDefinition {
+  return { field: field.name, layout: "table", totals: [{ of: "count" }], order: "name", descending: false, limit: 50 };
 }
 
 /** The presentations every chosen subtype has (`summary` and `full` always). */

@@ -23,6 +23,7 @@ pub mod build;
 pub mod document;
 pub mod registry;
 pub mod replies;
+pub mod settings;
 pub mod text;
 pub mod tree;
 

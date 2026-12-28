@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, Response } from "@playwright/test";
 import { A_MOMENT, enableFairs, hasFairs, PACKAGE, violations } from "./fairs";
 import { expect, login, test } from "./support";
 
@@ -318,16 +318,31 @@ test.describe("a plugin's pages for visitors", () => {
   });
 
   test("a page without a plugin loads nothing for one", async ({ page }) => {
-    const asked: string[] = [];
-    page.on("request", (request) => asked.push(request.url()));
-    await page.goto("/");
-    await page.waitForLoadState("networkidle");
-    // The script of plugins' documents and their sheet (`document.css`).
-    const sheet = /\/assets\/document-[^/]*\.css$/;
-    expect(asked.filter((url) => url.includes("UiDocumentView") || sheet.test(url))).toEqual([]);
-    await page.goto("/events");
-    await page.waitForLoadState("networkidle");
-    expect(asked.some((url) => url.includes("UiDocumentView"))).toBe(true);
-    expect(asked.some((url) => sheet.test(url))).toBe(true);
+    // The scripts are named by their hash alone, so the one that draws plugins' documents
+    // (`UiDocumentView.tsx`) is known by the class it alone writes; their sheet is `document.css`.
+    const documentScript = /\bui-document\b(?![-_])/;
+    const documentSheet = /\/assets\/document-[^/]*\.css$/;
+    const loaded = async (path: string) => {
+      const answers: Response[] = [];
+      const note = (answer: Response) => answers.push(answer);
+      page.on("response", note);
+      await page.goto(path);
+      await page.waitForLoadState("networkidle");
+      page.off("response", note);
+      const scripts = answers.filter((answer) => answer.request().resourceType() === "script");
+      const texts = await Promise.all(scripts.map((script) => script.text()));
+      return {
+        scripts: scripts.length,
+        ofDocuments: scripts.filter((_, index) => documentScript.test(texts[index] ?? "")).map((script) => script.url()),
+        sheets: answers.map((answer) => answer.url()).filter((url) => documentSheet.test(url)),
+      };
+    };
+    const without = await loaded("/");
+    expect(without.scripts).toBeGreaterThan(1);
+    expect(without).toMatchObject({ ofDocuments: [], sheets: [] });
+    // The same look at a page with one finds both, so finding none above means something.
+    const withOne = await loaded("/events");
+    expect(withOne.ofDocuments).toHaveLength(1);
+    expect(withOne.sheets).toHaveLength(1);
   });
 });

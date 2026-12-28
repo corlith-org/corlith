@@ -32,8 +32,10 @@ mod menus;
 mod operate;
 mod operations;
 mod preview;
+mod renditions;
 #[cfg(test)]
 mod scan;
+mod share;
 mod site;
 mod structure;
 mod translations;
@@ -265,7 +267,10 @@ impl Invoker {
         let Some(begun_on) = &self.begun_on else {
             return ctx.access.principal_for(account).await;
         };
-        if corlith_http::session::was_ended(&ctx.db, &begun_on.key).await? {
+        // Sessions kept in memory have no table that says so, and none is ended by itself.
+        if ctx.sessions_in_database
+            && corlith_http::session::was_ended(&ctx.db, &begun_on.key).await?
+        {
             return Ok(Principal::default());
         }
         ctx.access

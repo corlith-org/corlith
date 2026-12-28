@@ -54,8 +54,9 @@ site's own settings.
 
 Two budgets, in one file, `xtask/perf/budget.toml`. A number over its budget fails the nightly run and
 says which one grew and by how much. Whoever has a reason to let one grow raises it in the same change
-and writes the reason there. The first counts the wording a page of the administration loads, too. The
-Page Designer's own wording is sent to its pages alone, so it does not weigh on the others.
+and writes the reason there. The first counts the wording a page of the administration loads, too.
+Wording only some pages show (the Page Designer's, an account's sign-in security and a few more) is
+sent to those pages alone, so it does not weigh on the others.
 
 | Command | What it measures |
 |---|---|

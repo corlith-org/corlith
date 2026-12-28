@@ -260,6 +260,7 @@ const WAYS: &[(AuditAction, Way)] = &[
     (actions::MAIL_SENDER_REMOVE, Way::Never(OwnPage)),
     (actions::MEDIA_UPLOAD, Way::Never(OwnPage)),
     (actions::MEDIA_FILMS_UPDATE, Document),
+    (actions::MEDIA_RENDITIONS_UPDATE, Document),
     (actions::MEDIA_RENDITIONS_FLUSH, Way::Never(Event)),
     (actions::MEDIA_RENDITIONS_BUILD, Way::Never(Event)),
     (actions::FAILURE_DETAIL, Way::Never(Event)),

@@ -2,10 +2,11 @@ import { Link } from "@inertiajs/react";
 import { useState, type SubmitEvent } from "react";
 import { Button } from "../../../components/Button";
 import { Dialog } from "../../../components/Dialog";
-import { Badge, Time } from "../../../components/display";
+import { Badge, Notice, Time } from "../../../components/display";
 import { CheckboxField, Field, Fieldset } from "../../../components/Field";
 import { Select, TextInput } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
+import { SecondStepField } from "../../../components/SecondStepField";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { peopleUrl } from "../../../lib/routes";
@@ -19,54 +20,71 @@ interface UserFormData {
   password: string;
 }
 
-/** Removes another account's authenticator, after the acting user's own password. */
-function ResetTwoStep({ id, username }: { id: string; username: string }) {
+interface OfTwoStepProps {
+  id: string;
+  /** Where it is posted, and the ids of its parts. */
+  action: "reset" | "enrolment-code";
+  label: string;
+  title: string;
+  message: string;
+  submitLabel: string;
+  variant: "danger" | "secondary";
+  /** The visitor has an authenticator: a code of it is asked for as well. */
+  secondStep: boolean;
+}
+
+/** A change of another account's two-step sign-in, after the acting user's own password and code. */
+function ChangeTwoStep({ id, action, label, title, message, submitLabel, variant, secondStep }: OfTwoStepProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const form = useAppForm<PasswordPayload>({ password: "" });
+  const form = useAppForm<Required<PasswordPayload>>({ password: "", otp: "" });
+  const formId = `two-step-${action}`;
+  const clear = () => {
+    form.set("password", "");
+    form.set("otp", "");
+  };
   const close = () => {
     setOpen(false);
-    form.set("password", "");
+    clear();
   };
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    form.submit("post", peopleUrl(id, "two-step", "reset"), {
+    form.submit("post", peopleUrl(id, "two-step", action), {
       preserveState: "errors",
       onSuccess: () => {
         setOpen(false);
       },
-      onFinish: () => {
-        form.set("password", "");
-      },
+      onFinish: clear,
     });
   };
+  const ready = form.data.password !== "" && (!secondStep || form.data.otp !== "");
   return (
     <>
       <Button
-        variant="danger"
+        variant={variant}
         aria-haspopup="dialog"
         onClick={() => {
           setOpen(true);
         }}
       >
-        {t("admin-people-reset-two-step")}
+        {label}
       </Button>
       <Dialog
         open={open}
-        title={t("admin-people-reset-two-step-title", { username })}
+        title={title}
         onClose={close}
         footer={
           <>
             <Button onClick={close}>{t("common-cancel")}</Button>
-            <Button type="submit" form="reset-two-step" variant="danger" disabled={form.processing || form.data.password === ""}>
-              {t("admin-people-reset")}
+            <Button type="submit" form={formId} variant={variant === "danger" ? "danger" : "primary"} disabled={form.processing || !ready}>
+              {submitLabel}
             </Button>
           </>
         }
       >
-        <form id="reset-two-step" className="form" onSubmit={onSubmit}>
-          <p>{t("admin-people-reset-two-step-message", { username })}</p>
-          <Field id="reset-two-step-password" label={t("admin-account-your-password")} errors={form.error("password")} required>
+        <form id={formId} className="form" onSubmit={onSubmit}>
+          <p>{message}</p>
+          <Field id={`${formId}-password`} label={t("admin-account-your-password")} errors={form.error("password")} required>
             {(control) => (
               <TextInput
                 {...control}
@@ -79,13 +97,23 @@ function ResetTwoStep({ id, username }: { id: string; username: string }) {
               />
             )}
           </Field>
+          {secondStep && (
+            <SecondStepField
+              id={`${formId}-otp`}
+              value={form.data.otp}
+              onValueChange={(otp) => {
+                form.set("otp", otp);
+              }}
+              errors={form.error("otp")}
+            />
+          )}
         </form>
       </Dialog>
     </>
   );
 }
 
-export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFormProps) {
+export default function PeopleForm({ user, roles, can_reset_two_step, second_step, enrolment_code }: PeopleFormProps) {
   const t = useT();
   const statusOptions: { value: UserStatus; label: string }[] = [
     { value: "active", label: t("admin-people-status-active") },
@@ -212,7 +240,38 @@ export default function PeopleForm({ user, roles, can_reset_two_step }: PeopleFo
           <p>
             {t("admin-people-two-step-label")} <Badge tone={user.two_step_enrolled ? "success" : "neutral"}>{user.two_step_enrolled ? t("admin-people-on") : t("admin-people-off")}</Badge>
           </p>
-          {user.two_step_enrolled && can_reset_two_step && <ResetTwoStep id={user.id} username={user.username} />}
+          {enrolment_code !== null && (
+            <Notice level="success" title={t("admin-people-enrolment-code-made", { username: user.username })}>
+              <p>{t("admin-people-enrolment-code-once")}</p>
+              <p>
+                <code className="enrolment__secret">{enrolment_code}</code>
+              </p>
+            </Notice>
+          )}
+          {user.two_step_enrolled && can_reset_two_step && (
+            <ChangeTwoStep
+              id={user.id}
+              action="reset"
+              label={t("admin-people-reset-two-step")}
+              title={t("admin-people-reset-two-step-title", { username: user.username })}
+              message={t("admin-people-reset-two-step-message", { username: user.username })}
+              submitLabel={t("admin-people-reset")}
+              variant="danger"
+              secondStep={second_step}
+            />
+          )}
+          {!user.two_step_enrolled && user.two_step_required && user.status === "active" && can_reset_two_step && (
+            <ChangeTwoStep
+              id={user.id}
+              action="enrolment-code"
+              label={t("admin-people-enrolment-code")}
+              title={t("admin-people-enrolment-code-title", { username: user.username })}
+              message={t("admin-people-enrolment-code-message", { username: user.username })}
+              submitLabel={t("admin-people-enrolment-code-make")}
+              variant="secondary"
+              secondStep={second_step}
+            />
+          )}
         </section>
       )}
     </>

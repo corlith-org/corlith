@@ -366,3 +366,42 @@ async fn an_attempt_leaves_word_for_the_next(db: Db) {
     let last = site.claim("three").await.pop().expect("due again");
     assert_eq!(last.payload, json!({ "counted": true }));
 }
+
+/// A job that took another key since it was looked up as the holder of one keeps that other key:
+/// only the key asked for changes hands.
+#[corlith_db::test]
+async fn a_job_that_has_another_key_by_now_keeps_it(db: Db) {
+    let site = Site::new(db.clone()).await;
+    let holder = site.enqueue().await;
+    site.set(holder, "unique_key", "its other key").await;
+    let taker = site.enqueue().await;
+    let (done, stale) = (Arc::new(std::sync::Mutex::new(false)), db.clone());
+    let says = Arc::clone(&done);
+    let (jobs, _) = Jobs::builder(db.clone())
+        .manual_time(site.clock.shared())
+        .build();
+    jobs.register::<Work, _>(move |_: Work, ctx: JobContext| {
+        let (db, done) = (stale.clone(), Arc::clone(&says));
+        async move {
+            if ctx.id() == taker {
+                let mut tx = db.begin_write().await?;
+                ctx.hand_over(&mut tx, Some(holder), "the key").await?;
+                tx.commit().await?;
+                *done.lock().expect("done") = true;
+            }
+            Err(JobError::Defer(LEASE))
+        }
+    })
+    .expect("registers");
+    jobs.run_due(10).await.expect("runs");
+    assert!(*done.lock().expect("done"));
+    for (id, key) in [(holder, "its other key"), (taker, "the key")] {
+        let held = Query::select()
+            .column("unique_key")
+            .from(TABLE)
+            .and_where(Expr::col("id").eq(id))
+            .to_owned();
+        let (held,): (Option<String>,) = db.fetch_one(&held).await.expect("reads");
+        assert_eq!(held.as_deref(), Some(key));
+    }
+}

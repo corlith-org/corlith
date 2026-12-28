@@ -7,8 +7,10 @@ use std::path::Path;
 
 use chrono::{TimeDelta, Utc};
 use corlith_auth::{NewRole, NewUser, User, UserStatus};
+use corlith_core::Identifier;
 use corlith_db::sea_query::{Expr, ExprTrait, Query as Sql};
 use corlith_db::{Db, Timestamp};
+use corlith_entity::{EntityData, NewEntity, RevisionMeta, Subtype};
 use corlith_kernel::governance::plugins::{save_settings, uninstall};
 use corlith_kernel::governance::{self, Actor, AuditQuery, Bearer, Origin, audit_log};
 use corlith_kernel::plugin_mail_jobs::each_minute;
@@ -321,4 +323,61 @@ async fn a_lent_role_counts_where_accounts_are_protected(db: Db) {
     // And it is not lent to a session that signed in with a password alone.
     let code = refused(ctx, "clerk", grant(&ann, "member", soon())).await;
     assert_eq!(code, "capability_denied");
+}
+
+/// A loan that ran out and goes with its plugin, before the minutely job settled it: the change
+/// names its borrower too, whose preview links end with it (eighty-fifth review CB7).
+#[corlith_db::test]
+async fn a_loan_that_ran_out_ends_its_links_with_the_plugin(db: Db) {
+    use corlith_kernel::editorial::share;
+    let dir = tempfile::tempdir().expect("dir");
+    let app = server(db.clone(), dir.path()).await;
+    let ctx = app.context();
+    hire_with_roles(ctx, "clerk").await;
+    let content = Identifier::new("content").expect("name");
+    let story = Subtype::new(
+        content.clone(),
+        Identifier::new("story").expect("name"),
+        "Story",
+    );
+    ctx.entity_access
+        .create_subtype(&Actor::testing_operator(), story.clone())
+        .await
+        .expect("subtype");
+    let held = [
+        "admin.access",
+        "content.story.edit_any",
+        "content.view_published",
+        "content.view_unpublished",
+        share::PUBLISHING_SHARE_PREVIEWS,
+    ];
+    role(ctx, "sharer", false, &held).await;
+    let ann = user(ctx, "ann", &[]).await;
+    let loan = corlith_auth::RoleLoan {
+        user_id: ann.id,
+        role: "sharer".to_owned(),
+        given_by: "plugin:clerk".to_owned(),
+        ends_at: soon(),
+    };
+    let gate = corlith_auth::testing::authorized();
+    ctx.users.lend_role(&gate, &loan).await.expect("lent");
+    let draft = NewEntity::new(content.clone(), story.name, EntityData::new("Draft"));
+    let draft = ctx.entities.create(draft, RevisionMeta::default()).await;
+    let principal = ctx.access.principal_for(Some(ann.id)).await.expect("ann");
+    let actor = Actor::unattended(ann.id);
+    let item = draft.expect("item").id;
+    share::make(ctx, &principal, &actor, &content, item, None)
+        .await
+        .expect("shared");
+    let ended = Sql::update()
+        .table("role_loans")
+        .value("ends_at", Timestamp::saturating(Utc::now()))
+        .to_owned();
+    db.execute(&ended).await.expect("ends");
+    uninstall(ctx, &Actor::testing_operator(), None, &id("clerk"), None)
+        .await
+        .expect("uninstalls");
+    let links = Sql::select().column("id").from(share::LINKS).to_owned();
+    let links: Vec<(uuid::Uuid,)> = db.fetch_all(&links).await.expect("reads");
+    assert_eq!(links, []);
 }

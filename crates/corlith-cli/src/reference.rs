@@ -139,7 +139,9 @@ pub fn command_reference() -> String {
                     .and_then(|names| names.first())
                     .map_or_else(|| id.to_uppercase(), ToString::to_string),
             };
+            // One row of a table is one line.
             let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
+            let help = help.replace('\n', " ");
             let required = if arg.is_required_set() {
                 " (required)"
             } else {

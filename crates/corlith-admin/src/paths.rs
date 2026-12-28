@@ -11,10 +11,12 @@ use corlith_core::{Identifier, msg};
 use corlith_entity::{EntityQuery, Restriction};
 use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
-use corlith_kernel::paths::{self, PATHS_ADMINISTER};
+use corlith_kernel::language::{LanguageSettings, translation};
+use corlith_kernel::paths::{self, PATHS_ADMINISTER, REDIRECTS_ADMINISTER};
 use corlith_kernel::{AppContext, Input, Principal};
 use corlith_paths::PathSettings;
 use corlith_paths::pattern::Token;
+use corlith_paths::schema::NO_LANGUAGE;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -35,42 +37,164 @@ struct AliasRow {
     path: String,
     entity_type: String,
     entity_id: Uuid,
-    /// `None`: the item is gone, or the user may not view it.
+    /// The language of the translation this is the address of; `None`: the item's own.
+    language: Option<LanguageRef>,
+    /// `None`: the item (or translation) is gone, or the user may not view it.
     title: Option<String>,
     manual: bool,
     updated_at: chrono::DateTime<chrono::Utc>,
     edit_url: Option<String>,
 }
 
-/// The titles of the items `aliases` name (of every type with public pages) that the
-/// principal may view.
-async fn titles(
+/// The language of an address in a language's slot (`LanguageRef` of docs/PAGES.md).
+#[derive(Debug, Serialize)]
+struct LanguageRef {
+    code: String,
+    name: String,
+    dir: &'static str,
+}
+
+/// One address naming more than one item (`CollisionRow` of docs/PAGES.md).
+#[derive(Debug, Serialize)]
+struct CollisionRow {
+    path: String,
+    held: Vec<HeldRow>,
+}
+
+/// One of the things at such an address: an item's alias, or a redirect made by hand.
+#[derive(Debug, Serialize)]
+struct HeldRow {
+    /// `None`: a redirect.
+    entity_type: Option<String>,
+    language: Option<LanguageRef>,
+    /// `None`: a redirect, or an item the user may not view (or gone).
+    title: Option<String>,
+    edit_url: Option<String>,
+}
+
+/// What the user may see of the item (or translation) at an address.
+#[derive(Debug, Clone)]
+struct Seen {
+    title: String,
+    edit_url: String,
+}
+
+fn edit_url(entity_type: &str, id: Uuid) -> String {
+    format!("/admin/content/{entity_type}/{id}/edit")
+}
+
+/// An item an address names: its type, its id and the slot (a language's code, or the item's own).
+type Named<'a> = (&'a str, Uuid, &'a str);
+
+/// What the principal may view of each of `named` (of every type with public pages): an item's
+/// own title, by the decision of its own page, or — in a language's slot — the title of its
+/// translation, never the item's in its place.
+async fn seen(
     ctx: &AppContext,
     principal: &Principal,
-    aliases: &[corlith_paths::Alias],
-) -> corlith_core::Result<HashMap<Uuid, String>> {
+    named: &[Named<'_>],
+) -> corlith_core::Result<HashMap<(Uuid, String), Seen>> {
     let mut found = HashMap::new();
     for routed in ctx.paths.routed().iter() {
-        let ids: Vec<Uuid> = aliases
+        let ids: Vec<Uuid> = named
             .iter()
-            .filter(|alias| alias.entity_type == routed.entity_type)
-            .map(|alias| alias.entity_id)
+            .filter(|(kind, _, slot)| *kind == routed.entity_type && *slot == NO_LANGUAGE)
+            .map(|(_, id, _)| *id)
             .collect();
-        if ids.is_empty() {
+        for chunk in ids.chunks(corlith_entity::MAX_LIMIT as usize) {
+            let page = ctx
+                .entity_access
+                .query(
+                    principal,
+                    EntityQuery::new(Identifier::new(routed.entity_type)?)
+                        .restrict(Restriction::Ids(chunk.to_vec()))
+                        .limit(corlith_entity::MAX_LIMIT),
+                )
+                .await?;
+            for item in ctx.entity_access.settled(principal, page.items).await? {
+                let edit_url = edit_url(routed.entity_type, item.id);
+                let shown = Seen {
+                    title: item.title,
+                    edit_url,
+                };
+                found.insert((item.id, NO_LANGUAGE.to_owned()), shown);
+            }
+        }
+    }
+    for (kind, id, slot) in named {
+        if *slot == NO_LANGUAGE || ctx.paths.routed().get(kind).is_none() {
             continue;
         }
-        let page = ctx
-            .entity_access
-            .query(
-                principal,
-                EntityQuery::new(Identifier::new(routed.entity_type)?)
-                    .restrict(Restriction::Ids(ids))
-                    .limit(corlith_entity::MAX_LIMIT),
-            )
-            .await?;
-        found.extend(page.items.into_iter().map(|item| (item.id, item.title)));
+        let original = match ctx.entities.get_raw(*id).await {
+            Ok(original) => original,
+            Err(corlith_core::Error::NotFound(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        if let Some(version) =
+            translation::visible_translation_in(ctx, principal, &original, slot).await?
+        {
+            let shown = Seen {
+                title: version.title,
+                edit_url: edit_url(kind, version.id),
+            };
+            found.insert((*id, (*slot).to_owned()), shown);
+        }
     }
     Ok(found)
+}
+
+fn language_ref(settings: &LanguageSettings, slot: &str) -> Option<LanguageRef> {
+    (slot != NO_LANGUAGE).then(|| {
+        let language = settings.language(slot);
+        LanguageRef {
+            code: slot.to_owned(),
+            name: language.map_or_else(|| slot.to_owned(), |language| language.name.clone()),
+            dir: language.map_or("ltr", |language| language.direction.as_str()),
+        }
+    })
+}
+
+/// The addresses naming more than one item ([`PathStore::collisions`], stored before writes
+/// refused them), with what the principal may see of each.
+async fn collisions(
+    ctx: &AppContext,
+    principal: &Principal,
+    settings: &LanguageSettings,
+) -> corlith_core::Result<Vec<CollisionRow>> {
+    let found = ctx.paths.store().collisions().await?;
+    let named: Vec<Named<'_>> = found
+        .iter()
+        .flat_map(|collision| &collision.held)
+        .filter_map(|held| {
+            Some((
+                held.entity_type.as_deref()?,
+                held.entity_id?,
+                held.language.as_str(),
+            ))
+        })
+        .collect();
+    let shown = seen(ctx, principal, &named).await?;
+    Ok(found
+        .iter()
+        .map(|collision| CollisionRow {
+            path: collision.path.clone(),
+            held: collision
+                .held
+                .iter()
+                .map(|held| {
+                    let item = held
+                        .entity_id
+                        .and_then(|id| shown.get(&(id, held.language.clone())));
+                    HeldRow {
+                        entity_type: held.entity_type.clone(),
+                        language: language_ref(settings, &held.language),
+                        title: item.map(|item| item.title.clone()),
+                        edit_url: item.map(|item| item.edit_url.clone()),
+                    }
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 /// The subtypes with patterns, of every type with public pages: content types, then term sets.
@@ -104,24 +228,32 @@ pub async fn aliases(
         .store()
         .list_aliases(&q, offset, u64::from(PAGE_SIZE))
         .await?;
-    let titles = titles(&ctx, &principal, &listing.items).await?;
+    let settings = ctx.languages.settings().await?;
+    let named: Vec<Named<'_>> = listing
+        .items
+        .iter()
+        .map(|alias| {
+            (
+                alias.entity_type.as_str(),
+                alias.entity_id,
+                alias.language.as_str(),
+            )
+        })
+        .collect();
+    let shown = seen(&ctx, &principal, &named).await?;
     let rows: Vec<AliasRow> = listing
         .items
         .into_iter()
         .map(|alias| {
-            let title = titles.get(&alias.entity_id).cloned();
+            let item = shown.get(&(alias.entity_id, alias.language.clone()));
             AliasRow {
-                edit_url: title.as_ref().map(|_| {
-                    format!(
-                        "/admin/content/{}/{}/edit",
-                        alias.entity_type, alias.entity_id
-                    )
-                }),
                 id: alias.id,
+                language: language_ref(&settings, &alias.language),
+                title: item.map(|item| item.title.clone()),
+                edit_url: item.map(|item| item.edit_url.clone()),
                 path: alias.path,
                 entity_type: alias.entity_type,
                 entity_id: alias.entity_id,
-                title,
                 manual: alias.manual,
                 updated_at: alias.updated_at,
             }
@@ -151,6 +283,8 @@ pub async fn aliases(
                 )
                 .value("filters", json!({ "q": q }))
                 .value("subtypes", subtypes)
+                .value("collisions", collisions(&ctx, &principal, &settings).await?)
+                .value("can_redirect", principal.can(REDIRECTS_ADMINISTER))
                 .value("regenerate", paths::regenerate_status(&ctx).await?),
         )
         .await

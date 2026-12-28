@@ -78,6 +78,8 @@ style_gzip_bytes = 15_370
 "terms, administrator" = { queries = 12, bytes = 6_500 }
 "people, administrator" = { queries = 11, bytes = 6_000 }
 "audit log, administrator" = { queries = 12, bytes = 34_000 }
-"web API, items, token" = { queries = 32, bytes = 141_100, per_row = "translations: a pair for every six items on the page" }
-"web API, item, token" = { queries = 19, bytes = 2_900 }
+# Raised by 3 and 4 on 2026-12-27: the items that reference fields name are read and decided, once
+# for the whole answer, so that no id of one the reader may not view is in it.
+"web API, items, token" = { queries = 35, bytes = 141_100, per_row = "translations: a pair for every six items on the page" }
+"web API, item, token" = { queries = 23, bytes = 2_900 }
 "web API, search, token" = { queries = 23, bytes = 5_800 }

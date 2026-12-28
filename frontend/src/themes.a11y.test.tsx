@@ -18,6 +18,7 @@ import Login from "./pages/Auth/Login";
 import TwoStep from "./pages/Auth/TwoStep";
 import TwoStepCodes from "./pages/Auth/TwoStepCodes";
 import TwoStepSetup from "./pages/Auth/TwoStepSetup";
+import OwnSecurity from "./pages/Auth/Security";
 import SiteEntity from "./pages/Site/Entity";
 import SiteListing from "./pages/Site/Listing";
 import SiteSearch from "./pages/Site/Search";
@@ -120,8 +121,28 @@ describe("the default theme's pages have no automated accessibility violations",
       enrolment: enrolment(),
       recovery_codes: ["AAAA-BBBB-CCCC-DDDD"],
       address: { href: "/account/address", email: "ann@example.com", confirmed: false },
+      sessions: { here: { signed_in_at: null }, others: [{ key: "k1", signed_in_at: null, expires_at: "2026-03-01T12:00:00Z" }], complete: false },
+      preview_links: {
+        links: ["a", "b"].map((id) => ({ id, title: "Plans", by_token: false, made_at: "2026-03-01T10:00:00Z", until: "2026-03-08T10:00:00Z", first_opened_at: null })),
+        complete: false,
+      },
     };
     expect(await violations(<AdminLayout><AccountSecurity {...props} /></AdminLayout>, { ...props, auth: ADMIN })).toEqual([]);
+  });
+
+  it("the sign-in security page of the site, with an authenticator being set up and new codes", async () => {
+    const props = {
+      two_step: { enrolled: true, enrolled_at: "2026-03-01T10:00:00Z", recovery_codes_left: 7, required: true, setup_in_progress: true },
+      enrolment: enrolment(),
+      recovery_codes: ["AAAA-BBBB-CCCC-DDDD"],
+      address: { href: "/account/address", email: "ann@example.com", confirmed: false },
+      sessions: { here: { signed_in_at: null }, others: [{ key: "k1", signed_in_at: null, expires_at: "2026-03-01T12:00:00Z" }], complete: false },
+      preview_links: {
+        links: ["a", "b"].map((id) => ({ id, title: "Plans", by_token: false, made_at: "2026-03-01T10:00:00Z", until: "2026-03-08T10:00:00Z", first_opened_at: null })),
+        complete: false,
+      },
+    };
+    expect(await violations(<AuthLayout><OwnSecurity {...props} /></AuthLayout>, props)).toEqual([]);
   });
 
   it("an error page", async () => {

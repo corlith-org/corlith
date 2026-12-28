@@ -1,10 +1,15 @@
 //! Two-step sign-in pages: the second step of a sign-in (`Auth/TwoStep`), setting up an
 //! authenticator a role requires before the first session (`Auth/TwoStepSetup`,
-//! `Auth/TwoStepCodes`), the account's own security page (`Admin/Account/Security`) and an
-//! administrator's reset of another account's second step.
+//! `Auth/TwoStepCodes`), the account's own security page and what an administrator does for another
+//! account: resetting its second step and making it an enrolment code.
+//!
+//! The security page is one page in two places ([`Place`]): in the administration
+//! (`Admin/Account/Security`), for whoever may enter it, and on the site (`Auth/Security` at
+//! [`OWN_SECURITY`]), for everybody with an account. Both are for the person in their own session
+//! alone, never for an agent or an API token.
 //!
 //! The rules live in the kernel (`corlith_kernel::two_step` for the pending sign-in and the
-//! session, `corlith_kernel::governance::two_step` for the gated, audited changes) and in
+//! session, `governance::two_step` for the gated, audited changes) and in
 //! `corlith-auth` (codes, throttling, storage); these handlers connect them to pages. A secret
 //! or recovery codes are only ever in the one response that shows them — to the request that
 //! proved the password (and enrolment code, or current second factor) — and never again on a
@@ -22,8 +27,9 @@ use corlith_auth::{RecoveryCodes, TwoStepSetup};
 use corlith_core::{Error, Message, ValidationErrors, msg};
 use corlith_http::session::{self, Flash, Session};
 use corlith_http::{HttpError, Inertia, Props};
+use corlith_kernel::editorial::share;
 use corlith_kernel::two_step::{self as flow, CodeOutcome, ProofOutcome, SIGN_IN_AGAIN};
-use corlith_kernel::{AppContext, Input, Principal};
+use corlith_kernel::{AppContext, Input, Principal, Routes, governance};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -35,10 +41,8 @@ pub const CODE: &str = "/login/two-step";
 pub const CODE_CANCEL: &str = "/login/two-step/cancel";
 pub const SETUP: &str = "/login/two-step/setup";
 pub const SECURITY: &str = "/admin/account/security";
-pub const SECURITY_TWO_STEP: &str = "/admin/account/security/two-step";
-pub const SECURITY_CONFIRM: &str = "/admin/account/security/two-step/confirm";
-pub const SECURITY_CANCEL: &str = "/admin/account/security/two-step/cancel";
-pub const SECURITY_CODES: &str = "/admin/account/security/recovery-codes";
+/// The same page on the site, for every account.
+pub const OWN_SECURITY: &str = "/account/security";
 /// Confirm it is you before privileged changes (sixteenth review G4).
 pub const STEP_UP: &str = "/admin/account/step-up";
 /// The answer to a passed step-up, on the page that asked for it.
@@ -314,9 +318,89 @@ pub async fn setup(
 // ---------------------------------------------------------------------------------------
 // The account's own security page.
 
+/// Where the security page is shown: its forms post to addresses below its own, and it says who
+/// may enter.
+pub trait Place: Send + Sync + 'static {
+    const PAGE: &'static str;
+    const COMPONENT: &'static str;
+    fn admits(principal: &Principal) -> corlith_core::Result<()>;
+}
+
+/// In the administration.
+#[derive(Debug)]
+pub struct Administration;
+
+impl Place for Administration {
+    const PAGE: &'static str = SECURITY;
+    const COMPONENT: &'static str = "Admin/Account/Security";
+    fn admits(principal: &Principal) -> corlith_core::Result<()> {
+        principal.require(ADMIN_ACCESS)
+    }
+}
+
+/// On the site, beside the account's address.
+#[derive(Debug)]
+pub struct Site;
+
+impl Place for Site {
+    const PAGE: &'static str = OWN_SECURITY;
+    const COMPONENT: &'static str = "Auth/Security";
+    fn admits(principal: &Principal) -> corlith_core::Result<()> {
+        principal
+            .is_authenticated()
+            .then_some(())
+            .ok_or(Error::Unauthenticated)
+    }
+}
+
+/// The actor of a request to the page at `P`: whoever may enter there, in a session of their own.
+async fn admitted<P: Place>(
+    ctx: &AppContext,
+    principal: &Principal,
+) -> Result<governance::Actor, HttpError> {
+    P::admits(principal)?;
+    let actor = principal.actor();
+    governance::address::own(ctx, &actor).await?;
+    Ok(actor)
+}
+
+/// The routes of the page at `P`. Never stored by any cache.
+pub fn routes<P: Place>(routes: Routes) -> Routes {
+    let at = |form: &str| format!("{}/{form}", P::PAGE);
+    let (links, link) = (at("preview-links"), at("preview-links/{link}"));
+    let (two_step, confirm, cancel, codes, sessions) = (
+        at("two-step"),
+        at("two-step/confirm"),
+        at("two-step/cancel"),
+        at("recovery-codes"),
+        at("sessions"),
+    );
+    routes
+        .get(P::PAGE, security_page::<P>)
+        .get(&two_step, to_security::<P>)
+        .post(&two_step, begin::<P>)
+        .delete(&two_step, remove::<P>)
+        .get(&confirm, to_security::<P>)
+        .post(&confirm, confirm_setup::<P>)
+        .post(&cancel, cancel_setup::<P>)
+        .get(&codes, to_security::<P>)
+        .post(&codes, recovery_codes::<P>)
+        .post(&sessions, end_sessions::<P>)
+        .delete(&links, withdraw_links::<P>)
+        .delete(&link, withdraw_link::<P>)
+        .no_store(P::PAGE)
+        .no_store(&two_step)
+        .no_store(&confirm)
+        .no_store(&cancel)
+        .no_store(&codes)
+        .no_store(&sessions)
+        .no_store(&links)
+        .no_store(&link)
+}
+
 /// The page. `setup` is the secret of a setup this very request started (after the step-up),
 /// `codes` new recovery codes this request made: each shown in this one response only.
-async fn security(
+async fn security<P: Place>(
     ctx: &AppContext,
     principal: &Principal,
     session: &Session,
@@ -324,17 +408,20 @@ async fn security(
     setup: Option<&TwoStepSetup>,
     codes: Option<&RecoveryCodes>,
 ) -> Result<Response, HttpError> {
-    principal.require(ADMIN_ACCESS)?;
+    let actor = admitted::<P>(ctx, principal).await?;
     let user = principal.user.as_ref().ok_or(Error::Unauthenticated)?;
     let status = ctx.users.two_step_status(user.id).await?;
     let enrolment = match setup {
         Some(setup) => Some(enrolment(setup, &issuer(ctx).await, &user.username)),
         None => None,
     };
+    let sessions = governance::own_sessions::list(ctx, session, &actor).await?;
+    let (links, complete) = share::own(ctx, principal, &actor).await?;
+    let links: Vec<Value> = links.iter().map(own_link).collect();
     Ok(private(
         sealed(inertia)
             .render(
-                "Admin/Account/Security",
+                P::COMPONENT,
                 Props::new()
                     .value(
                         "two_step",
@@ -348,124 +435,184 @@ async fn security(
                     )
                     .value("enrolment", enrolment)
                     .value("recovery_codes", codes.map(RecoveryCodes::shown))
-                    .value("address", crate::address::summary(ctx, principal).await?),
+                    .value("address", crate::address::summary(ctx, principal).await?)
+                    .value("sessions", sessions)
+                    .value(
+                        "preview_links",
+                        json!({ "links": links, "complete": complete }),
+                    ),
             )
             .await?,
     ))
 }
 
-pub async fn security_page(
+/// `OwnPreviewLink`: never its address.
+fn own_link(own: &share::OwnLink) -> Value {
+    json!({
+        "id": own.link.id,
+        "title": own.title,
+        "by_token": own.link.made_with.is_some(),
+        "made_at": own.link.made_at,
+        "until": own.link.until,
+        "first_opened_at": own.link.first_used_at,
+    })
+}
+
+async fn security_page<P: Place>(
     State(ctx): State<AppContext>,
     principal: Principal,
     inertia: Inertia,
     session: Session,
 ) -> Result<Response, HttpError> {
-    security(&ctx, &principal, &session, inertia, None, None).await
+    security::<P>(&ctx, &principal, &session, inertia, None, None).await
 }
 
-pub async fn begin(
+async fn begin<P: Place>(
     State(ctx): State<AppContext>,
     principal: Principal,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
-    principal.require(ADMIN_ACCESS)?;
+    let actor = admitted::<P>(&ctx, &principal).await?;
     let input: PasswordInput = input.parse()?;
-    let setup = flow::begin(
-        &ctx,
-        &session,
-        &principal.actor(),
-        &input.password,
-        input.otp(),
-    )
-    .await?;
-    security(&ctx, &principal, &session, inertia, Some(&setup), None).await
+    let setup = flow::begin(&ctx, &session, &actor, &input.password, input.otp()).await?;
+    security::<P>(&ctx, &principal, &session, inertia, Some(&setup), None).await
 }
 
-pub async fn confirm(
+async fn confirm_setup<P: Place>(
     State(ctx): State<AppContext>,
     principal: Principal,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
-    principal.require(ADMIN_ACCESS)?;
+    let actor = admitted::<P>(&ctx, &principal).await?;
     let input: PasswordInput = input.parse()?;
-    let codes = flow::confirm(
-        &ctx,
-        &session,
-        &principal.actor(),
-        &input.password,
-        input.otp().unwrap_or_default(),
-    )
-    .await?;
-    security(&ctx, &principal, &session, inertia, None, Some(&codes)).await
+    let otp = input.otp().unwrap_or_default();
+    let codes = flow::confirm(&ctx, &session, &actor, &input.password, otp).await?;
+    security::<P>(&ctx, &principal, &session, inertia, None, Some(&codes)).await
 }
 
 /// `GET` of an address the security page's forms post to. Those posts answer the page itself
 /// (secrets and codes are in that one response), so the browser is left at the posted address:
 /// a reload, or the way back after a refused form (validation errors return to the previous
 /// address), comes here and is sent to the security page — which shows no secret (F4).
-pub async fn to_security(inertia: Inertia) -> Response {
-    inertia.redirect(SECURITY)
+async fn to_security<P: Place>(inertia: Inertia) -> Response {
+    inertia.redirect(P::PAGE)
 }
 
-pub async fn cancel_setup(
+async fn cancel_setup<P: Place>(
     State(ctx): State<AppContext>,
     principal: Principal,
     inertia: Inertia,
     session: Session,
 ) -> Result<Response, HttpError> {
-    principal.require(ADMIN_ACCESS)?;
-    flow::cancel(&ctx, &session, &principal.actor()).await?;
-    done(
-        &inertia,
-        &session,
-        msg!("admin-two-step-setup-cancelled"),
-        SECURITY,
-    )
-    .await
+    let actor = admitted::<P>(&ctx, &principal).await?;
+    flow::cancel(&ctx, &session, &actor).await?;
+    let said = msg!("admin-two-step-setup-cancelled");
+    done(&inertia, &session, said, P::PAGE).await
 }
 
-pub async fn recovery_codes(
+async fn recovery_codes<P: Place>(
     State(ctx): State<AppContext>,
     principal: Principal,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
-    principal.require(ADMIN_ACCESS)?;
+    let actor = admitted::<P>(&ctx, &principal).await?;
     let input: PasswordInput = input.parse()?;
-    let codes = flow::replace_recovery_codes(
-        &ctx,
-        &session,
-        &principal.actor(),
-        &input.password,
-        input.otp(),
-    )
-    .await?;
-    security(&ctx, &principal, &session, inertia, None, Some(&codes)).await
+    let codes =
+        flow::replace_recovery_codes(&ctx, &session, &actor, &input.password, input.otp()).await?;
+    security::<P>(&ctx, &principal, &session, inertia, None, Some(&codes)).await
 }
 
-pub async fn remove(
+async fn remove<P: Place>(
     State(ctx): State<AppContext>,
     principal: Principal,
     inertia: Inertia,
     session: Session,
     input: Input,
 ) -> Result<Response, HttpError> {
-    principal.require(ADMIN_ACCESS)?;
+    let actor = admitted::<P>(&ctx, &principal).await?;
     let input: PasswordInput = input.parse()?;
-    flow::remove(
-        &ctx,
-        &session,
-        &principal.actor(),
-        &input.password,
-        input.otp(),
-    )
-    .await?;
-    done(&inertia, &session, msg!("admin-two-step-off"), SECURITY).await
+    flow::remove(&ctx, &session, &actor, &input.password, input.otp()).await?;
+    done(&inertia, &session, msg!("admin-two-step-off"), P::PAGE).await
+}
+
+/// `{ session, password, otp? }`: the key of one of the account's other sessions, or
+/// [`EVERYWHERE`].
+#[derive(Debug, Deserialize)]
+struct EndInput {
+    #[serde(default)]
+    session: String,
+    #[serde(flatten)]
+    proof: PasswordInput,
+}
+
+/// Every session of the account but the one of the request.
+const EVERYWHERE: &str = "all";
+
+async fn end_sessions<P: Place>(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+    input: Input,
+) -> Result<Response, HttpError> {
+    let actor = admitted::<P>(&ctx, &principal).await?;
+    let EndInput {
+        session: which,
+        proof,
+    } = input.parse()?;
+    if which.is_empty() {
+        return Err(Error::invalid("session", crate::support::required()).into());
+    }
+    let one = (which != EVERYWHERE).then_some(which.as_str());
+    governance::own_sessions::end(&ctx, &session, &actor, one, &proof.password, proof.otp())
+        .await?;
+    let said = if one.is_some() {
+        msg!("admin-own-session-ended")
+    } else {
+        msg!("admin-own-sessions-ended")
+    };
+    done(&inertia, &session, said, P::PAGE).await
+}
+
+/// Withdraw every link to a preview that the account made. That only takes access away, so it asks
+/// for no password: whoever finds a link they do not know can end it at once.
+async fn withdraw_links<P: Place>(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    withdraw::<P>(&ctx, &principal, &inertia, &session, None).await
+}
+
+async fn withdraw_link<P: Place>(
+    State(ctx): State<AppContext>,
+    Path(link): Path<String>,
+    principal: Principal,
+    inertia: Inertia,
+    session: Session,
+) -> Result<Response, HttpError> {
+    let link = parse_id(&link)?;
+    withdraw::<P>(&ctx, &principal, &inertia, &session, Some(link)).await
+}
+
+async fn withdraw<P: Place>(
+    ctx: &AppContext,
+    principal: &Principal,
+    inertia: &Inertia,
+    session: &Session,
+    only: Option<Uuid>,
+) -> Result<Response, HttpError> {
+    let actor = admitted::<P>(ctx, principal).await?;
+    let withdrawn = share::withdraw_own(ctx, &actor, only).await?;
+    let said = msg!("admin-share-withdrawn", links = withdrawn);
+    done(inertia, session, said, P::PAGE).await
 }
 
 /// The session's step-up (`{password, otp?}`): the password again and, while the account has
@@ -485,31 +632,24 @@ pub async fn step_up(
     // each change's own permissions.
     let user = principal.user_id().ok_or(Error::Unauthenticated)?;
     let input: PasswordInput = input.parse()?;
-    let proof = corlith_kernel::governance::two_step::step_up(
-        &ctx,
-        &principal.actor(),
-        Some(&input.password),
-        input.otp(),
-    )
-    .await
-    .map_err(|error| match error {
-        // Keyed for the dialog that asked, which stays open (`step_up_password`,
-        // `step_up_otp`), not for the fields of the page behind it.
-        Error::Validation(errors) => {
-            let mut keyed = ValidationErrors::new();
-            keyed.add(
-                corlith_kernel::governance::STEP_UP_FIELD,
-                corlith_kernel::governance::step_up_needed(),
-            );
-            for (key, messages) in errors.iter() {
-                for message in messages {
-                    keyed.add(format!("step_up_{key}"), message.clone());
+    let proof =
+        governance::two_step::step_up(&ctx, &principal.actor(), Some(&input.password), input.otp())
+            .await
+            .map_err(|error| match error {
+                // Keyed for the dialog that asked, which stays open (`step_up_password`,
+                // `step_up_otp`), not for the fields of the page behind it.
+                Error::Validation(errors) => {
+                    let mut keyed = ValidationErrors::new();
+                    keyed.add(governance::STEP_UP_FIELD, governance::step_up_needed());
+                    for (key, messages) in errors.iter() {
+                        for message in messages {
+                            keyed.add(format!("step_up_{key}"), message.clone());
+                        }
+                    }
+                    Error::Validation(keyed)
                 }
-            }
-            Error::Validation(keyed)
-        }
-        other => other,
-    })?;
+                other => other,
+            })?;
     corlith_kernel::record_step_up(&session, user, proof).await?;
     // Said, not only implied by the dialog closing: the change is not made until it is sent
     // again.
@@ -518,7 +658,7 @@ pub async fn step_up(
 }
 
 // ---------------------------------------------------------------------------------------
-// An administrator's reset of another account.
+// What an administrator does for another account.
 
 pub async fn reset(
     State(ctx): State<AppContext>,
@@ -537,7 +677,7 @@ pub async fn reset(
         errors.add("password", msg!("admin-two-step-password-needed"));
         return Err(Error::Validation(errors).into());
     }
-    let (account, had) = corlith_kernel::governance::two_step::reset(
+    let (account, had) = governance::two_step::reset(
         &ctx,
         &principal.actor(),
         id,
@@ -557,6 +697,48 @@ pub async fn reset(
         &format!("/admin/people/{}/edit", account.id),
     )
     .await
+}
+
+/// Make another account the enrolment code its next sign-in asks for, shown in this one response
+/// to the administrator, who hands it over: what `corlith user two-step-enrolment-code` does.
+pub async fn enrolment_code(
+    State(ctx): State<AppContext>,
+    principal: Principal,
+    Path(id): Path<String>,
+    inertia: Inertia,
+    input: Input,
+) -> Result<Response, HttpError> {
+    // The answer is the account's form, so it asks for what that asks for.
+    crate::support::admin(&principal, governance::USER_ADMINISTER)?;
+    principal.require(corlith_auth::TWO_STEP_RESET)?;
+    let id = parse_id(&id)?;
+    let input: PasswordInput = input.parse()?;
+    // The person's page offers it only where a sign-in will ask for one.
+    let account = ctx.users.get(id).await?;
+    if !account.is_active()
+        || ctx.users.two_step_status(id).await?.enrolled()
+        || !ctx.users.two_step_required(id).await?
+    {
+        return Err(Error::invalid("password", msg!("admin-two-step-no-code-needed")).into());
+    }
+    let (account, code) = governance::two_step::issue_enrolment_code(
+        &ctx,
+        &principal.actor(),
+        id,
+        Some(&input.password),
+        input.otp(),
+    )
+    .await?;
+    let shown = code.shown();
+    Ok(private(
+        crate::people::person(&ctx, &principal, sealed(inertia), &account, Some(&shown)).await?,
+    ))
+}
+
+/// `GET` of the address above, which the browser is left at: the person's form, without the code.
+pub async fn to_person(Path(id): Path<String>, inertia: Inertia) -> Result<Response, HttpError> {
+    let id = parse_id(&id)?;
+    Ok(inertia.redirect(&format!("/admin/people/{id}/edit")))
 }
 
 #[cfg(test)]

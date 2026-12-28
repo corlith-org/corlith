@@ -523,7 +523,7 @@ impl Tool<AppContext, Invoker> for TypeRemoveField {
             type_name: base.name.to_string(),
             warnings: site.field_can_go(&base, &field.name).await?,
             items: site.values_held(&base, &field.name).await?,
-            listings: site.listings_broken_by(&base, &after).await?,
+            listings: site.listings_broken_by(&after).await?,
             field: field.name.to_string(),
             label: field.label,
         };
@@ -748,6 +748,10 @@ const LISTING_DELETE_TOOL: Definition = Definition {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Condition {
+    /// The key of a reference field, for a condition on an item it names (one the reader may
+    /// view) instead of on the listed item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    through: Option<String>,
     /// `field`, or a property of the item: `title`, `published`, `created`, `updated`,
     /// `language`.
     on: String,
@@ -767,6 +771,9 @@ pub(super) struct Condition {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Order {
+    /// The key of a reference field, to order by the first item it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    through: Option<String>,
     /// `field`, `created`, `updated` or `title`.
     by: String,
     /// The field's key, when `by` is `field`.
@@ -775,6 +782,43 @@ pub(super) struct Order {
     /// Largest, or latest, first.
     #[serde(default)]
     descending: bool,
+}
+
+/// A figure said of each group.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Total {
+    /// `count` (how many items), `sum`, `average`, `minimum` or `maximum`.
+    of: String,
+    /// The key of the field it is of, for every figure but `count`: a number, or for `minimum`
+    /// and `maximum` also a date, in a field with one value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field: Option<String>,
+}
+
+/// Groups shown instead of the single items, each leading to its items where visitors may choose
+/// by the same field. Only items the reader may view are counted.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Groups {
+    /// The key of the field whose value the items of a group share: a short text, a number or a
+    /// yes-or-no with one value, or a reference to content or terms.
+    field: String,
+    /// `table` or `list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<String>,
+    /// How many items a group has, unless given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    totals: Vec<Total>,
+    /// `name` (unless given) or `count`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<String>,
+    /// The last name, or the largest group, first.
+    #[serde(default)]
+    descending: bool,
+    /// The most groups shown (50 unless given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -798,8 +842,12 @@ pub(super) struct ListingInput {
     #[serde(default)]
     page_size: Option<u32>,
     /// Show these fields beside the title in a table; none: each item in its summary.
+    /// `author.bio`: of the items `author` names; `author.`: their title.
     #[serde(default)]
     show_fields: Vec<String>,
+    /// Show groups of the items first.
+    #[serde(default)]
+    groups: Option<Groups>,
     /// The address of its page, e.g. `/events` (none: it has no page).
     #[serde(default)]
     path: Option<String>,
@@ -834,8 +882,15 @@ pub(super) struct ListingChangeInput {
     #[serde(default)]
     page_size: Option<u32>,
     /// Show these fields beside the title in a table; an empty list: each item in its summary.
+    /// `author.bio`: of the items `author` names; `author.`: their title.
     #[serde(default)]
     show_fields: Option<Vec<String>>,
+    /// Show groups of the items first, in place of the groups it has.
+    #[serde(default)]
+    groups: Option<Groups>,
+    /// Show the single items, not groups of them.
+    #[serde(default)]
+    no_groups: bool,
     /// The address of its page, which it gets if it has none.
     #[serde(default)]
     path: Option<String>,
@@ -863,11 +918,20 @@ fn criteria(conditions: &[Condition]) -> Value {
     json!({ "match": "all", "items": items })
 }
 
-/// How results are shown: `fields` in a table, or without any in the default way.
+/// How results are shown: `fields` in a table, or without any in the default way. `author.bio` is
+/// a field of the items that reference field `author` names, and `author.` their title.
 fn show(fields: &[String]) -> Value {
     if fields.is_empty() {
         json!(corlith_listing::Show::default())
     } else {
+        let fields: Vec<Value> = fields
+            .iter()
+            .map(|field| match field.split_once('.') {
+                Some((through, "")) => json!({ "through": through }),
+                Some((through, field)) => json!({ "through": through, "field": field }),
+                None => json!(field),
+            })
+            .collect();
         json!({ "style": "fields", "fields": fields })
     }
 }
@@ -893,6 +957,9 @@ impl ListingChangeInput {
                 "not together with a `path` or a `title`",
             ));
         }
+        if self.no_groups && self.groups.is_some() {
+            return Err(Error::invalid("no_groups", "not together with `groups`"));
+        }
         for (member, value) in [
             ("label", self.label.map(|label| json!(label.trim()))),
             ("description", self.description.map(|text| json!(text))),
@@ -901,11 +968,15 @@ impl ListingChangeInput {
             ("sort", self.sort.map(|sort| json!(sort))),
             ("page_size", self.page_size.map(|size| json!(size))),
             ("show", self.show_fields.as_deref().map(show)),
+            ("groups", self.groups.map(|groups| json!(groups))),
             ("empty_text", self.empty_text.map(|text| json!(text))),
         ] {
             if let Some(value) = value {
                 document[member] = value;
             }
+        }
+        if self.no_groups {
+            document["groups"] = Value::Null;
         }
         if self.no_page {
             document["page"] = Value::Null;
@@ -946,6 +1017,9 @@ impl ListingInput {
             document["page_size"] = json!(size);
         }
         document["show"] = show(&self.show_fields);
+        if let Some(groups) = &self.groups {
+            document["groups"] = json!(groups);
+        }
         match (self.path, self.title) {
             (Some(path), title) => {
                 let title = title.unwrap_or_else(|| self.label.trim().to_owned());

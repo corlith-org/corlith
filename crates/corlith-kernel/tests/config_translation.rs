@@ -1528,6 +1528,7 @@ async fn every_translatable_document_kind_is_read_by_its_originals_readers(db: D
         ("search.settings", SEARCH_SETTINGS_UPDATE.readers()),
         ("card.settings", CARD_SETTINGS_UPDATE.readers()),
         ("media.films", MEDIA_FILMS_UPDATE.readers()),
+        ("media.renditions", MEDIA_RENDITIONS_UPDATE.readers()),
         ("theme.", THEME_SETTINGS_UPDATE.readers()),
         ("theme.placements", THEME_PLACEMENTS_UPDATE.readers()),
         ("interface.", INTERFACE_OVERRIDES_UPDATE.readers()),

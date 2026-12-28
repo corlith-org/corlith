@@ -37,6 +37,7 @@ mod layout;
 pub(crate) mod resolve;
 pub(crate) use resolve::anonymous;
 pub mod routed;
+mod runs;
 mod sources;
 
 use std::collections::{BTreeMap, HashMap};
@@ -64,6 +65,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::context::AppContext;
+use crate::governance::Actor;
 use crate::jobs::{Job, JobError};
 use crate::module::{Module, Registrar};
 use crate::routes::Routes;
@@ -501,6 +503,27 @@ pub(crate) async fn as_plugin<F: Future>(plugin: &Identifier, work: F) -> F::Out
 ///   not of an operation further out whose hook handler made this save;
 /// * else nobody (a job, the start, the site, a hook handler's own save): the system.
 pub(crate) fn cause() -> Value {
+    let (plugin, account, within) = causers();
+    let by = account.as_ref().map(|account| account.id);
+    let mut cause = json!({
+        "by": by, "by_plugin": plugin, "within": within.as_ref().map(|outer| outer.id),
+    });
+    if let Some(account) = account {
+        cause["actor"] = json!(account.recorded);
+    }
+    if let Some(agent) = within.and_then(|outer| outer.recorded.agent) {
+        cause["within_agent"] = json!(agent);
+    }
+    cause
+}
+
+/// Who an address write in this task is by ([`cause`]): the plugin, else the account, and the
+/// account whose operation it ran inside when that is another.
+fn causers() -> (
+    Option<Identifier>,
+    Option<ActingAccount>,
+    Option<ActingAccount>,
+) {
     let depth = hook_depth();
     let plugin = PLUGIN
         .try_with(|(plugin, at)| (depth > *at).then(|| plugin.clone()))
@@ -520,16 +543,51 @@ pub(crate) fn cause() -> Value {
         .and_then(|(account, _)| account)
         .or_else(crate::text::acting_account)
         .filter(|outer| Some(outer.id) != by);
-    let mut cause = json!({
-        "by": by, "by_plugin": plugin, "within": within.as_ref().map(|outer| outer.id),
-    });
-    if let Some(account) = account {
-        cause["actor"] = json!(account.recorded);
+    (plugin, account, within)
+}
+
+/// Record in `tx`, the transaction of an address or page-metadata write that changed
+/// something, the audit record `action` about item `item` ([`follow_ups::record_content`]:
+/// it commits with the write or not at all and reaches the log after it). Made by whoever
+/// [`cause`] names: the plugin, else the account (with the agent or token it acts through), else
+/// the command-line operator whose save this is, else the system.
+async fn record_address(
+    tx: &mut Tx,
+    action: crate::governance::AuditAction,
+    item: Uuid,
+    mut summary: Value,
+) -> Result<()> {
+    let (plugin, account, within) = causers();
+    let by = match (plugin, account) {
+        (Some(plugin), _) => Actor::plugin(plugin).recorded(),
+        (None, Some(account)) => account.recorded,
+        (None, None) => crate::governance::current_author()
+            .filter(|author| author.kind == "operator")
+            .unwrap_or_else(|| Actor::system().recorded()),
+    };
+    if let (Some(fields), Some(within)) = (summary.as_object_mut(), within) {
+        fields.insert("within".to_owned(), json!(within.id));
+        if let Some(agent) = within.recorded.agent {
+            fields.insert("within_agent".to_owned(), json!(agent));
+        }
     }
-    if let Some(agent) = within.and_then(|outer| outer.recorded.agent) {
-        cause["within_agent"] = json!(agent);
-    }
-    cause
+    follow_ups::record_content(tx, action, item, summary, &by).await
+}
+
+/// Whether an address write is audited by itself, or counted in the record of the bulk run that
+/// makes it (a regeneration, a follow job).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Audit<'a> {
+    Each,
+    Run(&'a runs::Run),
+}
+
+/// Whether the address was typed by hand, before a write and after it, as its record says: an
+/// address that is pinned where it is, or let go again, is a change of its own (eighty-fourth
+/// review BZ6).
+fn by_hand(summary: &mut Value, before: Option<bool>, after: bool) {
+    summary["manual_before"] = json!(before);
+    summary["manual"] = json!(after);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -661,6 +719,8 @@ struct Done {
     evicted: Vec<String>,
     /// Something was written (else rolled back).
     changed: bool,
+    /// An audit record of it waits to be carried out.
+    recorded: bool,
 }
 
 impl PathsService {
@@ -1054,7 +1114,7 @@ impl PathsService {
     /// Write `request` in a transaction of its own (with the invalidation of alias lookups
     /// recorded in it), retrying when a concurrent write took the same path.
     pub(crate) async fn write_alias(&self, request: &AliasRequest) -> Result<store::AliasChange> {
-        self.write_alias_from(request, &Read::default())
+        self.write_alias_from(request, &Read::default(), Audit::Each)
             .await?
             .ok_or_else(|| Error::internal("an alias that read nothing was stale"))
     }
@@ -1068,9 +1128,13 @@ impl PathsService {
         &self,
         request: &AliasRequest,
         read: &Read,
+        audit: Audit<'_>,
     ) -> Result<Option<store::AliasChange>> {
         Ok(
-            match self.write(&AliasWrite::Assign(request), read).await? {
+            match self
+                .write(&AliasWrite::Assign(request), read, audit)
+                .await?
+            {
                 Some(Wrote::Assigned(change)) => Some(*change),
                 _ => None,
             },
@@ -1086,10 +1150,12 @@ impl PathsService {
             language: NO_LANGUAGE,
             keep: Some(keep),
         };
-        Ok(match self.write(&write, &Read::default()).await? {
-            Some(Wrote::Removed(removed)) => removed,
-            _ => None,
-        })
+        Ok(
+            match self.write(&write, &Read::default(), Audit::Each).await? {
+                Some(Wrote::Removed(removed)) => removed,
+                _ => None,
+            },
+        )
     }
 
     /// Remove item `id`'s alias in slot `code`, leaving no redirect: a translation's when the
@@ -1107,10 +1173,12 @@ impl PathsService {
             language: code,
             keep: None,
         };
-        Ok(match self.write(&write, &Read::default()).await? {
-            Some(Wrote::Removed(removed)) => removed,
-            _ => None,
-        })
+        Ok(
+            match self.write(&write, &Read::default(), Audit::Each).await? {
+                Some(Wrote::Removed(removed)) => removed,
+                _ => None,
+            },
+        )
     }
 
     /// Mark item `id`'s alias in `language` held if its sources are unknown (see
@@ -1136,15 +1204,21 @@ impl PathsService {
     /// a regeneration — is covered here, where the eviction happens. It never takes the
     /// authority gate (twenty-fourth review Q2: pushing an address out changes no authority,
     /// and a save made by a task holding the gate would wait for itself).
-    async fn write(&self, write: &AliasWrite<'_>, read: &Read) -> Result<Option<Wrote>> {
+    async fn write(
+        &self,
+        write: &AliasWrite<'_>,
+        read: &Read,
+        audit: Audit<'_>,
+    ) -> Result<Option<Wrote>> {
         let db = self.inner.store.db().clone();
-        let Attempt::Done(done) = self.attempt(&db, write, read).await? else {
+        let Attempt::Done(done) = self.attempt(&db, write, read, audit).await? else {
             return Ok(None);
         };
         if done.changed {
             self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG]).await;
         }
-        if !done.evicted.is_empty() {
+        // A run wakes the runner once, when it ends: its record is then one.
+        if matches!(audit, Audit::Each) && (!done.evicted.is_empty() || done.recorded) {
             self.inner.follow_ups.wake();
         }
         Ok(Some(done.wrote))
@@ -1152,7 +1226,13 @@ impl PathsService {
 
     /// One try of [`write`](Self::write) on `db`. A write that changes nothing is rolled back
     /// (no lookup is invalidated).
-    async fn attempt(&self, db: &Db, write: &AliasWrite<'_>, read: &Read) -> Result<Attempt> {
+    async fn attempt(
+        &self,
+        db: &Db,
+        write: &AliasWrite<'_>,
+        read: &Read,
+        audit: Audit<'_>,
+    ) -> Result<Attempt> {
         let mut tries = 0;
         loop {
             tries += 1;
@@ -1162,14 +1242,30 @@ impl PathsService {
                 tx.rollback().await?;
                 return Ok(Attempt::Stale);
             }
-            let (wrote, evicted, unchanged) = match write {
+            // `moved`: the path the item had and the one it has, with the redirects taken over,
+            // when they differ or who decides about it does (it is typed by hand, or follows the
+            // pattern again).
+            let (wrote, evicted, unchanged, moved) = match write {
                 AliasWrite::Assign(request) => {
                     let promised = |path: &str| given_to_another(path, &request.language);
                     match store::assign_alias_unless(&mut tx, request, &promised).await {
                         Ok(change) => {
                             let unchanged = change.previous.as_ref() == Some(&change.current);
                             let evicted = change.evicted.clone();
-                            (Wrote::Assigned(Box::new(change)), evicted, unchanged)
+                            let before = change.previous.as_ref().map(|alias| alias.path.clone());
+                            let was_manual = change.previous.as_ref().map(|alias| alias.manual);
+                            let (after, manual) = (&change.current.path, change.current.manual);
+                            let differs =
+                                before.as_ref() != Some(after) || was_manual != Some(manual);
+                            let moved = differs.then(|| {
+                                let mut summary = json!({
+                                    "before": before, "after": after,
+                                    "displaced": change.displaced, "evicted": evicted,
+                                });
+                                by_hand(&mut summary, was_manual, manual);
+                                (crate::paths::ALIAS_UPDATE, summary)
+                            });
+                            (Wrote::Assigned(Box::new(change)), evicted, unchanged, moved)
                         }
                         Err(error)
                             if tries < 3 && corlith_db::unique_violation(&error).is_some() =>
@@ -1189,7 +1285,11 @@ impl PathsService {
                     let (removed, evicted) =
                         store::remove_alias(&mut tx, entity_type, *id, language, *keep).await?;
                     let unchanged = removed.is_none();
-                    (Wrote::Removed(removed), evicted, unchanged)
+                    let moved = removed.as_ref().map(|alias| {
+                        let summary = json!({ "path": alias.path, "evicted": evicted });
+                        (ALIAS_DELETE, summary)
+                    });
+                    (Wrote::Removed(removed), evicted, unchanged, moved)
                 }
             };
             if !evicted.is_empty() {
@@ -1203,22 +1303,44 @@ impl PathsService {
                 }
                 follow_ups::record_evicted(&mut tx, summary).await?;
             }
+            let recorded = moved.is_some();
+            // What a run has counted once this change is committed.
+            let mut counted = None;
+            if let Some((action, mut summary)) = moved {
+                match audit {
+                    Audit::Each => {
+                        let (entity_type, id, language, _) = write.subject(&wrote);
+                        summary["entity_type"] = json!(entity_type);
+                        summary["language"] = json!(language);
+                        record_address(&mut tx, action, id, summary).await?;
+                    }
+                    Audit::Run(run) => {
+                        counted = Some((run, run.count_in(&mut tx, &evicted).await?))
+                    }
+                }
+            }
             if unchanged {
                 tx.rollback().await?;
             } else {
                 self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG])
                     .await?;
                 tx.commit().await?;
+                if let Some((run, counted)) = counted {
+                    run.committed(counted);
+                }
             }
             return Ok(Attempt::Done(Box::new(Done {
                 wrote,
                 evicted,
                 changed: !unchanged,
+                recorded,
             })));
         }
     }
 
-    /// Store the metadata item `id` sets for itself.
+    /// Store the metadata item `id` sets for itself, unless it is that already. What it was is
+    /// read where it is written: another server's change that this one's cache does not know yet
+    /// must neither swallow the write nor put a wrong `before` in the audit log.
     pub(crate) async fn write_meta(
         &self,
         entity_type: &str,
@@ -1226,20 +1348,65 @@ impl PathsService {
         meta: &ItemMeta,
     ) -> Result<()> {
         let mut tx = self.inner.store.db().begin_write().await?;
+        let before = store::metadata_in(&mut tx, id).await?.unwrap_or_default();
+        if before == *meta {
+            return tx.rollback().await;
+        }
         store::set_metadata(&mut tx, entity_type, id, meta).await?;
+        // Which parts, never the texts: they are the item's, and whoever reads the log of the
+        // addresses need not be allowed to view it (eighty-fourth review BZ2).
+        let changed: Vec<&str> = [
+            ("title", before.title != meta.title),
+            ("description", before.description != meta.description),
+            ("noindex", before.noindex != meta.noindex),
+        ]
+        .into_iter()
+        .filter_map(|(part, changed)| changed.then_some(part))
+        .collect();
+        let summary = json!({
+            "entity_type": entity_type, "metadata": changed, "noindex": meta.noindex,
+        });
+        record_address(&mut tx, ALIAS_UPDATE, id, summary).await?;
         self.invalidate_in(&mut tx, &[META_TAG]).await?;
         tx.commit().await?;
+        self.inner.follow_ups.wake();
         self.invalidated(&[META_TAG]).await;
         Ok(())
     }
 
-    /// Forget a deleted item: its alias, the redirects to it and its metadata.
+    /// Forget a deleted item: its alias, the redirects to it and its metadata. One record for
+    /// each alias, or one without a path when it had none; the first says what else went: how many
+    /// redirects, and whether there was metadata (eighty-fourth review BZ7).
     pub async fn forget(&self, entity_type: &str, id: Uuid) -> Result<()> {
         let mut tx = self.inner.store.db().begin_write().await?;
-        store::forget_item(&mut tx, entity_type, id).await?;
+        let gone = store::forget_item(&mut tx, entity_type, id).await?;
+        let recorded = !gone.is_empty();
+        let mut records: Vec<Value> = gone
+            .aliases
+            .iter()
+            .map(|alias| {
+                json!({
+                    "entity_type": entity_type, "language": alias.language,
+                    "path": alias.path, "evicted": [],
+                })
+            })
+            .collect();
+        if recorded && records.is_empty() {
+            records.push(json!({ "entity_type": entity_type, "path": null, "evicted": [] }));
+        }
+        if let Some(first) = records.first_mut() {
+            first["redirects"] = json!(gone.redirects);
+            first["metadata"] = json!(gone.metadata);
+        }
+        for summary in records {
+            record_address(&mut tx, ALIAS_DELETE, id, summary).await?;
+        }
         self.invalidate_in(&mut tx, &[ALIASES_TAG, REDIRECTS_TAG, META_TAG])
             .await?;
         tx.commit().await?;
+        if recorded {
+            self.inner.follow_ups.wake();
+        }
         self.invalidated(&[ALIASES_TAG, REDIRECTS_TAG, META_TAG])
             .await;
         Ok(())

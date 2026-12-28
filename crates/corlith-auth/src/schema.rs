@@ -246,7 +246,22 @@ pub const SCHEMA: &[Migration] = &[
     ADDRESSES,
     UPDATES_OPT_IN,
     UPDATES_OPT_IN_AT,
+    UPDATES_OF_THE_CONFIRMED,
 ];
+
+/// Who never confirmed their address wants no update emails: until sign-ups stopped asking, whoever
+/// typed an address chose for its holder, and an administrator could make such an account active
+/// (eighty-fourth review).
+const UPDATES_OF_THE_CONFIRMED: Migration = Migration::new(
+    PROVIDER,
+    "0009_updates_of_the_confirmed",
+    &[Step::Raw {
+        postgres: Sql::Run(CLEAR_UNCONFIRMED_UPDATES),
+        mysql: Sql::Run(CLEAR_UNCONFIRMED_UPDATES),
+        sqlite: Sql::Run(CLEAR_UNCONFIRMED_UPDATES),
+    }],
+);
+const CLEAR_UNCONFIRMED_UPDATES: &str = "UPDATE users SET updates_opt_in = FALSE, updates_opt_in_at = NULL WHERE email_verified_at IS NULL";
 
 /// Since when the account wants update emails. `NULL`: it wants none, or said so to a version that
 /// did not store the time.

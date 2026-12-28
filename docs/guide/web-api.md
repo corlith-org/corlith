@@ -298,7 +298,10 @@ text's source is not shown to everyone, so filtering on it would reveal it).
 
 The answer is `{"items", "total", "next_cursor", "expanded"}`. Every list is restricted **in
 the database** to the items you may view, so `total`, filters and sorting can never count or
-reveal an item you may not see. Cursors are opaque, bound to their query, and reach at most
+reveal an item you may not see. A reference field leaves out the items you may not view, here and in
+every other answer, as pages do. They still count towards the number of values the field takes, so a
+write that is refused for too many tells that the field holds one you may not view, though not which.
+Cursors are opaque, bound to their query, and reach at most
 10 000 items deep: filter instead of paging further.
 
 ### Writing
@@ -329,6 +332,8 @@ curl -X DELETE -H "Authorization: Bearer $T" \
   checks, file usage, alias generation from the content type's pattern, reference integrity.
 - `PATCH` changes only what you send; a field set to `null` is emptied. It needs `If-Match`
   with the item's current `ETag` (the revision): without it `428`, with a stale one `412`.
+- What you write to a reference field loses no item you may not view: those were not in what you
+  read, and each stays where it was. Only a field that takes one item, given another, names that one.
 - `published` follows the admin's rule: whoever may edit an item may publish it — except for
   content types with **review stages** (below).
 - `Idempotency-Key` (1–64 of letters, digits, `-_.:`) on a create: the same key with the same

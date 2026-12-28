@@ -40,6 +40,12 @@ admin-people-off = désactivée
 admin-people-reset-two-step = Réinitialiser la connexion en deux étapes
 admin-people-reset-two-step-title = Réinitialiser la connexion en deux étapes de { $username } ?
 admin-people-reset-two-step-message = Cela supprime l’authentificateur et les codes de récupération, et déconnecte { $username } partout. Saisissez votre propre mot de passe pour confirmer.
+admin-people-enrolment-code = Créer un code d’inscription
+admin-people-enrolment-code-title = Créer un code d’inscription pour { $username } ?
+admin-people-enrolment-code-message = Avec ce code et son mot de passe, { $username } peut configurer une application d’authentification à la prochaine connexion. Assurez-vous de le remettre à la bonne personne. Un code précédent cesse de fonctionner. Saisissez votre propre mot de passe pour confirmer.
+admin-people-enrolment-code-make = Créer le code
+admin-people-enrolment-code-made = Code d’inscription pour { $username }
+admin-people-enrolment-code-once = Copiez-le maintenant : il n’est affiché qu’une seule fois. Il fonctionne une fois, pendant 24 heures, avec le mot de passe du compte.
 
 ## La matrice des permissions.
 admin-people-permissions-description = Les rôles d’administrateur ont toutes les permissions. Les permissions restreintes donnent un contrôle important sur le site ; ne les accordez qu’à des rôles de confiance.

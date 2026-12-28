@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use corlith_auth::{NewRole, Role, User, UserQuery, UserStatus};
-use corlith_core::{Error, Result};
+use corlith_core::{Error, Identifier, Result};
 use corlith_entity::{Entity, EntityQuery, Page, Revision, Subtype};
+use corlith_media::rendition::ImageRendition;
 use corlith_paths::menu::{Menu, MenuLink};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -737,6 +738,52 @@ impl Reads<'_> {
             .await
     }
 
+    /// The translation of item `id` of `subtype` into `language` (its id), or
+    /// [`crate::access::unseen`]: whether the invoker may do anything with it is decided where it
+    /// is used, with the same answer.
+    pub(crate) async fn version_in(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+        language: &str,
+    ) -> Result<Uuid> {
+        let original = match self.ctx.entities.get_raw(id).await {
+            Ok(original) => original,
+            Err(Error::NotFound(_)) => return Err(crate::access::unseen()),
+            Err(error) => return Err(error),
+        };
+        crate::language::translation::translation_in(self.ctx, &original, language)
+            .await?
+            .filter(|found| found.subtype == subtype.name)
+            .map(|found| found.id)
+            .ok_or_else(crate::access::unseen)
+    }
+
+    /// The live links that share a preview of item or translation `id` of `subtype`, for an
+    /// invoker that may share it ([`crate::editorial::share::list`]).
+    pub(crate) async fn preview_links(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+    ) -> Result<Vec<crate::editorial::share::Link>> {
+        let principal = self.invoker.principal();
+        crate::editorial::share::list(self.ctx, principal, &subtype.entity_type, id).await
+    }
+
+    /// How many days a link to item or translation `id` of `subtype` would last, refused as
+    /// making it would be ([`crate::editorial::share::check`]; nothing written).
+    pub(crate) async fn shareable_for(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+        days: Option<i64>,
+    ) -> Result<i64> {
+        let principal = self.invoker.principal();
+        crate::editorial::share::check(self.ctx, principal, &subtype.entity_type, id, days)
+            .await
+            .map(|(_, days)| days)
+    }
+
     /// How an item of `subtype` (`stored`; `None`: one still to be made) gets to the stage its file
     /// says ([`crate::stages::items::route`]); refused when the type has no stages here.
     pub(crate) async fn stage_route(
@@ -1004,19 +1051,28 @@ impl Reads<'_> {
             .await
     }
 
-    /// How many listings would no longer be sound were the stored type `before` to become `after`.
-    pub async fn listings_broken_by(&self, before: &Subtype, after: &Subtype) -> Result<usize> {
-        let types = self.ctx.subtypes.list(&before.entity_type).await?;
+    /// How many listings would no longer be sound were the stored type of its name to become `after`.
+    pub async fn listings_broken_by(&self, after: &Subtype) -> Result<usize> {
+        // Of every type a listing may cover or look at through a reference.
+        let mut types = Vec::new();
+        for entity_type in crate::listings::LISTED_TYPES {
+            types.extend(
+                self.ctx
+                    .subtypes
+                    .list(&Identifier::new(entity_type)?)
+                    .await?,
+            );
+        }
+        let same = |one: &Subtype| one.name == after.name && one.entity_type == after.entity_type;
         let changed: Vec<Subtype> = types
             .iter()
-            .map(|one| if one.name == after.name { after } else { one })
+            .map(|one| if same(one) { after } else { one })
             .cloned()
             .collect();
         Ok(self
             .listings()
             .await?
             .iter()
-            .filter(|listing| listing.subtypes.contains(&before.name))
             .filter(|listing| {
                 listing.problems_against(&types).is_empty()
                     && !listing.problems_against(&changed).is_empty()
@@ -1100,6 +1156,14 @@ impl Writes<'_> {
     pub async fn delete_listing(&self, base: &corlith_listing::Listing) -> Result<()> {
         crate::listings::delete_over(self.ctx, self.invoker.actor(), base).await
     }
+}
+
+/// What [`Reads::renditions_in_force`] answers.
+#[derive(Debug)]
+pub struct RenditionsInForce {
+    pub renditions: Vec<ImageRendition>,
+    pub uses: BTreeMap<String, Vec<crate::renditions::Use>>,
+    pub fixed: bool,
 }
 
 /// The library's files, for the tool that lists them.
@@ -1224,7 +1288,8 @@ impl Reads<'_> {
     /// ([`accounts::may_see_sessions`]): the same permission and takeover rule.
     pub async fn account_sessions(&self, id: Uuid) -> Result<(Vec<(String, DateTime<Utc>)>, bool)> {
         accounts::may_see_sessions(self.ctx, self.invoker.actor(), id).await?;
-        let (sessions, complete) = crate::principal::sessions_of(self.ctx, id).await?;
+        let (sessions, complete) =
+            crate::principal::sessions_of(self.ctx, id, crate::principal::MOST_SESSIONS).await?;
         let sessions = sessions
             .into_iter()
             .map(|session| (session.key, session.expires_at))
@@ -1317,6 +1382,31 @@ impl Reads<'_> {
     /// Request `id`, if the invoker may decide it and nobody has.
     pub(crate) async fn undecided_request(&self, id: Uuid) -> Result<approvals::Request> {
         approvals::undecided(self.ctx, self.invoker.actor(), id).await
+    }
+
+    /// The renditions in force, where each is named, and whether the server's settings decide
+    /// them alone.
+    pub async fn renditions_in_force(&self) -> Result<RenditionsInForce> {
+        self.require(crate::media::MEDIA_ADMINISTER).await?;
+        let site = self.ctx.media.site_renditions();
+        Ok(RenditionsInForce {
+            // From the database, as the uses: a plan writes nothing, no cache either.
+            renditions: site.stored().await?.to_vec(),
+            uses: crate::renditions::uses(self.ctx).await?,
+            fixed: site.fixed(),
+        })
+    }
+
+    /// Rendition `name`, as stored.
+    pub async fn rendition(&self, name: &str) -> Result<ImageRendition> {
+        self.require(crate::media::MEDIA_ADMINISTER).await?;
+        crate::renditions::get(self.ctx, name.trim()).await
+    }
+
+    /// Refused unless `change` could be made to the site as it is now.
+    pub async fn rendition_change_fits(&self, change: crate::renditions::Change) -> Result<()> {
+        self.require(crate::media::MEDIA_ADMINISTER).await?;
+        crate::renditions::check(self.ctx, change).await
     }
 
     /// How many made renditions of images are kept, of `rendition` or of every one.
@@ -1826,6 +1916,21 @@ impl Writes<'_> {
         .await
     }
 
+    /// Change the site's renditions through the gate (`media.administer`), recorded as
+    /// `media.renditions.update`; with `base`, a conflict when the stored rendition is no longer
+    /// that.
+    pub async fn change_renditions(
+        &self,
+        base: Option<&ImageRendition>,
+        change: crate::renditions::Change,
+    ) -> Result<()> {
+        let actor = self.invoker.actor();
+        match base {
+            Some(base) => crate::renditions::change_over(self.ctx, actor, base, change).await,
+            None => crate::renditions::change(self.ctx, actor, change).await,
+        }
+    }
+
     /// Remove the made renditions of images, of `rendition` or of every one, recorded as
     /// `media.renditions.flush`: how many.
     pub async fn flush_renditions(&self, rendition: Option<&str>) -> Result<u64> {
@@ -2125,6 +2230,34 @@ impl Writes<'_> {
             .entity_access
             .make_move(principal, id, expected, version, request);
         governance::authoring(actor, principal, made).await
+    }
+
+    /// Make a link that shares a preview of item or translation `id` of `subtype` for `days`
+    /// days, as the invoker ([`crate::editorial::share::make`]).
+    pub(crate) async fn share_preview(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+        days: i64,
+    ) -> Result<crate::editorial::share::Made> {
+        let actor = author(self.invoker)?;
+        let principal = self.invoker.principal();
+        let kind = &subtype.entity_type;
+        crate::editorial::share::make(self.ctx, principal, actor, kind, id, Some(days)).await
+    }
+
+    /// Withdraw link `only` of item or translation `id` of `subtype`, or all of its links, as
+    /// the invoker ([`crate::editorial::share::withdraw`]). How many.
+    pub(crate) async fn withdraw_previews(
+        &self,
+        subtype: &Subtype,
+        id: Uuid,
+        only: Option<Uuid>,
+    ) -> Result<usize> {
+        let actor = author(self.invoker)?;
+        let principal = self.invoker.principal();
+        let kind = &subtype.entity_type;
+        crate::editorial::share::withdraw(self.ctx, principal, actor, kind, id, only).await
     }
 
     /// Give item `item` (its entity type, its id, and the language of its translation or `und`)

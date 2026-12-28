@@ -39,6 +39,12 @@ admin-people-off = off
 admin-people-reset-two-step = Reset two-step sign-in
 admin-people-reset-two-step-title = Reset two-step sign-in for { $username }?
 admin-people-reset-two-step-message = This removes the authenticator and the recovery codes, and signs { $username } out everywhere. Enter your own password to confirm.
+admin-people-enrolment-code = Make an enrolment code
+admin-people-enrolment-code-title = Make an enrolment code for { $username }?
+admin-people-enrolment-code-message = With the code and their password, { $username } can set up an authenticator app at the next sign-in. Make sure that you hand it to the right person. An earlier code stops working. Enter your own password to confirm.
+admin-people-enrolment-code-make = Make the code
+admin-people-enrolment-code-made = Enrolment code for { $username }
+admin-people-enrolment-code-once = Copy it now: it is shown only this once. It works once, for 24 hours, together with the password of the account.
 
 ## The permissions matrix.
 admin-people-permissions-description = Administrator roles have every permission. Restricted permissions give significant control over the site; grant them only to trusted roles.

@@ -10,6 +10,7 @@ use corlith_core::{Error, Result, ValidationErrors, msg};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::credentials::Subject;
 use super::{
     Actor, GovernanceLock, Plan, Target, USER_ADMINISTER, UserChange, actions, authority,
     guard_account, no_authority, require_step_up, said, update_user_locked,
@@ -129,7 +130,8 @@ pub async fn change_user_roles(
 
 /// End account `id`'s sessions: the one stored under `session`
 /// ([`corlith_http::session::StoredSession::key`]), or every one — which also ends its API
-/// tokens and voids a sign-in link it was given, since its credential epoch moves on. For who
+/// tokens and voids a sign-in link it was given, since its credential epoch moves on. The links to
+/// previews made in a session end with it ([`crate::editorial::share`]). For who
 /// administers accounts, within the takeover rule; recorded as `user.sessions.end`.
 pub async fn end_sessions(
     ctx: &AppContext,
@@ -139,12 +141,14 @@ pub async fn end_sessions(
 ) -> Result<User> {
     require_step_up(actor)?;
     let lock = ctx.governance.lock().await?;
-    let target = whose_sessions(&lock, actor, id).await?;
+    let user = whose_sessions(&lock, actor, id).await?;
+    let mut target = Target::user(&user);
     match session {
         Some(key) => {
             if !corlith_http::session::end_stored(&lock.db(), id, key).await? {
                 return Err(Error::not_found("session"));
             }
+            target = target.about([Subject::Session(key.to_owned())]);
         }
         None => {
             lock.users.end_sessions(&lock.witness(), id).await?;
@@ -153,12 +157,12 @@ pub async fn end_sessions(
     lock.record(
         actor,
         actions::USER_SESSIONS_END,
-        Target::user(&target),
+        target,
         json!({ "sessions": if session.is_some() { "one" } else { "all" } }),
     )
     .await?;
     lock.release().await?;
-    Ok(target)
+    Ok(user)
 }
 
 /// The account `id`, if `actor` may end its sessions.

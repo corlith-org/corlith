@@ -25,6 +25,7 @@ use corlith_http::session::Session;
 use corlith_http::{HttpError, Inertia, Props};
 use corlith_kernel::display::Kind;
 use corlith_kernel::editorial::schedule::{self, Action};
+use corlith_kernel::editorial::share::PUBLISHING_SHARE_PREVIEWS;
 use corlith_kernel::editorial::working::{self, Draft, Subject};
 use corlith_kernel::editorial::{self as editorial, PUBLISHING_ADMINISTER, PUBLISHING_SCHEDULE};
 use corlith_kernel::paths::{self, LayoutPage};
@@ -366,6 +367,8 @@ pub async fn form_props(
     ];
     if let Some(id) = item {
         props.push(("schedule", schedule_props(ctx, principal, id).await?));
+        let may_share = principal.can(PUBLISHING_SHARE_PREVIEWS);
+        props.push(("may_share", json!(may_share)));
     }
     Ok(props)
 }
@@ -607,6 +610,10 @@ pub async fn scheduled(
                 .value("items", items)
                 .value("time_zone", &settings.time_zone)
                 .value("can_administer", principal.can(PUBLISHING_ADMINISTER))
+                .value(
+                    "preview_links",
+                    crate::share_links::settings_prop(&ctx).await?,
+                )
                 .value(
                     "settings_url",
                     principal

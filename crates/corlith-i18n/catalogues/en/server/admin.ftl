@@ -148,6 +148,15 @@ admin-schedule-time-zone-saved-planned = Saved the time zone of the site: { $zon
     [one] One planned change keeps its moment, which reads as another time now. See it under Content, Scheduled.
    *[other] { $planned } planned changes keep their moment, which reads as another time now. See them under Content, Scheduled.
 }
+admin-share-withdrawn = { $links ->
+    [0] There was no link to withdraw.
+    [one] Withdrew the link: it shows nothing any more.
+   *[other] Withdrew { $links } links: they show nothing any more.
+}
+admin-share-settings-saved = { $days ->
+    [one] New links that share a preview last one day at most.
+   *[other] New links that share a preview last { $days } days at most.
+}
 admin-schedule-zone-changed = was entered in another time zone: the site has { $zone } now. Load the page again and check the times
 admin-already-in-use = is already in use
 admin-cannot-be-changed = cannot be changed
@@ -233,6 +242,9 @@ admin-themes-not-running = It is enabled but not running on this server; the sit
 admin-translations-forbidden = you may not translate this item into `{ $code }`
 admin-two-step-recovery-used = You signed in with a recovery code; { $count } left. Set up new codes on the sign-in security page.
 admin-two-step-setup-cancelled = The new authenticator was not set up.
+admin-own-session-ended = That session has ended.
+admin-own-sessions-ended = You are signed out everywhere but in this browser.
+admin-two-step-no-code-needed = This account needs no enrolment code: it has an authenticator app, no role of it requires one, or it is not active.
 admin-two-step-off = Two-step sign-in is off.
 admin-two-step-password-needed = Enter your current password to confirm this change.
 admin-two-step-reset = Two-step sign-in of { $name } was reset.
@@ -269,6 +281,9 @@ admin-browse-looked = This is the newest list.
 admin-browse-to-review = Fetched { $name } { $version }. It needs your review before it replaces the running version.
 admin-browse-waits = Fetched { $name } { $version }. It becomes active on its own once it is old enough, or approve it now.
 admin-media-films-saved = The films of outside services were saved.
+admin-renditions-invalid = not a rendition: { $error }
+admin-renditions-saved = The rendition { $name } was saved.
+admin-renditions-deleted = The rendition { $name } was deleted.
 
 ## What plugins do to the whole site.
 admin-plugin-site-links-ended = The private links no longer work.

@@ -17,7 +17,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::compile::{self, Context, FieldMap, field_restriction, number_from, sort_keys};
-use crate::definition::{Listing, On, Op, Paging, VisitorFilter};
+use crate::definition::{Listing, On, Op, Paging, SortSpec, Used, VisitorFilter};
 use crate::{MAX_PAGES, MAX_VISITOR_VALUE_CHARS, MAX_VISITOR_VALUES};
 
 /// Most query parameters read at all (strict mode refuses more).
@@ -151,7 +151,10 @@ impl VisitorInput {
             if raw.trim().is_empty() {
                 continue;
             }
-            let kind = filter.field.as_ref().and_then(|field| fields.kind(field));
+            let kind = filter
+                .field
+                .as_ref()
+                .and_then(|field| fields.kind_at(filter.through.as_ref(), field));
             let value = if filter.op == Op::In {
                 let parts: Vec<&str> = raw
                     .split(',')
@@ -215,16 +218,27 @@ impl VisitorInput {
     }
 
     /// The fields the visitor's choices select or sort on.
-    pub fn fields(&self, listing: &Listing) -> BTreeSet<Identifier> {
-        let mut out: BTreeSet<Identifier> = self
+    pub fn fields(&self, listing: &Listing) -> BTreeSet<Used> {
+        let mut out: BTreeSet<Used> = self
             .filters
             .iter()
-            .filter_map(|chosen| listing.visitor_filters.get(chosen.index)?.field.clone())
+            .filter_map(|chosen| listing.visitor_filters.get(chosen.index))
+            .flat_map(VisitorFilter::fields)
             .collect();
         if let Some(choice) = self.sort.and_then(|index| listing.visitor_sorts.get(index)) {
-            out.extend(choice.sort.iter().filter_map(|sort| sort.field.clone()));
+            out.extend(choice.sort.iter().flat_map(SortSpec::fields));
         }
         out
+    }
+
+    /// Whether the visitor chose among the values of the listed items' own field `field`.
+    pub fn selects(&self, listing: &Listing, field: &Identifier) -> bool {
+        self.filters.iter().any(|chosen| {
+            listing
+                .visitor_filters
+                .get(chosen.index)
+                .is_some_and(|filter| filter.selects(field))
+        })
     }
 
     /// The visitor's filters as one restriction (`None` without any).
@@ -239,11 +253,10 @@ impl VisitorInput {
             let Some(filter) = listing.visitor_filters.get(*index) else {
                 continue;
             };
-            parts.push(match (&filter.field, filter.on) {
+            let through = filter.through.as_ref();
+            let condition = match (&filter.field, filter.on) {
                 (Some(field), On::Field) => {
-                    let kind = fields.kind(field).ok_or_else(|| {
-                        Text::from(msg!("listing-not-a-field", field = field.as_str()))
-                    })?;
+                    let kind = compile::kind_of(fields, through, field)?;
                     field_restriction(
                         field,
                         Quantifier::Any,
@@ -251,17 +264,23 @@ impl VisitorInput {
                     )
                 }
                 (_, on) => compile::property_restriction(on, filter.op, value, cx)?,
-            });
+            };
+            parts.push(compile::on_item(fields, through, condition)?);
         }
         Ok((!parts.is_empty()).then_some(Restriction::AllOf(parts)))
     }
 
-    /// The sort keys: the visitor's chosen sort order, else the listing's.
-    pub fn sort_keys(&self, listing: &Listing) -> Vec<(SortKey, Direction)> {
+    /// The visitor's chosen sort order, else the listing's.
+    pub fn sorts<'a>(&self, listing: &'a Listing) -> &'a [SortSpec] {
         match self.sort.and_then(|index| listing.visitor_sorts.get(index)) {
-            Some(choice) => sort_keys(&choice.sort),
-            None => sort_keys(&listing.sort),
+            Some(choice) => &choice.sort,
+            None => &listing.sort,
         }
+    }
+
+    /// The sort keys of [`sorts`](Self::sorts).
+    pub fn sort_keys(&self, listing: &Listing) -> Vec<(SortKey, Direction)> {
+        sort_keys(self.sorts(listing))
     }
 
     /// An unambiguous text of what was used (the page cache's key, beside the path): the

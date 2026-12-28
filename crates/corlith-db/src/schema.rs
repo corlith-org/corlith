@@ -209,7 +209,7 @@ impl Column {
         self
     }
 
-    fn render(&self, backend: Backend) -> String {
+    pub(crate) fn render(&self, backend: Backend) -> String {
         let dialect = backend.dialect();
         let mut sql = format!("{} {}", quote(dialect, self.name), self.ty.render(backend));
         if !self.nullable {

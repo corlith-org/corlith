@@ -1108,6 +1108,7 @@ impl AppBuilder {
         config.register_schema(Arc::new(crate::search::SettingsSchema));
         config.register_schema(Arc::new(crate::cards::SettingsSchema));
         config.register_schema(Arc::new(crate::films::FilmsSchema));
+        config.register_schema(Arc::new(crate::renditions::RenditionsSchema));
         crate::media::start_renditions(&config, &settings, &mut media_settings).await?;
         crate::media::start_films(&config, &settings, &mut media_settings).await?;
         let subtypes = SubtypeStore::new(
@@ -1156,6 +1157,12 @@ impl AppBuilder {
         crate::paths::follow_gate_changes(&governance, follow_ups.clone());
         crate::governance::approvals::follow_askers(&governance);
         crate::site_assistant::follow_accounts(&governance);
+        crate::editorial::share::follow_makers(
+            &governance,
+            Arc::clone(&permissions),
+            kv.clone(),
+            Arc::clone(&clock),
+        );
         let entity_access = EntityAccess::new(
             Arc::clone(&hooks),
             Arc::clone(&permissions),
@@ -1316,24 +1323,28 @@ impl AppBuilder {
                 Box::pin(async move { text.declare_from(db).await })
             }));
         }
+        // The image renditions in force: the settings file's, else the administration's.
+        let renditions = Arc::new(crate::renditions::SiteRenditions::new(
+            config.clone(),
+            pages.kernel_bin().clone(),
+            media_settings.renditions.clone(),
+            settings.media.get("renditions").is_some(),
+        ));
         // Presentations and entry forms: their documents' schemas, field access and the
-        // render trees (the image renditions are the ones `[media]` defines).
+        // render trees.
         let display = crate::display::DisplayService::new(crate::display::DisplayWiring {
             config: config.clone(),
             subtypes: subtypes.clone(),
             entities: entities.clone(),
             hooks: Arc::clone(&hooks),
             bin: pages.kernel_bin().clone(),
-            image_renditions: media_settings
-                .renditions
-                .iter()
-                .map(|rendition| rendition.name.to_string())
-                .collect(),
+            renditions: Arc::clone(&renditions),
         });
         // Files and media: file and image fields are checked on every entity save
         // (`entity.validate`), and what each entity write names is recorded in its transaction.
         let media = crate::media::MediaService::build(crate::media::MediaWiring {
             settings: media_settings,
+            renditions: Arc::clone(&renditions),
             db: guarded.clone(),
             governance: governance.clone(),
             kv: kv.clone(),
@@ -1429,6 +1440,8 @@ impl AppBuilder {
             governance.clone(),
             entities.clone(),
         );
+        // What was published needs no link that shares it (`crate::editorial::share`).
+        crate::editorial::share::register_hooks(&hooks, guarded.clone(), entities.clone());
         // The kernel's own periodic work, declared like any module's, and what carries out
         // plugins' jobs.
         let mut kernel_jobs = jobs::kernel_declarations(jobs::KernelJobWiring {
@@ -1545,6 +1558,7 @@ impl AppBuilder {
                 install_policy,
                 governance,
                 body_limit: self.body_limit,
+                sessions_in_database: !self.memory_sessions,
                 warnings,
                 plugin_public: crate::plugin_public::PluginPublic::default(),
                 text,

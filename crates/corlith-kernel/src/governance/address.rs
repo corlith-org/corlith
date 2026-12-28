@@ -22,8 +22,9 @@ use super::two_step::{own_account, step_up};
 use super::{Actor, Bearer, Governance, Target, actions, no_authority, record_request, said};
 use crate::context::AppContext;
 
-/// The account `actor` is, for its own address.
-async fn own(ctx: &AppContext, actor: &Actor) -> Result<User> {
+/// The account `actor` is, for its own address and sign-in security: a person in a session of
+/// their own, never an agent or a token.
+pub async fn own(ctx: &AppContext, actor: &Actor) -> Result<User> {
     let own = actor
         .user_id()
         .filter(|id| actor.is_unnarrowed_self(*id) && actor.origin().bearer == Bearer::Session);

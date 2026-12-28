@@ -277,6 +277,10 @@ Each change is audited as the operator.
 
 | Command | Purpose |
 |---|---|
+| `media renditions list` | The site's renditions: how each is made, and which presentations and entry forms name it. |
+| `media renditions add <NAME> --operation <JSON>...` | Add one, such as `media renditions add card --operation '{"op":"scale_and_crop","width":600,"height":400}'`. `--label`, `--image-format`, `--quality`. |
+| `media renditions change <NAME>` | Change what is given (`--operation`, `--label`, `--image-format` or `--own-format`, `--quality`); the rest stays. |
+| `media renditions remove <NAME>` | Remove one with the copies made. Refused while a presentation or an entry form names it. |
 | `media renditions flush [--rendition <NAME>]` | Remove the made renditions (smaller versions) of images. Each is made again when a page shows it. |
 | `media renditions build [--rendition <NAME>]` | Queue the making of the renditions that images do not have yet, as background jobs. One that waits already is not queued again. |
 

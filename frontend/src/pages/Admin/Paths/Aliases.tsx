@@ -12,9 +12,9 @@ import { PathsNav } from "../../../components/PathsNav";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
 import { messageId } from "../../../lib/messages";
-import { PATHS_REGENERATE_URL, PATHS_URL, pathAliasUrl } from "../../../lib/routes";
+import { PATHS_REGENERATE_URL, PATHS_URL, REDIRECTS_URL, pathAliasUrl } from "../../../lib/routes";
 import { buildUrl } from "../../../lib/url";
-import type { AliasRow, PathsAliasesProps, RegenerateStatus } from "../../../types/contract";
+import type { AliasRow, CollisionRow, LanguageRef, PathsAliasesProps, RegenerateStatus } from "../../../types/contract";
 
 /** Milliseconds between two progress checks while a regeneration runs. */
 export const POLL_INTERVAL = 2000;
@@ -141,8 +141,67 @@ function PathEditor({ row, onDone }: { row: AliasRow; onDone: () => void }) {
   );
 }
 
+/** The title of an item at an address, in its language, with a link where the user may edit it. */
+function ItemName({ title, editUrl, language }: { title: string | null; editUrl: string | null; language: LanguageRef | null }) {
+  const t = useT();
+  const name =
+    title === null ? (
+      t("admin-paths-unseen-item")
+    ) : (
+      <span lang={language?.code} dir={language?.dir}>
+        {title}
+      </span>
+    );
+  return (
+    <>
+      {editUrl === null ? name : <Link href={editUrl}>{name}</Link>}
+      {language !== null && (
+        <>
+          {" "}
+          <Badge tone="neutral">{language.name}</Badge>
+        </>
+      )}
+    </>
+  );
+}
+
+/** Addresses that name more than one item: each with what holds it, to give one another address. */
+function Collisions({ collisions, canRedirect }: { collisions: CollisionRow[]; canRedirect: boolean }) {
+  const t = useT();
+  return (
+    <section className="card" aria-labelledby="path-collisions-title">
+      <h3 id="path-collisions-title">{t("admin-paths-collisions")}</h3>
+      <p>{t("admin-paths-collisions-help")}</p>
+      <ul>
+        {collisions.map((collision) => (
+          <li key={collision.path}>
+            <Link href={buildUrl(PATHS_URL, { q: collision.path })}>
+              <code>{collision.path}</code>
+            </Link>
+            <ul>
+              {collision.held.map((held, index) => (
+                <li key={index}>
+                  {held.entity_type === null ? (
+                    canRedirect ? (
+                      <Link href={buildUrl(REDIRECTS_URL, { q: collision.path })}>{t("admin-paths-collision-redirect")}</Link>
+                    ) : (
+                      t("admin-paths-collision-redirect")
+                    )
+                  ) : (
+                    <ItemName title={held.title} editUrl={held.edit_url} language={held.language} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** The addresses of content items: search, edit by hand, delete, and regenerate from the patterns. */
-export default function PathsAliases({ aliases, filters, subtypes, regenerate }: PathsAliasesProps) {
+export default function PathsAliases({ aliases, filters, subtypes, regenerate, collisions, can_redirect }: PathsAliasesProps) {
   const t = useT();
   const [q, setQ] = useState(filters.q);
   const [editing, setEditing] = useState<string | null>(null);
@@ -156,6 +215,7 @@ export default function PathsAliases({ aliases, filters, subtypes, regenerate }:
     <>
       <PageHeader title={t("admin-paths-title")} description={t("admin-paths-description")} />
       <PathsNav current={PATHS_URL} />
+      {collisions.length > 0 && <Collisions collisions={collisions} canRedirect={can_redirect} />}
       <RegenerateForm subtypes={subtypes} busy={busy} />
       {regenerate !== null && <Progress regenerate={regenerate} subtypes={subtypes} />}
       <form className="filters" role="search" aria-label={t("admin-paths-search")} onSubmit={onSearch}>
@@ -196,14 +256,7 @@ export default function PathsAliases({ aliases, filters, subtypes, regenerate }:
           {
             key: "item",
             header: t("admin-paths-content"),
-            render: (row) =>
-              row.title === null ? (
-                t("admin-paths-deleted-item")
-              ) : row.edit_url === null ? (
-                row.title
-              ) : (
-                <Link href={row.edit_url}>{row.title}</Link>
-              ),
+            render: (row) => <ItemName title={row.title} editUrl={row.edit_url} language={row.language} />,
           },
           {
             key: "kind",

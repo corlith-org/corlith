@@ -47,7 +47,7 @@ site-account-title = Votre compte
 site-account-description = Vos pages sur { $site }.
 site-account-address = Votre adresse e-mail :
 site-account-address-manage = Confirmer ou changer votre adresse
-site-account-empty = Il n’y a encore rien pour vous ici.
+site-account-security = Sécurité de connexion
 
 ## A page a plugin closed.
 site-closed-title = Cette page n’est pas ouverte à tous

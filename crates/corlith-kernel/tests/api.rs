@@ -16,7 +16,7 @@ use corlith_auth::{NewRole, NewUser, User, UserStatus};
 use corlith_core::{HookBus, Identifier, Settings, handler_fn};
 use corlith_db::Db;
 use corlith_db::sea_query::{Expr, ExprTrait, Query};
-use corlith_entity::{EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
+use corlith_entity::{Cardinality, EntityData, FieldDefinition, NewEntity, RevisionMeta, Subtype};
 use corlith_http::testing::{TestClient, TestResponse};
 use corlith_kernel::governance::api_tokens::{self, NewToken};
 use corlith_kernel::governance::{self, Actor, AuditQuery, audit_log};
@@ -1872,4 +1872,201 @@ async fn hidden_fields_are_not_shown_filtered_sorted_or_written(db: Db) {
         "a field not offered keeps its value"
     );
     assert_eq!(stored.title, "Renamed");
+}
+
+/// A reference to an item the caller may not view is in no answer, and writing back what was read
+/// loses none (eighty-fourth review BZ4): an editor who may change stories and view published
+/// content only.
+#[corlith_db::test]
+async fn references_to_hidden_items_are_neither_told_nor_lost(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    roles(ctx).await;
+    let related = |called: &str| {
+        FieldDefinition::new(name(called), called, name("entity_reference"))
+            .settings(json!({ "target_type": "content", "on_delete": "set_null" }))
+    };
+    let book = Subtype::new(name("content"), name("book"), "Book")
+        .with_field(related("lead"))
+        .with_field(related("authors").cardinality(Cardinality::Unlimited));
+    ctx.entity_access
+        .create_subtype(&Actor::testing_operator(), book)
+        .await
+        .expect("subtype");
+    role(
+        ctx,
+        "corrector",
+        &[
+            "admin.access",
+            "content.view_published",
+            "content.book.edit_any",
+            "api.tokens.own",
+        ],
+    )
+    .await;
+    let text = token(ctx, user(ctx, "cora", &["corrector"]).await.id, None).await;
+    let ada = story(ctx, None, "Ada", true, json!({})).await;
+    let zora = story(ctx, None, "Zora", false, json!({})).await;
+    let yves = story(ctx, None, "Yves", false, json!({})).await;
+    let bert = story(ctx, None, "Bert", true, json!({})).await;
+    let data = EntityData {
+        title: "Tales".to_owned(),
+        status: true,
+        fields: json!({ "lead": zora, "authors": [ada, zora, yves, bert] })
+            .as_object()
+            .cloned()
+            .expect("fields"),
+        ..EntityData::default()
+    };
+    let id = corlith_kernel::text::as_site(ctx.entities.create(
+        NewEntity::new(name("content"), name("book"), data),
+        RevisionMeta::new(None, "Created"),
+    ))
+    .await
+    .expect("book")
+    .id;
+    let path = format!("/api/v1/types/book/items/{id}");
+    let hidden = [zora.to_string(), yves.to_string()];
+    let read = async || {
+        let one = get(&app, &path, Some(&text)).await;
+        assert_eq!(one.status, StatusCode::OK, "{}", one.text());
+        for id in &hidden {
+            assert!(!one.text().contains(id), "{}", one.text());
+        }
+        let etag = one.header("etag").expect("etag").to_owned();
+        (one.json()["item"].clone(), etag)
+    };
+    let (shown, etag) = read().await;
+    assert_eq!(shown["editable"], json!(true), "{shown}");
+    assert_eq!(shown["fields"]["authors"], json!([ada, bert]), "{shown}");
+    assert_eq!(shown["fields"]["lead"], Value::Null, "{shown}");
+    let revision = shown["revision"].as_str().expect("revision").to_owned();
+    for more in [
+        "/api/v1/types/book/items".to_owned(),
+        format!("{path}/revisions/{revision}"),
+    ] {
+        let answer = get(&app, &more, Some(&text)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{more}: {}", answer.text());
+        assert!(answer.text().contains(&ada.to_string()), "{more}");
+        for id in &hidden {
+            assert!(!answer.text().contains(id), "{more}: {}", answer.text());
+        }
+    }
+    let stored = async || {
+        let item = ctx.entities.get_raw(id).await.expect("stored");
+        (item.fields["lead"].clone(), item.fields["authors"].clone())
+    };
+    let write = async |etag: &str, fields: Value| {
+        let body = json!({ "fields": fields });
+        let headers = [("if-match", etag)];
+        let saved = call(
+            &app,
+            Method::PATCH,
+            &path,
+            Some(&text),
+            Some(&body),
+            &headers,
+        )
+        .await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+        for id in &hidden {
+            assert!(!saved.text().contains(id), "{}", saved.text());
+        }
+    };
+    // Written back as read: nothing is lost, each is where it was.
+    write(
+        &etag,
+        json!({ "lead": null, "authors": shown["fields"]["authors"] }),
+    )
+    .await;
+    assert_eq!(
+        stored().await,
+        (json!(zora), json!([ada, zora, yves, bert]))
+    );
+    // Taking out the ones that are seen leaves the others; one more is added after them.
+    let (_, etag) = read().await;
+    write(&etag, json!({ "authors": [bert] })).await;
+    assert_eq!(stored().await.1, json!([bert, zora, yves]));
+    let (_, etag) = read().await;
+    write(&etag, json!({ "authors": null })).await;
+    assert_eq!(stored().await.1, json!([zora, yves]));
+    // A field for one item takes the one that is named for it.
+    let (_, etag) = read().await;
+    write(&etag, json!({ "lead": ada })).await;
+    assert_eq!(stored().await.0, json!(ada));
+}
+
+/// A field of at most two items holds one the caller sees and one hidden, and the caller writes two:
+/// refused, rather than that the hidden one is lost unseen. That tells that something hidden is in
+/// it, not what (eighty-fifth review CB4: accepted, and the guide says so).
+#[corlith_db::test]
+async fn cb4_a_full_field_refuses_rather_than_lose_a_hidden_item(db: Db) {
+    let app = app(db).await;
+    let ctx = app.context();
+    roles(ctx).await;
+    let two = Cardinality::Limited(std::num::NonZeroU32::new(2).expect("two"));
+    let authors = FieldDefinition::new(name("authors"), "Authors", name("entity_reference"))
+        .settings(json!({ "target_type": "content", "on_delete": "set_null" }))
+        .cardinality(two);
+    let book = Subtype::new(name("content"), name("book"), "Book").with_field(authors);
+    ctx.entity_access
+        .create_subtype(&Actor::testing_operator(), book)
+        .await
+        .expect("subtype");
+    role(
+        ctx,
+        "corrector",
+        &[
+            "admin.access",
+            "content.view_published",
+            "content.book.edit_any",
+            "api.tokens.own",
+        ],
+    )
+    .await;
+    let text = token(ctx, user(ctx, "cora", &["corrector"]).await.id, None).await;
+    let ada = story(ctx, None, "Ada", true, json!({})).await;
+    let zora = story(ctx, None, "Zora", false, json!({})).await;
+    let bert = story(ctx, None, "Bert", true, json!({})).await;
+    for (held, full) in [(json!([ada]), false), (json!([ada, zora]), true)] {
+        let data = EntityData {
+            title: "Tales".to_owned(),
+            status: true,
+            fields: json!({ "authors": held })
+                .as_object()
+                .cloned()
+                .expect("fields"),
+            ..EntityData::default()
+        };
+        let id = corlith_kernel::text::as_site(ctx.entities.create(
+            NewEntity::new(name("content"), name("book"), data),
+            RevisionMeta::new(None, "Created"),
+        ))
+        .await
+        .expect("book")
+        .id;
+        let path = format!("/api/v1/types/book/items/{id}");
+        let one = get(&app, &path, Some(&text)).await;
+        assert_eq!(one.json()["item"]["fields"]["authors"], json!([ada]));
+        let etag = one.header("etag").expect("etag").to_owned();
+        let body = json!({ "fields": { "authors": [ada, bert] } });
+        let saved = call(
+            &app,
+            Method::PATCH,
+            &path,
+            Some(&text),
+            Some(&body),
+            &[("if-match", &etag)],
+        )
+        .await;
+        let stored = ctx.entities.get_raw(id).await.expect("stored").fields["authors"].clone();
+        if full {
+            assert_eq!(saved.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(!saved.text().contains(&zora.to_string()));
+            assert_eq!(stored, held, "nothing is lost");
+        } else {
+            assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+            assert_eq!(stored, json!([ada, bert]));
+        }
+    }
 }

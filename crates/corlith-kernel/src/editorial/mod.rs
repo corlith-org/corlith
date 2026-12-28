@@ -24,8 +24,11 @@
 //!   the scheduler's own, and never after an unpublish), and a manual unpublish cancels it.
 //!   The change is an ordinary save (hooks, page cache, aliases, sitemap). Times are stored
 //!   in UTC; the admin shows and takes them in the site's time zone ([`Settings`]).
+//! * **Links that share a preview** ([`share`]): an item that is not public, shown to whoever
+//!   has the link, for some days, until it is published or somebody withdraws the link.
 
 pub mod schedule;
+pub mod share;
 pub mod working;
 
 use std::str::FromStr;
@@ -168,13 +171,15 @@ pub const MIGRATIONS: &[Migration] = &[
     ),
 ];
 
-/// The editorial module's per-process state: the autosave and preview rate limits.
+/// The editorial module's per-process state: its rate limits.
 #[derive(Debug)]
 pub struct EditorialService {
     pub(crate) autosave: crate::text::PreviewLimiter,
     pub(crate) preview: crate::text::PreviewLimiter,
     /// What the designer's canvas is filled in with, as often as an account may save.
     pub(crate) canvas: crate::text::PreviewLimiter,
+    /// Addresses of shared previews that showed nothing, per client.
+    pub(crate) shared_failures: corlith_api::limits::Buckets<corlith_media::ClientKey>,
 }
 
 impl Default for EditorialService {
@@ -183,6 +188,7 @@ impl Default for EditorialService {
             autosave: crate::text::PreviewLimiter::new(AUTOSAVE_BURST, AUTOSAVE_INTERVAL_MS),
             preview: crate::text::PreviewLimiter::new(PREVIEW_BURST, PREVIEW_INTERVAL_MS),
             canvas: crate::text::PreviewLimiter::new(AUTOSAVE_BURST, AUTOSAVE_INTERVAL_MS),
+            shared_failures: corlith_api::limits::Buckets::per_minute(share::FAILURES_PER_MINUTE),
         }
     }
 }
@@ -199,7 +205,8 @@ impl Job for PublishDue {
     }
 }
 
-/// Delete old working copies and those of deleted items (hourly).
+/// Delete old working copies and those of deleted items, and the shared previews' links that have
+/// ended (hourly).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PruneWorkingCopies {}
 
@@ -247,18 +254,26 @@ impl Module for EditorialModule {
                 msg!("kernel-editorial-permission-administer"),
             )
             .description(msg!("kernel-editorial-permission-administer-description")),
+            Permission::new(
+                EDITORIAL_MODULE,
+                share::PUBLISHING_SHARE_PREVIEWS,
+                msg!("kernel-editorial-permission-share"),
+            )
+            .description(msg!("kernel-editorial-permission-share-description"))
+            .restricted(),
         ]
     }
 
     fn register(&self, registrar: &mut Registrar) {
         registrar.job::<PublishDue, _, _>(|_, _, ctx: AppContext| async move {
-            schedule::run_due(&ctx)
-                .await
-                .map(drop)
-                .map_err(JobError::from)
+            // A failure of the one keeps the other from nothing.
+            let ended = share::end_left_over(&ctx).await;
+            schedule::run_due(&ctx).await.map_err(JobError::from)?;
+            ended.map(drop).map_err(JobError::from)
         });
         registrar.job::<PruneWorkingCopies, _, _>(|_, _, ctx: AppContext| async move {
-            working::prune(&ctx).await.map(drop).map_err(JobError::from)
+            working::prune(&ctx).await.map_err(JobError::from)?;
+            share::prune(&ctx).await.map(drop).map_err(JobError::from)
         });
         if let Ok(minutely) = Every::interval(Duration::from_secs(60)) {
             registrar.schedule(PublishDue::TYPE, minutely, PublishDue::default());
@@ -409,7 +424,7 @@ pub async fn save_settings(
     Ok(settings)
 }
 
-/// The schema of `editorial.settings`, checked on import.
+/// The schema of `editorial.settings` and `editorial.preview_links`, checked on import.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SettingsSchema;
 
@@ -418,7 +433,7 @@ impl ConfigSchema for SettingsSchema {
         "editorial."
     }
 
-    /// The publishing settings name no subtype (only a time zone).
+    /// The publishing settings name no subtype (only a time zone and a number of days).
     fn rename_subtype(
         &self,
         _name: &str,
@@ -428,19 +443,26 @@ impl ConfigSchema for SettingsSchema {
         None
     }
 
-    /// The publishing settings hold no text people read (only a time zone).
+    /// The publishing settings hold no text people read (only a time zone and a number of days).
     fn translatable(&self, _name: &str, _data: &Value) -> Vec<corlith_entity::TranslatableText> {
         Vec::new()
     }
 
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
-        if name != SETTINGS_DOCUMENT {
-            let mut errors = ValidationErrors::new();
-            errors.add("", msg!("kernel-language-unknown-document"));
-            return errors;
-        }
-        match serde_json::from_value::<Settings>(data.clone()) {
-            Ok(settings) => settings.problems(),
+        let problems = match name {
+            SETTINGS_DOCUMENT => {
+                serde_json::from_value(data.clone()).map(|settings: Settings| settings.problems())
+            }
+            share::SHARE_DOCUMENT => serde_json::from_value(data.clone())
+                .map(|settings: share::ShareSettings| settings.problems()),
+            _ => {
+                let mut errors = ValidationErrors::new();
+                errors.add("", msg!("kernel-language-unknown-document"));
+                return errors;
+            }
+        };
+        match problems {
+            Ok(problems) => problems,
             Err(error) => {
                 let mut errors = ValidationErrors::new();
                 errors.add(
@@ -534,6 +556,11 @@ mod tests {
                 )
                 .is_empty()
         );
+        for (days, good) in [(json!(1), true), (json!(0), false), (json!("7"), false)] {
+            let problems =
+                schema.validate(share::SHARE_DOCUMENT, &json!({ "max_days": days }), None);
+            assert_eq!(problems.is_empty(), good, "{days}");
+        }
         assert!(
             !schema
                 .validate("editorial.other", &json!({}), None)

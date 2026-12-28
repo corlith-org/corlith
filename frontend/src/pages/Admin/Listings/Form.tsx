@@ -3,15 +3,16 @@ import { Button, ButtonLink } from "../../../components/Button";
 import { CheckboxField, Field, Fieldset } from "../../../components/Field";
 import { NumberInput, Select, TextArea, TextInput } from "../../../components/inputs";
 import { CriteriaEditor, SortList, VisitorFiltersEditor, VisitorSortsEditor } from "../../../components/ListingEditor";
+import { GroupsEditor } from "../../../components/ListingGroupsEditor";
 import { ListingPreview } from "../../../components/ListingPreview";
 import { PageHeader } from "../../../components/PageHeader";
 import { TranslateLink } from "../../../components/TranslateLink";
 import { useAppForm } from "../../../hooks/useAppForm";
 import { useT } from "../../../hooks/useMessages";
-import { countCriteria, emptyListing, fieldsOf, presentationsOf, without } from "../../../lib/listing";
+import { countCriteria, emptyListing, fieldsOf, followedBy, presentationsOf, sameField, without } from "../../../lib/listing";
 import { messageId } from "../../../lib/messages";
 import { LISTINGS_URL, listingUrl } from "../../../lib/routes";
-import type { ListingDefinition, ListingFormProps } from "../../../types/contract";
+import type { ListingDefinition, ListingFormProps, ListingShownField } from "../../../types/contract";
 
 /** User-visible text of the page, in one place. */
 export const LISTING_FORM_TEXT = {
@@ -47,6 +48,8 @@ export const LISTING_FORM_TEXT = {
   styleFields: messageId("admin-listings-form-style-fields"),
   presentation: messageId("admin-listings-form-presentation"),
   fields: messageId("admin-listings-form-fields"),
+  fieldsOf: messageId("admin-listings-form-fields-of"),
+  groups: messageId("admin-listings-form-groups"),
   layout: messageId("admin-listings-form-layout"),
   table: messageId("admin-listings-form-table"),
   list: messageId("admin-listings-form-list"),
@@ -87,6 +90,24 @@ function Problems({ errors }: { errors: Record<string, string> }) {
   );
 }
 
+type ShownFields = Extract<ListingDefinition["show"], { style: "fields" }>;
+
+/** Whether one column is shown. */
+function ShownField({ id, label, field, show, max, onChange }: { id: string; label: string; field: ListingShownField; show: ShownFields; max: number; onChange: (show: ShownFields) => void }) {
+  const checked = show.fields.some((shown) => sameField(shown, field));
+  return (
+    <CheckboxField
+      id={id}
+      label={label}
+      checked={checked}
+      disabled={!checked && show.fields.length >= max}
+      onCheckedChange={(on) => {
+        onChange({ ...show, fields: on ? [...show.fields, field] : show.fields.filter((shown) => !sameField(shown, field)) });
+      }}
+    />
+  );
+}
+
 /** Create or change a listing, with a live preview of its first page. */
 export default function ListingForm({ listing, options }: ListingFormProps) {
   const t = useT();
@@ -98,6 +119,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
   };
   const type = options.entity_types.find((candidate) => candidate.name === data.entity_type);
   const fields = fieldsOf(options, data.entity_type, data.subtypes);
+  const followed = followedBy(options, fields);
   const termFields = fields.filter((field) => field.terms);
   const presentations = presentationsOf(options, data.entity_type, data.subtypes);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -213,6 +235,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
             id="listing-sort"
             sorts={data.sort}
             fields={fields}
+            followed={followed}
             max={options.limits.max_sorts}
             errors={form.error("sort")}
             onChange={(sort) => {
@@ -255,6 +278,7 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
             <VisitorFiltersEditor
               filters={data.visitor_filters}
               fields={fields}
+              followed={followed}
               max={options.limits.max_visitor_filters}
               errors={form.error}
               onChange={(filters) => {
@@ -354,18 +378,32 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
             <>
               <Fieldset id="listing-shown-fields" legend={t(LISTING_FORM_TEXT.fields)} errors={form.error("show.fields")}>
                 {fields.map((field) => (
-                  <CheckboxField
-                    key={field.name}
-                    id={`listing-shown-${field.name}`}
-                    label={field.label}
-                    checked={show.fields.includes(field.name)}
-                    disabled={!show.fields.includes(field.name) && show.fields.length >= options.limits.max_shown_fields}
-                    onCheckedChange={(on) => {
-                      set("show", { ...show, fields: on ? [...show.fields, field.name] : show.fields.filter((name) => name !== field.name) });
-                    }}
-                  />
+                  <ShownField key={field.name} id={`listing-shown-${field.name}`} label={field.label} field={field.name} show={show} max={options.limits.max_shown_fields} onChange={(next) => { set("show", next); }} />
                 ))}
               </Fieldset>
+              {followed.map((through) => {
+                // The reference's own column shows the titles; a composition is for its own page.
+                const offered = through.fields.filter((field) => field.field_type !== "composition");
+                return (
+                  offered.length > 0 && (
+                    <Fieldset key={through.name} id={`listing-shown-of-${through.name}`} legend={t(LISTING_FORM_TEXT.fieldsOf, { reference: through.label })}>
+                      {offered.map((field) => (
+                        <ShownField
+                          key={field.name}
+                          id={`listing-shown-of-${through.name}-${field.name}`}
+                          label={field.label}
+                          field={{ through: through.name, field: field.name }}
+                          show={show}
+                          max={options.limits.max_shown_fields}
+                          onChange={(next) => {
+                            set("show", next);
+                          }}
+                        />
+                      ))}
+                    </Fieldset>
+                  )
+                );
+              })}
               <Field id="listing-layout" label={t(LISTING_FORM_TEXT.layout)}>
                 {(control) => (
                   <Select
@@ -394,6 +432,21 @@ export default function ListingForm({ listing, options }: ListingFormProps) {
               />
             )}
           </Field>
+        </section>
+        <section className="card" aria-labelledby="listing-groups">
+          <h2 id="listing-groups">{t(LISTING_FORM_TEXT.groups)}</h2>
+          <GroupsEditor
+            groups={data.groups}
+            fields={fields}
+            limits={options.limits}
+            errors={form.error}
+            onChange={(groups) => {
+              form.update((previous) => {
+                const rest = without(previous, "groups");
+                return groups === undefined ? rest : { ...rest, groups };
+              });
+            }}
+          />
         </section>
         <section className="card" aria-labelledby="listing-page">
           <h2 id="listing-page">{t(LISTING_FORM_TEXT.page)}</h2>

@@ -31,10 +31,10 @@ use corlith_tools::{Approved, Definition, Description, Proposal, Ran};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::api_tokens::{self, TOKENS_TABLE};
+use super::api_tokens::TOKENS_TABLE;
 use super::{
-    Actor, Authority, Bearer, Governance, RecordLock, Target, actions, agents, require_now,
-    require_step_up, said,
+    Actor, Authority, Bearer, Governance, RecordLock, Target, actions, agents, credentials,
+    require_now, require_step_up, said,
 };
 use crate::api::Caller;
 use crate::context::AppContext;
@@ -117,6 +117,7 @@ pub const NOT_ASKABLE: &[(&str, &str)] = &[
     ),
     ("maintenance.off", RIGHTS),
     ("maintenance.on", RIGHTS),
+    ("media.remove_rendition", STRUCTURE),
     ("role.create", RIGHTS),
     ("role.delete", RIGHTS),
     ("role.grant", RIGHTS),
@@ -659,7 +660,7 @@ pub(crate) fn follow_askers(governance: &Governance) {
 }
 
 /// `asker` as the web API would let it in with its token now, as things are in `db`
-/// ([`crate::api::token_caller`], the one function that decides whom a token stands for): `None`
+/// ([`credentials::token`]): `None`
 /// when a request of its would be refused. It is asked what it may do, and planned as; nothing is
 /// ever run as it ([`Invoker::asking`] binds it to reading).
 async fn standing(
@@ -668,21 +669,10 @@ async fn standing(
     access: &AccessService,
     asker: &Asker,
 ) -> Result<Option<Caller>> {
-    let Some(token) = api_tokens::living(db, asker.token, Utc::now()).await? else {
-        return Ok(None);
-    };
-    if token.owner != asker.account || token.agent != asker.agent {
-        return Ok(None);
-    }
-    let Some(caller) = crate::api::token_caller(ctx, db, access, token, None).await? else {
-        return Ok(None);
-    };
-    if let Some(agent) = &caller.agent
-        && agents::stopped(ctx, db, agent).await?.is_some()
-    {
-        return Ok(None);
-    }
-    Ok(Some(caller))
+    let caller = credentials::token(db, access, &ctx.permissions, &ctx.kv, asker.token).await?;
+    Ok(caller.filter(|caller| {
+        caller.principal.user_id() == Some(asker.account) && caller.origin.agent() == asker.agent
+    }))
 }
 
 async fn standing_now(ctx: &AppContext, asker: &Asker) -> Result<Option<Caller>> {
@@ -1615,6 +1605,7 @@ impl crate::jobs::Job for SweepApprovals {
 
 #[cfg(test)]
 mod tests {
+    use super::super::api_tokens;
     use super::*;
 
     /// Every tool that needs a person is on one of the two lists, once, and what may be asked for

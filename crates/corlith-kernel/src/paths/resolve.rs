@@ -660,7 +660,8 @@ fn sitemap_query(entity_type: &str, code: &str, default: &str) -> Result<EntityQ
 const PACKAGE_PAGES: &str = "package pages";
 
 /// How many versions of each routed type the sitemap in language `code` lists at most
-/// (published ones `principal` may view, counted in the query), in the order the sitemap lists
+/// (published ones the database lets `principal` view, counted in the query; those an access hook
+/// refuses are left out of the page they would be on), in the order the sitemap lists
 /// them — each count cached.
 async fn listed(
     ctx: &AppContext,
@@ -854,12 +855,11 @@ async fn sitemap_document(
             if batch.items.is_empty() {
                 break;
             }
+            let read = batch.items.len() as u64;
+            // By the decision of the items' own pages (eighty-fourth review BZ3).
+            let items = ctx.entity_access.settled(principal, batch.items).await?;
             // Every version at its item's address in this language.
-            let ids: Vec<Uuid> = batch
-                .items
-                .iter()
-                .map(corlith_entity::Entity::item_id)
-                .collect();
+            let ids: Vec<Uuid> = items.iter().map(corlith_entity::Entity::item_id).collect();
             let hidden = ctx.paths.store().noindexed(&ids).await?;
             let addresses = crate::language::translation::addresses_for(
                 ctx,
@@ -869,8 +869,7 @@ async fn sitemap_document(
                 code,
             )
             .await?;
-            for item in batch
-                .items
+            for item in items
                 .iter()
                 .filter(|item| !hidden.contains(&item.item_id()))
             {
@@ -888,7 +887,6 @@ async fn sitemap_document(
                     });
                 }
             }
-            let read = batch.items.len() as u64;
             offset += read;
             remaining = remaining.saturating_sub(read);
         }

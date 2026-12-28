@@ -1,9 +1,10 @@
 import { PageHead } from "../../components/PageHead";
 import { useT } from "../../hooks/useMessages";
 import { useShared } from "../../hooks/useShared";
+import { OWN_SECURITY_URL } from "../../lib/routes";
 import type { SiteAccountProps } from "../../types/contract";
 
-/** A signed-in person's own area of the site: their address and the pages plugins have for them. */
+/** A signed-in person's own area of the site: their address, their sign-in security and the pages plugins have for them. */
 export default function SiteAccount({ pages, address, layout }: SiteAccountProps) {
   const t = useT();
   const { site } = useShared();
@@ -18,9 +19,10 @@ export default function SiteAccount({ pages, address, layout }: SiteAccountProps
           {address.confirmed ? "" : ` (${t("auth-address-unconfirmed")})`}. <a href={address.href}>{t("site-account-address-manage")}</a>
         </p>
       )}
-      {pages.length === 0 ? (
-        address === null && <p>{t("site-account-empty")}</p>
-      ) : (
+      <p>
+        <a href={OWN_SECURITY_URL}>{t("site-account-security")}</a>
+      </p>
+      {pages.length > 0 && (
         <ul>
           {pages.map((page) => (
             <li key={page.href}>

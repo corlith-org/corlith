@@ -10,6 +10,25 @@ things work; read its entry before you upgrade. Releases are made as
 
 ### Added
 
+- A page for image renditions (**Media**, then **Image renditions**): add, change and delete them,
+  with a sample from the library. A rendition that a presentation names is not deleted, and the page
+  says where. Changes are audited, can be undone and travel with the configuration. A
+  `[media] renditions` in the settings file still decides alone. The tools `media.list_renditions`,
+  `media.add_rendition`, `media.change_rendition` and `media.remove_rendition` do the same.
+- The settings of presenters and inputs are fields with labels, help, choices and bounds, where they
+  were JSON. What declares none keeps the JSON field.
+- Listings follow a reference one step: conditions, sort order, visitor filters and shown fields may be of
+  the item a reference field names, such as an author's name beside each story. An item the visitor may
+  not see counts as not named.
+- Listings show groups of their items, by a field or a reference, with their number and the sum, average,
+  least and greatest of number and date fields, each linked to its items. Only what the visitor may see
+  is counted. Where that cannot be done exactly, the groups are shown without figures.
+- The **Addresses** page lists addresses that name more than one item (stored before the site
+  refused them), with a link to each item you may see; a translation's address is shown with its
+  language and the translation's title.
+- Changes of an item's address and page metadata made by the content form, by saves and by deletions
+  are in the audit log (`paths.alias.update`, `paths.alias.delete`). A regeneration that changes
+  addresses adds one record with counts.
 - More than one model provider. Name them in `[ai.providers]`, a model on your own server among them,
   and say with `ai.site_assistant_provider` and `ai.plugin_assistant_provider` which assistant asks
   which. Each has its own list of the site's data it may be sent, and is sent nothing of the site
@@ -53,14 +72,32 @@ things work; read its entry before you upgrade. Releases are made as
   before. So an account whose address an administrator changed can get password-reset links again.
 - `corlith personal export` and `erase`, and the page **Personal data**, include an address that waits to
   be confirmed.
+- Everybody with an account has the page **Sign-in security** (`/account/security`, under *Your account*):
+  two-step sign-in, recovery codes, and where else they are signed in, with a way to sign out there. The
+  page of the administration lists the sessions too. Both list the links to previews one made, and
+  withdraw them.
+- An administrator can make an enrolment code for two-step sign-in on a person's page, which until now
+  took the command line. The owner of an account is told by mail when somebody made one.
 - Each account can ask for emails about product and security updates, and withdraw that, at
   `/account/address`. The time it asked is stored. Those emails are not sent yet.
 - The Page Designer to try without an account: `npm run build:demo` in `frontend/` makes a folder of
   static files with the designer and a page in it. It sends nothing to a server; what a visitor makes
   stays in their browser.
+- A link that shows an unpublished item, a version waiting in a review stage or a translation of
+  either to somebody without an account: *Share a preview* on the edit form, for whoever holds the
+  new restricted permission `publishing.share_previews`. A link follows later saves, lasts 7 days
+  unless you choose otherwise, and ends when it is withdrawn, when the version is published, when
+  its maker loses the permission or sets a new password, when somebody ends the session it was made
+  in, or with the API token or agent that made it.
+  It does not come back. **Content → Scheduled** sets the longest time. The tools are
+  `content.share_preview`, `content.preview_links` and `content.withdraw_preview_links`.
 
 ### Changed
 
+- Pages download less: each is sent only the wording it shows, and the built scripts have shorter
+  file names (their hash alone). Going to a page with wording of its own, such as sign-in security or
+  the Page Designer, fetches the rest and stays in the same document, so Back and what a screen reader
+  reads next work as between any two pages.
 - Sign-in, registration and the other account pages load the site theme's token stylesheet and
   stylesheets, and carry the themed look, so they match the rest of the site. Design sheets still
   stay off those pages. The administration still carries no theme.
@@ -76,6 +113,9 @@ things work; read its entry before you upgrade. Releases are made as
 - Where an item holds a private file, what it says of that file (description, alternative text,
   title) is told to the assistant's model only if the list of its provider has `personal_data`.
 - The state tools no longer turn another account's mail about approval requests on or off.
+- Public pages show **Your account** to everybody who is signed in, not only where a plugin has a page for
+  them or the site sends mail: their sign-in security is always there.
+- The table of sessions gets a column that says whose a session is, added at the first start. Sessions stay.
 - The jobs that mail about an account (a changed password, address or two-step sign-in) and the mails
   to administrators no longer keep the address once they are sent.
 - The assistant for the site tells its model of your own files only, even if you manage the whole media
@@ -104,23 +144,41 @@ things work; read its entry before you upgrade. Releases are made as
 
 - Whether somebody who signs up wants emails about updates is asked on the page the mailed link opens, not
   with the address, which anybody can type. A choice made with an address that is not confirmed yet does
-  not count.
+  not count, and one goes when an administrator gives the account another address.
 - One send takes at most a third of `jobs.timeout_secs`, whatever `mail.timeout_secs` says.
 
 ### Fixed
 
+- A reference field in the web API (translations and account cards too) and the content tools leaves
+  out the items you may not view; their ids told which items name a hidden one. Writing back what you read keeps them.
+- Menus, breadcrumbs, the sitemap and the **Addresses** page do not name an item that a module or plugin
+  refuses you one by one. They asked only the restriction of lists.
+- The audit log says which parts of an item's page metadata changed, and no longer repeats the page
+  title and description to readers who may not view the item.
+- An address that is pinned where it is, or let go to follow the pattern again, is in the audit log. The
+  record of a deleted item says that redirects and page metadata went with it.
+- A regeneration of addresses that is stopped half way, or a job that follows a moved term, leaves a
+  record of what it changed until then.
+- Undoing the first change of the image renditions, or an import without them, no longer takes away a
+  rendition that a presentation names.
+- Page metadata saved while another server had just changed it is compared with what is stored, not with
+  this server's cache.
+- A column of referenced items shows the first five you may see. Hidden ones took places among them.
 - A mail whose job was stopped half way (a restart, a time limit, a server that went away) is tried again,
   instead of the job reading as finished with nothing sent. After three sends of an account mail that may
   have gone out, the job is dead and says so.
 - Asking for a password reset, a sign-up or a change of address again after the account changed is carried
   out while the earlier request still waits. Both were dropped.
+- Breadcrumbs made from the address use the addresses of the page's language, and never name a
+  translation the visitor may not view. The progress of a regeneration counts items, not their
+  translations too.
 - Designed parts have their styles on every public page that shows them: a term's page, a listing and an
   error page showed them without.
 - An address that does not exist costs less: what its zones hold is prepared once for every address
   that the same placements match, not again for each.
 - Somebody who signs up on the way to another page of the site, such as a sign-in another service asked
-  for, goes on to it once the address is confirmed. The mailed link carries the page, which is only
-  ever one of this site.
+  for, goes on to it once the address is confirmed, in the browser they signed up with. The page is only
+  ever one of this site, and no mail carries it.
 - A background job that you cancel while it runs no longer runs again when its attempt fails, its server
   stops or goes away, or a plugin puts it off. `corlith jobs cancel` and the Jobs page no longer say that a
   job had finished when it had just been put back to wait.
@@ -136,6 +194,10 @@ things work; read its entry before you upgrade. Releases are made as
   at each save.
 - In French, the pages of a used or expired link (sign-up, password reset, one-time sign-in) say that the
   link cannot be used and where to get another, instead of showing the form again.
+- Whoever knows the password of an account that must set up two-step sign-in could keep its owner from
+  doing so, since each sign-in made the enrolment code mailed before void. A mailed code now stays until it
+  is used or runs out, and one that could not be mailed is taken back at once.
+- The token that protects forms is new after the password was accepted, not only after the second step.
 - On a narrow screen the links of a signed-in person at the top of the site go onto a second line instead of
   past the edge.
 - The error kept of a failed mail about an account no longer shows an address that the mail server

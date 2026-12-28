@@ -2,7 +2,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { FORMATTED, NARROW, VIEWS, VIEWS_IN_FRENCH, component, expectAccessible } from "./accessible";
 import { PAGES, type Arranged, type Opened } from "./accessible-pages";
 import { arrange, draft } from "./accessible-site";
-import { expect, login, submit, test, unique, watchCsp } from "./support";
+import { documentsOf, expect, login, submit, takenOver, test, unique, watchCsp } from "./support";
 
 /**
  * Every page in every view and in both languages, the states of pages that no address opens, and
@@ -54,12 +54,13 @@ test.afterAll(async () => {
   }
 });
 
-/** Open `address` in a tab of `context`, hand it over drawn, and hold it to the content security policy. */
+/** Open `address` in a tab of `context`, hand it over drawn and taken over by the scripts, and hold it to the content security policy. */
 async function opened(context: BrowserContext, address: string, look: (page: Page) => Promise<void>): Promise<void> {
   const page = await context.newPage();
   const refused = await watchCsp(page);
   await page.goto(address);
   await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await takenOver(page);
   await look(page);
   expect(refused, "Content Security Policy violations").toEqual([]);
   await page.close();
@@ -272,10 +273,12 @@ test.describe("with the keyboard alone", () => {
     await opened(visitor, `/listing/${site.listing}`, async (page) => {
       const link = page.locator("#main").getByRole("link", { name: /^The harbour|^Boats/ }).first();
       const title = (await link.textContent()) ?? "";
+      const documents = documentsOf(page);
       await link.focus();
       await page.keyboard.press("Enter");
       await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
       await expect(page.locator("#main")).toBeFocused();
+      expect(documents, "documents loaded").toEqual([]);
     });
   });
 

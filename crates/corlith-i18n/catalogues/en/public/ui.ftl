@@ -31,6 +31,14 @@ ui-listing-count = { $count ->
   }
 ui-listing-more = More
 ui-listing-feed = Feed
+ui-listing-group-none = Without
+ui-listing-group-count = Number
+ui-listing-group-sum = { $field }, total
+ui-listing-group-average = { $field }, average
+ui-listing-group-minimum = { $field }, from
+ui-listing-group-maximum = { $field }, up to
+ui-listing-groups-more = There are more groups than are shown here.
+ui-listing-groups-withheld = No numbers are shown: there is more here than can be counted for you.
 
 ## The frame of every public page.
 ui-shell-skip = Skip to main content
@@ -44,6 +52,9 @@ ui-shell-log-in = Log in
 ui-shell-log-out = Log out
 ui-shell-previewing = You are previewing the theme { $theme }. Only you see it, in this session.
 ui-shell-end-preview = End preview
+ui-shell-shared-preview = Preview of something that is not published
+ui-shell-shared-preview-body = It shows the newest saved version and may still change. This link works until
+ui-shell-shared-preview-end = , or until the version is published.
 ui-shell-zone-announcement = Announcement
 ui-shell-zone-feature = Feature
 ui-shell-zone-before-content = Before content

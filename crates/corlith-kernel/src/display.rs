@@ -61,6 +61,7 @@ use crate::access::query_context;
 use crate::context::AppContext;
 use crate::governance::{Actor, STRUCTURE_ADMINISTER, Target as AuditTarget};
 use crate::module::Module;
+use crate::renditions::SiteRenditions;
 
 /// The module's name (reserved).
 pub const DISPLAY_MODULE: &str = "display";
@@ -145,7 +146,7 @@ pub struct DisplayService {
 #[derive(Debug)]
 struct Inner {
     registry: Arc<Registry>,
-    context: SettingsContext,
+    renditions: Arc<SiteRenditions>,
     config: ConfigStore,
     subtypes: SubtypeStore,
     hooks: Arc<HookBus>,
@@ -163,8 +164,8 @@ pub(crate) struct DisplayWiring {
     pub entities: EntityService,
     pub hooks: Arc<HookBus>,
     pub bin: CacheBin,
-    /// The image renditions of `[media]`.
-    pub image_renditions: BTreeSet<String>,
+    /// The image renditions in force.
+    pub renditions: Arc<SiteRenditions>,
 }
 
 /// The configuration schema of both document kinds: the document alone (parse, presenters,
@@ -173,7 +174,6 @@ pub(crate) struct DisplayWiring {
 struct DisplaySchema {
     kind: Kind,
     registry: Arc<Registry>,
-    context: SettingsContext,
 }
 
 impl ConfigSchema for DisplaySchema {
@@ -239,12 +239,17 @@ impl ConfigSchema for DisplaySchema {
 
     fn validate(&self, name: &str, data: &Value, _current: Option<&Value>) -> ValidationErrors {
         let mut errors = ValidationErrors::new();
+        // Whether a rendition a document names exists is judged against what the store will
+        // hold (`check_import`), which may bring the rendition with it.
+        let context = SettingsContext {
+            image_renditions: named_in(data),
+        };
         match parse_document(self.kind, name, data) {
             Ok(Document::Presentation(doc)) => {
-                errors = doc.problems(&self.registry, &self.context);
+                errors = doc.problems(&self.registry, &context);
             }
             Ok(Document::EntryForm(doc)) => {
-                errors = doc.problems(&self.registry, &self.context);
+                errors = doc.problems(&self.registry, &context);
             }
             Err(problem) => {
                 errors.add("", problem);
@@ -252,6 +257,18 @@ impl ConfigSchema for DisplaySchema {
         }
         errors
     }
+}
+
+/// Every text a component's settings hold: what of them a document can name as a rendition.
+fn named_in(data: &Value) -> BTreeSet<String> {
+    data["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|component| component["settings"].as_object())
+        .flat_map(|settings| settings.values())
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// A parsed document of either kind.
@@ -305,20 +322,16 @@ pub fn kind_of(name: &str) -> Option<Kind> {
 impl DisplayService {
     pub(crate) fn new(wiring: DisplayWiring) -> Self {
         let registry = Arc::new(Registry::new());
-        let context = SettingsContext {
-            image_renditions: wiring.image_renditions,
-        };
         for kind in [Kind::Presentation, Kind::EntryForm] {
             wiring.config.register_schema(Arc::new(DisplaySchema {
                 kind,
                 registry: Arc::clone(&registry),
-                context: context.clone(),
             }));
         }
         Self {
             inner: Arc::new(Inner {
                 registry,
-                context,
+                renditions: wiring.renditions,
                 translations: crate::language::configuration::ConfigTranslations::new(
                     wiring.config.clone(),
                     wiring.bin.clone(),
@@ -337,15 +350,17 @@ impl DisplayService {
         &self.inner.registry
     }
 
-    /// What settings may name (the image renditions).
-    pub fn settings_context(&self) -> &SettingsContext {
-        &self.inner.context
+    /// What settings may name (the image renditions), as last read.
+    pub fn settings_context(&self) -> SettingsContext {
+        self.inner.renditions.settings_context()
     }
 
     /// Check every stored document at start: one that does not parse stops the start; one
     /// that is no longer valid on its own (a presenter, input or rendition that is gone) or no
     /// longer fits its subtype is logged, and rendering falls back to the defaults for it.
     pub(crate) async fn start(&self) -> Result<()> {
+        self.inner.renditions.current().await?;
+        let context = self.settings_context();
         for kind in [Kind::Presentation, Kind::EntryForm] {
             for (name, data) in self.inner.config.list(kind.prefix()).await? {
                 let document = parse_document(kind, &name, &data).map_err(|problem| {
@@ -353,11 +368,11 @@ impl DisplayService {
                 })?;
                 let (alone, subtype) = match &document {
                     Document::Presentation(doc) => (
-                        doc.problems(&self.inner.registry, &self.inner.context),
+                        doc.problems(&self.inner.registry, &context),
                         (doc.entity_type.clone(), doc.subtype.clone()),
                     ),
                     Document::EntryForm(doc) => (
-                        doc.problems(&self.inner.registry, &self.inner.context),
+                        doc.problems(&self.inner.registry, &context),
                         (doc.entity_type.clone(), doc.subtype.clone()),
                     ),
                 };
@@ -371,16 +386,12 @@ impl DisplayService {
                 match self.inner.subtypes.get(&subtype.0, &subtype.1).await {
                     Ok(stored) => {
                         let fits = match &document {
-                            Document::Presentation(doc) => doc.problems_against(
-                                &stored,
-                                &self.inner.registry,
-                                &self.inner.context,
-                            ),
-                            Document::EntryForm(doc) => doc.problems_against(
-                                &stored,
-                                &self.inner.registry,
-                                &self.inner.context,
-                            ),
+                            Document::Presentation(doc) => {
+                                doc.problems_against(&stored, &self.inner.registry, &context)
+                            }
+                            Document::EntryForm(doc) => {
+                                doc.problems_against(&stored, &self.inner.registry, &context)
+                            }
                         };
                         if !fits.is_empty() {
                             tracing::warn!(document = %name, problems = %fits, "a display document no longer fits its content type; applied as far as it fits");
@@ -1224,11 +1235,12 @@ pub async fn save_presentation(
         .subtypes
         .get(&presentation.entity_type, &presentation.subtype)
         .await?;
+    ctx.media.renditions().await?;
     presentation
         .problems_against(
             &subtype,
             ctx.display.registry(),
-            ctx.display.settings_context(),
+            &ctx.display.settings_context(),
         )
         .into_result()?;
     room(
@@ -1258,10 +1270,11 @@ pub async fn save_entry_form(
     form: EntryForm,
 ) -> Result<EntryForm> {
     let subtype = ctx.subtypes.get(&form.entity_type, &form.subtype).await?;
+    ctx.media.renditions().await?;
     form.problems_against(
         &subtype,
         ctx.display.registry(),
-        ctx.display.settings_context(),
+        &ctx.display.settings_context(),
     )
     .into_result()?;
     room(ctx, Kind::EntryForm, &subtype, form.name.as_str()).await?;
@@ -1333,6 +1346,7 @@ pub(crate) fn check_import(
     display: &DisplayService,
     documents: &BTreeMap<String, Value>,
     stored: &BTreeMap<String, Value>,
+    context: &SettingsContext,
 ) -> Result<()> {
     let mut errors = ValidationErrors::new();
     for (name, data) in documents {
@@ -1357,11 +1371,9 @@ pub(crate) fn check_import(
         };
         let problems = match &document {
             Document::Presentation(doc) => {
-                doc.problems_against(&subtype, display.registry(), display.settings_context())
+                doc.problems_against(&subtype, display.registry(), context)
             }
-            Document::EntryForm(doc) => {
-                doc.problems_against(&subtype, display.registry(), display.settings_context())
-            }
+            Document::EntryForm(doc) => doc.problems_against(&subtype, display.registry(), context),
         };
         for (key, messages) in problems.iter() {
             for message in messages {

@@ -38,6 +38,7 @@ use crate::entity::{
     self, E, Entity, EntityRow, Pending, Revision, RevisionMeta, RevisionRow, decode,
     select_entities, stored_name,
 };
+use crate::grouping::{Group, Grouping};
 use crate::query::{EntityQuery, Page};
 use crate::references::{EntityKind, IndexedReference, Referrer};
 
@@ -60,6 +61,8 @@ pub trait EntityStorage: Send + Sync + Debug {
         fields: &[(Identifier, Identifier)],
         targets: &[Uuid],
     ) -> Result<BTreeMap<Uuid, u64>>;
+    /// The groups the rows passing `query` fall into.
+    async fn grouped(&self, query: &EntityQuery, grouping: &Grouping) -> Result<Vec<Group>>;
     /// Type and subtype of those of `ids` that exist.
     async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>>;
     /// Index rows pointing at any of `ids`, ordered by target, source, field and delta.
@@ -437,6 +440,10 @@ impl EntityStorage for DbEntityStorage {
         targets: &[Uuid],
     ) -> Result<BTreeMap<Uuid, u64>> {
         query.run_counts(&self.db, fields, targets).await
+    }
+
+    async fn grouped(&self, query: &EntityQuery, grouping: &Grouping) -> Result<Vec<Group>> {
+        grouping.run(&self.db, query).await
     }
 
     async fn kinds(&self, ids: &[Uuid]) -> Result<BTreeMap<Uuid, EntityKind>> {

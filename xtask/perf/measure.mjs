@@ -257,12 +257,20 @@ async function main() {
   // The token stylesheet of the default settings is about half a kilobyte; counted as written.
   const tokens = sizes(Buffer.from(".corlith-site{" + "--corlith-text:#1c2430;".repeat(9) + "}"));
   const theme = { raw: css.raw + tokens.raw, gzip: css.gzip + tokens.gzip };
-  CATALOGUE = JSON.parse(readFileSync(CATALOGUE_FILE, "utf8"));
+  // As the server sends a page that shows none of what only some pages do (`*_PAGE_PREFIXES` in
+  // corlith-i18n).
+  const without = (file, list) => {
+    const rust = readFileSync(join(ROOT, "crates/corlith-i18n/src/compile.rs"), "utf8");
+    const body = new RegExp(`${list}: &\\[&str\\] =\\s*&\\[([^\\]]*)\\]`).exec(rust)?.[1];
+    if (body === undefined) throw new Error(`no ${list} in corlith-i18n`);
+    const prefixes = [...body.matchAll(/"([^"]+)"|DESIGNER_PREFIX/g)].map((match) => match[1] ?? "admin-design-");
+    const whole = JSON.parse(readFileSync(file, "utf8"));
+    whole.m = Object.fromEntries(Object.entries(whole.m).filter(([id]) => !prefixes.some((prefix) => id.startsWith(prefix))));
+    return whole;
+  };
+  CATALOGUE = without(CATALOGUE_FILE, "PUBLIC_PAGE_PREFIXES");
   const catalogue = sizes(Buffer.from(JSON.stringify(CATALOGUE)));
-  // Without the wording only the Page Designer's pages are sent (`DESIGNER_PREFIX` in corlith-i18n).
-  const wording = JSON.parse(readFileSync(ADMIN_CATALOGUE_FILE, "utf8"));
-  wording.m = Object.fromEntries(Object.entries(wording.m).filter(([id]) => !id.startsWith("admin-design-")));
-  const adminCatalogue = sizes(Buffer.from(JSON.stringify(wording)));
+  const adminCatalogue = sizes(Buffer.from(JSON.stringify(without(ADMIN_CATALOGUE_FILE, "ADMIN_PAGE_PREFIXES"))));
   const service = spawn(process.execPath, [SSR], {
     env: { ...process.env, SSR_PORT: String(PORT), SSR_HOST: "127.0.0.1", NODE_ENV: "production" },
     stdio: "ignore",

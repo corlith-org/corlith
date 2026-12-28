@@ -219,6 +219,105 @@ async fn bi8_looking_for_an_accounts_sessions_is_bounded(db: Db) {
     }
 }
 
+/// An account's sessions are found by whose they are: neither the visitors' nor other accounts'
+/// count towards the bound. A row an earlier version wrote, which does not say there whose it is,
+/// is found as well, and says so once its browser comes again.
+#[corlith_db::test]
+async fn an_accounts_sessions_are_found_among_many(db: Db) {
+    use corlith_db::sea_query::ExprTrait;
+
+    let store = session::store_for(&db).await.expect("store");
+    // The column is there already the second time.
+    session::store_for(&db).await.expect("again");
+    let (ann, bob) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    let record = |data: Value| Record {
+        id: Id::default(),
+        data: serde_json::from_value(data).expect("a map"),
+        expiry_date: OffsetDateTime::now_utc() + TimeDuration::minutes(5),
+    };
+    for _ in 0..5 {
+        for data in [json!({}), json!({ "corlith.user_id": bob })] {
+            store.create(&mut record(data)).await.expect("creates");
+        }
+    }
+    let mut hers = record(json!({ "corlith.user_id": ann, "corlith.signed_in_at": 1_700_000_000 }));
+    store.create(&mut hers).await.expect("creates");
+    let key = session::stored_id(&hers.id).to_string();
+    let look = async |most| {
+        session::stored_sessions(&db, ann, "marker", most)
+            .await
+            .expect("looked")
+    };
+    let (found, complete) = look(1).await;
+    assert!(complete);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, key);
+    let at = found[0].signed_in_at.expect("kept");
+    assert_eq!(at.timestamp(), 1_700_000_000);
+
+    // As an earlier version left it, among others of the kind.
+    let forget = Query::update()
+        .table(table(&db))
+        .value("user_id", None::<String>)
+        .to_owned();
+    db.execute(&forget).await.expect("forgets");
+    assert_eq!(look(1_000).await.0.len(), 1);
+    assert!(!look(3).await.1, "too many to look at");
+    store.save(&hers).await.expect("saves");
+    let (whose,): (Option<String>,) = db
+        .fetch_one(
+            &Query::select()
+                .column("user_id")
+                .from(table(&db))
+                .and_where(Expr::col("id").eq(key))
+                .to_owned(),
+        )
+        .await
+        .expect("reads");
+    assert_eq!(whose, Some(ann.to_string()));
+
+    // Signing out, or somebody else signing in, changes whose it is with what it holds.
+    hers.data = [("corlith.user_id".to_owned(), json!(bob))].into();
+    store.save(&hers).await.expect("saves");
+    assert!(look(1_000).await.0.is_empty());
+}
+
+/// A site that ran an earlier version has the table without our column: it is added once, with its
+/// index, whichever process comes first, and the sessions stay.
+#[corlith_db::test]
+async fn the_owner_column_is_added_to_a_table_that_is_there(db: Db) {
+    let store = session::store_for(&db).await.expect("store");
+    let mut record = Record {
+        id: Id::default(),
+        data: Default::default(),
+        expiry_date: OffsetDateTime::now_utc() + TimeDuration::minutes(5),
+    };
+    store.create(&mut record).await.expect("creates");
+    let earlier: [&str; 2] = match db.backend() {
+        Backend::Postgres => [
+            "DROP INDEX tower_sessions.session_user_id_idx",
+            "ALTER TABLE tower_sessions.session DROP COLUMN user_id",
+        ],
+        Backend::MySql | Backend::MariaDb => [
+            "DROP INDEX session_user_id_idx ON tower_sessions",
+            "ALTER TABLE tower_sessions DROP COLUMN user_id",
+        ],
+        Backend::Sqlite => [
+            "DROP INDEX session_user_id_idx",
+            "ALTER TABLE tower_sessions DROP COLUMN user_id",
+        ],
+    };
+    for sql in earlier {
+        corlith_db::testing::execute_raw(&db, sql).await.expect(sql);
+    }
+    let (first, second) = tokio::join!(session::store_for(&db), session::store_for(&db));
+    first.expect("the one");
+    let store = second.expect("the other");
+    assert!(store.load(&record.id).await.expect("loads").is_some());
+    store.save(&record).await.expect("saves");
+    assert_eq!(rows(&db).await, 1);
+}
+
 /// A new session never takes the place of one that has its id: it gets another, and says so.
 #[corlith_db::test]
 async fn a_new_session_leaves_one_with_its_id_alone(db: Db) {

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use corlith_i18n::{Additions, DESIGNER_PREFIX, Scope, client_catalogue};
+use corlith_i18n::{ADMIN_PAGE_PREFIXES, Additions, PUBLIC_PAGE_PREFIXES, Scope, client_catalogue};
 
 fn written(scope: Scope) -> (PathBuf, String) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -37,26 +37,46 @@ fn the_frontends_test_catalogues_are_current() {
     }
 }
 
-/// The administration's pages but the designer's get their wording without the designer's, a good
-/// quarter of the whole; nothing that is left refers to what is gone.
+/// Pages that show none of what only some pages show get their wording without it (the
+/// designer's alone is a good quarter of the administration's); nothing that is left refers to
+/// what is gone.
 #[test]
-fn the_designers_wording_can_be_left_out() {
-    for language in ["en", "fr"] {
-        let whole = client_catalogue(language, false, &Additions::default(), Scope::Admin);
-        let rest = whole.without(DESIGNER_PREFIX);
-        assert!(whole.json.contains(DESIGNER_PREFIX));
-        assert!(!rest.json.contains(DESIGNER_PREFIX), "{language}");
+fn the_wording_of_some_pages_alone_can_be_left_out() {
+    let lists = [
+        (Scope::Admin, ADMIN_PAGE_PREFIXES),
+        (Scope::Public, PUBLIC_PAGE_PREFIXES),
+    ];
+    for (language, (scope, prefixes)) in ["en", "fr"]
+        .into_iter()
+        .flat_map(|language| lists.map(|list| (language, list)))
+    {
+        let whole = client_catalogue(language, false, &Additions::default(), scope);
+        let rest = whole.without(prefixes);
         assert_ne!(whole.hash, rest.hash);
-        assert_eq!(whole.without("no-message-is-called-so"), whole);
+        assert_eq!(whole.without(&["no-message-is-called-so"]), whole);
         let of = |json: &str| -> serde_json::Value { serde_json::from_str(json).expect("json") };
         let (whole, rest) = (of(&whole.json), of(&rest.json));
         assert_eq!(
             (&whole["lang"], &whole["rtl"]),
             (&rest["lang"], &rest["rtl"])
         );
+        let gone = |id: &str| prefixes.iter().any(|prefix| id.starts_with(prefix));
+        for prefix in prefixes {
+            let mut ids = whole["m"].as_object().expect("messages").keys();
+            assert!(ids.any(|id| id.starts_with(prefix)), "{language}: {prefix}");
+        }
         for (id, message) in whole["m"].as_object().expect("messages") {
-            let kept = (!id.starts_with(DESIGNER_PREFIX)).then_some(message);
+            let kept = (!gone(id)).then_some(message);
             assert_eq!(rest["m"].get(id), kept, "{id}");
+        }
+        for (id, message) in rest["m"].as_object().expect("messages") {
+            for prefix in prefixes {
+                let reference = format!("\"m\":\"{prefix}");
+                assert!(
+                    !message.to_string().contains(&reference),
+                    "{language}: {id}"
+                );
+            }
         }
     }
 }

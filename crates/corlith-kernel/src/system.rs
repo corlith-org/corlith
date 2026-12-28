@@ -178,6 +178,7 @@ pub const SCHEMA: &[Migration] = &[
     SITE_ASSISTANT,
     SCHEDULED_BACKUPS,
     BACKUPS_ASKED_FOR,
+    PREVIEW_LINKS,
 ];
 
 /// The stable keys of content items and terms, current and retired (`crate::keys`): unique
@@ -330,6 +331,18 @@ const BACKUPS_ASKED_FOR: Migration = Migration::new(
         table: crate::backup::schedule::RUNS_TABLE,
         column: crate::backup::schedule::ASKED,
     }],
+);
+
+/// The links that show somebody an item that is not public (`crate::editorial::share`).
+const PREVIEW_LINKS: Migration = Migration::new(
+    SYSTEM,
+    "0018_preview_links",
+    &[
+        Step::CreateTable(crate::editorial::share::TABLE),
+        Step::CreateIndex(crate::editorial::share::ITEM_INDEX),
+        Step::CreateIndex(crate::editorial::share::MAKER_INDEX),
+        Step::CreateTable(crate::editorial::share::LEFT_TABLE),
+    ],
 );
 
 /// The content audit records written in the change's own transaction, waiting to be carried

@@ -5,6 +5,7 @@ import {
   choicesToText,
   criterionKey,
   defaultValue,
+  followedBy,
   listFromText,
   listToText,
   newCondition,
@@ -16,6 +17,7 @@ import {
   visitorOperators,
   without,
   type CriterionPath,
+  type Followed,
 } from "../lib/listing";
 import { messageId } from "../lib/messages";
 import type {
@@ -45,6 +47,9 @@ export const EDITOR_TEXT = {
   remove: messageId("admin-listings-editor-remove"),
   removeCondition: messageId("admin-listings-editor-remove-condition"),
   removeGroup: messageId("admin-listings-editor-remove-group"),
+  whose: messageId("admin-listings-editor-whose"),
+  itself: messageId("admin-listings-editor-itself"),
+  sortThrough: messageId("admin-listings-editor-sort-through"),
   on: messageId("admin-listings-editor-on"),
   field: messageId("admin-listings-editor-field"),
   op: messageId("admin-listings-editor-op"),
@@ -190,6 +195,28 @@ function ListText({
   );
 }
 
+/** Whose property or field is meant: the listed item's, or that of an item a reference names. */
+function Whose({ id, value, followed, errors, onChange }: { id: string; value: string | undefined; followed: Followed[]; errors: string[]; onChange: (through: Followed | undefined) => void }) {
+  const t = useT();
+  if (followed.length === 0 && value === undefined) {
+    return null;
+  }
+  return (
+    <Field id={id} label={t(EDITOR_TEXT.whose)} errors={errors}>
+      {(control) => (
+        <Select
+          {...control}
+          value={value ?? ""}
+          options={[{ value: "", label: t(EDITOR_TEXT.itself) }, ...followed.map((field) => ({ value: field.name, label: field.label }))]}
+          onValueChange={(name) => {
+            onChange(followed.find((field) => field.name === name));
+          }}
+        />
+      )}
+    </Field>
+  );
+}
+
 function ConditionEditor({
   condition,
   path,
@@ -211,14 +238,28 @@ function ConditionEditor({
   const number = path.map((index) => String(index + 1)).join(".");
   const id = `criterion-${path.join("-")}`;
   const key = criterionKey(path);
-  const selectable = fields.filter((field) => field.kind !== "opaque");
-  const field = condition.on === "field" ? fields.find((candidate) => candidate.name === condition.field) : undefined;
+  const followed = followedBy(options, fields);
+  const through = followed.find((candidate) => candidate.name === condition.through);
+  const own = condition.through === undefined ? fields : (through?.fields ?? []);
+  const selectable = own.filter((field) => field.kind !== "opaque");
+  const field = condition.on === "field" ? own.find((candidate) => candidate.name === condition.field) : undefined;
   const ons: ListingOn[] = [...options.properties.map((property) => property.name), ...(selectable.length > 0 ? (["field"] as const) : [])];
   const reset = (on: ListingOn, chosen: ListingFieldOption | undefined) => {
-    onChange(newCondition(options, on, chosen));
+    const next = newCondition(options, on, chosen);
+    onChange(condition.through === undefined ? next : { ...next, through: condition.through });
   };
   return (
     <Fieldset id={id} legend={t(EDITOR_TEXT.condition, { number })} errors={errors(key)} className="listing-condition">
+      <Whose
+        id={`${id}-through`}
+        value={condition.through}
+        followed={followed}
+        errors={errors(`${key}.through`)}
+        onChange={(chosen) => {
+          const next = newCondition(options, "title", undefined);
+          onChange(chosen === undefined ? next : { ...next, through: chosen.name });
+        }}
+      />
       <Field id={`${id}-on`} label={t(EDITOR_TEXT.on)}>
         {(control) => (
           <Select
@@ -405,6 +446,7 @@ export function SortList({
   id,
   sorts,
   fields,
+  followed = [],
   max,
   errors,
   onChange,
@@ -412,12 +454,24 @@ export function SortList({
   id: string;
   sorts: ListingSort[];
   fields: ListingFieldOption[];
+  /** The reference fields whose items may give a key. */
+  followed?: Followed[];
   max: number;
   errors: string[];
   onChange: (sorts: ListingSort[]) => void;
 }) {
   const t = useT();
-  const sortable = fields.filter((field) => field.sortable);
+  // Every key there may be, each named by its position.
+  const properties = ["created", "updated", "title"] as const;
+  const keysOf = (from: ListingFieldOption[], name: (label: string) => string, through: Pick<ListingSort, "through">) => [
+    ...properties.map((by) => ({ label: name(t(ON_LABELS[by])), key: { ...through, by } })),
+    ...from.filter((field) => field.sortable).map((field) => ({ label: name(field.label), key: { ...through, by: "field" as const, field: field.name } })),
+  ];
+  const keys: { label: string; key: Omit<ListingSort, "descending"> }[] = [
+    ...keysOf(fields, (label) => label, {}),
+    ...followed.flatMap((through) => keysOf(through.fields, (label) => t(EDITOR_TEXT.sortThrough, { reference: through.label, field: label }), { through: through.name })),
+  ];
+  const valueOf = (key: Omit<ListingSort, "descending">) => [...(key.through === undefined ? [] : ["through", key.through]), key.by, ...(key.field === undefined ? [] : [key.field])].join(":");
   const set = (index: number, sort: ListingSort) => {
     onChange(sorts.map((current, at) => (at === index ? sort : current)));
   };
@@ -429,16 +483,13 @@ export function SortList({
             {(control) => (
               <Select
                 {...control}
-                value={sort.by === "field" ? `field:${sort.field ?? ""}` : sort.by}
-                options={[
-                  { value: "created", label: t(ON_LABELS.created) },
-                  { value: "updated", label: t(ON_LABELS.updated) },
-                  { value: "title", label: t(ON_LABELS.title) },
-                  ...sortable.map((field) => ({ value: `field:${field.name}`, label: field.label })),
-                ]}
+                value={valueOf(sort)}
+                options={keys.map(({ label, key }) => ({ value: valueOf(key), label }))}
                 onValueChange={(value) => {
-                  const descending = sort.descending;
-                  set(index, value.startsWith("field:") ? { by: "field", field: value.slice("field:".length), descending } : { by: value as ListingSort["by"], descending });
+                  const chosen = keys.find(({ key }) => valueOf(key) === value);
+                  if (chosen !== undefined) {
+                    set(index, { ...chosen.key, descending: sort.descending });
+                  }
                 }}
               />
             )}
@@ -480,18 +531,19 @@ const VISITOR_ONS: ListingOn[] = ["title", "author", "created", "updated", "lang
 export function VisitorFiltersEditor({
   filters,
   fields,
+  followed = [],
   max,
   errors,
   onChange,
 }: {
   filters: ListingVisitorFilter[];
   fields: ListingFieldOption[];
+  followed?: Followed[];
   max: number;
   errors: ErrorsOf;
   onChange: (filters: ListingVisitorFilter[]) => void;
 }) {
   const t = useT();
-  const filterable = fields.filter((field) => visitorOperators("field", field).length > 0);
   const set = (index: number, filter: ListingVisitorFilter) => {
     onChange(filters.map((current, at) => (at === index ? filter : current)));
   };
@@ -500,7 +552,9 @@ export function VisitorFiltersEditor({
       {filters.map((filter, index) => {
         const id = `visitor-filter-${String(index)}`;
         const at = `visitor_filters.${filter.key}`;
-        const field = filter.on === "field" ? fields.find((candidate) => candidate.name === filter.field) : undefined;
+        const own = filter.through === undefined ? fields : (followed.find((candidate) => candidate.name === filter.through)?.fields ?? []);
+        const filterable = own.filter((field) => visitorOperators("field", field).length > 0);
+        const field = filter.on === "field" ? own.find((candidate) => candidate.name === filter.field) : undefined;
         const ops = visitorOperators(filter.on, field);
         return (
           <Fieldset key={id} id={id} legend={filter.label === "" ? filter.key : filter.label} errors={errors(at)}>
@@ -526,6 +580,16 @@ export function VisitorFiltersEditor({
                 />
               )}
             </Field>
+            <Whose
+              id={`${id}-through`}
+              value={filter.through}
+              followed={followed}
+              errors={[]}
+              onChange={(chosen) => {
+                const next: ListingVisitorFilter = { key: filter.key, label: filter.label, on: "title", op: "contains", choices: filter.choices };
+                set(index, chosen === undefined ? next : { ...next, through: chosen.name });
+              }}
+            />
             <Field id={`${id}-on`} label={t(EDITOR_TEXT.on)}>
               {(control) => (
                 <Select
@@ -538,6 +602,9 @@ export function VisitorFiltersEditor({
                     const next: ListingVisitorFilter = { key: filter.key, label: filter.label, on, op: visitorOperators(on, chosen)[0] ?? "eq", choices: filter.choices };
                     if (chosen !== undefined) {
                       next.field = chosen.name;
+                    }
+                    if (filter.through !== undefined) {
+                      next.through = filter.through;
                     }
                     set(index, next);
                   }}
@@ -686,6 +753,7 @@ export function VisitorSortsEditor({
               id={`${id}-sort`}
               sorts={choice.sort}
               fields={fields}
+              followed={followedBy(options, fields)}
               max={options.limits.max_sorts}
               errors={errors(`${at}.sort`)}
               onChange={(sort) => {

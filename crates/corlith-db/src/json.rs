@@ -134,6 +134,13 @@ pub trait JsonDialect: Send + Sync + Debug {
     fn has_key(&self, doc: Expr, field: &Identifier) -> Result<Expr>;
     /// How `doc`'s `field` sorts (see the module docs).
     fn sort_keys(&self, doc: Expr, field: &Identifier) -> Result<SortKeys>;
+    /// `value` (a number, or text as [`text_order`](Self::text_order) or
+    /// [`sort_keys`](Self::sort_keys) gives it) as text every backend decodes alike.
+    fn as_text(&self, value: Expr) -> Result<Expr>;
+    /// The sum of the numbers `number` over a group, as text (`NULL` counts as nothing).
+    /// Exact on Postgres and MySQL/MariaDB; an IEEE double on SQLite, whose exact sum fails the
+    /// whole statement when it passes 64 bits.
+    fn sum(&self, number: Expr) -> Result<Expr>;
 
     /// `true` when some element of `doc`'s `field` passes `test`; never `NULL`.
     fn any_element(&self, doc: Expr, field: &Identifier, test: &Test) -> Result<Expr> {
@@ -377,6 +384,14 @@ impl JsonDialect for Postgres {
             )?)?,
         })
     }
+
+    fn as_text(&self, value: Expr) -> Result<Expr> {
+        frag_with(Dialect::Postgres, "CAST(? AS text)", [value])
+    }
+
+    fn sum(&self, number: Expr) -> Result<Expr> {
+        frag_with(Dialect::Postgres, "CAST(SUM(?) AS text)", [number])
+    }
 }
 
 /// MySQL and MariaDB: elements from `JSON_TABLE`, as `el.v`.
@@ -511,6 +526,14 @@ impl JsonDialect for MySql {
                 [value.clone(), value],
             )?,
         })
+    }
+
+    fn as_text(&self, value: Expr) -> Result<Expr> {
+        frag_with(Dialect::MySql, "CONVERT(? USING utf8mb4)", [value])
+    }
+
+    fn sum(&self, number: Expr) -> Result<Expr> {
+        frag_with(Dialect::MySql, "CONVERT(SUM(?) USING utf8mb4)", [number])
     }
 }
 
@@ -647,6 +670,14 @@ impl JsonDialect for Sqlite {
             )?,
         })
     }
+
+    fn as_text(&self, value: Expr) -> Result<Expr> {
+        frag_with(Dialect::Sqlite, "CAST(? AS TEXT)", [value])
+    }
+
+    fn sum(&self, number: Expr) -> Result<Expr> {
+        frag_with(Dialect::Sqlite, "CAST(TOTAL(?) AS TEXT)", [number])
+    }
 }
 
 #[cfg(test)]
@@ -710,6 +741,8 @@ mod tests {
                 json.contains(Expr::col("title"), "needle")
                     .expect("renders"),
                 json.text_order(Expr::col("title")).expect("renders"),
+                json.as_text(Expr::col("title")).expect("renders"),
+                json.sum(Expr::col("title")).expect("renders"),
             ];
             let keys = json.sort_keys(doc, &field).expect("renders");
             exprs.extend([keys.rank, keys.number, keys.text]);

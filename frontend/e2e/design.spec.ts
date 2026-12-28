@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, FrameLocator, Locator, Page } from "@playwright/test";
 import { deflateSync, crc32 } from "node:zlib";
-import { expect, login, submit, test, unique, watchCsp } from "./support";
+import { documentsOf, expect, login, submit, test, unique, watchCsp } from "./support";
 
 /**
  * The Page Designer against the real server, as a site's owner uses it: an administrator turns
@@ -359,9 +359,21 @@ test.describe.serial("the Page Designer on a real site", () => {
     await page.waitForURL(/\/content\/[0-9a-f-]{36}/);
     id = /[0-9a-f-]{36}/.exec(page.url())?.[0] ?? "";
     await page.goto(`/admin/content/content/${id}/edit`);
+    await expect(open).toBeVisible();
+    // The designer has wording no other page is sent; in and out, no document is loaded for it.
+    const documents = documentsOf(page);
+    const names = /\badmin-[a-z]+-[a-z-]+/;
     await open.click();
     await page.waitForURL(`**${designer()}`);
     await expect(frame(page).locator(".canvas-focus")).toBeAttached();
+    expect(await page.locator("body").innerText()).not.toMatch(names);
+    await page.goBack();
+    await expect(open).toBeVisible();
+    expect(await page.locator("body").innerText()).not.toMatch(names);
+    await page.goForward();
+    await expect(frame(page).locator(".canvas-focus")).toBeAttached();
+    expect(await page.locator("body").innerText()).not.toMatch(names);
+    expect(documents).toEqual([]);
   });
 
   test("a page is built from nothing, and visitors get what the canvas showed", async ({ page, browser }) => {

@@ -152,6 +152,32 @@ export async function openDrawn(page: Page, path: string): Promise<void> {
 }
 
 /**
+ * Wait until the scripts have taken over the page. One the server drew is there before that, and
+ * its links are followed by the browser itself until then, with a new document: a test of what a
+ * visit within the site does must wait for this.
+ */
+export async function takenOver(page: Page): Promise<void> {
+  // React says it nowhere else: the root it draws in is no longer the server's markup.
+  await page.waitForFunction(() => {
+    const el = document.getElementById("app");
+    const key = Object.keys(el ?? {}).find((name) => name.startsWith("__reactContainer$"));
+    const drawn = key === undefined ? undefined : (el as unknown as Record<string, { stateNode: { current: { child: unknown; memoizedState: { isDehydrated: boolean } } } }>)[key]?.stateNode.current;
+    return drawn !== undefined && drawn.child !== null && !drawn.memoizedState.isDehydrated;
+  });
+}
+
+/** The paths of the documents `page` itself loads from now on: none in a visit within the site. */
+export function documentsOf(page: Page): string[] {
+  const documents: string[] = [];
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      documents.push(new URL(request.url()).pathname);
+    }
+  });
+  return documents;
+}
+
+/**
  * Make sure the `Editor` role exists and may use the admin area, creating it on the Roles
  * page and granting the permission in the matrix (idempotent across runs).
  */

@@ -128,7 +128,7 @@ fn unix_now() -> i64 {
 
 /// The origin recorded for a pending sign-in's changes.
 fn origin_of(session: &Session, ip: Option<IpAddr>) -> Origin {
-    Origin::of_session(session, ip.map(|ip| ip.to_string()), false)
+    Origin::of_session(session, ip.map(|ip| ip.to_string()), false, None)
 }
 
 /// Continue a sign-in whose password was correct for `user` (credential epoch `epoch`): sign

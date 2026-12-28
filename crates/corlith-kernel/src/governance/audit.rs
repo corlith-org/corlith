@@ -409,7 +409,6 @@ impl GovernanceLock {
         if !super::accounts::rehearsing() {
             actor.refuse_read_only()?;
         }
-        let action = action.name();
         let summary = with_origin(summary, "approval", actor.approval());
         let summary = with_origin(summary, "assistant_plan", actor.assistant_plan());
         let (actor_id, actor_name) = match &actor.kind {
@@ -442,7 +441,12 @@ impl GovernanceLock {
         self.actions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(action.to_owned());
+            .push(action.name().to_owned());
+        self.concerned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recorded(action, &target.about);
+        let action = action.name();
         let actor_kind = match actor.kind {
             _ if actor.origin.agent.is_some() => "agent",
             ActorKind::User(_) => "user",

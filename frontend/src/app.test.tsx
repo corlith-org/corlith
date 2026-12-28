@@ -18,6 +18,7 @@ const pageWith = (props: Record<string, unknown>): Page => ({ props } as unknown
 
 const { HTTP_OPTIONS, SiteHttpClient } = await import("./lib/csrf");
 const { hold, release } = await import("./lib/held-page");
+const { fallbackMessages } = await import("./lib/messages");
 const { drawArrived, pageArrives, watchHistoryKey } = await import("./lib/history-key");
 
 describe("a page that does not arrive whole", () => {
@@ -255,6 +256,40 @@ describe("boot", () => {
     setup({ el, App, props: { initialPage: pageWith({}) } });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(App).not.toHaveBeenCalled();
+  });
+
+  it("has the whole wording before it draws a page that needs it", async () => {
+    const link = document.createElement("link");
+    link.setAttribute("href", "/interface/en/public.aaaaaaaaaaaaaaaa.json");
+    link.setAttribute("data-messages", "");
+    document.head.append(link);
+    const catalogue = (m: Record<string, string>) => Promise.resolve(new Response(JSON.stringify({ lang: "en", rtl: false, m })));
+    let arrives = (): void => undefined;
+    const fetched = vi.fn().mockReturnValueOnce(catalogue({ plain: "Plain" })).mockReturnValueOnce(
+      new Promise((resolve) => {
+        arrives = () => {
+          resolve(catalogue({ plain: "Plain", special: "Special" }));
+        };
+      }),
+    );
+    vi.stubGlobal("fetch", fetched);
+    await boot();
+    const { resolve } = createInertiaApp.mock.calls.at(-1)?.[0] as { resolve: (name: string, page: unknown) => Promise<unknown> };
+    const page = { component: "Error", props: {}, url: "/account/security", version: "assets~bbbbbbbbbbbbbbbb", wholeWording: true };
+    let resolved = false;
+    const component = resolve("Error", page).then((found) => {
+      resolved = true;
+      return found;
+    });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(resolved).toBe(false);
+    arrives();
+    await expect(component).resolves.toBeTypeOf("function");
+    expect(fetched).toHaveBeenLastCalledWith("/interface/en/public.bbbbbbbbbbbbbbbb.json", { credentials: "same-origin" });
+    // Those outside the page's tree (a failed visit's message) are the same.
+    expect(fallbackMessages().format("special")).toBe("Special");
+    link.remove();
+    vi.unstubAllGlobals();
   });
 
   it("configures Inertia: pages, layouts, titles, CSRF, CSP-safe progress", async () => {

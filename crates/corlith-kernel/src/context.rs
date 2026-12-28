@@ -108,6 +108,9 @@ pub struct Services {
     pub pages: crate::pages::PageCache,
     /// Largest accepted request body, in bytes.
     pub body_limit: usize,
+    /// Whether sessions are kept in the database, where those of an account can be looked for, and
+    /// not in the memory of this process.
+    pub sessions_in_database: bool,
     /// What this process has noticed about its configuration ([`crate::warnings`]).
     pub warnings: crate::warnings::ConfigWarnings,
     /// Text formats: formatted-text fields, their checks and rendering ([`crate::text`]).

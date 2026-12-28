@@ -18,6 +18,7 @@ import * as countdownViews from "../../document/CountdownView";
 import * as floatingViews from "../../document/FloatingView";
 import { compare, countdown, floating, slides } from "../../document/late";
 import * as slidesViews from "../../document/SlidesView";
+import * as groupParts from "../../ListingGroups";
 import * as liveParts from "../live";
 import * as listingParts from "../live/listing";
 import { accordion, arrive, asides, chart, details, documents, film, gallery, holders, icons, lines, listing, live, moments, moreIcons, moving, places, signs, tilt, values, viewer } from "./chunk";
@@ -36,6 +37,7 @@ import * as viewerParts from "./Viewer";
 
 late.designed = designedParts;
 late.pictures = pictures;
+late.groups = groupParts;
 arrive.loaded = arriving;
 tilt.loaded = tilting;
 accordion.loaded = accordionParts;

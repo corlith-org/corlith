@@ -26,6 +26,7 @@ use corlith_plugin::{Capability, InstalledPlugin, ServiceResult};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::credentials::Subject;
 use super::{Actor, GovernanceLock, Plan, Target, actions};
 use crate::context::AppContext;
 use crate::host::config_prefix;
@@ -165,8 +166,12 @@ pub(crate) async fn take_back(
     Ok(true)
 }
 
-/// End `loans`, each audited unless its time had come.
+/// End `loans`, each audited unless its time had come. Nothing is recorded of one whose time had
+/// come, and it took a role all the same: the change is about every borrower.
 async fn end(g: &GovernanceLock, actor: &Actor, loans: &[RoleLoan], why: &str) -> Result<u64> {
+    for loan in loans {
+        g.concerns(Subject::Account(loan.user_id));
+    }
     for loan in loans.iter().filter(|loan| loan.ends_at > Utc::now()) {
         let user = g.users.get(loan.user_id).await?;
         let mut summary = summary(loan);
@@ -223,7 +228,7 @@ pub(crate) async fn settle(ctx: &AppContext) -> Result<u64> {
     let now = Utc::now();
     let givers: BTreeSet<String> = loans.iter().map(|loan| loan.given_by.clone()).collect();
     loans.retain(|loan| loan.ends_at <= now);
-    let mut ended = lock.users.end_loans(&lock.witness(), &loans).await?;
+    let mut ended = end(&lock, &Actor::system(), &loans, "its time had come").await?;
     for given_by in givers {
         if let Some(plugin) = given_by
             .strip_prefix("plugin:")

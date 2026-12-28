@@ -32,6 +32,14 @@ ui-listing-count = { $count ->
   }
 ui-listing-more = Plus
 ui-listing-feed = Flux
+ui-listing-group-none = Sans
+ui-listing-group-count = Nombre
+ui-listing-group-sum = { $field }, total
+ui-listing-group-average = { $field }, moyenne
+ui-listing-group-minimum = { $field }, à partir de
+ui-listing-group-maximum = { $field }, jusqu’à
+ui-listing-groups-more = Il y a plus de groupes qu’il n’en est affiché ici.
+ui-listing-groups-withheld = Aucun nombre n’est affiché : il y a plus d’éléments qu’il n’est possible d’en compter pour vous.
 
 ## The frame of every public page.
 ui-shell-skip = Aller au contenu principal
@@ -45,6 +53,9 @@ ui-shell-log-in = Se connecter
 ui-shell-log-out = Se déconnecter
 ui-shell-previewing = Vous prévisualisez le thème { $theme }. Vous seul le voyez, dans cette session.
 ui-shell-end-preview = Terminer l’aperçu
+ui-shell-shared-preview = Aperçu d’un contenu non publié
+ui-shell-shared-preview-body = Il montre la dernière version enregistrée et peut encore changer. Ce lien fonctionne jusqu’au
+ui-shell-shared-preview-end = , ou jusqu’à la publication de cette version.
 ui-shell-zone-announcement = Annonce
 ui-shell-zone-feature = À la une
 ui-shell-zone-before-content = Avant le contenu

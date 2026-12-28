@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::entity::{Entity, EntityData, NewEntity, Pending, Revision, RevisionMeta, now};
 use crate::field_type::{FieldTypeRegistry, ReferenceTarget};
+use crate::grouping::{Group, GroupBy, Grouping};
 use crate::hooks::{self, EntityHook};
 use crate::query::{EntityQuery, MAX_RESTRICTION_SIZE, Page, Restriction};
 use crate::references::{
@@ -1499,8 +1500,60 @@ impl EntityService {
             .await
     }
 
-    /// `query` with every restriction the `restrict_query` handlers ask for ANDed on.
+    /// The groups the entities matching `query` fall into, with their figures, under the same
+    /// restrictions as [`query`](Self::query) — those of the items a reference groups by
+    /// included. The page and order of `query` do not count.
+    pub async fn grouped(&self, query: &EntityQuery, grouping: &Grouping) -> Result<Vec<Group>> {
+        let restricted = self.restrict(query).await?;
+        let mut grouping = grouping.clone();
+        if let GroupBy::Reference(through) = &mut grouping.by {
+            *through.query = self.restrict(&through.query).await?;
+        }
+        self.storage.grouped(&restricted, &grouping).await
+    }
+
+    /// `query` with every restriction the `restrict_query` handlers ask for ANDed on, on the
+    /// rows themselves and on the items it looks at through references ([`Through`]).
     async fn restrict(&self, query: &EntityQuery) -> Result<EntityQuery> {
+        type Access = Vec<(Option<Identifier>, Restriction)>;
+
+        let mut restricted = query.clone();
+        // The queries over referenced items first, each kind of question asked once: about the
+        // items of those types for that viewer, whatever else the query wants of them.
+        let mut asked: Vec<(EntityQuery, Access)> = Vec::new();
+        restricted.each_through(&mut |inner| {
+            let question = inner.question();
+            if !asked.iter().any(|(known, _)| *known == question) {
+                asked.push((question, Vec::new()));
+            }
+        });
+        for (question, access) in &mut asked {
+            *access = self.restrict_rows(question).await?.access().to_vec();
+        }
+        restricted.each_through(&mut |inner| {
+            let question = inner.question();
+            let access = asked.iter().find(|(known, _)| *known == question);
+            match access {
+                Some((_, access)) => {
+                    for (subtype, restriction) in access {
+                        inner.restrict_access(subtype.clone(), restriction.clone());
+                    }
+                }
+                // Never: every one was asked about. None would be every item.
+                None => inner.restrict_access(None, Restriction::AnyOf(Vec::new())),
+            }
+        });
+        let restricted = self.restrict_rows(&restricted).await?;
+        if restricted.restriction_size() > MAX_RESTRICTION_SIZE {
+            return Err(Error::plugin(format!(
+                "query restrictions exceed the limit of {MAX_RESTRICTION_SIZE} items"
+            )));
+        }
+        Ok(restricted)
+    }
+
+    /// `query` with the restrictions the handlers ask for on its own rows.
+    async fn restrict_rows(&self, query: &EntityQuery) -> Result<EntityQuery> {
         let hook = EntityHook::RestrictQuery;
         let entity_type = query.entity_type().clone();
         let description = query.describe();
@@ -1532,11 +1585,6 @@ impl EntityService {
             {
                 restricted.restrict_access(Some(subtype.clone()), restriction);
             }
-        }
-        if restricted.restriction_size() > MAX_RESTRICTION_SIZE {
-            return Err(Error::plugin(format!(
-                "query restrictions exceed the limit of {MAX_RESTRICTION_SIZE} items"
-            )));
         }
         Ok(restricted)
     }

@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::compile::{self, FieldMap};
+use crate::groups::Groups;
 use crate::{
-    MAX_CHOICES, MAX_CRITERIA, MAX_DEPTH, MAX_DESCRIPTION_CHARS, MAX_LABEL_CHARS, MAX_PAGE_SIZE,
-    MAX_PATH_CHARS, MAX_SHOWN_FIELDS, MAX_SORTS, MAX_SUBTYPES, MAX_VISITOR_FILTERS,
-    MAX_VISITOR_SORTS, MAX_VISITOR_VALUE_CHARS, RESERVED_KEYS,
+    MAX_CHOICES, MAX_CRITERIA, MAX_DEPTH, MAX_DESCRIPTION_CHARS, MAX_FOLLOWED, MAX_LABEL_CHARS,
+    MAX_PAGE_SIZE, MAX_PATH_CHARS, MAX_SHOWN_FIELDS, MAX_SORTS, MAX_SUBTYPES, MAX_THROUGH,
+    MAX_VISITOR_FILTERS, MAX_VISITOR_SORTS, MAX_VISITOR_VALUE_CHARS, RESERVED_KEYS,
 };
 
 /// A listing: what it selects, how it orders and pages, what visitors may adjust and how its
@@ -49,6 +50,9 @@ pub struct Listing {
     pub parameter: Option<AddressParameter>,
     #[serde(default)]
     pub show: Show,
+    /// Its page and its piece show groups of the items instead, until a visitor chooses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Groups>,
     /// Shown when nothing matches (plain text; empty: the frontend's own words).
     #[serde(default)]
     pub empty_text: String,
@@ -160,6 +164,9 @@ impl Op {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Criterion {
     Condition {
+        /// A reference field: the condition is on an item it names, not on the listed item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<Identifier>,
         on: On,
         /// The field, when `on` is `field`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +200,9 @@ pub enum SortBy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SortSpec {
+    /// A reference field: the key is the first item's it names, not the listed item's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<Identifier>,
     pub by: SortBy,
     /// The field, when `by` is `field` (a sortable one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +236,9 @@ pub struct Choice {
 pub struct VisitorFilter {
     pub key: Identifier,
     pub label: String,
+    /// A reference field: the filter is on an item it names, not on the listed item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<Identifier>,
     pub on: On,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<Identifier>,
@@ -289,10 +302,67 @@ pub enum Show {
     },
     /// The item's title (linked) and these fields, each through its type's default presenter.
     Fields {
-        fields: Vec<Identifier>,
+        fields: Vec<ShownField>,
         #[serde(default)]
         layout: Layout,
     },
+}
+
+/// One column of a table or list: a field of the item, or something of the items one of its
+/// reference fields names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ShownField {
+    Own(Identifier),
+    Referenced(ReferencedField),
+}
+
+/// The title of the items reference field `through` names, or their field `field`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferencedField {
+    pub through: Identifier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<Identifier>,
+}
+
+impl ReferencedField {
+    /// What the column is called in a result's tree: no field has a dot in its name.
+    pub fn name(&self) -> String {
+        let field = self.field.as_ref().map_or("", Identifier::as_str);
+        format!("{}.{field}", self.through)
+    }
+}
+
+impl ShownField {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Own(field) => field.to_string(),
+            Self::Referenced(referenced) => referenced.name(),
+        }
+    }
+
+    /// Why it cannot be shown, if it cannot.
+    fn problem(&self, fields: &FieldMap) -> Option<Text> {
+        let (through, field) = match self {
+            Self::Own(field) => (None, Some(field)),
+            Self::Referenced(ReferencedField { through, field }) => (Some(through), field.as_ref()),
+        };
+        if let Some(problem) = fields.follow_problem(through) {
+            return Some(problem);
+        }
+        let field = field?;
+        let name = field.as_str();
+        match fields.definition_at(through, field) {
+            None => Some(msg!("listing-not-a-field", field = name).into()),
+            // Made of parts with files and items of their own, for the page of the item it
+            // belongs to.
+            Some(found) if through.is_some() && found.field_type.as_str() == "composition" => {
+                Some(msg!("listing-cannot-show", field = name).into())
+            }
+            Some(_) => None,
+        }
+    }
 }
 
 impl Default for Show {
@@ -364,28 +434,49 @@ impl Listing {
         Self::document(self.name.as_str())
     }
 
-    /// Every field the definition itself always selects or sorts on (its criteria, its sort
-    /// order, the address parameter's field) — not what visitors may choose. While a viewer
-    /// could be refused one of them, the listing cannot run (the kernel's field access rule).
-    pub fn fixed_fields(&self) -> BTreeSet<Identifier> {
+    /// Every field the definition itself always selects, sorts, groups or sums up on (its
+    /// criteria, its sort order, the address parameter's field, its groups) — not what visitors
+    /// may choose. While a viewer could be refused one of them, the listing cannot run (the
+    /// kernel's field access rule).
+    pub fn fixed_fields(&self) -> BTreeSet<Used> {
         let mut out = BTreeSet::new();
-        fn walk(items: &[Criterion], out: &mut BTreeSet<Identifier>) {
-            for item in items {
-                match item {
-                    Criterion::Condition {
-                        field: Some(field), ..
-                    } => {
-                        out.insert(field.clone());
-                    }
-                    Criterion::Condition { .. } => {}
-                    Criterion::Group { items, .. } => walk(items, out),
-                }
-            }
-        }
-        walk(&self.criteria.items, &mut out);
-        out.extend(self.sort.iter().filter_map(|sort| sort.field.clone()));
+        each_condition(&self.criteria.items, &mut |through, field| {
+            out.extend(uses(through, field));
+        });
+        out.extend(self.sort.iter().flat_map(SortSpec::fields));
         if let Some(AddressParameter::Term { field, .. }) = &self.parameter {
-            out.insert(field.clone());
+            out.insert(Used::own(field));
+        }
+        if let Some(groups) = &self.groups {
+            out.extend(groups.fields().map(Used::own));
+        }
+        out
+    }
+
+    /// The reference fields the listing looks through: at an item another one names, for a
+    /// condition, a sort key, a column, a visitor's filter or a group.
+    pub fn followed(&self) -> BTreeSet<Identifier> {
+        let mut out = BTreeSet::new();
+        each_condition(&self.criteria.items, &mut |through, _| {
+            out.extend(through.cloned());
+        });
+        let sorts = self.visitor_sorts.iter().flat_map(|choice| &choice.sort);
+        out.extend(
+            self.sort
+                .iter()
+                .chain(sorts)
+                .filter_map(|sort| sort.through.clone()),
+        );
+        out.extend(
+            self.visitor_filters
+                .iter()
+                .filter_map(|filter| filter.through.clone()),
+        );
+        if let Show::Fields { fields, .. } = &self.show {
+            out.extend(fields.iter().filter_map(|field| match field {
+                ShownField::Own(_) => None,
+                ShownField::Referenced(referenced) => Some(referenced.through.clone()),
+            }));
         }
         out
     }
@@ -443,6 +534,26 @@ impl Listing {
             if fields.iter().collect::<BTreeSet<_>>().len() != fields.len() {
                 errors.add("show.fields", msg!("listing-show-twice"));
             }
+        }
+        if let Some(groups) = &self.groups {
+            groups.problems(&mut errors);
+        }
+        if self.followed().len() > MAX_FOLLOWED {
+            errors.add(
+                "criteria",
+                msg!("listing-followed-count", max = MAX_FOLLOWED),
+            );
+        }
+        let mut through = self
+            .visitor_filters
+            .iter()
+            .filter(|filter| filter.through.is_some())
+            .count();
+        each_condition(&self.criteria.items, &mut |field, _| {
+            through += usize::from(field.is_some());
+        });
+        if through > MAX_THROUGH {
+            errors.add("criteria", msg!("listing-through-count", max = MAX_THROUGH));
         }
         if let Some(page) = &self.page {
             if !page.path.starts_with('/') || page.path.chars().count() > MAX_PATH_CHARS {
@@ -557,7 +668,7 @@ impl Listing {
     }
 
     /// [`problems`](Self::problems) plus those against `subtypes` (the stored or imported
-    /// subtypes of the listing's entity type): every listed subtype exists, every field named is
+    /// subtypes of the listing's entity type, and of the types its references may lead to): every listed subtype exists, every field named is
     /// a field of at least one listed subtype with one type in all of them, conditions and
     /// sorts suit its type, the address parameter's field references terms.
     pub fn problems_against(&self, subtypes: &[Subtype]) -> ValidationErrors {
@@ -583,7 +694,7 @@ impl Listing {
             }
         }
         let owned: Vec<Subtype> = covered.into_iter().cloned().collect();
-        let fields = match FieldMap::of(&owned) {
+        let fields = match FieldMap::among(&owned, subtypes) {
             Ok(fields) => fields,
             Err(problem) => {
                 errors.add("subtypes", problem);
@@ -604,8 +715,12 @@ impl Listing {
                 .map(|choice| (format!("visitor_sorts.{}.sort", choice.key), &choice.sort)),
         ) {
             for sort in sorts {
+                if let Some(problem) = fields.follow_problem(sort.through.as_ref()) {
+                    errors.add(&at, problem);
+                    continue;
+                }
                 if let Some(field) = &sort.field {
-                    match fields.kind(field) {
+                    match fields.kind_at(sort.through.as_ref(), field) {
                         None => {
                             errors.add(&at, msg!("listing-not-a-field", field = field.as_str()));
                         }
@@ -619,8 +734,12 @@ impl Listing {
         }
         for filter in &self.visitor_filters {
             let at = format!("visitor_filters.{}", filter.key);
+            if let Some(problem) = fields.follow_problem(filter.through.as_ref()) {
+                errors.add(format!("{at}.field"), problem);
+                continue;
+            }
             if let Some(field) = &filter.field {
-                match fields.kind(field) {
+                match fields.kind_at(filter.through.as_ref(), field) {
                     None => {
                         errors.add(
                             format!("{at}.field"),
@@ -653,14 +772,12 @@ impl Listing {
             }
         }
         if let Show::Fields { fields: shown, .. } = &self.show {
-            for field in shown {
-                if fields.kind(field).is_none() {
-                    errors.add(
-                        "show.fields",
-                        msg!("listing-not-a-field", field = field.as_str()),
-                    );
-                }
+            for problem in shown.iter().filter_map(|field| field.problem(&fields)) {
+                errors.add("show.fields", problem);
             }
+        }
+        if let Some(groups) = &self.groups {
+            groups.problems_against(&fields, &mut errors);
         }
         errors
     }
@@ -724,6 +841,61 @@ fn criteria_walk(
     }
 }
 
+/// A field a listing reads: of the listed items, or of the items reference field `through` names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Used {
+    pub through: Option<Identifier>,
+    pub field: Identifier,
+}
+
+impl Used {
+    pub fn own(field: &Identifier) -> Self {
+        Self {
+            through: None,
+            field: field.clone(),
+        }
+    }
+}
+
+/// The fields a use of `field` through `through` reads: the reference itself is one.
+pub(crate) fn uses<'a>(
+    through: Option<&'a Identifier>,
+    field: Option<&'a Identifier>,
+) -> impl Iterator<Item = Used> + use<'a> {
+    let named = field.map(|field| Used {
+        through: through.cloned(),
+        field: field.clone(),
+    });
+    through.map(Used::own).into_iter().chain(named)
+}
+
+impl SortSpec {
+    /// The fields the key reads.
+    pub fn fields(&self) -> impl Iterator<Item = Used> + use<'_> {
+        uses(self.through.as_ref(), self.field.as_ref())
+    }
+}
+
+impl VisitorFilter {
+    /// The fields the filter reads.
+    pub fn fields(&self) -> impl Iterator<Item = Used> + use<'_> {
+        uses(self.through.as_ref(), self.field.as_ref())
+    }
+}
+
+/// Hand `through` and `field` of every condition in `items` to `visit`.
+fn each_condition(
+    items: &[Criterion],
+    visit: &mut dyn FnMut(Option<&Identifier>, Option<&Identifier>),
+) {
+    for item in items {
+        match item {
+            Criterion::Condition { through, field, .. } => visit(through.as_ref(), field.as_ref()),
+            Criterion::Group { items, .. } => each_condition(items, visit),
+        }
+    }
+}
+
 /// The values of a condition: those of a list, or the one.
 pub fn each_value(value: &Value) -> impl Iterator<Item = &Value> {
     match value {
@@ -733,23 +905,28 @@ pub fn each_value(value: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// Hand every text a condition of listing document `data` compares a field with to `visit`, with the
-/// field's name.
-pub fn each_compared(data: &mut Value, visit: &mut dyn FnMut(&str, &mut String)) {
-    fn walk(items: Option<&mut Value>, visit: &mut dyn FnMut(&str, &mut String)) {
+/// reference field the condition looks through, if it does, and the field's name.
+pub fn each_compared(data: &mut Value, visit: &mut dyn FnMut(Option<&str>, &str, &mut String)) {
+    type Visit<'a> = &'a mut dyn FnMut(Option<&str>, &str, &mut String);
+
+    fn walk(items: Option<&mut Value>, visit: Visit<'_>) {
         for item in items.and_then(Value::as_array_mut).into_iter().flatten() {
             if item.get("items").is_some() {
                 walk(item.get_mut("items"), visit);
                 continue;
             }
-            let Some(field) = item.get("field").and_then(Value::as_str).map(str::to_owned) else {
+            let named = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+            let Some(field) = named("field") else {
                 continue;
             };
+            let through = named("through");
+            let through = through.as_deref();
             match item.get_mut("value") {
-                Some(Value::String(text)) => visit(&field, text),
+                Some(Value::String(text)) => visit(through, &field, text),
                 Some(Value::Array(values)) => {
                     for value in values {
                         if let Value::String(text) = value {
-                            visit(&field, text);
+                            visit(through, &field, text);
                         }
                     }
                 }
@@ -776,12 +953,21 @@ fn fields_walk(
         let here = format!("{at}.{index}");
         match item {
             Criterion::Condition {
+                through: Some(through),
+                ..
+            } if fields.follow_problem(Some(through)).is_some() => {
+                if let Some(problem) = fields.follow_problem(Some(through)) {
+                    errors.add(format!("{here}.through"), problem);
+                }
+            }
+            Criterion::Condition {
+                through,
                 on: On::Field,
                 field: Some(field),
                 op,
                 value,
                 ..
-            } => match fields.kind(field) {
+            } => match fields.kind_at(through.as_ref(), field) {
                 None => {
                     errors.add(
                         format!("{here}.field"),
@@ -791,7 +977,7 @@ fn fields_walk(
                 Some(kind) => {
                     // Only a term is named by its key.
                     if fields
-                        .definition(field)
+                        .definition_at(through.as_ref(), field)
                         .is_some_and(|field| !compile::references_terms(field))
                         && kind == corlith_entity::FieldKind::Reference
                         && each_value(value).any(|value| compile::named_term(value).is_some())

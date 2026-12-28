@@ -235,6 +235,16 @@ describe("the content form's editor", () => {
   });
 });
 
+describe("sharing a preview", () => {
+  it("is offered on an item's form to whoever may, and to nobody else", () => {
+    const { unmount } = renderPage(ContentForm, props({ may_share: true }));
+    expect(screen.getByRole("link", { name: "Share a preview" })).toHaveAttribute("href", `/admin/content/content/${ENTITY_ID}/share-links`);
+    unmount();
+    renderPage(ContentForm, props({ may_share: false }));
+    expect(screen.queryByRole("link", { name: "Share a preview" })).toBeNull();
+  });
+});
+
 describe("Admin/Content/Scheduled", () => {
   it("lists scheduled changes in the site's zone and sets the zone", async () => {
     const visits = spyVisits();
@@ -254,7 +264,7 @@ describe("Admin/Content/Scheduled", () => {
       ],
       time_zone: "Europe/Berlin",
       can_administer: true,
-      settings_url: null,
+      settings_url: null, preview_links: { max_days: 30, limit: 90 },
     });
     expect(screen.getByRole("link", { name: "Hello world" })).toHaveAttribute("href", `/admin/content/content/${ENTITY_ID}/edit`);
     expect(screen.getByText("2027-01-01 10:00")).toBeInTheDocument();
@@ -269,13 +279,13 @@ describe("Admin/Content/Scheduled", () => {
   });
 
   it("leads whoever may open the site settings to the zone there", () => {
-    renderPage(Scheduled, { items: [], time_zone: "UTC", can_administer: true, settings_url: "/admin/config#time-zone" });
+    renderPage(Scheduled, { items: [], time_zone: "UTC", can_administer: true, settings_url: "/admin/config#time-zone", preview_links: { max_days: 30, limit: 90 } });
     expect(screen.getByRole("link", { name: "Change the site's time zone" })).toHaveAttribute("href", "/admin/config#time-zone");
     expect(screen.queryByRole("button", { name: "Save time zone" })).toBeNull();
   });
 
   it("shows an empty state, and no zone form without the permission", () => {
-    renderPage(Scheduled, { items: [], time_zone: "UTC", can_administer: false, settings_url: null });
+    renderPage(Scheduled, { items: [], time_zone: "UTC", can_administer: false, settings_url: null, preview_links: { max_days: 30, limit: 90 } });
     expect(screen.getByText("Nothing is scheduled.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save time zone" })).toBeNull();
   });

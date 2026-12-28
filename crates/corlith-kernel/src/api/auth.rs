@@ -100,14 +100,15 @@ fn bearer(request: &Request) -> Result<Option<String>, ApiError> {
     Ok(Some(credentials.trim().to_owned()))
 }
 
-/// Whom the stored token `found` stands for, as things are in `db` — **the one place that decides
-/// it**, for a request of the web API as for a call it asked for earlier and a person approves
-/// now ([`crate::governance::approvals`]): its owner, under the credentials the token was made
+/// Whom the stored token `found` stands for, as things are in `db` ([`token_stands_for`], the one
+/// place that decides it), for a request of the web API as for what it did earlier: a call it asked for and a person
+/// approves now ([`crate::governance::approvals`]), a link it made
+/// (which [`crate::governance::credentials`] reads for many tokens at once): its owner, under the credentials the token was made
 /// with, narrowed to its scope; and the agent it was made for, which must be the owner's still and
 /// have a scope. `None`: it stands for nobody. Whether the agent is paused is
 /// [`agents::stopped`]'s to say.
 pub(crate) async fn token_caller(
-    ctx: &crate::context::AppContext,
+    permissions: &corlith_core::PermissionRegistry,
     db: &corlith_db::Db,
     access: &corlith_auth::AccessService,
     found: api_tokens::Authenticated,
@@ -119,20 +120,33 @@ pub(crate) async fn token_caller(
     let agent = match found.agent {
         None => None,
         Some(id) => match agents::standing(db, id, found.owner).await? {
-            Some(agent) if found.scopes.is_some() => Some(agent),
-            _ => return Ok(None),
+            Some(agent) => Some(agent),
+            None => return Ok(None),
         },
     };
-    let declared: Vec<String> = ctx
-        .permissions
+    Ok(token_stands_for(permissions, &owner, agent, found, ip))
+}
+
+/// Whom token `found` stands for: `owner`, its account as resolved under the credentials the token
+/// was made with, and `agent`, the owner's agent it names, both read by the caller. Nobody when the
+/// agent is not there, or has no scope.
+pub(crate) fn token_stands_for(
+    permissions: &corlith_core::PermissionRegistry,
+    owner: &corlith_auth::Principal,
+    agent: Option<agents::Standing>,
+    found: api_tokens::Authenticated,
+    ip: Option<String>,
+) -> Option<Caller> {
+    if found.agent.is_some() && (agent.is_none() || found.scopes.is_none()) {
+        return None;
+    }
+    let declared: Vec<String> = permissions
         .all()
         .into_iter()
         .map(|permission| permission.id)
         .collect();
-    let Some(principal) = effective_principal(&owner, found.scopes.as_deref(), &declared) else {
-        return Ok(None);
-    };
-    Ok(Some(Caller {
+    let principal = effective_principal(owner, found.scopes.as_deref(), &declared)?;
+    Some(Caller {
         principal,
         credential: Credential::Token {
             id: found.id,
@@ -146,7 +160,7 @@ pub(crate) async fn token_caller(
             None => Origin::of_token(ip, found.id),
         },
         agent,
-    }))
+    })
 }
 
 /// Resolve the caller of `request` (see the module documentation).
@@ -166,7 +180,7 @@ pub(crate) async fn authenticate(
             .map_err(framework_error)?
             .ok_or_else(unauthenticated)?;
         let id = found.id;
-        let caller = token_caller(ctx, &ctx.db, &ctx.access, found, ip)
+        let caller = token_caller(&ctx.permissions, &ctx.db, &ctx.access, found, ip)
             .await
             .map_err(framework_error)?
             .ok_or_else(unauthenticated)?;
@@ -204,7 +218,17 @@ pub(crate) async fn authenticate(
     }
     // The web API never carries a session's step-up (ARCHITECTURE "Tools").
     let origin = match &session {
-        Some(session) => Origin::of_session(session, ip, false),
+        Some(session) => {
+            let epoch = match principal.user_id() {
+                Some(_) => Some(
+                    crate::principal::credential_epoch(session)
+                        .await
+                        .map_err(framework_error)?,
+                ),
+                None => None,
+            };
+            Origin::of_session(session, ip, false, epoch)
+        }
         None => Origin::unstated(ip),
     };
     Ok((

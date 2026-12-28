@@ -8,7 +8,7 @@ import { Select } from "../../../components/inputs";
 import { PageHeader } from "../../../components/PageHeader";
 import { Pagination } from "../../../components/Pagination";
 import { formatBytes } from "../../../lib/format";
-import { MEDIA_FILMS_URL, MEDIA_URL, mediaUrl } from "../../../lib/routes";
+import { MEDIA_FILMS_URL, MEDIA_URL, mediaUrl, RENDITIONS_URL } from "../../../lib/routes";
 import { acceptAttribute, precheck, uploadFile, uploadMessage, type Visibility } from "../../../lib/upload";
 import type { FilmService, MediaIndexProps, MediaRow, UploadRules } from "../../../types/contract";
 import { messageId } from "../../../lib/messages";
@@ -158,6 +158,7 @@ export default function MediaIndex({ files, upload, all_files, suggested_renditi
       <PageHeader
         title={t("admin-media-title")}
         description={all_files ? t("admin-media-all") : t("admin-media-own")}
+        actions={films === null ? undefined : <Link href={RENDITIONS_URL}>{t("admin-media-renditions-link")}</Link>}
       />
       {suggested_renditions !== null && (
         <Notice title={t("admin-media-renditions-title")}>

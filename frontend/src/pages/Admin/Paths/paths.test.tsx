@@ -15,6 +15,7 @@ function alias(overrides: Partial<AliasRow> = {}): AliasRow {
     path: "/about",
     entity_type: "content",
     entity_id: "e1",
+    language: null,
     title: "About us",
     manual: false,
     updated_at: "2026-01-02T03:04:05Z",
@@ -37,6 +38,8 @@ function aliasProps(overrides: Partial<PathsAliasesProps> = {}): PathsAliasesPro
       { entity_type: "term", name: "topics", label: "Topics", has_pattern: true },
     ],
     regenerate: null,
+    collisions: [],
+    can_redirect: false,
     ...overrides,
   };
 }
@@ -51,7 +54,7 @@ describe("Admin/Paths/Aliases", () => {
     expect(document.title).toBe("Addresses");
     const table = screen.getByRole("table", { name: "Addresses" });
     expect(within(table).getByRole("link", { name: "About us" })).toHaveAttribute("href", "/admin/content/content/e1/edit");
-    expect(within(table).getByText("(deleted item)")).toBeInTheDocument();
+    expect(within(table).getByText("(deleted, or not shown to you)")).toBeInTheDocument();
     expect(within(table).getByText("Generated")).toBeInTheDocument();
     expect(within(table).getByText("Manual")).toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Addresses" });
@@ -59,6 +62,41 @@ describe("Admin/Paths/Aliases", () => {
     expect(within(nav).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/admin/paths/settings");
     expect(within(nav).getByRole("link", { name: "Aliases" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("link", { name: "Reset" })).not.toBeInTheDocument();
+  });
+
+  it("names a translation's address by its language and marks the title with it", () => {
+    const french = { code: "fr", name: "Français", dir: "ltr" as const };
+    renderPage(PathsAliases, aliasProps({ aliases: { items: [alias({ path: "/a-propos", language: french, title: "À propos" })], total: 1, limit: 50, offset: 0 } }));
+    const table = screen.getByRole("table", { name: "Addresses" });
+    expect(within(table).getByText("À propos")).toHaveAttribute("lang", "fr");
+    expect(within(table).getByText("Français")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Addresses naming more than one item" })).not.toBeInTheDocument();
+  });
+
+  it("lists addresses naming more than one item, linking only what may be seen", () => {
+    const collisions = [
+      {
+        path: "/twice",
+        held: [
+          { entity_type: "content", language: null, title: "First", edit_url: "/admin/content/content/e1/edit" },
+          { entity_type: "content", language: { code: "fr", name: "Français", dir: "ltr" as const }, title: null, edit_url: null },
+          { entity_type: null, language: null, title: null, edit_url: null },
+        ],
+      },
+    ];
+    renderPage(PathsAliases, aliasProps({ collisions, can_redirect: true }));
+    const section = screen.getByRole("region", { name: "Addresses naming more than one item" });
+    expect(within(section).getByRole("link", { name: "/twice" })).toHaveAttribute("href", "/admin/paths?q=%2Ftwice");
+    expect(within(section).getByRole("link", { name: "First" })).toHaveAttribute("href", "/admin/content/content/e1/edit");
+    expect(within(section).getByText("(deleted, or not shown to you)")).toBeInTheDocument();
+    expect(within(section).getByRole("link", { name: "A redirect made by hand" })).toHaveAttribute("href", "/admin/redirects?q=%2Ftwice");
+    expect(within(section).getAllByRole("link")).toHaveLength(3);
+  });
+
+  it("does not link a redirect for someone who may not administer redirects", () => {
+    const collisions = [{ path: "/twice", held: [{ entity_type: null, language: null, title: null, edit_url: null }] }];
+    renderPage(PathsAliases, aliasProps({ collisions }));
+    expect(screen.getByText("A redirect made by hand").closest("a")).toBeNull();
   });
 
   it("searches with a GET visit and paginates keeping the search", async () => {

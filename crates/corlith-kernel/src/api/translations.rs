@@ -92,7 +92,8 @@ async fn visible_translation(
 }
 
 /// `stored` (a translation) as the caller sees it: its own title, state and per-language values
-/// (after the `load` hooks, cut to the fields the caller may see on it and its original).
+/// (after the `load` hooks, cut to the fields the caller may see on it and its original, without
+/// the items a reference field names that they may not view).
 async fn shown(
     ctx: &AppContext,
     principal: &Principal,
@@ -117,6 +118,9 @@ async fn shown(
     restricted
         .fields
         .retain(|name, _| subtype.field(name).is_some_and(|field| field.per_language));
+    crate::items::withhold_references(ctx, principal, &mut [(subtype, &mut restricted.fields)])
+        .await
+        .map_err(framework_error)?;
     if !editable {
         crate::design::render::withhold(
             &ctx.entities,
