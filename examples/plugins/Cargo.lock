@@ -27,7 +27,7 @@ version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
- "wit-bindgen 0.64.0",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -134,7 +134,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 name = "legacy"
 version = "0.1.0"
 dependencies = [
- "wit-bindgen 0.64.0",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -163,7 +163,7 @@ dependencies = [
 name = "previous"
 version = "0.1.0"
 dependencies = [
- "wit-bindgen 0.64.0",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -280,11 +280,11 @@ dependencies = [
 
 [[package]]
 name = "wasip2"
-version = "1.0.4+wasi-0.2.12"
+version = "2.0.2+wasi-0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
+checksum = "ad7eb71e168b7ad03817c21e86a33b3a30f776f9d4ec9a5ca8eceb6546026d63"
 dependencies = [
- "wit-bindgen 0.57.1",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -323,19 +323,11 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen"
-version = "0.57.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
-name = "wit-bindgen"
 version = "0.64.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d21697886cf446ab875ae73f86177a988995a70b3b64f630564bcfb5a332f8e1"
 dependencies = [
+ "bitflags",
  "wit-bindgen-rust-macro",
 ]
 
