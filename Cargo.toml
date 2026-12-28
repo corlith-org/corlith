@@ -74,7 +74,7 @@ http-body = "1"
 http-body-util = "0.1"
 # The route matcher axum uses; the kernel checks module routes with it before assembly.
 # It moves with axum (which requires =0.8.4), never by itself.
-matchit = "0.8.4"
+matchit = "0.9.2"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 serde_yaml_ng = "0.10"
