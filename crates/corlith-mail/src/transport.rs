@@ -186,7 +186,7 @@ impl Transport for SmtpTransport {
 }
 
 /// Whether a send that ended with `error` certainly left no message with the server: it said so
-/// (4xx), or the site was not connected yet.
+/// (4xx), the site was not connected yet, or it did not trust the server's certificate.
 fn surely_not_sent(error: &lettre::transport::smtp::Error) -> bool {
     if error.is_transient() || error.is_tls() || error.is_client() {
         return true;
@@ -194,13 +194,27 @@ fn surely_not_sent(error: &lettre::transport::smtp::Error) -> bool {
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         if let Some(io) = cause.downcast_ref::<std::io::Error>()
-            && io.kind() == std::io::ErrorKind::ConnectionRefused
+            && (io.kind() == std::io::ErrorKind::ConnectionRefused || refused_certificate(io))
         {
             return true;
         }
         source = cause.source();
     }
     false
+}
+
+/// Whether the site refused the server's certificate, which it looks at before it sends any
+/// message. Only this error of TLS: others can come with the message under way.
+fn refused_certificate(io: &std::io::Error) -> bool {
+    io.get_ref()
+        .and_then(|inner| inner.downcast_ref::<tokio_rustls::rustls::Error>())
+        .is_some_and(|error| {
+            matches!(
+                error,
+                tokio_rustls::rustls::Error::InvalidCertificate(_)
+                    | tokio_rustls::rustls::Error::NoCertificatesPresented
+            )
+        })
 }
 
 /// For development: logs that a message would have been sent. Never logs bodies; the

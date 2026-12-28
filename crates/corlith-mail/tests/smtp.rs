@@ -302,7 +302,8 @@ async fn an_untrusted_certificate_is_refused() {
         ..settings()
     };
     let error = transport(&other_name).send(&email).await;
-    assert!(error.is_err());
+    let error = error.expect_err("refused");
+    assert_eq!(error.kind, FailureKind::Transient, "{error}");
 }
 
 #[tokio::test]
